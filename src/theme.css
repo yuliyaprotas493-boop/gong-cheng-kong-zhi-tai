@@ -1,0 +1,667 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+/* 编队图谱样式已停用（2026-12-14 串台修复）：所有人全景改简洁列表，
+   不再加载 dsh-context 的绝对定位图谱样式。源文件保留在 src/dsh/。 */
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --animate-lc-stacked-in: lc-stacked-in 0.4s cubic-bezier(0.4, 0, 0.2, 1) calc(var(--lc-i, 0) * 40ms) backwards;
+  --animate-lc-agent-flow: lc-agent-flow 0.9s linear infinite;
+  --animate-lc-agent-in: lc-agent-in 0.35s cubic-bezier(0.4, 0, 0.2, 1) calc(var(--lc-i, 0) * 35ms) backwards;
+  @keyframes lc-stacked-in { from { transform: scaleX(0); } }
+  @keyframes lc-agent-flow { to { stroke-dashoffset: -9; } }
+  @keyframes lc-agent-in { from { opacity: 0; transform: translateY(6px); } }
+}
+
+/* 融合口径（2026-12-14 绽令）：结构照 ChatGPT 七张原图（原生手机聊天：
+   聊天列表占满首屏、大标题、圆形浮钮、底部大胶囊、底栏恰5选中胶囊、
+   气泡对方左浅灰你右实底、长按反应），材质颜色换测试站最新审美
+   （暖白赭石+雾面，令牌出自测试站 tokens.css/mist.css）：纸底
+   #F6F4EF、面 #FFFDF9、墨 #2B2825、线 #E4DED3、赭石 #9A4B27、
+   柔赭石 #F4E7DD。蓝色清零：自己气泡/主按钮/发送/选中/focus/开关/
+   进度全部赭石。雾面只给控制层（底栏/浮钮/胶囊输入/侧边菜单/弹窗），
+   正文列表气泡保持实面。 */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f4ef;
+  --sidebar: #f6f4ef;
+  --surface: #fffdf9;
+  --surface-alt: #fefcf6;
+  --hover: #f4e7dd;
+  --bubble: #efe9df;
+  --text: #2b2825;
+  --dim: #6f675c;
+  --faint: #a89c8d;
+  --border: #e4ded3;
+  --accent: #9a4b27;
+  --accent-soft: #f4e7dd;
+  --on-accent: #fffdf9;
+  --primary: #9a4b27;
+  --green: #0e9f6e;
+  --red: #d92d20;
+  --amber: #b54708;
+  --radius: 24px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+  /* DS Bot character inks: one near-black on white. */
+  --bt-ink-deepseek: #1c1c1e;
+  --bt-ink-charcoal: #1c1c1e;
+  --bt-ink-graphite: #1c1c1e;
+  --bt-ink-rose: #1c1c1e;
+  --bt-ink-sky: #1c1c1e;
+  --bt-ink-tangerine: #1c1c1e;
+  --bt-ink-cobalt: #1c1c1e;
+  --bt-ink-black: #1c1c1e;
+  --bt-ink-brown: #1c1c1e;
+  --bt-ink-red: #1c1c1e;
+  --bt-ink-orange: #1c1c1e;
+  --bt-ink-yellow: #1c1c1e;
+  --bt-ink-green: #1c1c1e;
+  --bt-ink-cyan: #1c1c1e;
+  --bt-ink-blue: #1c1c1e;
+  --bt-ink-violet: #1c1c1e;
+  --bt-ink-magenta: #1c1c1e;
+  --bt-ink-gray: #1c1c1e;
+  --bt-ink-aurora: #1c1c1e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171410;
+    --sidebar: #171410;
+    --surface: #221e19;
+    --surface-alt: #2a251f;
+    --hover: #3a2c22;
+    --bubble: #2a251f;
+    --text: #f3ede3;
+    --dim: #b8ab9a;
+    --faint: #8d8071;
+    --border: #3a332a;
+    --accent: #d08a5a;
+    --accent-soft: #3a2c22;
+    --on-accent: #221a13;
+    --primary: #c97a4a;
+    --green: #2fbf8f;
+    --red: #f97066;
+    --amber: #fdb022;
+    --bt-ink-deepseek: #f5f5f7;
+    --bt-ink-charcoal: #f5f5f7;
+    --bt-ink-graphite: #f5f5f7;
+    --bt-ink-rose: #f5f5f7;
+    --bt-ink-sky: #f5f5f7;
+    --bt-ink-tangerine: #f5f5f7;
+    --bt-ink-cobalt: #f5f5f7;
+    --bt-ink-black: #f5f5f7;
+    --bt-ink-brown: #f5f5f7;
+    --bt-ink-red: #f5f5f7;
+    --bt-ink-orange: #f5f5f7;
+    --bt-ink-yellow: #f5f5f7;
+    --bt-ink-green: #f5f5f7;
+    --bt-ink-cyan: #f5f5f7;
+    --bt-ink-blue: #f5f5f7;
+    --bt-ink-violet: #f5f5f7;
+    --bt-ink-magenta: #f5f5f7;
+    --bt-ink-gray: #f5f5f7;
+    --bt-ink-aurora: #f5f5f7;
+  }
+}
+
+@layer base {
+  html, body {
+    height: 100%;
+    /* The console is one fixed screen: nav bars stay put, only the
+       inner lists scroll. No whole-page scroll, no pull chaining. */
+    overscroll-behavior: none;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background: var(--bg);
+    color: var(--text);
+  }
+  button, [role="button"], select, summary {
+    min-height: 2.25rem;
+  }
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+@keyframes think-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0; }
+}
+.live-dot { animation: live-pulse 1.6s ease-in-out infinite; }
+/* DS Bot mark host + live canvas layer (upstream styles.js .bt-mark):
+   flat SVG paints first; the engine's canvas (.bt-mark-live) covers it
+   once the mark moves, and the flat art hides while the canvas is up. */
+.bt-mark { display: inline-block; flex: none; align-self: flex-start; aspect-ratio: 1 / 1; position: relative; line-height: 0; }
+.bt-mark svg { width: 100%; height: 100%; aspect-ratio: 1 / 1; overflow: visible; }
+/* The live canvas is deliberately wider than the host (size * 1.6, the
+   margin holds ears/tails/confetti). The global max-width guard below
+   clamped only its width to the host, squeezing every avatar sideways
+   so it looked stretched tall. Never clamp the mark's own layers. */
+.bt-mark > svg, .bt-mark > canvas.bt-mark-live { max-width: none; max-height: none; }
+.bt-mark-live { position: absolute; pointer-events: none; }
+.bt-mark[data-live3d] > svg { visibility: hidden; }
+.think-cursor { animation: think-blink 1.1s steps(1) infinite; }
+
+/* Obsidian-style motion: short ease-out fades, a few px of travel. */
+:root {
+  --ease-obs: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 150ms;
+  --dur: 220ms;
+}
+@layer base {
+  button, [role="button"], select, input {
+    transition:
+      background-color var(--dur-fast) var(--ease-obs),
+      color var(--dur-fast) var(--ease-obs),
+      border-color var(--dur-fast) var(--ease-obs),
+      opacity var(--dur-fast) var(--ease-obs);
+  }
+}
+@keyframes obs-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.obs-panel { animation: obs-in 200ms var(--ease-obs) both; }
+.obs-item { animation: obs-in 180ms var(--ease-obs) both; }
+.obs-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--ease-obs),
+    opacity 200ms var(--ease-obs);
+}
+.obs-collapse.open { grid-template-rows: 1fr; opacity: 1; }
+.obs-collapse > div { overflow: hidden; min-height: 0; }
+.chevron { display: inline-block; transition: transform 200ms var(--ease-obs); }
+.chevron.open { transform: rotate(180deg); }
+.bar-fill { transition: width 320ms var(--ease-obs); }
+
+/* Thin neutral scrollbars, DS-Bot style. Scroll anchoring keeps the
+   reading position steady when a long message expands/collapses or new
+   content lands above; momentum scrolling stays native on phones. */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  overflow-anchor: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.thin-scroll::-webkit-scrollbar-thumb { border-radius: 6px; background: var(--border); }
+.thin-scroll::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot, .think-cursor, .obs-panel, .obs-item { animation: none; }
+  .obs-collapse, .chevron, .bar-fill { transition: none; }
+  button, [role="button"], select, input { transition: none; }
+}
+
+/* ChatGPT-style message prose (assistant-ui minimal template parameters,
+   MIT; ChatGPT itself is closed-source). Assistant text sits directly on
+   the background: 16px / 1.625, paragraphs my-3, headings never larger
+   than body, code 13px, lists relaxed. */
+.msg-prose {
+  font-size: 16px;
+  line-height: 1.625;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.msg-prose > * + * { margin-top: 12px; }
+.msg-prose p { margin: 0; }
+.msg-prose h3, .msg-prose h4 {
+  font-size: 16px; font-weight: 600; line-height: 1.5;
+  margin-top: 16px; margin-bottom: -6px;
+}
+.msg-prose > h3:first-child, .msg-prose > h4:first-child { margin-top: 0; }
+.msg-prose strong { font-weight: 600; }
+.msg-prose a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.msg-prose ul, .msg-prose ol { margin: 0; padding-left: 20px; }
+.msg-prose ul { list-style: disc; }
+.msg-prose ol { list-style: decimal; }
+.msg-prose li { line-height: 1.625; }
+.msg-prose li + li { margin-top: 4px; }
+.msg-prose li::marker { color: var(--faint); }
+.msg-prose blockquote {
+  border-left: 2px solid var(--border);
+  padding-left: 16px;
+  color: var(--dim);
+}
+.msg-prose hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+.msg-prose code {
+  background: var(--surface-alt);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+}
+.msg-prose pre {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.625;
+}
+.msg-prose pre code { background: none; padding: 0; font-size: inherit; }
+.msg-prose .md-table-wrap { overflow-x: auto; }
+.msg-prose table { border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.msg-prose th {
+  background: var(--surface-alt); font-weight: 500; text-align: left;
+  padding: 6px 12px; white-space: nowrap;
+}
+.msg-prose td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px; vertical-align: top;
+}
+.msg-prose-dim { color: var(--dim); font-size: 15px; }
+
+/* Fleet （编队）: dsh-context original components + styles transplanted
+   verbatim into src/dsh/ (Apache-2.0, commit 3bf5525; see
+   src/dsh/README.md for what is copied vs adapted). The upstream CSS
+   reads DeepSeek Harness host variables (--dsw-*); they are mapped to
+   this console's tokens here — that mapping is the host adapter, the
+   component styles themselves are upstream's. */
+:root {
+  --dsw-alias-bg-layer-1: var(--surface);
+  --dsw-alias-bg-layer-2: var(--surface-alt);
+  --dsw-alias-border-l1: var(--border);
+  --dsw-alias-border-l2: var(--border);
+  --dsw-alias-border-l3: var(--border);
+  --dsw-alias-border-l4: var(--faint);
+  --dsw-alias-brand-primary: var(--bt-ink-deepseek);
+  --dsw-alias-button-primary-fill: var(--accent);
+  --dsw-alias-interactive-bg-hover: var(--hover);
+  --dsw-alias-label-dimmed: var(--faint);
+  --dsw-alias-label-primary: var(--text);
+  --dsw-alias-label-primary-foreground: var(--on-accent);
+  --dsw-alias-label-secondary: var(--dim);
+  --dsw-alias-label-tertiary: var(--faint);
+  --dsw-alias-state-business-primary: var(--bt-ink-deepseek);
+  --dsw-alias-state-error-primary: var(--red);
+  --dsw-alias-state-success-primary: var(--green);
+  --dsw-alias-state-warn-primary: var(--amber);
+  --dsw-shadow-lv1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --dsw-shadow-lv1-blur: 0 4px 16px rgba(0, 0, 0, 0.05);
+  --dsw-shadow-lv2: 0 2px 10px rgba(0, 0, 0, 0.14);
+  --dsw-static-neutral-bluish-75: var(--surface-alt);
+  --ds-transition-duration: 0.2s;
+  --ds-ease-in-out: ease-in-out;
+  --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+/* The console already provides the scroll container and page padding;
+   upstream .lc-root owns both in the host. */
+.lc-root { padding: 0; height: auto; overflow: visible; background: transparent; }
+/* Upstream dense controls vs the console's 36px touch floor: keep a
+   usable floor without inflating every chip. */
+.lc-root button, .lc-root [role="button"] { min-height: 0; }
+.lc-root .lc-gran-btn, .lc-root .lc-inspector-btn, .lc-root .lc-member-tasks,
+.lc-root .lc-comms-order, .lc-root .lc-agents-toggle { min-height: 28px; }
+.lc-root .lc-member-opens .lc-inspector-btn { min-width: 28px; justify-content: center; }
+/* Rich text inside fleet details uses the console Markdown renderer;
+   scale its prose to the upstream detail size. */
+.lc-ts-desc-md .msg-prose { font-size: 13px; line-height: 1.55; }
+.lc-ts-desc-md .msg-prose > * + * { margin-top: 6px; }
+.lc-find-mark { background: color-mix(in srgb, var(--amber) 35%, transparent); color: inherit; }
+.lc-find-mark-on { background: color-mix(in srgb, var(--amber) 65%, transparent); }
+@media (max-width: 767px) {
+  /* iOS zooms the page when a focused input is under 16px. */
+  .lc-root input[type="search"], .lc-root select { font-size: 16px; }
+  /* Phone: the agent graph is NOT a nested scroller. A capped
+     overflow:auto stage trapped the finger (inner scroll, then a dead
+     stop) — the graph now takes its natural height and the page's one
+     scroller carries it with normal momentum. */
+  .lc-root .lc-agents-stage {
+    max-height: none;
+    overflow: visible;
+    overscroll-behavior: auto;
+    touch-action: pan-y;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lc-agent-card, .lc-agent-bar-seg, .lc-agents-flow { animation: none; }
+}
+
+/* Phone: every tappable thing is at least 48px tall, inputs never zoom. */
+@media (max-width: 767px) {
+  button, [role="button"], select, summary { min-height: 48px; }
+  input, textarea, select { min-height: 48px; font-size: 16px; }
+  .lc-root button, .lc-root [role="button"] { min-height: 48px; }
+  .lc-root .lc-gran-btn, .lc-root .lc-inspector-btn, .lc-root .lc-member-tasks,
+  .lc-root .lc-comms-order, .lc-root .lc-agents-toggle { min-height: 48px; }
+}
+
+/* Font-size preference （字号 小/中/大）: text only. The whole page used
+   to be transform-scaled, which blurred/distorted every icon. Now the
+   text-size variables (and the arbitrary text-[Npx] sizes the console
+   uses) step down/up; icons, buttons and layout keep real sizes and
+   simply reflow. */
+:root { --fs: 1; }
+html[data-fontscale="s"] {
+  --fs: 0.92;
+  --text-xs: 11px; --text-sm: 13px; --text-base: 15px;
+  --text-lg: 17px; --text-xl: 18px; --text-2xl: 22px; --text-3xl: 28px;
+}
+html[data-fontscale="l"] {
+  --fs: 1.12;
+  --text-xs: 13px; --text-sm: 16px; --text-base: 18px;
+  --text-lg: 20px; --text-xl: 22px; --text-2xl: 27px; --text-3xl: 34px;
+}
+html[data-fontscale="s"] .text-\[11px\] { font-size: 10px; }
+html[data-fontscale="s"] .text-\[13px\] { font-size: 12px; }
+html[data-fontscale="s"] .text-\[15px\] { font-size: 14px; }
+html[data-fontscale="s"] .text-\[17px\] { font-size: 16px; }
+html[data-fontscale="s"] .text-\[22px\] { font-size: 20px; }
+html[data-fontscale="s"] .text-\[24px\] { font-size: 22px; }
+html[data-fontscale="l"] .text-\[10px\] { font-size: 11px; }
+html[data-fontscale="l"] .text-\[11px\] { font-size: 12px; }
+html[data-fontscale="l"] .text-\[13px\] { font-size: 15px; }
+html[data-fontscale="l"] .text-\[15px\] { font-size: 17px; }
+html[data-fontscale="l"] .text-\[17px\] { font-size: 19px; }
+html[data-fontscale="l"] .text-\[22px\] { font-size: 25px; }
+html[data-fontscale="l"] .text-\[24px\] { font-size: 27px; }
+.msg-prose { font-size: calc(16px * var(--fs)); }
+.msg-prose-dim { font-size: calc(15px * var(--fs)); }
+
+/* Adaptive guard: no control may exceed its container on narrow
+   phones (360/390/430px); rows wrap instead of cutting buttons off. */
+input, textarea, select, button { max-width: 100%; }
+img, svg, video, canvas { max-width: 100%; }
+
+/* ---------- phone-first redesign layer (2026-12-14) ----------
+   Every page is re-laid-out for the phone, not scaled down from the
+   desktop: no horizontal scrolling anywhere, no clipped controls,
+   text wraps instead of truncating where it carries information. */
+html, body {
+  overflow-x: clip;
+  max-width: 100vw;
+}
+/* Vision mind map: the stage is a container; node text sizes in cqw so
+   the whole map scales uniformly with its width and never truncates. */
+.vision-stage { container-type: inline-size; touch-action: pan-y; }
+/* Node buttons inside the map are the actual touch targets: pan-y on
+   them too, or a swipe starting on a card still cannot scroll. */
+.vision-stage * { touch-action: pan-y; }
+.vision-stage button { min-height: 0; }
+.vision-centre-title { font-size: 4.6cqw; }
+.vision-centre-sub { font-size: 3.1cqw; }
+.vision-branch-title { font-size: 3.95cqw; }
+.vision-branch-sub { font-size: 3.15cqw; }
+.vision-child-label { font-size: 2.85cqw; }
+.vision-child-text { font-size: 3.3cqw; }
+.vision-dep-label { font-size: 2.7cqw; }
+@media (max-width: 767px) {
+  /* Fleet （所有人全景） phone layout: one column, readable type,
+     no nested scroll traps, members/channels stack full-width. */
+  .lc-root { font-size: 14px; }
+  .lc-root .lc-agents-stage { max-height: none; overflow: visible; }
+  /* Same un-nesting for the comms list: one page scroller only. */
+  .lc-root .lc-comms-list { max-height: none; overflow: visible; }
+  .lc-root .lc-members-grid { grid-template-columns: minmax(0, 1fr); }
+  .lc-root .lc-comms-channels { grid-template-columns: minmax(0, 1fr); }
+  .lc-root .lc-tasks { max-height: none; overflow: visible; }
+  .lc-root .lc-tasks-body { overflow: visible; }
+  .lc-root .lc-fleet-toolbar { flex-direction: column; align-items: stretch; }
+  .lc-root .lc-fleet-search { width: 100%; min-height: 48px; font-size: 16px; }
+  .lc-root .lc-fleet-sort { min-height: 48px; font-size: 16px; }
+  .lc-root .lc-member-name,
+  .lc-root .lc-member-meta-text,
+  .lc-root .lc-comms-channel-names b {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .lc-root .lc-tasks-progress-track { width: 96px; }
+  /* Long words / paths / code never push the page sideways. */
+  .msg-prose { overflow-wrap: anywhere; }
+  .msg-prose pre { max-width: 100%; }
+  .msg-prose table { display: block; max-width: 100%; overflow-x: auto; }
+}
+@media (max-width: 767px) {
+  /* 字不截断 on the phone: anything the desktop ellipsizes wraps to
+     full text instead. Rows grow taller; nothing hides behind … */
+  .truncate {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 767px) {
+  /* Fleet text wraps on the phone; the long 最新一句 record folds to
+     three lines like every other long message (tap the person for
+     the full record in their conversation). */
+  .lc-root .lc-agent-meta-text,
+  .lc-root .lc-card-sub,
+  .lc-root .lc-card-rate,
+  .lc-root .lc-member-model,
+  .lc-root .lc-team-task-run-text,
+  .lc-root .lc-inspector-task-subject {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .lc-root .lc-member-reply {
+    white-space: normal;
+    overflow: hidden;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+}
+
+/* ---------- ChatGPT App 设计语言层（2026-12-14 照截图） ----------
+   纯白底、大留白、白色分组卡（圆角 24、发丝边框）、组内发丝
+   分隔线、列表行、圆形浮钮、底部大胶囊搜索/输入。 */
+.grp {
+  border-radius: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+/* Circular floating button: white disc, hairline ring, soft shadow. */
+.float-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  .float-btn { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); }
+}
+/* Compressed list rows （群行/人行）: exactly one line, never wraps into
+   a member-name string that eats the screen. The full text lives in
+   the tapped-open detail, not in the row. */
+.one-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grp-divide > * + * { border-top: 1px solid var(--border); }
+.sec-title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+input[type="search"] {
+  border: 1px solid var(--border) !important;
+  border-radius: 999px !important;
+  background: var(--surface);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+}
+@media (max-width: 767px) {
+  input[type="search"] { min-height: 52px; }
+}
+
+/* ---------- chat规范层（2026-12-14 照绽截图） ----------
+   对话面白底；对方左灰气泡、绽右蓝气泡；字号 16/1.55，
+   气泡内边距 10x14、圆角 20；列表大留白。蓝只归绽自己的
+   气泡和主按钮，其余黑白灰。 */
+:root {
+  --chat-bg: #f6f4ef;
+  --bubble-other: #efe9df;
+  --bubble-me: #9a4b27;
+  --on-bubble-me: #fffdf9;
+  --chat-meta: #a89c8d;
+  --chat-line: #e4ded3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chat-bg: #171410;
+    --bubble-other: #2a251f;
+    --bubble-me: #b05e33;
+    --on-bubble-me: #fff7ee;
+    --chat-meta: #8d8071;
+    --chat-line: #3a332a;
+  }
+}
+.chat-bubble .msg-prose {
+  font-size: calc(16px * var(--fs));
+  line-height: 1.55;
+  color: inherit;
+}
+.chat-bubble .msg-prose > * + * { margin-top: 8px; }
+.chat-bubble .msg-prose h3, .chat-bubble .msg-prose h4 {
+  font-size: calc(16px * var(--fs));
+  margin-top: 10px;
+}
+.chat-bubble-me .msg-prose { color: var(--on-bubble-me); }
+.chat-bubble-me .msg-prose a { color: var(--on-bubble-me); }
+.chat-bubble-me .msg-prose code { background: rgba(255, 255, 255, 0.22); }
+.chat-bubble-me .msg-prose pre {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.chat-bubble-me .msg-prose blockquote {
+  border-left-color: rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.88);
+}
+.chat-bubble-me .msg-prose li::marker { color: rgba(255, 255, 255, 0.7); }
+.chat-bubble-me .msg-prose td { border-bottom-color: rgba(255, 255, 255, 0.3); }
+.chat-bubble-me .msg-prose th { background: rgba(255, 255, 255, 0.18); }
+.chat-bubble-other .msg-prose code { background: rgba(0, 0, 0, 0.06); }
+@media (prefers-color-scheme: dark) {
+  .chat-bubble-other .msg-prose code { background: rgba(255, 255, 255, 0.1); }
+}
+
+/* 横向滑动筛选 chips：能滑、无滚动条、不撑宽页面 */
+.chips-scroll { scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.chips-scroll::-webkit-scrollbar { display: none; }
+
+/* 热力图格子：不受手机端 48px 触控下限影响，格子按列宽走 */
+.heat-cell { min-height: 0 !important; min-width: 0; }
+
+/* ChatGPT 原图层（2026-12-14 七张参照）：输入/搜索胶囊占位居中，
+   底栏纯图标选中灰胶囊在 App 里，气泡左灰右蓝大圆角。 */
+.ph-center::placeholder { text-align: center; }
+input[type="search"]::placeholder { text-align: center; }
+@media (max-width: 767px) {
+  input[type="search"] { min-height: 56px; }
+}
+
+/* ---------- 雾面控制层（测试站 mist 口径） ----------
+   只给控制层：底栏、顶部浮钮、底部胶囊输入、侧边菜单、弹窗/抽屉。
+   半透明白 + blur(22px) saturate(1.5) + 顶部高光，浮层阴影克制。
+   正文/列表/气泡保持实面，不整页毛玻璃。 */
+.mist {
+  background: rgba(255, 253, 249, 0.72);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
+    0 8px 28px rgba(30, 40, 36, 0.08);
+}
+.mist-strong {
+  background: rgba(255, 253, 249, 0.88);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
+    0 8px 28px rgba(30, 40, 36, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  .mist { background: rgba(34, 30, 25, 0.72); }
+  .mist-strong { background: rgba(34, 30, 25, 0.88); }
+}
+.float-btn {
+  background: rgba(255, 253, 249, 0.72);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
+    0 8px 28px rgba(30, 40, 36, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  .float-btn { background: rgba(34, 30, 25, 0.72); }
+}
+/* 动效照测试站 motion：按压缩小 0.97、输入聚焦 3px 赭石光晕、
+   只动 transform/opacity、≤300ms、reduced-motion 降级。 */
+button, [role="button"] {
+  transition:
+    background-color 180ms var(--ease-obs),
+    color 180ms var(--ease-obs),
+    border-color 180ms var(--ease-obs),
+    opacity 180ms var(--ease-obs),
+    transform 160ms var(--ease-obs);
+}
+button:active, [role="button"]:active { transform: scale(0.97); }
+input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  button:active, [role="button"]:active { transform: none; }
+  button, [role="button"] { transition: none; }
+}
+/* 选中态/开关/单选/进度赭石化（蓝色清零的兜底） */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+progress { accent-color: var(--accent); }
+/* 底部大胶囊搜索同雾面控制层 */
+input[type="search"] {
+  background: rgba(255, 253, 249, 0.82);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
+    0 8px 28px rgba(30, 40, 36, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  input[type="search"] { background: rgba(34, 30, 25, 0.82); }
+}
