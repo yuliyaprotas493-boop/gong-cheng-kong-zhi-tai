@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""控制台数据一键刷新: quota + collector + orca + console_wire。
+
+落盘(控制台数据同级, 本目录):
+  quota-live.json    <- agent-hud-port/port/quota.py 产出 quota.json 原子同步
+  sessions-live.json <- console-attack-20261214/E-evidence/collector.py --out 本目录
+  orca-live.json     <- refresh_orca.py 只读直读 data/orchestration.db
+  console-wire.json  <- console_wire 步: 校验上三份可解析/新鲜度/counts 并写接线清单
+                        (若同级或 console-attack 目录出现 console_wire.py, 优先跑它)
+
+顺序 quota 先于 collector: collector 会把 quota.json 摘要嵌进 sessions-live.json,
+先刷 quota 才不嵌上一轮的旧值。常驻模式下 collector --watch 每 30s 自刷,
+refresh 的 collector 步只验新鲜度(>90s 才补跑一次, 避免与 daemon 抢同一 .tmp)。
+
+不改任何全局 hook 配置; 不读凭据; quota 只走连接器代理(见 quota.py)。
+用法:
+  python3 refresh.py               # 一键全刷 + 校验, 打印实测 JSON
+  python3 refresh.py --start-watch # 起 collector --watch 30 常驻(单实例)
+  python3 refresh.py --stop-watch  # 停常驻
+  python3 refresh.py --status      # 只报四份文件新鲜度/counts/daemon 状态
+退出码: 0 全过; 1 有步失败或校验不过(细节在打印 JSON 里)。
+"""
+import argparse, hashlib, json, os, re, signal, subprocess, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+WORK = HERE.parent
+COLLECTOR = WORK / "console-attack-20261214/E-evidence/collector.py"
+QUOTA_PY = WORK / "agent-hud-port/port/quota.py"
+QUOTA_SRC = WORK / "agent-hud-port/port/quota.json"
+REFRESH_ORCA = HERE / "refresh_orca.py"
+SESSIONS = HERE / "sessions-live.json"
+QUOTA_LIVE = HERE / "quota-live.json"
+ORCA_LIVE = HERE / "orca-live.json"
+WIRE = HERE / "console-wire.json"
+PIDFILE = HERE / ".collector-watch.pid"
+LOGFILE = HERE / "collector-watch.log"
+WATCH_SEC = 30
+STALE_SEC = 90
+
+SECRET_RES = [
+    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}"),
+    re.compile(r"enc:v2:"),
+    re.compile(r"(?i)(api[_-]?key|secret|password|access[_-]?token)\s*[:=]\s*[\"'][^\"']{8,}[\"']"),
+]
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def sha256(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+def atomic_copy(src, dst):
+    tmp = Path(str(dst) + ".tmp")
+    tmp.write_bytes(Path(src).read_bytes())
+    os.replace(tmp, dst)
+
+def run_step(name, cmd, timeout=180):
+    t0 = time.time()
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return {"step": name, "ok": r.returncode == 0, "rc": r.returncode,
+                "sec": round(time.time() - t0, 2),
+                "out": (r.stdout or "").strip()[-600:],
+                "err": (r.stderr or "").strip()[-600:]}
+    except Exception as e:
+        return {"step": name, "ok": False, "rc": None,
+                "sec": round(time.time() - t0, 2), "out": "", "err": str(e)[:600]}
+
+def daemon_pid():
+    """pidfile 指向且 cmdline 确为 collector --watch 才算常驻在跑。"""
+    try:
+        pid = int(PIDFILE.read_text().strip())
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        if "collector.py" in cmd and "--watch" in cmd:
+            return pid
+    except Exception:
+        pass
+    return None
+
+def start_watch():
+    pid = daemon_pid()
+    if pid:
+        return {"watch": "already-running", "pid": pid, "out": str(SESSIONS)}
+    log = open(LOGFILE, "ab")
+    p = subprocess.Popen(
+        [sys.executable, str(COLLECTOR), "--watch", str(WATCH_SEC), "--out", str(SESSIONS)],
+        stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    PIDFILE.write_text(str(p.pid))
+    # 等首轮落盘(collector 单轮实测秒级), 最多 60s
+    for _ in range(60):
+        if SESSIONS.exists() and time.time() - SESSIONS.stat().st_mtime < STALE_SEC:
+            break
+        if p.poll() is not None:
+            break
+        time.sleep(1)
+    return {"watch": "started", "pid": p.pid, "alive": p.poll() is None,
+            "out": str(SESSIONS), "log": str(LOGFILE), "intervalSec": WATCH_SEC}
+
+def stop_watch():
+    pid = daemon_pid()
+    if not pid:
+        return {"watch": "not-running"}
+    os.kill(pid, signal.SIGTERM)
+    PIDFILE.unlink(missing_ok=True)
+    return {"watch": "stopped", "pid": pid}
+
+def file_info(p, time_key=None):
+    if not p.exists():
+        return {"path": str(p), "exists": False}
+    info = {"path": str(p), "exists": True, "bytes": p.stat().st_size,
+            "mtimeAgeSec": round(time.time() - p.stat().st_mtime, 1),
+            "sha256": sha256(p)[:16]}
+    try:
+        d = json.loads(p.read_text())
+        info["parseOk"] = True
+        if time_key and d.get(time_key):
+            info[time_key] = d[time_key]
+        return info, d
+    except Exception as e:
+        info["parseOk"] = False
+        info["parseErr"] = str(e)[:200]
+        return info, None
+
+def secret_scan(p):
+    text = Path(p).read_text(errors="ignore")
+    return sum(len(rx.findall(text)) for rx in SECRET_RES)
+
+def console_wire(steps_ok):
+    """接线步: 外部 console_wire.py 若已落地优先跑; 否则内置校验+清单。"""
+    for cand in (HERE / "console_wire.py",
+                 WORK / "console-attack-20261214/console_wire.py"):
+        if cand.exists():
+            r = run_step("console_wire", [sys.executable, str(cand)])
+            r["via"] = str(cand)
+            return r
+    files = {}
+    ok = steps_ok
+    s_info, s = file_info(SESSIONS, "generatedAt")
+    q_info, q = file_info(QUOTA_LIVE, "fetched_at")
+    o_info, o = file_info(ORCA_LIVE, "readAt")
+    if s:
+        s_info["counts"] = s.get("counts")
+        s_info["waiting"] = len(s.get("waitingForYou") or [])
+    if q:
+        q_info["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
+        q_info["secretHits"] = secret_scan(QUOTA_LIVE)
+        q_info["syncIdentical"] = QUOTA_SRC.exists() and sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
+    if o:
+        o_info["counts"] = {k: o.get(k) for k in
+                            ("runCount", "messageCount", "terminalCount", "serverRunning")}
+        o_info["sixLines"] = {x["line"]: x["status"] for x in o.get("sixLines", [])}
+    files = {"sessions-live.json": s_info, "quota-live.json": q_info,
+             "orca-live.json": o_info}
+    for name, info in files.items():
+        fresh = info.get("exists") and info.get("parseOk") and info.get("mtimeAgeSec", 1e9) < 600
+        info["fresh"] = bool(fresh)
+        ok = ok and bool(fresh)
+    if q:
+        ok = ok and q_info["secretHits"] == 0 and q_info["syncIdentical"]
+    manifest = {"schema": "console-wire/v1", "wiredAt": now_iso(), "ok": ok,
+                "collectorWatchPid": daemon_pid(), "files": files,
+                "note": "控制台读本目录 sessions-live/quota-live/orca-live; "
+                        "collector --watch 常驻自刷 sessions, 其余靠 refresh.py 一键刷。"}
+    tmp = Path(str(WIRE) + ".tmp")
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    os.replace(tmp, WIRE)
+    return {"step": "console_wire", "ok": ok, "via": "builtin-manifest",
+            "out": str(WIRE), "files": files}
+
+def status():
+    s_info, s = file_info(SESSIONS, "generatedAt")
+    if s:
+        s_info["counts"] = s.get("counts")
+    q_info, q = file_info(QUOTA_LIVE, "fetched_at")
+    if q:
+        q_info["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
+        q_info["secretHits"] = secret_scan(QUOTA_LIVE)
+        q_info["syncIdentical"] = QUOTA_SRC.exists() and sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
+    o_info, o = file_info(ORCA_LIVE, "readAt")
+    if o:
+        o_info["counts"] = {k: o.get(k) for k in
+                            ("runCount", "messageCount", "terminalCount", "serverRunning")}
+    return {"at": now_iso(), "collectorWatchPid": daemon_pid(),
+            "sessions": s_info, "quota": q_info, "orca": o_info}
+
+def refresh():
+    steps = []
+    before_fetched = None
+    if QUOTA_SRC.exists():
+        try:
+            before_fetched = json.loads(QUOTA_SRC.read_text()).get("fetched_at")
+        except Exception:
+            pass
+    # 1) quota: 跑 quota.py -> 原子同步到 quota-live.json
+    r = run_step("quota", [sys.executable, str(QUOTA_PY)])
+    if r["ok"] and QUOTA_SRC.exists():
+        atomic_copy(QUOTA_SRC, QUOTA_LIVE)
+        q = json.loads(QUOTA_LIVE.read_text())
+        r["fetched_at"] = q.get("fetched_at")
+        r["fetchedUpdated"] = bool(before_fetched and q.get("fetched_at") > before_fetched)
+        r["syncIdentical"] = sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
+        r["secretHits"] = secret_scan(QUOTA_LIVE)
+        r["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
+        r["ok"] = r["syncIdentical"] and r["secretHits"] == 0
+    steps.append(r)
+    # 2) collector: 常驻在跑且新鲜只验; 否则补跑一次
+    pid = daemon_pid()
+    age = time.time() - SESSIONS.stat().st_mtime if SESSIONS.exists() else None
+    if pid and age is not None and age < STALE_SEC:
+        steps.append({"step": "collector", "ok": True, "via": f"watch-daemon pid={pid}",
+                      "ageSec": round(age, 1)})
+    else:
+        steps.append(run_step("collector",
+                              [sys.executable, str(COLLECTOR), "--out", str(SESSIONS)]))
+    # 3) orca
+    steps.append(run_step("orca", [sys.executable, str(REFRESH_ORCA)]))
+    # 4) console_wire
+    steps.append(console_wire(all(s["ok"] for s in steps)))
+    ok = all(s["ok"] for s in steps)
+    print(json.dumps({"ok": ok, "at": now_iso(), "steps": steps,
+                      "status": status()}, ensure_ascii=False, indent=1))
+    return 0 if ok else 1
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start-watch", action="store_true")
+    ap.add_argument("--stop-watch", action="store_true")
+    ap.add_argument("--status", action="store_true")
+    a = ap.parse_args()
+    if a.start_watch:
+        print(json.dumps(start_watch(), ensure_ascii=False))
+        return 0
+    if a.stop_watch:
+        print(json.dumps(stop_watch(), ensure_ascii=False))
+        return 0
+    if a.status:
+        print(json.dumps(status(), ensure_ascii=False, indent=1))
+        return 0
+    return refresh()
+
+if __name__ == "__main__":
+    sys.exit(main())
