@@ -57,12 +57,17 @@ const snapshot = {
     msg("m2", "小总", "示例甲", "收到。气泡记住：对方靠左、自己靠右，不许居中。", 7),
     msg("m3", "示例乙", "小总", "底栏恰好五个：聊天、待我定、任务、谁在干、更多。", 4),
   ],
-  budget: { ys666Usd: null, priceCapOutputUsdPerM: 0, spendCapPct: 60, compliant: [], banned: [] },
+  budget: { balanceUsd: null, priceCapOutputUsdPerM: 0, spendCapPct: 60, compliant: [], banned: [] },
   roles: [{ role: "总指挥", assignee: "小总" }],
   ledger: [], notes: ["这是占位数据说明，改 src/api.ts。"], opportunities: [],
   routes: [], agentMeta: [],
   orca: { connected: false, note: "占位壳未接 Orca", readAt: "", serverRunning: null,
-    runCount: -1, messageCount: -1, terminalCount: -1, tasks: [], gates: [] },
+    runCount: -1, messageCount: -1, terminalCount: -1, tasks: [], gates: [],
+    sixLines: [], liveReadAt: "", liveServerRunning: null },
+  sessionsLive: { generatedAt: "", counts: { sessions: 0, running: 0, waiting: 0 },
+    byAgent: [], sessions: [], waitingForYou: [] },
+  costLive: { generatedAt: "", byPerson: [], verdict: "", ledgerRows: 0,
+    activity: { totalMessages: 0, byPerson: [] } },
   git: { readAt: "", repos: [] },
   institution: { readAt: "", text: "" },
   quota: { fetchedAt: "", source: "", providers: [], pending: [] },
@@ -160,3 +165,17 @@ Object.assign(api, {
   retryQueue: () => ok(), createHandoff: () => ok(),
   updateHandoffStatus: () => ok(),
 });
+
+// 输入框长度上限（原版由服务端 schema 自动生成，壳里手写同一组数字，
+// 页面用 {...FIELDS.动作.字段} 展开到 input/textarea 上）。
+export const FIELDS: any = {
+  createRoom: { title: { maxLength: 60, required: true } },
+  updateRoom: { title: { maxLength: 60 }, memory: { maxLength: 6000 } },
+  sendRoomMessage: { text: { maxLength: 4000, required: true } },
+  sendMessage: { text: { maxLength: 4000, required: true } },
+  grantAward: { reason: { maxLength: 200, required: true } },
+  saveTemplate: { title: { maxLength: 60, required: true }, body: { maxLength: 4000, required: true } },
+  searchHistory: { query: { maxLength: 100, required: true } },
+  getMessages: { query: { maxLength: 100 } },
+  saveFeishu: { groupName: { maxLength: 80 }, draft: { maxLength: 2000 } },
+};

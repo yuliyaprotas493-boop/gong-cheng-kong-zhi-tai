@@ -10,7 +10,7 @@ useState,
 type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import { api, FIELDS as PLACEHOLDER_FIELDS, type ApiResponse } from "./api";
 // DS Bot's original avatar system, copied verbatim (Apache-2.0) — see
 // src/dsbot/README.md. Untyped upstream JS; the pieces used here are
 // wrapped with local types below. LiveMark is upstream's lazy proxy: flat
@@ -50,8 +50,8 @@ const LiveMark = DsLiveMark as new (
   opts: Record<string, unknown>,
 ) => DsLiveMarkInstance;
 
-// 占位：原版由内部 SDK 生成表单字段属性；独立壳里返回空属性，表单照常能填。
-const FIELDS: any = new Proxy({}, { get: () => new Proxy({}, { get: () => ({}) }) });
+// 输入上限占位（原版由服务端 schema 生成，壳里在 src/api.ts 手写同一组数字）。
+const FIELDS = PLACEHOLDER_FIELDS;
 
 // DS-Bot layout, Codex/ChatGPT skin: every workstation is its own bot
 // (long-lived identity, one continuous conversation), the chief is the
@@ -95,9 +95,11 @@ type Bot = {
   latest: string;
   last: string;
   running: boolean;
-  // Claimed RUNNING in the records but last real activity is missing or
-  // over 30 minutes old: shown as 可能卡住, never counted as 在跑.
+  // 真状态按最后活动分三档（记录里标着在做的人）：10 分钟内有活动 =
+  // running 在干；10–30 分钟没动静 = stale 可能卡住；超 30 分钟或没
+  // 活动记录 = stopped 已停/旧记录，不算在干。
   stale: boolean;
+  stopped: boolean;
   status: string;
   thinking: string;
   task: string;
@@ -141,17 +143,135 @@ const PrefsContext = createContext<PrefsCtx>({
 });
 const usePrefsCtx = () => useContext(PrefsContext);
 
-// Gate decisions she already tapped (stored server-side the moment she
-// taps). A decided task leaves every 待我定 list and count at once, even
-// while the workspace task pool still says 待绽定. `hidden` is the set of
-// decided task ids whose card should already be gone; a card she just
-// tapped stays visible a few seconds showing 已定 + 撤销， then joins it.
-const DecisionsContext = createContext<{ hidden: ReadonlySet<string> }>({
+// 待我定 decisions she already tapped — every card kind (task gate,
+// 等绽定待办， quota alert, Orca gate, index reminder) stores its
+// choice server-side the moment she taps, under a stable key, so the
+// card disappears at once and never comes back on return, reload, or
+// snapshot refresh. `hidden` is every decided key (all counts use it,
+// so choosing a card drops the count immediately); `cardHidden` is
+// the same minus the card she just tapped, which lingers a few
+// seconds showing 已定 + 撤销 before joining the hidden set.
+type DecisionEntry = { option: string; decidedAt: string };
+type DecideArgs = {
+  key: string;
+  title: string;
+  option: string;
+  messageText?: string;
+};
+type UndoArgs = DecideArgs & { altKeys?: string[] };
+type DecisionsCtx = {
+  hidden: ReadonlySet<string>;
+  cardHidden: ReadonlySet<string>;
+  decided: ReadonlyMap<string, DecisionEntry>;
+  justDecided: Readonly<Record<string, string>>;
+  decide: (args: DecideArgs) => Promise<void>;
+  undo: (args: UndoArgs) => Promise<void>;
+};
+const DecisionsContext = createContext<DecisionsCtx>({
   hidden: new Set(),
+  cardHidden: new Set(),
+  decided: new Map(),
+  justDecided: {},
+  decide: async () => {},
+  undo: async () => {},
 });
 const useDecisionsCtx = () => useContext(DecisionsContext);
 const openGates = (tasks: Task[], hidden: ReadonlySet<string>) =>
   tasks.filter((t) => t.status === "待绽定" && !hidden.has(t.id));
+
+// Stable decision keys per card kind (server stores them verbatim).
+const infraDecisionKey = (title: string) => `infra:${title}`;
+const quotaDecisionKey = (w: { key: string }) => `quota:${w.key}`;
+const quotaAltKey = (providerLabel: string, windowLabel: string) =>
+  `quota-label:${providerLabel} ${windowLabel}`;
+const orcaDecisionKey = (id: string) => `orca:${id}`;
+const orcaAltKey = (question: string) => `orca-q:${question.trim()}`;
+const INDEX_DECISION_KEY = "index-reminder:example";
+
+// A quota decision holds for its window only: once the window resets
+// (reset time passed, or a full window length since she decided when
+// no reset time is known) the alert may come back if still low.
+function quotaDecisionActive(
+  entry: DecisionEntry,
+  windowLabel: string,
+  resetAt: string,
+  now: number,
+): boolean {
+  const decidedMs = parseTime(entry.decidedAt);
+  if (decidedMs === null) return true;
+  const resetMs = parseTime(resetAt);
+  if (resetMs !== null && decidedMs < resetMs && now >= resetMs) return false;
+  const windowMs = /5\s*小时|5h/.test(windowLabel)
+    ? 5 * 60 * 60 * 1000
+    : 7 * 24 * 60 * 60 * 1000;
+  return now - decidedMs < windowMs;
+}
+function quotaWindowDecided(
+  w: {
+    key: string;
+    providerLabel: string;
+    windowLabel: string;
+    resetAt: string;
+  },
+  decided: ReadonlyMap<string, DecisionEntry>,
+  now: number,
+): boolean {
+  const entry =
+    decided.get(quotaDecisionKey(w)) ??
+    decided.get(quotaAltKey(w.providerLabel, w.windowLabel));
+  return !!entry && quotaDecisionActive(entry, w.windowLabel, w.resetAt, now);
+}
+function orcaGateDecided(
+  g: { id: string; question: string },
+  hidden: ReadonlySet<string>,
+): boolean {
+  return hidden.has(orcaDecisionKey(g.id)) || hidden.has(orcaAltKey(g.question));
+}
+
+// The few-seconds 已定 + 撤销 state every 待我定 card shows after she
+// taps, before the card disappears for good.
+function DecidedRow({
+  option,
+  onUndo,
+}: {
+  option: string;
+  onUndo: () => Promise<void>;
+}) {
+  const [undoing, setUndoing] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+      <p className="text-[15px] font-medium text-[var(--text)]">
+        已定：{option}。存好了，也发给总指挥了，这张卡马上消失。
+      </p>
+      <button
+        type="button"
+        aria-label={`撤销决定：${option}`}
+        disabled={undoing}
+        onClick={() => {
+          if (undoing) return;
+          setUndoing(true);
+          setError("");
+          void onUndo()
+            .catch((e: unknown) =>
+              setError(
+                `撤销没成：${e instanceof Error ? e.message : "网络或服务异常"}。决定还在。`,
+              ),
+            )
+            .finally(() => setUndoing(false));
+        }}
+        className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60"
+      >
+        {undoing ? "撤销中…" : "点错了，撤销"}
+      </button>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 const STATUS_LABEL: Record<Status, string> = {
   BLOCKED: "等前面的事",
@@ -357,6 +477,12 @@ function parseTime(value: string): number | null {
   const hasTz = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
   const ms = Date.parse(hasTz ? value : `${value}Z`);
   return Number.isNaN(ms) ? null : ms;
+}
+// A message still waiting this long gets a 催一下 button (the server
+// also re-wakes it on its own; this is her manual nudge).
+function waitedLong(updatedAt: string): boolean {
+  const t = parseTime(updatedAt);
+  return t !== null && Date.now() - t > 2 * 60_000;
 }
 function ageText(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -712,11 +838,12 @@ function StatusDot({ status, stale }: { status: Status; stale?: boolean }) {
 }
 
 // A RUNNING task with no recent real activity is not shown as live:
-// no activity record, or last activity over 30 minutes ago, reads stale.
+// 10 分钟内有活动才算真在干；超 10 分钟没动静（或没活动记录）标
+// 可能卡住，超 30 分钟就是旧记录，不再算在干（见 buildBots 三档）。
 function taskStale(t: Task, now: number): boolean {
   if (t.status !== "RUNNING" && t.status !== "MERGING") return false;
   const ms = parseTime(t.lastActivityAt);
-  return ms === null || now - ms > 30 * 60 * 1000;
+  return ms === null || now - ms > 10 * 60 * 1000;
 }
 function activityText(t: Task, now: number): string {
   const ms = parseTime(t.lastActivityAt);
@@ -1580,13 +1707,26 @@ function InboxThread({
                       </button>
                     </>
                   ) : (
-                    <span>
-                      {m.status === "replied"
-                        ? "已读"
-                        : m.status === "delivered"
-                          ? "已落盘，未确认"
-                          : "发送中…"}
-                    </span>
+                    <>
+                      <span>
+                        {m.status === "replied"
+                          ? "已读"
+                          : m.status === "delivered"
+                            ? "已送到总指挥，等回复"
+                            : "发送中…"}
+                      </span>
+                      {m.status !== "replied" && waitedLong(m.updatedAt) && (
+                        <button
+                          type="button"
+                          aria-label="催一下总指挥回复这条"
+                          disabled={resendingId === m.id}
+                          onClick={() => onResend(m.id)}
+                          className="flex min-h-[44px] items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text)] disabled:opacity-50"
+                        >
+                          {resendingId === m.id ? "催中…" : "催一下"}
+                        </button>
+                      )}
+                    </>
                   )}
                 </p>
               )}
@@ -1594,6 +1734,21 @@ function InboxThread({
           </div>
         );
       })}
+      {(() => {
+        const last = messages[messages.length - 1];
+        if (!last || (last.status !== "pending" && last.status !== "delivered"))
+          return null;
+        return (
+          <div className="obs-item mt-[18px] flex" role="status" aria-label="等总指挥回复中">
+            <p className="flex items-center gap-2 rounded-[20px] bg-[var(--bubble-other)] px-3.5 py-2.5 text-[14px] leading-6 text-[var(--dim)]">
+              <span aria-hidden="true" className="live-dot h-2 w-2 rounded-full bg-[var(--green)]" />
+              {last.status === "delivered"
+                ? "总指挥已收到，正在处理，回复会直接出现在这里…"
+                : "正在送到总指挥…"}
+            </p>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -2299,8 +2454,8 @@ function TasksPage({
     return c;
   }, [snap.tasks]);
   const done = counts.get("DONE") ?? 0;
-  const { hidden: decidedHidden } = useDecisionsCtx();
-  const gates = openGates(snap.tasks, decidedHidden).length + infraWaiting(snap);
+  const { hidden: decidedHidden, decided } = useDecisionsCtx();
+  const gates = waitingDecisionCount(snap, decidedHidden, decided, now);
   const running = snap.tasks.filter((t) => t.status === "RUNNING" && !taskStale(t, now)).length;
   const stuck =
     (counts.get("停滞/待输入") ?? 0) +
@@ -2343,6 +2498,9 @@ function TasksPage({
 
   return (
     <div>
+      <div className="mb-3">
+        <OrcaStatusCard snap={snap} />
+      </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[15px] leading-6 text-[var(--text)]">
         <span className="tabular-nums">
           做完 {done}/{snap.tasks.length} 件
@@ -2884,8 +3042,10 @@ function DecisionPage({
 }) {
   const { displayName } = usePrefsCtx();
   const now = useNow(30000);
-  const { hidden: decidedHidden } = useDecisionsCtx();
+  const { hidden: decidedHidden, decided } = useDecisionsCtx();
   const gates = openGates(snap.tasks, decidedHidden);
+  const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
+  const orcaGates = snap.orca.gates.filter((g) => g.status !== "resolved");
   const verifying = snap.tasks.filter((t) => t.status === "VERIFYING");
   const stalled = snap.tasks.filter(
     (t) => t.status === "停滞/待输入" || taskStale(t, now),
@@ -2928,12 +3088,21 @@ function DecisionPage({
   return (
     <div>
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Plaque value={String(gates.length)} label="决策门 · 等你拍板" danger={gates.length > 0} />
+        <Plaque value={String(waiting)} label="等你拍板" danger={waiting > 0} />
         <Plaque value={String(verifying.length)} label="待验收" danger={verifying.length > 0} />
         <Plaque value={String(stalled.length)} label="停滞 / 可能卡住" danger={stalled.length > 0} />
         <button type="button" onClick={onChiefInbox} aria-label="打开传话" className="text-left">
           <Plaque value={String(unreplied)} label="传话待回复" danger={unreplied > 0} />
         </button>
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <SessionsWaitingCard snap={snap} />
+        <InfraDecisionCard snap={snap} />
+        <QuotaAlertCards snap={snap} />
+        {orcaGates.map((g) => (
+          <OrcaGateCard key={g.id} gate={g} />
+        ))}
       </div>
 
       <section aria-label="决策门" className="mt-5">
@@ -2985,7 +3154,7 @@ function DecisionPage({
             <span className="font-normal tabular-nums text-[var(--faint)]">{stalled.length}</span>
           </h3>
           <p className="mt-0.5 text-[13px] text-[var(--dim)]">
-            记着在做、但超过半小时没动静的，按可能卡住算，不冒充正在做。
+            记着在做、但超过 10 分钟没动静的，按可能卡住算；超 30 分钟是旧记录，不冒充正在做。
           </p>
           <div className="mt-1 divide-y divide-[var(--border)]">{stalled.map((t) => row(t))}</div>
         </section>
@@ -3120,8 +3289,9 @@ function DecisionOptionCard({
   onOpen: (t: Task) => void;
 }) {
   const { displayName } = usePrefsCtx();
+  const { justDecided } = useDecisionsCtx();
   const [sending, setSending] = useState("");
-  const [sent, setSent] = useState("");
+  const [sent, setSent] = useState(justDecided[t.id] ?? "");
   const [undoing, setUndoing] = useState(false);
   const [error, setError] = useState("");
   const [showDetail, setShowDetail] = useState(false);
@@ -3595,14 +3765,32 @@ function OrcaTaskCard({ t }: { t: OrcaTask }) {
   );
 }
 
-function OrcaGateCard({
-  gate,
-  onChoose,
-}: {
-  gate: OrcaGate;
-  onChoose: (text: string) => void;
-}) {
-  const [sent, setSent] = useState("");
+function OrcaGateCard({ gate }: { gate: OrcaGate }) {
+  const { hidden, justDecided, decide, undo } = useDecisionsCtx();
+  const key = orcaDecisionKey(gate.id);
+  const [sending, setSending] = useState("");
+  const [error, setError] = useState("");
+  const chosen = justDecided[key] ?? "";
+  if (!chosen && orcaGateDecided(gate, hidden)) return null;
+  const choose = async (option: string) => {
+    if (sending || chosen) return;
+    setSending(option);
+    setError("");
+    try {
+      await decide({
+        key,
+        title: gate.question.slice(0, 200),
+        option,
+        messageText: `【Orca 等我定的事】${gate.question} 我的决定：${option}`,
+      });
+    } catch (e) {
+      setError(
+        `没存上：${e instanceof Error ? e.message : "网络或服务异常"}。卡还在，再点一次。`,
+      );
+    } finally {
+      setSending("");
+    }
+  };
   return (
     <div className="obs-item rounded-[24px] bg-[var(--surface)] ring-1 ring-[var(--accent)] px-4 py-3">
       <p className="text-[15px] font-semibold text-[var(--text)]">
@@ -3611,10 +3799,19 @@ function OrcaGateCard({
       <div className="mt-1.5">
         <ExpandableText text={gate.question} />
       </div>
-      {sent ? (
-        <p className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3.5 text-[15px] font-medium text-[var(--text)]">
-          已发给总指挥：{sent}。他会带回 Orca 处理。
-        </p>
+      {chosen ? (
+        <DecidedRow
+          option={chosen}
+          onUndo={() =>
+            undo({
+              key,
+              altKeys: [orcaAltKey(gate.question)],
+              title: gate.question.slice(0, 200),
+              option: chosen,
+              messageText: `【Orca 等我定的事】${gate.question} 刚才点的「${chosen}」作废，我撤销了，等我重新定。`,
+            })
+          }
+        />
       ) : (
         <div className="mt-3 space-y-2">
           {(gate.options.length > 0 ? gate.options : ["就按这个做", "先别做"]).map(
@@ -3623,19 +3820,388 @@ function OrcaGateCard({
                 key={option}
                 type="button"
                 aria-label={`决定：${option}`}
-                onClick={() => {
-                  onChoose(`【Orca 等我定的事】${gate.question} 我的决定：${option}`);
-                  setSent(option);
-                }}
-                className="flex min-h-[52px] w-full items-center rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-left text-base font-medium text-[var(--text)]"
+                disabled={!!sending}
+                onClick={() => void choose(option)}
+                className="flex min-h-[52px] w-full items-center rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-left text-base font-medium text-[var(--text)] disabled:opacity-60"
               >
-                {option}
+                {sending === option ? `${option}（保存中…）` : option}
               </button>
             ),
           )}
         </div>
       )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
     </div>
+  );
+}
+
+// ---------- sessions-live / cost-live 真数据上屏 ----------
+// 直读 orca-trial/sessions-live.json 与 cost-live.json（服务端合并
+// 进快照）。没读到就明说还没读到，不显假数；数据时刻常显，超 30
+// 分钟明标已过期。编号（sessionId 等）服务端已丢弃，不露给绽。
+const SESSION_AGENT_LABEL: Record<string, string> = {
+  "claude-code": "Claude Code",
+  qoder: "Qoder",
+  "qoder-cn": "Qoder CN",
+  codex: "Codex",
+  opencode: "OpenCode",
+  zcode: "ZCode",
+};
+const sessionAgentLabel = (a: string) => SESSION_AGENT_LABEL[a] ?? a;
+const sessionStateLabel = (s: string) =>
+  s === "running"
+    ? "在干"
+    : s === "waiting"
+      ? "等你"
+      : s === "idle"
+        ? "闲着"
+        : s === "error"
+          ? "出错了"
+          : s || "状态未记录";
+
+function LiveFreshLine({ iso, label }: { iso: string; label: string }) {
+  const now = useNow(30000);
+  const ms = parseTime(iso);
+  if (ms === null)
+    return (
+      <p className="text-[13px] leading-5 text-[var(--dim)]">
+        {label}时刻未记录
+      </p>
+    );
+  const age = now - ms;
+  return (
+    <p className="text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+      {label} {clockText(iso)} · {ageText(age)}
+      {age > 30 * 60 * 1000 ? " · 已过期，下面的数可能不准" : ""}
+    </p>
+  );
+}
+
+// 谁在干页顶部：会话实时态真汇总 + 一行一条会话。在干/等你/出错
+// 置顶，闲着的折叠靠后，点开才看。
+function SessionsLiveCard({ snap }: { snap: Snapshot }) {
+  const live = snap.sessionsLive;
+  const [showIdle, setShowIdle] = useState(false);
+  if (!live.generatedAt) {
+    return (
+      <section aria-label="会话实时态" className="grp px-5 py-4">
+        <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
+          会话实时态还没读到
+        </p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          sessions-live.json 还没接上或读不到，下面的人数是按活动记录算的。
+        </p>
+      </section>
+    );
+  }
+  const active = live.sessions.filter((s) => s.state !== "idle");
+  const idle = live.sessions.filter((s) => s.state === "idle");
+  const row = (s: Snapshot["sessionsLive"]["sessions"][number], i: number) => (
+    <li
+      key={`${s.agent}-${s.title}-${i}`}
+      className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1.5 text-[14px] leading-5"
+    >
+      <span className="shrink-0 font-semibold text-[var(--text)]">
+        {sessionAgentLabel(s.agent)}
+      </span>
+      <span className="min-w-0 flex-1 text-[var(--text)]">
+        {s.title || "（没标题）"}
+        {s.model ? (
+          <span className="text-[var(--dim)]"> · {s.model}</span>
+        ) : null}
+      </span>
+      <span
+        className={
+          s.state === "running"
+            ? "shrink-0 font-semibold text-[var(--green)]"
+            : s.state === "waiting"
+              ? "shrink-0 font-semibold text-[var(--amber)]"
+              : s.state === "error"
+                ? "shrink-0 font-semibold text-[var(--red)]"
+                : "shrink-0 text-[var(--dim)]"
+        }
+      >
+        {sessionStateLabel(s.state)}
+      </span>
+      {s.lastActivityAt && (
+        <span className="shrink-0 tabular-nums text-[12px] text-[var(--dim)]">
+          {listTimeLabel(s.lastActivityAt)}
+        </span>
+      )}
+    </li>
+  );
+  return (
+    <section aria-label="会话实时态" className="grp px-5 py-4">
+      <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
+        {live.counts.sessions} 个会话 · {live.counts.running} 在干 ·{" "}
+        {live.counts.waiting} 等你
+      </p>
+      {live.byAgent.length > 0 && (
+        <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+          {live.byAgent.map((b) => (
+            <span key={b.agent}>
+              {sessionAgentLabel(b.agent)} {b.count}
+            </span>
+          ))}
+        </p>
+      )}
+      <div className="mt-1">
+        <LiveFreshLine iso={live.generatedAt} label="会话数据" />
+      </div>
+      {active.length > 0 && (
+        <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+          {active.map(row)}
+        </ul>
+      )}
+      {idle.length > 0 && (
+        <>
+          <button
+            type="button"
+            aria-expanded={showIdle}
+            aria-label={
+              showIdle
+                ? "收起闲着的会话"
+                : `展开闲着的 ${idle.length} 个会话`
+            }
+            onClick={() => setShowIdle((v) => !v)}
+            className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-medium text-[var(--accent)]"
+          >
+            {showIdle ? "收起闲着的" : `闲着的 ${idle.length} 个，展开看`}
+          </button>
+          {showIdle && (
+            <ul className="grp-divide border-t border-[var(--border)]">
+              {idle.map(row)}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// 待我定：sessions-live 的 waitingForYou。非空逐条显 pending 内容；
+// 空就明说会话那边没有等你的（带数据时刻）。没读到不显，免得误报。
+function SessionsWaitingCard({ snap }: { snap: Snapshot }) {
+  const live = snap.sessionsLive;
+  if (!live.generatedAt) return null;
+  if (live.waitingForYou.length === 0) {
+    return (
+      <p className="px-1 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
+        会话那边没有等你的（会话数据 {clockText(live.generatedAt)}）。
+      </p>
+    );
+  }
+  return (
+    <section aria-label="会话等你处理" className="grp px-5 py-4">
+      <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
+        {live.waitingForYou.length} 个会话等你处理
+      </p>
+      <div className="mt-1">
+        <LiveFreshLine iso={live.generatedAt} label="会话数据" />
+      </div>
+      <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+        {live.waitingForYou.map((w, i) => (
+          <li key={`${w.agent}-${w.title}-${i}`} className="py-2.5">
+            <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
+              {w.agent && (
+                <span className="shrink-0 font-semibold text-[var(--text)]">
+                  {sessionAgentLabel(w.agent)}
+                </span>
+              )}
+              {w.title && (
+                <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
+                  {w.title}
+                </span>
+              )}
+            </p>
+            {w.text && (
+              <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">
+                {w.text}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// 费用页：cost-live 按人真口径。真账有数按人列金额；真账为空如实
+// 说按人费用还没账 + verdict 人话 + 活动量（明标活动量不等于
+// 费用），不把活动量算成钱、不显假 0 元。
+function CostLiveCard({ snap }: { snap: Snapshot }) {
+  const live = snap.costLive;
+  if (!live.generatedAt) {
+    return (
+      <section aria-label="按人费用" className="grp px-5 py-4">
+        <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">
+          按人费用还没读到
+        </h3>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          cost-live.json 还没接上或读不到，下面是按模型算的账。
+        </p>
+      </section>
+    );
+  }
+  const topActivity = live.activity.byPerson.slice(0, 8);
+  return (
+    <section aria-label="按人费用" className="grp px-5 py-4">
+      <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">
+        {live.byPerson.length > 0 ? "按人费用（真账）" : "按人费用还没账"}
+      </h3>
+      <div className="mt-1">
+        <LiveFreshLine iso={live.generatedAt} label="费用数据" />
+      </div>
+      {live.byPerson.length > 0 ? (
+        <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+          {live.byPerson.map((p) => (
+            <li
+              key={p.name}
+              className="flex items-baseline gap-x-2 py-2 text-[15px] leading-6"
+            >
+              <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
+                {p.name}
+              </span>
+              <span className="shrink-0 tabular-nums text-[var(--text)]">
+                ${p.usd.toFixed(2)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <>
+          {live.verdict && (
+            <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+              {live.verdict}
+            </p>
+          )}
+          <p className="mt-1 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+            真账 {live.ledgerRows} 行 · 活动量共 {live.activity.totalMessages}{" "}
+            条消息（活动量不等于费用，不拿它算钱）
+          </p>
+          {topActivity.length > 0 && (
+            <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+              {topActivity.map((p) => (
+                <li
+                  key={p.name}
+                  className="flex items-baseline gap-x-2 py-2 text-[15px] leading-6"
+                >
+                  <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
+                    {p.name}
+                  </span>
+                  <span className="shrink-0 tabular-nums text-[var(--dim)]">
+                    {p.messages} 条消息
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// Orca 状态卡（谁在干/任务页首屏）：六线真派活一行一线，中文名 +
+// 状态 + 完成时刻，标读取时刻，过期明标。编号不露。
+function OrcaStatusCard({ snap }: { snap: Snapshot }) {
+  const now = useNow(30000);
+  const orca = snap.orca;
+  if (!orca.connected) return null;
+  // 六线优先用 orca-live.json 的 sixLines 原样（名字/状态/完成时刻
+  // 都是文件里的真值）；文件没读到才退回按任务推导。
+  const liveRows = orca.sixLines.map((l) => ({
+    id: l.line || l.name,
+    name: l.name || l.line,
+    done: l.status === "completed" || l.status === "succeeded",
+    status: orcaStatusLabel(l.status),
+    at: l.completedAt,
+  }));
+  const rows = liveRows.length > 0 ? liveRows : LINES.map((line) => {
+    const lineTasks = orca.tasks.filter((t) => t.line === line.id);
+    const done = lineTasks
+      .filter((t) => t.status === "completed" || t.status === "succeeded")
+      .sort(
+        (a, b) =>
+          (parseTime(b.completedAt) ?? 0) - (parseTime(a.completedAt) ?? 0),
+      )[0];
+    const latest = done ?? lineTasks[0];
+    return {
+      id: line.id,
+      name: latest?.lineName || line.name,
+      done: !!done,
+      status: latest ? orcaStatusLabel(latest.status) : "还没派过活",
+      at: done?.completedAt ?? "",
+    };
+  });
+  const doneCount = rows.filter((r) => r.done).length;
+  // 卡上的时刻/服务状态以 orca-live.json 为准（liveReadAt /
+  // liveServerRunning），文件没读到才退回直读记录。
+  const cardReadAt = orca.liveReadAt || orca.readAt;
+  const cardServerRunning = orca.liveServerRunning ?? orca.serverRunning;
+  const readMs = parseTime(cardReadAt);
+  const stale = readMs !== null && now - readMs > 30 * 60 * 1000;
+  const serverText =
+    cardServerRunning === true
+      ? "服务在跑"
+      : cardServerRunning === false
+        ? "服务没在跑，按需启停"
+        : "服务状态未记录";
+  const headline =
+    doneCount === rows.length
+      ? `Orca 六线真派活全通 · ${serverText}`
+      : `Orca 六线真派活 ${doneCount}/${rows.length} 已完成 · ${serverText}`;
+  const timeText = (iso: string) => {
+    const ms = parseTime(iso);
+    if (ms === null) return "";
+    return new Date(ms).toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  };
+  return (
+    <section aria-label="Orca 状态" className="grp px-5 py-4">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span
+          aria-hidden="true"
+          className={`h-2.5 w-2.5 shrink-0 rounded-full ${cardServerRunning ? "bg-[var(--green)] live-dot" : "bg-[var(--faint)]"}`}
+        />
+        <span className="text-[16px] font-semibold leading-6 text-[var(--text)]">
+          {headline}
+        </span>
+      </p>
+      <ul className="mt-2 space-y-1">
+        {rows.map((r) => (
+          <li
+            key={r.id}
+            className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6"
+          >
+            <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
+              {r.name}
+            </span>
+            <span className={r.done ? "text-[var(--green)]" : "text-[var(--dim)]"}>
+              {r.done ? "已完成" : r.status}
+            </span>
+            {r.at && (
+              <span className="tabular-nums text-[var(--dim)]">{timeText(r.at)}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+        {readMs !== null
+          ? `Orca 数据读于 ${clockText(cardReadAt)} · ${ageText(now - readMs)}${stale ? " · 已过期，下面的状态可能不准" : ""}`
+          : "Orca 数据读取时刻未记录"}
+        {orca.runCount >= 0 ? ` · ${orca.runCount} 个 Run` : ""}
+        {orca.messageCount >= 0 ? ` · ${orca.messageCount} 条往来` : ""}
+      </p>
+    </section>
   );
 }
 
@@ -3655,7 +4221,7 @@ const LINES: {
 }[] = [
   {
     id: "zhongzhong",
-    name: "种种主线",
+    name: "示例主线",
     desc: "游戏本体",
     gitKey: "zhongzhong-copy",
     gitNote: "工作副本还不是 git 仓，建仓前按制度用文件租约加备份，建仓后再迁 Orca 的单独工作间。",
@@ -3902,8 +4468,11 @@ function OrcaFeaturesSection({
   snap: Snapshot;
   onCompose: (text: string) => void;
 }) {
+  const { hidden: decidedHidden } = useDecisionsCtx();
   const orca = snap.orca;
-  const openGates = orca.gates.filter((g) => g.status !== "resolved").length;
+  const openGates = orca.gates.filter(
+    (g) => g.status !== "resolved" && !orcaGateDecided(g, decidedHidden),
+  ).length;
   const gitWorktrees = snap.git.repos.flatMap((r) =>
     r.worktrees.map((w) => ({ repo: r.name, ...w })),
   );
@@ -4106,7 +4675,7 @@ function OrcaFeaturesSection({
             />
             <DetailLine
               label="卡住怎么算"
-              value="标着在做但 30 分钟没真实动静的，改标可能卡住，不算在跑"
+              value="10 分钟内有活动才算在干；10–30 分钟标可能卡住；超 30 分钟是已停/旧记录，不算在干"
             />
           </div>
         </FoldRow>
@@ -4391,6 +4960,100 @@ const newRoomMsgId = () =>
     ? crypto.randomUUID()
     : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+// 群行统一（2026-12-14 绽令）：聊天页与谁在干页共用同一组件、同一
+// 数据口径——成员拼图头像、群名(人数)、最后一句（说话人：内容）、
+// 同一时间、在线绿点。最后一句取群聊真消息与成员最新活动里更新的
+// 那个，两页必然一致，不再一页真消息一页暂无消息。
+function groupPreview(
+  members: Bot[],
+  room: RoomListItem | undefined,
+  displayName: (name: string) => string,
+): { text: string; at: string } {
+  const latest = [...members]
+    .filter((b) => b.last)
+    .sort((x, y) => (parseTime(y.last) ?? 0) - (parseTime(x.last) ?? 0))[0];
+  const botText = latest
+    ? cleanRecordText(latest.latest || latest.task || latest.thinking || "") ||
+      (latest.stale ? "可能卡住了，很久没动静" : "")
+    : "";
+  const roomText = room?.lastText
+    ? `${room.lastFromCn ? `${room.lastFromCn}：` : ""}${cleanRecordText(room.lastText)}`
+    : "";
+  const botAt = latest && botText ? (parseTime(latest.last) ?? 0) : 0;
+  const roomAt = roomText ? (parseTime(room?.lastAt ?? "") ?? 0) : 0;
+  if (roomText && roomAt >= botAt) return { text: roomText, at: room?.lastAt ?? "" };
+  if (latest && botText)
+    return { text: `${displayName(latest.name)}：${botText}`, at: latest.last };
+  const running = members.filter((b) => b.running).length;
+  return {
+    text: running > 0 ? `${running} 人在干活` : "还没人说话",
+    at: latest?.last ?? room?.lastAt ?? "",
+  };
+}
+function GroupRow({
+  title,
+  count,
+  faces,
+  running,
+  preview,
+  at,
+  unreplied,
+  onOpen,
+  expand,
+}: {
+  title: string;
+  count: number;
+  faces: string[];
+  running: boolean;
+  preview: string;
+  at: string;
+  unreplied: number;
+  onOpen: () => void;
+  expand?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center">
+      <button
+        type="button"
+        aria-label={`打开群聊 ${title}`}
+        onClick={onOpen}
+        className="row-btn group-row min-w-0 flex-1"
+      >
+        <span aria-hidden="true" className="group-face">
+          {faces.slice(0, 4).map((name) => (
+            <Avatar key={name} name={name} size={22} />
+          ))}
+          {running && <span className="group-live" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className="one-line min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">
+              {title}
+              <span className="ml-1 font-normal text-[var(--faint)]">({count})</span>
+            </span>
+            {at && (
+              <span className="shrink-0 text-[12px] tabular-nums text-[var(--faint)]">
+                {listTimeLabel(at)}
+              </span>
+            )}
+          </span>
+          <span className="flex items-center gap-2">
+            <span className="one-line min-w-0 flex-1 text-[14px] leading-5 text-[var(--dim)]">
+              {preview}
+            </span>
+            {unreplied > 0 && (
+              <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-[var(--bubble-me)] px-1.5 text-[11px] font-semibold tabular-nums text-white">
+                {unreplied}
+              </span>
+            )}
+          </span>
+        </span>
+      </button>
+      {expand}
+    </div>
+  );
+}
+
 function ChatListSection({
   bots,
   chief,
@@ -4413,7 +5076,6 @@ function ChatListSection({
   const { displayName } = usePrefsCtx();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
-  const [openClusters, setOpenClusters] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [groupTitle, setGroupTitle] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -4466,13 +5128,6 @@ function ChatListSection({
         .join("、") + (members.length > 3 ? "等人的群" : "的群");
     createGroup.mutate({ title, members });
   };
-  const toggleCluster = (fn: string) =>
-    setOpenClusters((prev) => {
-      const next = new Set(prev);
-      if (next.has(fn)) next.delete(fn);
-      else next.add(fn);
-      return next;
-    });
   // List规范（照绽参照）：52 头像、17 名字、14 最后一句、右上短时间，
   // 大留白，一行只说名字和最后一句，平台/模型不进列表。
   const personRow = (b: Bot) => {
@@ -4523,62 +5178,6 @@ function ChatListSection({
       </button>
     );
   };
-  const groupTile = (
-    <span
-      aria-hidden="true"
-      className="grid h-[56px] w-[56px] shrink-0 place-items-center rounded-[18px] bg-[var(--surface-alt)] text-[var(--accent)]"
-    >
-      <Icon d={ICON.users} size={26} />
-    </span>
-  );
-  const groupRow = (args: {
-    key: string;
-    title: string;
-    count: number;
-    running?: number;
-    lastText: string;
-    lastAt: string;
-    unreplied: number;
-    onOpen: () => void;
-    expand?: ReactNode;
-  }) => (
-    <div key={args.key} className="flex items-center">
-      <button
-        type="button"
-        aria-label={`打开群聊 ${args.title}`}
-        onClick={args.onOpen}
-        className="flex min-h-[72px] min-w-0 flex-1 items-center gap-4 rounded-[24px] px-3 py-3.5 text-left hover:bg-[var(--surface-alt)]"
-      >
-        {groupTile}
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className="one-line min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">
-              {args.title}
-              <span className="ml-1.5 text-[13px] font-normal text-[var(--faint)]">
-                {args.count} 人
-              </span>
-            </span>
-            {args.lastAt && (
-              <span className="shrink-0 text-[12px] leading-4 tabular-nums text-[var(--chat-meta)]">
-                {listTimeLabel(args.lastAt)}
-              </span>
-            )}
-          </span>
-          <span className="mt-0.5 flex items-center gap-2">
-            <span className="one-line min-w-0 flex-1 text-[14px] leading-5 text-[var(--dim)]">
-              {args.lastText || (args.running ? `${args.running} 人在干活` : "暂无消息")}
-            </span>
-            {args.unreplied > 0 && (
-              <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-[var(--bubble-me)] px-1.5 text-[11px] font-semibold tabular-nums text-white">
-                {args.unreplied}
-              </span>
-            )}
-          </span>
-        </span>
-      </button>
-      {args.expand}
-    </div>
-  );
   return (
     <section aria-label="聊天列表" className="space-y-2">
       <div className="flex items-center gap-2">
@@ -4712,57 +5311,52 @@ function ChatListSection({
             </button>
           )}
           {[
-            ...customRooms.map((r) => ({
-              key: r.id,
-              at: parseTime(r.lastAt) ?? 0,
-              node: groupRow({
+            ...customRooms.map((r) => {
+              const memberBots = r.members
+                .map((m) => bots.find((b) => b.name === m.key))
+                .filter((b): b is Bot => !!b);
+              const pv = groupPreview(memberBots, r, displayName);
+              return {
                 key: r.id,
-                title: r.title,
-                count: r.members.length,
-                lastText: r.lastText ? cleanRecordText(r.lastText) : "",
-                lastAt: r.lastAt,
-                unreplied: r.unreplied,
-                onOpen: () =>
-                  onOpenRoom({ id: r.id, kind: "custom", title: r.title, members: r.members }),
-              }),
-            })),
+                at: parseTime(pv.at) ?? 0,
+                node: (
+                  <GroupRow
+                    key={r.id}
+                    title={r.title}
+                    count={r.members.length}
+                    faces={r.members.map((m) => m.key)}
+                    running={memberBots.some((b) => b.running)}
+                    preview={pv.text}
+                    at={pv.at}
+                    unreplied={r.unreplied}
+                    onOpen={() =>
+                      onOpenRoom({ id: r.id, kind: "custom", title: r.title, members: r.members })
+                    }
+                  />
+                ),
+              };
+            }),
             ...clusters.map((c) => {
               const room = roomById.get(`cluster:${c.fn}`);
-              const running = c.bots.filter((b) => b.running).length;
-              const open = openClusters.has(c.fn);
+              const pv = groupPreview(c.bots, room, displayName);
               return {
                 key: c.fn,
-                at: parseTime(room?.lastAt ?? "") ?? 0,
+                at: parseTime(pv.at) ?? 0,
                 node: (
                   <div key={c.fn}>
-                    {groupRow({
-                      key: c.fn,
-                      title: `${fnLabel(c.fn)}群`,
-                      count: c.bots.filter((b) => b.name !== chief?.name).length,
-                      running,
-                      lastText: room?.lastText ? cleanRecordText(room.lastText) : "",
-                      lastAt: room?.lastAt ?? "",
-                      unreplied: room?.unreplied ?? 0,
-                      onOpen: () => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName)),
-                      expand: (
-                        <button
-                          type="button"
-                          aria-expanded={open}
-                          aria-label={`${open ? "收起" : "展开"}${fnLabel(c.fn)}的人单聊`}
-                          onClick={() => toggleCluster(c.fn)}
-                          className="mr-2 grid h-11 w-10 shrink-0 place-items-center rounded-full text-[var(--faint)]"
-                        >
-                          <span aria-hidden="true" className={`chevron ${open ? "open" : ""}`}>
-                            ▾
-                          </span>
-                        </button>
-                      ),
-                    })}
-                    {open && (
-                      <div className="divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-alt)]/50">
-                        {c.bots.filter((b) => b.name !== chief?.name).map(personRow)}
-                      </div>
-                    )}
+                    <GroupRow
+                      title={`${fnLabel(c.fn)}群`}
+                      count={
+                        c.bots.length -
+                        (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
+                      }
+                      faces={c.bots.map((b) => b.name)}
+                      running={c.bots.some((b) => b.running)}
+                      preview={pv.text}
+                      at={pv.at}
+                      unreplied={room?.unreplied ?? 0}
+                      onOpen={() => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName))}
+                    />
                   </div>
                 ),
               };
@@ -5138,6 +5732,7 @@ function RoomView({
             status: "pending" as const,
             error: "",
             createdAt: nowIso,
+            updatedAt: nowIso,
             replyMode,
             queueStatus: "queued" as const,
             queueTo: "",
@@ -5171,7 +5766,7 @@ function RoomView({
   const retryQueue = useMutation({
     mutationFn: async (messageId: string) => {
       const entries = (queueQ.data?.entries ?? []).filter(
-        (e) => e.roomMessageId === messageId && e.status === "failed",
+        (e) => e.roomMessageId === messageId && e.status !== "delivered",
       );
       for (const e of entries) await api.retryQueue({ id: e.id });
       return entries.length;
@@ -5795,26 +6390,40 @@ function RoomView({
                             {m.status === "replied"
                               ? "已读"
                               : m.status === "delivered"
-                                ? "已落盘，未确认"
+                                ? "已送到，等回复"
                                 : "发送中…"}
                             {m.queueStatus === "queued"
                               ? ` · 已入队${m.queueTo ? `（给${m.queueTo}）` : ""}，等投递`
                               : m.queueStatus === "delivered"
-                                ? ` · 队列已落盘未确认${m.queueTo ? `（给${m.queueTo}）` : ""}`
+                                ? ` · 已投递${m.queueTo ? `到${m.queueTo}` : ""}`
                                 : m.queueStatus === "failed"
                                   ? ` · 队列投递失败${m.queueError ? `：${m.queueError}` : ""}`
                                   : ""}
                           </span>
                         )}
-                        {m.queueStatus === "failed" && (
+                        {m.status !== "failed" &&
+                          m.status !== "replied" &&
+                          waitedLong(m.updatedAt) && (
+                            <button
+                              type="button"
+                              aria-label="催一下回复这条消息"
+                              disabled={resend.isPending}
+                              onClick={() => resend.mutate(m.id)}
+                              className="flex min-h-[44px] items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text)] disabled:opacity-50"
+                            >
+                              催一下
+                            </button>
+                          )}
+                        {(m.queueStatus === "failed" ||
+                          (m.queueStatus === "queued" && waitedLong(m.updatedAt))) && (
                           <button
                             type="button"
-                            aria-label="重发队列这条"
+                            aria-label={m.queueStatus === "failed" ? "重发队列这条" : "催投递队列这条"}
                             disabled={retryQueue.isPending}
                             onClick={() => retryQueue.mutate(m.id)}
                             className="flex min-h-[44px] items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text)] disabled:opacity-50"
                           >
-                            队列重发
+                            {m.queueStatus === "failed" ? "队列重发" : "催投递"}
                           </button>
                         )}
                       </p>
@@ -5874,11 +6483,11 @@ function RoomView({
               key={e.id}
               className="mx-auto mt-4 w-fit max-w-[92%] rounded-full bg-[var(--bubble-other)] px-4 py-2 text-center text-[13px] leading-5 text-[var(--dim)]"
               role="status"
-              aria-label={`队列消息：${e.from}发给${e.to}，${e.status === "delivered" ? "已落盘，未确认" : e.status === "failed" ? "投递失败" : "已入队等投递"}`}
+              aria-label={`队列消息：${e.from}发给${e.to}，${e.status === "delivered" ? "已投递" : e.status === "failed" ? "投递失败" : "已入队等投递"}`}
             >
               队列 · {e.from} → {e.to}「{e.text}」·{" "}
               {e.status === "delivered"
-                ? "已落盘，未确认"
+                ? "已投递"
                 : e.status === "failed"
                   ? `投递失败${e.error ? `：${e.error}` : ""}`
                   : "已入队，等投递"}
@@ -6228,9 +6837,9 @@ function QueueStrip() {
       >
         <span className="shrink-0 text-[14px] font-semibold text-[var(--text)]">消息队列</span>
         <span className="one-line min-w-0 flex-1 text-[13px] tabular-nums text-[var(--dim)]">
-          已入队 {queueQ.data?.queued ?? 0} · 已落盘未确认 {queueQ.data?.delivered ?? 0}
+          已入队 {queueQ.data?.queued ?? 0} · 已投递 {queueQ.data?.delivered ?? 0}
           {(queueQ.data?.failed ?? 0) > 0 ? ` · 失败 ${queueQ.data?.failed}` : ""}
-          {head ? ` · ${head.from} → ${head.to}「${head.text}」${head.status === "delivered" ? "已落盘，未确认" : head.status === "failed" ? "投递失败" : "已入队"}` : ""}
+          {head ? ` · ${head.from} → ${head.to}「${head.text}」${head.status === "delivered" ? "已投递" : head.status === "failed" ? "投递失败" : "已入队"}` : ""}
         </span>
         <span aria-hidden="true" className={`chevron shrink-0 text-[var(--faint)] ${open ? "open" : ""}`}>▾</span>
       </button>
@@ -6250,17 +6859,18 @@ function QueueStrip() {
                     : "bg-[var(--accent)] text-[var(--on-accent)]"
               }`}
             >
-              {e.status === "delivered" ? "已落盘，未确认" : e.status === "failed" ? "投递失败" : "已入队"}
+              {e.status === "delivered" ? "已投递" : e.status === "failed" ? "投递失败" : "已入队"}
             </span>
-            {e.status === "failed" && (
+            {(e.status === "failed" ||
+              (e.status === "queued" && waitedLong(e.updatedAt))) && (
               <button
                 type="button"
-                aria-label={`重发队列消息给${e.to}`}
+                aria-label={e.status === "failed" ? `重发队列消息给${e.to}` : `催投递给${e.to}的队列消息`}
                 disabled={retry.isPending}
                 onClick={() => retry.mutate(e.id)}
                 className="flex min-h-[44px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-3 py-1 text-[13px] font-medium text-[var(--text)] disabled:opacity-50"
               >
-                重发
+                {e.status === "failed" ? "重发" : "催投递"}
               </button>
             )}
           </p>
@@ -6328,8 +6938,9 @@ function ChatHome({
 }) {
   const now = useNow(30000);
   const { displayName } = usePrefsCtx();
-  const { hidden: decidedHidden } = useDecisionsCtx();
-  const gates = openGates(snap.tasks, decidedHidden);
+  const { hidden: decidedHidden, cardHidden, decided } = useDecisionsCtx();
+  const gates = openGates(snap.tasks, cardHidden);
+  const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
   const running = snap.tasks.filter((t) => taskGroup(t, now) === "running");
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
@@ -6438,8 +7049,8 @@ function ChatHome({
         <button
           type="button"
           aria-label={
-            gates.length + infraWaiting(snap) > 0
-              ? `待我定：${gates.length + infraWaiting(snap)} 件事等你拍板`
+            waiting > 0
+              ? `待我定：${waiting} 件事等你拍板`
               : "待我定：现在没有等你拍板的事"
           }
           onClick={onGoDecision}
@@ -6451,15 +7062,15 @@ function ChatHome({
         >
           <span className="relative">
             <Icon d={ICON.gate} size={24} />
-            {gates.length + infraWaiting(snap) > 0 && (
+            {waiting > 0 && (
               <span className="absolute -right-3 -top-1.5 rounded-full bg-[var(--accent)] px-1.5 py-px text-[11px] font-semibold tabular-nums leading-4 text-[var(--on-accent)]">
-                {gates.length + infraWaiting(snap)}
+                {waiting}
               </span>
             )}
           </span>
           <span className="text-[17px] font-bold leading-6">待我定</span>
           <span className="one-line max-w-full text-[12px] leading-4 text-[var(--dim)]">
-            {gates.length + infraWaiting(snap) > 0 ? `${gates.length + infraWaiting(snap)} 件等你拍板` : "没有等你的事"}
+            {waiting > 0 ? `${waiting} 件等你拍板` : "没有等你的事"}
           </span>
         </button>
         <button
@@ -6589,8 +7200,8 @@ function ChatHome({
             onClick={onGoDecision}
             className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-medium text-[var(--text)]"
           >
-            {gates.length > 2
-              ? `看全部待我定的事（共 ${gates.length} 件）`
+            {waiting > 2
+              ? `看全部待我定的事（共 ${waiting} 件）`
               : "看全部待我定的事"}
           </button>
         </section>
@@ -6616,7 +7227,7 @@ function ChatHome({
             {snap.orca.gates
               .filter((g) => g.status !== "resolved")
               .map((g) => (
-                <OrcaGateCard key={g.id} gate={g} onChoose={onQuickAsk} />
+                <OrcaGateCard key={g.id} gate={g} />
               ))}
             {snap.orca.tasks.slice(0, 5).map((t) => (
               <OrcaTaskCard key={t.id} t={t} />
@@ -6785,9 +7396,32 @@ function ChatHome({
 }
 
 
-// 待我定共用口径：infra 里等绽定的待办数（与任务池拍板项相加）。
-function infraWaiting(snap: Snapshot): number {
-  return snap.infra.todos.filter((t) => t.dispatchTo === "等绽定").length;
+// 待我定共用口径：infra 里等绽定且还没定的待办数。
+function infraWaiting(snap: Snapshot, hidden: ReadonlySet<string>): number {
+  return snap.infra.todos.filter(
+    (t) => t.dispatchTo === "等绽定" && !hidden.has(infraDecisionKey(t.title)),
+  ).length;
+}
+
+// 待我定全站同一口径：任务拍板 + 等绽定待办 + 额度告警 + Orca 决策门，
+// 已定的全部扣掉。底栏/侧栏角标、待我定页首句、任务页汇总都用这个数，
+// 选一张少一张。
+function waitingDecisionCount(
+  snap: Snapshot,
+  hidden: ReadonlySet<string>,
+  decided: ReadonlyMap<string, DecisionEntry>,
+  now: number,
+): number {
+  return (
+    openGates(snap.tasks, hidden).length +
+    infraWaiting(snap, hidden) +
+    quotaAlertWindows(snap).filter((w) => !quotaWindowDecided(w, decided, now))
+      .length +
+    snap.orca.gates.filter(
+      (g) => g.status !== "resolved" && !orcaGateDecided(g, hidden),
+    ).length +
+    snap.sessionsLive.waitingForYou.length
+  );
 }
 
 // ---------- console-infra 真数据上屏 ----------
@@ -6817,6 +7451,7 @@ function InfraFresh({ snap }: { snap: Snapshot }) {
 // 任务页：待办像项目群里的一条条消息，带负责人和派活模型，
 // 免费可派明标，等绽定的不自动派。
 function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision: () => void }) {
+  const { hidden: decidedHidden, decided } = useDecisionsCtx();
   const todos = snap.infra.todos;
   if (todos.length === 0) return null;
   return (
@@ -6833,11 +7468,16 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
                   免费可派
                 </span>
               )}
-              {t.dispatchTo === "等绽定" && (
-                <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[12px] font-semibold text-[var(--dim)]">
-                  等你定，不自动派
-                </span>
-              )}
+              {t.dispatchTo === "等绽定" &&
+                (decidedHidden.has(infraDecisionKey(t.title)) ? (
+                  <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent)]">
+                    已定：{decided.get(infraDecisionKey(t.title))?.option ?? ""}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[12px] font-semibold text-[var(--dim)]">
+                    等你定，不自动派
+                  </span>
+                ))}
             </p>
             <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">
               {t.owner}负责
@@ -6854,7 +7494,8 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
                 没派更贵的：{t.filtered.join("、")}
               </p>
             )}
-            {t.dispatchTo === "等绽定" && (
+            {t.dispatchTo === "等绽定" &&
+              !decidedHidden.has(infraDecisionKey(t.title)) && (
               <button
                 type="button"
                 aria-label={`去待我定处理${t.title}`}
@@ -6876,55 +7517,89 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
   );
 }
 
-// 待我定：等绽定的待办一条会话只问一个决定，选完变你的赭石气泡。
-function InfraDecisionCard({
-  snap,
-  onQuickAsk,
-}: {
-  snap: Snapshot;
-  onQuickAsk: (text: string) => void;
-}) {
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  const waiting = snap.infra.todos.filter((t) => t.dispatchTo === "等绽定");
+// 待我定：等绽定的待办一条会话只问一个决定。选择服务端落盘
+// （key = infra:标题），选完卡消失，回来/刷新/刷快照都不复活。
+function InfraDecisionCard({ snap }: { snap: Snapshot }) {
+  const { cardHidden } = useDecisionsCtx();
+  const waiting = snap.infra.todos.filter(
+    (t) =>
+      t.dispatchTo === "等绽定" && !cardHidden.has(infraDecisionKey(t.title)),
+  );
   if (waiting.length === 0) return null;
   return (
     <>
-      {waiting.map((t) => {
-        const choice = picked[t.title];
-        return (
-          <section key={t.title} aria-label={`等你定：${t.title}`} className="grp px-5 py-4">
-            <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">{t.title}</p>
-            <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-              这件等你定，不自动派。你定了才动。
-            </p>
-            {choice ? (
-              <div className="mt-3 flex justify-end">
-                <p className="max-w-[70%] rounded-[20px] bg-[var(--bubble-me)] px-4 py-2.5 text-[15px] leading-6 text-[var(--on-bubble-me)]">
-                  {choice}
-                </p>
-              </div>
-            ) : (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {["我验完了，没问题", "先放着，等我叫", "让总指挥先自查一遍"].map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    aria-label={`${t.title}：${opt}`}
-                    onClick={() => {
-                      setPicked((prev) => ({ ...prev, [t.title]: opt }));
-                      onQuickAsk(`「${t.title}」我定了：${opt}。按这个办。`);
-                    }}
-                    className="flex min-h-[48px] items-center rounded-full bg-[var(--accent-soft)] px-4 py-2 text-[15px] font-medium text-[var(--accent)]"
-                  >
-                    {opt}
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        );
-      })}
+      {waiting.map((t) => (
+        <InfraDecisionItem key={t.title} title={t.title} />
+      ))}
     </>
+  );
+}
+
+function InfraDecisionItem({ title }: { title: string }) {
+  const { justDecided, decide, undo } = useDecisionsCtx();
+  const key = infraDecisionKey(title);
+  const [sending, setSending] = useState("");
+  const [error, setError] = useState("");
+  const chosen = justDecided[key] ?? "";
+  const choose = async (opt: string) => {
+    if (sending || chosen) return;
+    setSending(opt);
+    setError("");
+    try {
+      await decide({
+        key,
+        title,
+        option: opt,
+        messageText: `「${title}」我定了：${opt}。按这个办。`,
+      });
+    } catch (e) {
+      setError(
+        `没存上：${e instanceof Error ? e.message : "网络或服务异常"}。卡还在，再点一次。`,
+      );
+    } finally {
+      setSending("");
+    }
+  };
+  return (
+    <section aria-label={`等你定：${title}`} className="grp px-5 py-4">
+      <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">{title}</p>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+        这件等你定，不自动派。你定了才动。
+      </p>
+      {chosen ? (
+        <DecidedRow
+          option={chosen}
+          onUndo={() =>
+            undo({
+              key,
+              title,
+              option: chosen,
+              messageText: `「${title}」刚才点的「${chosen}」作废，我撤销了，等我重新定。`,
+            })
+          }
+        />
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {["我验完了，没问题", "先放着，等我叫", "让总指挥先自查一遍"].map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              aria-label={`${title}：${opt}`}
+              disabled={!!sending}
+              onClick={() => void choose(opt)}
+              className="flex min-h-[48px] items-center rounded-full bg-[var(--accent-soft)] px-4 py-2 text-[15px] font-medium text-[var(--accent)] disabled:opacity-60"
+            >
+              {sending === opt ? "保存中…" : opt}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -6999,7 +7674,6 @@ function MobileDecision({
   snap,
   chiefName,
   unreplied,
-  onQuickAsk,
   onChooseDecision,
   onUndoDecision,
   onWriteOwn,
@@ -7016,23 +7690,28 @@ function MobileDecision({
   onOpenTask: (t: Task) => void;
   onTalkTask: (t: Task) => void;
   onChiefInbox: () => void;
-  onQuickAsk: (text: string) => void;
 }) {
   const now = useNow(30000);
-  const { hidden: decidedHidden } = useDecisionsCtx();
-  const gates = openGates(snap.tasks, decidedHidden);
+  const { hidden: decidedHidden, cardHidden, decided } = useDecisionsCtx();
+  const gates = openGates(snap.tasks, cardHidden);
+  const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
+  const orcaGates = snap.orca.gates.filter((g) => g.status !== "resolved");
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
   return (
     <div className="space-y-5">
       <p className="page-lede">
-        {gates.length + infraWaiting(snap) > 0
-          ? `${gates.length + infraWaiting(snap)} 件等你定`
+        {waiting > 0
+          ? `${waiting} 件等你定`
           : "没有等你定的事"}
         {unreplied > 0 ? ` · ${unreplied} 条等回复` : ""}
       </p>
-      <InfraDecisionCard snap={snap} onQuickAsk={onQuickAsk} />
-      <QuotaAlertCards snap={snap} onQuickAsk={onQuickAsk} />
+      <SessionsWaitingCard snap={snap} />
+      <InfraDecisionCard snap={snap} />
+      <QuotaAlertCards snap={snap} />
+      {orcaGates.map((g) => (
+        <OrcaGateCard key={g.id} gate={g} />
+      ))}
       {gates.length > 0 && (
         <section aria-label="等你拍板" className="space-y-3">
           {gates.map((t) => (
@@ -7067,7 +7746,7 @@ function MobileDecision({
             可能卡住了（{stuck.length}）
           </h2>
           <p className="px-1 text-sm leading-6 text-[var(--dim)]">
-            记着在做、但超过半小时没动静的，我按可能卡住算，不冒充正在做。
+            记着在做、但超过 10 分钟没动静的，我按可能卡住算；超 30 分钟是旧记录，不冒充正在做。
           </p>
           <div className="grp grp-divide">
           {stuck.map((t) => (
@@ -7261,7 +7940,8 @@ function MobileTasks({
 }) {
   const now = useNow(30000);
   const { displayName } = usePrefsCtx();
-  const { hidden: decidedHidden } = useDecisionsCtx();
+  const { hidden: decidedHidden, decided } = useDecisionsCtx();
+  const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
   const [bucket, setBucket] = useState<TaskBucket | "all">("all");
   const [query, setQuery] = useState("");
   const [caps, setCaps] = useState<Record<string, number>>({});
@@ -7305,9 +7985,12 @@ function MobileTasks({
     <div>
       <p className="page-lede pb-3">
         做完 {countOf("done")}/{snap.tasks.length}
-        {countOf("gate") + infraWaiting(snap) > 0 ? ` · ${countOf("gate") + infraWaiting(snap)} 等你定` : ""}
+        {waiting > 0 ? ` · ${waiting} 等你定` : ""}
         {countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}
       </p>
+      <div className="pb-3">
+        <OrcaStatusCard snap={snap} />
+      </div>
       <InfraTodoSection snap={snap} onGoDecision={onGoDecision} />
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
         <input
@@ -7355,7 +8038,6 @@ function MobileTasks({
           <TaskDag
             snap={snap}
             now={now}
-            decidedHidden={decidedHidden}
             chiefName={chiefName}
             onChooseDecision={onChooseDecision}
             onUndoDecision={onUndoDecision}
@@ -7420,20 +8102,29 @@ function MobileTasks({
 }
 
 function MobileAgents({
+  snap,
   bots,
   chief,
   fnOrder,
   honors,
   tasks,
+  rooms,
+  dataMs,
+  now,
   onSingle,
   onOpenRoom,
   onOpenHonors,
 }: {
+  snap: Snapshot;
   bots: Bot[];
   chief: Bot | null;
   fnOrder: string[];
   honors: Map<string, HonorRow>;
   tasks: Task[];
+  rooms: RoomListItem[];
+  // 数据本身的更新时间（心跳/文件时间取新），不是页面读取时间。
+  dataMs: number | null;
+  now: number;
   onSingle: (bot: Bot) => void;
   onOpenRoom: (room: RoomRef) => void;
   onOpenHonors: () => void;
@@ -7442,12 +8133,14 @@ function MobileAgents({
   const [query, setQuery] = useState("");
   const [onlyRunning, setOnlyRunning] = useState(false);
   const [showAllStuck, setShowAllStuck] = useState(false);
-  // 首屏汇总口径：真在干 = running；可能卡住 = stale（标着在做但
-  // 30 分钟没真实动静）；等验收 = VERIFYING 任务的负责人数（件数另标）。
+  // 首屏汇总口径（与下面列表同一套三档，buildBots 算好）：10 分钟内
+  // 有活动 = 在干；10–30 分钟 = 可能卡住；超 30 分钟/没记录 = 已停，
+  // 不算在干。等验收 = VERIFYING 任务件数。
   const runningBots = bots.filter((b) => b.running);
   const stuckBots = bots
     .filter((b) => b.stale)
     .sort((a, b) => (parseTime(a.last) ?? 0) - (parseTime(b.last) ?? 0));
+  const stoppedBots = bots.filter((b) => b.stopped);
   const verifyingTasks = tasks.filter((t) => t.status === "VERIFYING");
   const shownStuck = showAllStuck ? stuckBots : stuckBots.slice(0, 8);
   // Member lists fold by default: first screen is one row per cluster
@@ -7461,8 +8154,10 @@ function MobileAgents({
     const line = b.running && b.task
       ? `正在干活：${cleanRecordText(b.task)}`
       : b.stale
-        ? "可能卡住了，很久没动静"
-        : b.latest || b.thinking
+        ? "可能卡住了，10 分钟以上没动静"
+        : b.stopped
+          ? "已停 · 旧记录，不算在干"
+          : b.latest || b.thinking
           ? cleanRecordText(b.latest || b.thinking)
           : `做${fnLabel(b.fn)}这块`;
     const h = honors.get(b.name);
@@ -7505,13 +8200,26 @@ function MobileAgents({
   const topHonor = [...honors.values()].sort((a, b) => b.total - a.total)[0];
   return (
     <div>
+      <div className="mb-3 space-y-3">
+        <SessionsLiveCard snap={snap} />
+        <OrcaStatusCard snap={snap} />
+      </div>
       {/* 首屏先给结论：几人在干、几人可能卡住、几人等验收；
           可能卡住的人紧跟置顶，一行一人，标最后活动时间。 */}
       <section aria-label="谁在干汇总" className="grp mb-3 px-4 py-3.5">
         <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
           {runningBots.length} 人在干
           {stuckBots.length > 0 ? ` · ${stuckBots.length} 人可能卡住` : ""}
+          {stoppedBots.length > 0 ? ` · ${stoppedBots.length} 人已停` : ""}
           {verifyingTasks.length > 0 ? ` · ${verifyingTasks.length} 件等验收` : ""}
+        </p>
+        <p
+          role="status"
+          className="mt-0.5 text-[13px] leading-5 tabular-nums text-[var(--dim)]"
+        >
+          {dataMs !== null
+            ? `数据更新 ${clockText(new Date(dataMs).toISOString())} · ${ageText(now - dataMs)} · 每 20 秒自动刷新`
+            : "数据更新时间未知 · 每 20 秒自动刷新"}
         </p>
         {stuckBots.length > 0 && (
           <div className="grp-divide mt-2 border-t border-[var(--border)]">
@@ -7624,29 +8332,22 @@ function MobileAgents({
         {q || onlyRunning
           ? clusters.flatMap((c) => c.bots).map(row)
           : clusters.map((c) => {
-          const running = c.bots.filter((b) => b.running).length;
-          const memberCount =
-            c.bots.length - (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0);
-          const latest = [...c.bots]
-            .filter((b) => b.last)
-            .sort((x, y) => (parseTime(y.last) ?? 0) - (parseTime(x.last) ?? 0))[0];
-          const latestText = latest
-            ? latest.stale
-              ? "可能卡住了，很久没动静"
-              : cleanRecordText(latest.latest || latest.task || latest.thinking || "")
-            : "";
-          const preview = latest && latestText
-            ? `${displayName(latest.name)}：${latestText}`
-            : running > 0
-              ? `${running} 人在干活`
-              : "还没人说话";
-          const faces = c.bots.slice(0, 4);
+          const room = rooms.find((r) => r.id === `cluster:${c.fn}`);
+          const pv = groupPreview(c.bots, room, displayName);
           return (
-            <button
+            <GroupRow
               key={c.fn}
-              type="button"
-              aria-label={`进${fnLabel(c.fn)}群聊`}
-              onClick={() =>
+              title={`${fnLabel(c.fn)}群`}
+              count={
+                c.bots.length -
+                (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
+              }
+              faces={c.bots.map((b) => b.name)}
+              running={c.bots.some((b) => b.running)}
+              preview={pv.text}
+              at={pv.at}
+              unreplied={room?.unreplied ?? 0}
+              onOpen={() =>
                 onOpenRoom(
                   clusterRoomRef(
                     c.fn,
@@ -7655,29 +8356,7 @@ function MobileAgents({
                   ),
                 )
               }
-              className="row-btn group-row"
-            >
-              <span aria-hidden="true" className="group-face">
-                {faces.map((b) => (
-                  <Avatar key={b.name} name={b.name} size={22} />
-                ))}
-                {running > 0 && <span className="group-live" />}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-baseline gap-2">
-                  <span className="one-line min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">
-                    {fnLabel(c.fn)}群
-                    <span className="ml-1 font-normal text-[var(--faint)]">({memberCount})</span>
-                  </span>
-                  {latest?.last && (
-                    <span className="shrink-0 text-[12px] tabular-nums text-[var(--faint)]">
-                      {listTimeLabel(latest.last)}
-                    </span>
-                  )}
-                </span>
-                <span className="one-line block text-[14px] leading-5 text-[var(--dim)]">{preview}</span>
-              </span>
-            </button>
+            />
           );
         })}
         {clusters.length === 0 && (
@@ -9075,7 +9754,7 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
             {...FIELDS.saveFeishu.groupName}
             type="text"
             aria-label="飞书群名"
-            placeholder="比如：种种工程群"
+            placeholder="比如：示例工程群"
             value={group}
             onChange={(e) => setGroupName(e.target.value)}
             className="mt-1 min-h-[52px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
@@ -9164,9 +9843,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Muse Spark",
     effort: "思考未记录",
     who: "小总（总指挥）",
-    status: "在用 · 总指挥调度、派活、汇总",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "订阅内额度还没接入自动刷新",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9178,10 +9857,10 @@ const PLATFORMS: PlatformInfo[] = [
     model: "GPT Plus · 6.3 Astra 优先，6.2 Terra 少用",
     effort: "思考按额度压低",
     who: "按需派 GPT 的活（名单里对上的人列在下面）",
-    status: "在用 · 曾撞 Plus 上限，6.3 已重置可用",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "Plus 剩余额度百分比未记录",
-    costUsed: "近 24 小时消耗未记录",
+    costNote: "占位壳未接额度数据",
+    costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
     costBarLabel: "额度待接入",
@@ -9189,16 +9868,16 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Claude Code",
     tier: "高端",
-    model: "Sonnet 5 主力（经 ys666 中转，0.125 倍分组）",
+    model: "Sonnet 5 主力",
     effort: "思考未记录",
     who: "审美与提示词把关（名单里对上的人列在下面）",
-    status: "在用 · 审美把关、提示词、EGI",
-    costBig: "$10.12",
-    costNote: "ys666 余额 · 2026-12-14 查账；12-13 一天花 $43.39",
-    costUsed: "Claude Code 12-13 花 $12.59，单日上限 $3",
-    costUpdated: "2026-12-14 核对",
+    status: "示例状态（接真数据后换成真实状态）",
+    costBig: "未记录",
+    costNote: "占位壳未接额度数据",
+    costUsed: "今日消耗未记录",
+    costUpdated: "待接入自动刷新",
     costBarPct: null,
-    costBarLabel: "总量未记录，进度待接入 · 红线：最多可用 60%",
+    costBarLabel: "额度待接入",
   },
   {
     name: "OpenCode",
@@ -9206,9 +9885,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Go 订阅 + 免费模型（DeepSeek V4.1 Flash / SubQ Savant 1.4 Free / Muse Ember 1.1 Free 等）",
     effort: "思考未记录",
     who: "免费模型小弟（名单里对上的人列在下面）",
-    status: "在用 · 免费共用每日额度，Go 共用池按 5 小时 / 周 / 月窗口",
-    costBig: "未公布",
-    costNote: "免费共用每日额度数量官方未公布；Go 共用池 5 小时 / 周 / 月窗口",
+    status: "示例状态（接真数据后换成真实状态）",
+    costBig: "未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9220,9 +9899,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "DeepSeek V4.1 Flash（经 OpenCode）",
     effort: "思考未记录",
     who: "暂无固定执行者 · 控制台聊天改造按需调用",
-    status: "在用 · 经 OpenCode 免费额度",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "跟 OpenCode 免费共用每日额度，单独剩多少未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9234,9 +9913,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Qwen / DeepSeek / GLM / Kimi 等常规模型，扣 Credits",
     effort: "思考未记录",
     who: "暂无固定执行者 · 杂活按需调用（免费额度）",
-    status: "在用 · 免费额度自己看着用",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "Credits 剩余未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9248,9 +9927,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Qwen / DeepSeek / GLM / Kimi 等常规模型，扣 Credits",
     effort: "思考未记录",
     who: "暂无固定执行者 · 杂活按需调用（CN 账号）",
-    status: "在用 · 升级价 Pro 59 元/月、Pro+ 169 元/月、Ultra 559 元/月，都没买",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "Credits 剩余未记录；升级价 Pro 59 / Pro+ 169 / Ultra 559 元每月，未买",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9262,9 +9941,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "GLM",
     effort: "思考未记录",
     who: "暂无固定执行者 · 7 天体验中，按需调用",
-    status: "CLI 通道故障待修 · 体验期内",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "7 天体验，剩余额度未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9273,12 +9952,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "MiniMax Code",
     tier: "中端",
-    model: "MiniMax-M4（mcode，国内站订阅）",
+    model: "MiniMax-M4",
     effort: "思考未记录",
     who: "暂无固定执行者 · 复核与杂活按需调用",
-    status: "在用 · 国内站订阅已登录",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "订阅内具体剩余额度未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9287,12 +9966,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "GLM API",
     tier: "中端",
-    model: "glm-5.3 直连",
+    model: "glm-5.3",
     effort: "思考未记录",
     who: "按需直连调用（名单里对上的人列在下面）",
-    status: "在用 · 密钥已存安全保管并实测通",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "订阅内具体剩余额度未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9301,12 +9980,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Gemini CLI",
     tier: "中端",
-    model: "Gemini（API Key）",
+    model: "Gemini",
     effort: "思考 high，不用 ultra",
     who: "暂无固定执行者 · 搜索与杂活按需调用",
-    status: "在用 · 额度还满，直接用到完",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "API Key 剩余额度未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9315,12 +9994,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Today",
     tier: "高端",
-    model: "Kimi K3.1 Pro（网页已登录）",
+    model: "Kimi K3.1 Pro",
     effort: "思考未记录",
     who: "暂无固定执行者 · 遇到难题时按需调用",
-    status: "在用 · 网页会话已登录，遇到难题直接用",
+    status: "示例状态（接真数据后换成真实状态）",
     costBig: "未记录",
-    costNote: "免费额度剩多少未记录",
+    costNote: "占位壳未接额度数据",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9332,13 +10011,13 @@ const PLATFORMS: PlatformInfo[] = [
     model: "编排层本身免费，成本在 Agent 额度",
     effort: "不适用（编排层）",
     who: "六条线路的执行层",
-    status: "按需启停 · 闲时不开，不常驻吃内存",
-    costBig: "免费",
-    costNote: "编排层本身不花钱，花的钱算在各 Agent 平台额度里",
-    costUsed: "本身零消耗",
-    costUpdated: "不用刷新",
+    status: "示例状态（接真数据后换成真实状态）",
+    costBig: "未记录",
+    costNote: "占位壳未接额度数据",
+    costUsed: "今日消耗未记录",
+    costUpdated: "待接入自动刷新",
     costBarPct: 0,
-    costBarLabel: "本身不占额度",
+    costBarLabel: "额度待接入",
   },
 ];
 
@@ -9528,10 +10207,10 @@ function VisionMap({
   const byId = new Map(branches.map((b) => [b.id, b]));
   const selTitle =
     selected === "centre"
-      ? "种种"
+      ? "示例项目"
       : (byId.get(selected)?.title ??
         branches.flatMap((b) => b.children).find((c) => c.id === selected)?.title ??
-        "种种");
+        "示例项目");
   const selDetail =
     selected === "centre"
       ? centreDetail
@@ -9663,7 +10342,7 @@ function VisionMap({
           ))}
           <button
             type="button"
-            aria-label="看节点详情：种种总愿景"
+            aria-label="看节点详情：示例总愿景"
             aria-pressed={selected === "centre"}
             onClick={() => pick("centre")}
             className="absolute z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-2xl ring-1 ring-[var(--accent)] bg-[var(--accent)] px-2 text-center text-[var(--on-accent)] shadow-sm"
@@ -9674,7 +10353,7 @@ function VisionMap({
               height: `${(54 / VISION_H) * 100}%`,
             }}
           >
-            <span className="vision-centre-title block font-bold leading-tight">种种</span>
+            <span className="vision-centre-title block font-bold leading-tight">示例项目</span>
             <span className="vision-centre-sub block leading-tight opacity-90">
               通用开放世界小说运行时
             </span>
@@ -10354,7 +11033,7 @@ function CostOverview({ snap }: { snap: Snapshot }) {
           </p>
         </div>
         <div>
-          <p className="text-[13px] font-medium text-[var(--dim)]">ys666 余额</p>
+          <p className="text-[13px] font-medium text-[var(--dim)]">中转余额</p>
           <p className="text-[28px] font-bold leading-[36px] tabular-nums text-[var(--text)]">
             {usdText(c.balanceUsd)}
           </p>
@@ -10642,7 +11321,7 @@ function MemberCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
     <section aria-label="按成员统计" className="grp px-5 py-5">
       <h3 className="text-[17px] font-semibold text-[var(--text)]">按成员（谁在用、用什么模型）</h3>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        DS-Bot 式按 Bot 统计：条数是窗口内真实想法记录。费用按人拆分还没接通（账单只有模型口径），每人花费标待接入，不拿记录数冒充花费。
+        DS-Bot 式按 Bot 统计：条数是窗口内真实想法记录，是活动量不是费用。按人费用真账见上面「按人费用」卡，不拿记录数冒充花费。
       </p>
       {rows.length === 0 ? (
         <p className="mt-3 text-[14px] leading-6 text-[var(--dim)]">这个时间窗里还没有记录。</p>
@@ -10656,7 +11335,7 @@ function MemberCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
                   {fnLabel(r.fn)} · {r.model}
                 </span>
                 <span className="ml-auto tabular-nums text-[var(--dim)]">
-                  {r.count} 条 · 共 {r.total} 条 · 花费待接入
+                  {r.count} 条 · 共 {r.total} 条
                 </span>
               </p>
               <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]">
@@ -10739,6 +11418,7 @@ function CostsPanel({
           </p>
         </div>
       </section>
+      <CostLiveCard snap={snap} />
       <CostOverview snap={snap} />
       <CostAlerts snap={snap} />
       <div className="flex gap-2" role="group" aria-label="费用时间窗切换">
@@ -10871,14 +11551,14 @@ function BudgetPanel({
   refreshing: boolean;
 }) {
   const { priceCapOutputUsdPerM, spendCapPct, compliant, banned } = snap.budget;
-  const ys666Usd = snap.costs.balanceUsd ?? snap.budget.ys666Usd;
-  const capUsd = ys666Usd !== null ? (ys666Usd * spendCapPct) / 100 : null;
+  const balanceUsd = snap.costs.balanceUsd ?? snap.budget.balanceUsd;
+  const capUsd = balanceUsd !== null ? (balanceUsd * spendCapPct) / 100 : null;
   return (
     <div>
       <CostsPanel snap={snap} history={history} onRefreshCosts={onRefreshCosts} refreshing={refreshing} />
       <h3 className="mt-7 px-1 sec-title">预算账本（同源）</h3>
       <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        <Plaque value={ys666Usd !== null ? `$${ys666Usd.toFixed(2)}` : "—"} label="ys666 余额" />
+        <Plaque value={balanceUsd !== null ? `$${balanceUsd.toFixed(2)}` : "—"} label="中转余额" />
         <Plaque
           value={`${spendCapPct}%`}
           label={capUsd !== null ? `可用上限 · $${capUsd.toFixed(2)}` : "可用上限"}
@@ -11045,7 +11725,9 @@ function FleetPanel({
       ? { word: "正在干活", color: "var(--green)" }
       : b.stale
         ? { word: "可能卡住", color: "var(--amber)" }
-        : b.count > 0
+        : b.stopped
+          ? { word: "已停", color: "var(--faint)" }
+          : b.count > 0
           ? { word: "没在跑", color: "var(--faint)" }
           : { word: "无记录", color: "var(--border)" };
   return (
@@ -11188,6 +11870,7 @@ function buildBots(snap: Snapshot, routes: Routes | undefined, now: number): Bot
         last: a.last,
         running: false,
         stale: a.running,
+        stopped: false,
         status: a.running ? "RUNNING" : "",
         thinking: "",
         task: "",
@@ -11222,26 +11905,31 @@ function buildBots(snap: Snapshot, routes: Routes | undefined, now: number): Bot
         last: a.updatedAt,
         running: false,
         stale: claimed,
+        stopped: false,
         status: a.status,
         thinking: a.thinking,
         task: a.task,
       });
     }
   }
-  // 治假 RUNNING: a bot counts as 在跑 only with real activity in the
-  // last 30 minutes; claimed-but-stale bots read 可能卡住.
+  // 治假 RUNNING，真状态三档（只看最后活动时间，不看记录自称）：
+  // 10 分钟内有活动 = 在干；10–30 分钟 = 可能卡住；超 30 分钟或没
+  // 活动记录 = 已停/旧记录，不算在干。汇总与列表共用这一口径。
   for (const bot of byName.values()) {
+    const claimed = bot.stale;
     const ms = parseTime(bot.last);
-    const fresh = ms !== null && now - ms <= 30 * 60 * 1000;
-    bot.running = bot.stale && fresh;
-    bot.stale = bot.stale && !fresh;
+    const age = ms === null ? null : now - ms;
+    bot.running = claimed && age !== null && age <= 10 * 60 * 1000;
+    bot.stale =
+      claimed && age !== null && age > 10 * 60 * 1000 && age <= 30 * 60 * 1000;
+    bot.stopped = claimed && !bot.running && !bot.stale;
   }
   return [...byName.values()];
 }
 
 // ---------- 日志与索引 ----------
-// 宿主已落盘的真数据快照（2026-12-14 生成）：总索引 work/agents/INDEX.md
-// + index.json 全量 528 条，日志本体 work/agents/shared/arch-log.json。
+// 示例快照（占位数据）：总索引 example/agents/INDEX.md，
+// 接真数据后换成宿主落盘的索引与日志。
 // 页面只显汇总与日志条目；全量条目在文件里，这里不假装能打开本地文件，
 // 路径可复制，拿去 grep / 派活时贴给执行者。
 const ARCH_LOG_ENTRIES: {
@@ -11252,46 +11940,18 @@ const ARCH_LOG_ENTRIES: {
   owner: string;
 }[] = [
   {
-    date: "2026-12-14",
+    date: "2026-01-01",
     type: "制度变更",
-    title: "三区/产物/日志总索引 INDEX.md+index.json（519条，build-index.py重跑更新）",
+    title: "示例日志：三区/产物/日志总索引（占位数据，接真数据后替换）",
     replaces: "各区自己翻目录找文件",
-    owner: "总控",
+    owner: "示例甲",
   },
   {
-    date: "2026-12-14",
-    type: "制度变更",
-    title: "版本同步知识+旧架构归档日志+三区划分（共同/单独/产物）",
-    replaces: "目录文件各写一份、旧知识留在现行文件",
-    owner: "总控",
-  },
-  {
-    date: "2026-12-14",
-    type: "架构归档",
-    title: "BASIC-INFO 旧版与 qoder 旧部署规矩归档",
-    replaces: "build-liquid-glass-c 旧目录、旧 Qoder 站、钥匙不吊销定案",
-    owner: "总控",
-  },
-  {
-    date: "2026-12-14",
+    date: "2026-01-01",
     type: "版本更新",
-    title: "测试站 v1.3.164 RC6+界面第一批，限额钥匙自动切回",
-    replaces: "旧预置钥匙",
-    owner: "总控",
-  },
-  {
-    date: "2026-12-14",
-    type: "版本更新",
-    title: "控制台白底重做+额度看板+奖惩榜+群聊复刻",
-    replaces: "米黄日志式界面、额度手动填数",
-    owner: "总控",
-  },
-  {
-    date: "2026-12-13",
-    type: "架构归档",
-    title: "固定组件取消",
-    replaces: "[选]灰卡固定套路",
-    owner: "绽",
+    title: "示例日志：控制台前端壳同步",
+    replaces: "旧版前端壳",
+    owner: "示例乙",
   },
 ];
 
@@ -11303,31 +11963,27 @@ const ARCH_LOG_TYPE_COLOR: Record<string, string> = {
 };
 
 const INDEX_ZONES = [
-  { name: "单独工作区 · Codex", path: "work/agents/codex/", count: 447 },
-  { name: "单独工作区 · Qoder", path: "work/agents/qoder/", count: 65 },
-  { name: "共同工作区", path: "work/agents/shared/", count: 11 },
-  { name: "三区入口", path: "work/agents/", count: 5 },
+  { name: "单独工作区 · 示例甲", path: "example/agents/a/", count: 12 },
+  { name: "单独工作区 · 示例乙", path: "example/agents/b/", count: 8 },
+  { name: "共同工作区", path: "example/agents/shared/", count: 5 },
+  { name: "三区入口", path: "example/agents/", count: 3 },
 ];
 const INDEX_KINDS = [
-  { name: "任务书", count: 319 },
-  { name: "报告", count: 152 },
-  { name: "日志", count: 39 },
-  { name: "守则/现行", count: 11 },
-  { name: "其他", count: 6 },
+  { name: "任务书", count: 10 },
+  { name: "报告", count: 8 },
+  { name: "日志", count: 4 },
+  { name: "守则/现行", count: 3 },
+  { name: "其他", count: 2 },
   { name: "产物", count: 1 },
 ];
-// 索引里点名的入口与共同文件（搜索能对上的索引名；全量 528 条在 index.json）。
+// 索引里点名的入口与共同文件（示例）。
 const INDEX_NAMED = [
-  { name: "INDEX.md 总索引（人读）", path: "work/agents/INDEX.md", zone: "三区入口" },
-  { name: "index.json 总索引（机器读，全量 528 条）", path: "work/agents/index.json", zone: "三区入口" },
-  { name: "build-index.py 索引生成器（重跑更新）", path: "work/agents/build-index.py", zone: "三区入口" },
-  { name: "README.md 三区说明", path: "work/agents/README.md", zone: "三区入口" },
-  { name: "BASIC-INFO.md", path: "work/agents/BASIC-INFO.md", zone: "三区入口" },
-  { name: "COMMON-RULES.md 共同守则", path: "work/agents/shared/COMMON-RULES.md", zone: "共同工作区" },
-  { name: "CURRENT.md 现行快照 v1.3.164 RC6", path: "work/agents/shared/CURRENT.md", zone: "共同工作区" },
-  { name: "ARCH-LOG.md 架构日志（人读）", path: "work/agents/shared/ARCH-LOG.md", zone: "共同工作区" },
-  { name: "arch-log.json 架构日志（机器读）", path: "work/agents/shared/arch-log.json", zone: "共同工作区" },
-  { name: "产物区登记 INDEX.md", path: "work/agents/shared/artifacts/INDEX.md", zone: "共同工作区 · 产物" },
+  { name: "INDEX.md 总索引（人读）", path: "example/agents/INDEX.md", zone: "三区入口" },
+  { name: "index.json 总索引（机器读）", path: "example/agents/index.json", zone: "三区入口" },
+  { name: "README.md 三区说明", path: "example/agents/README.md", zone: "三区入口" },
+  { name: "COMMON-RULES.md 共同守则", path: "example/agents/shared/COMMON-RULES.md", zone: "共同工作区" },
+  { name: "CURRENT.md 现行快照", path: "example/agents/shared/CURRENT.md", zone: "共同工作区" },
+  { name: "ARCH-LOG.md 架构日志（人读）", path: "example/agents/shared/ARCH-LOG.md", zone: "共同工作区" },
 ];
 
 function CopyPathRow({ path, label }: { path: string; label?: string }) {
@@ -11394,7 +12050,7 @@ function ArchLogPanel() {
   const kindHits = q
     ? INDEX_KINDS.filter((k) => k.name.toLowerCase().includes(q))
     : [];
-  const total = 528;
+  const total = INDEX_ZONES.reduce((a, z) => a + z.count, 0);
   return (
     <div className="space-y-7">
       {/* 现行版本卡 */}
@@ -11403,15 +12059,15 @@ function ArchLogPanel() {
           现行版本 · 派活前先读这页对齐
         </p>
         <p className="mt-1 text-[28px] font-bold leading-9 tracking-tight text-[var(--text)]">
-          v1.3.164 <span className="text-[20px] font-semibold">RC6</span>
+          示例版本 <span className="text-[20px] font-semibold">占位</span>
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          测试站现行版。旧架构和旧规矩不在现行文件里，往下翻日志归档。
+          占位壳的示例版本。旧架构和旧规矩不在现行文件里，往下翻日志归档。
         </p>
         <ol className="mt-4 space-y-2.5">
           {[
-            ["1", "共同守则", "work/agents/shared/COMMON-RULES.md"],
-            ["2", "现行快照", "work/agents/shared/CURRENT.md"],
+            ["1", "共同守则", "example/agents/shared/COMMON-RULES.md"],
+            ["2", "现行快照", "example/agents/shared/CURRENT.md"],
             ["3", "自己单独工作区 AGENTS.md → 任务书（在总索引按编号/关键词查）", ""],
           ].map(([n, label, path]) => (
             <li key={n} className="flex items-start gap-3">
@@ -11440,17 +12096,16 @@ function ArchLogPanel() {
             总索引
           </h3>
           <p className="text-[15px] text-[var(--dim)]">
-            全量 <span className="font-semibold text-[var(--text)]">528</span>{" "}
-            条 · 2026-12-14 19:42 生成
+            示例 <span className="font-semibold text-[var(--text)]">{total}</span>{" "}
+            条 · 占位数据
           </p>
         </div>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           取东西先查索引，不用各区翻目录。人读 INDEX.md，机器读
-          index.json；文件有增减重跑 build-index.py 更新。日志标题还写着 519
-          条，和实际 528 条对不上，已进待我定。
+          index.json；文件有增减重跑索引生成器更新。这里是占位示例。
         </p>
         <div className="mt-2">
-          <FreshLine iso="2026-12-14T11:42:00+00:00" label="索引生成时间" />
+          <FreshLine iso="" label="索引生成时间" />
         </div>
         <div className="mt-4 space-y-3">
           {INDEX_ZONES.map((z) => (
@@ -11490,13 +12145,13 @@ function ArchLogPanel() {
           ))}
         </div>
         <div className="mt-5 space-y-2">
-          <CopyPathRow path="work/agents/INDEX.md" label="总索引 · 人读" />
+          <CopyPathRow path="example/agents/INDEX.md" label="总索引 · 人读" />
           <CopyPathRow
-            path="work/agents/index.json"
-            label="总索引 · 机器读（全量 528 条）"
+            path="example/agents/index.json"
+            label="总索引 · 机器读"
           />
           <CopyPathRow
-            path="work/agents/build-index.py"
+            path="example/agents/build-index.py"
             label="索引生成器 · 重跑更新"
           />
         </div>
@@ -11661,11 +12316,11 @@ function ArchLogPanel() {
                           」，旧的按这条归档，不再当现行用。
                         </p>
                         <CopyPathRow
-                          path="work/agents/shared/arch-log.json"
+                          path="example/agents/shared/arch-log.json"
                           label="日志本体 · 机器读"
                         />
                         <CopyPathRow
-                          path="work/agents/shared/ARCH-LOG.md"
+                          path="example/agents/shared/ARCH-LOG.md"
                           label="日志本体 · 人读"
                         />
                       </div>
@@ -11746,13 +12401,21 @@ function ProactiveCard({
   onQuickAsk: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { decided } = useDecisionsCtx();
   const gates = openGates(snap.tasks, decidedHidden);
+  const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
-  const alerts = quotaAlertWindows(snap);
+  const alerts = quotaAlertWindows(snap).filter(
+    (w) => !quotaWindowDecided(w, decided, now),
+  );
   const infra = snap.infra;
   const items: ProactiveItem[] = [
     ...infra.todos
-      .filter((t) => t.dispatchTo === "等绽定")
+      .filter(
+        (t) =>
+          t.dispatchTo === "等绽定" &&
+          !decidedHidden.has(infraDecisionKey(t.title)),
+      )
       .map((t) => ({
         key: `infra-decide-${t.title}`,
         label: `等你定：${t.title}`,
@@ -11819,19 +12482,12 @@ function ProactiveCard({
     parseTime(infra.generatedAt) ?? parseTime(snap.heartbeat) ?? parseTime(snap.updated);
   const dataAge = dataMs !== null ? now - dataMs : null;
   const expired = dataAge !== null && dataAge > 30 * 60 * 1000;
-  const headline = infra.reminder.line
-    ? [
-        infra.reminder.line,
-        ...(gates.length > 0 ? [`${gates.length} 件等你定`] : []),
-        ...(stuck.length > 0 ? [`${stuck.length} 件卡住`] : []),
-      ].join(" · ")
-    : items.length === 0
-      ? "现在没有要你操心的事"
-      : [
-          ...(gates.length > 0 ? [`${gates.length} 件等你定`] : []),
-          ...(stuck.length > 0 ? [`${stuck.length} 件可能卡住`] : []),
-          ...(alerts.length > 0 ? [`额度告警 ${alerts.length} 处`] : []),
-        ].join(" · ") || "点开看今天要盯的事";
+  const headline =
+    [
+      ...(waiting > 0 ? [`${waiting} 件等你定`] : []),
+      ...(stuck.length > 0 ? [`${stuck.length} 件可能卡住`] : []),
+    ].join(" · ") ||
+    (items.length === 0 ? "现在没有要你操心的事" : "点开看今天要盯的事");
   return (
     <section
       aria-label="主动提醒"
@@ -11894,45 +12550,195 @@ function ProactiveCard({
   );
 }
 
-// 待我定里的额度告警卡：剩不到四成，给可点选项（发给总指挥执行）。
-function QuotaAlertCards({
-  snap,
-  onQuickAsk,
-}: {
-  snap: Snapshot;
-  onQuickAsk: (text: string) => void;
-}) {
+// 待我定里的额度告警卡：剩不到四成，给可点选项。选择服务端落盘
+// （key = quota:provider-窗口），选完卡消失；窗口重置后若还告警
+// 可以再出现（quotaDecisionActive）。
+function QuotaAlertCards({ snap }: { snap: Snapshot }) {
+  const { decided, justDecided } = useDecisionsCtx();
+  const now = useNow(30000);
   const alerts = quotaAlertWindows(snap);
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  if (alerts.length === 0) return null;
+  const visible = alerts.filter(
+    (w) =>
+      justDecided[quotaDecisionKey(w)] || !quotaWindowDecided(w, decided, now),
+  );
+  if (visible.length === 0) return null;
+  const remaining = visible.filter(
+    (w) => !quotaWindowDecided(w, decided, now),
+  ).length;
   return (
     <section aria-label="额度告警" className="space-y-3">
-      <h2 className="px-1 sec-title">额度告警（{alerts.length}）</h2>
-      {alerts.map((w) => {
-        const options = [
-          "省着用：杂活先派免费模型",
-          "照常派，我心里有数",
-          "先停这条线，等额度重置",
-        ];
-        const chosen = picked[w.key] ?? "";
-        return (
-          <div key={w.key} className="grp px-5 py-4">
-            <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
-              {w.providerLabel} {w.windowLabel}只剩 {w.remainPct}%
-            </p>
-            <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-              {w.detail}。剩不到四成，你定怎么用：
-            </p>
-            <div className="mt-3 space-y-2" role="group" aria-label={`${w.providerLabel}额度怎么用`}>
+      <h2 className="px-1 sec-title">
+        额度告警{remaining > 0 ? `（${remaining}）` : ""}
+      </h2>
+      {visible.map((w) => (
+        <QuotaAlertItem key={w.key} w={w} />
+      ))}
+      <FreshLine iso={snap.quota.fetchedAt} label="额度抓取时间" />
+    </section>
+  );
+}
+
+function QuotaAlertItem({
+  w,
+}: {
+  w: ReturnType<typeof quotaAlertWindows>[number];
+}) {
+  const { justDecided, decide, undo } = useDecisionsCtx();
+  const key = quotaDecisionKey(w);
+  const [picked, setPicked] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const chosen = justDecided[key] ?? "";
+  const options = [
+    "省着用：杂活先派免费模型",
+    "照常派，我心里有数",
+    "先停这条线，等额度重置",
+  ];
+  const send = async () => {
+    if (!picked || sending || chosen) return;
+    setSending(true);
+    setError("");
+    try {
+      await decide({
+        key,
+        title: `${w.providerLabel} ${w.windowLabel}额度`,
+        option: picked,
+        messageText: `额度决定：${w.providerLabel} ${w.windowLabel}只剩 ${w.remainPct}%，${picked}。按这个调度。`,
+      });
+    } catch (e) {
+      setError(
+        `没存上：${e instanceof Error ? e.message : "网络或服务异常"}。卡还在，再点一次。`,
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="grp px-5 py-4">
+      <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
+        {w.providerLabel} {w.windowLabel}只剩 {w.remainPct}%
+      </p>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+        {w.detail}。剩不到四成，你定怎么用：
+      </p>
+      {chosen ? (
+        <DecidedRow
+          option={chosen}
+          onUndo={() =>
+            undo({
+              key,
+              altKeys: [quotaAltKey(w.providerLabel, w.windowLabel)],
+              title: `${w.providerLabel} ${w.windowLabel}额度`,
+              option: chosen,
+              messageText: `额度决定作废：${w.providerLabel} ${w.windowLabel}刚才点的「${chosen}」作废，我撤销了，等我重新定。`,
+            })
+          }
+        />
+      ) : (
+        <>
+          <div className="mt-3 space-y-2" role="group" aria-label={`${w.providerLabel}额度怎么用`}>
+            {options.map((o) => (
+              <button
+                key={o}
+                type="button"
+                aria-pressed={picked === o}
+                aria-label={`选：${o}`}
+                disabled={sending}
+                onClick={() => setPicked(o)}
+                className={`flex min-h-[52px] w-full items-center rounded-2xl px-4 py-2.5 text-left text-[15px] font-medium disabled:opacity-60 ${
+                  picked === o
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--hover)]"
+                }`}
+              >
+                {o}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={!picked || sending}
+            aria-label={`把额度决定发给总指挥：${w.providerLabel}`}
+            onClick={() => void send()}
+            className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-40"
+          >
+            {sending ? "保存中…" : picked ? "就这么定，发给总指挥" : "先选一个"}
+          </button>
+        </>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// 索引条数对不上提醒（示例），进待我定。选择同样
+// 服务端落盘，选完消失不复活。
+function IndexReminderCard() {
+  const { hidden, justDecided, decide, undo } = useDecisionsCtx();
+  const [picked, setPicked] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const chosen = justDecided[INDEX_DECISION_KEY] ?? "";
+  if (!chosen && hidden.has(INDEX_DECISION_KEY)) return null;
+  const options = ["让总指挥把日志标题改对", "先放着，下次重跑索引再说"];
+  const send = async () => {
+    if (!picked || sending || chosen) return;
+    setSending(true);
+    setError("");
+    try {
+      await decide({
+        key: INDEX_DECISION_KEY,
+        title: "索引条数提醒",
+        option: picked,
+        messageText: `索引条数提醒的决定：${picked}。`,
+      });
+    } catch (e) {
+      setError(
+        `没存上：${e instanceof Error ? e.message : "网络或服务异常"}。卡还在，再点一次。`,
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <section aria-label="索引条数提醒" className="space-y-3">
+      <h2 className="px-1 sec-title">有个小对不上</h2>
+      <div className="grp px-5 py-4">
+        <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
+          日志标题条数和总索引实际条数对不上（示例）
+        </p>
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          总索引和架构日志标题写的条数不一致（占位示例）。你定改不改：
+        </p>
+        {chosen ? (
+          <DecidedRow
+            option={chosen}
+            onUndo={() =>
+              undo({
+                key: INDEX_DECISION_KEY,
+                title: "索引条数提醒",
+                option: chosen,
+                messageText: `索引条数提醒的决定作废：刚才点的「${chosen}」作废，我撤销了，等我重新定。`,
+              })
+            }
+          />
+        ) : (
+          <>
+            <div className="mt-3 space-y-2" role="group" aria-label="索引条数怎么处理">
               {options.map((o) => (
                 <button
                   key={o}
                   type="button"
-                  aria-pressed={chosen === o}
+                  aria-pressed={picked === o}
                   aria-label={`选：${o}`}
-                  onClick={() => setPicked((p) => ({ ...p, [w.key]: o }))}
-                  className={`flex min-h-[52px] w-full items-center rounded-2xl px-4 py-2.5 text-left text-[15px] font-medium ${
-                    chosen === o
+                  disabled={sending}
+                  onClick={() => setPicked(o)}
+                  className={`flex min-h-[52px] w-full items-center rounded-2xl px-4 py-2.5 text-left text-[15px] font-medium disabled:opacity-60 ${
+                    picked === o
                       ? "bg-[var(--accent)] text-[var(--on-accent)]"
                       : "bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--hover)]"
                   }`}
@@ -11943,71 +12749,20 @@ function QuotaAlertCards({
             </div>
             <button
               type="button"
-              disabled={!chosen}
-              aria-label={`把额度决定发给总指挥：${w.providerLabel}`}
-              onClick={() =>
-                onQuickAsk(
-                  `额度决定：${w.providerLabel} ${w.windowLabel}只剩 ${w.remainPct}%，${chosen}。按这个调度。`,
-                )
-              }
+              disabled={!picked || sending}
+              aria-label="把索引提醒的决定发给总指挥"
+              onClick={() => void send()}
               className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-40"
             >
-              {chosen ? "就这么定，发给总指挥" : "先选一个"}
+              {sending ? "保存中…" : picked ? "就这么定，发给总指挥" : "先选一个"}
             </button>
-          </div>
-        );
-      })}
-      <FreshLine iso={snap.quota.fetchedAt} label="额度抓取时间" />
-    </section>
-  );
-}
-
-// 索引条数对不上提醒（日志标题 519 / 实际 528），进待我定。
-function IndexReminderCard({
-  onQuickAsk,
-}: {
-  onQuickAsk: (text: string) => void;
-}) {
-  const [picked, setPicked] = useState("");
-  const options = ["让总指挥把日志标题改成 528 条", "先放着，下次重跑索引再说"];
-  return (
-    <section aria-label="索引条数提醒" className="space-y-3">
-      <h2 className="px-1 sec-title">有个小对不上</h2>
-      <div className="grp px-5 py-4">
-        <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
-          日志标题写 519 条，总索引实际 528 条
-        </p>
-        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          总索引 2026-12-14 19:42 生成，全量 528 条；架构日志那条标题还写着旧的
-          519 条。你定改不改：
-        </p>
-        <div className="mt-3 space-y-2" role="group" aria-label="索引条数怎么处理">
-          {options.map((o) => (
-            <button
-              key={o}
-              type="button"
-              aria-pressed={picked === o}
-              aria-label={`选：${o}`}
-              onClick={() => setPicked(o)}
-              className={`flex min-h-[52px] w-full items-center rounded-2xl px-4 py-2.5 text-left text-[15px] font-medium ${
-                picked === o
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--hover)]"
-              }`}
-            >
-              {o}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          disabled={!picked}
-          aria-label="把索引提醒的决定发给总指挥"
-          onClick={() => onQuickAsk(`索引条数提醒的决定：${picked}。`)}
-          className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-40"
-        >
-          {picked ? "就这么定，发给总指挥" : "先选一个"}
-        </button>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+            {error}
+          </p>
+        )}
       </div>
     </section>
   );
@@ -12102,7 +12857,6 @@ function BrowserTaskCard({ onAsk }: { onAsk: (text: string) => void }) {
 function TaskDag({
   snap,
   now,
-  decidedHidden,
   chiefName,
   onChooseDecision,
   onUndoDecision,
@@ -12111,7 +12865,6 @@ function TaskDag({
 }: {
   snap: Snapshot;
   now: number;
-  decidedHidden: ReadonlySet<string>;
   chiefName: string;
   onChooseDecision: (t: Task, option: string) => Promise<void>;
   onUndoDecision: (t: Task, option: string) => Promise<void>;
@@ -12119,6 +12872,7 @@ function TaskDag({
   onOpenTask: (t: Task) => void;
 }) {
   const [selected, setSelected] = useState<string>("");
+  const { hidden: decidedHidden, cardHidden } = useDecisionsCtx();
   const byId = new Map(snap.tasks.map((t) => [t.id, t]));
   // 未做完的 + 它们直接依赖的已做完（汇合上下文），其余已做完不占屏。
   const unfinished = snap.tasks.filter((t) => t.status !== "DONE");
@@ -12239,7 +12993,7 @@ function TaskDag({
               这{missingDeps.length}条线做完才能往下走。等汇合不算卡住。
             </p>
           )}
-          {sel.status === "待绽定" && !decidedHidden.has(sel.id) && (
+          {sel.status === "待绽定" && !cardHidden.has(sel.id) && (
             <DecisionOptionCard
               t={sel}
               now={now}
@@ -12250,7 +13004,7 @@ function TaskDag({
               onOpen={onOpenTask}
             />
           )}
-          {sel.status === "待绽定" && decidedHidden.has(sel.id) && (
+          {sel.status === "待绽定" && cardHidden.has(sel.id) && (
             <p className="grp px-5 py-4 text-[15px] leading-6 text-[var(--text)]">
               你已经定过这件了，下游等总指挥往下派就会亮起来。
             </p>
@@ -12271,27 +13025,27 @@ function TaskDag({
 
 // 记忆时间线（graphiti 双时态 + hindsight 出处）：新说法在上，旧说法
 // 灰字带已作废；现行说法带出处；对不上的进待我定。
-function MemoryPanel({ onAsk }: { onAsk: (text: string) => void }) {
+function MemoryPanel() {
   return (
     <div className="space-y-7">
       <section aria-label="现行说法" className="grp px-5 py-5">
         <p className="text-[13px] font-medium text-[var(--dim)]">现行说法</p>
         <p className="mt-1 text-[22px] font-bold leading-8 text-[var(--text)]">
-          测试站 v1.3.164 RC6
+          示例版本（占位）
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           出处：现行快照 CURRENT.md。旧架构、旧规矩不在现行文件里，都在下面这条时间线里归档。
         </p>
         <div className="mt-4 space-y-2">
-          <CopyPathRow path="work/agents/shared/CURRENT.md" label="现行快照 · 出处" />
-          <CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处" />
+          <CopyPathRow path="example/agents/shared/CURRENT.md" label="现行快照 · 出处" />
+          <CopyPathRow path="example/agents/shared/COMMON-RULES.md" label="共同守则 · 出处" />
         </div>
         <div className="mt-4">
-          <FreshLine iso="2026-12-14T11:42:00+00:00" label="总索引生成时间（528 条）" />
+          <FreshLine iso="" label="总索引生成时间" />
         </div>
       </section>
 
-      <IndexReminderCard onQuickAsk={onAsk} />
+      <IndexReminderCard />
 
       <section aria-label="记忆时间线">
         <h3 className="sec-title px-1">记忆时间线</h3>
@@ -12325,11 +13079,11 @@ function MemoryPanel({ onAsk }: { onAsk: (text: string) => void }) {
           ))}
         </div>
         <div className="mt-4 space-y-2">
-          <CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读" />
-          <CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读" />
+          <CopyPathRow path="example/agents/shared/arch-log.json" label="时间线本体 · 机器读" />
+          <CopyPathRow path="example/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读" />
         </div>
         <p className="px-1 pt-4 text-[13px] leading-5 text-[var(--dim)]">
-          这里只显架构日志里真实登记的 {ARCH_LOG_ENTRIES.length}{" "}
+          这里只显架构日志里登记的示例 {ARCH_LOG_ENTRIES.length}{" "}
           条；其余长期记忆条目还没接到这一页，不在这里编。
         </p>
       </section>
@@ -12337,8 +13091,7 @@ function MemoryPanel({ onAsk }: { onAsk: (text: string) => void }) {
   );
 }
 
-// 技能库（anthropics skills 格式 + hermes curator 生命周期）：25 个真实
-// 技能，5 个缺说明头黄点，1 组重名红点；只归档可恢复，永不删除。
+// 技能库（示例清单）：缺说明头黄点、重名红点；只归档可恢复，永不删除。
 type SkillItem = {
   id: string;
   cn: string;
@@ -12346,31 +13099,10 @@ type SkillItem = {
   health: "ok" | "nofm" | "dup";
 };
 const SKILLS: SkillItem[] = [
-  { id: "agent_dispatch_integrity", cn: "派活交接把关", line: "派活前核对交接包、回执和真实进度", health: "nofm" },
-  { id: "cangjie-skill", cn: "蒸书成技能", line: "把一本书拆成可执行的技能包", health: "ok" },
-  { id: "daily-life-skills", cn: "日常生活", line: "邮件、日历、快递、账单等日常事", health: "nofm" },
-  { id: "animate", cn: "做动画", line: "从零做一个动画", health: "ok" },
-  { id: "animation-performance", cn: "动画性能", line: "让动画不卡帧", health: "ok" },
-  { id: "animation-vocabulary", cn: "动效词汇", line: "动效说法对照表", health: "dup" },
-  { id: "apple-design", cn: "苹果式设计", line: "苹果界面的设计手感", health: "ok" },
-  { id: "break-ui", cn: "找界面毛病", line: "拿极端数据试界面会不会崩", health: "ok" },
-  { id: "choreograph", cn: "动效编排", line: "多个动效排先后顺序", health: "ok" },
-  { id: "emil-design-eng", cn: "设计工程", line: "Emil 的设计工程做法", health: "ok" },
-  { id: "find-animation-opportunities", cn: "找动效机会", line: "找哪里加动效划算", health: "ok" },
-  { id: "gestures", cn: "手势", line: "拖拽滑动跟手", health: "ok" },
-  { id: "improve-animations", cn: "改好动画", line: "审一遍动画并改好", health: "ok" },
-  { id: "mobile-native", cn: "手机原生感", line: "手机端的小修小补", health: "ok" },
-  { id: "remove-animations", cn: "删动画", line: "删掉没用的动画", health: "ok" },
-  { id: "review-animations", cn: "审动画", line: "按高标准审动画", health: "ok" },
-  { id: "find-skills", cn: "找技能", line: "找现成技能来装", health: "ok" },
-  { id: "live_change_verification", cn: "改动实测", line: "改完真跑一遍验", health: "nofm" },
-  { id: "model_cost_routing_preflight", cn: "花钱预检", line: "派活前查钱和上限", health: "nofm" },
-  { id: "motion-vocab", cn: "动效词汇（另一份）", line: "和动效词汇重名，建议留一份", health: "dup" },
-  { id: "muse-active-learning", cn: "主动学习", line: "卡住时自己找办法", health: "ok" },
-  { id: "product-review", cn: "产品评审", line: "当产品把应用审一遍", health: "ok" },
-  { id: "second_chance", cn: "种种项目", line: "种种游戏的长期管理", health: "nofm" },
-  { id: "serial-novel-1m-v4", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
-  { id: "shadcn-layouts", cn: "布局排版", line: "把页面布局排对", health: "ok" },
+  { id: "example-skill-a", cn: "示例技能甲", line: "占位示例，接真数据后换成真实技能清单", health: "ok" },
+  { id: "example-skill-b", cn: "示例技能乙", line: "缺说明头的示例（黄点）", health: "nofm" },
+  { id: "example-skill-c", cn: "示例技能丙", line: "重名的示例（红点）", health: "dup" },
+  { id: "example-skill-d", cn: "示例技能丁", line: "正常的示例技能", health: "ok" },
 ];
 const SKILL_STATE_KEY = "u05-skill-state";
 function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
@@ -12428,8 +13160,7 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
   return (
     <div className="space-y-5">
       <p className="px-1 text-[15px] leading-6 text-[var(--dim)]">
-        一共 {SKILLS.length} 个技能。黄点是缺说明头（5
-        个，机器读不到它的用途），红点是重名（1 组）。归档只是收起来，随时恢复，永不删除。
+        一共 {SKILLS.length} 个技能。黄点是缺说明头（机器读不到它的用途），红点是重名。归档只是收起来，随时恢复，永不删除。
       </p>
       <input
         type="search"
@@ -13200,11 +13931,15 @@ export function App() {
     if (!composer && composerRef.current) composerRef.current.style.height = "auto";
   }, [composer]);
 
+  // 实时态：页面打开时每 20 秒轮询真数据（谁在干/聊天/任务计数随之
+  // 更新，不用手动刷新）；切后台暂停（refetchIntervalInBackground
+  // false），回前台立即刷一轮（visibilitychange + focus）。
   const live = useQuery({
     queryKey: ["live"],
     queryFn: () => api.getLiveState({}),
-    refetchInterval: auto ? 5000 : false,
+    refetchInterval: auto ? 20000 : false,
     refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
   const routesQ = useQuery({
     queryKey: ["routes"],
@@ -13223,6 +13958,16 @@ export function App() {
     },
     onError: () => setNotice("刷新没派出去，稍后再试。"),
   });
+  // 数据过期时自动拉取（静默，不弹通知）；5 分钟内只触发一次，
+  // 防重复派活。触发条件在下面 dataStale 的 effect 里。
+  const autoRefresh = useMutation({
+    mutationFn: () => api.refreshFromWorkspace({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["live"] });
+      queryClient.invalidateQueries({ queryKey: ["routes"] });
+    },
+  });
+  const lastAutoRefreshRef = useRef(0);
 
   // ----- 传话： composer sends to the chief; search mode keeps filtering --
   const [composerMode, setComposerMode] = useState<"send" | "search">("send");
@@ -13249,9 +13994,14 @@ export function App() {
     refetchInterval: auto ? 10000 : false,
     refetchIntervalInBackground: false,
   });
-  // Cards she just decided: taskId -> chosen option. Keeps the card on
+  // Cards she just decided: key -> chosen option. Keeps the card on
   // screen briefly （已定 + 撤销） before it joins the hidden decided set.
+  // localDecided is the optimistic copy of decisions not yet confirmed
+  // by a live fetch: it keeps the card hidden (and the count dropped)
+  // even if the linger timer expires before the server list refreshes,
+  // so a decided card can never flash back.
   const [justDecided, setJustDecided] = useState<Record<string, string>>({});
+  const [localDecided, setLocalDecided] = useState<Record<string, DecisionEntry>>({});
   const justDecidedTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const sendMessage = useMutation({
     mutationFn: (args: Parameters<typeof api.sendMessage>[0]) => api.sendMessage(args),
@@ -13312,7 +14062,7 @@ export function App() {
   const resendMessage = useMutation({
     mutationFn: (id: string) => api.resendMessage({ id }),
     onSuccess: () => {
-      setNotice("已重发，总指挥收到后会在这里回复。");
+      setNotice("已叫总指挥了，他回复会直接出现在这里。");
       setNoticeAction(null);
     },
     onError: (e) =>
@@ -13380,9 +14130,12 @@ export function App() {
 
   const snap = live.data?.snapshot ?? null;
   const source = live.data?.source ?? "none";
+  // 三档真状态随时间老化：没新数据时人也会从在干变可能卡住/已停，
+  // 所以按 30 秒粒度的时间重算，不等下一次轮询。
+  const botNow = Math.floor(now / 30000) * 30000;
   const bots = useMemo(
-    () => (snap ? buildBots(snap, routesQ.data, Date.now()) : []),
-    [snap, routesQ.data],
+    () => (snap ? buildBots(snap, routesQ.data, botNow) : []),
+    [snap, routesQ.data, botNow],
   );
   const chief = useMemo(
     () =>
@@ -13465,8 +14218,46 @@ export function App() {
   const heartbeatAge = heartbeatMs !== null ? now - heartbeatMs : null;
   const fresh =
     source === "workspace" && heartbeatAge !== null && heartbeatAge < 15 * 60 * 1000;
+  // 数据本身的更新时间：心跳、feed 文件时间、快照更新时间取最新。
+  // 页面读取时间不算——读得再勤，数据旧了就是旧了。
+  const dataMs = snap
+    ? Math.max(
+        heartbeatMs ?? 0,
+        live.data?.feedMtimeMs ?? 0,
+        parseTime(snap.updated) ?? 0,
+      ) || null
+    : null;
+  const dataAge = dataMs !== null ? now - dataMs : null;
+  const dataStale = !!snap && (dataMs === null || (dataAge ?? 0) > 15 * 60 * 1000);
   const runningBots = bots.filter((b) => b.running).length;
   const staleBots = bots.filter((b) => b.stale).length;
+  const stoppedBots = bots.filter((b) => b.stopped).length;
+  // 数据超 15 分钟未更新：顶部明示（下面横条）并自动触发
+  // refreshFromWorkspace 重新拉取；5 分钟内只触发一次，后台不触发。
+  const autoRefreshMutate = autoRefresh.mutate;
+  useEffect(() => {
+    if (!dataStale) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (Date.now() - lastAutoRefreshRef.current < 5 * 60 * 1000) return;
+    lastAutoRefreshRef.current = Date.now();
+    autoRefreshMutate();
+  }, [dataStale, now, autoRefreshMutate]);
+  // 回前台立即刷真数据，不等下一个 20 秒轮询点。
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return;
+      queryClient.invalidateQueries({ queryKey: ["live"] });
+      queryClient.invalidateQueries({ queryKey: ["inbox"] });
+      queryClient.invalidateQueries({ queryKey: ["rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["routes"] });
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [queryClient]);
   // 奖惩：她亲授的勋章/加分/扣分（服务端）+ 真实记录算的基础分。
   const awardsQ = useQuery({
     queryKey: ["awards"],
@@ -13485,20 +14276,44 @@ export function App() {
   );
   const doneTasks = snap?.tasks.filter((t) => t.status === "DONE").length ?? 0;
   const verifying = snap?.tasks.filter((t) => t.status === "VERIFYING").length ?? 0;
-  // Decided gates vanish from every list/count at once; the card she
+  // Decided cards vanish from every list/count at once; the card she
   // just tapped lingers a few seconds (justDecided) showing 已定 + 撤销.
-  const decidedHidden = useMemo(() => {
-    const s = new Set<string>();
-    for (const d of live.data?.decisions ?? []) {
-      if (!(d.taskId in justDecided)) s.add(d.taskId);
-    }
+  // decided = server decisions merged with the optimistic local copy,
+  // so counts drop the moment she taps and stay dropped until the
+  // server confirms (local entries are pruned once it does).
+  const decidedMap = useMemo(() => {
+    const m = new Map<string, DecisionEntry>();
+    for (const d of live.data?.decisions ?? [])
+      m.set(d.taskId, { option: d.option, decidedAt: d.decidedAt });
+    for (const [k, v] of Object.entries(localDecided)) m.set(k, v);
+    return m;
+  }, [live.data?.decisions, localDecided]);
+  const decidedHidden = useMemo(
+    () => new Set(decidedMap.keys()),
+    [decidedMap],
+  );
+  const cardHidden = useMemo(() => {
+    const s = new Set(decidedHidden);
+    for (const k of Object.keys(justDecided)) s.delete(k);
     return s;
-  }, [live.data?.decisions, justDecided]);
-  // 待我定全站同一口径：任务池拍板项 + infra 等绽定待办（如控制台真机
-  // 验收），侧栏/底栏角标/任务页汇总/页头副标题都用这个数。
+  }, [decidedHidden, justDecided]);
+  useEffect(() => {
+    const server = new Set((live.data?.decisions ?? []).map((d) => d.taskId));
+    setLocalDecided((prev) => {
+      const keys = Object.keys(prev).filter((k) => !server.has(k));
+      if (keys.length === Object.keys(prev).length) return prev;
+      const next: Record<string, DecisionEntry> = {};
+      for (const k of keys) {
+        const v = prev[k];
+        if (v) next[k] = v;
+      }
+      return next;
+    });
+  }, [live.data?.decisions]);
+  // 待我定全站同一口径（waitingDecisionCount）：侧栏/底栏角标、待我定
+  // 页首句、任务页汇总、页头副标题都用这个数。
   const decisionGates = snap
-    ? openGates(snap.tasks, decidedHidden).length +
-      infraWaiting(snap)
+    ? waitingDecisionCount(snap, decidedHidden, decidedMap, now)
     : 0;
   // Newest visible message identity; a change while scrolled up flags
   // 有新消息 on the back-to-bottom button instead of yanking the reader.
@@ -13560,18 +14375,56 @@ export function App() {
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  // One tap decides: the decision is stored server-side and sent to the
-  // chief in the same action. The card shows 已定 + 撤销 for a few
-  // seconds, then disappears for good (reload included).
-  const chooseDecision = async (t: Task, option: string) => {
-    setJustDecided((prev) => ({ ...prev, [t.id]: option }));
+  // One tap decides, for every 待我定 card kind: the choice is stored
+  // server-side under the card's stable key and sent to the chief in
+  // the same action. The card shows 已定 + 撤销 for a few seconds, then
+  // disappears for good (return, reload, and snapshot refresh
+  // included). The optimistic local copy + merging the server's reply
+  // into the live cache mean the card cannot flash back while a poll
+  // is still in flight; a failed save restores the card and throws so
+  // the card itself says it did not save.
+  const startJustDecidedTimer = (key: string) => {
+    const old = justDecidedTimers.current[key];
+    if (old) clearTimeout(old);
+    justDecidedTimers.current[key] = setTimeout(() => {
+      setJustDecided((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }, 6000);
+  };
+  const decideCard = async ({ key, title, option, messageText }: DecideArgs) => {
+    setLocalDecided((prev) => ({
+      ...prev,
+      [key]: { option, decidedAt: new Date().toISOString() },
+    }));
+    setJustDecided((prev) => ({ ...prev, [key]: option }));
     try {
       const r = await api.decideGate({
         id: newMsgId(),
-        taskId: t.id,
-        taskTitle: t.title,
+        taskId: key,
+        taskTitle: title,
         option,
+        messageText: messageText ?? "",
       });
+      // Merge the confirmed decision into the live cache at once; the
+      // refetch that follows reads the same row back from the server.
+      queryClient.setQueryData<Live>(["live"], (old) =>
+        old
+          ? {
+              ...old,
+              decisions: [
+                ...old.decisions.filter((d) => d.taskId !== r.decision.taskId),
+                r.decision,
+              ],
+            }
+          : old,
+      );
+      setLocalDecided((prev) => ({
+        ...prev,
+        [key]: { option: r.decision.option, decidedAt: r.decision.decidedAt },
+      }));
       queryClient.invalidateQueries({ queryKey: ["live"] });
       queryClient.invalidateQueries({ queryKey: ["inbox"] });
       if (r.message.status === "failed") {
@@ -13580,43 +14433,87 @@ export function App() {
         );
         setNoticeAction(null);
       }
-      const old = justDecidedTimers.current[t.id];
-      if (old) clearTimeout(old);
-      justDecidedTimers.current[t.id] = setTimeout(() => {
-        setJustDecided((prev) => {
-          const next = { ...prev };
-          delete next[t.id];
-          return next;
-        });
-      }, 6000);
+      startJustDecidedTimer(key);
     } catch (e) {
+      const timer = justDecidedTimers.current[key];
+      if (timer) clearTimeout(timer);
+      setLocalDecided((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       setJustDecided((prev) => {
         const next = { ...prev };
-        delete next[t.id];
+        delete next[key];
         return next;
       });
       throw e;
     }
   };
-  const undoDecision = async (t: Task, option: string) => {
-    const timer = justDecidedTimers.current[t.id];
+  const undoCard = async ({ key, altKeys, title, option, messageText }: UndoArgs) => {
+    const keys = [key, ...(altKeys ?? [])];
+    const timer = justDecidedTimers.current[key];
     if (timer) clearTimeout(timer);
-    await api.undoDecision({
-      id: newMsgId(),
-      taskId: t.id,
-      taskTitle: t.title,
-      option,
-    });
-    await queryClient.invalidateQueries({ queryKey: ["live"] });
-    queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    const prevLocal = localDecided[key];
     setJustDecided((prev) => {
       const next = { ...prev };
-      delete next[t.id];
+      delete next[key];
       return next;
     });
+    setLocalDecided((prev) => {
+      const next = { ...prev };
+      for (const k of keys) delete next[k];
+      return next;
+    });
+    queryClient.setQueryData<Live>(["live"], (old) =>
+      old
+        ? { ...old, decisions: old.decisions.filter((d) => !keys.includes(d.taskId)) }
+        : old,
+    );
+    try {
+      for (const k of keys) {
+        await api.undoDecision({
+          id: newMsgId(),
+          taskId: k,
+          // Alt keys are the same card under its fallback key: clear
+          // the row silently, one undo message to the chief is enough.
+          taskTitle: k === key ? title : "",
+          option,
+          messageText: k === key ? (messageText ?? "") : "",
+        });
+      }
+    } catch (e) {
+      // Undo did not save: the decision stands, say so on the card.
+      if (prevLocal)
+        setLocalDecided((prev) => ({ ...prev, [key]: prevLocal }));
+      setJustDecided((prev) => ({ ...prev, [key]: option }));
+      startJustDecidedTimer(key);
+      queryClient.invalidateQueries({ queryKey: ["live"] });
+      throw e;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["live"] });
+    queryClient.invalidateQueries({ queryKey: ["inbox"] });
     setNotice("已撤销，卡片回来了，重新点就行。");
     setNoticeAction(null);
   };
+  const chooseDecision = (t: Task, option: string) =>
+    decideCard({ key: t.id, title: t.title, option });
+  const undoDecision = (t: Task, option: string) =>
+    undoCard({ key: t.id, title: t.title, option });
+  const decisionsCtx = useMemo<DecisionsCtx>(
+    () => ({
+      hidden: decidedHidden,
+      cardHidden,
+      decided: decidedMap,
+      justDecided,
+      decide: decideCard,
+      undo: undoCard,
+    }),
+    // decideCard/undoCard close over fresh state each render; the memo
+    // is only to keep the context value stable between polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [decidedHidden, cardHidden, decidedMap, justDecided, localDecided],
+  );
   const quickAsk = (text: string) => {
     sendToChief(text);
     setNotice("");
@@ -13808,7 +14705,7 @@ export function App() {
         ? `${decisionGates} 件事等你拍板，点选项就行`
         : "没有等你拍板的事，有事在下面打字"
       : view.kind === "agents"
-        ? `${bots.length} 个人 · ${runningBots} 人在干活`
+        ? `${bots.length} 个人 · ${runningBots} 人在干${staleBots ? ` · ${staleBots} 人可能卡住` : ""}${stoppedBots ? ` · ${stoppedBots} 人已停` : ""}`
         : view.kind === "tasks"
       ? `${snap?.tasks.length ?? 0} 个任务 · 完成 ${doneTasks}/${snap?.tasks.length ?? 0}${decisionGates ? ` · ${decisionGates} 个等你拍板` : ""}`
       : view.kind === "task" && currentTask
@@ -13842,12 +14739,12 @@ export function App() {
               platforms: `${PLATFORMS.length} 个平台 · 等级 · 模型 · 思考程度`,
               disputes: `等验收 ${verifying} 件`,
               replay: `${live.data?.history.length ?? 0} 个以前的时间点`,
-              budget: snap?.costs.balanceUsd != null ? `ys666 还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
+              budget: snap?.costs.balanceUsd != null ? `中转还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
               templates: "填参预览后填入草稿，不直接发",
               daily: "按真实数据生成，结论先行",
               search: "跨聊天任务想法，点跳回原处",
               feishu: "未绑定 · 绑定步骤和测试草稿",
-              archlog: "现行 v1.3.164 RC6 · 总索引 528 条",
+              archlog: "示例版本 · 总索引占位",
               memory: "新说法在上，旧说法已作废",
               skills: "25 个技能 · 只归档不删除",
               eval: "按真实记录算，样本少明标",
@@ -14167,7 +15064,7 @@ export function App() {
     { id: "daily", label: "日报", icon: ICON.daily2, meta: "真实数据生成" },
     { id: "search", label: "历史搜索", icon: ICON.hsearch, meta: "跳回原处" },
     { id: "feishu", label: "飞书提问", icon: ICON.feishu2, meta: "未绑定" },
-    { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引 528 条" },
+    { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引占位" },
     { id: "memory", label: "记忆时间线", icon: ICON.clock, meta: "新说法替代旧说法" },
     { id: "skills", label: "技能库", icon: ICON.star, meta: "25 个 · 5 缺说明头" },
     { id: "eval", label: "评测榜", icon: ICON.chart, meta: "按真实记录算" },
@@ -14175,7 +15072,7 @@ export function App() {
 
   return (
     <PrefsContext.Provider value={prefsCtx}>
-    <DecisionsContext.Provider value={{ hidden: decidedHidden }}>
+    <DecisionsContext.Provider value={decisionsCtx}>
     <MsgActionsContext.Provider value={msgActions}>
     <OneScreen
       maxWidth="100%"
@@ -14567,7 +15464,7 @@ export function App() {
                           <span className="one-line min-w-0 text-sm font-semibold text-[var(--text)]">
                             {fnLabel(g.fn)}群
                             <span className="ml-1 text-[13px] font-normal text-[var(--faint)]">
-                              {list.length} 人{running > 0 ? ` · ${running} 人在干活` : ""}
+                              ({list.length}){running > 0 ? ` · ${running} 人在干活` : ""}
                             </span>
                           </span>
                           <span aria-hidden="true" className={`chevron ml-auto shrink-0 text-[var(--faint)] ${isCollapsed ? "" : "open"}`}>▾</span>
@@ -14858,6 +15755,17 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
             </div>
           )}
         </header>
+        {dataStale && (
+          <div
+            role="status"
+            className="shrink-0 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2 text-center text-[13px] font-medium leading-5 tabular-nums text-[var(--amber)]"
+          >
+            数据已过期，正在重新拉取
+            {dataMs !== null
+              ? ` · 最后更新 ${clockText(new Date(dataMs).toISOString())}（${ageText(dataAge ?? 0)}）`
+              : " · 更新时间未知"}
+          </div>
+        )}
 
         <div
           ref={scrollRef}
@@ -14914,11 +15822,15 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
             ) : view.kind === "agents" ? (
               <div key="agents" className="obs-panel">
                 <MobileAgents
+                  snap={snap}
                   bots={bots.filter((b) => !isHidden(b))}
                   chief={chief}
                   fnOrder={fnOrder}
                   honors={honorByName}
                   tasks={snap.tasks}
+                  rooms={roomsQ.data?.rooms ?? []}
+                  dataMs={dataMs}
+                  now={now}
                   onSingle={openSingle}
                   onOpenRoom={openRoom}
                   onOpenHonors={() => openView({ kind: "panel", panel: "honors" })}
@@ -14990,7 +15902,6 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     onOpenTask={openTask}
                     onTalkTask={talkTask}
                     onChiefInbox={openChiefInbox}
-                    onQuickAsk={quickAsk}
                   />
                 </div>
                 <div className="hidden md:block">
@@ -15233,7 +16144,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       {
                         label: "日志与索引",
                         icon: ICON.list,
-                        meta: "528 条",
+                        meta: "占位",
                         run: () => openView({ kind: "panel", panel: "archlog" }),
                       },
                     ],
@@ -15351,7 +16262,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 )}
                 {view.panel === "daily" && <DailyPanel />}
                 {view.panel === "archlog" && <ArchLogPanel />}
-                {view.panel === "memory" && <MemoryPanel onAsk={quickAsk} />}
+                {view.panel === "memory" && <MemoryPanel />}
                 {view.panel === "skills" && <SkillsPanel onAsk={quickAsk} />}
                 {view.panel === "eval" && <EvalPanel snap={snap} bots={bots} />}
                 {view.panel === "search" && <SearchPanel onJump={jumpToHit} />}
@@ -15366,7 +16277,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     onRefreshCosts={() => {
                       refresh.mutate();
                       quickAsk(
-                        "刷新费用真数据：重跑 ~/workspace/goals/second-chance/work/orca-trial/quota.py 更新 quota-live.json，把 MiniMax/GLM 真数据（5小时/本周剩余、窗口已用剩余）与抓取时间经 saveSnapshot 的 quota 字段回写控制台；OpenCode Go/Qoder/ZCode/Kimi 接口已备但登录态加密不提取明文，明标待安全通道。再核对 ys666 余额等其余平台，查不到的明标未记录，不要编造数字。",
+                        "刷新费用真数据：重跑额度抓取脚本更新 quota-live.json，把 MiniMax/GLM 真数据（5小时/本周剩余、窗口已用剩余）与抓取时间经 saveSnapshot 的 quota 字段回写控制台；OpenCode Go/Qoder/ZCode/Kimi 接口已备但登录态加密不提取明文，明标待安全通道。再核对 中转余额等其余平台，查不到的明标未记录，不要编造数字。",
                       );
                     }}
                   />
