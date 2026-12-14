@@ -102,7 +102,9 @@ body {
   border: var(--hairline);
   padding: 0 14px;
 }
-.notice-card > button { min-height: 52px !important; }
+.notice-card > button { min-height: 52px !important; padding-top: 8px !important; padding-bottom: 8px !important; }
+.notice-card .notice-headline { font-size: 15px !important; line-height: 21px !important; }
+.notice-card span.text-\[13px\] { font-size: 12px !important; line-height: 16px !important; }
 .notice-card > button > span:first-child {
   width: 28px !important; height: 28px !important; background: transparent !important;
 }
@@ -152,8 +154,9 @@ input[type="search"] {
 input[type="search"]::placeholder { text-align: left; color: var(--faint); }
 .icon-pill {
   display: grid; place-items: center; flex: none;
-  width: 44px; height: 44px; min-height: 44px !important;
-  border-radius: 999px; background: var(--surface-alt); color: var(--text);
+  width: 44px; height: 44px !important; min-height: 44px !important; padding: 0 !important;
+  align-self: center; aspect-ratio: 1;
+  border-radius: 50% !important; background: var(--surface-alt); color: var(--text);
 }
 
 /* 聊天列表行：微信式紧凑行 */
@@ -162,6 +165,11 @@ section[aria-label="聊天列表"] > div > button {
   border-radius: 14px !important; gap: 12px !important;
 }
 section[aria-label="聊天列表"] { gap: 2px; }
+/* 拉群钮在聊天列表 section 里，别被列表行 64px 下限拉高 */
+section[aria-label="聊天列表"] > div > button.icon-pill {
+  min-height: 44px !important; height: 44px !important; padding: 0 !important; border-radius: 50% !important;
+}
+
 
 /* ---------- 气泡 ---------- */
 .chat-bubble { border-radius: 18px !important; padding: 9px 14px !important; }
@@ -303,3 +311,78 @@ input[type="checkbox"], input[type="radio"], progress { accent-color: var(--text
 .more-card-meta { font-size: 12px; line-height: 16px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .more-card-ico { color: var(--text); display: flex; }
 @media (prefers-reduced-motion: reduce) { .more-card { animation: none; transition: none; } }
+
+/* 任务详情：朋友圈式（帖子 + 评论 + 回话），技术细节收起 */
+.moment-post { margin-top: 6px; padding: 16px; border-radius: 22px; background: var(--surface); border: 1px solid var(--border); }
+.moment-link {
+  margin-top: 10px; display: flex; align-items: center; gap: 6px;
+  padding: 10px 12px; border-radius: 12px; background: var(--surface-alt);
+  font-size: 14px; color: var(--text);
+}
+.moment-comments {
+  margin: 14px 0 0 54px; padding: 8px 10px; border-radius: 10px;
+  background: var(--surface-alt); font-size: 14px; line-height: 22px;
+}
+.moment-c { padding: 4px 0; color: var(--text); word-break: break-word; }
+.moment-c > div, .moment-c > p { display: inline; }
+.moment-who { color: var(--text); font-weight: 600; }
+.moment-time { display: block; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.moment-reply {
+  margin-top: 6px; display: flex; align-items: center; gap: 6px;
+  border-top: 1px solid var(--border); padding-top: 8px;
+}
+.moment-reply input {
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 99px;
+  background: var(--surface); color: var(--text); font-size: 14px; outline: none;
+}
+.moment-reply button {
+  height: 36px; padding: 0 14px; border-radius: 99px;
+  background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600;
+}
+.moment-reply button:disabled { opacity: .35; }
+
+/* 谁在干：群 = 微信会话行（九宫格头像 + 群名 + 最后一句 + 时间），点了直接进群 */
+.group-row { min-height: 68px !important; gap: 12px; padding-top: 10px; padding-bottom: 10px; }
+.group-face {
+  position: relative; flex: none; width: 48px; height: 48px; padding: 2px;
+  display: grid; grid-template-columns: repeat(2, 22px); gap: 2px;
+  border-radius: 12px; background: var(--surface-alt); overflow: visible;
+}
+.group-face > * { width: 22px !important; height: 22px !important; border-radius: 6px; overflow: hidden; }
+.group-live {
+  position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px;
+  border-radius: 99px; background: var(--green); box-shadow: 0 0 0 2px var(--surface);
+}
+.group-face > .group-live { width: 10px !important; height: 10px !important; border-radius: 99px; }
+
+/* 平台：官方图标 + 名字 + 一句状态，细节点开 */
+.plat-row { min-height: 64px !important; gap: 12px; }
+.plat-logo {
+  flex: none; width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text); font-size: 16px;
+}
+.plat-tier {
+  flex: none; padding: 0 6px; border-radius: 6px; font-size: 11px; line-height: 18px;
+  background: var(--surface-alt); color: var(--dim);
+}
+.plat-dot { display: inline-block; width: 6px; height: 6px; margin: 0 6px 1px 0; border-radius: 99px; background: var(--border); vertical-align: middle; }
+.plat-dot.on { background: var(--green); }
+.plat-detail { padding: 2px 16px 14px 68px; display: flex; flex-direction: column; gap: 4px; }
+
+/* 日报：横滑日期条 + 结论卡 + 分段折叠 */
+.day-strip { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; touch-action: pan-x; padding: 2px 0 4px; scrollbar-width: none; }
+.day-strip::-webkit-scrollbar { display: none; }
+.day-chip {
+  flex: none; width: 52px; height: 66px; scroll-snap-align: start;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border-radius: 16px; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+}
+.day-chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.day-chip-l { font-size: 11px; opacity: .7; }
+.day-chip-n { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 20px; }
+.day-chip-dot { width: 4px; height: 4px; border-radius: 99px; background: transparent; }
+.day-chip-dot.on { background: currentColor; opacity: .6; }
+.daily-list { padding: 0 16px 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+.daily-list li { font-size: 14px; line-height: 22px; color: var(--text); padding-left: 12px; position: relative; word-break: break-word; }
+.daily-list li::before { content: ""; position: absolute; left: 0; top: 9px; width: 4px; height: 4px; border-radius: 99px; background: var(--faint); }

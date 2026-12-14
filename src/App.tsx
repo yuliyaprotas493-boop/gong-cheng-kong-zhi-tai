@@ -29,6 +29,7 @@ import { LiveMark as DsLiveMark } from "./dsbot/avatar-live-lazy.js";
 import { OneScreen } from "./onescreen";
 import { MarkdownText } from "./markdown";
 import { ICON_FILL, ICON_PATHS, TAB_PATHS } from "./icons";
+import { PLATFORM_LOGO } from "./platformLogos";
 
 type DsLook = { shape: string; color: string };
 type DsEngine = { pet: (on: boolean, dir?: number) => void; poke: () => void };
@@ -427,7 +428,6 @@ function useNow(intervalMs: number): number {
 }
 
 // ---------- small pieces ----------
-
 function Icon({ d, size = 18 }: { d: string; size?: number }) {
   const solid = ICON_FILL[d];
   if (solid)
@@ -1350,22 +1350,42 @@ function MessageRow({
             <span className="font-medium text-[var(--text)]">
               {displayName(m.from)}
             </span>{" "}
-            {kindLabel(m.kind)}
-            {m.to ? ` → ${displayName(m.to)}` : ""} · {cleanRecordText(m.text).slice(0, 60)}
+            {m.to ? <span className="text-[var(--faint)]"> 对 </span> : null}
+            {m.to ? <span className="font-medium text-[var(--text)]">{displayName(m.to)}</span> : null}
+            <span className="text-[var(--faint)]">：</span>
+            {cleanRecordText(m.text).slice(0, 40)}
           </>
         }
       />
     );
   }
   const mine = m.from === "绽";
+  // AI 之间互发的话不当聊天气泡：缩成一行旁白「谁 对 谁：一句话」，点开看原文。
+  if (!mine && m.to && m.to !== "绽") {
+    const body = cleanRecordText(m.text);
+    const first = (body.split(/(?<=[。！？!?\n])/)[0] ?? body).trim();
+    const gist = first.length > 36 ? `${first.slice(0, 36)}…` : first;
+    const full = [body, m.causedBy ? `因：${m.causedBy}` : "", m.evidence ? `证据：${m.evidence}` : ""]
+      .filter(Boolean)
+      .join("\n");
+    return (
+      <ActivityRow
+        time={m.time}
+        text={full}
+        label={
+          <>
+            <span className="font-medium text-[var(--text)]">{displayName(m.from)}</span>
+            <span className="text-[var(--faint)]"> 对 </span>
+            <span className="font-medium text-[var(--text)]">{displayName(m.to)}</span>
+            <span className="text-[var(--faint)]">：</span>
+            {gist}
+          </>
+        }
+      />
+    );
+  }
   const meta = (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1.5 px-1 text-[12px] leading-4 text-[var(--chat-meta)] ${mine ? "justify-end" : ""}`}>
-      <span>{kindLabel(m.kind)}</span>
-      {m.to && !mine && (
-        <button type="button" onClick={() => onBot(m.to)} className="min-h-0 hover:underline">
-          说给{displayName(m.to)}
-        </button>
-      )}
       <span className="tabular-nums">{clockText(m.time)}</span>
     </p>
   );
@@ -2434,8 +2454,6 @@ function TasksPage({
   );
 }
 
-type TaskTab = "terminal" | "diff" | "preview" | "messages";
-
 function TaskDetail({
   snap,
   task,
@@ -2457,7 +2475,6 @@ function TaskDetail({
 }) {
   const { displayName } = usePrefsCtx();
   const now = useNow(30000);
-  const [tab, setTab] = useState<TaskTab>("terminal");
   const [annotateFile, setAnnotateFile] = useState("");
   const [annotateText, setAnnotateText] = useState("");
   const [annotateError, setAnnotateError] = useState("");
@@ -2468,12 +2485,6 @@ function TaskDetail({
     [snap.messages, t.id],
   );
   const ownerAgent = snap.agents.find((a) => a.legion === t.owner);
-  const tabs: { id: TaskTab; label: string }[] = [
-    { id: "terminal", label: "情况" },
-    { id: "diff", label: t.filesModified.length > 0 ? `改动 · ${t.filesModified.length}` : "改动" },
-    { id: "preview", label: "预览" },
-    { id: "messages", label: related.length > 0 ? `记录 · ${related.length}` : "记录" },
-  ];
   const sendAnnotate = () => {
     const text = annotateText.trim();
     if (!text) {
@@ -2484,338 +2495,183 @@ function TaskDetail({
     onAnnotate(t, annotateFile, text);
   };
 
+  const waitingYou = t.status === "待绽定";
+  const fileBtn = (f: string) => (
+    <button
+      type="button"
+      aria-pressed={annotateFile === f}
+      onClick={() => setAnnotateFile(annotateFile === f ? "" : f)}
+      className={`shrink-0 rounded-full px-3 py-1 text-[13px] ${
+        annotateFile === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"
+      }`}
+    >
+      {annotateFile === f ? "已选" : "说这个"}
+    </button>
+  );
   return (
-    <div>
+    <div className="moment">
       <button
         type="button"
         onClick={onBack}
-        className="flex min-h-[52px] items-center gap-1 rounded-full px-3 text-[15px] font-medium text-[var(--dim)] hover:bg-[var(--surface-alt)]"
+        className="max-md:hidden flex min-h-[44px] items-center gap-1 rounded-full px-2 text-[15px] text-[var(--dim)]"
       >
         <Icon d={ICON.back} size={18} />
-        回到任务
+        任务
       </button>
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <StatusDot status={t.status} stale={stale} />
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-            t.status === "待绽定" || t.status === "VERIFYING" || stale
-              ? "bg-[var(--accent)] text-[var(--on-accent)]"
-              : "bg-[var(--surface-alt)] text-[var(--dim)]"
-          }`}
-        >
-          {waitingLabel(t, now)}
-        </span>
-        <span className="text-[13px] text-[var(--faint)]">{activityText(t, now)}</span>
-      </div>
-      <h2 className="mt-1.5 break-words text-xl font-semibold leading-7 text-[var(--text)]">{plainTaskTitle(t)}</h2>
-      <div className="mt-2 grid grid-cols-2 gap-2 text-sm text-[var(--dim)] sm:flex sm:flex-wrap sm:gap-x-4 sm:gap-y-1">
-        {t.owner && (
-          <span>
-            负责{" "}
-            <button type="button" onClick={() => onBot(t.owner)} className="font-medium text-[var(--text)] hover:underline">
-              {displayName(t.owner)}
-            </button>
-          </span>
-        )}
-        {t.reviewer && (
-          <span>
-            验收{" "}
-            <button type="button" onClick={() => onBot(t.reviewer)} className="font-medium text-[var(--text)] hover:underline">
-              {displayName(t.reviewer)}
-            </button>
-          </span>
-        )}
-        <span className="break-all text-sm">{t.branch ? `分支 ${t.branch}` : "分支还没接上"}</span>
-        <span className="col-span-2 break-all text-sm sm:col-span-1">{t.worktree ? `工作间 ${t.worktree}` : "工作间还没接上"}</span>
-      </div>
-      {t.dependsOn.length > 0 && (
-        <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-[var(--dim)]">
-          等谁先做完：
-          {t.dependsOn.map((d) => {
-            const dep = snap.tasks.find((x) => x.id === d);
-            return (
-              <button
-                key={d}
-                type="button"
-                disabled={!dep}
-                onClick={() => dep && onOpenTask(dep)}
-                className="flex min-h-[48px] items-center gap-1.5 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-left text-[13px] font-medium leading-5 text-[var(--text)] disabled:opacity-50"
-              >
-                {dep && <StatusDot status={dep.status} stale={taskStale(dep, now)} />}
-                {dep ? `${plainTaskTitle(dep)} · ${STATUS_LABEL[dep.status]}` : "还没登记的事"}
-              </button>
-            );
-          })}
-        </p>
-      )}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {t.status === "待绽定" && (
-          <button
-            type="button"
-            onClick={() => onDecide(t)}
-            className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-base font-semibold text-[var(--on-accent)] sm:flex-none sm:px-6"
-          >
-            我来定
+
+      {/* 帖子：谁、什么事、要你做什么 */}
+      <article className="moment-post">
+        <div className="flex items-start gap-3">
+          <button type="button" aria-label={`打开 ${displayName(t.owner || "总指挥")} 的对话`} onClick={() => t.owner && onBot(t.owner)} className="shrink-0">
+            <Avatar name={t.owner || "总指挥"} size={42} />
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => onTalk(t)}
-          className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-3 text-base font-medium text-[var(--text)] sm:flex-none sm:px-6"
-        >
-          问总指挥这件事
-        </button>
-      </div>
-
-      <div className="sticky top-0 z-10 mt-4 border-b border-[var(--border)] bg-[var(--bg)] py-2">
-        <div className="flex w-full rounded-full bg-[var(--surface-alt)] p-0.5" role="tablist" aria-label="这件事的几个方面">
-          {tabs.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={`flex min-h-[48px] flex-1 items-center justify-center whitespace-nowrap rounded-full px-2 py-2 text-[15px] font-medium ${
-                tab === id ? "bg-[var(--surface)] text-[var(--text)] shadow-sm" : "text-[var(--dim)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {tab === "terminal" && (
-        <div className="obs-panel mt-3">
-          <div className="rounded-2xl bg-[var(--surface-alt)] p-3.5 font-mono text-[13px] leading-6 text-[var(--text)]">
-            <p className="break-all">
-              {plainTaskSentence(t, now)}
+          <div className="min-w-0 flex-1">
+            <p className="flex items-baseline gap-2">
+              <button type="button" onClick={() => t.owner && onBot(t.owner)} className="text-[15px] font-semibold text-[var(--text)]">
+                {t.owner ? displayName(t.owner) : "还没人负责"}
+              </button>
+              <span className="text-[12px] text-[var(--faint)]">{activityText(t, now)}</span>
             </p>
-            <p className="break-all text-[var(--dim)]">
-              工作间 {t.worktree || "还没接上"} · 分支 {t.branch || "还没接上"}
+            <h2 className="mt-1 break-words text-[17px] font-semibold leading-6 text-[var(--text)]">{plainTaskTitle(t)}</h2>
+            <p className={`mt-1 text-[14px] leading-6 ${waitingYou || stale ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+              {waitingYou ? "要你拍板：同意就按这个做，不同意就先停。" : plainTaskSentence(t, now)}
             </p>
-            <p className="text-[var(--dim)]">
-              {activityText(t, now)}
-              {t.lastActivityAt ? `（${clockText(t.lastActivityAt)}）` : ""}
-              {t.owner ? ` · 负责 ${displayName(t.owner)}` : ""}
-            </p>
-            {t.testCommands.length > 0 && (
-              <p className="break-all text-[var(--dim)]">检查办法：{t.testCommands.join("  ")}</p>
+            {t.acceptance && (
+              <div className="mt-1.5 text-[14px]">
+                <ExpandableText text={cleanRecordText(t.acceptance)} />
+              </div>
             )}
-          </div>
-          {ownerAgent?.thinking && (
-            <div className="mt-4 px-1">
-              <p className="text-sm font-medium text-[var(--dim)]">
-                {displayName(t.owner)} 最新想法<span className="think-cursor">▍</span>
+            {t.previewUrl && (
+              <a href={t.previewUrl} target="_blank" rel="noreferrer" className="moment-link">
+                <Icon d={ICON.chevRight} size={16} />
+                打开预览看效果
+              </a>
+            )}
+            {t.dependsOn.length > 0 && (
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[13px] text-[var(--dim)]">
+                先等：
+                {t.dependsOn.map((d) => {
+                  const dep = snap.tasks.find((x) => x.id === d);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={!dep}
+                      onClick={() => dep && onOpenTask(dep)}
+                      className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[13px] text-[var(--text)]"
+                    >
+                      {dep ? `${plainTaskTitle(dep)} · ${STATUS_LABEL[dep.status]}` : "还没登记的事"}
+                    </button>
+                  );
+                })}
               </p>
-              <div className="mt-1.5">
-                <ExpandableText text={ownerAgent.thinking} dim />
-              </div>
+            )}
+            <div className="mt-3 flex gap-2">
+              {waitingYou && (
+                <button
+                  type="button"
+                  onClick={() => onDecide(t)}
+                  className="flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 text-[15px] font-semibold text-[var(--on-accent)]"
+                >
+                  我来定
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onTalk(t)}
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 text-[15px] font-medium text-[var(--text)]"
+              >
+                问总指挥
+              </button>
             </div>
-          )}
-          {t.acceptance && (
-            <div className="mt-4">
-              <p className="text-[15px] font-medium text-[var(--text)]">要做到什么样</p>
-              <ExpandableText text={t.acceptance} />
-            </div>
-          )}
-          {t.evidence && (
-            <div className="mt-4">
-              <p className="text-[15px] font-medium text-[var(--text)]">已经交出的</p>
-              <ExpandableText text={t.evidence} />
-            </div>
-          )}
-          <div className="mt-4">
-            <TaskFields t={t} now={now} />
           </div>
-          {related.length > 0 && (
-            <section aria-label="这件事的记录" className="mt-5">
-              <h3 className="text-base font-semibold text-[var(--text)]">
-                记录 <span className="font-normal tabular-nums text-[var(--faint)]">{related.length}</span>
-              </h3>
-              <div className="mt-1 divide-y divide-[var(--border)]">
-                {[...related].reverse().map((m) => (
-                  <div key={m.id} className="py-2.5">
-                    <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--faint)]">
-                      <span className="tabular-nums">{clockText(m.time)}</span>
-                      <KindChip kind={m.kind} />
-                      <button type="button" onClick={() => onBot(m.from)} className="font-sans text-[13px] font-medium text-[var(--dim)] hover:underline">
-                        {displayName(m.from)}
-                      </button>
-                      {m.to && <span className="font-sans text-[13px]">→ {displayName(m.to)}</span>}
-                    </p>
-                    <div className="mt-1">
-                      <ExpandableText text={cleanRecordText(m.text)} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
-      )}
 
-      {tab === "diff" && (
-        <div className="obs-panel mt-3">
-          {t.diffSummary || t.filesModified.length > 0 ? (
-            <>
-              {t.diffSummary && (
-                <div>
-                  <p className="text-[15px] font-medium text-[var(--text)]">改动大概</p>
-                  <ExpandableText text={t.diffSummary} />
-                </div>
-              )}
-              {t.filesModified.length > 0 && (
-                <section aria-label="改动文件" className="mt-4">
-                  <h3 className="text-base font-semibold text-[var(--text)]">
-                    改过的文件{" "}
-                    <span className="font-normal tabular-nums text-[var(--faint)]">{t.filesModified.length}</span>
-                  </h3>
-                  <div className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
-                    {t.filesModified.map((f) => (
-                      <div key={f} className="flex items-center gap-2 px-3 py-2">
-                        <span className="min-w-0 flex-1 break-all font-mono text-[13px] leading-5 text-[var(--text)]">
-                          {f}
-                        </span>
-                        <button
-                          type="button"
-                          aria-pressed={annotateFile === f}
-                          onClick={() => setAnnotateFile(annotateFile === f ? "" : f)}
-                          className={`flex min-h-[48px] shrink-0 items-center rounded-full px-4 py-2 text-sm font-medium ${
-                            annotateFile === f
-                              ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                              : "bg-[var(--surface-alt)] text-[var(--dim)]"
-                          }`}
-                        >
-                          说这个文件
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </>
-          ) : (
-            <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-5 text-center">
-              <p className="text-base font-medium text-[var(--text)]">改动还没接上</p>
-              <p className="mt-1 text-sm leading-6 text-[var(--dim)]">
-                Orca 还没把这件事的分支、工作间和改过的文件送进来，这里不瞎编。
-                {t.writePaths.length > 0 ? "下面是记录里说能改的地方，不是实际改动。" : ""}
-              </p>
+        {/* 评论区：进展一条条往下排 */}
+        <div className="moment-comments">
+          {t.evidence && (
+            <div className="moment-c">
+              <span className="moment-who">{t.owner ? displayName(t.owner) : "负责的人"}</span>
+              <span className="text-[var(--faint)]">交了：</span>
+              <ExpandableText text={cleanRecordText(t.evidence)} />
             </div>
           )}
-          {t.writePaths.length > 0 && (
-            <section aria-label="写入范围" className="mt-4">
-              <h3 className="text-base font-semibold text-[var(--text)]">能改的地方（记录里写的）</h3>
-              <p className="mt-1.5 break-all font-mono text-[13px] leading-6 text-[var(--dim)]">
-                {t.writePaths.join("  ")}
-              </p>
-            </section>
+          {related.map((m) => (
+            <div key={m.id} className="moment-c">
+              <button type="button" onClick={() => onBot(m.from)} className="moment-who">
+                {displayName(m.from)}
+              </button>
+              {m.to && m.to !== m.from && (
+                <>
+                  <span className="text-[var(--faint)]"> 回复 </span>
+                  <button type="button" onClick={() => onBot(m.to)} className="moment-who">
+                    {displayName(m.to)}
+                  </button>
+                </>
+              )}
+              <span className="text-[var(--faint)]">：</span>
+              <ExpandableText text={cleanRecordText(m.text)} />
+              <span className="moment-time">{clockText(m.time)}</span>
+            </div>
+          ))}
+          {ownerAgent?.thinking && (
+            <div className="moment-c">
+              <span className="moment-who">{displayName(t.owner)}</span>
+              <span className="text-[var(--faint)]"> 正在想：</span>
+              <ExpandableText text={ownerAgent.thinking} dim />
+            </div>
           )}
-          <section aria-label="说说要改的地方" className="mt-5">
-            <h3 className="text-base font-semibold text-[var(--text)]">说说要改的地方</h3>
-            <p className="mt-0.5 text-[13px] text-[var(--dim)]">
-              {annotateFile ? `说的是这个文件：${annotateFile}。` : "说的是整件事（点文件旁的按钮可以只说一个文件）。"}
-              写完发给总指挥，他会转给{t.owner ? ` ${displayName(t.owner)}` : "负责的人"}，回复出现在聊天里。
-            </p>
-            <textarea
-              aria-label="要改的地方"
-              rows={3}
+          {!t.evidence && related.length === 0 && !ownerAgent?.thinking && (
+            <p className="moment-c text-[var(--faint)]">还没有进展。</p>
+          )}
+          <form
+            className="moment-reply"
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendAnnotate();
+            }}
+          >
+            <input
+              aria-label="对这件事说点什么"
               value={annotateText}
               onChange={(e) => {
                 setAnnotateText(e.target.value);
                 setAnnotateError("");
               }}
-              placeholder="写下要改的地方…"
-              className="mt-2 w-full resize-y rounded-[24px] bg-[var(--surface)] px-3.5 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)] focus:border-[var(--faint)]"
+              placeholder={annotateFile ? `说说 ${annotateFile.split("/").pop()}…` : "说点什么，转给负责的人…"}
             />
-            {annotateError && (
-              <p role="alert" className="mt-1 text-sm text-[var(--red)]">
-                {annotateError}
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={sendAnnotate}
-              className="mt-2 min-h-[44px] rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-[var(--on-accent)]"
-            >
-              发给总指挥
-            </button>
-          </section>
-        </div>
-      )}
-
-      {tab === "preview" && (
-        <div className="obs-panel mt-3">
-          {t.previewUrl ? (
-            <>
-              <p className="flex flex-wrap items-center gap-2">
-                <a
-                  href={t.previewUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-base font-semibold text-[var(--on-accent)] sm:flex-none sm:px-6"
-                >
-                  打开预览
-                </a>
-                <span className="min-w-0 flex-1 break-all font-mono text-[13px] text-[var(--dim)]">
-                  {t.previewUrl}
-                </span>
-              </p>
-              <iframe
-                title="任务预览"
-                src={t.previewUrl}
-                sandbox="allow-scripts allow-forms"
-                className="mt-3 h-[60dvh] w-full rounded-[24px] bg-[var(--surface)]"
-              />
-              <p className="mt-2 text-[13px] text-[var(--faint)]">
-                内嵌打不开时点「打开预览」在浏览器里看。
-              </p>
-            </>
-          ) : (
-            <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-5 text-center">
-              <p className="text-base font-medium text-[var(--text)]">预览还没接上</p>
-              <p className="mt-1 text-sm leading-6 text-[var(--dim)]">
-                Orca 的预览还没接进来，这件事没有预览地址，不瞎编。
-                接上以后这里直接能看。
-              </p>
-            </div>
+            <button type="submit" disabled={!annotateText.trim()}>发送</button>
+          </form>
+          {annotateError && (
+            <p role="alert" className="px-1 text-[13px] text-[var(--red)]">{annotateError}</p>
           )}
         </div>
-      )}
+      </article>
 
-      {tab === "messages" && (
-        <div className="obs-panel mt-3">
-          {related.length === 0 ? (
-            <div className="py-10 text-center">
-              <p className="text-sm leading-6 text-[var(--dim)]">
-                记录里没有提到这件事的。
-              </p>
-              <div className="mt-3 flex flex-wrap justify-center gap-2">
-                {t.owner && (
-                  <button
-                    type="button"
-                    onClick={() => onBot(t.owner)}
-                    className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-3 text-base font-medium text-[var(--text)] sm:flex-none sm:px-6"
-                  >
-                    看负责的人
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onTalk(t)}
-                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-base font-semibold text-[var(--on-accent)] sm:flex-none sm:px-6"
-                >
-                  就这个任务传话
-                </button>
-              </div>
+      {/* 技术细节：分支、工作间、文件、检查办法，平时收起 */}
+      <details className="fold grp mt-3">
+        <summary className="fold-head">技术细节</summary>
+        <div className="space-y-3 px-4 pb-4 text-[13px]">
+          <TaskFields t={t} now={now} />
+          {t.testCommands.length > 0 && (
+            <p className="break-all text-[var(--dim)]">检查办法：{t.testCommands.join("  ")}</p>
+          )}
+          {t.diffSummary && <ExpandableText text={t.diffSummary} dim />}
+          {t.filesModified.length > 0 && (
+            <div className="divide-y divide-[var(--border)]">
+              {t.filesModified.map((f) => (
+                <div key={f} className="flex items-center gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 break-all font-mono text-[12px] text-[var(--text)]">{f}</span>
+                  {fileBtn(f)}
+                </div>
+              ))}
             </div>
-          ) : (
-            [...related].reverse().map((m) => <MessageRow key={m.id} m={m} onBot={onBot} />)
+          )}
+          {t.writePaths.length > 0 && (
+            <p className="break-all font-mono text-[12px] text-[var(--dim)]">能改的地方：{t.writePaths.join("  ")}</p>
           )}
         </div>
-      )}
+      </details>
     </div>
   );
 }
@@ -2880,11 +2736,11 @@ function OrchestrationPage({
 
       <section aria-label="依赖关系" className="mt-5">
         <h3 className="text-base font-semibold text-[var(--text)]">
-          依赖{" "}
-          <span className="font-normal tabular-nums text-[var(--faint)]">{withDeps.length} 个任务有前置</span>
+          谁在等谁{" "}
+          <span className="font-normal tabular-nums text-[var(--faint)]">{withDeps.length} 件要先等别人</span>
         </h3>
         {withDeps.length === 0 ? (
-          <p className="py-3 text-sm text-[var(--dim)]">任务池里没有依赖记录。</p>
+          <p className="py-3 text-sm text-[var(--dim)]">现在没有谁在等谁。</p>
         ) : (
           <div className="mt-1 divide-y divide-[var(--border)]">
             {withDeps.map((t) => {
@@ -2934,9 +2790,11 @@ function OrchestrationPage({
         )}
       </section>
 
-      <section aria-label="并行对照" className="mt-5">
+      <details className="fold grp mt-5" aria-label="对比几件在做的事">
+        <summary className="fold-head">对比几件在做的事</summary>
+        <div className="px-4 pb-4">
         <h3 className="text-base font-semibold text-[var(--text)]">
-          并行对照{" "}
+          
           <span className="font-normal tabular-nums text-[var(--faint)]">
             进行中 {active.length} · 已选 {compared.length}/4
           </span>
@@ -3003,7 +2861,8 @@ function OrchestrationPage({
         ) : (
           active.length > 0 && <p className="py-2 text-sm text-[var(--faint)]">选两个以上任务并排对照。</p>
         )}
-      </section>
+        </div>
+      </details>
     </div>
   );
 }
@@ -3306,12 +3165,15 @@ function DecisionOptionCard({
     { value: "先放着，我再想想", label: "先放着，我再想想" },
   ];
   const [answer, setAnswer] = useState("");
+  const [more, setMore] = useState(false);
+  const quick = options.slice(0, 2);
+  const rest = options.slice(2);
   return (
     <div className="obs-item rounded-[24px] bg-[var(--surface)] px-5 py-5 ring-1 ring-[var(--accent)]">
       <div className="flex items-center gap-2.5">
         <Avatar name={chiefName} chief size={36} />
         <p className="min-w-0 flex-1 text-[15px] font-semibold text-[var(--text)]">
-          有件事等你定
+          {t.owner ? `${displayName(t.owner)}在等你定` : "有件事等你定"}
         </p>
         <span className="shrink-0 text-[13px] tabular-nums text-[var(--faint)]">
           {activityText(t, now)}
@@ -3324,9 +3186,6 @@ function DecisionOptionCard({
         <div className="mt-1.5">
           <ExpandableText text={cleanRecordText(t.acceptance)} />
         </div>
-      )}
-      {t.owner && (
-        <p className="mt-1 text-sm text-[var(--dim)]">谁在等这句话：{displayName(t.owner)}</p>
       )}
       {sent ? (
         <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
@@ -3350,8 +3209,38 @@ function DecisionOptionCard({
         </div>
       ) : (
         <>
-          <div className="mt-3 space-y-2">
-            {options.map((option) => (
+          <div className="mt-3 flex gap-2">
+            {quick.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-label={`决定：${option.label}（${plainTaskTitle(t)}）`}
+                disabled={!!sending}
+                onClick={() => void choose(option.value)}
+                className={`flex min-h-[52px] flex-1 items-center justify-center rounded-full px-5 py-3 text-center text-[16px] font-medium disabled:opacity-60 ${
+                  sending === option.value
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : option.value === "就按这个做"
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}
+              >
+                {sending === option.value ? "保存中…" : option.value === "就按这个做" ? "批准" : "先别做"}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-expanded={more}
+            onClick={() => setMore((v) => !v)}
+            className="mt-1 flex min-h-[44px] w-full items-center justify-center gap-1 text-[14px] text-[var(--dim)]"
+          >
+            {more ? "收起" : "其他回答"}
+            <span aria-hidden="true" className={`chevron ${more ? "open" : ""}`}>▾</span>
+          </button>
+          {more && (
+          <div className="obs-item space-y-2">
+            {rest.map((option) => (
               <button
                 key={option.value}
                 type="button"
@@ -3405,6 +3294,7 @@ function DecisionOptionCard({
               回会话里聊这件事…
             </button>
           </div>
+          )}
           {error && (
             <p role="alert" className="mt-2 text-sm text-[var(--red)]">
               {error}
@@ -3419,7 +3309,7 @@ function DecisionOptionCard({
         onClick={() => setShowDetail((v) => !v)}
         className="mt-1 flex min-h-[48px] w-full items-center px-1 text-[15px] font-medium text-[var(--dim)] underline-offset-2 hover:underline"
       >
-        {showDetail ? "收起细节" : "先看看这件事的细节"}
+        {showDetail ? "收起细节" : "看细节"}
       </button>
       {showDetail && (
           <div className="obs-item space-y-2 border-t border-[var(--border)] pt-3 text-[15px] leading-6 text-[var(--dim)]">
@@ -5178,8 +5068,9 @@ function RoomView({
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   // CrewVela reply modes, picked at the composer bottom.
   const [replyMode, setReplyMode] = useState<"admin" | "sequential" | "parallel">(
-    roomRef.kind === "single" ? "admin" : "sequential",
+    "admin",
   );
+  const [modeOpen, setModeOpen] = useState(false);
   const [replyMembers, setReplyMembers] = useState<string[]>([]);
   const [quote, setQuote] = useState<{ who: string; text: string } | null>(null);
   const [favNotice, setFavNotice] = useState("");
@@ -5964,8 +5855,8 @@ function RoomView({
                       return (
                         <p className="mb-1 px-1 text-[12px] font-medium text-[var(--chat-meta)]">
                           {parent.replyMode === "parallel"
-                            ? "并行只读核对 · 独立作答"
-                            : `按顺序回复${order >= 0 ? ` · 第 ${order + 1} 位` : ""}`}
+                            ? "各自回答"
+                            : `第 ${order >= 0 ? order + 1 : "?"} 个回`}
                         </p>
                       );
                     })()}
@@ -6074,21 +5965,32 @@ function RoomView({
             </div>
           )}
           {roomRef.kind !== "single" && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="回复方式">
-              <span className="text-[13px] font-medium text-[var(--chat-meta)]">回复方式</span>
-              {(
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="谁来回">
+              <button
+                type="button"
+                aria-expanded={modeOpen}
+                onClick={() => setModeOpen((v) => !v)}
+                className="flex min-h-[36px] items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--chat-meta)]"
+              >
+                谁来回：{replyMode === "admin" ? "管事的回" : replyMode === "sequential" ? "几个人轮流回" : "几个人各自回"}
+                <span aria-hidden="true" className={`chevron ${modeOpen ? "open" : ""}`}>▾</span>
+              </button>
+              {modeOpen && (
                 [
-                  { id: "admin", label: "管理员答" },
-                  { id: "sequential", label: "按顺序回复" },
-                  { id: "parallel", label: "并行问答核对" },
+                  { id: "admin", label: "管事的回" },
+                  { id: "sequential", label: "几个人轮流回" },
+                  { id: "parallel", label: "几个人各自回" },
                 ] as const
               ).map((mode) => (
                 <button
                   key={mode.id}
                   type="button"
-                  aria-label={`回复方式：${mode.label}`}
+                  aria-label={`谁来回：${mode.label}`}
                   aria-pressed={replyMode === mode.id}
-                  onClick={() => setReplyMode(mode.id)}
+                  onClick={() => {
+                    setReplyMode(mode.id);
+                    setModeOpen(false);
+                  }}
                   className={`flex min-h-[44px] items-center rounded-full px-3 py-1.5 text-[13px] font-medium ${
                     replyMode === mode.id
                       ? "bg-[var(--bubble-me)] text-white"
@@ -6108,7 +6010,7 @@ function RoomView({
           {roomRef.kind !== "single" && replyMode !== "admin" && (
             <div className="obs-item mb-1.5 rounded-2xl bg-[var(--bubble-other)] px-3 py-2.5">
               <p className="text-[13px] font-medium text-[var(--dim)]">
-                选回复成员（至少 2 位{replyMode === "sequential" ? "，按点的先后排顺序" : "，各自独立作答、只读"}）
+                选谁来回（至少 2 位{replyMode === "sequential" ? "，按点的先后轮流" : "，各回各的"}）
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {members.map((m) => {
@@ -7547,14 +7449,9 @@ function MobileAgents({
     .filter((b) => b.stale)
     .sort((a, b) => (parseTime(a.last) ?? 0) - (parseTime(b.last) ?? 0));
   const verifyingTasks = tasks.filter((t) => t.status === "VERIFYING");
-  const verifyingPeople = new Set(
-    verifyingTasks.map((t) => t.owner.trim()).filter(Boolean),
-  ).size;
   const shownStuck = showAllStuck ? stuckBots : stuckBots.slice(0, 8);
   // Member lists fold by default: first screen is one row per cluster
   // （群名 + 人数 + 在干活几人）, tap to see the people.
-  const [openClusters, setOpenClusters] = useState<Set<string>>(new Set());
-  const [showAll, setShowAll] = useState<Set<string>>(new Set());
   const q = query.trim().toLowerCase();
   const matches = (b: Bot) =>
     (!onlyRunning || b.running) &&
@@ -7604,12 +7501,6 @@ function MobileAgents({
         </span>
       </button>
     );
-  };
-  const toggle = (set: Set<string>, setSet: (s: Set<string>) => void, id: string) => {
-    const next = new Set(set);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSet(next);
   };
   const topHonor = [...honors.values()].sort((a, b) => b.total - a.total)[0];
   return (
@@ -7730,73 +7621,63 @@ function MobileAgents({
         </button>
       </div>
       <div className="grp grp-divide mt-3">
-        {clusters.map((c) => {
+        {q || onlyRunning
+          ? clusters.flatMap((c) => c.bots).map(row)
+          : clusters.map((c) => {
           const running = c.bots.filter((b) => b.running).length;
           const memberCount =
             c.bots.length - (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0);
-          const isCollapsed = !openClusters.has(c.fn) && !q && !onlyRunning;
-          const capped = !showAll.has(c.fn) && !q && c.bots.length > 12;
-          const list = capped ? c.bots.slice(0, 12) : c.bots;
+          const latest = [...c.bots]
+            .filter((b) => b.last)
+            .sort((x, y) => (parseTime(y.last) ?? 0) - (parseTime(x.last) ?? 0))[0];
+          const latestText = latest
+            ? latest.stale
+              ? "可能卡住了，很久没动静"
+              : cleanRecordText(latest.latest || latest.task || latest.thinking || "")
+            : "";
+          const preview = latest && latestText
+            ? `${displayName(latest.name)}：${latestText}`
+            : running > 0
+              ? `${running} 人在干活`
+              : "还没人说话";
+          const faces = c.bots.slice(0, 4);
           return (
-            <section key={c.fn} aria-label={`${fnLabel(c.fn)}集群`}>
-              <div className="flex items-stretch gap-1.5 px-2">
-                <button
-                  type="button"
-                  aria-expanded={!isCollapsed}
-                  aria-label={`${isCollapsed ? "展开" : "收起"}${fnLabel(c.fn)}的 ${memberCount} 个人`}
-                  onClick={() => toggle(openClusters, setOpenClusters, c.fn)}
-                  className="flex min-h-[56px] min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      running > 0 ? "live-dot bg-[var(--green)]" : "bg-[var(--border)]"
-                    }`}
-                  />
-                  <span className="one-line min-w-0 text-[15px] font-bold text-[var(--text)]">
+            <button
+              key={c.fn}
+              type="button"
+              aria-label={`进${fnLabel(c.fn)}群聊`}
+              onClick={() =>
+                onOpenRoom(
+                  clusterRoomRef(
+                    c.fn,
+                    bots.filter((b) => b.fn === c.fn),
+                    displayName,
+                  ),
+                )
+              }
+              className="row-btn group-row"
+            >
+              <span aria-hidden="true" className="group-face">
+                {faces.map((b) => (
+                  <Avatar key={b.name} name={b.name} size={22} />
+                ))}
+                {running > 0 && <span className="group-live" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline gap-2">
+                  <span className="one-line min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">
                     {fnLabel(c.fn)}群
-                    <span className="ml-1.5 text-[13px] font-normal text-[var(--faint)]">
-                      {memberCount} 人{running > 0 ? ` · ${running} 人在干活` : ""}
+                    <span className="ml-1 font-normal text-[var(--faint)]">({memberCount})</span>
+                  </span>
+                  {latest?.last && (
+                    <span className="shrink-0 text-[12px] tabular-nums text-[var(--faint)]">
+                      {listTimeLabel(latest.last)}
                     </span>
-                  </span>
-                  <span aria-hidden="true" className={`chevron ml-auto shrink-0 text-[var(--faint)] ${isCollapsed ? "" : "open"}`}>
-                    ▾
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`进${fnLabel(c.fn)}群聊`}
-                  onClick={() =>
-                    onOpenRoom(
-                      clusterRoomRef(
-                        c.fn,
-                        bots.filter((b) => b.fn === c.fn),
-                        displayName,
-                      ),
-                    )
-                  }
-                  className="my-1 flex min-h-[48px] shrink-0 items-center gap-1 self-center rounded-full bg-[var(--surface-alt)] px-3 py-2 text-sm font-medium text-[var(--text)]"
-                >
-                  <Icon d={ICON.users} size={15} />
-                  群聊
-                </button>
-              </div>
-              {!isCollapsed && (
-                <div className="grp-divide border-t border-[var(--border)] bg-[var(--bg)]">
-                  {list.map(row)}
-                  {capped && (
-                    <button
-                      type="button"
-                      aria-label={`展开${fnLabel(c.fn)}其余 ${c.bots.length - 12} 个人`}
-                      onClick={() => toggle(showAll, setShowAll, c.fn)}
-                      className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-medium text-[var(--text)]"
-                    >
-                      还有 {c.bots.length - 12} 个人，展开看
-                    </button>
                   )}
-                </div>
-              )}
-            </section>
+                </span>
+                <span className="one-line block text-[14px] leading-5 text-[var(--dim)]">{preview}</span>
+              </span>
+            </button>
           );
         })}
         {clusters.length === 0 && (
@@ -8548,8 +8429,40 @@ function ReplayPanel({
   }, [playing, stream.length]);
 
   const visible = stream.slice(Math.max(0, current - 30), current);
+  const hist = [...history].reverse();
+  const last = hist[0];
+  const sentence = (h: HistoryPoint) =>
+    `做完 ${h.done} 件（共 ${h.total}）${h.running ? `，${h.running} 件在做` : ""}${h.blocked ? `，${h.blocked} 件在等别人` : ""}`;
+  const [more, setMore] = useState(20);
   return (
     <div>
+      <p className="page-lede">
+        {last ? `最近一次 ${clockText(last.at)}：${sentence(last)}。` : "还没有记下来的时间点。"}
+      </p>
+      {hist.length > 0 && (
+        <section aria-label="以前的时间点" className="grp grp-divide mt-3 px-2">
+          {hist.slice(0, more).map((h, i) => (
+            <ActivityRow
+              key={`${h.at}-${i}`}
+              time={h.at}
+              label={<span className="text-[var(--text)]">{sentence(h)}</span>}
+              text={h.latestEvent ? humanizeLog(h.latestEvent) : "这个时间点没有别的说明。"}
+            />
+          ))}
+          {hist.length > more && (
+            <button
+              type="button"
+              onClick={() => setMore((v) => v + 30)}
+              className="flex min-h-[44px] w-full items-center justify-center text-[14px] text-[var(--dim)]"
+            >
+              再看早一点的（还有 {hist.length - more} 个）
+            </button>
+          )}
+        </section>
+      )}
+      <details className="fold grp mt-3">
+        <summary className="fold-head">一条条重放（{stream.length} 条）</summary>
+        <div className="px-4 pb-4">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -8623,37 +8536,37 @@ function ReplayPanel({
                   <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">
                     {s.from}
                   </button>
-                  <KindChip kind={s.kind} />
+                  {s.kind !== "广播" && <KindChip kind={s.kind} />}
                   <span className="tabular-nums text-[var(--faint)]">{clockText(s.time)}</span>
                 </p>
-                <ExpandableText text={s.text} />
+                <ExpandableText text={humanizeLog(s.text)} />
               </div>
             </div>
           ))}
         </div>
       )}
-      {history.length > 0 && (
-        <>
-          <h3 className="mt-8 text-base font-semibold text-[var(--text)]">
-            快照节点 <span className="font-normal text-[var(--faint)]">{history.length} 个</span>
-          </h3>
-          <div className="mt-1 divide-y divide-[var(--border)]">
-            {[...history].reverse().slice(0, 30).map((h, i) => (
-              <div key={`${h.at}-${i}`} className="flex flex-wrap items-baseline gap-x-3 py-2.5 text-sm">
-                <span className="tabular-nums text-[var(--dim)]">{clockText(h.at)}</span>
-                <span className="tabular-nums text-[var(--text)]">
-                  完成 {h.done}/{h.total} · 在跑 {h.running} · 等前置 {h.blocked} · 消息 {h.messageCount}
-                </span>
-                {h.latestEvent && (
-                  <span className="min-w-0 flex-1 truncate text-[var(--dim)]">{h.latestEvent}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+        </div>
+      </details>
     </div>
   );
+}
+
+// 机器日志 → 人话：去掉时间戳、英文状态码换中文、去掉无意义的统计口径。
+function humanizeLog(raw: string): string {
+  return cleanRecordText(raw)
+    .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, "")
+    .replace(/[（(]\s*[)）]/g, "")
+    .replace(/\bDONE\b/g, "做完")
+    .replace(/\bREADY\b/g, "可以开工")
+    .replace(/\bBLOCKED\b/g, "在等别人")
+    .replace(/\bRUNNING\b/g, "在做")
+    .replace(/\bVERIFYING\b/g, "等验收")
+    .replace(/\bcomms\b/gi, "消息")
+    .replace(/\bfeed\b/gi, "名单")
+    .replace(/\bAgent\b/g, " 个 AI")
+    .replace(/\s+([，。；：、])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
 
 // ---------- CrewVela toolbox: templates / daily / search / feishu ----------
@@ -8889,20 +8802,16 @@ function TemplatesPanel({
 }
 
 function DailySection({ title, lines, open }: { title: string; lines: string[]; open?: boolean }) {
+  if (lines.length === 0) return null;
   return (
-    <details open={open} className="rounded-[24px] bg-[var(--surface)] px-5 py-3">
-      <summary
-        aria-label={`${title}，${lines.length} 条`}
-        className="flex min-h-[48px] cursor-pointer items-center text-[16px] font-semibold text-[var(--text)]"
-      >
+    <details open={open} className="fold grp">
+      <summary className="fold-head">
         {title}
-        <span className="ml-2 text-sm font-normal tabular-nums text-[var(--faint)]">{lines.length} 条</span>
+        <span className="ml-2 text-[13px] font-normal tabular-nums text-[var(--faint)]">{lines.length}</span>
       </summary>
-      <ul className="space-y-1.5 pb-2">
+      <ul className="daily-list">
         {lines.map((line, i) => (
-          <li key={i} className="break-words text-[15px] leading-6 text-[var(--dim)]">
-            {line}
-          </li>
+          <li key={i}>{humanizeLog(line)}</li>
         ))}
       </ul>
     </details>
@@ -8928,69 +8837,76 @@ function DailyPanel() {
     },
     onError: (e) => setError(e instanceof Error ? e.message : "日报没生成，再试一次。"),
   });
+  // 最近 7 天做成横滑日期条，像日历 App；有日报的日子下面带个点。
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const key = d.toLocaleDateString("en-CA");
+    const label = i === 0 ? "今天" : i === 1 ? "昨天" : `周${"日一二三四五六"[d.getDay()]}`;
+    return { key, label, day: d.getDate(), has: reports.some((r) => r.date === key) };
+  });
+  const dayWord = date === today ? "今天" : `${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
   return (
     <div className="space-y-3">
-      <p className="px-1 text-sm leading-6 text-[var(--dim)]">
-        按控制台真实数据生成：完成项、异常或可能卡住、待我定、待处理、费用变化。没有记录的明标没有，不编。设计借鉴 CrewVela（MIT）。
-      </p>
-      <div className="flex gap-1.5">
-        <input
-          type="date"
-          aria-label="日报日期"
-          value={date}
-          max={today}
-          onChange={(e) => setDate(e.target.value || today)}
-          className="min-h-[56px] min-w-0 flex-1 rounded-full bg-[var(--surface)] px-4 py-2.5 text-base text-[var(--text)] outline-none ring-1 ring-[var(--border)]"
-        />
-        <button
-          type="button"
-          aria-label={`生成 ${date} 的日报`}
-          disabled={generate.isPending}
-          onClick={() => generate.mutate(date)}
-          className="flex min-h-[56px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
-        >
-          {generate.isPending ? "生成中…" : current ? "重新生成" : "生成日报"}
-        </button>
+      <div className="day-strip" role="group" aria-label="选日子">
+        {days.map((d) => (
+          <button
+            key={d.key}
+            type="button"
+            aria-pressed={d.key === date}
+            aria-label={`看${d.label}的日报`}
+            onClick={() => setDate(d.key)}
+            className="day-chip"
+          >
+            <span className="day-chip-l">{d.label}</span>
+            <span className="day-chip-n">{d.day}</span>
+            <span className={`day-chip-dot ${d.has ? "on" : ""}`} />
+          </button>
+        ))}
       </div>
       {error && <p role="alert" className="px-1 text-sm text-[var(--red)]">{error}</p>}
-      {reports.length > 0 && (
-        <div className="flex flex-wrap gap-1.5" aria-label="历史日报">
-          {reports.slice(0, 14).map((r) => (
-            <button
-              key={r.date}
-              type="button"
-              aria-label={`看 ${r.date} 的日报`}
-              aria-pressed={r.date === date}
-              onClick={() => setDate(r.date)}
-              className={`flex min-h-[48px] items-center rounded-full px-3.5 py-2 text-[14px] font-medium tabular-nums ${
-                r.date === date
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface)] text-[var(--text)] ring-1 ring-[var(--border)]"
-              }`}
-            >
-              {r.date.slice(5)}
-            </button>
-          ))}
-        </div>
-      )}
       {current ? (
         <>
-          <section aria-label={`${current.date} 日报结论`} className="rounded-[24px] bg-[var(--surface)] px-5 py-4 ring-1 ring-[var(--accent)]">
-            <p className="text-[13px] tabular-nums text-[var(--faint)]">
-              {current.date} 日报 · {clockText(current.generatedAt)} 生成
+          <section aria-label={`${current.date} 日报结论`} className="grp px-4 py-4">
+            <p className="text-[12px] tabular-nums text-[var(--faint)]">
+              {dayWord} · {clockText(current.generatedAt)} 生成
             </p>
-            <p className="mt-1 text-[17px] font-semibold leading-7 text-[var(--text)]">{current.headline}</p>
+            <p className="mt-1 text-[17px] font-semibold leading-7 text-[var(--text)]">{humanizeLog(current.headline)}</p>
+            <p className="mt-2 flex flex-wrap gap-x-3 text-[13px] text-[var(--dim)]">
+              <span>做完 {current.done.length}</span>
+              {current.anomalies.length > 0 && <span className="text-[var(--amber)]">要留意 {current.anomalies.length}</span>}
+              {current.gates.length > 0 && <span>等你定 {current.gates.length}</span>}
+              {current.pending.length > 0 && <span>没办完 {current.pending.length}</span>}
+            </p>
           </section>
-          <DailySection title="完成项" lines={current.done} open />
-          <DailySection title="异常 / 可能卡住" lines={current.anomalies} open />
-          <DailySection title="待我定" lines={current.gates} open />
-          <DailySection title="待处理" lines={current.pending} />
-          <DailySection title="费用变化" lines={current.costs} />
+          <DailySection title="要留意" lines={current.anomalies} open />
+          <DailySection title="等你定" lines={current.gates} open />
+          <DailySection title="做完了" lines={current.done} />
+          <DailySection title="没办完" lines={current.pending} />
+          <DailySection title="花钱" lines={current.costs} />
+          <button
+            type="button"
+            disabled={generate.isPending}
+            onClick={() => generate.mutate(date)}
+            className="flex min-h-[44px] w-full items-center justify-center text-[14px] text-[var(--dim)] disabled:opacity-50"
+          >
+            {generate.isPending ? "正在重算…" : "按最新记录重算一份"}
+          </button>
         </>
       ) : (
-        <p className="rounded-[24px] bg-[var(--surface)] px-5 py-6 text-center text-[15px] leading-6 text-[var(--dim)]">
-          {date} 还没有日报。点「生成日报」，按这天的真实记录算一份。
-        </p>
+        <section className="grp flex flex-col items-center px-6 py-8 text-center">
+          <p className="text-[16px] font-semibold text-[var(--text)]">{dayWord}还没有日报</p>
+          <p className="mt-1 text-[14px] text-[var(--dim)]">做完什么、哪里卡住、什么等你定，一页看完。</p>
+          <button
+            type="button"
+            aria-label={`生成 ${date} 的日报`}
+            disabled={generate.isPending}
+            onClick={() => generate.mutate(date)}
+            className="mt-4 flex min-h-[44px] items-center rounded-full bg-[var(--accent)] px-6 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-60"
+          >
+            {generate.isPending ? "生成中…" : `生成${dayWord}的日报`}
+          </button>
+        </section>
       )}
     </div>
   );
@@ -9876,51 +9792,80 @@ function VisionPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
 
 function PlatformsPanel({ bots, snap }: { bots: Bot[]; snap: Snapshot }) {
   const { displayName } = usePrefsCtx();
+  const [open, setOpen] = useState<string>("");
+  const inUse = PLATFORMS.filter((p) => p.status.startsWith("在用")).length;
   return (
-    <div className="space-y-2.5">
-      <p className="px-1 text-[15px] leading-6 text-[var(--dim)]">
-        现在在用的全部 Agent 平台。每张卡写清等级、跑的模型、思考程度、谁在用；名单里对得上的人会直接列名字。
+    <div>
+      <p className="page-lede">
+        {PLATFORMS.length} 个平台，{inUse} 个在用。点一行看模型、额度和谁在用。
       </p>
-      {PLATFORMS.map((p) => {
-        const users = bots.filter(
-          (b) => platformOf(b.model, b.name, b.fn) === p.name,
-        );
-        const running = users.filter((b) => b.running).length;
-        return (
-          <section
-            key={p.name}
-            aria-label={`平台 ${p.name}`}
-            className="rounded-[24px] bg-[var(--surface)] px-5 py-4"
-          >
-            <p className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-[17px] font-semibold text-[var(--text)]">{p.name}</span>
-              <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${p.tier.startsWith("高端") ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>{p.tier}</span>
-              <span className="text-[13px] text-[var(--dim)]">{p.status}</span>
-              {users.length > 0 && (
-                <span className="ml-auto shrink-0 text-[13px] tabular-nums text-[var(--dim)]">
-                  名单里 {users.length} 人{running ? ` · ${running} 人在干活` : ""}
+      <div className="grp grp-divide mt-3">
+        {PLATFORMS.map((p) => {
+          const users = bots.filter((b) => platformOf(b.model, b.name, b.fn) === p.name);
+          const running = users.filter((b) => b.running).length;
+          const [state = "", ...restParts] = p.status.split(" · ");
+          const rest = restParts.join(" · ");
+          const live = state.startsWith("在用");
+          const { provider, pending } = quotaForPlatform(snap, p.name);
+          const lane = provider?.lanes[0];
+          const remain = lane?.remain5hPct ?? null;
+          const quotaText = provider
+            ? quotaSummaryLine(snap, p.name).replace(/^真额度：/, "")
+            : pending
+              ? "还没接上"
+              : "没记录";
+          const isOpen = open === p.name;
+          const logo = PLATFORM_LOGO[p.name];
+          return (
+            <section key={p.name} aria-label={`平台 ${p.name}`}>
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setOpen(isOpen ? "" : p.name)}
+                className="row-btn plat-row"
+              >
+                <span aria-hidden="true" className="plat-logo">
+                  {logo ? <img src={logo} alt="" width={26} height={26} /> : <b>{p.name.slice(0, 1)}</b>}
                 </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="one-line text-[16px] font-semibold leading-6 text-[var(--text)]">{p.name}</span>
+                    <span className="plat-tier">{p.tier.slice(0, 2)}</span>
+                  </span>
+                  <span className="one-line block text-[13px] leading-5 text-[var(--dim)]">
+                    <span className={`plat-dot ${live ? "on" : ""}`} />
+                    {state}
+                    {users.length > 0 ? ` · ${users.length} 人${running ? `，${running} 人在干活` : ""}` : ""}
+                  </span>
+                </span>
+                {remain !== null && (
+                  <span className="shrink-0 text-[13px] tabular-nums text-[var(--dim)]">剩 {remain}%</span>
+                )}
+                <span aria-hidden="true" className={`chevron shrink-0 text-[var(--faint)] ${isOpen ? "open" : ""}`}>▾</span>
+              </button>
+              {isOpen && (
+                <div className="obs-item plat-detail">
+                  {rest && <p className="text-[14px] leading-6 text-[var(--text)]">{rest}</p>}
+                  <DetailLine label="模型" value={p.model} />
+                  <DetailLine label="额度" value={quotaText} />
+                  <DetailLine
+                    label="谁在用"
+                    value={
+                      users.length
+                        ? `${users.slice(0, 8).map((b) => displayName(b.name)).join("、")}${users.length > 8 ? ` 等 ${users.length} 人` : ""}`
+                        : p.who
+                    }
+                  />
+                  <DetailLine label="思考" value={p.effort} />
+                  {pending && (
+                    <p className="break-all text-[12px] leading-5 text-[var(--faint)]">接入说明：{pending.note}</p>
+                  )}
+                </div>
               )}
-            </p>
-            <div className="mt-1.5 space-y-1">
-              <DetailLine label="等级" value={p.tier} />
-              {quotaSummaryLine(snap, p.name) && (
-                <DetailLine label="额度" value={quotaSummaryLine(snap, p.name)} />
-              )}
-              <DetailLine label="模型" value={p.model} />
-              <DetailLine label="思考程度" value={p.effort} />
-              <DetailLine
-                label="谁在用"
-                value={
-                  users.length
-                    ? `${users.slice(0, 8).map((b) => displayName(b.name)).join("、")}${users.length > 8 ? ` 等 ${users.length} 人` : ""}（${p.who}）`
-                    : p.who
-                }
-              />
-            </div>
-          </section>
-        );
-      })}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -11193,18 +11138,9 @@ function FleetPanel({
                       ? ` · ${cleanRecordText(b.latest)}`
                       : ""}
                 </span>
-                <span className="one-line block text-[13px] leading-5 text-[var(--faint)]">
-                  {platformOf(b.model, b.name, b.fn)} · {shortModel(b.model)}
-                </span>
               </span>
-              <span className="shrink-0 text-right">
-                <span className="block text-[14px] font-medium tabular-nums text-[var(--text)]">
-                  {b.count} 条
-                </span>
-                <span className="block text-[12px] leading-4 tabular-nums text-[var(--faint)]">
-                  {b.count > 0 ? "记录" : "无记录"}
-                  {b.last ? ` · ${listTimeLabel(b.last)}` : ""}
-                </span>
+              <span className="shrink-0 self-start pt-0.5 text-[12px] tabular-nums text-[var(--faint)]">
+                {b.last ? listTimeLabel(b.last) : ""}
               </span>
             </button>
           );
@@ -12812,7 +12748,7 @@ type MoreItem = {
   run: () => void;
 };
 
-// 更多：两列大圆角卡片网格，标题在上、图标在下、大留白（照截图）.
+// 更多：回到两列卡片，名称+一行小字在上、单色图标在下，去搜索框（v4）。
 function MorePage({
   items,
   query,
@@ -12848,6 +12784,15 @@ function MorePage({
   );
 }
 
+type SettingsRow = {
+  label: string;
+  icon: string;
+  meta?: string;
+  sub?: string;
+  run?: () => void;
+};
+
+// 设置：账户卡 + 自定义卡 + 分组大圆角卡列表，底部搜索设置胶囊（照截图）.
 function SettingsPage({
   chiefKey,
   chiefCn,
