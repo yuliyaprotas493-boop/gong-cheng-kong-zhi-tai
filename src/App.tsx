@@ -11825,7 +11825,7 @@ function ProactiveCard({
     ? [
         infra.reminder.line,
         ...(gates.length > 0 ? [`${gates.length} 件等你定`] : []),
-        ...(stuck.length > 0 ? [`任务池另有 ${stuck.length} 件可能卡住`] : []),
+        ...(stuck.length > 0 ? [`${stuck.length} 件卡住`] : []),
       ].join(" · ")
     : items.length === 0
       ? "现在没有要你操心的事"
@@ -11853,11 +11853,11 @@ function ProactiveCard({
           <Icon d={ICON.bell} size={18} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 block text-[15px] font-semibold leading-6 text-[var(--text)]">
+          <span className="notice-headline text-[15px] font-semibold leading-6 text-[var(--text)]">
             {headline}
           </span>
           {expired && dataAge !== null && (
-            <span className="block text-[13px] leading-5 tabular-nums text-[var(--amber)]">
+            <span className="ml-2 text-[13px] leading-5 tabular-nums text-[var(--amber)]">
               {`数据 ${ageText(dataAge)}，可能不准`}
             </span>
           )}
