@@ -4630,7 +4630,7 @@ function ChatListSection({
           </span>
           <span className="mt-0.5 flex items-center gap-2">
             <span className="one-line min-w-0 flex-1 text-[14px] leading-5 text-[var(--dim)]">
-              {args.lastText || (args.running ? `${args.running} 人在干活，还没在这个群说过话` : "还没在这个群说过话，点进来派活")}
+              {args.lastText || (args.running ? `${args.running} 人在干活` : "暂无消息")}
             </span>
             {args.unreplied > 0 && (
               <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-[var(--bubble-me)] px-1.5 text-[11px] font-semibold tabular-nums text-white">
@@ -4658,10 +4658,10 @@ function ChatListSection({
           type="button"
           aria-expanded={creating}
           onClick={() => setCreating((v) => !v)}
-          className="flex min-h-[52px] shrink-0 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] shadow-[0_4px_20px_rgba(0,0,0,0.05)]"
+          aria-label="拉群"
+          className="icon-pill"
         >
-          <Icon d={ICON.plus} size={16} />
-          拉群
+          <Icon d={ICON.plus} size={20} />
         </button>
       </div>
       {creating && (
@@ -7077,15 +7077,14 @@ function MobileDecision({
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
   return (
     <div className="space-y-5">
-      <p className="px-1 text-[16px] leading-7 text-[var(--dim)]">
+      <p className="page-lede">
         {gates.length + infraWaiting(snap) > 0
-          ? `有 ${gates.length + infraWaiting(snap)} 件事等你定，点一个选项就行。`
-          : "现在没有等你定的事。"}
-        {unreplied > 0 ? ` 你发的话还有 ${unreplied} 条等总指挥回复。` : ""}
+          ? `${gates.length + infraWaiting(snap)} 件等你定`
+          : "没有等你定的事"}
+        {unreplied > 0 ? ` · ${unreplied} 条等回复` : ""}
       </p>
       <InfraDecisionCard snap={snap} onQuickAsk={onQuickAsk} />
       <QuotaAlertCards snap={snap} onQuickAsk={onQuickAsk} />
-      <IndexReminderCard onQuickAsk={onQuickAsk} />
       {gates.length > 0 && (
         <section aria-label="等你拍板" className="space-y-3">
           {gates.map((t) => (
@@ -7356,11 +7355,10 @@ function MobileTasks({
   const anyShown = visibleGroups.some((g) => inBucket(g.id).length > 0);
   return (
     <div>
-      <p className="px-1 pb-3 text-[15px] leading-6 text-[var(--dim)]">
-        做完 {countOf("done")}/{snap.tasks.length} 件
-        {countOf("gate") + infraWaiting(snap) > 0 ? ` · ${countOf("gate") + infraWaiting(snap)} 件等你拍板` : ""}
-        {countOf("doing") > 0 ? ` · ${countOf("doing")} 件进行中` : ""}
-        。点一张卡展开看目标和证据。
+      <p className="page-lede pb-3">
+        做完 {countOf("done")}/{snap.tasks.length}
+        {countOf("gate") + infraWaiting(snap) > 0 ? ` · ${countOf("gate") + infraWaiting(snap)} 等你定` : ""}
+        {countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}
       </p>
       <InfraTodoSection snap={snap} onGoDecision={onGoDecision} />
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
@@ -7403,8 +7401,9 @@ function MobileTasks({
         </div>
       </div>
       <div className="space-y-5">
-        <section aria-label="任务依赖图" className="space-y-3">
-          <h2 className="px-1 sec-title">谁等谁 · 依赖图</h2>
+        <details aria-label="任务依赖图" className="fold grp">
+          <summary className="fold-head">依赖关系</summary>
+          <div className="fold-body space-y-3">
           <TaskDag
             snap={snap}
             now={now}
@@ -7416,7 +7415,8 @@ function MobileTasks({
             onOpenTask={onOpenTask}
           />
           <BrowserTaskCard onAsk={onQuickAsk} />
-        </section>
+          </div>
+        </details>
         {visibleGroups.map((g) => {
           const list = inBucket(g.id);
           if (list.length === 0) return null;
@@ -7572,11 +7572,9 @@ function MobileAgents({
           可能卡住的人紧跟置顶，一行一人，标最后活动时间。 */}
       <section aria-label="谁在干汇总" className="grp mb-3 px-4 py-3.5">
         <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
-          {runningBots.length} 人在干 · {stuckBots.length} 人可能卡住 ·{" "}
-          {verifyingPeople} 人等验收（{verifyingTasks.length} 件）
-        </p>
-        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          可能卡住 = 标着在做、但超过 30 分钟没真实动静，不算在干。
+          {runningBots.length} 人在干
+          {stuckBots.length > 0 ? ` · ${stuckBots.length} 人可能卡住` : ""}
+          {verifyingTasks.length > 0 ? ` · ${verifyingTasks.length} 件等验收` : ""}
         </p>
         {stuckBots.length > 0 && (
           <div className="grp-divide mt-2 border-t border-[var(--border)]">
@@ -11812,12 +11810,6 @@ function ProactiveCard({
         detail: "接口已备，登录态加密不提取明文，等安全通道；不显示假的 0。",
         run: () => onGoPanel("budget"),
       })),
-    {
-      key: "index",
-      label: "索引对不上：日志标题写 519 条，实际 528 条",
-      detail: "2026-12-14 19:42 生成的总索引是 528 条，日志条目标题还写着旧数。",
-      run: () => onGoPanel("memory"),
-    },
     ...snap.opportunities.slice(0, 3).map((o, i) => ({
       key: `opp-${i}`,
       label: `机会：${cleanRecordText(o)}`,
@@ -11845,7 +11837,7 @@ function ProactiveCard({
   return (
     <section
       aria-label="主动提醒"
-      className={`rounded-[24px] bg-[var(--surface)] px-5 py-1 ${expired ? "opacity-70" : ""}`}
+      className="notice-card"
     >
       <button
         type="button"
@@ -11864,11 +11856,11 @@ function ProactiveCard({
           <span className="line-clamp-2 block text-[15px] font-semibold leading-6 text-[var(--text)]">
             {headline}
           </span>
-          <span className="block text-[13px] leading-5 tabular-nums text-[var(--dim)]">
-            {dataAge !== null
-              ? `数据 ${ageText(dataAge)}${expired ? " · 已过期，可能不准" : ""}`
-              : "数据时间未知"}
-          </span>
+          {expired && dataAge !== null && (
+            <span className="block text-[13px] leading-5 tabular-nums text-[var(--amber)]">
+              {`数据 ${ageText(dataAge)}，可能不准`}
+            </span>
+          )}
         </span>
         <span
           aria-hidden="true"
@@ -11894,9 +11886,6 @@ function ProactiveCard({
               >
                 <span className="block text-[15px] font-semibold leading-6 text-[var(--text)]">
                   {item.label}
-                </span>
-                <span className="mt-0.5 block text-[14px] leading-6 text-[var(--dim)]">
-                  {item.detail}
                 </span>
               </button>
             ))
@@ -12188,9 +12177,6 @@ function TaskDag({
     );
   return (
     <div className="space-y-4">
-      <p className="px-1 text-[14px] leading-6 text-[var(--dim)]">
-        按依赖分 {layerIds.length} 层竖排，上面先做、下面等汇合。点一张卡只亮它的上下游，再点一次恢复。
-      </p>
       {layerIds.map((d) => (
         <section key={d} aria-label={`依赖第 ${d + 1} 层`}>
           <h3 className="px-1 pb-2 text-[14px] font-semibold text-[var(--dim)]">
@@ -12785,21 +12771,23 @@ function MorePage({
           没有这个功能，换个词试试。
         </p>
       ) : (
-        <div className="grid grid-cols-2 gap-3.5 md:grid-cols-3">
-          {shown.map((item) => (
+        <div className="grp grp-divide list-rows">
+          {shown.map((item, i) => (
             <button
               key={item.label}
               type="button"
               aria-label={`打开${item.label}`}
               onClick={item.run}
-              style={{ minHeight: 140 }}
-              className="flex flex-col justify-between rounded-[28px] border border-[var(--border)] bg-[var(--surface)] p-5 text-left shadow-[0_2px_14px_rgba(0,0,0,0.04)] hover:bg-[var(--surface-alt)]"
+              style={{ "--lc-i": i } as React.CSSProperties}
+              className="row-btn"
             >
-              <span className="block text-[17px] font-semibold leading-6 text-[var(--text)]">
-                {item.label}
+              <span aria-hidden="true" className="row-ico">
+                <Icon d={item.icon} size={20} />
               </span>
-              <span aria-hidden="true" style={{ color: item.color }}>
-                <Icon d={item.icon} size={30} />
+              <span className="row-label">{item.label}</span>
+              {item.meta && <span className="row-meta">{item.meta}</span>}
+              <span aria-hidden="true" className="row-chev">
+                <Icon d={ICON.chevRight} size={16} />
               </span>
             </button>
           ))}
@@ -14698,7 +14686,7 @@ export function App() {
       <main
         className={`${mobileOpen ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col md:flex ${chatSurface ? "bg-[var(--chat-bg)]" : "bg-[var(--bg)]"}`}
       >
-        <header className={`relative z-20 shrink-0 bg-[var(--bg)] ${view.kind === "room" ? "hidden" : ""}`}>
+        <header className={`relative z-20 shrink-0 bg-[var(--bg)] ${view.kind === "room" ? "hidden" : ""} ${["chat", "decision", "tasks", "agents", "more"].includes(view.kind) ? "max-md:hidden" : ""}`}>
           {/* Reference top bar: circular floating button left (menu on
               main pages, back on sub pages), centred title, circular
               action right. Desktop keeps title left + text actions. */}
@@ -15898,8 +15886,8 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
 
       {/* ---------- phone: fixed bottom navigation, exactly 5 ---------- */}
       <div className={`relative z-30 shrink-0 pb-safe md:hidden ${fullChat ? "hidden" : ""}`}>
-        <nav aria-label="主导航" className="mist border-t border-[var(--border)]">
-          <div className="grid h-[72px] grid-cols-[repeat(5,minmax(0,1fr))] items-center px-2">
+        <nav aria-label="主导航" className="tabbar mist">
+          <div className="tabbar-grid">
             {(
               [
                 {
@@ -15951,38 +15939,39 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   run: () => openView({ kind: "more" }),
                 },
               ] as const
-            ).map((tab) => (
+            ).map((tab, ti, all) => (
               <button
                 key={tab.id}
                 type="button"
                 aria-label={tab.label}
                 aria-current={tab.active || undefined}
                 onClick={tab.run}
-                className="flex min-h-[64px] min-w-0 w-full items-center justify-center px-0.5"
+                data-on={tab.active || undefined}
+                className="tab-btn"
               >
-                <span
-                  className={`relative flex min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-[20px] px-3 py-1.5 ${
-                    tab.active ? "bg-[var(--accent-soft)]" : ""
-                  }`}
-                >
+                {ti === 0 && (
                   <span
-                    className={`relative grid place-items-center ${
-                      tab.active ? "text-[var(--accent)]" : "text-[var(--dim)]"
-                    }`}
+                    aria-hidden="true"
+                    className="tab-slider"
+                    style={{
+                      "--ti": all.findIndex((t) => t.active),
+                      opacity: all.some((t) => t.active) ? 1 : 0,
+                    } as React.CSSProperties}
+                  />
+                )}
+                <span className="tab-inner">
+                  <span
+                    className="tab-ico"
                   >
                     <Icon d={tab.icon} size={22} />
                     {tab.badge > 0 && (
-                      <span className="absolute -right-3.5 -top-1.5 rounded-full bg-[var(--primary)] px-1.5 py-px text-[11px] font-semibold tabular-nums leading-4 text-white">
+                      <span key={tab.badge} className="tab-badge">
                         {tab.badge}
                       </span>
                     )}
                   </span>
                   <span
-                    className={`whitespace-nowrap text-[11px] leading-4 ${
-                      tab.active
-                        ? "font-bold text-[var(--accent)]"
-                        : "font-medium text-[var(--dim)]"
-                    }`}
+                    className="tab-label"
                   >
                     {tab.label}
                   </span>

@@ -1,0 +1,275 @@
+/* ============================================================
+   refine.css · 精修层（2026-12-14）
+   方向：像微信 / AI 聊天一样干净。墨黑 + 纯白 + 浅灰，颜色只给状态；
+   控制层（底栏、输入胶囊）磨砂悬浮，内容实面。
+   字号三档：16 正文/行标题 · 14 次要 · 12 角标。
+   动效：只动 transform / opacity，弹簧缓动，按下有延迟防滚动误触。
+   删掉这个文件和 main.tsx 里的一行导入即还原配色与动效。
+   ============================================================ */
+
+:root:root {
+  --bg: #f5f5f6;
+  --sidebar: #f5f5f6;
+  --surface: #ffffff;
+  --surface-alt: #f2f2f4;
+  --hover: #ececef;
+  --bubble: #ededf0;
+  --text: #111113;
+  --dim: #6c6c73;
+  --faint: #a3a3aa;
+  --border: #e8e8eb;
+  --accent: #111113;
+  --accent-soft: #ececef;
+  --on-accent: #ffffff;
+  --primary: #111113;
+  --green: #1f9d55;
+  --red: #e5484d;
+  --amber: #c27c0e;
+  --radius: 18px;
+
+  --chat-bg: #f5f5f6;
+  --bubble-other: #ffffff;
+  --bubble-me: #111113;
+  --on-bubble-me: #ffffff;
+  --chat-meta: #a3a3aa;
+  --chat-line: #e8e8eb;
+
+  /* 弹簧：按下快、回弹软；切换略带一点过冲 */
+  --spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --hairline: 0.5px solid var(--border);
+}
+@media (prefers-color-scheme: dark) {
+  :root:root {
+    --bg: #0e0e10;
+    --sidebar: #0e0e10;
+    --surface: #1a1a1d;
+    --surface-alt: #232327;
+    --hover: #2a2a2f;
+    --bubble: #232327;
+    --text: #f2f2f4;
+    --dim: #a0a0a8;
+    --faint: #6e6e76;
+    --border: #2a2a2f;
+    --accent: #f2f2f4;
+    --accent-soft: #2a2a2f;
+    --on-accent: #111113;
+    --primary: #f2f2f4;
+    --chat-bg: #0e0e10;
+    --bubble-other: #1f1f23;
+    --bubble-me: #f2f2f4;
+    --on-bubble-me: #111113;
+    --chat-meta: #6e6e76;
+    --chat-line: #2a2a2f;
+  }
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
+    "MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  letter-spacing: 0.005em;
+}
+
+/* ---------- 字号收敛：页面里散落的 11/12/13/15/17/22/24px 归到三档 ---------- */
+@media (max-width: 767px) {
+  .text-\[10px\], .text-\[11px\], .text-\[12px\] { font-size: 12px !important; line-height: 16px !important; }
+  .text-\[13px\], .text-\[14px\] { font-size: 14px !important; line-height: 20px !important; }
+  .text-\[15px\], .text-\[16px\], .text-\[17px\] { font-size: 16px !important; line-height: 24px !important; }
+  .text-\[20px\], .text-\[22px\], .text-\[24px\] { font-size: 20px !important; line-height: 28px !important; }
+  .sec-title { font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: 0; }
+}
+
+/* 每页唯一的一句结论 */
+.page-lede {
+  padding: 2px 4px 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 卡片：实面、无阴影、发丝边 ---------- */
+.grp { border-radius: var(--radius); border: var(--hairline); background: var(--surface); }
+.grp-divide > * + * { border-top: var(--hairline); }
+.rounded-\[24px\], .rounded-\[28px\] { border-radius: var(--radius) !important; }
+.shadow-\[0_2px_14px_rgba\(0\,0\,0\,0\.04\)\],
+.shadow-\[0_4px_20px_rgba\(0\,0\,0\,0\.05\)\] { box-shadow: none !important; }
+
+/* 主动提醒：一条细横幅，不再是大卡 */
+.notice-card {
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: var(--hairline);
+  padding: 0 14px;
+}
+.notice-card > button { min-height: 52px !important; }
+.notice-card > button > span:first-child {
+  width: 28px !important; height: 28px !important; background: transparent !important;
+}
+
+/* ---------- 列表行（更多页 / 设置） ---------- */
+.list-rows { overflow: hidden; }
+.row-btn {
+  display: flex; align-items: center; gap: 14px;
+  width: 100%; min-height: 52px !important;
+  padding: 0 16px; text-align: left; color: var(--text);
+  background: transparent;
+  animation: row-in 360ms var(--ease-out-soft) calc(min(var(--lc-i, 0), 12) * 18ms) both;
+}
+.row-btn:active { background: var(--surface-alt); }
+.row-ico { display: grid; place-items: center; width: 22px; color: var(--text); opacity: 0.86; }
+.row-label { flex: 1; min-width: 0; font-size: 16px; line-height: 24px; }
+.row-meta { flex: none; font-size: 14px; color: var(--faint); font-variant-numeric: tabular-nums; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-chev { flex: none; color: var(--faint); opacity: 0.7; }
+@keyframes row-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* 收起的依赖图 */
+.fold { overflow: hidden; }
+.fold-head {
+  list-style: none; display: flex; align-items: center; justify-content: space-between;
+  min-height: 52px !important; padding: 0 16px; cursor: pointer;
+  font-size: 16px; font-weight: 600; color: var(--text);
+}
+.fold-head::-webkit-details-marker { display: none; }
+.fold-head::after {
+  content: ""; width: 8px; height: 8px; margin-right: 4px;
+  border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 320ms var(--spring);
+}
+.fold[open] > .fold-head::after { transform: rotate(-135deg) translateY(-2px); }
+.fold-body { padding: 4px 12px 14px; animation: row-in 320ms var(--ease-out-soft) both; }
+
+/* ---------- 搜索 / 输入胶囊：轻一点，矮一点 ---------- */
+input[type="search"] {
+  min-height: 44px !important;
+  border: 0 !important;
+  background: var(--surface-alt) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  font-size: 16px;
+}
+input[type="search"]::placeholder { text-align: left; color: var(--faint); }
+.icon-pill {
+  display: grid; place-items: center; flex: none;
+  width: 44px; height: 44px; min-height: 44px !important;
+  border-radius: 999px; background: var(--surface-alt); color: var(--text);
+}
+
+/* 聊天列表行：微信式紧凑行 */
+section[aria-label="聊天列表"] > div > button {
+  min-height: 64px !important; padding-top: 10px !important; padding-bottom: 10px !important;
+  border-radius: 14px !important; gap: 12px !important;
+}
+section[aria-label="聊天列表"] { gap: 2px; }
+
+/* ---------- 气泡 ---------- */
+.chat-bubble { border-radius: 18px !important; padding: 9px 14px !important; }
+.chat-bubble-other { border: var(--hairline); }
+.chat-bubble-me { border-bottom-right-radius: 6px !important; }
+.chat-bubble-other { border-bottom-left-radius: 6px !important; }
+.chat-bubble .msg-prose { line-height: 1.6; }
+
+/* ---------- 磨砂控制层 ---------- */
+.mist, .mist-strong, .float-btn {
+  background: color-mix(in srgb, var(--surface) 78%, transparent) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--text) 8%, transparent), 0 6px 24px rgba(0, 0, 0, 0.06) !important;
+}
+
+/* ---------- 底栏：滑块跟随 + 弹簧 ---------- */
+.tabbar { border-top: 0; box-shadow: 0 -0.5px 0 var(--border) !important; }
+.tabbar-grid {
+  position: relative;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: center; height: 58px; padding: 0 8px;
+}
+.tab-btn {
+  display: flex; align-items: center; justify-content: center;
+  min-width: 0; width: 100%; height: 58px; min-height: 0 !important;
+  color: var(--faint);
+}
+.tab-btn[data-on] { color: var(--text); }
+.tab-slider {
+  position: absolute; top: 7px; bottom: 7px; left: 8px;
+  width: calc((100% - 16px) / 5);
+  transform: translateX(calc(var(--ti, 0) * 100%));
+  transition: transform 520ms var(--spring), opacity 200ms ease;
+  pointer-events: none;
+}
+.tab-slider::before {
+  content: ""; position: absolute; inset: 0 10px;
+  border-radius: 14px; background: var(--accent-soft);
+}
+.tab-inner {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  transition: transform 380ms var(--spring);
+}
+.tab-ico { position: relative; display: grid; place-items: center; }
+.tab-btn[data-on] .tab-ico { animation: tab-pop 420ms var(--spring); }
+@keyframes tab-pop { 0% { transform: scale(0.82); } 100% { transform: scale(1); } }
+.tab-label { font-size: 11px; line-height: 14px; font-weight: 500; white-space: nowrap; }
+.tab-btn[data-on] .tab-label { font-weight: 600; }
+.tab-badge {
+  position: absolute; right: -10px; top: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
+  background: var(--red); color: #fff;
+  font-size: 10px; line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--surface);
+  animation: badge-in 420ms var(--spring);
+}
+@keyframes badge-in { from { transform: scale(0.4); opacity: 0; } }
+
+/* ---------- 按下反馈：延迟 70ms 生效，手指只是在滑动时不会抖 ---------- */
+button, [role="button"] {
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease,
+    transform 420ms var(--spring);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button:active, [role="button"]:active { transform: none; }
+@media (hover: none) {
+  button:active:not(:disabled), [role="button"]:active {
+    transform: scale(0.97);
+    transition: transform 140ms ease-out 70ms, background-color 0ms 70ms;
+  }
+  .row-btn:active, section[aria-label="聊天列表"] > div > button:active { transform: none; }
+  .tab-btn:active .tab-inner { transform: scale(0.9); transition: transform 120ms ease-out 40ms; }
+  .tab-btn:active { transform: none !important; }
+}
+@media (hover: hover) {
+  button:active:not(:disabled) { transform: scale(0.98); transition: transform 100ms ease-out; }
+}
+
+/* ---------- 横滑分类：只横滑、边缘渐隐、吸附，不和竖滑打架 ---------- */
+.chips-scroll {
+  touch-action: pan-x;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 4px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+}
+.chips-scroll > * { scroll-snap-align: start; flex: none; }
+.chips-scroll > button { min-height: 36px !important; height: 36px; padding: 0 14px !important; font-size: 14px !important; }
+.chips-scroll > button:active { transform: none !important; }
+.chips-scroll > button[aria-pressed="true"],
+.chips-scroll > button.bg-\[var\(--accent\)\] { background: var(--text) !important; color: var(--surface) !important; }
+
+/* 页面入场：短促、不飘 */
+.obs-panel { animation: page-in 260ms var(--ease-out-soft) both; }
+@keyframes page-in { from { opacity: 0; transform: translateY(4px); } }
+.obs-collapse { transition: grid-template-rows 360ms var(--spring), opacity 220ms ease; }
+.chevron { transition: transform 360ms var(--spring); }
+
+input:focus-visible, textarea:focus-visible, select:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
+}
+input[type="checkbox"], input[type="radio"], progress { accent-color: var(--text); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
