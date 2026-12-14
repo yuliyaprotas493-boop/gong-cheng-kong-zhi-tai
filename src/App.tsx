@@ -7588,7 +7588,7 @@ function MobileAgents({
               )}
               {h && !(h.tier === "新手" && mc === 0) && (
                 <span className="ml-1.5 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 align-middle text-xs font-medium text-[var(--accent)]">
-                  {h.tier} · {h.total} 分{mc > 0 ? ` · ${mc} 章` : ""}
+                  <TierTag tier={h.tier} /> · {h.total} 分{mc > 0 ? ` · ${mc} 章` : ""}
                 </span>
               )}
             </span>
@@ -7895,6 +7895,22 @@ function computeHonors(bots: Bot[], snap: Snapshot, awards: Award[]): HonorRow[]
 }
 
 // 一枚勋章币：米黄白里靠填充深浅分亲授（实心深棕）与自动（浅底描边）。
+const MEDAL_ICON: Record<string, string> = {
+  功: "mdGongxun", 巧: "mdQiaosi", 救: "mdJiuhuo", 担: "mdDandang", 细: "mdXixin",
+  交: "mdShoujiao", 能: "mdNengshou", 梁: "mdDingliang", 关: "mdBaguan", 想: "mdXiangfa", 王: "mdXiangfawang",
+};
+const TIER_ICON: Record<string, string> = {
+  新手: "tierXinshou", 帮手: "tierBangshou", 干将: "tierGanjiang", 骨干: "tierGugan", 主干: "tierZhugan",
+};
+function TierTag({ tier }: { tier: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 align-middle">
+      {TIER_ICON[tier] && <Icon d={TIER_ICON[tier]} size={13} />}
+      {tier}
+    </span>
+  );
+}
+
 function MedalCoin({
   char,
   name,
@@ -7918,7 +7934,7 @@ function MedalCoin({
       }`}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.44) }}
     >
-      {char}
+      {MEDAL_ICON[char] ? <Icon d={MEDAL_ICON[char]} size={Math.round(size * 0.52)} /> : char}
       <span
         aria-hidden="true"
         className="absolute rounded-full border border-current opacity-50"
@@ -8099,7 +8115,7 @@ function HonorsPanel({
                     <span className="one-line block text-[15px] font-semibold leading-5 text-[var(--text)]">
                       {displayName(r.bot.name)}
                       <span className="ml-1.5 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-medium text-[var(--accent)]">
-                        {r.tier}
+                        <TierTag tier={r.tier} />
                       </span>
                       {medalCount > 0 && (
                         <span className="ml-1.5 text-[13px] font-normal text-[var(--dim)]">
@@ -8260,10 +8276,10 @@ function HonorsPanel({
             授勋章
           </button>
           <button type="button" aria-pressed={mode === "points"} onClick={() => setMode("points")} className={chipBtn(mode === "points")}>
-            加分
+            <span className="inline-flex items-center justify-center gap-1"><Icon d="ptPlus" size={16} />加分</span>
           </button>
           <button type="button" aria-pressed={mode === "deduct"} onClick={() => setMode("deduct")} className={chipBtn(mode === "deduct")}>
-            扣分
+            <span className="inline-flex items-center justify-center gap-1"><Icon d="ptMinus" size={16} />扣分</span>
           </button>
         </div>
 
@@ -12806,58 +12822,32 @@ function MorePage({
   query: string;
   setQuery: (v: string) => void;
 }) {
-  const q = query.trim().toLowerCase();
-  const shown = q
-    ? items.filter((i) => `${i.label} ${i.meta}`.toLowerCase().includes(q))
-    : items;
+  void query;
+  void setQuery;
   return (
-    <div>
-      {shown.length === 0 ? (
-        <p className="py-16 text-center text-[15px] text-[var(--dim)]">
-          没有这个功能，换个词试试。
-        </p>
-      ) : (
-        <div className="grp grp-divide list-rows">
-          {shown.map((item, i) => (
-            <button
-              key={item.label}
-              type="button"
-              aria-label={`打开${item.label}`}
-              onClick={item.run}
-              style={{ "--lc-i": i } as React.CSSProperties}
-              className="row-btn"
-            >
-              <span aria-hidden="true" className="row-ico">
-                <Icon d={item.icon} size={20} />
-              </span>
-              <span className="row-label">{item.label}</span>
-              {item.meta && <span className="row-meta">{item.meta}</span>}
-              <span aria-hidden="true" className="row-chev">
-                <Icon d={ICON.chevRight} size={16} />
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-      <BottomSearch
-        value={query}
-        onChange={setQuery}
-        placeholder="搜索"
-        label="搜索功能"
-      />
+    <div className="more-grid">
+      {items.map((item, i) => (
+        <button
+          key={item.label}
+          type="button"
+          aria-label={`打开${item.label}`}
+          onClick={item.run}
+          style={{ "--lc-i": i } as React.CSSProperties}
+          className="more-card"
+        >
+          <span className="more-card-text">
+            <span className="more-card-label">{item.label}</span>
+            {item.meta && <span className="more-card-meta">{item.meta}</span>}
+          </span>
+          <span aria-hidden="true" className="more-card-ico">
+            <Icon d={item.icon} size={28} />
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
 
-type SettingsRow = {
-  label: string;
-  icon: string;
-  meta?: string;
-  sub?: string;
-  run?: () => void;
-};
-
-// 设置：账户卡 + 自定义卡 + 分组大圆角卡列表，底部搜索设置胶囊（照截图）.
 function SettingsPage({
   chiefKey,
   chiefCn,
@@ -14514,7 +14504,7 @@ export function App() {
                   aria-hidden="true"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-[var(--surface-alt)] text-[var(--accent)]"
                 >
-                  <Icon d={ICON.users} size={17} />
+                  <Icon d={ICON.records} size={17} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium text-[var(--text)]">大家的记录</span>
@@ -14540,7 +14530,7 @@ export function App() {
                   aria-hidden="true"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-[var(--surface-alt)] text-[var(--accent)]"
                 >
-                  <Icon d={ICON.fleet} size={17} />
+                  <Icon d={ICON.panorama} size={17} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium text-[var(--text)]">所有人全景</span>

@@ -284,3 +284,22 @@ input[type="checkbox"], input[type="radio"], progress { accent-color: var(--text
   transition: transform 460ms var(--spring), opacity 160ms ease;
 }
 .tab-btn[data-on] .tab-ico { animation: none; }
+
+/* 更多：回到两列卡片（去搜索框），单色图标 */
+.more-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-bottom: 24px; }
+@media (min-width: 768px) { .more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.more-card {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 18px;
+  min-height: 128px; padding: 16px; text-align: left;
+  border-radius: 22px; background: var(--surface); border: 1px solid var(--border);
+  color: var(--text);
+  animation: row-in 360ms var(--ease-out-soft) calc(min(var(--lc-i, 0), 12) * 22ms) both;
+  transition: transform .32s var(--spring), background-color .2s;
+  touch-action: manipulation;
+}
+.more-card:active { transform: scale(.97); background: var(--surface-alt); transition-delay: 70ms; }
+.more-card-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.more-card-label { font-size: 16px; font-weight: 600; line-height: 22px; }
+.more-card-meta { font-size: 12px; line-height: 16px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-card-ico { color: var(--text); display: flex; }
+@media (prefers-reduced-motion: reduce) { .more-card { animation: none; transition: none; } }
