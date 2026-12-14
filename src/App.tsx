@@ -28,7 +28,7 @@ shapeOf as dsShapeOf,
 import { LiveMark as DsLiveMark } from "./dsbot/avatar-live-lazy.js";
 import { OneScreen } from "./onescreen";
 import { MarkdownText } from "./markdown";
-import { ICON_PATHS, TAB_PATHS } from "./icons";
+import { ICON_FILL, ICON_PATHS, TAB_PATHS } from "./icons";
 
 type DsLook = { shape: string; color: string };
 type DsEngine = { pet: (on: boolean, dir?: number) => void; poke: () => void };
@@ -429,6 +429,13 @@ function useNow(intervalMs: number): number {
 // ---------- small pieces ----------
 
 function Icon({ d, size = 18 }: { d: string; size?: number }) {
+  const solid = ICON_FILL[d];
+  if (solid)
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="shrink-0">
+        {solid.map((p, i) => <path key={i} d={p} fillRule="evenodd" clipRule="evenodd" />)}
+      </svg>
+    );
   const paths = ICON_PATHS[d];
   return (
     <svg
@@ -451,15 +458,22 @@ function Icon({ d, size = 18 }: { d: string; size?: number }) {
 function TabIcon({ name, size = 24 }: { name: string; size?: number }) {
   const t = TAB_PATHS[name];
   if (!t) return <Icon d={name} size={size} />;
-  const svg = (cls: string, ps: string[]) => (
-    <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      {ps.map((p, i) => <path key={i} d={p} fillRule="evenodd" clipRule="evenodd" />)}
-    </svg>
-  );
+  const shape = (cls: string, ps: string[], stroke: number | null) =>
+    stroke ? (
+      <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {ps.map((p, i) => <path key={i} d={p} />)}
+      </svg>
+    ) : (
+      <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        {ps.map((p, i) => <path key={i} d={p} fillRule="evenodd" clipRule="evenodd" />)}
+      </svg>
+    );
+  const lineStroke = t.kind === "t" ? 1.75 : null;
+  const on = t.fill.length ? shape("tg-fill", t.fill, null) : shape("tg-fill", t.line, 2.4);
   return (
     <span className="tab-glyph" style={{ width: size, height: size }}>
-      {svg("tg-line", t.line)}
-      {svg("tg-fill", t.fill)}
+      {shape("tg-line", t.line, lineStroke)}
+      {on}
     </span>
   );
 }
@@ -518,6 +532,25 @@ const ICON = {
   compose: "compose",
   database: "database",
   wave: "wave",
+  site: "site",
+  records: "records",
+  panorama: "panorama",
+  waits: "waits",
+  rank: "rank",
+  vision: "vision",
+  platform: "platform",
+  disputes: "disputes",
+  replay2: "replay2",
+  cost: "cost",
+  tmpl: "tmpl",
+  daily2: "daily2",
+  hsearch: "hsearch",
+  feishu2: "feishu2",
+  tabChat: "tabChat",
+  tabGate: "tabGate",
+  tabTasks: "tabTasks",
+  tabAgents: "tabAgents",
+  tabMore: "tabMore",
 };
 
 // Bot avatars: DS Bot's original character system, copied verbatim into
@@ -6556,7 +6589,7 @@ function ChatHome({
               { label: "刷新", icon: ICON.refresh, run: onRefresh },
               {
                 label: "奖惩榜",
-                icon: ICON.medal,
+                icon: ICON.rank,
                 run: () => onGoPanel("honors"),
               },
               {
@@ -6566,12 +6599,12 @@ function ChatHome({
               },
               {
                 label: "愿景导图",
-                icon: ICON.fleet,
+                icon: ICON.vision,
                 run: () => onGoPanel("vision"),
               },
               {
                 label: "平台",
-                icon: ICON.users,
+                icon: ICON.platform,
                 run: () => onGoPanel("platforms"),
               },
               {
@@ -14180,25 +14213,25 @@ export function App() {
     {
       id: "honors",
       label: "奖惩榜",
-      icon: ICON.medal,
+      icon: ICON.rank,
       meta: honorRows[0]
         ? `第一 ${displayName(honorRows[0].bot.name)} ${honorRows[0].total} 分`
         : "",
     },
-    { id: "vision", label: "愿景导图", icon: ICON.fleet, meta: "六条线" },
-    { id: "platforms", label: "平台", icon: ICON.users, meta: `${PLATFORMS.length} 个平台` },
-    { id: "disputes", label: "验收与争议", icon: ICON.scale, meta: verifying ? `等验收 ${verifying}` : "" },
-    { id: "replay", label: "以前的情况", icon: ICON.replay, meta: `${live.data?.history.length ?? 0} 个时间点` },
+    { id: "vision", label: "愿景导图", icon: ICON.vision, meta: "六条线" },
+    { id: "platforms", label: "平台", icon: ICON.platform, meta: `${PLATFORMS.length} 个平台` },
+    { id: "disputes", label: "验收与争议", icon: ICON.disputes, meta: verifying ? `等验收 ${verifying}` : "" },
+    { id: "replay", label: "以前的情况", icon: ICON.replay2, meta: `${live.data?.history.length ?? 0} 个时间点` },
     {
       id: "budget",
       label: "费用",
-      icon: ICON.wallet,
+      icon: ICON.cost,
       meta: snap?.costs.balanceUsd != null ? `$${snap.costs.balanceUsd.toFixed(2)}` : "",
     },
-    { id: "templates", label: "任务模板", icon: ICON.template, meta: "填参填草稿" },
-    { id: "daily", label: "日报", icon: ICON.daily, meta: "真实数据生成" },
-    { id: "search", label: "历史搜索", icon: ICON.search, meta: "跳回原处" },
-    { id: "feishu", label: "飞书提问", icon: ICON.feishu, meta: "未绑定" },
+    { id: "templates", label: "任务模板", icon: ICON.tmpl, meta: "填参填草稿" },
+    { id: "daily", label: "日报", icon: ICON.daily2, meta: "真实数据生成" },
+    { id: "search", label: "历史搜索", icon: ICON.hsearch, meta: "跳回原处" },
+    { id: "feishu", label: "飞书提问", icon: ICON.feishu2, meta: "未绑定" },
     { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引 528 条" },
     { id: "memory", label: "记忆时间线", icon: ICON.clock, meta: "新说法替代旧说法" },
     { id: "skills", label: "技能库", icon: ICON.star, meta: "25 个 · 5 缺说明头" },
@@ -14422,7 +14455,7 @@ export function App() {
                   {
                     id: "orchestration",
                     label: "谁等谁",
-                    icon: ICON.fleet,
+                    icon: ICON.waits,
                     sub: "谁等谁 · 并排对照",
                     badge: "",
                     active: view.kind === "orchestration",
@@ -15119,28 +15152,28 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     {
                       label: "站点",
                       meta: "项目和工作区",
-                      icon: ICON.grid,
+                      icon: ICON.site,
                       color: "#9a4b27",
                       run: () => openView({ kind: "sites" }),
                     },
                     {
                       label: "大家的记录",
                       meta: groupMeta.total ? `${groupMeta.total} 条` : "全部往来",
-                      icon: ICON.users,
+                      icon: ICON.records,
                       color: "#0e9f6e",
                       run: () => openView({ kind: "group" }),
                     },
                     {
                       label: "所有人全景",
                       meta: `${bots.length} 个人 · ${runningBots} 个在干活`,
-                      icon: ICON.fleet,
+                      icon: ICON.panorama,
                       color: "#7c5cd6",
                       run: () => openView({ kind: "fleet" }),
                     },
                     {
                       label: "谁等谁",
                       meta: "依赖和并排对照",
-                      icon: ICON.branch,
+                      icon: ICON.waits,
                       color: "#e07b39",
                       run: () => openView({ kind: "orchestration" }),
                     },
@@ -15216,14 +15249,14 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       },
                       {
                         label: "平台",
-                        icon: ICON.users,
+                        icon: ICON.platform,
                         meta: `${PLATFORMS.length} 个`,
                         run: () =>
                           openView({ kind: "panel", panel: "platforms" }),
                       },
                       {
                         label: "奖惩榜",
-                        icon: ICON.medal,
+                        icon: ICON.rank,
                         meta: honorRows[0]
                           ? `第一 ${displayName(honorRows[0].bot.name)}`
                           : "",
@@ -15272,7 +15305,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     [
                       {
                         label: "任务模板",
-                        icon: ICON.template,
+                        icon: ICON.tmpl,
                         meta: "填参填草稿",
                         run: () => {
                           setTemplateRoom(null);
@@ -15281,31 +15314,31 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       },
                       {
                         label: "日报",
-                        icon: ICON.daily,
+                        icon: ICON.daily2,
                         meta: "真实数据",
                         run: () => openView({ kind: "panel", panel: "daily" }),
                       },
                       {
                         label: "历史搜索",
-                        icon: ICON.search,
+                        icon: ICON.hsearch,
                         meta: "跳回原处",
                         run: () => openView({ kind: "panel", panel: "search" }),
                       },
                       {
                         label: "飞书提问",
-                        icon: ICON.feishu,
+                        icon: ICON.feishu2,
                         meta: "未绑定",
                         run: () => openView({ kind: "panel", panel: "feishu" }),
                       },
                       {
                         label: "愿景导图",
-                        icon: ICON.fleet,
+                        icon: ICON.vision,
                         meta: "六条线",
                         run: () => openView({ kind: "panel", panel: "vision" }),
                       },
                       {
                         label: "验收与争议",
-                        icon: ICON.scale,
+                        icon: ICON.disputes,
                         meta: verifying ? `等验收 ${verifying}` : "",
                         run: () =>
                           openView({ kind: "panel", panel: "disputes" }),
@@ -15719,7 +15752,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 [
                   { label: "主页", icon: ICON.home, run: () => openView({ kind: "chat" }) },
                   { label: "聊天", icon: ICON.chat, run: () => openView({ kind: "chat" }) },
-                  { label: "站点", icon: ICON.grid, run: () => openView({ kind: "sites" }) },
+                  { label: "站点", icon: ICON.site, run: () => openView({ kind: "sites" }) },
                   { label: "任务", icon: ICON.tasks, run: () => openView({ kind: "tasks" }) },
                   {
                     label: "待我定",
@@ -15906,7 +15939,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {
                   id: "chat",
                   label: "聊天",
-                  icon: ICON.chat,
+                  icon: ICON.tabChat,
                   active: mobileOpen && (view.kind === "chat" || view.kind === "room" || chiefChat),
                   badge: unreplied,
                   run: () => openView({ kind: "chat" }),
@@ -15914,7 +15947,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {
                   id: "decision",
                   label: "待我定",
-                  icon: ICON.gate,
+                  icon: ICON.tabGate,
                   active: mobileOpen && view.kind === "decision",
                   badge: decisionGates,
                   run: () => openView({ kind: "decision" }),
@@ -15922,7 +15955,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {
                   id: "tasks",
                   label: "任务",
-                  icon: ICON.tasks,
+                  icon: ICON.tabTasks,
                   active: mobileOpen && (view.kind === "tasks" || view.kind === "task"),
                   badge: 0,
                   run: () => openView({ kind: "tasks" }),
@@ -15930,7 +15963,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {
                   id: "agents",
                   label: "谁在干",
-                  icon: ICON.users,
+                  icon: ICON.tabAgents,
                   active: mobileOpen && (view.kind === "agents" || view.kind === "bot"),
                   badge: 0,
                   run: () => openView({ kind: "agents" }),
@@ -15938,7 +15971,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {
                   id: "more",
                   label: "更多",
-                  icon: ICON.gridDots,
+                  icon: ICON.tabMore,
                   active:
                     mobileOpen &&
                     (view.kind === "more" ||
