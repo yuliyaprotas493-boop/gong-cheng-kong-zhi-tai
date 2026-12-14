@@ -28,6 +28,7 @@ shapeOf as dsShapeOf,
 import { LiveMark as DsLiveMark } from "./dsbot/avatar-live-lazy.js";
 import { OneScreen } from "./onescreen";
 import { MarkdownText } from "./markdown";
+import { ICON_PATHS, TAB_PATHS } from "./icons";
 
 type DsLook = { shape: string; color: string };
 type DsEngine = { pet: (on: boolean, dir?: number) => void; poke: () => void };
@@ -428,6 +429,7 @@ function useNow(intervalMs: number): number {
 // ---------- small pieces ----------
 
 function Icon({ d, size = 18 }: { d: string; size?: number }) {
+  const paths = ICON_PATHS[d];
   return (
     <svg
       width={size}
@@ -435,76 +437,87 @@ function Icon({ d, size = 18 }: { d: string; size?: number }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth={paths ? 1.75 : 2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       className="shrink-0"
     >
-      <path d={d} />
+      {paths ? paths.map((p, i) => <path key={i} d={p} />) : <path d={d} />}
     </svg>
   );
 }
+
+function TabIcon({ name, size = 24 }: { name: string; size?: number }) {
+  const t = TAB_PATHS[name];
+  if (!t) return <Icon d={name} size={size} />;
+  const svg = (cls: string, ps: string[]) => (
+    <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      {ps.map((p, i) => <path key={i} d={p} fillRule="evenodd" clipRule="evenodd" />)}
+    </svg>
+  );
+  return (
+    <span className="tab-glyph" style={{ width: size, height: size }}>
+      {svg("tg-line", t.line)}
+      {svg("tg-fill", t.fill)}
+    </span>
+  );
+}
+
 const ICON = {
-  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm10 17-4.35-4.35",
-  refresh: "M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6",
-  back: "m15 18-6-6 6-6",
-  x: "M18 6 6 18M6 6l12 12",
+  search: "search",
+  refresh: "refresh",
+  back: "back",
+  x: "x",
   up: "M12 19V5m-7 7 7-7 7 7",
-  users:
-    "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
-  tasks: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
-  scale:
-    "M12 3v18M5 21h14M12 6l-5 0 5 0 5 0M7 6l-2.5 6a3.5 3.5 0 0 0 5 0L7 6Zm10 0-2.5 6a3.5 3.5 0 0 0 5 0L17 6Z",
-  replay: "M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l4 2",
-  wallet:
-    "M21 12V7H5a2 2 0 0 1 0-4h14v4M3 5v14a2 2 0 0 0 2 2h16v-5M18 12a2 2 0 0 0 0 4h4v-4Z",
-  play: "m6 4 14 8-14 8V4Z",
-  pause: "M7 4h4v16H7zM13 4h4v16h-4z",
-  pencil: "M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z",
-  pin: "M12 17v5M9 3h6l1 7 3 3H5l3-3Z",
-  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
-  eyeOff:
-    "M9.9 4.24A9.5 9.5 0 0 1 12 4c6.5 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.39-1.61M2 2l20 20M9.88 9.88a3 3 0 1 0 4.24 4.24",
-  chevUp: "m18 15-6-6-6 6",
-  chevDown: "m6 9 6 6 6-6",
-  chevRight: "m9 18 6-6-6-6",
-  check: "M20 6 9 17l-5-5",
-  chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z",
-  list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
-  dots: "M5 12h.01M12 12h.01M19 12h.01",
-  fleet:
-    "M12 6.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm-7 16a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm14 0a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM12 6.5V11m0 0H5v6.5M12 11h7v6.5",
-  branch: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-9a9 9 0 0 1-9 9",
-  gate: "M12 3v3m0 12v3M5.6 5.6l2.2 2.2m8.4 8.4 2.2 2.2M3 12h3m12 0h3M5.6 18.4l2.2-2.2m8.4-8.4 2.2-2.2",
-  plus: "M12 5v14M5 12h14",
-  medal:
-    "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm-3.5-1.2L7 21l5-2.6L17 21l-1.5-7.2",
-  template: "M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 5h8M8 12h8M8 16h5",
-  daily: "M5 4h14a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 5h8M8 13h8M8 17h5",
-  feishu: "M21 3 10 14M21 3l-7 18-4-7-7-4 18-7Z",
-  star: "m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8L12 3Z",
-  handoff: "M17 3l4 4-4 4M21 7H9a4 4 0 0 0-4 4v1M7 21l-4-4 4-4M3 17h12a4 4 0 0 0 4-4v-1",
-  home: "m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
-  menu: "M4 7h16M4 17h10",
-  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
-  grid: "M4 4h7v7H4ZM13 4h7v7h-7ZM4 13h7v7H4ZM13 13h7v7h-7Z",
-  gridDots: "M4.5 4.5h4v4h-4ZM15.5 4.5h4v4h-4ZM4.5 15.5h4v4h-4ZM15.5 15.5h4v4h-4Z",
-  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
-  bell: "M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10.3 21a2 2 0 0 0 3.4 0",
-  shield: "M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10Zm-3-9 2 2 4-4",
-  lock: "M5 11h14v10H5ZM8 11V7a4 4 0 0 1 8 0v4",
-  mic: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3",
-  copy: "M9 9h11v11H9ZM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
-  reply: "M9 17l-5-5 5-5M4 12h10a6 6 0 0 1 6 6v1",
-  smile: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM8.5 14a4.5 4.5 0 0 0 7 0M9 9h.01M15 9h.01",
-  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 16v-5M12 8h.01",
-  chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
-  sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6",
-  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3 2",
-  compose: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z",
-  database: "M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3Zm8-3v14c0 1.7-3.6 3-8 3s-8-1.3-8-3V5m16 7c0 1.7-3.6 3-8 3s-8-1.3-8-3",
-  wave: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4",
+  users: "users",
+  tasks: "tasks",
+  scale: "scale",
+  replay: "replay",
+  wallet: "wallet",
+  play: "play",
+  pause: "pause",
+  pencil: "pencil",
+  pin: "pin",
+  eye: "eye",
+  eyeOff: "eyeOff",
+  chevUp: "chevUp",
+  chevDown: "chevDown",
+  chevRight: "chevRight",
+  check: "check",
+  chat: "chat",
+  list: "list",
+  dots: "dots",
+  fleet: "fleet",
+  branch: "branch",
+  gate: "gate",
+  plus: "plus",
+  medal: "medal",
+  template: "template",
+  daily: "daily",
+  feishu: "feishu",
+  star: "star",
+  handoff: "handoff",
+  home: "home",
+  menu: "menu",
+  gear: "gear",
+  grid: "grid",
+  gridDots: "gridDots",
+  folder: "folder",
+  bell: "bell",
+  shield: "shield",
+  lock: "lock",
+  mic: "mic",
+  copy: "copy",
+  reply: "reply",
+  smile: "smile",
+  info: "info",
+  chart: "chart",
+  sliders: "sliders",
+  clock: "clock",
+  compose: "compose",
+  database: "database",
+  wave: "wave",
 };
 
 // Bot avatars: DS Bot's original character system, copied verbatim into
@@ -15963,7 +15976,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   <span
                     className="tab-ico"
                   >
-                    <Icon d={tab.icon} size={22} />
+                    <TabIcon name={tab.icon} size={24} />
                     {tab.badge > 0 && (
                       <span key={tab.badge} className="tab-badge">
                         {tab.badge}
