@@ -1,0 +1,23 @@
+{
+ "currency": "USD",
+ "models": {
+  "claude-haiku-5-5": {
+   "cacheReadPer1M": 0.1,
+   "cacheWritePer1M": 1.25,
+   "inputPer1M": 1.0,
+   "outputPer1M": 5.0,
+   "source": "Anthropic 公开定价档 (Haiku 级), 待负责人核对后作准"
+  },
+  "claude-sonnet-5": {
+   "cacheReadPer1M": 0.3,
+   "cacheWritePer1M": 3.75,
+   "inputPer1M": 3.0,
+   "outputPer1M": 15.0,
+   "source": "Anthropic 公开定价档 (Sonnet 级), 待负责人核对后作准"
+  }
+ },
+ "note": "本地价格表骨架 (2026-12-15): ccusage 跑不通时的兜底估算口径。单价 USD/1M tokens。只填有公开定价依据的; 没填的模型 estimate_cost 返回 null 明标无价, 不编价。订阅/免费模型估算价不等于实付。",
+ "schema": "price-map/v1",
+ "unit": "per 1M tokens",
+ "unpricedNote": "gpt-6.x / glm / minimax / qwen 等暂无本地价, 走 ccusage 内置价格表估算 (cost_source=price_map_estimate); 要本地兜底先补价再启用。"
+}

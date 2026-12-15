@@ -18,6 +18,11 @@
     没装/没登录的成员调用即失败落盘。
   - `scripts/voice_local.py` 需要本地 Piper/Vosk；`feishu_bot.py` 需要飞书凭据
     走环境变量注入，无凭据明标未绑。
+  - `orca/acp_probe.py` 需要本机装好 OpenCode（`opencode acp` 入口）；
+    只许免费模型，切不成不发 prompt。
+  - `orca/cost_ccusage.py` 需要 Node 的 `npx` 拉 ccusage（MIT，
+    遥测已关 `CCUSAGE_TELEMETRY_DISABLED=1`）；跑不通时估算层明标失败，
+    token 真账不受影响。
 
 ## 数据目录
 
@@ -40,14 +45,29 @@
 - `agent_mcp.py`：stdio JSON-RPC MCP，`send_message/list_messages/reply_message`，
   投递落同目录 `messages.jsonl`。
 
-### orca/ 刷新、巡检、上下文水位
+### orca/ 刷新、巡检、上下文水位、ACP、费用账
 - `refresh.py [--status|--start-watch|--stop-watch]`：一键刷
-  quota→collector→orca→cost→context→接线清单。
+  quota→collector→orca→cost→context→接线清单；清单盖快照 seq/心跳。
 - `refresh_orca.py [--db PATH] [--out PATH]`：只读直读 Orca `orchestration.db`
   （`ORCA_DB`）→ `orca-live.json`；服务在跑与否靠进程表实测。工作线为示例值
   （文件头 `LINES`），改成自己的。
-- `watchdog.py --once|--watch [秒]|--ensure|--stop|--status`：线路巡检自愈，
-  过期自动重刷，连续失败退避。
+- `watchdog.py --once|--watch [秒]|--ensure|--stop|--status|--reset-line 线名`：
+  线路巡检自愈状态机（借 Supervisor 机制）：每线
+  RUNNING/BACKOFF/HEALING/FATAL，退避 30→600s 封顶，连续失败 5 次进
+  FATAL 写 `pending-decisions.json` 待我定、停自动拉起，修好自动销项；
+  collector 心跳判假活；状态落 `watchdog-state.json` 跨重启不丢。
+- `snapshot_guard.py`：快照防过期装活。生产者 `stamp()` 盖单调 `seq` 加
+  `generated_at` 加 `collector_heartbeat_at`；消费端 `SnapshotGate`/
+  `validate_snapshot` 拒收旧 seq、重放、生成时刻倒退与心跳太旧。
+- `health.py [--rotate|--show]`：日志 copytruncate 轮转（保留 3 代，
+  messages/cost-ledger 永不轮转）加 `health-live.json` 聚合一句话结论。
+- `backup.py [--once|--force|--verify|--drill|--status|--restore-to DIR]`：
+  数据目录白名单小时快照，sha256 对账，密钥类文件永不收，
+  恢复只许写到显式空目录。
+- `acp_probe.py [--model 免费模型] [--timeout 秒]`：ACP 真打通探针。
+  手写 JSON-RPC stdio 客户端（协议 Apache-2.0，未复制 SDK 代码）：
+  initialize → session/new → 切免费模型并校验 → session/prompt →
+  流式收 `agent_message_chunk`；权限请求一律拒绝。退出码 0 为全通。
 - `context_guard.py --once|--read-only|--probe agent:sessionId|--compact agent:sessionId [--force]`：
   **上下文水位真读 + 自动压缩巡检**。逐家读会话记录算真实 `contextTokens`
   （累计用量不算水位）；过线且 idle 自动压缩（worker 子进程不阻塞巡检），
@@ -56,7 +76,22 @@
   `examples/context-policy.example.json`）；批准决定写 `context-approvals.json`：
   `[{"id":"...","decision":"approve|skip","at":"..."}]`。
   Claude 压缩命令 `CLAUDE_COMPACT_CMD`（默认 `claude`），单次硬顶与单日上限在 policy。
-- `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` → `cost-live.json`。
+- `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` 并并入
+  token 真账、金额层与 ccusage 估算层 → `cost-live.json`（盖快照 seq）。
+- `cost_ledger.py [--collect] [--summary]`：token 真账层。会话累计做差
+  落 `cost-ledger.jsonl`（增量/历史快照/重置明标，幂等），
+  压缩观察行不计入合计，金额不在本层产出。
+- `cost_amount.py [--config PATH]`：金额口径层。订阅月费摊销、按量实价、
+  credits 折算、免费记 0；估算明标，待填渠道金额 null 不编。
+  真实配置放数据目录 `cost_config.json`（不进公开仓），
+  仓内只有 `cost_config.example.json` 示例骨架。
+- `cost_ccusage.py [--force]`：ccusage（MIT）估算层。读本地 CLI 日志
+  按日×模型灌估算账行（`cost_source=price_map_estimate`，
+  不计入 token 合计防双计，6 小时节流，幂等）。
+- `price_map.json`：本地价格表骨架，ccusage 跑不通时的兜底估算口径；
+  无价模型明标无价，不编价。
+- `test_lowrisk_upgrade.py`：状态机/快照 seq/ccusage 账/ACP 守卫单元测试，
+  `python3 -m unittest test_lowrisk_upgrade -v`（在 `backend/orca/` 下跑）。
 
 ### channels/ 频道任务树与待我定（新件）
 - `channel_tasks.py`：频道有负责人（lead）与常驻指令；`@成员` 开头路由给该成员，
@@ -151,3 +186,27 @@
 - `feishu_bot.py`：无飞书应用凭据只报未绑。
 - `context_guard`：gemini/zcode 读不到真实上下文明标 `unsupported`；
   Qoder usage 为 0 时只有比例，note 如实标。
+- `acp_probe.py`：只真打通 OpenCode 一家免费模型；其余各家 ACP 入口
+  与控制台前端接入未真通。
+- outbox 五态（借 pg-boss 状态机）与 SSE 推送（借 AG-UI 事件词表）
+  为规划借鉴，尚未落地，现行仍是必达重试加轮询。
+
+## 借鉴来源与许可证
+
+只借机制与协议、不整套换后端；已落地与规划借鉴分开标，
+红线：AGPL/ELv2/无许可证/非商业不部署不抄，各项目 enterprise/ee 目录不碰。
+
+| 借鉴对象 | 许可证 | 借什么 | 落地状态 |
+| --- | --- | --- | --- |
+| ACP（Agent Client Protocol）官方协议与 Python SDK | Apache-2.0 | JSON-RPC stdio 协议面：initialize / session/new / session/prompt / session/update 流式通知 / 权限回调 | 已落地一家：`backend/orca/acp_probe.py` 手写客户端真打通 OpenCode 免费模型（未复制 SDK 代码，后续可换官方 SDK）；其余各家与前端接入未真通 |
+| ccusage | MIT | 读本地 CLI 日志按日×模型出 token 分型与价格表估算 | 已落地：`cost_ccusage.py` 经 `npx` 调用（不复制其代码）灌估算账行，`cost_source=price_map_estimate` 明标估算、不是实付 |
+| Supervisor | BSD | 进程状态机与重启预算机制（BACKOFF/FATAL） | 已落地机制：`watchdog.py` 每线 RUNNING/BACKOFF/HEALING/FATAL，连续失败 5 次进 FATAL 写待我定；只借状态机，不复制代码 |
+| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 规划借鉴：outbox 五态升级时借机制，尚未落地，不冒充已通 |
+| NATS JetStream | Apache-2.0 | 回执四动词协议思路 | 规划借鉴：消息回执升级时借协议思路，尚未落地 |
+| AG-UI | MIT | 事件词表 + SSE 推送、断线续传思路 | 规划借鉴：替轮询时借，尚未落地 |
+| BullMQ | MIT | 队列状态机（插队/暂停/取消/父等子） | 规划借鉴：任务树补强时借状态机，不换现有实现 |
+| DBOS | MIT | 当库嵌入的队列可靠性 | 规划选型：队列桥升级候选，未引入 |
+| LiteLLM 价格表机制 | MIT（enterprise 目录除外） | 价格表组织方式 | 只借机制：本地 `price_map.json` 骨架，无价明标不编；不装网关 |
+| summarization（pydantic-ai 生态） | MIT | 压缩预警/工具对保护/摘要失败降级机制 | 规划借鉴：上下文守卫补强时借机制 |
+| PeerJS / MacBridge 设计 | MIT | WebRTC 数据通道与配对码钉公钥设计 | 规划借鉴：WebRTC 配对最后做，尚未落地 |
+

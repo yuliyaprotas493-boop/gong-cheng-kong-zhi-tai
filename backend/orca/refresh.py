@@ -25,6 +25,8 @@ refresh 的 collector 步只验新鲜度(>90s 才补跑一次, 避免与 daemon 
 import argparse, hashlib, json, os, re, signal, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import snapshot_guard  # noqa: E402  快照 seq/心跳盖章, 防过期装活
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -126,6 +128,9 @@ def file_info(p, time_key=None):
         info["parseOk"] = True
         if time_key and d.get(time_key):
             info[time_key] = d[time_key]
+        for k in ("seq", "generated_at", "collector_heartbeat_at"):
+            if d.get(k) is not None:
+                info[k] = d[k]
         return info, d
     except Exception as e:
         info["parseOk"] = False
@@ -180,6 +185,13 @@ def console_wire(steps_ok):
                 "collectorWatchPid": daemon_pid(), "files": files,
                 "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live; "
                         "collector --watch 常驻自刷 sessions, 其余靠 refresh.py 一键刷。"}
+    _hb = None
+    try:
+        _hb = datetime.fromtimestamp(SESSIONS.stat().st_mtime, timezone.utc) \
+            .isoformat(timespec="seconds").replace("+00:00", "Z")
+    except Exception:
+        pass
+    snapshot_guard.stamp(manifest, "console-wire", DATA, heartbeat_at=_hb)
     tmp = Path(str(WIRE) + ".tmp")
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     os.replace(tmp, WIRE)
