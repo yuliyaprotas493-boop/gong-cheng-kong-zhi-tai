@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Hook 接收器: 被各 Agent 的 hook 调用 (stdin=payload JSON).
-- PermissionRequest: 落 pending 卡, 等控制台写 decisions/<id>.json, 按 HUD 格式回写 stdout;
-  超时/leave -> 无输出退出(交回原客户端自己问), 绝不擅自 allow.
-- 其他事件(UserPromptSubmit/PostToolUse/Stop/Notification...): 记 events.jsonl, 无输出退出.
+- PermissionRequest (Claude/Codex/Qoder/QoderCN/ZCode): 落 pending 卡, 等控制台写
+  decisions/<id>.json, 按 HUD 格式回写 stdout; 超时/leave -> 无输出退出
+  (交回原客户端自己问), 绝不擅自 allow.
+- BeforeTool (Gemini, 无 PermissionRequest 事件): 只拦 run_shell_command/write_file/
+  replace; 父进程带 --yolo/--approval-mode yolo 时只观测不拦 (用户已授权的会话不打扰),
+  auto_edit 时写文件不拦; 其余落卡等批, allow->{"decision":"allow"},
+  deny->{"decision":"deny","reason":...}, 超时/leave->{"decision":"ask"} 交回原生确认.
+- 其他事件(UserPromptSubmit/PostToolUse/Stop/Notification/BeforeAgent...):
+  记 events.jsonl, 无输出退出.
 用法: hook_receiver.py <agent>   环境: CONSOLE_HOOK_HOLD_SEC 默认 300
 决策文件格式: {"kind":"allow|deny|always|answer|approve_plan|keep_planning|leave",
                "message":"可选", "answers":{"<问题>":{"selected":[".."],"custom":".."}}, "acceptEdits":false}
@@ -23,6 +29,81 @@ def atomic_write(p, obj):
     tmp.write_text(json.dumps(obj, ensure_ascii=False))
     os.replace(tmp, p)
 
+GEMINI_HOLD_TOOLS = {"run_shell_command", "write_file", "replace"}
+GEMINI_EDIT_TOOLS = {"write_file", "replace"}
+
+def log_event(agent, sid, event, state, now, cwd):
+    INBOX.mkdir(parents=True, exist_ok=True)
+    with (INBOX / "events.jsonl").open("a") as f:
+        f.write(json.dumps({"agent": agent, "sessionId": sid, "event": event,
+                            "state": state, "atMs": now, "cwd": cwd},
+                           ensure_ascii=False) + "\n")
+
+def parent_cmdline():
+    try:
+        return Path(f"/proc/{os.getppid()}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except Exception:
+        return ""
+
+def wait_decision(card, hold):
+    """落 pending 卡 -> 等 decisions/<id>.json -> 归档 done. 返回 decision 或 None."""
+    rid = card["id"]
+    pend = INBOX / "pending" / f"{rid}.json"
+    atomic_write(pend, card)
+    dec_file = INBOX / "decisions" / f"{rid}.json"
+    deadline = time.time() + hold
+    decision = None
+    while time.time() < deadline:
+        if dec_file.exists():
+            try: decision = json.loads(dec_file.read_text())
+            except Exception: decision = None
+            break
+        time.sleep(0.25)
+    try:
+        done = INBOX / "done"; done.mkdir(parents=True, exist_ok=True)
+        atomic_write(done / f"{rid}.json", {**card, "decision": decision,
+                                            "settledAtMs": int(time.time() * 1000)})
+        pend.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return decision
+
+def gemini_before_tool(payload, sid, now):
+    tool = payload.get("tool_name") or ""
+    inp = payload.get("tool_input") or {}
+    if tool not in GEMINI_HOLD_TOOLS:
+        return 0
+    cmd = parent_cmdline()
+    if "--yolo" in cmd or "--approval-mode yolo" in cmd or "--approval-mode=yolo" in cmd:
+        log_event("gemini", sid, "BeforeTool", "running", now, payload.get("cwd"))
+        return 0  # 已授权会话: 只观测, 不落卡不拦
+    if tool in GEMINI_EDIT_TOOLS and ("--approval-mode auto_edit" in cmd
+                                      or "--approval-mode=auto_edit" in cmd):
+        return 0
+    hold = float(os.environ.get("CONSOLE_HOOK_HOLD_SEC", "300"))
+    rid = hashlib.sha256(f"gemini\0{sid}\0{now}\0{tool}".encode()).hexdigest()[:16]
+    card = {"id": rid, "kind": "permission", "agent": "gemini", "sessionId": sid,
+            "toolName": tool,
+            "summary": inp.get("command") or inp.get("file_path") or inp.get("path") or tool,
+            "detail": json.dumps(inp, ensure_ascii=False)[:4000],
+            "questions": None, "plan": None, "cwd": payload.get("cwd"),
+            "createdAtMs": now, "expiresAtMs": now + int(hold * 1000),
+            "answerable": True, "answerHow": f"写 decisions/{rid}.json 即回写",
+            "evidence": "live gemini BeforeTool hook"}
+    decision = wait_decision(card, hold)
+    if not decision or decision.get("kind") in (None, "leave"):
+        print(json.dumps({"decision": "ask",
+                          "reason": "控制台没批, 交回你确认"}, ensure_ascii=False))
+    elif decision["kind"] in ("allow", "always"):
+        print(json.dumps({"decision": "allow"}, ensure_ascii=False))
+    elif decision["kind"] == "deny":
+        reason = decision.get("message") or "控制台拒绝了这次工具调用"
+        print(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False))
+    else:
+        print(json.dumps({"decision": "ask",
+                          "reason": "控制台没批, 交回你确认"}, ensure_ascii=False))
+    return 0
+
 def main():
     agent = sys.argv[1] if len(sys.argv) > 1 else "unknown"
     try:
@@ -32,9 +113,12 @@ def main():
     event = payload.get("hook_event_name") or payload.get("event") or ""
     sid = payload.get("session_id") or payload.get("sessionId") or ""
     now = int(time.time() * 1000)
+    if agent == "gemini" and event == "BeforeTool":
+        return gemini_before_tool(payload, sid, now)
     if event != "PermissionRequest":
         state = {"UserPromptSubmit": "running", "PostToolUse": "running",
-                 "Stop": "idle", "SessionEnd": "idle"}.get(event)
+                 "BeforeAgent": "running", "AfterTool": "running",
+                 "Stop": "idle", "SessionEnd": "idle", "AfterAgent": "idle"}.get(event)
         if event == "Notification" and "permission" in json.dumps(payload)[:500]:
             state = "waiting"
         INBOX.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通用 ACP 客户端 + 六家真探 (2026-12-15, 负责人令 ACP 铺六家)。
+"""通用 ACP 客户端 + 六家真探 (2026-12-15, 用户令 ACP 铺六家)。
 
 协议: Agent Client Protocol = newline-delimited JSON-RPC 2.0 over stdio。
 手写零依赖 (官方 SDK agent-client-protocol 为 Apache-2.0, 协议面一致, 后可换)。
@@ -15,7 +15,7 @@
              (3.5-flash 当日免费额度已耗尽 429 实测), Key 从 ~/.config/gemini-api-cli/
              config.json 读入环境变量, 不打印不落盘)
   qoder-cn   qoderclicn --acp                  (help 未列, 真发 initialize 通;
-             需 QODERCN_CONFIG_DIR=~/.qoder-cn-fresh 才认 CN 登录态)
+             需 QODERCN_CONFIG_DIR=$QODERCN_CONFIG_DIR 才认 CN 登录态)
   mcode      mcode acp                         (help 明示, MiniMax 订阅)
   codex      codex-acp                         (适配器, 见上)
   claude     claude-agent-acp                  (适配器, 见上; 本机未登录
@@ -91,7 +91,7 @@ def providers():
                  env=_gemini_env(),
                  note="本体 gemini --acp; API Key 免费档 gemini-3.5-flash-lite"),
         Provider("qoder-cn", "Qoder CN", [qd, "--acp"],
-                 env={"QODERCN_CONFIG_DIR": str(HOME / ".qoder-cn-fresh")},
+                 env={"QODERCN_CONFIG_DIR": os.environ.get("QODERCN_CONFIG_DIR", str(HOME / ".qoder-cn"))},
                  note="本体 qoderclicn --acp (help 未列, 实测通); CN 登录态"),
         Provider("mcode", "MiniMax mcode", [mc, "acp"],
                  note="本体 mcode acp; MiniMax 订阅"),

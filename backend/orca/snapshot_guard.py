@@ -3,7 +3,7 @@
 
 每份 live 快照盖三件: seq (单调递增, 跨重启不回退) + generated_at +
 collector_heartbeat_at (生产者心跳时刻; 无独立心跳源时=generated_at)。
-seq 状态落数据目录 snapshot-seq.json (flock 串行化), 种子取 epoch 微秒:
+seq 状态落 snapshot-seq.json (flock 串行化), 种子取 epoch 微秒:
 状态文件丢了新 seq 也大于历史任何一份, 旧快照永远冒充不了新快照。
 消费端校验 validate_snapshot / SnapshotGate: seq <= 已接受的 -> 拒收
 (旧包/重放/乱序), generated_at 倒退 -> 拒收, 心跳太旧 -> 标记 stale 拒收。
@@ -14,8 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
-SEQ_STATE = DATA / "snapshot-seq.json"
+SEQ_STATE = HERE / "snapshot-seq.json"
 
 
 def now_iso(ts=None):
@@ -30,10 +29,9 @@ def _parse_iso(s):
         return None
 
 
-def next_seq(stream, base=None):
+def next_seq(stream, base=HERE):
     """该流下一个单调 seq。flock 保护读-改-写, 多生产者不撞号。"""
-    base = Path(base) if base else DATA
-    base.mkdir(parents=True, exist_ok=True)
+    base = Path(base)
     state_path = base / "snapshot-seq.json"
     lock_f = open(str(state_path) + ".lock", "a+")
     try:
@@ -53,7 +51,7 @@ def next_seq(stream, base=None):
         lock_f.close()
 
 
-def stamp(obj, stream, base=None, heartbeat_at=None):
+def stamp(obj, stream, base=HERE, heartbeat_at=None):
     """就地给快照 dict 盖 seq/generated_at/collector_heartbeat_at, 返回 obj。"""
     gen = now_iso()
     obj["seq"] = next_seq(stream, base)

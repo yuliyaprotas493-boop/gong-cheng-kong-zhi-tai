@@ -1,167 +1,361 @@
 #!/usr/bin/env python3
-"""额度自动读取 — 移植自 jazzenchen/agent-hud-open (Apache-2.0) 的接口与解析思路。
-只读额度接口，不发模型消息、不烧额度。密钥只走 Muse 连接器代理（surrogate），
-脚本不接触、不解密、不打印、不落盘任何明文密钥或本机登录态 token。
-未注册连接器的厂家返回 ok=false + blocked/needs，用户在安全通道注册后重跑即自动读。
-输出 quota.json 供工程控制台费用页读取。"""
-import json, sys, urllib.request, urllib.error, datetime, pathlib
-# 连接器代理模块路径由环境变量指定; 没有它时各厂家如实返回 blocked, 不假装读到。
+"""工程控制台额度读取（7 家）。
+
+只读额度接口，不发模型消息、不烧额度。
+凭证只走 Muse 连接器代理（surrogate），脚本不接触、不解密、不打印、不落盘
+任何明文密钥或本机登录态。连接器未注册（用户还没在安全入口填）的厂家返回
+ok=false + status="pending_registration"，绝不编数；凭证一填好，重跑本脚本
+即自动真读。Qoder 的 PAT 若不能直读额度，脚本尝试用 surrogate 在请求体里
+换短期 job token（仅内存使用、用完即弃、不打印不落盘）再读额度；
+换不到就如实标 pending 并写明原因。
+输出 quota.json（与本脚本同目录）供工程控制台费用页读取。
+"""
+import datetime
+import json
+import pathlib
+import sys
+import urllib.error
+import urllib.request
+import uuid
+
 import os
-sys.path.insert(0, os.environ.get("CONNECTOR_PROXY_BIN", "/opt/example-connector/bin"))
-try:
-    from dynamic_credentials import add_surrogate_to_request, read_json_response
-except Exception as _proxy_err:  # 未装连接器代理
-    _PROXY_ERR = str(_proxy_err)
-    def add_surrogate_to_request(req, connector, allowed_hosts=None):
-        raise RuntimeError(f"connector proxy unavailable: {_PROXY_ERR}")
-    def read_json_response(r):
-        return json.loads(r.read().decode("utf-8", "replace"))
+sys.path.insert(0, os.environ.get("CONNECTOR_PROXY_BIN", "/opt/muse/skills/custom-connector-setup/bin"))
+from dynamic_credentials import (  # noqa: E402
+    DynamicCredentialError,
+    add_surrogate_to_request,
+    dynamic_credential_entry,
+    read_json_response,
+)
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a): raise RuntimeError("redirect refused")
 
-def get(url, connector, hosts):
-    """经连接器代理 GET；连接器未注册时抛 DynamicCredentialError（不含密钥）。"""
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": UA})
-    add_surrogate_to_request(req, connector, allowed_hosts=hosts)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        raise RuntimeError("redirect refused")
+
+
+def _open(req):
     try:
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as r:
             return r.status, read_json_response(r)
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")[:500]
-    except Exception as e:
-        return None, str(e)[:300]
+        return e.code, e.read().decode("utf-8", "replace")[:300]
+    except Exception as e:  # 网络/代理错误，不含密钥
+        return None, str(e)[:200]
 
-def via_connector(provider, connector, url, hosts, parse, blocked, needs):
-    try:
-        st, body = get(url, connector, hosts)
-    except Exception as e:  # 连接器未注册/无 surrogate
-        return {"provider": provider, "ok": False, "endpoint": url, "connector": connector,
-                "blocked": blocked, "needs": needs, "probe": str(e)[:160]}
-    if st == 200 and isinstance(body, dict):
-        try:
-            return {"provider": provider, "ok": True, "endpoint": url, "lanes": parse(body)}
-        except Exception as e:
-            return {"provider": provider, "ok": False, "endpoint": url,
-                    "status": st, "error": f"parse: {e}"[:200], "raw_keys": sorted(body.keys())}
-    return {"provider": provider, "ok": False, "endpoint": url, "connector": connector,
-            "status": st, "error": str(body)[:200], "blocked": blocked, "needs": needs}
+
+def get_via_connector(url, connector, hosts, extra_headers=None):
+    """经连接器代理 GET。连接器未注册时抛 DynamicCredentialError。"""
+    headers = {"Accept": "application/json", "User-Agent": UA}
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers)
+    add_surrogate_to_request(req, connector, allowed_hosts=hosts)
+    return _open(req)
+
+
+def pending(provider, connector, needs, detail=""):
+    return {
+        "provider": provider,
+        "ok": False,
+        "status": "pending_registration",
+        "connector": connector,
+        "needs": needs,
+        "detail": detail[:200],
+    }
+
+
+def failed(provider, connector, needs, http_status, detail=""):
+    return {
+        "provider": provider,
+        "ok": False,
+        "status": "read_failed",
+        "connector": connector,
+        "http_status": http_status,
+        "needs": needs,
+        "detail": str(detail)[:200],
+    }
+
+
+# ---------------- 已真通两家 ----------------
 
 def minimax():
-    for url in ["https://api.minimax.cn/v1/api/openplatform/coding_plan/remains",
-                "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"]:
+    last = None
+    for url in (
+        "https://api.minimax.cn/v1/api/openplatform/coding_plan/remains",
+        "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+    ):
         try:
-            st, body = get(url, "custom.minimax", ["api.minimax.io", "api.minimax.cn"])
-        except Exception as e:
-            return {"provider": "minimax", "ok": False, "endpoint": url,
-                    "connector": "custom.minimax", "blocked": str(e)[:200],
-                    "needs": "在安全通道注册连接器 custom.minimax 后重跑"}
+            st, body = get_via_connector(url, "custom.minimax", ["api.minimax.io", "api.minimax.cn"])
+        except DynamicCredentialError as e:
+            return pending("minimax", "custom.minimax", "连接器 custom.minimax 未注册", str(e))
         if st == 200 and isinstance(body, dict):
             remains = (body.get("data") or body).get("model_remains") or []
-            lanes = [{"model": m.get("model_name"),
-                      "remain_5h_pct": m.get("current_interval_remaining_percent"),
-                      "remain_week_pct": m.get("current_weekly_remaining_percent")} for m in remains]
+            lanes = [
+                {
+                    "model": m.get("model_name"),
+                    "remain_5h_pct": m.get("current_interval_remaining_percent"),
+                    "remain_week_pct": m.get("current_weekly_remaining_percent"),
+                }
+                for m in remains
+            ]
             return {"provider": "minimax", "ok": True, "endpoint": url, "lanes": lanes}
-        last = {"provider": "minimax", "ok": False, "endpoint": url, "status": st, "error": str(body)[:200]}
+        last = failed("minimax", "custom.minimax", "MiniMax 额度接口未返回 200", st, body)
     return last
 
-def glm():
-    try:
-        st, body = get("https://api.z.ai/api/monitor/usage/quota/limit", "custom.zai-glm", ["api.z.ai", "open.bigmodel.cn"])
-    except Exception as e:
-        return {"provider": "glm", "ok": False, "connector": "custom.zai-glm",
-                "blocked": str(e)[:200], "needs": "在安全通道注册连接器 custom.zai-glm 后重跑"}
-    if st == 200 and isinstance(body, dict):
-        return {"provider": "glm", "ok": True, "raw": body}
-    return {"provider": "glm", "ok": False, "status": st, "error": str(body)[:200]}
 
-# ---- 以下四家：接口/解析按 HUD 源码备好，凭证只等安全通道注册连接器 ----
-# 本机登录态只查存在/格式，不读值。
+def glm():
+    url = "https://api.z.ai/api/monitor/usage/quota/limit"
+    try:
+        st, body = get_via_connector(url, "custom.zai-glm", ["api.z.ai", "open.bigmodel.cn"])
+    except DynamicCredentialError as e:
+        return pending("glm", "custom.zai-glm", "连接器 custom.zai-glm 未注册", str(e))
+    if st == 200 and isinstance(body, dict):
+        data = body.get("data") or body
+        limits = data.get("limits") if isinstance(data, dict) else None
+        lanes = []
+        for lim in limits or []:
+            lanes.append(
+                {
+                    "type": lim.get("type"),
+                    "unit": lim.get("unit"),
+                    "number": lim.get("number"),
+                    "percentage": lim.get("percentage"),
+                    "next_reset_time": lim.get("nextResetTime"),
+                }
+            )
+        return {
+            "provider": "glm",
+            "ok": True,
+            "endpoint": url,
+            "level": data.get("level") if isinstance(data, dict) else None,
+            "lanes": lanes,
+            "raw_keys": sorted(data.keys()) if isinstance(data, dict) else [],
+        }
+    return failed("glm", "custom.zai-glm", "GLM 额度接口未返回 200", st, body)
+
+
+# ---------------- 待注册五家 ----------------
 
 def _opencode_parse(body):
-    usage = body["usage"]
-    return [{"window": k, "used_pct": (usage.get(k) or {}).get("percent"),
-             "resets_at": (usage.get(k) or {}).get("resetsAt")}
-            for k in ("rolling", "weekly", "monthly") if usage.get(k)]
+    usage = body.get("usage") or body
+    lanes = []
+    for k in ("rolling", "weekly", "monthly"):
+        w = usage.get(k) if isinstance(usage, dict) else None
+        if isinstance(w, dict):
+            lanes.append(
+                {"window": k, "used_pct": w.get("percent"), "resets_at": w.get("resetsAt")}
+            )
+    return lanes
+
 
 def opencode_go():
-    return via_connector(
-        "opencode-go", "custom.opencode-go",
-        "https://opencode.ai/zen/go/v1/usage", ["opencode.ai"], _opencode_parse,
-        "本机 opencode 已登录，但凭证在 opencode.db/config 明文里，"
-        "按不碰明文规则不提取；无连接器代理。另：本机 IP 无凭证探该接口被 Cloudflare 1010 拦，带凭证是否通未验。",
-        "用户在安全通道把 OpenCode Go/Zen API key 注册成连接器 custom.opencode-go（host opencode.ai），重跑本脚本自动读；"
-        "若仍被 Cloudflare 拦，需家用 IP 出口或改走 opencode 官方网页看。")
+    needs = (
+        "在安全入口填 OpenCode 个人 API key（opencode.ai 登录后 Account → Personal API keys "
+        "创建，或 Go 订阅的同一把 key），注册成 custom.opencode-go 后重跑自动读。"
+    )
+    last = None
+    for url in (
+        "https://opencode.ai/zen/go/v1/usage",
+        "https://opencode.ai/inference/go/v1/usage",
+    ):
+        try:
+            st, body = get_via_connector(url, "custom.opencode-go", ["opencode.ai"])
+        except DynamicCredentialError as e:
+            return pending("opencode-go", "custom.opencode-go", needs, str(e))
+        if st == 200 and isinstance(body, dict):
+            return {"provider": "opencode-go", "ok": True, "endpoint": url,
+                    "lanes": _opencode_parse(body)}
+        last = failed("opencode-go", "custom.opencode-go",
+                      "已注册但额度接口未返回 200（查 key 是否 Go/个人 key、是否被 Cloudflare 拦）",
+                      st, body)
+    return last
+
 
 def _qoder_parse(body):
     root = body.get("result") or body.get("data") or body
-    usage = root.get("qoderUsage") or root.get("qoder_usage") or root
-    return [{"window": "credits", "raw": usage}]
+    if isinstance(root, dict):
+        uq = root.get("userQuota") or root.get("user_quota")
+        if isinstance(uq, dict):
+            return [{
+                "window": "credits",
+                "total": uq.get("total"),
+                "used": uq.get("used"),
+                "remaining": uq.get("remaining"),
+                "expires_at": root.get("expiresAt") or root.get("expires_at"),
+                "user_type": root.get("userType") or root.get("user_type"),
+            }]
+        usage = root.get("qoderUsage") or root.get("qoder_usage")
+        if usage is not None:
+            return [{"window": "credits", "raw": usage}]
+    return [{"window": "raw", "raw_keys": sorted(body.keys())}]
+
+
+def _qoder_exchange_and_read(host, connector):
+    """PAT 直读失败时：用 surrogate 换短期 job token 再读。job token 只在内存。"""
+    entry = dynamic_credential_entry(connector)
+    surrogate = str(entry["surrogate"])
+    payload = json.dumps({"personal_token": surrogate}).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://{host}/api/v1/jobToken/exchange",
+        data=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": UA},
+        method="POST",
+    )
+    st, body = _open(req)
+    if st != 200 or not isinstance(body, dict):
+        return None, st  # 不回传 body，避免任何令牌材料进输出
+    token = None
+    for cand in (body, body.get("data") or {}, body.get("result") or {}):
+        if isinstance(cand, dict):
+            token = cand.get("token") or cand.get("job_token") or cand.get("jobToken")
+            if token:
+                break
+    if not token:
+        return None, st
+    req2 = urllib.request.Request(
+        f"https://{host}/api/v2/quota/usage",
+        headers={"Accept": "application/json", "User-Agent": UA,
+                 "Authorization": f"Bearer {token}"},
+    )
+    st2, body2 = _open(req2)
+    del token
+    if st2 == 200 and isinstance(body2, dict):
+        return body2, st2
+    return None, st2
+
+
+def _qoder(provider, connector, host, console_hint):
+    needs = (
+        f"在安全入口填 Qoder 个人访问令牌 PAT（pt- 开头，{console_hint}），"
+        f"注册成 {connector} 后重跑自动读。两区 PAT 不通用，各填各的。"
+    )
+    url = f"https://{host}/api/v2/quota/usage"
+    try:
+        st, body = get_via_connector(url, connector, [host])
+    except DynamicCredentialError as e:
+        return pending(provider, connector, needs, str(e))
+    if st == 200 and isinstance(body, dict):
+        return {"provider": provider, "ok": True, "endpoint": url, "method": "pat_direct",
+                "lanes": _qoder_parse(body)}
+    # PAT 直读不通（额度接口认 job/dt token）：尝试 surrogate 换 token
+    try:
+        body2, st2 = _qoder_exchange_and_read(host, connector)
+    except Exception as e:
+        return failed(provider, connector,
+                      "PAT 已注册但直读与换 job token 都未通；需确认 PAT 权限/有效期，"
+                      "或改走 Qoder 网页用量页人工看", st, str(e))
+    if body2 is not None:
+        return {"provider": provider, "ok": True, "endpoint": url,
+                "method": "pat_exchange_job_token", "lanes": _qoder_parse(body2)}
+    return failed(provider, connector,
+                  "PAT 已注册但额度接口未通（直读与换 job token 均失败）；"
+                  "确认 PAT 是本区签发、未过期，或改走 Qoder 网页用量页人工看",
+                  st2, f"direct_http={st}")
+
 
 def qoder():
-    return via_connector(
-        "qoder", "custom.qoder",
-        "https://openapi.qoder.sh/sash/api/v2/me/usage", ["openapi.qoder.sh"], _qoder_parse,
-        "本机 qodercli 已登录（status 显示账号），但 ~/.qoder/.auth/user 是密文，CLI 无额度命令（status 只给账号）；"
-        "解密取 token 属提取明文，不做。接口无凭证探活 401 TOKEN_INVALID，接口活着。",
-        "用户在安全通道把 Qoder 个人访问 token（若账号有）注册成连接器 custom.qoder（host openapi.qoder.sh）；"
-        "没有长期 token 的话，只能授权脚本内存解密本机登录态（HUD 的做法，不落盘不打印），或网页 qoder.com/account/usage 人工看。")
+    return _qoder("qoder", "custom.qoder", "openapi.qoder.sh",
+                  "qoder.com 登录后 Settings → Personal Access Tokens → Create token")
+
 
 def qoder_cn():
-    return via_connector(
-        "qoder-cn", "custom.qoder-cn",
-        "https://openapi.qoder.com.cn/sash/api/v2/me/usage", ["openapi.qoder.com.cn"], _qoder_parse,
-        "本机 qoderclicn 已登录，$QODERCN_CONFIG_DIR/.auth/user 同为密文，CLI 无额度命令；"
-        "接口无凭证探活 401 TOKEN_INVALID，接口活着。",
-        "同 qoder：安全通道注册 custom.qoder-cn（host openapi.qoder.com.cn），或授权内存解密登录态，或 qoder.com.cn/account/usage 人工看。")
+    return _qoder("qoder-cn", "custom.qoder-cn", "openapi.qoder.com.cn",
+                  "qoder.com.cn 登录后 设置 → 个人访问令牌 → 创建令牌")
+
 
 def _zcode_parse(body):
     data = body.get("data") or body
-    lanes = [{"window": b.get("name") or b.get("cycle_type"),
-              "total": b.get("total_units") or b.get("total_balance") or b.get("total"),
-              "used": b.get("used_units") or b.get("used_balance") or b.get("used"),
-              "remaining": b.get("remaining_units") or b.get("available_units") or b.get("remaining_balance"),
-              "period_end": b.get("period_end") or b.get("expires_at") or b.get("next_reset_time")}
-             for b in (data.get("balances") or [])]
+    lanes = []
+    for b in (data.get("balances") or []) if isinstance(data, dict) else []:
+        lanes.append({
+            "window": b.get("name") or b.get("cycle_type"),
+            "total": b.get("total_units") or b.get("total_balance") or b.get("total"),
+            "used": b.get("used_units") or b.get("used_balance") or b.get("used"),
+            "remaining": (b.get("remaining_units") or b.get("available_units")
+                          or b.get("remaining_balance")),
+            "period_end": (b.get("period_end") or b.get("expires_at")
+                           or b.get("next_reset_time")),
+        })
+    if not lanes and isinstance(data, dict):
+        lanes = [{"window": "raw", "raw_keys": sorted(data.keys())}]
     return lanes
 
+
 def zcode():
-    return via_connector(
-        "zcode", "custom.zcode",
-        "https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=3.17.2",
-        ["zcode.z.ai"], _zcode_parse,
-        "本机 zcode 已登录，但 ~/.zcode/v2/credentials.json 全部值 enc:v2 AES-256-GCM 加密，"
-        "zcode CLI 无额度命令（doctor 只报版本）；解密 JWT 属提取明文，不做。接口无凭证探活 401，接口活着。"
-        "注：同账号 GLM coding plan 额度已由 glm 一行真读，ZCode balance 是同一套餐的另一视图（未证完全等价）。",
-        "用户二选一：安全通道注册 custom.zcode（host zcode.z.ai，存可长期用的 token，登录 JWT 会过期需常换）；"
-        "或授权脚本按 HUD 方式内存解密本机登录态只调 balance 接口（不落盘不打印）。")
+    """ZCode 无可复制的长期钥匙（只有登录 JWT），默认不生成安全入口。
+    若日后 custom.zcode 被注册（例如官方出了长期 token），本函数自动真读。"""
+    needs = (
+        "无安全通道：ZCode 只有登录 JWT、没有能复制的长期 API key，"
+        "不解密本机登录态就拿不到可填的凭证。同账号 GLM Coding Plan 额度已由 glm 行真读；"
+        "ZCode 专属余额只能在 ZCode 客户端/网页人工看，或等官方出长期 token 再注册 custom.zcode。"
+    )
+    url = "https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=3.17.2"
+    try:
+        st, body = get_via_connector(
+            url, "custom.zcode", ["zcode.z.ai"],
+            extra_headers={"x-device-mid": uuid.uuid4().hex},
+        )
+    except DynamicCredentialError as e:
+        return pending("zcode", "custom.zcode", needs, str(e))
+    if st == 200 and isinstance(body, dict):
+        return {"provider": "zcode", "ok": True, "endpoint": url, "lanes": _zcode_parse(body)}
+    return failed("zcode", "custom.zcode",
+                  "custom.zcode 已注册但 balance 接口未返回 200（JWT 多半已过期）", st, body)
+
 
 def _kimi_parse(body):
     usages = body.get("usages") or {}
-    lanes = [{"window": k, "used_ratio": (usages.get(k) or {}).get("used_ratio"),
-              "resets_at": (usages.get(k) or {}).get("reset_time")}
-             for k in ("limit_5h", "limit_7d", "limit_month_total") if usages.get(k)]
+    lanes = []
+    if isinstance(usages, dict):
+        for k in ("limit_5h", "limit_7d", "limit_month_total"):
+            w = usages.get(k)
+            if isinstance(w, dict):
+                lanes.append({"window": k, "used_ratio": w.get("used_ratio"),
+                              "resets_at": w.get("reset_time")})
     if lanes:
         return lanes
     return [{"window": "raw", "raw_keys": sorted(body.keys())}]
 
+
 def kimi():
-    return via_connector(
-        "kimi", "custom.kimi",
-        "https://api.kimi.com/coding/v1/usages", ["api.kimi.com", "api.kimi.ai"], _kimi_parse,
-        "本机无 Kimi Code 登录态（~/.kimi-code、~/.kimi 均不存在，无 KIMI_* 环境变量）；"
-        "接口无凭证探活 401 Invalid Authentication（api.kimi.com 与 .ai 均活，后者需浏览器 UA）。",
-        "用户若有 Kimi Code 套餐：在安全通道把 Kimi Code API key 注册成连接器 custom.kimi（host api.kimi.com），重跑自动读；"
-        "没有 Kimi Code 套餐时此行无数据属正常。")
+    needs = (
+        "若有 Kimi Code 套餐：在安全入口填 Kimi Code API key（kimi.com/code/console 创建，"
+        "sk-kimi- 开头），注册成 custom.kimi 后重跑自动读。"
+        "若只有 Today 订阅、没有 Kimi Code 套餐，此行可撤（Today 额度不是这个接口，"
+        "只能 Today 网页/App 人工看）。"
+    )
+    url = "https://api.kimi.com/coding/v1/usages"
+    try:
+        st, body = get_via_connector(url, "custom.kimi", ["api.kimi.com"])
+    except DynamicCredentialError as e:
+        return pending("kimi", "custom.kimi", needs, str(e))
+    if st == 200 and isinstance(body, dict):
+        return {"provider": "kimi", "ok": True, "endpoint": url, "lanes": _kimi_parse(body)}
+    return failed("kimi", "custom.kimi",
+                  "已注册但额度接口未返回 200（确认是 Kimi Code 套餐 key、不是开放平台 key）",
+                  st, body)
+
+
+def main():
+    providers = [minimax(), glm(), opencode_go(), qoder_cn(), qoder(), zcode(), kimi()]
+    out = {
+        "fetched_at": datetime.datetime.now().astimezone().isoformat(),
+        "providers": providers,
+        "pending": {p["provider"]: p.get("needs", "") for p in providers if not p["ok"]},
+    }
+    path = pathlib.Path(__file__).with_name("quota.json")
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    for p in providers:
+        if p["ok"]:
+            print(f"{p['provider']}: OK lanes={json.dumps(p.get('lanes'), ensure_ascii=False)[:400]}")
+        else:
+            print(f"{p['provider']}: {p.get('status')} http={p.get('http_status')} "
+                  f"needs={p.get('needs', '')[:120]}")
+    print(f"wrote {path}")
+
 
 if __name__ == "__main__":
-    providers = [minimax(), glm(), opencode_go(), qoder(), qoder_cn(), zcode(), kimi()]
-    out = {"fetched_at": datetime.datetime.now().astimezone().isoformat(),
-           "source": "agent-hud-open 接口移植 (Apache-2.0, jazzenchen)",
-           "providers": providers,
-           "pending": {p["provider"]: p.get("needs", "") for p in providers if not p["ok"]}}
-    p = pathlib.Path(__file__).with_name("quota.json")
-    p.write_text(json.dumps(out, ensure_ascii=False, indent=1))
-    print(json.dumps(out, ensure_ascii=False)[:3000])
+    main()

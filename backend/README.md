@@ -18,14 +18,6 @@
     没装/没登录的成员调用即失败落盘。
   - `scripts/voice_local.py` 需要本地 Piper/Vosk；`feishu_bot.py` 需要飞书凭据
     走环境变量注入，无凭据明标未绑。
-  - `orca/acp_client.py` 需要本机装好各家 CLI（OpenCode/Gemini/Qoder CN/
-    mcode 本体 ACP，Codex/Claude Code 经 Apache-2.0 适配器）；
-    只切便宜/免费模型，切不成不发 prompt，权限请求一律拒绝。
-  - `orca/feishu_bridge.py` 可选装飞书官方 SDK `lark-oapi`（MIT）；
-    凭证只走环境变量，未装/未绑明标待绑。
-  - `orca/cost_ccusage.py` 需要 Node 的 `npx` 拉 ccusage（MIT，
-    遥测已关 `CCUSAGE_TELEMETRY_DISABLED=1`）；跑不通时估算层明标失败，
-    token 真账不受影响。
 
 ## 数据目录
 
@@ -48,54 +40,14 @@
 - `agent_mcp.py`：stdio JSON-RPC MCP，`send_message/list_messages/reply_message`，
   投递落同目录 `messages.jsonl`。
 
-### orca/ 刷新、巡检、上下文水位、ACP、费用账
+### orca/ 刷新、巡检、上下文水位
 - `refresh.py [--status|--start-watch|--stop-watch]`：一键刷
-  quota→collector→orca→cost→context→接线清单；清单盖快照 seq/心跳。
+  quota→collector→orca→cost→context→接线清单。
 - `refresh_orca.py [--db PATH] [--out PATH]`：只读直读 Orca `orchestration.db`
   （`ORCA_DB`）→ `orca-live.json`；服务在跑与否靠进程表实测。工作线为示例值
   （文件头 `LINES`），改成自己的。
-- `watchdog.py --once|--watch [秒]|--ensure|--stop|--status|--reset-line 线名`：
-  线路巡检自愈状态机（借 Supervisor 机制）：每线
-  RUNNING/BACKOFF/HEALING/FATAL，退避 30→600s 封顶，连续失败 5 次进
-  FATAL 写 `pending-decisions.json` 待我定、停自动拉起，修好自动销项；
-  collector 心跳判假活；状态落 `watchdog-state.json` 跨重启不丢。
-- `snapshot_guard.py`：快照防过期装活。生产者 `stamp()` 盖单调 `seq` 加
-  `generated_at` 加 `collector_heartbeat_at`；消费端 `SnapshotGate`/
-  `validate_snapshot` 拒收旧 seq、重放、生成时刻倒退与心跳太旧。
-- `health.py [--rotate|--show]`：日志 copytruncate 轮转（保留 3 代，
-  messages/cost-ledger 永不轮转）加 `health-live.json` 聚合一句话结论。
-- `backup.py [--once|--force|--verify|--drill|--status|--restore-to DIR]`：
-  数据目录白名单小时快照，sha256 对账，密钥类文件永不收，
-  恢复只许写到显式空目录。
-- `acp_probe.py [--model 免费模型] [--timeout 秒]`：ACP 真打通探针（OpenCode 一家）。
-- `acp_client.py [--only 家] [--no-prompt]`：通用 ACP 客户端六家真探
-  （手写 JSON-RPC stdio，协议 Apache-2.0，未复制 SDK 代码）：
-  initialize → session/new → 切便宜/免费模型校验 → session/prompt →
-  流式收 `agent_message_chunk`；权限请求一律拒绝；结果写 `acp-live.json`
-  （真实记录不进公开仓，形状见 `examples/acp-live.example.json`）。
-  5/6 全通，Claude 卡登录，证据 `ACP-REPORT.md`；`test_acp_client.py` 离线真测。
-- `sse_server.py`：AG-UI 词表（MIT）SSE 推送替轮询。快照/JSON Patch 增量/
-  heartbeat/Last-Event-ID 续传/gap resync。**已接线（2026-12-15）**：
-  控制台服务端 `waitLiveEvents` 持宿主 EventSource 长等、前端收到事件
-  立即刷 live/队列（推送通时轮询降为 60 秒安全网，SSE 断了明标
-  「20 秒轮询兜底」不冒充推送）；watchdog 新增 sse 线（进程保活 +
-  /healthz 探活 + seq/heartbeat/scan 假活判定，崩了自动拉起）。
-- `outbox.py` + `send_outbox.py`：五态发件箱（借 pg-boss MIT 状态机 +
-  NATS JetStream Apache-2.0 租约 ack，sqlite3）。退避/租约 fencing/
-  死信重投/幂等键。**已接线（2026-12-15）**：控制台发送先落
-  message_queue 五态（queued/sending/delivered/failed/dead，队列板
-  五态计数 + 死信重投/确认/丢弃），宿主发送走 `send_outbox.py`
-  enqueue→claim→投递→ack/nack，`outbox-live.json` 供巡检读计数。
-  真测 `test_sse_outbox.py` + `test_send_outbox.py` + `test_sse_watchdog.py`。
-- `task_state_machine.py [--db PATH] list|next|recover`：任务树状态机
-  （借 BullMQ MIT + DBOS MIT 去重思想）。优先级/父等子/退避/暂停取消整枝/
-  幂等键/检查点/租约 recover，桥接 `channels/channel_tasks.py`。
-  **前端调度视图未接线。** 真测 `test_task_cost.py`。
-- `feishu_bridge.py`：飞书官方 SDK（lark-oapi，MIT）长连接准备层。
-  凭证只走环境变量，未绑明标待绑；**待扫码建应用后真收发。**
-- `webrtc_lan.py` + `webrtc_peerjs.html`：局域网 WebRTC 信令（配对码+
-  长轮询，PeerJS MIT 页面片段；coturn BSD 只预留 ICE 注入未部署）。
-  信令回环真测通，**真设备直连未验。** 合测 `test_feishu_webrtc.py`。
+- `watchdog.py --once|--watch [秒]|--ensure|--stop|--status`：线路巡检自愈，
+  过期自动重刷，连续失败退避。
 - `context_guard.py --once|--read-only|--probe agent:sessionId|--compact agent:sessionId [--force]`：
   **上下文水位真读 + 自动压缩巡检**。逐家读会话记录算真实 `contextTokens`
   （累计用量不算水位）；过线且 idle 自动压缩（worker 子进程不阻塞巡检），
@@ -104,24 +56,7 @@
   `examples/context-policy.example.json`）；批准决定写 `context-approvals.json`：
   `[{"id":"...","decision":"approve|skip","at":"..."}]`。
   Claude 压缩命令 `CLAUDE_COMPACT_CMD`（默认 `claude`），单次硬顶与单日上限在 policy。
-- `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` 并并入
-  token 真账、金额层与 ccusage 估算层 → `cost-live.json`（盖快照 seq）。
-- `cost_ledger.py [--collect] [--summary] [--aggregate [--by person|model|day|all] [--csv PATH]]`：
-  token 真账层。会话累计做差落 `cost-ledger.jsonl`（增量/历史快照/重置明标，
-  幂等），压缩观察行不计入合计；聚合按人/模型/日，估算/源记录/实付分开标，
-  实付无账单接入恒 null。真实 `cost-aggregate.csv` 不进公开仓，
-  形状见 `examples/cost-aggregate.example.csv`。
-- `cost_amount.py [--config PATH]`：金额口径层。订阅月费摊销、按量实价、
-  credits 折算、免费记 0；估算明标，待填渠道金额 null 不编。
-  真实配置放数据目录 `cost_config.json`（不进公开仓），
-  仓内只有 `cost_config.example.json` 示例骨架。
-- `cost_ccusage.py [--force]`：ccusage（MIT）估算层。读本地 CLI 日志
-  按日×模型灌估算账行（`cost_source=price_map_estimate`，
-  不计入 token 合计防双计，6 小时节流，幂等）。
-- `price_map.json`：本地价格表骨架，ccusage 跑不通时的兜底估算口径；
-  无价模型明标无价，不编价。
-- `test_lowrisk_upgrade.py`：状态机/快照 seq/ccusage 账/ACP 守卫单元测试，
-  `python3 -m unittest test_lowrisk_upgrade -v`（在 `backend/orca/` 下跑）。
+- `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` → `cost-live.json`。
 
 ### channels/ 频道任务树与待我定（新件）
 - `channel_tasks.py`：频道有负责人（lead）与常驻指令；`@成员` 开头路由给该成员，
@@ -216,34 +151,27 @@
 - `feishu_bot.py`：无飞书应用凭据只报未绑。
 - `context_guard`：gemini/zcode 读不到真实上下文明标 `unsupported`；
   Qoder usage 为 0 时只有比例，note 如实标。
-- `acp_client.py`：5/6 家真通；Claude 卡登录（未登录 Anthropic），
-  控制台前端接入 ACP 未接线。
-- SSE/outbox 三件接线已做（2026-12-15）：前端 SSE 推送替 20 秒轮询
-  （断线明标轮询兜底）、发送走 outbox 五态、SSE 纳入 watchdog 巡检
-  （9 线全通，含 sse 线 healthz/heartbeat 真探）。任务页读任务树
-  状态机仍未接线。
-- `feishu_bridge.py`：待扫码建应用填凭证，真收发未验。
-- `webrtc_lan.py`：信令回环通，真设备数据通道未验，TURN 未部署。
 
-## 借鉴来源与许可证
+## 2026-12-15 后端补齐（channel/金额/水位/hook/ACP/飞书/额度）
 
-只借机制与协议、不整套换后端；已落地与规划借鉴分开标，
-红线：AGPL/ELv2/无许可证/非商业不部署不抄，各项目 enterprise/ee 目录不碰。
-
-| 借鉴对象 | 许可证 | 借什么 | 落地状态 |
-| --- | --- | --- | --- |
-| ACP（Agent Client Protocol）官方协议与 Python SDK | Apache-2.0 | JSON-RPC stdio 协议面：initialize / session/new / session/prompt / session/update 流式通知 / 权限回调 | 已落地六家真探：`backend/orca/acp_client.py` 手写客户端（未复制 SDK 代码）5/6 全通（OpenCode/Gemini/Qoder CN/mcode/Codex），Claude 卡登录；证据 `ACP-REPORT.md`；前端接入未接线 |
-| ACP 适配器 codex-acp / claude-agent-acp（@agentclientprotocol） | Apache-2.0 | 本体无 ACP 的 Codex/Claude Code 经适配器接 ACP | 已落地：Codex 经适配器真通，Claude 经适配器通道通卡登录；适配器为外部安装件，不在仓内 |
-| ccusage | MIT | 读本地 CLI 日志按日×模型出 token 分型与价格表估算 | 已落地：`cost_ccusage.py` 经 `npx` 调用（不复制其代码）灌估算账行，`cost_source=price_map_estimate` 明标估算、不是实付 |
-| Supervisor | BSD | 进程状态机与重启预算机制（BACKOFF/FATAL） | 已落地机制：`watchdog.py` 每线 RUNNING/BACKOFF/HEALING/FATAL，连续失败 5 次进 FATAL 写待我定；只借状态机，不复制代码 |
-| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 已落地机制：`outbox.py` 五态发件箱真测全过（只借机制不引依赖）；发送已走 outbox 五态接线 |
-| NATS JetStream | Apache-2.0 | ack-wait 租约、超时重投、max-deliver 死信 | 已落地机制：`outbox.py` 租约 fencing + 过期回收真测全过；发送接线同上 |
-| AG-UI | MIT | 事件词表 + SSE 推送、断线续传 | 已落地机制：`sse_server.py` 快照/增量/heartbeat/Last-Event-ID 续传真测全过；前端推送与 watchdog sse 线已接线 |
-| BullMQ | MIT | 队列状态机（优先级/插队/暂停/取消/父等子） | 已落地机制：`task_state_machine.py` 真测全过，与 channel_tasks 桥接不换其存储；前端调度视图未接线 |
-| DBOS | MIT | 崩溃续跑去重：幂等键 + 步骤检查点 | 已落地思想：`task_state_machine.py` 幂等提交/检查点/租约 recover，未引入其库 |
-| LiteLLM 价格表机制 | MIT（enterprise 目录除外） | 价格表组织方式 | 只借机制：本地 `price_map.json` 骨架，无价明标不编；不装网关 |
-| summarization（pydantic-ai 生态） | MIT | 压缩预警/工具对保护/摘要失败降级机制 | 规划借鉴：上下文守卫补强时借机制 |
-| PeerJS | MIT | WebRTC 数据通道封装 | 已落地页面片段 `webrtc_peerjs.html` + 自写局域网信令 `webrtc_lan.py`，信令回环真测通；真设备直连未验 |
-| coturn | BSD | 跨 NAT TURN 中继 | 规划借鉴：只预留 ICE 配置注入，未部署，不假装有中继 |
-| 飞书官方 SDK lark-oapi | MIT | 长连接收事件（免公网回调） | 已落地准备层 `feishu_bridge.py`（可选依赖，凭证走环境变量）；待扫码建应用后真收发，未绑不假装通 |
-
+- `channels/channel_tasks.py`：频道任务树 + attention 导出
+  `console-attention.json`（console-attention/v1），前端任务树与待我定直接上屏。
+- `orca/cost_amount.py` + `cost_config.example.json`：金额口径层
+  （订阅月费摊销/按量分型实价/credits 折算/免费记 0），估算明标，
+  待填渠道金额 null 不编；`cost_refresh.py` 并进 `cost-live.json.amountAccount`。
+  复制示例为数据目录 `cost_config.json` 后填自己的实价/月费。
+- `orca/cost_ledger.py` / `cost_ccusage.py` / `snapshot_guard.py`：
+  token 真账采集、ccusage 估算层（节流、失败明标）、快照序号守卫。
+- `orca/context_guard.py`：水位未知逐条 `unknownReason` 真因
+  （api-error/空会话/窗口未知只有占比等），占比反推与可见下限明标估算。
+- `collector/hook_receiver.py` + `install_hooks.py` +
+  `console-approval-plugin.js`：逐家 hook（Gemini BeforeTool、
+  OpenCode v2 插件、MiniMax 无 hook 走 ACP），批准/拒绝真回写；
+  approver 授权名单服务端校验，名单外拒绝。
+- `orca/acp_console_client.py` / `acp_client.py` / `acp_probe.py`：
+  ACP 真会话（OpenCode 免费模型），权限卡落同一 hook 收件箱。
+- `scripts/feishu_notify.py` / `feishu_bridge.py` / `feishu_bot.py`：
+  飞书单向通知，凭据只走环境变量；未绑明标不假发，新卡只发一次去重在控制台侧。
+- `hud/quota.py`：7 家额度只读，凭证走连接器代理，未注册明标 pending 不编数。
+- 测试：`orca/test_amount_water.py`、`orca/test_acp_client.py`、
+  `channels/test_channel_tasks.py`、`collector/test_hook_closed_loop.py`。

@@ -1,67 +1,163 @@
 {
- "schema": "cost-config/v1",
- "effectiveFrom": "2026-01-01",
- "basis": "金额口径示例: 订阅按月费摊销到 token; 按量按实价分型计价; 免费模型记 0; credits 渠道按月费/月 credits 额度折算。所有金额都是估算摊销, 不是账单实付; 查不到实价/实付月费的一律 null 明标待填, 不编。复制为数据目录 cost_config.json 后填自己的真实月费/实价; 真实配置不要提交进公开仓。",
- "amortization": "subscription: amount=monthlyFee*tokens/allocationPeriodTokens (allocationPeriodTokens 未填=账本期该渠道 token)",
- "channels": [
-  {
-   "id": "example-free",
-   "label": "示例免费模型",
-   "billingType": "free",
-   "currency": "USD",
-   "match": {
-    "modelContainsAny": [
-     "-free"
-    ]
-   },
-   "note": "免费真数 0"
+  "amortization": {
+    "credits": "amount = creditsUsed * monthlyFee / monthlyCreditsAllowance,两项都填了才算;credits真数先单独列。",
+    "currencyNote": "不同币种不相加;totalsByCurrency只加已算出的渠道,并明标未算渠道数,不是总花费。",
+    "metered": "amount = sum(tokenTypeTokens * ratesPer1M[tokenType] / 1e6),任一有用量类型缺实价则整渠道null待填,不用牌价冒充实价;牌价估算另列listPriceEstimateUsd。",
+    "method": "subscription: amount = monthlyFee * channelTokens / allocationPeriodTokens; allocationPeriodTokens未填时取账本期该渠道token总量,即整月费摊到账本期用量,perTokenRate=monthlyFee/账本期token。账本initial-snapshot起始时间未知,账本期不等于自然月,摊销额只作渠道间相对比较。"
   },
-  {
-   "id": "example-subscription",
-   "label": "示例订阅渠道",
-   "billingType": "subscription",
-   "currency": "USD",
-   "monthlyFee": null,
-   "allocationPeriodTokens": null,
-   "match": {
-    "agents": [
-     "example-agent"
-    ]
-   },
-   "note": "待填实付月费, 填了才参与计算"
-  },
-  {
-   "id": "example-metered",
-   "label": "示例按量渠道",
-   "billingType": "metered",
-   "currency": "USD",
-   "ratesPer1M": {
-    "input": null,
-    "output": null,
-    "cacheRead": null,
-    "cacheWrite": null,
-    "reasoning": null
-   },
-   "match": {
-    "modelContainsAny": [
-     "example-metered-model"
-    ]
-   },
-   "note": "待填实价 (USD/1M tokens)"
-  },
-  {
-   "id": "example-credits",
-   "label": "示例 credits 渠道",
-   "billingType": "credits",
-   "currency": "CNY",
-   "monthlyFee": null,
-   "monthlyCreditsAllowance": null,
-   "match": {
-    "agents": [
-     "example-credits-agent"
-    ]
-   },
-   "note": "待填月费/月 credits 额度"
-  }
- ]
+  "basis": "金额口径(2026-12-15定): 订阅按月费摊销到token; 按量(relay等中转)按实价分型计价; 免费模型记0; credits渠道按月费/月credits额度折算。所有金额都是估算摊销,不是账单实付;订阅实付以各平台账单为准。查不到实价/实付月费的一律null明标待填,不编;referencePrice只是查到的公开/邮件参考价,不等于用户实付,填入monthlyFee/rates后才参与计算。",
+  "channels": [
+    {
+      "billingType": "metered",
+      "currency": "USD",
+      "effectiveFrom": "2026-12-15",
+      "id": "relay-claude",
+      "label": "Claude Code (relay中转按量)",
+      "match": {
+        "agents": [
+          "claude-code"
+        ]
+      },
+      "ratesPer1M": {
+        "cacheRead": null,
+        "cacheWrite": null,
+        "input": null,
+        "output": null,
+        "reasoning": null
+      },
+      "status": "待填实价"
+    },
+    {
+      "allocationPeriodTokens": null,
+      "billingPeriodDays": 30,
+      "billingType": "subscription",
+      "currency": "USD",
+      "effectiveFrom": "2026-12-15",
+      "id": "chatgpt-plus-codex",
+      "label": "Codex (ChatGPT Plus订阅)",
+      "match": {
+        "agents": [
+          "codex"
+        ]
+      },
+      "monthlyFee": null,
+      "status": "待填实付月费"
+    },
+    {
+      "billingType": "free",
+      "currency": "USD",
+      "effectiveFrom": "2026-12-15",
+      "id": "opencode-free",
+      "label": "OpenCode免费模型",
+      "match": {
+        "agents": [
+          "opencode"
+        ],
+        "modelContainsAny": [
+          "-free"
+        ]
+      },
+      "monthlyFee": 0,
+      "status": "免费"
+    },
+    {
+      "allocationPeriodTokens": null,
+      "billingPeriodDays": 30,
+      "billingType": "subscription",
+      "currency": "CNY",
+      "effectiveFrom": "2026-12-15",
+      "id": "minimax-sub",
+      "label": "MiniMax订阅",
+      "match": {
+        "modelContainsAny": [
+          "minimax"
+        ]
+      },
+      "monthlyFee": null,
+      "status": "待填实付月费"
+    },
+    {
+      "allocationPeriodTokens": null,
+      "billingPeriodDays": 30,
+      "billingType": "subscription",
+      "currency": "CNY",
+      "effectiveFrom": "2026-12-15",
+      "id": "kimi-sub",
+      "label": "Kimi订阅",
+      "match": {
+        "modelContainsAny": [
+          "kimi"
+        ]
+      },
+      "monthlyFee": null,
+      "status": "待填实付月费"
+    },
+    {
+      "allocationPeriodTokens": null,
+      "billingPeriodDays": 30,
+      "billingType": "subscription",
+      "currency": "CNY",
+      "effectiveFrom": "2026-12-15",
+      "id": "glm-sub",
+      "label": "GLM订阅(lite)",
+      "match": {
+        "agents": [
+          "zcode"
+        ],
+        "modelContainsAny": [
+          "glm"
+        ]
+      },
+      "monthlyFee": null,
+      "status": "待填实付月费"
+    },
+    {
+      "allocationPeriodTokens": null,
+      "billingPeriodDays": 30,
+      "billingType": "subscription",
+      "currency": "USD",
+      "effectiveFrom": "2026-12-15",
+      "id": "opencode-go",
+      "label": "OpenCode Go/订阅模型",
+      "match": {
+        "agents": [
+          "opencode"
+        ]
+      },
+      "monthlyFee": null,
+      "status": "待填实付月费"
+    },
+    {
+      "billingType": "credits",
+      "currency": "CNY",
+      "effectiveFrom": "2026-12-15",
+      "id": "qoder-cn-credits",
+      "label": "Qoder CN (credits)",
+      "match": {
+        "agents": [
+          "qoder-cn"
+        ]
+      },
+      "monthlyCreditsAllowance": null,
+      "monthlyFee": null,
+      "status": "待填月费与月credits额度"
+    },
+    {
+      "billingType": "credits",
+      "currency": "USD",
+      "effectiveFrom": "2026-12-15",
+      "id": "qoder-intl",
+      "label": "Qoder国际版",
+      "match": {
+        "agents": [
+          "qoder"
+        ]
+      },
+      "monthlyCreditsAllowance": null,
+      "monthlyFee": null,
+      "status": "待填/疑似未付费"
+    }
+  ],
+  "effectiveFrom": "2026-12-15",
+  "schema": "cost-config/v1"
 }

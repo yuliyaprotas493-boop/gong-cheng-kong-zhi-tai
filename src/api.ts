@@ -171,6 +171,8 @@ state.roomMessages = [
 
 const queueEntry = (id: string, from: string, to: string, text: string, status: string, mins: number, extra: Any = {}) => ({
   id, to, from, text, replyTo: "", status, error: "", priority: 0, roomStatus: "",
+  // outbox 五态账：queued/sending/delivered/failed/dead（paused/cancelled 是用户处置）。
+  attempts: 0, maxAttempts: 5, nextAttemptAt: "", deliveredAt: "",
   readAt: "", roomId: "", roomMessageId: "", createdAt: minsAgo(mins), updatedAt: minsAgo(mins), ...extra,
 });
 state.queue = [
@@ -178,6 +180,8 @@ state.queue = [
   queueEntry("queue-demo-2", "示例甲", "示例乙", "示例互发：按钮改好了，请审查。", "delivered", 16, { readAt: minsAgo(14) }),
   queueEntry("queue-demo-3", "小总", "示例丙", "示例队列：队列投递失败那条先复盘。", "failed", 8, { error: "示例失败：投递通道未接真服务，点重试只改本页状态。" }),
   queueEntry("queue-demo-4", "示例乙", "示例丁", "示例互发超限：等你放行再投递。", "paused", 6, { error: "待我定：互发超限，等放行（示例）" }),
+  queueEntry("queue-demo-5", "小总", "示例丁", "示例队列：投递员正在送这条。", "sending", 1, { attempts: 1 }),
+  queueEntry("queue-demo-6", "小总", "示例丙", "示例死信：试满 5 次没送到，等你点死信重投。", "dead", 30, { attempts: 5, error: "示例：投递通道未接真服务" }),
 ];
 
 const pushEvent = (kind: string, summary: string) => {
@@ -232,6 +236,12 @@ function buildSnapshot(): Any {
       { item: "示例中转站余额", budget: "未接", used: "费用真账未接，示例不记数", alert: "接真账后才显示" },
       { item: "示例订阅", budget: "示例", used: "示例", alert: "—" },
     ],
+    patrol: {
+      at: minsAgo(1), healed: [],
+      lines: ["collector", "quota", "orca", "infra", "cost", "context", "queue", "backup", "sse"].map((key) => ({
+        key, ok: key !== "sse", lastError: key === "sse" ? "示例壳未接推送服务" : "",
+      })),
+    },
     notes: ["这是示例数据说明：全部状态只在本页内存，刷新清零。改 src/api.ts 换成你的真接口。"],
     opportunities: ["示例机会：把示例接口换成真接口"],
     routes: MEMBERS.map((m) => ({
@@ -315,7 +325,7 @@ function buildSnapshot(): Any {
     contextLive: {
       generatedAt: minsAgo(2), policy: state.contextPolicy,
       sessions: [
-        { agent: "示例甲", sessionId: "session-demo-jia", title: "示例会话：前端长对话", model: "示例模型·前端档", state: "running", lastActivityAt: minsAgo(2), contextTokens: 186000, cumulativeTokens: 920000, windowTokens: 200000, usedPct: 93, overLine: true, action: "await-approval", actionNote: "示例：超线，等压缩审批", lastCompact: null },
+        { agent: "示例甲", sessionId: "session-demo-jia", title: "示例会话：前端长对话", model: "示例模型·前端档", state: "running", lastActivityAt: minsAgo(2), contextTokens: 186000, cumulativeTokens: 920000, windowTokens: 200000, usedPct: 93, overLine: true, action: "await-approval", actionNote: "示例：超线，等压缩审批", unknownReason: "", contextEstimated: false, fallbackLowerBound: 0, lastCompact: null },
         { agent: "示例乙", sessionId: "session-demo-yi", title: "示例会话：审查长对话", model: "示例模型·审查档", state: "idle", lastActivityAt: minsAgo(20), contextTokens: 38000, cumulativeTokens: 640000, windowTokens: 200000, usedPct: 19, overLine: false, action: "", actionNote: "", lastCompact: { at: hoursAgo(8), beforeTokens: 172000, afterTokens: 38000, trigger: "auto" } },
         { agent: "示例丙", sessionId: "session-demo-bing", title: "示例会话：后端长对话", model: "示例模型·后端档", state: "running", lastActivityAt: minsAgo(14), contextTokens: 96000, cumulativeTokens: 410000, windowTokens: 200000, usedPct: 48, overLine: false, action: "", actionNote: "", lastCompact: null },
       ],
@@ -327,6 +337,15 @@ function buildSnapshot(): Any {
       ledgerRows: state.costRows.length, unknownUsd: 0, rows: state.costRows,
       byPerson: [...costByPerson.entries()].map(([name, usd]) => ({ name, usd })),
       activity: { totalMessages: SNAP_MESSAGES.length, byPerson: MEMBERS.map((m) => ({ name: m.name, messages: SNAP_MESSAGES.filter((x) => x.from === m.name).length })) },
+      amountAccount: {
+        generatedAt: minsAgo(12),
+        estimateNote: "示例：订阅按月费摊销、按量按实价、免费记 0；估算不是账单实付，待填不编。",
+        channels: [
+          { label: "示例订阅渠道", currency: "CNY", amount: null, amountStatus: "待填实付月费", rows: 3, tokensTotal: 120000, creditsUsed: null, missingConfig: ["monthlyFee"] },
+          { label: "示例免费模型", currency: "USD", amount: 0, amountStatus: "免费（真数）", rows: 5, tokensTotal: 300000, creditsUsed: null, missingConfig: [] },
+        ],
+        totalsByCurrency: { USD: 0 },
+      },
     },
     browserEvents: [
       { id: "bev-demo-1", ts: minsAgo(25), taskId: "demo-1", step: "示例浏览器步骤：打开示例页面", state: "done", url: "https://example.com/", title: "示例页面", note: "未接真浏览器事件源，示例形状", screenshot: "" },
@@ -362,6 +381,8 @@ const profileOf = (botKey: string): Any => {
 };
 const queueCounts = () => ({
   queued: state.queue.filter((e: Any) => e.status === "queued").length,
+  sending: state.queue.filter((e: Any) => e.status === "sending").length,
+  dead: state.queue.filter((e: Any) => e.status === "dead").length,
   delivered: state.queue.filter((e: Any) => e.status === "delivered").length,
   failed: state.queue.filter((e: Any) => e.status === "failed").length,
   running: state.queue.filter((e: Any) => e.status === "queued").length,
@@ -382,6 +403,13 @@ export const api: ApiClient = {
       { at: hoursAgo(2), heartbeat: hoursAgo(2), total: 8, done: 0, running: 2, blocked: 1, agents: MEMBERS.map((m) => m.name), latestEvent: "示例历史点", messageCount: 3 },
       { at: minsAgo(30), heartbeat: minsAgo(30), total: 8, done: 1, running: 1, blocked: 1, agents: MEMBERS.map((m) => m.name), latestEvent: "示例事件：一条投递失败，等处置。", messageCount: SNAP_MESSAGES.length },
     ],
+  }),
+  // SSE 实时推送等待：原版服务端持宿主 sse_server.py 的真连接，
+  // 事件一到就回、页面立刻刷新；示例壳没接推送服务，明标没接上，
+  // 页面自动退回 20 秒轮询兜底（接真服务见 backend/orca/sse_server.py）。
+  waitLiveEvents: (_a: Any = {}) => Promise.resolve({
+    ok: false, latestSeq: 0, events: [], resync: false,
+    error: "示例壳未接 SSE 推送服务，20 秒轮询兜底", healthJson: "",
   }),
   getRoutes: () => Promise.resolve({
     source: "stored", updated: now(), modelNote: "示例名册：模型都是示例档，接真数据后换真名册",
@@ -722,7 +750,10 @@ export const api: ApiClient = {
     return Promise.resolve({ disposition, affected: [a.taskId], queueStatus: "queued" });
   },
   getDispositions: () => Promise.resolve({ dispositions: state.dispositions }),
-  getApprovals: () => Promise.resolve({ cards: state.approvals, history: state.approvalHistory, hookInstalled: false, error: "示例壳未接审批钩子，下面是示例卡" }),
+  getApprovals: () => Promise.resolve({ cards: state.approvals, history: state.approvalHistory, hookInstalled: false, hookByAgent: [
+    { agent: "claude-code", label: "Claude Code", installed: false, note: "示例壳未装" },
+    { agent: "minimax", label: "MiniMax", installed: false, note: "无 hook，走 ACP" },
+  ], error: "示例壳未接审批钩子，下面是示例卡" }),
   decideApproval: (a: Any) => {
     const card = state.approvals.find((x: Any) => x.id === a.cardId);
     state.approvals = state.approvals.filter((x: Any) => x.id !== a.cardId);
@@ -848,6 +879,7 @@ export const api: ApiClient = {
   },
 
   // ----- 未真通项：ACP / 飞书 / 费用 / 技能磁盘 -----
+  acpSession: () => Promise.resolve({ ok: false, sessionId: "", streamedText: "", permissionCards: 0, stopReason: "", error: "示例壳未接 ACP 真进程；真版走 acp_console_client.py（免费模型，权限卡进待我定）。" }),
   acpProbe: () => Promise.resolve({
     providers: [
       { id: "acp-example", command: "示例命令", found: false, version: "未接：ACP 协议还没接通，示例不探真进程" },

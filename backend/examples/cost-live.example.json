@@ -1,15 +1,36 @@
 {
- "generatedAt": "2026-01-01T00:00:00Z",
- "generatedBy": "scripts/cost_by_person.py",
- "byPerson": {
-  "小明": {
-   "costUsd": 1.23,
-   "rows": 1
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "generatedBy": "scripts/cost_by_person.py",
+  "byPerson": {
+    "小明": {
+      "costUsd": 1.23,
+      "rows": 1
+    }
+  },
+  "unknownCostUsd": 0,
+  "ledgerRows": 1,
+  "activity": {
+    "totalMessages": 0
+  },
+  "amountAccount": {
+    "schema": "amount-account/v1",
+    "estimateNote": "示例：估算明标，待填不编，不同币种不相加",
+    "channels": [
+      {
+        "label": "示例订阅渠道",
+        "currency": "CNY",
+        "amount": null,
+        "amountStatus": "待填实付月费",
+        "rows": 0,
+        "tokens": {
+          "total": 0
+        },
+        "creditsUsed": null,
+        "missingConfig": [
+          "monthlyFee"
+        ]
+      }
+    ],
+    "totalsByCurrencyComputedOnly": {}
   }
- },
- "unknownCostUsd": 0,
- "ledgerRows": 1,
- "activity": {
-  "totalMessages": 0
- }
 }

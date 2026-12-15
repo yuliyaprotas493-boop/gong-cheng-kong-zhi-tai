@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""费用金额口径层 (2026-12-15 负责人令补齐): 配置驱动,估算明标,待填不编。
+"""费用金额口径层 (2026-12-15 用户令补齐): 配置驱动,估算明标,待填不编。
 
 口径见 cost_config.json (可改,带生效日期):
   subscription  月费摊销到 token: amount=monthlyFee*tokens/allocationPeriodTokens

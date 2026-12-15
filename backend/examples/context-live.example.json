@@ -1,39 +1,41 @@
 {
- "schema": "context-live/v1",
- "generatedAt": "2026-01-01T00:00:00Z",
- "policy": {
-  "autoCompact": true,
-  "thresholdTokens": 200000,
-  "thresholdPct": 80
- },
- "claudeSpendTodayUsd": 0,
- "counts": {
-  "sessions": 1,
-  "overLine": 0,
-  "archived": 0,
-  "approvalsPending": 0,
-  "unknownContext": 0
- },
- "sessions": [
-  {
-   "agent": "claude-code",
-   "sessionId": "example-session",
-   "title": "示例会话",
-   "model": "example-model",
-   "state": "idle",
-   "lastActivityAt": "2026-01-01T00:00:00Z",
-   "idleHours": 1.0,
-   "contextTokens": 50000,
-   "cumulativeTokens": 90000,
-   "windowTokens": 200000,
-   "usedPct": 25,
-   "overLine": false,
-   "action": "none",
-   "actionNote": "",
-   "lastCompact": null
-  }
- ],
- "approvals": [],
- "log": [],
- "note": "示例数据"
+  "schema": "context-live/v1",
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "policy": {
+    "autoCompact": true,
+    "thresholdTokens": 200000,
+    "thresholdPct": 80
+  },
+  "claudeSpendTodayUsd": 0,
+  "counts": {
+    "sessions": 1,
+    "overLine": 0,
+    "archived": 0,
+    "approvalsPending": 0,
+    "unknownContext": 0
+  },
+  "sessions": [
+    {
+      "agent": "claude-code",
+      "sessionId": "example-session",
+      "title": "示例会话",
+      "model": "example-model",
+      "state": "idle",
+      "lastActivityAt": "2026-01-01T00:00:00Z",
+      "idleHours": 1.0,
+      "contextTokens": 50000,
+      "cumulativeTokens": 90000,
+      "windowTokens": 200000,
+      "usedPct": 25,
+      "overLine": false,
+      "action": "none",
+      "actionNote": "",
+      "lastCompact": null,
+      "unknownReason": "",
+      "contextEstimated": false
+    }
+  ],
+  "approvals": [],
+  "log": [],
+  "note": "示例数据"
 }

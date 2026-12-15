@@ -4,12 +4,18 @@
 病根: sessions-live.json 的 tokens.total 是累计用量, 不是当前上下文占用,
 拿它算占比/过线全是误报。本文件逐家读会话记录算真实 contextTokens:
   claude-code/qoder/qoder-cn  transcript 最后一条 usage: input+cacheRead+cacheWrite
-                              (Qoder usage 多为 0, CN 版另有 context_usage_ratio)
+                              (Qoder CN token 置 0 只有 context_usage_ratio 真占比;
+                               auto/fast 窗口 200k 有 compactUsage 实证可反推 token 并明标估算,
+                               gf/m/df 等窗口无实证只给占比;国际版请求全 403 无 usage)
   codex                       rollout token_count.last_token_usage.input_tokens
-                              (+cache_write), 窗口=model_context_window 字段
+                              (+cache_write), 窗口=model_context_window/task_started 字段
   opencode                    DB session_message 最后一条 assistant tokens:
                               input+cache.read+cache.write; 窗口查 /api/model limit
-  gemini/zcode                读不到/未接收集 -> contextTokens=null 明标 unsupported
+  zcode                       DB model_usage 最后一条 input+cache_read+cache_creation;
+                              窗口查 context-models 缓存;失败行 tokens=0 明标原因
+  gemini                      未接收集 -> contextTokens=null 明标 unsupported
+未知一律带 unknownReason (api-error/no-usage/window-unknown/empty-session 等)
++ fallbackEstimate (transcript 可见字符/3 下限,不含系统提示,不作占比),不编占比。
 
 处置 (policy 见 context-policy.json, 控制台可改):
   过线 = contextTokens>=thresholdTokens 或 usedPct>=thresholdPct
@@ -18,7 +24,7 @@
   闲置>archiveIdleHours -> archived (只在控制台收起, 不删数据)
   费用超自动额度 / 不支持自动 / 压缩失败 -> approvals 出卡, 统筹/用户批
   批准决定读 context-approvals.json: [{id, decision: approve|skip, at}]
-钱的规矩: Claude 走 CLAUDE_COMPACT_CMD 指定命令(默认 claude, 可填自己的包装脚本), 单次 --max-budget-usd 硬顶,
+钱的规矩: Claude 走 ~/.claude-ys666.sh 包装, 单次 --max-budget-usd 硬顶,
   当日累计 (本文件账本) 不超 policy.claudeDailyCapUsd (默认 $3);
   估算超 claudeAutoMaxUsd 的不自动压, 出审批卡。
 落盘: context-live.json (控制台契约) + context-log.jsonl (留痕)
@@ -48,8 +54,6 @@ LOG_F = DATA / "context-log.jsonl"
 QUEUE_F = DATA / "context-queue.json"
 MODELS_CACHE = DATA / "context-models.json"
 LOCK_F = DATA / ".context-guard.lock"
-CLAUDE_CMD = os.environ.get("CLAUDE_COMPACT_CMD", "claude")
-QODER_CN_DIR = Path(os.environ.get("QODERCN_CONFIG_DIR", HOME / ".qoder-cn"))
 PATH_ENV = ":".join([str(HOME / ".npm-global/bin"), str(HOME / ".local/bin"),
                      str(HOME / ".opencode/bin"), os.environ.get("PATH", "")])
 
@@ -58,7 +62,7 @@ DEFAULT_POLICY = {
     "thresholdTokens": 200000,
     "thresholdPct": 80,
     "archiveIdleHours": 72,
-    # 费用闸 (Claude 压缩调用): 自动压单次估算上限 / 硬顶 / 单日上限 / 估算单价(保守)
+    # 费用闸 (Claude 中转): 自动压单次估算上限 / 硬顶 / 单日上限 / 估算单价(保守)
     "claudeAutoMaxUsd": 0.5,
     "claudeHardCapUsd": 1.0,
     "claudeDailyCapUsd": 3.0,
@@ -72,7 +76,12 @@ WINDOW_TABLE = [
     (re.compile(r"claude"), 200000),
     (re.compile(r"gemini"), 1000000),
 ]
-SUPPORTED = {"claude-code", "codex", "opencode", "qoder", "qoder-cn"}
+SUPPORTED = {"claude-code", "codex", "opencode", "qoder", "qoder-cn"}  # 可自动压缩
+READ_SUPPORTED = SUPPORTED | {"zcode"}  # 可真读水位 (zcode 无压缩通道)
+# Qoder CN 窗口实证: compactUsage.input_tokens/context_usage_ratio 在全部
+# transcript 中 11 个样本 (auto 10 + fast 1) 精确等于 200000 (2026-12-15 查)。
+# gfmodel/mmodel/dfmodel/qfmodel 无 compact 样本,窗口未知,只给 provider 真占比。
+QODER_CN_WINDOW_EVIDENCE = {"auto": 200000, "fast": 200000}
 
 
 def now_iso():
@@ -149,29 +158,68 @@ def tail_rows(p, tail_bytes=8_000_000):
     return rows
 
 
-def read_claude_like(source_file):
-    """返回 dict(contextTokens, usedPct, lastCompactAt, compactMarks, note)"""
-    out = {"contextTokens": None, "usedPct": None, "lastCompactAt": None,
-           "compactMarks": 0, "note": None}
+def _fallback_estimate(chars):
+    if not chars:
+        return None
+    return {"method": "transcript可见消息字符/3 下限估算,不含系统提示/工具定义,"
+                      "不作占比不作过线判定",
+            "visibleChars": chars, "tokensLowerBound": round(chars / 3)}
+
+
+def read_claude_like(source_file, agent=None):
+    """返回 dict(contextTokens, usedPct, windowTokens, unknownReason, ...)"""
+    out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "windowSource": None, "contextSource": None, "unknownReason": None,
+           "lastCompactAt": None, "compactMarks": 0, "note": None}
     if not source_file or not Path(source_file).exists():
         out["note"] = "transcript missing"
+        out["unknownReason"] = "transcript-missing"
         return out
     last_usage = None
     last_usage_ts = last_compact_ts = ""
+    model = None
+    api_error = None
+    assistant_rows = 0
+    visible_chars = 0
+    compact_window = None
+    compact_post_tokens = None
     for o in tail_rows(Path(source_file)):
         if not isinstance(o, dict):
             continue
+        if o.get("type") == "runtime-config":
+            model = o.get("model") or model
+            if o.get("contextWindow"):
+                out["windowTokens"] = o["contextWindow"]
+                out["windowSource"] = "runtime-config.contextWindow"
         if o.get("isCompactSummary") or o.get("type") == "compact_boundary":
             out["compactMarks"] += 1
             ts = o.get("timestamp")
             if isinstance(ts, str):
                 out["lastCompactAt"] = ts
                 last_compact_ts = max(last_compact_ts, ts)
-        u = (o.get("message") or {}).get("usage") or {}
+        cu = o.get("compactUsage") or {}
+        if cu.get("input_tokens") and cu.get("context_usage_ratio"):
+            compact_window = round(cu["input_tokens"] / cu["context_usage_ratio"])
+        cm = o.get("compactMetadata") or {}
+        if cm.get("postTokens") is not None:
+            compact_post_tokens = cm["postTokens"]
+        if o.get("isApiErrorMessage"):
+            api_error = {"error": o.get("error"),
+                         "displayErrorCode": o.get("displayErrorCode"),
+                         "detail": str(o.get("errorDetails") or "")[:160]}
+        msg = o.get("message") or {}
+        if o.get("type") == "assistant":
+            assistant_rows += 1
+        if isinstance(msg, dict) and msg.get("content") is not None:
+            visible_chars += len(json.dumps(msg["content"], ensure_ascii=False))
+        u = msg.get("usage") or {}
         if isinstance(u, dict) and u:
             last_usage = u
             if isinstance(o.get("timestamp"), str):
                 last_usage_ts = max(last_usage_ts, o["timestamp"])
+    if compact_window and not out["windowTokens"]:
+        out["windowTokens"] = compact_window
+        out["windowSource"] = "compactUsage.input_tokens/context_usage_ratio 实证反推"
     if last_usage:
         inp = last_usage.get("input_tokens") or 0
         cr = last_usage.get("cache_read_input_tokens") or 0
@@ -186,51 +234,120 @@ def read_claude_like(source_file):
         ratio = last_usage.get("context_usage_ratio")
         if ctx > 0:
             out["contextTokens"] = ctx
+            out["contextSource"] = "usage.input+cacheRead+cacheWrite 真数"
         elif ratio is not None:
             out["usedPct"] = round(ratio * 100, 2)
-            out["note"] = "usage tokens zeroed by provider; ratio only"
+            win = out["windowTokens"]
+            if not win and agent == "qoder-cn":
+                win = QODER_CN_WINDOW_EVIDENCE.get(model)
+                if win:
+                    out["windowTokens"] = win
+                    out["windowSource"] = ("compactUsage实证:qoder-cn auto/fast "
+                                           "11样本窗口精确200000")
+            if win:
+                out["contextTokens"] = round(ratio * win)
+                out["contextEstimated"] = True
+                out["contextSource"] = "provider真占比context_usage_ratio×实证窗口反推(估算)"
+                out["note"] = "token被provider置0;占比为真数,token数由占比×窗口反推"
+            else:
+                out["unknownReason"] = "window-unknown-ratio-only"
+                out["note"] = (f"占比为provider真数;模型{model}窗口无实证"
+                               "(runtime-config.contextWindow为null,无compact样本),"
+                               "token数不编")
         else:
+            out["unknownReason"] = "usage-zero-no-ratio"
             out["note"] = "usage present but zero"
+    elif api_error:
+        out["unknownReason"] = f"api-error:{api_error['error']}"
+        out["note"] = (f"请求失败无usage({api_error['error']} "
+                       f"code={api_error['displayErrorCode']}),不是解析漏读;"
+                       "替代口径见fallbackEstimate下限")
+        out["apiError"] = api_error
+    elif assistant_rows == 0:
+        out["unknownReason"] = "no-assistant-yet"
+        out["note"] = "只有user行,尚无assistant/usage,水位无从读"
     else:
+        out["unknownReason"] = "no-usage-rows"
         out["note"] = "no usage rows in transcript"
+    if out["contextTokens"] is None:
+        out["fallbackEstimate"] = _fallback_estimate(visible_chars)
     if last_compact_ts and last_compact_ts > last_usage_ts and out["contextTokens"]:
         out["preCompactTokens"] = out["contextTokens"]
         out["contextTokens"] = None
         out["usedPct"] = None
-        out["note"] = "已压缩, 下一轮对话后刷新水位"
+        out["contextEstimated"] = False
+        out["unknownReason"] = "compacted-awaiting-next-turn"
+        # postTokens 只是摘要消息 token,不含系统基线,不能当全上下文
+        out["compactPostTokens"] = compact_post_tokens
+        out["note"] = ("已压缩,下一轮对话后刷新水位"
+                       + (f";compactMetadata.postTokens={compact_post_tokens}"
+                          "(仅摘要,不含系统基线)" if compact_post_tokens else ""))
+        out["fallbackEstimate"] = _fallback_estimate(visible_chars)
     return out
 
 
 def read_codex(source_file):
     out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "windowSource": None, "contextSource": None, "unknownReason": None,
            "cumulativeTokens": None, "lastCompactAt": None, "compactMarks": 0, "note": None}
     if not source_file or not Path(source_file).exists():
         out["note"] = "rollout missing"
+        out["unknownReason"] = "rollout-missing"
         return out
+    task_error = None
+    token_count_seen = False
+    visible_chars = 0
     for o in tail_rows(Path(source_file)):
         if not isinstance(o, dict):
             continue
         pl = o.get("payload") or {}
         t = pl.get("type")
+        if o.get("type") == "response_item" and t == "message":
+            visible_chars += len(json.dumps(pl.get("content"), ensure_ascii=False))
         if o.get("type") == "compacted" or t in ("context_compaction", "compacted"):
             out["compactMarks"] += 1
             if isinstance(o.get("timestamp"), str):
                 out["lastCompactAt"] = o["timestamp"]
+        if o.get("type") == "event_msg" and t == "task_started" \
+                and pl.get("model_context_window"):
+            out["windowTokens"] = pl["model_context_window"]
+            out["windowSource"] = "task_started.model_context_window"
+        if o.get("type") == "event_msg" and t == "task_complete" and pl.get("error"):
+            err = pl["error"]
+            task_error = str(err.get("message") if isinstance(err, dict) else err)[:200]
         if o.get("type") == "event_msg" and t == "token_count":
+            token_count_seen = True
             info = pl.get("info") or {}
             last = info.get("last_token_usage") or {}
             tot = info.get("total_token_usage") or {}
             if last.get("input_tokens") is not None:
                 out["contextTokens"] = (last.get("input_tokens") or 0) + (last.get("cache_write_input_tokens") or 0)
+                out["contextSource"] = "token_count.last_token_usage 真数"
             if tot.get("total_tokens") is not None:
                 out["cumulativeTokens"] = tot["total_tokens"]
             if info.get("model_context_window"):
                 out["windowTokens"] = info["model_context_window"]
+                out["windowSource"] = "token_count.info.model_context_window"
     if out["contextTokens"] == 0 and out["compactMarks"]:
         out["contextTokens"] = None
+        out["unknownReason"] = "compacted-awaiting-next-turn"
         out["note"] = "已压缩, 下一轮对话后刷新水位"
     if out["contextTokens"] is None and not out["note"]:
-        out["note"] = "no token_count in rollout"
+        if task_error:
+            kind = ("usage-limit" if "usage limit" in task_error
+                    else "model-unsupported" if "not supported" in task_error
+                    else "task-error")
+            out["unknownReason"] = f"api-error:{kind}"
+            out["note"] = (f"请求失败无token_count({task_error[:120]}),不是解析漏读;"
+                           "窗口为真数,替代口径见fallbackEstimate下限")
+            out["apiError"] = {"error": kind, "detail": task_error}
+        elif token_count_seen:
+            out["unknownReason"] = "token-count-info-null"
+            out["note"] = "token_count事件info为null,无last_token_usage"
+        else:
+            out["unknownReason"] = "no-token-count"
+            out["note"] = "no token_count in rollout"
+        out["fallbackEstimate"] = _fallback_estimate(visible_chars)
     return out
 
 
@@ -261,10 +378,12 @@ def opencode_models():
 
 def read_opencode(session_id, models):
     out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "windowSource": None, "contextSource": None, "unknownReason": None,
            "lastCompactAt": None, "compactMarks": 0, "note": None}
     db = HOME / ".local/share/opencode/opencode.db"
     if not db.exists():
         out["note"] = "opencode db missing"
+        out["unknownReason"] = "db-missing"
         return out
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
@@ -278,12 +397,17 @@ def read_opencode(session_id, models):
                 mj = {}
             mid, prov = mj.get("id"), mj.get("providerID")
             out["windowTokens"] = models.get(f"{prov}/{mid}") or models.get(mid)
+            if out["windowTokens"]:
+                out["windowSource"] = "opencode /api/model limit.context 缓存"
             if s["time_compacting"]:
                 out["lastCompactAt"] = datetime.fromtimestamp(
                     s["time_compacting"] / 1000, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         rows = con.execute(
             "select type,data from session_message where session_id=? order by seq desc limit 60",
             (session_id,)).fetchall()
+        if not rows:
+            out["unknownReason"] = "empty-session"
+            out["note"] = "session_message无任何行(刚建未发),水位无从读"
         for r in rows:
             if r["type"] in ("compaction", "compact"):
                 out["compactMarks"] += 1
@@ -312,12 +436,79 @@ def read_opencode(session_id, models):
                 cache = tok.get("cache") or {}
                 out["contextTokens"] = ((tok.get("input") or 0) + (cache.get("read") or 0)
                                         + (cache.get("write") or 0))
+                out["contextSource"] = "session_message assistant tokens 真数"
                 break
+            if d.get("error") and not out["note"]:
+                err = d["error"]
+                etype = err.get("type") if isinstance(err, dict) else str(err)
+                out["unknownReason"] = f"api-error:{etype}"
+                out["note"] = (f"assistant请求失败无tokens({etype}),不是解析漏读;"
+                               "下一轮成功后刷新真值")
+                out["apiError"] = {"error": etype,
+                                   "detail": str((err or {}).get("message") or "")[:160]
+                                   if isinstance(err, dict) else ""}
         con.close()
     except Exception as e:
         out["note"] = f"db read failed: {str(e)[:120]}"
+        out["unknownReason"] = "db-read-failed"
     if out["contextTokens"] is None and not out["note"]:
+        out["unknownReason"] = "no-assistant-tokens"
         out["note"] = "no assistant tokens yet"
+    return out
+
+
+def read_zcode(session_id, models):
+    """ZCode DB model_usage 真读: 最后一条 input+cache_read+cache_creation。"""
+    out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "windowSource": None, "contextSource": None, "unknownReason": None,
+           "cumulativeTokens": None, "lastCompactAt": None, "compactMarks": 0,
+           "note": None}
+    db = HOME / ".zcode/cli/db/db.sqlite"
+    if not db.exists():
+        out["note"] = "zcode db missing"
+        out["unknownReason"] = "db-missing"
+        return out
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "select model_id,status,input_tokens,output_tokens,reasoning_tokens,"
+            "cache_creation_input_tokens,cache_read_input_tokens,error_type,"
+            "error_message from model_usage where session_id=? "
+            "order by started_at desc", (session_id,)).fetchall()
+        con.close()
+    except Exception as e:
+        out["note"] = f"zcode db read failed: {str(e)[:120]}"
+        out["unknownReason"] = "db-read-failed"
+        return out
+    if not rows:
+        out["unknownReason"] = "no-model-usage-rows"
+        out["note"] = "model_usage无行,尚无模型请求记录"
+        return out
+    out["cumulativeTokens"] = sum(
+        (r["input_tokens"] or 0) + (r["output_tokens"] or 0)
+        + (r["reasoning_tokens"] or 0) for r in rows)
+    last = rows[0]
+    mid = last["model_id"]
+    if mid:
+        win = models.get(mid) or models.get(mid.lower()) or \
+            next((v for k, v in models.items() if k.lower() == mid.lower()), None)
+        if win:
+            out["windowTokens"] = win
+            out["windowSource"] = "context-models缓存(opencode /api/model limit)"
+    ctx = ((last["input_tokens"] or 0) + (last["cache_read_input_tokens"] or 0)
+           + (last["cache_creation_input_tokens"] or 0))
+    if ctx > 0:
+        out["contextTokens"] = ctx
+        out["contextSource"] = "model_usage input+cache_read+cache_creation 真数"
+    else:
+        detail = str(last["error_message"] or "")[:160]
+        kind = ("insufficient-balance" if "Insufficient balance" in detail
+                else last["error_type"] or last["status"] or "zero-usage")
+        out["unknownReason"] = f"api-error:{kind}"
+        out["note"] = (f"model_usage真读到但tokens全0(status={last['status']},"
+                       f"{detail[:100]}),请求未成功,不是未接收集")
+        out["apiError"] = {"error": kind, "detail": detail}
     return out
 
 
@@ -366,17 +557,22 @@ def collect(pol, state):
         if not agent or not sid:
             continue
         if agent in ("claude-code", "qoder", "qoder-cn"):
-            r = read_claude_like(s.get("sourceFile"))
-            r.setdefault("windowTokens", window_for(s.get("model")) if agent == "claude-code" else None)
+            r = read_claude_like(s.get("sourceFile"), agent=agent)
+            if not r.get("windowTokens") and agent == "claude-code":
+                r["windowTokens"] = window_for(s.get("model"))
+                r["windowSource"] = "WINDOW_TABLE模型能力档案"
             r.setdefault("cumulativeTokens", None)
         elif agent == "codex":
             r = read_codex(s.get("sourceFile"))
         elif agent == "opencode":
             r = read_opencode(sid, models)
             r.setdefault("cumulativeTokens", None)
+        elif agent == "zcode":
+            r = read_zcode(sid, models)
         else:
             r = {"contextTokens": None, "usedPct": None, "windowTokens": None,
                  "cumulativeTokens": None, "lastCompactAt": None, "compactMarks": 0,
+                 "unknownReason": "unsupported-agent",
                  "note": f"{agent}: context not collected (unsupported)"}
         ctx, win = r.get("contextTokens"), r.get("windowTokens")
         used = r.get("usedPct")
@@ -405,6 +601,10 @@ def collect(pol, state):
             "compactMarks": r.get("compactMarks") or 0,
             "sourceFile": s.get("sourceFile"),
             "contextEstimated": bool(r.get("contextEstimated")),
+            "contextSource": r.get("contextSource"),
+            "windowSource": r.get("windowSource"),
+            "unknownReason": r.get("unknownReason") if ctx is None else None,
+            "fallbackEstimate": r.get("fallbackEstimate") if ctx is None else None,
             "preCompactTokens": r.get("preCompactTokens"),
             "_key": key, "_st": st,
         })
@@ -551,9 +751,9 @@ def probe(agent, sid, source_file=None):
         if not source_file:
             hits = list(HOME.glob(f".claude/projects/*/{sid}.jsonl")) or \
                    list(HOME.glob(f".qoder/projects/*/{sid}.jsonl")) or \
-                   list(QODER_CN_DIR.glob(f"projects/*/{sid}.jsonl"))
+                   list(HOME.glob(f".qoder-cn/projects/*/{sid}.jsonl"))
             source_file = str(hits[0]) if hits else None
-        return read_claude_like(source_file)
+        return read_claude_like(source_file, agent=agent)
     if agent == "codex":
         if not source_file:
             hits = list(HOME.glob(f".codex/sessions/*/*/*/rollout-*-{sid}.jsonl"))
@@ -561,20 +761,20 @@ def probe(agent, sid, source_file=None):
         return read_codex(source_file)
     if agent == "opencode":
         return read_opencode(sid, opencode_models())
-    return {"contextTokens": None, "note": "unsupported"}
+    if agent == "zcode":
+        return read_zcode(sid, opencode_models())
+    return {"contextTokens": None, "unknownReason": "unsupported-agent",
+            "note": "unsupported"}
 
 
 def transcript_cwd(agent, sid):
     """qoder/claude resume 按 cwd 找会话; 从 transcript 读 cwd 兜底。"""
     pats = {"claude-code": ".claude/projects/*/", "qoder": ".qoder/projects/*/",
-            "qoder-cn": None}
-    if agent == "qoder-cn":
-        hits = list(QODER_CN_DIR.glob("projects/*/" + sid + ".jsonl"))
-    else:
-        pat = pats.get(agent)
-        if not pat:
-            return None
-        hits = list(HOME.glob(pat + sid + ".jsonl"))
+            "qoder-cn": ".qoder-cn/projects/*/"}
+    pat = pats.get(agent)
+    if not pat:
+        return None
+    hits = list(HOME.glob(pat + sid + ".jsonl"))
     if not hits:
         return None
     for o in tail_rows(hits[0], 2_000_000):
@@ -701,7 +901,7 @@ def compact_claude(sid, cwd, pol, state):
                 "detail": f"单日上限拦截: 今日已花${spend}+估算${est}>${pol['claudeDailyCapUsd']}",
                 "verifiedBy": "budget-gate"}
     cap = str(pol["claudeHardCapUsd"])
-    r = run_cmd([CLAUDE_CMD, "--resume", sid, "-p", "/compact",
+    r = run_cmd([str(HOME / ".claude-ys666.sh"), "--resume", sid, "-p", "/compact",
                  "--output-format", "json", "--max-budget-usd", cap], 900, cwd)
     cost, result_text = None, ""
     for line in r["out"].splitlines():
@@ -727,7 +927,7 @@ def compact_qoder(agent, sid, cwd):
     if agent == "qoder-cn":
         argv = ["qoderclicn", "--resume", sid, "-p", "/compact",
                 "--dangerously-skip-permissions"]
-        env = {"QODERCN_CONFIG_DIR": str(QODER_CN_DIR)}
+        env = {"QODERCN_CONFIG_DIR": str(Path(os.environ.get("QODERCN_CONFIG_DIR", HOME / ".qoder-cn")))}
     else:
         argv = ["qodercli", "--resume", sid, "-p", "/compact",
                 "--dangerously-skip-permissions"]
@@ -809,9 +1009,19 @@ def snapshot(act=True):
             "usedPct", "overLine", "action", "actionNote", "lastCompact")}
         if row.get("contextEstimated"):
             item["contextEstimated"] = True
+        if row.get("contextSource"):
+            item["contextSource"] = row["contextSource"]
+        if row.get("windowSource"):
+            item["windowSource"] = row["windowSource"]
+        if row.get("unknownReason"):
+            item["unknownReason"] = row["unknownReason"]
+        if row.get("fallbackEstimate"):
+            item["fallbackEstimate"] = row["fallbackEstimate"]
         if row.get("preCompactTokens"):
             item["preCompactTokens"] = row["preCompactTokens"]
         out_sessions.append(item)
+    from collections import Counter
+    unknown_rows = [r for r in rows if r["contextTokens"] is None]
     live = {
         "schema": "context-live/v1",
         "generatedAt": now_iso(),
@@ -822,13 +1032,23 @@ def snapshot(act=True):
             "overLine": sum(1 for r in rows if r["overLine"]),
             "archived": sum(1 for r in rows if r["action"] == "archived"),
             "approvalsPending": sum(1 for a in approvals if a["status"] == "pending"),
-            "unknownContext": sum(1 for r in rows if r["contextTokens"] is None),
+            "unknownContext": len(unknown_rows),
+            "unknownPct": sum(1 for r in rows if r["usedPct"] is None),
+            "ratioOnly": sum(1 for r in unknown_rows if r["usedPct"] is not None),
+            "estimatedContext": sum(1 for r in rows if r.get("contextEstimated")),
+            "unknownByAgent": dict(Counter(r["agent"] for r in unknown_rows)),
+            "unknownByReason": dict(Counter(
+                (r.get("unknownReason") or "unknown").split(":")[0]
+                for r in unknown_rows)),
         },
         "sessions": out_sessions,
         "approvals": approvals,
         "log": log_tail,
-        "note": "contextTokens=当前上下文真实占用(最后一次请求); cumulativeTokens=累计用量, "
-                "两者分开。windowTokens 读不到为 null 明标未知。action=archived 只收起不删数据。",
+        "note": "contextTokens=当前上下文占用(最后一次请求);contextEstimated=true为"
+                "provider真占比×实证窗口反推的估算token,占比本身是真数。"
+                "cumulativeTokens=累计用量,两者分开。未知带unknownReason真因+"
+                "fallbackEstimate下限(不作占比)。windowTokens读不到为null明标未知。"
+                "action=archived只收起不删数据。",
     }
     atomic_write(LIVE, live)
     if jobs:
@@ -836,7 +1056,7 @@ def snapshot(act=True):
         log = open(DATA / "context-worker.log", "ab")
         p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker"],
                              stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                             start_new_session=True, cwd=str(DATA))
+                             start_new_session=True, cwd=str(HERE))
         log_event({"event": "worker-spawned", "pid": p.pid,
                    "jobs": [f"{j['agent']}:{j['sessionId'][:12]}" for j in jobs]})
         live["workerPid"] = p.pid

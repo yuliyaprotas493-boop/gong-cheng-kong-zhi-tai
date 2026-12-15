@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """费用按人真数据刷新: 跑 cost_by_person.py -> 原子写 cost-live.json (补 generatedAt/generatedBy)。
 2026-12-15 升级: 先跑 cost_ledger.collect() 落 token 真账 (cost-ledger.jsonl),
-再把 tokenAccount 摘要并进 cost-live.json。金额口径已定 (数据目录 cost_config.json, 示例见 cost_config.example.json): amountAccount 按渠道摊销/实价/credits 折算,估算明标,
+再把 tokenAccount 摘要并进 cost-live.json。金额口径已定 (cost_config.json,
+2026-12-15 生效): amountAccount 按渠道摊销/实价/credits 折算,估算明标,
 待填渠道金额 null 不编;byPersonCostUsd 等旧字段原样保留。
 接进 refresh.py 与 watchdog.py 巡检线, 只读本地 live 数据, 不碰凭据。
 用法: python3 cost_refresh.py [--out PATH]
@@ -11,10 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BACKEND = HERE.parent
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 DATA.mkdir(parents=True, exist_ok=True)
-COST_PY = Path(os.environ.get("COST_BY_PERSON_PY", BACKEND / "scripts/cost_by_person.py"))
+COST_PY = Path(os.environ.get("COST_BY_PERSON_PY", HERE.parent / "scripts/cost_by_person.py"))
 OUT = DATA / "cost-live.json"
 sys.path.insert(0, str(HERE))
 import cost_ledger  # noqa: E402
@@ -59,7 +59,7 @@ def main():
             data["costEstimate"] = {"ok": False, "err": str(e)[:300],
                                     "note": "ccusage 估算层失败, token 真账不受影响"}
         data["generatedAt"] = datetime.now(timezone.utc).isoformat()
-        data["generatedBy"] = "scripts/cost_by_person.py"
+        data["generatedBy"] = str(COST_PY)
         snapshot_guard.stamp(data, "cost-live", DATA)
         out = Path(a.out)
         tmp = out.with_suffix(".json.tmp")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """费用账估算层 (2026-12-15 低风险借鉴项4): ccusage 读本地日志灌账。
 
-ccusage (MIT, 经 npx 调用不复制其代码, npx ccusage daily --json --by-agent) 读 Claude Code / Codex /
+ccusage (MIT, npx ccusage daily --json --by-agent) 读 Claude Code / Codex /
 OpenCode 等本地日志, 按日×模型出 token 分型 + 价格表估算成本。
 灌进 cost-ledger.jsonl 的行:
   kind=ccusage-daily-estimate, cost_source=price_map_estimate,
@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 sys.path.insert(0, str(HERE))
 import cost_ledger  # noqa: E402
 
@@ -112,10 +111,9 @@ def run_ccusage(timeout=180):
     return json.loads(r.stdout)
 
 
-def ingest(base=None, data=None, force=False):
+def ingest(base=HERE, data=None, force=False):
     """跑 ccusage (或用传入 data) 灌账。6h 内跑过且非 force 则跳过。"""
-    base = Path(base) if base else DATA
-    base.mkdir(parents=True, exist_ok=True)
+    base = Path(base)
     marker = base / MARKER.name
     if data is None and not force and marker.exists():
         try:
@@ -176,9 +174,8 @@ def _ingest_locked(base, data, marker):
             "estimate": est}
 
 
-def estimate_summary(ledger_path=None):
+def estimate_summary(ledger_path):
     """估算层汇总: (date,agent,model) 取最新 collectedAt 行, 防当日长大双计。"""
-    ledger_path = Path(ledger_path) if ledger_path else DATA / "cost-ledger.jsonl"
     rows, _bad = cost_ledger.read_ledger(ledger_path)
     latest = {}
     for r in rows:

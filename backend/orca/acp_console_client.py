@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""ACP 控制台客户端 (试点: OpenCode, 免费模型).
+真协议: initialize -> session/new -> set_config_option(免费模型校验) -> session/prompt.
+权限: session/request_permission 不自动批 —— 落 hook-inbox pending 卡 (与审批hook同一收件箱),
+等控制台写 decisions/<id>.json; 决策 approver 必须在授权名单 (用户/小总/chief/频道负责人)
+内才生效, 名单外/超时一律 reject_once (不授权). 归档 done/ 留证据.
+用法: acp_console_client.py "<prompt>" [--cwd DIR] [--hold 120]
+输出 JSON: ok/stage/sessionId/streamedText/permissionCards/stopReason."""
+import argparse, hashlib, json, os, queue, subprocess, sys, threading, time
+from pathlib import Path
+
+HOME = Path.home()
+INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", Path(os.environ.get("CONSOLE_DATA_DIR", Path(__file__).resolve().parent.parent / "data")) / "hook-inbox"))
+AUTHORIZED = {"用户", "小总", "chief", "频道负责人"}
+FREE_MODEL = "opencode/subq-savant-1.4-free"
+
+def find_opencode():
+    cand = HOME / ".opencode/bin/opencode"
+    return str(cand) if cand.exists() else "opencode"
+
+class AcpConsole:
+    def __init__(self, cwd, hold):
+        env = dict(os.environ)
+        env["PATH"] = str(HOME / ".opencode/bin") + ":" + env.get("PATH", "")
+        self.p = subprocess.Popen([find_opencode(), "acp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, bufsize=1, env=env, cwd=cwd)
+        self.q = queue.Queue(); self.updates = []; self.text = []
+        self.cards = []; self.hold = hold; self._id = 0
+        threading.Thread(target=lambda: [self.q.put(ln) for ln in self.p.stdout],
+                         daemon=True).start()
+
+    def send(self, obj):
+        self.p.stdin.write(json.dumps(obj) + "\n"); self.p.stdin.flush()
+
+    def on_permission(self, m):
+        params = m.get("params") or {}
+        opts = params.get("options") or []
+        tool = (params.get("toolCall") or {}).get("title") or "tool"
+        now = int(time.time() * 1000)
+        rid = hashlib.sha256(f"acp\0{params.get('sessionId')}\0{now}\0{tool}".encode()).hexdigest()[:16]
+        card = {"id": rid, "kind": "permission", "agent": "opencode-acp",
+                "sessionId": params.get("sessionId"), "toolName": tool,
+                "summary": tool, "detail": json.dumps(params, ensure_ascii=False)[:4000],
+                "questions": None, "plan": None, "cwd": None, "createdAtMs": now,
+                "expiresAtMs": now + self.hold * 1000, "answerable": True,
+                "answerHow": f"写 decisions/{rid}.json 即回写 (approver 须在授权名单)",
+                "evidence": "live ACP session/request_permission"}
+        (INBOX / "pending").mkdir(parents=True, exist_ok=True)
+        (INBOX / "pending" / f"{rid}.json").write_text(json.dumps(card, ensure_ascii=False))
+        dec_file = INBOX / "decisions" / f"{rid}.json"
+        decision, deadline = None, time.time() + self.hold
+        while time.time() < deadline:
+            if dec_file.exists():
+                try: decision = json.loads(dec_file.read_text())
+                except Exception: decision = None
+                break
+            time.sleep(0.25)
+        approver = (decision or {}).get("approver", "")
+        authorized = approver in AUTHORIZED
+        kind = (decision or {}).get("kind")
+        want = "allow_once" if (authorized and kind == "allow") else \
+               "allow_always" if (authorized and kind == "always") else "reject_once"
+        opt = next((o for o in opts if o.get("kind") == want), None) or \
+              next((o for o in opts if o.get("kind") == "reject_once"), None)
+        outcome = {"outcome": "selected", "optionId": opt["optionId"]} if opt \
+            else {"outcome": "cancelled"}
+        (INBOX / "done").mkdir(parents=True, exist_ok=True)
+        (INBOX / "done" / f"{rid}.json").write_text(json.dumps(
+            {**card, "decision": decision, "authorized": authorized,
+             "appliedOptionKind": opt.get("kind") if opt else None,
+             "settledAtMs": int(time.time() * 1000)}, ensure_ascii=False))
+        (INBOX / "pending" / f"{rid}.json").unlink(missing_ok=True)
+        self.cards.append({"id": rid, "tool": tool, "decision": kind,
+                           "approver": approver, "authorized": authorized,
+                           "applied": opt.get("kind") if opt else None})
+        self.send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
+
+    def call(self, method, params, timeout):
+        self._id += 1; rid = self._id
+        self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try: ln = self.q.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty: break
+            try: m = json.loads(ln)
+            except Exception: continue
+            if m.get("id") == rid and ("result" in m or "error" in m):
+                return m
+            if m.get("method") == "session/update":
+                upd = (m.get("params") or {}).get("update") or {}
+                self.updates.append(upd.get("sessionUpdate"))
+                if upd.get("sessionUpdate") == "agent_message_chunk":
+                    self.text.append(((upd.get("content") or {}).get("text")) or "")
+            elif m.get("method") == "session/request_permission" and "id" in m:
+                self.on_permission(m)
+            elif "method" in m and "id" in m:
+                self.send({"jsonrpc": "2.0", "id": m["id"], "error": {
+                    "code": -32601, "message": f"console client does not support {m['method']}"}})
+        return None
+
+    def close(self):
+        try: self.p.stdin.close()
+        except Exception: pass
+        try: self.p.wait(timeout=5)
+        except Exception: self.p.kill()
+
+def run(prompt, cwd, hold=120, timeout=180):
+    t0 = time.time(); out = {"ok": False, "stage": "spawn", "model": FREE_MODEL}
+    acp = AcpConsole(cwd, hold)
+    try:
+        out["stage"] = "initialize"
+        r = acp.call("initialize", {"protocolVersion": 1,
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                   "terminal": False},
+            "clientInfo": {"name": "console-acp", "version": "0.1"}}, 30)
+        if not r or "error" in r:
+            out["err"] = (r or {}).get("error") or "timeout"; return out
+        out["agent"] = r["result"].get("agentInfo") or {}
+        out["stage"] = "session/new"
+        r = acp.call("session/new", {"cwd": cwd, "mcpServers": []}, 60)
+        if not r or "error" in r:
+            out["err"] = (r or {}).get("error") or "timeout"; return out
+        sid = r["result"]["sessionId"]; out["sessionId"] = sid
+        out["stage"] = "session/set_config_option"
+        r = acp.call("session/set_config_option",
+                     {"sessionId": sid, "configId": "model", "value": FREE_MODEL}, 30)
+        opts = {o.get("id"): o for o in ((r or {}).get("result") or {}).get("configOptions") or []}
+        out["currentModel"] = (opts.get("model") or {}).get("currentValue")
+        if out["currentModel"] != FREE_MODEL:
+            out["err"] = f"model switch not confirmed: {out['currentModel']}"; return out
+        out["stage"] = "session/prompt"
+        r = acp.call("session/prompt", {"sessionId": sid,
+                     "prompt": [{"type": "text", "text": prompt}]}, timeout)
+        if not r or "error" in r:
+            out["err"] = (r or {}).get("error") or "timeout"; return out
+        out["stopReason"] = r["result"].get("stopReason")
+        out["updateKinds"] = acp.updates
+        out["streamedText"] = "".join(acp.text)
+        out["permissionCards"] = acp.cards
+        out["stage"] = "done"; out["ok"] = bool(out["streamedText"].strip())
+        return out
+    finally:
+        out["sec"] = round(time.time() - t0, 2); acp.close()
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("prompt")
+    ap.add_argument("--cwd", default="/tmp"); ap.add_argument("--hold", type=int, default=120)
+    a = ap.parse_args()
+    r = run(a.prompt, a.cwd, a.hold)
+    print(json.dumps(r, ensure_ascii=False, indent=1))
+    sys.exit(0 if r["ok"] else 1)
