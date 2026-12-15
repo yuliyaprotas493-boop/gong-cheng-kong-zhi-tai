@@ -12,7 +12,8 @@ import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INBOX = HERE / "hook-inbox"
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", DATA / "hook-inbox"))
 PY = sys.executable
 
 CASES = [
@@ -156,7 +157,8 @@ def main():
               "all_ok": all(r["ok"] for r in results),
               "cases": results, "inbox_leftovers_after_cleanup": leftovers,
               "global_hook_installed": False}
-    out = HERE / "hook-closed-loop-evidence.json"
+    DATA.mkdir(parents=True, exist_ok=True)
+    out = Path(os.environ.get("HOOK_EVIDENCE_OUT", DATA / "hook-closed-loop-evidence.json"))
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     print(json.dumps({"all_ok": report["all_ok"], "leftovers": leftovers,
                       "evidence": str(out)}, ensure_ascii=False))

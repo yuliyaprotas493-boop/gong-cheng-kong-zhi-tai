@@ -7,6 +7,8 @@
   orca       orca-live.json 年龄 <300s; 过期 -> refresh_orca.py 只读直读
   infra      console-infra.json 年龄 <600s; 过期 -> toolkit/console_wire.py
   queue      messages.jsonl 无积压超 60s 的可路由免费成员消息; 有 -> queue_bridge.py
+  context    context-live.json 年龄 <90s; 过期 -> context_guard.py --once
+             (真上下文水位+过线自动压缩/审批卡/归档, 压缩派 worker 不阻塞巡检)
 自愈退避: 同线连续失败重试间隔 30->60->120->240->480->600s 封顶, 成功清零。
 落盘: watchdog-status.json (每轮原子写, 控制台/人可读) + watchdog-log.jsonl (只记事件)。
 单实例: pidfile + cmdline 核对。只读凭据不碰; queue 只放行免费成员(桥默认口径)。
@@ -22,23 +24,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-WORK = HERE.parent
+BACKEND = HERE.parent
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
 REFRESH = HERE / "refresh.py"
-REFRESH_ORCA = HERE / "refresh_orca.py"
-CONSOLE_WIRE = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/console_wire.py"
-QUEUE_BRIDGE = WORK / "console-attack-20261214/queue_bridge.py"
-SESSIONS = HERE / "sessions-live.json"
-QUOTA = HERE / "quota-live.json"
-ORCA = HERE / "orca-live.json"
-INFRA = HERE / "console-infra.json"
-QUEUE = HERE / "messages.jsonl"
-STATUS = HERE / "watchdog-status.json"
-LOG = HERE / "watchdog-log.jsonl"
-PIDFILE = HERE / ".watchdog.pid"
-COLLECTOR_PIDFILE = HERE / ".collector-watch.pid"
+REFRESH_ORCA = DATA / "refresh_orca.py"
+REFRESH_COST = DATA / "cost_refresh.py"
+CONTEXT_GUARD = HERE / "context_guard.py"
+CONSOLE_WIRE = Path(os.environ.get("CONSOLE_WIRE_PY", BACKEND / "toolkit/console_wire.py"))
+QUEUE_BRIDGE = Path(os.environ.get("QUEUE_BRIDGE_PY", BACKEND / "crewvela/queue_bridge.py"))
+SESSIONS = DATA / "sessions-live.json"
+QUOTA = DATA / "quota-live.json"
+ORCA = DATA / "orca-live.json"
+INFRA = DATA / "console-infra.json"
+COST = DATA / "cost-live.json"
+CONTEXT = DATA / "context-live.json"
+QUEUE = DATA / "messages.jsonl"
+STATUS = DATA / "watchdog-status.json"
+LOG = DATA / "watchdog-log.jsonl"
+PIDFILE = DATA / ".watchdog.pid"
+COLLECTOR_PIDFILE = DATA / ".collector-watch.pid"
 
 # 线 -> (文件, 新鲜上限秒)
-FILE_LINES = {"quota": (QUOTA, 600), "orca": (ORCA, 300), "infra": (INFRA, 600)}
+FILE_LINES = {"quota": (QUOTA, 600), "orca": (ORCA, 300), "infra": (INFRA, 600), "cost": (COST, 600),
+              "context": (CONTEXT, 90)}
 FREE_ROUTABLE = {"opencode-free", "gemini", "gemini-lite"}
 
 state = {}  # line -> {fails, nextRetryAt, lastHealAt, lastHealOk, lastError}
@@ -137,8 +146,12 @@ def heal(line):
         return run([sys.executable, str(REFRESH_ORCA)], timeout=120)
     if line == "infra":
         return run([sys.executable, str(CONSOLE_WIRE)], timeout=120)
+    if line == "cost":
+        return run([sys.executable, str(REFRESH_COST)], timeout=120)
     if line == "queue":
         return run([sys.executable, str(QUEUE_BRIDGE)], timeout=300)
+    if line == "context":
+        return run([sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180)
     return False, 0, "unknown line"
 
 
@@ -192,8 +205,9 @@ def cycle():
     status = {"schema": "console-watchdog/v1", "at": now_iso(),
               "ok": all(h["ok"] for h in after.values()),
               "healedThisCycle": healed, "lines": lines,
-              "note": "collector 30s 自刷; quota/orca/infra 过期自动重刷; "
-                      "queue 积压自动桥投免费成员; 失败退避封顶 600s。"}
+              "note": "collector 30s 自刷; quota/orca/infra/cost 过期自动重刷; "
+                      "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
+                      "失败退避封顶 600s。"}
     tmp = Path(str(STATUS) + ".tmp")
     tmp.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, STATUS)

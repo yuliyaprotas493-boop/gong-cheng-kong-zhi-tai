@@ -5,8 +5,17 @@
 未注册连接器的厂家返回 ok=false + blocked/needs，用户在安全通道注册后重跑即自动读。
 输出 quota.json 供工程控制台费用页读取。"""
 import json, sys, urllib.request, urllib.error, datetime, pathlib
-sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-from dynamic_credentials import add_surrogate_to_request, read_json_response
+# 连接器代理模块路径由环境变量指定; 没有它时各厂家如实返回 blocked, 不假装读到。
+import os
+sys.path.insert(0, os.environ.get("CONNECTOR_PROXY_BIN", "/opt/example-connector/bin"))
+try:
+    from dynamic_credentials import add_surrogate_to_request, read_json_response
+except Exception as _proxy_err:  # 未装连接器代理
+    _PROXY_ERR = str(_proxy_err)
+    def add_surrogate_to_request(req, connector, allowed_hosts=None):
+        raise RuntimeError(f"connector proxy unavailable: {_PROXY_ERR}")
+    def read_json_response(r):
+        return json.loads(r.read().decode("utf-8", "replace"))
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
 
@@ -43,7 +52,12 @@ def via_connector(provider, connector, url, hosts, parse, blocked, needs):
 def minimax():
     for url in ["https://api.minimax.cn/v1/api/openplatform/coding_plan/remains",
                 "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"]:
-        st, body = get(url, "custom.minimax", ["api.minimax.io", "api.minimax.cn"])
+        try:
+            st, body = get(url, "custom.minimax", ["api.minimax.io", "api.minimax.cn"])
+        except Exception as e:
+            return {"provider": "minimax", "ok": False, "endpoint": url,
+                    "connector": "custom.minimax", "blocked": str(e)[:200],
+                    "needs": "在安全通道注册连接器 custom.minimax 后重跑"}
         if st == 200 and isinstance(body, dict):
             remains = (body.get("data") or body).get("model_remains") or []
             lanes = [{"model": m.get("model_name"),
@@ -54,13 +68,17 @@ def minimax():
     return last
 
 def glm():
-    st, body = get("https://api.z.ai/api/monitor/usage/quota/limit", "custom.zai-glm", ["api.z.ai", "open.bigmodel.cn"])
+    try:
+        st, body = get("https://api.z.ai/api/monitor/usage/quota/limit", "custom.zai-glm", ["api.z.ai", "open.bigmodel.cn"])
+    except Exception as e:
+        return {"provider": "glm", "ok": False, "connector": "custom.zai-glm",
+                "blocked": str(e)[:200], "needs": "在安全通道注册连接器 custom.zai-glm 后重跑"}
     if st == 200 and isinstance(body, dict):
         return {"provider": "glm", "ok": True, "raw": body}
     return {"provider": "glm", "ok": False, "status": st, "error": str(body)[:200]}
 
 # ---- 以下四家：接口/解析按 HUD 源码备好，凭证只等安全通道注册连接器 ----
-# 本机登录态实测（2026-12-14，只查存在/格式，不读值）见 console-attack-20261214/B-quota.md。
+# 本机登录态只查存在/格式，不读值。
 
 def _opencode_parse(body):
     usage = body["usage"]
@@ -72,7 +90,7 @@ def opencode_go():
     return via_connector(
         "opencode-go", "custom.opencode-go",
         "https://opencode.ai/zen/go/v1/usage", ["opencode.ai"], _opencode_parse,
-        "本机 opencode 已登录（auth list: OpenCode Personal stored），但凭证在 opencode.db/config 明文里，"
+        "本机 opencode 已登录，但凭证在 opencode.db/config 明文里，"
         "按不碰明文规则不提取；无连接器代理。另：本机 IP 无凭证探该接口被 Cloudflare 1010 拦，带凭证是否通未验。",
         "用户在安全通道把 OpenCode Go/Zen API key 注册成连接器 custom.opencode-go（host opencode.ai），重跑本脚本自动读；"
         "若仍被 Cloudflare 拦，需家用 IP 出口或改走 opencode 官方网页看。")
@@ -95,7 +113,7 @@ def qoder_cn():
     return via_connector(
         "qoder-cn", "custom.qoder-cn",
         "https://openapi.qoder.com.cn/sash/api/v2/me/usage", ["openapi.qoder.com.cn"], _qoder_parse,
-        "本机 qoderclicn 已登录（~/.qoder-cn-fresh），~/.qoder-cn-fresh/.auth/user 同为密文，CLI 无额度命令；"
+        "本机 qoderclicn 已登录，$QODERCN_CONFIG_DIR/.auth/user 同为密文，CLI 无额度命令；"
         "接口无凭证探活 401 TOKEN_INVALID，接口活着。",
         "同 qoder：安全通道注册 custom.qoder-cn（host openapi.qoder.com.cn），或授权内存解密登录态，或 qoder.com.cn/account/usage 人工看。")
 
@@ -133,11 +151,10 @@ def kimi():
     return via_connector(
         "kimi", "custom.kimi",
         "https://api.kimi.com/coding/v1/usages", ["api.kimi.com", "api.kimi.ai"], _kimi_parse,
-        "本机无 Kimi Code 登录态（~/.kimi-code、~/.kimi、Pi auth 均不存在，无 KIMI_* 环境变量）；"
-        "Today 网页登录是 Today 平台额度，不是 Moonshot Kimi Code 套餐，读不到这个接口。"
+        "本机无 Kimi Code 登录态（~/.kimi-code、~/.kimi 均不存在，无 KIMI_* 环境变量）；"
         "接口无凭证探活 401 Invalid Authentication（api.kimi.com 与 .ai 均活，后者需浏览器 UA）。",
         "用户若有 Kimi Code 套餐：在安全通道把 Kimi Code API key 注册成连接器 custom.kimi（host api.kimi.com），重跑自动读；"
-        "若只有 Today 订阅，此行无数据属正常，Today 额度只能网页/App 人工看。")
+        "没有 Kimi Code 套餐时此行无数据属正常。")
 
 if __name__ == "__main__":
     providers = [minimax(), glm(), opencode_go(), qoder(), qoder_cn(), zcode(), kimi()]

@@ -11,7 +11,8 @@ import json, os, sys, time, hashlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INBOX = HERE / "hook-inbox"
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", DATA / "hook-inbox"))
 UNANSWERABLE = {"qoder": {"AskUserQuestion", "ExitPlanMode"},
                 "qoder-cn": {"AskUserQuestion", "ExitPlanMode"},
                 "zcode": {"ExitPlanMode"}}

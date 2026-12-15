@@ -7,9 +7,9 @@ class T(unittest.TestCase):
         self.dir = tempfile.mkdtemp(); self.c = A.db(str(Path(self.dir)/"t.db"))
     def test_fact_supersede(self):
         A.fact_add(self.c, "preset", "model", "gemini-3.8-flash", source="old")
-        A.fact_add(self.c, "preset", "model", "minimax-m3.1-flash", source="2026-12-14")
+        A.fact_add(self.c, "preset", "model", "example-mid", source="2026-12-14")
         cur = A.fact_search(self.c, "preset")
-        self.assertEqual(len(cur), 1); self.assertEqual(cur[0]["object"], "minimax-m3.1-flash")
+        self.assertEqual(len(cur), 1); self.assertEqual(cur[0]["object"], "example-mid")
         self.assertEqual(len(A.fact_search(self.c, "preset", True)), 2)
     def test_scan(self):
         A.task_add(self.c, "overdue thing", due_days=-1)
@@ -18,7 +18,7 @@ class T(unittest.TestCase):
         self.assertEqual(len(hits), 1); self.assertIn("overdue", hits[0]["reasons"])
     def test_route(self):
         self.assertEqual(A.route(A.DEFAULT_MODELS)["model"], "free-flash")
-        self.assertEqual(A.route(A.DEFAULT_MODELS, "mid", need=["tools"])["model"], "minimax-m3.1-flash")
+        self.assertEqual(A.route(A.DEFAULT_MODELS, "mid", need=["tools"])["model"], "example-mid")
         self.assertIsNone(A.route(A.DEFAULT_MODELS, "high", max_cost=1.0)["model"])
         self.assertIsNone(A.route(A.DEFAULT_MODELS, spent=6, budget=6)["model"])
     def test_eval(self):
@@ -41,7 +41,7 @@ if __name__ == "__main__":
 class T2(unittest.TestCase):
     def test_redact(self):
         import base64
-        s = "sk-secret123"
+        s = "example-secret-123"
         out = A.redact(f"key {s} b64 {base64.b64encode(s.encode()).decode()}", [s])
         self.assertNotIn(s, out); self.assertNotIn(base64.b64encode(s.encode()).decode(), out)
     def test_budget_guard(self):

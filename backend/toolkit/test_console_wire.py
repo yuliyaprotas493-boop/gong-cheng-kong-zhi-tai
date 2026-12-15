@@ -11,7 +11,7 @@ class Wire(unittest.TestCase):
         self.assertIsNone(d["模型"])
     def test_dispatch_mid_not_free(self):
         d = W.dispatch_for({"title": "EGI修复", "owner": "EGI线", "status": "open"}, 0)
-        self.assertEqual(d["模型"], "minimax-m3.1-flash")
+        self.assertEqual(d["模型"], "example-mid")
         self.assertNotIn("free-flash", d["回退链"])  # 中档活不回退免费档硬凑
     def test_promote_dedupe(self):
         with tempfile.TemporaryDirectory() as td:

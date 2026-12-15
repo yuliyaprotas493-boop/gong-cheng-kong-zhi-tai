@@ -50,7 +50,6 @@ const LiveMark = DsLiveMark as new (
   opts: Record<string, unknown>,
 ) => DsLiveMarkInstance;
 
-// 输入上限占位（原版由服务端 schema 生成，壳里在 src/api.ts 手写同一组数字）。
 const FIELDS = PLACEHOLDER_FIELDS;
 
 // DS-Bot layout, Codex/ChatGPT skin: every workstation is its own bot
@@ -68,7 +67,7 @@ type Routes = ApiResponse<typeof api, "getRoutes">;
 type InboxData = ApiResponse<typeof api, "getInbox">;
 type InboxMessage = InboxData["messages"][number];
 
-type Panel = "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval";
+type Panel = "events" | "memaudit" | "remote" | "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval" | "browser" | "acp" | "files";
 type View =
   | { kind: "chat" }
   | { kind: "more" }
@@ -82,6 +81,7 @@ type View =
   | { kind: "group" }
   | { kind: "fleet" }
   | { kind: "bot"; name: string }
+  | { kind: "profile"; name: string }
   | { kind: "room"; room: RoomRef }
   | { kind: "panel"; panel: Panel };
 
@@ -144,7 +144,7 @@ const PrefsContext = createContext<PrefsCtx>({
 const usePrefsCtx = () => useContext(PrefsContext);
 
 // 待我定 decisions she already tapped — every card kind (task gate,
-// 等绽定待办， quota alert, Orca gate, index reminder) stores its
+// 等拍板待办， quota alert, Orca gate, index reminder) stores its
 // choice server-side the moment she taps, under a stable key, so the
 // card disappears at once and never comes back on return, reload, or
 // snapshot refresh. `hidden` is every decided key (all counts use it,
@@ -177,7 +177,7 @@ const DecisionsContext = createContext<DecisionsCtx>({
 });
 const useDecisionsCtx = () => useContext(DecisionsContext);
 const openGates = (tasks: Task[], hidden: ReadonlySet<string>) =>
-  tasks.filter((t) => t.status === "待绽定" && !hidden.has(t.id));
+  tasks.filter((t) => t.status === "待拍板" && !hidden.has(t.id));
 
 // Stable decision keys per card kind (server stores them verbatim).
 const infraDecisionKey = (title: string) => `infra:${title}`;
@@ -281,12 +281,13 @@ const STATUS_LABEL: Record<Status, string> = {
   MERGING: "正在合并",
   DONE: "已做完",
   FAILED: "没做成",
-  "待绽定": "等你拍板",
+  "待拍板": "等你拍板",
   "待补登记": "还差登记",
   "停滞/待输入": "停住等补充",
+  CANCELLED: "已取消",
 };
 const BOARD_ORDER: Status[] = [
-  "待绽定",
+  "待拍板",
   "RUNNING",
   "VERIFYING",
   "MERGING",
@@ -296,6 +297,7 @@ const BOARD_ORDER: Status[] = [
   "待补登记",
   "FAILED",
   "DONE",
+  "CANCELLED",
 ];
 
 const KIND_LABEL: Record<string, string> = {
@@ -448,7 +450,7 @@ function assignCnNames(keys: string[], chiefKey: string): Map<string, string> {
   if (chiefKey) out.set(chiefKey, "小总");
   let i = 0;
   for (const key of keys) {
-    if (!key || key === "绽" || out.has(key)) continue;
+    if (!key || key === "我" || out.has(key)) continue;
     let idx = (i * 37 + 11) % CN_NAME_POOL.length;
     while (used.has(CN_NAME_POOL[idx] ?? "")) idx = (idx + 1) % CN_NAME_POOL.length;
     const name = CN_NAME_POOL[idx] ?? `小伙伴${i + 1}`;
@@ -461,7 +463,7 @@ function assignCnNames(keys: string[], chiefKey: string): Map<string, string> {
 // A name outside the known universe (rare: a sender with no roster row)
 // still gets a stable Chinese name from its hash — never the raw code.
 function fallbackCnName(key: string): string {
-  if (key === "绽") return "绽";
+  if (key === "我") return "我";
   if (key.includes("总指挥")) return "小总";
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) {
@@ -825,7 +827,7 @@ function StatusDot({ status, stale }: { status: Status; stale?: boolean }) {
       ? "var(--green)"
       : status === "BLOCKED" || status === "FAILED"
         ? "var(--red)"
-        : status === "VERIFYING" || status === "待绽定" || status === "停滞/待输入"
+        : status === "VERIFYING" || status === "待拍板" || status === "停滞/待输入"
           ? "var(--amber)"
           : "var(--faint)";
   return (
@@ -1051,7 +1053,7 @@ function extractFiles(text: string): { rest: string; files: FileMention[] } {
       // evidence. A bare filename mention stays in the text bubble.
       const attachmentLike =
         (Boolean(size) || Boolean(url)) &&
-        (standalone || Boolean(size) || /下载|附件|发给你|发给绽/.test(line));
+        (standalone || Boolean(size) || /下载|附件|发给你|发给我/.test(line));
       if (!attachmentLike) continue;
       if (!seen.has(name)) {
         seen.add(name);
@@ -1362,7 +1364,7 @@ function ChatBubble({
       {menuOpen && (
         <LongPressMenu
           text={text}
-          who={who || (mine ? "绽" : "对方")}
+          who={who || (mine ? "我" : "对方")}
           mine={mine}
           msgKey={key}
           onClose={() => setMenuOpen(false)}
@@ -1486,9 +1488,9 @@ function MessageRow({
       />
     );
   }
-  const mine = m.from === "绽";
+  const mine = m.from === "我";
   // AI 之间互发的话不当聊天气泡：缩成一行旁白「谁 对 谁：一句话」，点开看原文。
-  if (!mine && m.to && m.to !== "绽") {
+  if (!mine && m.to && m.to !== "我") {
     const body = cleanRecordText(m.text);
     const first = (body.split(/(?<=[。！？!?\n])/)[0] ?? body).trim();
     const gist = first.length > 36 ? `${first.slice(0, 36)}…` : first;
@@ -1520,7 +1522,7 @@ function MessageRow({
     return (
       <div className={`obs-item flex flex-col items-end ${continued ? "mt-1.5" : "mt-[18px]"}`}>
         <div className="max-w-[78%] sm:max-w-[68%]">
-          <ChatBubble text={cleanRecordText(m.text)} mine msgKey={`rec:${m.id}`} who="绽" />
+          <ChatBubble text={cleanRecordText(m.text)} mine msgKey={`rec:${m.id}`} who="我" />
         </div>
         {runEnd && meta}
       </div>
@@ -1690,7 +1692,7 @@ function InboxThread({
                 </p>
               )}
               <div className="max-w-[78%] sm:max-w-[68%]">
-                <ChatBubble text={m.text} mine msgKey={`inbox:${m.id}`} who="绽" />
+                <ChatBubble text={m.text} mine msgKey={`inbox:${m.id}`} who="我" />
               </div>
               {(runEnd || m.status === "failed") && (
                 <p className="mt-1 flex flex-wrap items-center justify-end gap-x-2 px-1 text-[12px] leading-4 text-[var(--chat-meta)]">
@@ -1713,7 +1715,7 @@ function InboxThread({
                           ? "已读"
                           : m.status === "delivered"
                             ? "已送到总指挥，等回复"
-                            : "发送中…"}
+                            : "送到未确认（Not confirmed）"}
                       </span>
                       {m.status !== "replied" && waitedLong(m.updatedAt) && (
                         <button
@@ -1931,6 +1933,7 @@ function BotChat({
   tabRequest,
   onBot,
   onSingle,
+  onProfile,
   onResend,
   resendingId,
   scrollRef,
@@ -1943,6 +1946,7 @@ function BotChat({
   tabRequest: { tab: "inbox" | "route" | "traffic"; nonce: number } | null;
   onBot: (name: string) => void;
   onSingle: (bot: Bot) => void;
+  onProfile: (bot: Bot) => void;
   onResend: (id: string) => void;
   resendingId: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -2063,15 +2067,25 @@ function BotChat({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label={`跟${displayName(bot.name)}单聊派活`}
-            onClick={() => onSingle(bot)}
-            className="mb-3 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-full bg-[var(--bubble-me)] px-4 py-3 text-base font-semibold text-white"
-          >
-            <Icon d={ICON.chat} size={18} />
-            跟{displayName(bot.name)}单聊派活
-          </button>
+          <div className="mb-3 flex gap-2">
+            <button
+              type="button"
+              aria-label={`跟${displayName(bot.name)}单聊派活`}
+              onClick={() => onSingle(bot)}
+              className="flex min-h-[52px] flex-1 items-center justify-center gap-2 rounded-full bg-[var(--bubble-me)] px-4 py-3 text-base font-semibold text-white"
+            >
+              <Icon d={ICON.chat} size={18} />
+              跟{displayName(bot.name)}单聊派活
+            </button>
+            <button
+              type="button"
+              aria-label={`看${displayName(bot.name)}的档案`}
+              onClick={() => onProfile(bot)}
+              className="flex min-h-[52px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-base font-semibold text-[var(--text)]"
+            >
+              档案
+            </button>
+          </div>
         </>
       )}
       <div className="sticky top-0 z-10 -mt-1 bg-[var(--chat-bg)] py-2">
@@ -2303,7 +2317,7 @@ function TaskFields({ t, now }: { t: Task; now: number }) {
 const waitingLabel = (t: Task, now: number): string =>
   taskStale(t, now)
     ? "可能卡住"
-    : t.status === "待绽定"
+    : t.status === "待拍板"
       ? "等你拍板"
       : t.status === "VERIFYING"
         ? "等验收"
@@ -2354,7 +2368,7 @@ function TaskCard({
   onPin: (t: Task) => void;
 }) {
   const stale = taskStale(t, now);
-  const waiting = (t.status === "待绽定" && !decided) || t.status === "VERIFYING" || stale;
+  const waiting = (t.status === "待拍板" && !decided) || t.status === "VERIFYING" || stale;
   const lastMs = parseTime(t.lastActivityAt);
   void snap;
   return (
@@ -2436,13 +2450,18 @@ function usePinnedTasks(): [Set<string>, (t: Task) => void] {
 
 function TasksPage({
   snap,
+  bots,
+  chiefName,
   onOpenTask,
   onDecision,
 }: {
   snap: Snapshot;
+  bots: Bot[];
+  chiefName: string;
   onOpenTask: (t: Task) => void;
   onDecision: () => void;
 }) {
+  const { displayName } = usePrefsCtx();
   const now = useNow(30000);
   const [filter, setFilter] = useState<Status | "">("");
   const [query, setQuery] = useState("");
@@ -2465,8 +2484,8 @@ function TasksPage({
   const q = query.trim().toLowerCase();
   const matches = (t: Task) =>
     (!filter ||
-      (filter === "待绽定"
-        ? t.status === "待绽定" && !decidedHidden.has(t.id)
+      (filter === "待拍板"
+        ? t.status === "待拍板" && !decidedHidden.has(t.id)
         : t.status === filter)) &&
     (!q || `${t.id} ${t.title} ${t.owner} ${t.branch} ${t.worktree}`.toLowerCase().includes(q));
   const sortTasks = (list: Task[]) =>
@@ -2503,7 +2522,7 @@ function TasksPage({
       </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[15px] leading-6 text-[var(--text)]">
         <span className="tabular-nums">
-          做完 {done}/{snap.tasks.length} 件
+          共 {snap.tasks.length} 件 · 做完 {done} 件
         </span>
         <span
           className="h-1 min-w-16 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"
@@ -2529,6 +2548,10 @@ function TasksPage({
           {running} 件正在做 · {stuck} 件停滞或等前置
         </span>
       </p>
+      <div className="mt-2"><DispositionCards snap={snap} bots={bots} chiefCn={displayName(chiefName)} /></div>
+      <section aria-label="任务树" className="grp mb-3 mt-2 px-2 py-2.5">
+        <TaskTree snap={snap} onOpenTask={onOpenTask} />
+      </section>
       <div className="relative mt-1.5">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--faint)]">
           <Icon d={ICON.search} size={16} />
@@ -2553,7 +2576,7 @@ function TasksPage({
         >
           未做完 {snap.tasks.length - done}
         </button>
-        {BOARD_ORDER.filter((s) => (s === "待绽定" ? gates : counts.get(s) ?? 0) > 0).map((s) => (
+        {BOARD_ORDER.filter((s) => (s === "待拍板" ? gates : counts.get(s) ?? 0) > 0).map((s) => (
           <button
             key={s}
             type="button"
@@ -2564,7 +2587,7 @@ function TasksPage({
             }`}
           >
             <StatusDot status={s} />
-            {STATUS_LABEL[s]} {s === "待绽定" ? gates : counts.get(s)}
+            {STATUS_LABEL[s]} {s === "待拍板" ? gates : counts.get(s)}
           </button>
         ))}
       </div>
@@ -2653,7 +2676,7 @@ function TaskDetail({
     onAnnotate(t, annotateFile, text);
   };
 
-  const waitingYou = t.status === "待绽定";
+  const waitingYou = t.status === "待拍板";
   const fileBtn = (f: string) => (
     <button
       type="button"
@@ -3027,6 +3050,7 @@ function OrchestrationPage({
 
 function DecisionPage({
   snap,
+  chiefName,
   unreplied,
   onBot,
   onOpenTask,
@@ -3034,6 +3058,7 @@ function DecisionPage({
   onChiefInbox,
 }: {
   snap: Snapshot;
+  chiefName: string;
   unreplied: number;
   onBot: (name: string) => void;
   onOpenTask: (t: Task) => void;
@@ -3097,7 +3122,8 @@ function DecisionPage({
       </div>
 
       <div className="mt-5 space-y-3">
-        <SessionsWaitingCard snap={snap} />
+        <ContextApprovalCards snap={snap} />
+        <ApprovalCards snap={snap} chiefCn={chiefName} />
         <InfraDecisionCard snap={snap} />
         <QuotaAlertCards snap={snap} />
         {orcaGates.map((g) => (
@@ -3184,7 +3210,7 @@ function plainTaskSentence(t: Task, now: number): string {
       return ago ? `正在做，最后动静是${ago}。` : "正在做。";
     case "MERGING":
       return "正在把做好的部分合到一起。";
-    case "待绽定":
+    case "待拍板":
       return "停在这里，等你拍板才能往下走，不算卡住。";
     case "VERIFYING":
       return "做完了，等验收过关。";
@@ -3198,6 +3224,8 @@ function plainTaskSentence(t: Task, now: number): string {
       return "还差登记，没正式排上。";
     case "停滞/待输入":
       return "停住了，等补充信息。";
+    case "CANCELLED":
+      return "已经取消了，不再推进。";
   }
 }
 
@@ -3262,8 +3290,8 @@ function plainTaskTitle(t: Task): string {
 
 type TaskGroup = "gate" | "running" | "stuck" | "verify" | "waiting" | "done";
 function taskGroup(t: Task, now: number): TaskGroup {
-  if (t.status === "待绽定") return "gate";
-  if (t.status === "DONE") return "done";
+  if (t.status === "待拍板") return "gate";
+  if (t.status === "DONE" || t.status === "CANCELLED") return "done";
   if (t.status === "VERIFYING") return "verify";
   if (taskStale(t, now) || t.status === "停滞/待输入" || t.status === "FAILED")
     return "stuck";
@@ -3577,7 +3605,7 @@ function TaskChatCard({
         <span className="shrink-0 text-right">
           <span
             className={`block rounded-full px-2 py-0.5 text-xs font-medium ${
-              (t.status === "待绽定" && !decided) || stale
+              (t.status === "待拍板" && !decided) || stale
                 ? "bg-[var(--accent)] text-[var(--on-accent)]"
                 : "bg-[var(--surface-alt)] text-[var(--dim)]"
             }`}
@@ -3842,7 +3870,7 @@ function OrcaGateCard({ gate }: { gate: OrcaGate }) {
 // ---------- sessions-live / cost-live 真数据上屏 ----------
 // 直读 orca-trial/sessions-live.json 与 cost-live.json（服务端合并
 // 进快照）。没读到就明说还没读到，不显假数；数据时刻常显，超 30
-// 分钟明标已过期。编号（sessionId 等）服务端已丢弃，不露给绽。
+// 分钟明标已过期。编号（sessionId 等）服务端已丢弃，不露给我。
 const SESSION_AGENT_LABEL: Record<string, string> = {
   "claude-code": "Claude Code",
   qoder: "Qoder",
@@ -3881,20 +3909,143 @@ function LiveFreshLine({ iso, label }: { iso: string; label: string }) {
   );
 }
 
-// 谁在干页顶部：会话实时态真汇总 + 一行一条会话。在干/等你/出错
-// 置顶，闲着的折叠靠后，点开才看。
+// 谁在干页顶部：会话实时态 + 真上下文水位。有 context-live 就按
+// 真水位一行一条（已归档折叠不占首屏，闲着的折叠靠后）；只有
+// sessions-live 时明标水位还没接上，只显示累计用量不冒充上下文。
 function SessionsLiveCard({ snap }: { snap: Snapshot }) {
   const live = snap.sessionsLive;
+  const ctx = snap.contextLive;
   const [showIdle, setShowIdle] = useState(false);
-  if (!live.generatedAt) {
+  const [showArchived, setShowArchived] = useState(false);
+  if (!live.generatedAt && !ctx.generatedAt) {
     return (
       <section aria-label="会话实时态" className="grp px-5 py-4">
         <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
-          会话实时态还没读到
+          会话实时态和上下文水位都还没读到
         </p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          sessions-live.json 还没接上或读不到，下面的人数是按活动记录算的。
+          sessions-live.json / context-live.json 还没接上或读不到，下面的人数是按活动记录算的，水位数字不编造。
         </p>
+      </section>
+    );
+  }
+  const stateSpan = (state: string) => (
+    <span
+      className={
+        state === "running"
+          ? "shrink-0 font-semibold text-[var(--green)]"
+          : state === "waiting"
+            ? "shrink-0 font-semibold text-[var(--amber)]"
+            : state === "error"
+              ? "shrink-0 font-semibold text-[var(--red)]"
+              : "shrink-0 text-[var(--dim)]"
+      }
+    >
+      {sessionStateLabel(state)}
+    </span>
+  );
+  if (ctx.generatedAt) {
+    const archived = ctx.sessions.filter((s) => s.action === "archived");
+    const current = ctx.sessions.filter((s) => s.action !== "archived");
+    const primary = current.filter(
+      (s) =>
+        s.state !== "idle" ||
+        s.overLine ||
+        s.action === "queued" ||
+        s.action === "compact-pending" ||
+        s.action === "compacting" ||
+        s.action === "approval" ||
+        s.action === "awaiting-approval",
+    );
+    const idle = current.filter((s) => !primary.includes(s));
+    const running = current.filter((s) => s.state === "running").length;
+    const over = current.filter((s) => s.overLine).length;
+    const row = (s: ContextSession, i: number) => (
+      <li
+        key={`${s.agent}-${s.sessionId || s.title}-${i}`}
+        className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1.5 text-[14px] leading-5"
+      >
+        <span className="shrink-0 font-semibold text-[var(--text)]">
+          {sessionAgentLabel(s.agent)}
+        </span>
+        <span className="min-w-0 flex-1 text-[var(--text)]">
+          {s.title || "（没标题）"}
+          {s.model ? (
+            <span className="text-[var(--dim)]"> · {s.model}</span>
+          ) : null}
+        </span>
+        {stateSpan(s.state)}
+        {s.lastActivityAt && (
+          <span className="shrink-0 tabular-nums text-[12px] text-[var(--dim)]">
+            {listTimeLabel(s.lastActivityAt)}
+          </span>
+        )}
+        <span className="w-full">
+          <ContextWaterLine s={s} autoCompact={ctx.policy.autoCompact} />
+        </span>
+      </li>
+    );
+    return (
+      <section aria-label="会话实时态" className="grp px-5 py-4">
+        <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
+          {current.length} 个会话 · {running} 在干
+          {over > 0 ? ` · ${over} 过提醒线` : ""}
+          {archived.length > 0 ? ` · ${archived.length} 已归档` : ""}
+        </p>
+        <div className="mt-1">
+          <LiveFreshLine iso={ctx.generatedAt} label="水位数据" />
+        </div>
+        {primary.length > 0 && (
+          <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+            {primary.map(row)}
+          </ul>
+        )}
+        {idle.length > 0 && (
+          <>
+            <button
+              type="button"
+              aria-expanded={showIdle}
+              aria-label={
+                showIdle
+                  ? "收起闲着的会话"
+                  : `展开闲着的 ${idle.length} 个会话`
+              }
+              onClick={() => setShowIdle((v) => !v)}
+              className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-medium text-[var(--accent)]"
+            >
+              {showIdle ? "收起闲着的" : `闲着的 ${idle.length} 个，展开看`}
+            </button>
+            {showIdle && (
+              <ul className="grp-divide border-t border-[var(--border)]">
+                {idle.map(row)}
+              </ul>
+            )}
+          </>
+        )}
+        {archived.length > 0 && (
+          <>
+            <button
+              type="button"
+              aria-expanded={showArchived}
+              aria-label={
+                showArchived
+                  ? "收起已归档的会话"
+                  : `展开已归档的 ${archived.length} 个会话`
+              }
+              onClick={() => setShowArchived((v) => !v)}
+              className="flex min-h-[48px] w-full items-center justify-center text-[15px] font-medium text-[var(--accent)]"
+            >
+              {showArchived
+                ? "收起已归档的"
+                : `已归档 ${archived.length} 个，展开看`}
+            </button>
+            {showArchived && (
+              <ul className="grp-divide border-t border-[var(--border)]">
+                {archived.map(row)}
+              </ul>
+            )}
+          </>
+        )}
       </section>
     );
   }
@@ -3914,24 +4065,15 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
           <span className="text-[var(--dim)]"> · {s.model}</span>
         ) : null}
       </span>
-      <span
-        className={
-          s.state === "running"
-            ? "shrink-0 font-semibold text-[var(--green)]"
-            : s.state === "waiting"
-              ? "shrink-0 font-semibold text-[var(--amber)]"
-              : s.state === "error"
-                ? "shrink-0 font-semibold text-[var(--red)]"
-                : "shrink-0 text-[var(--dim)]"
-        }
-      >
-        {sessionStateLabel(s.state)}
-      </span>
+      {stateSpan(s.state)}
       {s.lastActivityAt && (
         <span className="shrink-0 tabular-nums text-[12px] text-[var(--dim)]">
           {listTimeLabel(s.lastActivityAt)}
         </span>
       )}
+      <span className="w-full">
+        <WaterLine total={s.tokens.total} />
+      </span>
     </li>
   );
   return (
@@ -3952,6 +4094,10 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
       <div className="mt-1">
         <LiveFreshLine iso={live.generatedAt} label="会话数据" />
       </div>
+      <p className="mt-1 text-[13px] leading-5 text-[var(--amber)]">
+        上下文水位还没接上（context-live.json
+        读不到），下面是会话累计用量，不是当前上下文，也算不出占比。自动压缩策略在上面定好，后端接上就按策略处置，不再只提醒不处置。
+      </p>
       {active.length > 0 && (
         <ul className="grp-divide mt-2 border-t border-[var(--border)]">
           {active.map(row)}
@@ -3979,53 +4125,6 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
           )}
         </>
       )}
-    </section>
-  );
-}
-
-// 待我定：sessions-live 的 waitingForYou。非空逐条显 pending 内容；
-// 空就明说会话那边没有等你的（带数据时刻）。没读到不显，免得误报。
-function SessionsWaitingCard({ snap }: { snap: Snapshot }) {
-  const live = snap.sessionsLive;
-  if (!live.generatedAt) return null;
-  if (live.waitingForYou.length === 0) {
-    return (
-      <p className="px-1 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
-        会话那边没有等你的（会话数据 {clockText(live.generatedAt)}）。
-      </p>
-    );
-  }
-  return (
-    <section aria-label="会话等你处理" className="grp px-5 py-4">
-      <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
-        {live.waitingForYou.length} 个会话等你处理
-      </p>
-      <div className="mt-1">
-        <LiveFreshLine iso={live.generatedAt} label="会话数据" />
-      </div>
-      <ul className="grp-divide mt-2 border-t border-[var(--border)]">
-        {live.waitingForYou.map((w, i) => (
-          <li key={`${w.agent}-${w.title}-${i}`} className="py-2.5">
-            <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
-              {w.agent && (
-                <span className="shrink-0 font-semibold text-[var(--text)]">
-                  {sessionAgentLabel(w.agent)}
-                </span>
-              )}
-              {w.title && (
-                <span className="min-w-0 flex-1 font-medium text-[var(--text)]">
-                  {w.title}
-                </span>
-              )}
-            </p>
-            {w.text && (
-              <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">
-                {w.text}
-              </p>
-            )}
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }
@@ -4102,6 +4201,7 @@ function CostLiveCard({ snap }: { snap: Snapshot }) {
           )}
         </>
       )}
+      <CostLedgerSection snap={snap} />
     </section>
   );
 }
@@ -4220,10 +4320,10 @@ const LINES: {
   gitNote: string;
 }[] = [
   {
-    id: "zhongzhong",
+    id: "demo-project",
     name: "示例主线",
     desc: "游戏本体",
-    gitKey: "zhongzhong-copy",
+    gitKey: "demo-project-copy",
     gitNote: "工作副本还不是 git 仓，建仓前按制度用文件租约加备份，建仓后再迁 Orca 的单独工作间。",
   },
   { id: "egi", name: "表达智能", desc: "模型自己创造交互", gitKey: "", gitNote: "" },
@@ -4960,7 +5060,7 @@ const newRoomMsgId = () =>
     ? crypto.randomUUID()
     : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-// 群行统一（2026-12-14 绽令）：聊天页与谁在干页共用同一组件、同一
+// 群行统一（2026-12-14 既定要求）：聊天页与谁在干页共用同一组件、同一
 // 数据口径——成员拼图头像、群名(人数)、最后一句（说话人：内容）、
 // 同一时间、在线绿点。最后一句取群聊真消息与成员最新活动里更新的
 // 那个，两页必然一致，不再一页真消息一页暂无消息。
@@ -5080,7 +5180,8 @@ function ChatListSection({
   const [groupTitle, setGroupTitle] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [createError, setCreateError] = useState("");
-  const clusters = clusterGroups(bots, fnOrder);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const clusters = useMemo(() => clusterGroups(bots, fnOrder), [bots, fnOrder]);
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   const customRooms = rooms.filter((r) => r.kind === "custom");
   const q = query.trim().toLowerCase();
@@ -5128,7 +5229,26 @@ function ChatListSection({
         .join("、") + (members.length > 3 ? "等人的群" : "的群");
     createGroup.mutate({ title, members });
   };
-  // List规范（照绽参照）：52 头像、17 名字、14 最后一句、右上短时间，
+  // 去重后的群行数：展开按钮的剩余数按这个算，不多算重复预览。
+  const dedupedGroupCount = (() => {
+    const previews = [
+      ...customRooms.map((r) =>
+        groupPreview(
+          r.members.map((m) => bots.find((b) => b.name === m.key)).filter((b): b is Bot => !!b),
+          r,
+          displayName,
+        ).text.trim(),
+      ),
+      ...clusters.map((c) => groupPreview(c.bots, roomById.get(`cluster:${c.fn}`), displayName).text.trim()),
+    ];
+    const seen = new Set<string>();
+    return previews.filter((k) => {
+      if (k && seen.has(k)) return false;
+      if (k) seen.add(k);
+      return true;
+    }).length;
+  })();
+  // List规范（照参考）：52 头像、17 名字、14 最后一句、右上短时间，
   // 大留白，一行只说名字和最后一句，平台/模型不进列表。
   const personRow = (b: Bot) => {
     const room = roomById.get(`single:${b.name}`);
@@ -5318,6 +5438,7 @@ function ChatListSection({
               const pv = groupPreview(memberBots, r, displayName);
               return {
                 key: r.id,
+                preview: pv.text,
                 at: parseTime(pv.at) ?? 0,
                 node: (
                   <GroupRow
@@ -5341,6 +5462,7 @@ function ChatListSection({
               const pv = groupPreview(c.bots, room, displayName);
               return {
                 key: c.fn,
+                preview: pv.text,
                 at: parseTime(pv.at) ?? 0,
                 node: (
                   <div key={c.fn}>
@@ -5363,7 +5485,27 @@ function ChatListSection({
             }),
           ]
             .sort((a, b) => b.at - a.at)
+            .filter((x, _i, arr) => {
+              // 同一句预览只留最新一行，旧群回退到同一句时不再三行重复。
+              const k = (x.preview ?? "").trim();
+              return !k || arr.findIndex((y) => (y.preview ?? "").trim() === k) === arr.indexOf(x);
+            })
+            .filter((_x, i, arr) => showAllRows || i < 6 || arr.length <= 6)
             .map((x) => x.node)}
+          {(() => {
+            const total = dedupedGroupCount;
+            return total > 6 ? (
+              <button
+                type="button"
+                aria-expanded={showAllRows}
+                aria-label={showAllRows ? "收起其余群" : `展开其余 ${total - 6} 个群`}
+                onClick={() => setShowAllRows((v) => !v)}
+                className="flex min-h-[52px] w-full items-center justify-center rounded-[24px] px-4 py-3 text-[15px] font-medium text-[var(--accent)] hover:bg-[var(--surface-alt)]"
+              >
+                {showAllRows ? "收起" : `展开其余 ${total - 6} 个群`}
+              </button>
+            ) : null;
+          })()}
         </div>
       )}
     </section>
@@ -5593,6 +5735,22 @@ function HandoffFold({
   );
 }
 
+type OutboxItem = {
+  id: string; roomId: string; kind: "single" | "cluster" | "custom";
+  title: string; members: RoomMemberInput[]; text: string;
+  mentions: string[]; replyMode: "admin" | "sequential" | "parallel";
+  state: "not-sent"; createdAt: string;
+};
+function loadOutbox(): OutboxItem[] {
+  try {
+    const raw = localStorage.getItem("u05-outbox");
+    const parsed = raw ? (JSON.parse(raw) as OutboxItem[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+function saveOutbox(items: OutboxItem[]) {
+  try { localStorage.setItem("u05-outbox", JSON.stringify(items.slice(-50))); } catch { /* 存不下明说在发送错误里 */ }
+}
 function RoomView({
   roomRef,
   bots,
@@ -5602,6 +5760,7 @@ function RoomView({
   scrollRef,
   onOpenRoom,
   onBotDetail,
+  onProfile,
   onChiefChat,
   onRename,
   onBack,
@@ -5620,6 +5779,7 @@ function RoomView({
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onOpenRoom: (room: RoomRef) => void;
   onBotDetail: (name: string) => void;
+  onProfile: (name: string) => void;
   onChiefChat: () => void;
   onRename: (key: string, name: string) => void;
   onBack: () => void;
@@ -5648,6 +5808,15 @@ function RoomView({
         ? stored.title
         : roomRef.title;
   const botByKey = new Map(bots.map((b) => [b.name, b]));
+  // 群负责人：没 @ 人时默认接话派活的人。没设过就是总指挥；设的人
+  // 不在群里了也回到总指挥（和服务端同一口径）。只加这一层，不动
+  // 头像和任何样式。
+  const chiefCn = chief ? displayName(chief.name) : "小总";
+  const leadMember =
+    roomRef.kind !== "single"
+      ? members.find((m) => m.key === stored?.leadKey) ?? null
+      : null;
+  const leadCn = leadMember?.cn ?? chiefCn;
   const [text, setText] = useState("");
   const [sendError, setSendError] = useState("");
   const [atOpen, setAtOpen] = useState(false);
@@ -5669,7 +5838,10 @@ function RoomView({
   const [quote, setQuote] = useState<{ who: string; text: string } | null>(null);
   const [favNotice, setFavNotice] = useState("");
   const [voiceNote, setVoiceNote] = useState("");
+  const [outboxTick, setOutboxTick] = useState(0);
+  const [editDraft, setEditDraft] = useState<{ id: string; text: string } | null>(null);
   const [todoWho, setTodoWho] = useState("");
+  const [showEarlier, setShowEarlier] = useState(false);
   const queueQ = useQuery({
     queryKey: ["queue"],
     queryFn: () => api.getQueue({ status: "", limit: 60 }),
@@ -5691,6 +5863,7 @@ function RoomView({
   // Search jump: scroll the original message into view and ring it.
   useEffect(() => {
     if (!highlightId || messages.length === 0) return;
+    if (messages.slice(-30).every((m) => m.id !== highlightId)) setShowEarlier(true);
     const el = document.getElementById(`room-msg-${highlightId}`);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [highlightId, messages.length]);
@@ -5726,7 +5899,7 @@ function RoomView({
             parentId: "",
             fromKind: "user" as const,
             fromKey: "",
-            fromCn: "绽",
+            fromCn: "我",
             text: args.text,
             mentions: args.mentions,
             status: "pending" as const,
@@ -5751,9 +5924,16 @@ function RoomView({
           ? { ...old, messages: old.messages.filter((m) => m.id !== args.id) }
           : old,
       );
-      setText((cur) => (cur.trim() ? cur : args.text));
+      const items = loadOutbox().filter((x) => x.id !== args.id);
+      items.push({
+        id: args.id, roomId: roomRef.id, kind: roomRef.kind, title,
+        members, text: args.text, mentions: args.mentions, replyMode,
+        state: "not-sent", createdAt: new Date().toISOString(),
+      });
+      saveOutbox(items);
+      setOutboxTick((v) => v + 1);
       setSendError(
-        `没发出去：${e instanceof Error ? e.message : "网络或服务异常"}。原文已放回输入框。`,
+        `没送到（Not sent）：${e instanceof Error ? e.message : "网络或服务异常"}。已落手机 outbox，恢复后自动串行重送，幂等 id 不重复发两遍。`,
       );
     },
   });
@@ -5806,6 +5986,8 @@ function RoomView({
       members?: RoomMemberInput[];
       memory?: string;
       todos?: { text: string; done: boolean }[];
+      leadKey?: string;
+      leadCn?: string;
     }) =>
       api.updateRoom({ id: roomRef.id, kind: roomRef.kind, ...args }),
     onSuccess: () => {
@@ -5893,7 +6075,7 @@ function RoomView({
   const emptyText =
     roomRef.kind === "single"
       ? `在下面打字，就能跟${title}说话派活。`
-      : `在下面打字派活，@名字 就派给那个人。`;
+      : `在下面打字派活，没 @ 人就由群负责人${leadCn}接，@名字 就派给那个人。`;
   const statusLine =
     roomRef.kind === "single" && singleBot
       ? singleBot.running
@@ -5901,7 +6083,7 @@ function RoomView({
         : singleBot.stale
           ? "可能卡住了"
           : `做${fnLabel(singleBot.fn)}这块`
-      : `${members.length} 人 · 管理员 ${chief ? displayName(chief.name) : "小总"}`;
+      : `${members.length} 人 · 群负责人 ${leadCn}`;
   const mentionBold = (text: string) => {
     let out = text;
     for (const m of members) out = out.split(`@${m.cn}`).join(`**@${m.cn}**`);
@@ -6000,18 +6182,68 @@ function RoomView({
           {members.map((m) => {
             const b = botByKey.get(m.key);
             return (
-              <div key={m.key} className="flex items-center gap-2.5">
+              <div key={m.key} className="flex flex-wrap items-center gap-2.5">
                 <Avatar name={m.key} running={b?.running} chief={m.key === chief?.name} size={32} />
                 <span className="min-w-0 flex-1">
                   <span className="one-line block text-[15px] font-medium leading-5 text-[var(--text)]">
                     {m.cn}
-                    {m.key === chief?.name ? " · 管理员" : ""}
+                    {leadMember
+                      ? m.key === leadMember.key
+                        ? " · 群负责人"
+                        : ""
+                      : m.key === chief?.name
+                        ? " · 群负责人"
+                        : ""}
                   </span>
                   <span className="one-line block text-[13px] leading-5 text-[var(--dim)]">
                     做{fnLabel(m.fn || "其他")}这块 · {platformTag(m.model, m.effort, m.key, m.fn)}
                     {b?.running ? " · 正在干活" : b?.stale ? " · 可能卡住" : ""}
                   </span>
                 </span>
+                {roomRef.kind !== "single" &&
+                  (leadMember?.key === m.key ? (
+                    <button
+                      type="button"
+                      aria-label={`把群负责人交回${chiefCn}`}
+                      disabled={update.isPending}
+                      onClick={() =>
+                        update.mutate({
+                          title,
+                          members,
+                          leadKey: "chief",
+                          leadCn: chiefCn,
+                        })
+                      }
+                      className="flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-sm font-medium text-[var(--text)] disabled:opacity-50"
+                    >
+                      交回
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`把${m.cn}设为群负责人`}
+                      disabled={update.isPending}
+                      onClick={() =>
+                        update.mutate({
+                          title,
+                          members,
+                          leadKey: m.key,
+                          leadCn: m.cn,
+                        })
+                      }
+                      className="flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-sm font-medium text-[var(--text)] disabled:opacity-50"
+                    >
+                      设负责人
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  aria-label={`看${m.cn}的档案`}
+                  onClick={() => onProfile(m.key)}
+                  className="flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-sm font-medium text-[var(--text)]"
+                >
+                  档案
+                </button>
                 {roomRef.kind !== "single" && (
                   <button
                     type="button"
@@ -6351,9 +6583,28 @@ function RoomView({
             <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{emptyText}</p>
           </div>
         ) : (
-          messages.map((m: RoomMsg, i: number) => {
-            const prev = messages[i - 1];
-            const next = messages[i + 1];
+          <>
+          {stored?.parentRoomId && (
+            <p className="mb-3 rounded-full bg-[var(--surface-alt)] px-4 py-2 text-center text-[13px] text-[var(--dim)]" role="status">
+              这是分支线程，从原会话的一条回复分出来，原线程不动。
+              <button type="button" aria-label="切回原会话"
+                onClick={() => onOpenRoom({ id: stored.parentRoomId, kind: "custom", title: "原会话", members })}
+                className="ml-2 min-h-[48px] rounded-full px-3 font-medium text-[var(--accent)]">切回原会话</button>
+            </p>
+          )}
+          {messages.length > 30 && !showEarlier && (
+            <button
+              type="button"
+              aria-label={`看更早的 ${messages.length - 30} 条消息`}
+              onClick={() => setShowEarlier(true)}
+              className="mb-3 flex min-h-[52px] w-full items-center justify-center rounded-[24px] bg-[var(--surface)] px-4 py-3 text-[15px] font-medium text-[var(--accent)]"
+            >
+              看更早的 {messages.length - 30} 条
+            </button>
+          )}
+          {(showEarlier ? messages : messages.slice(-30)).map((m: RoomMsg, i: number, shownMsgs: RoomMsg[]) => {
+            const prev = shownMsgs[i - 1];
+            const next = shownMsgs[i + 1];
             const senderOf = (x: RoomMsg) =>
               x.fromKind === "user" ? "user" : `${x.fromKind}:${x.fromKey}`;
             const continued = Boolean(prev && senderOf(prev) === senderOf(m));
@@ -6366,7 +6617,7 @@ function RoomView({
                   {divider && <ChatTimeDivider value={m.createdAt} />}
                   <div className={`obs-item flex flex-col items-end ${gap}`}>
                     <div className="max-w-[78%] sm:max-w-[68%]">
-                      <ChatBubble text={m.text} mine msgKey={`room:${m.id}`} who="绽" onFavorite={() => favorite.mutate(m)} />
+                      <ChatBubble text={m.text} mine msgKey={`room:${m.id}`} who="我" onFavorite={() => favorite.mutate(m)} />
                     </div>
                     {(runEnd || m.status === "failed") && (
                       <p className="mt-1 flex flex-wrap items-center justify-end gap-x-2 px-1 text-[12px] leading-4 text-[var(--chat-meta)]">
@@ -6414,6 +6665,16 @@ function RoomView({
                               催一下
                             </button>
                           )}
+                        {m.status === "pending" && (
+                          <>
+                            <button type="button" aria-label="改这条未送达消息"
+                              onClick={() => setEditDraft({ id: m.id, text: m.text })}
+                              className="flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-3.5 text-[13px] font-medium text-[var(--text)]">改</button>
+                            <button type="button" aria-label="撤这条未送达消息"
+                              onClick={() => void api.withdrawRoomMessage({ id: m.id }).then(invalidate).catch((e: unknown) => setSendError(e instanceof Error ? e.message : "撤不下来。"))}
+                              className="flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-3.5 text-[13px] font-medium text-[var(--red)]">撤</button>
+                          </>
+                        )}
                         {(m.queueStatus === "failed" ||
                           (m.queueStatus === "queued" && waitedLong(m.updatedAt))) && (
                           <button
@@ -6451,7 +6712,13 @@ function RoomView({
                     {!continued && (
                       <p className="mb-1 px-1 text-[13px] font-medium leading-4 text-[var(--dim)]">
                         {group ? m.fromCn : title}
-                        {m.fromKind === "chief" ? " · 管理员" : ""}
+                        {leadMember
+                          ? m.fromKey === leadMember.key
+                            ? " · 群负责人"
+                            : ""
+                          : m.fromKind === "chief"
+                            ? " · 群负责人"
+                            : ""}
                         <span className="ml-1.5 font-normal tabular-nums text-[var(--chat-meta)]">
                           {clockText(m.createdAt)}
                         </span>
@@ -6470,12 +6737,75 @@ function RoomView({
                       );
                     })()}
                     <ChatBubble text={mentionBold(m.text)} mine={false} msgKey={`room:${m.id}`} who={m.fromCn} onFavorite={() => favorite.mutate(m)} />
+                    {m.status === "replied" && runEnd && (
+                      <button type="button" aria-label={`从这条回复分支：${m.fromCn}`}
+                        onClick={() => void (async () => {
+                          const newId = `branch-${Date.now()}`;
+                          try {
+                            const out = await api.branchRoom({ roomId: roomRef.id, messageId: m.id, newRoomId: newId });
+                            setFavNotice(`分支好了，复制了 ${out.copied} 条历史，原线程不动。`);
+                            onOpenRoom({ id: out.room.id, kind: "custom", title: out.room.title, members });
+                          } catch (e) {
+                            setSendError(`分支没成：${e instanceof Error ? e.message : "服务异常"}`);
+                          }
+                        })()}
+                        className="mt-1 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3.5 text-[13px] font-medium text-[var(--dim)]">
+                        从这里分支
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
             );
-          })
+          })}
+          </>
         )}
+        {editDraft && (
+          <section aria-label="改未送达消息" className="grp mt-4 px-4 py-3">
+            <p className="text-[15px] font-semibold text-[var(--text)]">改这条未送达消息</p>
+            <textarea aria-label="改后的消息" value={editDraft.text} rows={3} {...FIELDS.editRoomMessage.text}
+              onChange={(e) => setEditDraft({ ...editDraft, text: e.target.value })}
+              className="mt-2 w-full rounded-[16px] bg-[var(--surface-alt)] px-4 py-3 text-[15px] text-[var(--text)] outline-none" />
+            <div className="mt-2 flex gap-2">
+              <button type="button" aria-label="保存改后的消息"
+                onClick={() => void api.editRoomMessage({ id: editDraft.id, text: editDraft.text.trim() }).then(() => { setEditDraft(null); invalidate(); }).catch((e: unknown) => setSendError(e instanceof Error ? e.message : "改不下来。"))}
+                className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">保存</button>
+              <button type="button" aria-label="取消改消息" onClick={() => setEditDraft(null)}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">取消</button>
+            </div>
+          </section>
+        )}
+        {(() => {
+          void outboxTick;
+          const items = loadOutbox().filter((x) => x.roomId === roomRef.id);
+          if (items.length === 0) return null;
+          return (
+            <section aria-label="手机 outbox 没送到" className="grp mt-4 px-4 py-3">
+              <p className="text-[15px] font-semibold text-[var(--text)]">没送到（Not sent）{items.length} 条</p>
+              <p className="text-[13px] leading-5 text-[var(--dim)]">离线落盘在手机里，串行发送、幂等 id，恢复后只到一次。送到未确认（Not confirmed）是气泡下的「送到未确认」，两态分清。</p>
+              {items.map((x) => (
+                <div key={x.id} className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 text-[14px] leading-5 text-[var(--text)]">{x.text.slice(0, 120)}</span>
+                  <button type="button" aria-label="重送这条没送到的消息"
+                    onClick={() => void (async () => {
+                      try {
+                        await api.sendRoomMessage({ id: x.id, roomId: x.roomId, kind: x.kind, title: x.title, members: x.members, text: x.text, mentions: x.mentions, replyMode: x.replyMode });
+                        saveOutbox(loadOutbox().filter((y) => y.id !== x.id));
+                        setOutboxTick((v) => v + 1); invalidate();
+                      } catch (e) { setSendError(`重送还没成：${e instanceof Error ? e.message : "服务异常"}。还在 outbox 里。`); }
+                    })()}
+                    className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">重送</button>
+                  <button type="button" aria-label="改这条没送到的消息"
+                    onClick={() => { setText(x.text); saveOutbox(loadOutbox().filter((y) => y.id !== x.id)); setOutboxTick((v) => v + 1); composerRef.current?.focus(); }}
+                    className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">改</button>
+                  <button type="button" aria-label="撤这条没送到的消息"
+                    onClick={() => { saveOutbox(loadOutbox().filter((y) => y.id !== x.id)); setOutboxTick((v) => v + 1); }}
+                    className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--red)]">撤</button>
+                </div>
+              ))}
+            </section>
+          );
+        })()}
         {queueEntries
           .filter((e) => !e.roomMessageId)
           .map((e) => (
@@ -6837,9 +7167,9 @@ function QueueStrip() {
       >
         <span className="shrink-0 text-[14px] font-semibold text-[var(--text)]">消息队列</span>
         <span className="one-line min-w-0 flex-1 text-[13px] tabular-nums text-[var(--dim)]">
-          已入队 {queueQ.data?.queued ?? 0} · 已投递 {queueQ.data?.delivered ?? 0}
+          在跑 {queueQ.data?.running ?? 0} · 排队中 {queueQ.data?.queued ?? 0} · 已暂停 {queueQ.data?.paused ?? 0}
           {(queueQ.data?.failed ?? 0) > 0 ? ` · 失败 ${queueQ.data?.failed}` : ""}
-          {head ? ` · ${head.from} → ${head.to}「${head.text}」${head.status === "delivered" ? "已投递" : head.status === "failed" ? "投递失败" : "已入队"}` : ""}
+          {head ? ` · ${head.from} → ${head.to}「${head.text}」${head.status === "delivered" ? "已投递" : head.status === "failed" ? "待核对" : head.status === "paused" ? "已暂停" : head.status === "cancelled" ? "已取消" : "排队中"}` : ""}
         </span>
         <span aria-hidden="true" className={`chevron shrink-0 text-[var(--faint)] ${open ? "open" : ""}`}>▾</span>
       </button>
@@ -6859,7 +7189,7 @@ function QueueStrip() {
                     : "bg-[var(--accent)] text-[var(--on-accent)]"
               }`}
             >
-              {e.status === "delivered" ? "已投递" : e.status === "failed" ? "投递失败" : "已入队"}
+              {e.status === "delivered" ? "已投递" : e.status === "failed" ? "待核对" : e.status === "paused" ? "已暂停" : e.status === "cancelled" ? "已取消" : "排队中"}
             </span>
             {(e.status === "failed" ||
               (e.status === "queued" && waitedLong(e.updatedAt))) && (
@@ -6946,7 +7276,7 @@ function ChatHome({
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
   const done = snap.tasks.filter((t) => t.status === "DONE").length;
   const latest = snap.messages
-    .filter((m) => !m.taskId.startsWith("inbox:") && m.from !== "绽")
+    .filter((m) => !m.taskId.startsWith("inbox:") && m.from !== "我")
     .slice(0, 8);
   // Two plain lines only: progress, then what needs her / what's moving.
   // Every count here is the same source the lists below use.
@@ -7396,14 +7726,14 @@ function ChatHome({
 }
 
 
-// 待我定共用口径：infra 里等绽定且还没定的待办数。
+// 待我定共用口径：infra 里等拍板且还没定的待办数。
 function infraWaiting(snap: Snapshot, hidden: ReadonlySet<string>): number {
   return snap.infra.todos.filter(
-    (t) => t.dispatchTo === "等绽定" && !hidden.has(infraDecisionKey(t.title)),
+    (t) => t.dispatchTo === "等拍板" && !hidden.has(infraDecisionKey(t.title)),
   ).length;
 }
 
-// 待我定全站同一口径：任务拍板 + 等绽定待办 + 额度告警 + Orca 决策门，
+// 待我定全站同一口径：任务拍板 + 等拍板待办 + 额度告警 + Orca 决策门，
 // 已定的全部扣掉。底栏/侧栏角标、待我定页首句、任务页汇总都用这个数，
 // 选一张少一张。
 function waitingDecisionCount(
@@ -7420,7 +7750,8 @@ function waitingDecisionCount(
     snap.orca.gates.filter(
       (g) => g.status !== "resolved" && !orcaGateDecided(g, hidden),
     ).length +
-    snap.sessionsLive.waitingForYou.length
+    snap.sessionsLive.waitingForYou.filter((w) => !hidden.has(`approval:${w.id}`)).length +
+    snap.contextLive.approvals.filter((a) => contextApprovalPending(a)).length
   );
 }
 
@@ -7449,7 +7780,7 @@ function InfraFresh({ snap }: { snap: Snapshot }) {
 }
 
 // 任务页：待办像项目群里的一条条消息，带负责人和派活模型，
-// 免费可派明标，等绽定的不自动派。
+// 免费可派明标，等拍板的不自动派。
 function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision: () => void }) {
   const { hidden: decidedHidden, decided } = useDecisionsCtx();
   const todos = snap.infra.todos;
@@ -7468,7 +7799,7 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
                   免费可派
                 </span>
               )}
-              {t.dispatchTo === "等绽定" &&
+              {t.dispatchTo === "等拍板" &&
                 (decidedHidden.has(infraDecisionKey(t.title)) ? (
                   <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent)]">
                     已定：{decided.get(infraDecisionKey(t.title))?.option ?? ""}
@@ -7494,7 +7825,7 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
                 没派更贵的：{t.filtered.join("、")}
               </p>
             )}
-            {t.dispatchTo === "等绽定" &&
+            {t.dispatchTo === "等拍板" &&
               !decidedHidden.has(infraDecisionKey(t.title)) && (
               <button
                 type="button"
@@ -7517,13 +7848,13 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
   );
 }
 
-// 待我定：等绽定的待办一条会话只问一个决定。选择服务端落盘
+// 待我定：等拍板的待办一条会话只问一个决定。选择服务端落盘
 // （key = infra:标题），选完卡消失，回来/刷新/刷快照都不复活。
 function InfraDecisionCard({ snap }: { snap: Snapshot }) {
   const { cardHidden } = useDecisionsCtx();
   const waiting = snap.infra.todos.filter(
     (t) =>
-      t.dispatchTo === "等绽定" && !cardHidden.has(infraDecisionKey(t.title)),
+      t.dispatchTo === "等拍板" && !cardHidden.has(infraDecisionKey(t.title)),
   );
   if (waiting.length === 0) return null;
   return (
@@ -7706,7 +8037,24 @@ function MobileDecision({
           : "没有等你定的事"}
         {unreplied > 0 ? ` · ${unreplied} 条等回复` : ""}
       </p>
-      <SessionsWaitingCard snap={snap} />
+      <ContextApprovalCards snap={snap} />
+      <ApprovalCards snap={snap} chiefCn={chiefName} />
+      <OverLimitCards />
+      {stuck.length > 0 && (
+        <section aria-label="卡住失败深链" className="grp px-4 py-3.5">
+          <h3 className="text-[17px] font-bold text-[var(--text)]">卡住/失败的活</h3>
+          <p className="mt-0.5 text-[13px] text-[var(--dim)]">点一条去任务页处置区原位，统筹或负责人也能直接控制。</p>
+          <div className="grp-divide mt-1">
+            {stuck.slice(0, 10).map((t) => (
+              <button key={t.id} type="button" onClick={() => onOpenTask(t)}
+                className="flex min-h-[48px] w-full items-center gap-2 py-2 text-left text-[14px] text-[var(--text)]">
+                <span className="min-w-0 flex-1">{plainTaskTitle(t)}</span>
+                <span className="shrink-0 text-[13px] text-[var(--dim)]">{STATUS_LABEL[t.status]} · 去处置</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       <InfraDecisionCard snap={snap} />
       <QuotaAlertCards snap={snap} />
       {orcaGates.map((g) => (
@@ -7917,6 +8265,7 @@ function MobileTaskCard({
 
 function MobileTasks({
   snap,
+  bots,
   chiefName,
   onOpenTask,
   onTalkTask,
@@ -7928,6 +8277,7 @@ function MobileTasks({
   onQuickAsk,
 }: {
   snap: Snapshot;
+  bots: Bot[];
   chiefName: string;
   onOpenTask: (t: Task) => void;
   onTalkTask: (t: Task) => void;
@@ -7946,7 +8296,7 @@ function MobileTasks({
   const [query, setQuery] = useState("");
   const [caps, setCaps] = useState<Record<string, number>>({});
   const bucketOf = (t: Task): TaskBucket => {
-    if (t.status === "待绽定" && !decidedHidden.has(t.id)) return "gate";
+    if (t.status === "待拍板" && !decidedHidden.has(t.id)) return "gate";
     const g = taskGroup(t, now);
     if (g === "done") return "done";
     if (g === "verify") return "verify";
@@ -7984,14 +8334,18 @@ function MobileTasks({
   return (
     <div>
       <p className="page-lede pb-3">
-        做完 {countOf("done")}/{snap.tasks.length}
+        共 {snap.tasks.length} 件 · 做完 {countOf("done")} 件
         {waiting > 0 ? ` · ${waiting} 等你定` : ""}
         {countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}
       </p>
+      <DispositionCards snap={snap} bots={bots} chiefCn={displayName(chiefName)} />
       <div className="pb-3">
         <OrcaStatusCard snap={snap} />
       </div>
       <InfraTodoSection snap={snap} onGoDecision={onGoDecision} />
+      <section aria-label="任务树" className="grp mb-3 px-2 py-2.5">
+        <TaskTree snap={snap} onOpenTask={onOpenTask} />
+      </section>
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
         <input
           type="search"
@@ -8044,7 +8398,7 @@ function MobileTasks({
             onWriteOwn={onWriteOwn}
             onOpenTask={onOpenTask}
           />
-          <BrowserTaskCard onAsk={onQuickAsk} />
+          <BrowserTaskCard snap={snap} onAsk={onQuickAsk} />
           </div>
         </details>
         {visibleGroups.map((g) => {
@@ -8112,6 +8466,7 @@ function MobileAgents({
   dataMs,
   now,
   onSingle,
+  onProfile,
   onOpenRoom,
   onOpenHonors,
 }: {
@@ -8126,10 +8481,12 @@ function MobileAgents({
   dataMs: number | null;
   now: number;
   onSingle: (bot: Bot) => void;
+  onProfile: (bot: Bot) => void;
   onOpenRoom: (room: RoomRef) => void;
   onOpenHonors: () => void;
 }) {
   const { displayName } = usePrefsCtx();
+  void onSingle;
   const [query, setQuery] = useState("");
   const [onlyRunning, setOnlyRunning] = useState(false);
   const [showAllStuck, setShowAllStuck] = useState(false);
@@ -8137,6 +8494,9 @@ function MobileAgents({
   // 有活动 = 在干；10–30 分钟 = 可能卡住；超 30 分钟/没记录 = 已停，
   // 不算在干。等验收 = VERIFYING 任务件数。
   const runningBots = bots.filter((b) => b.running);
+  // 首屏在干以实时会话为准（sessions-live 30 秒一更）；名册口径只作补充，
+  // 不再让历史名册的「0 人在干」盖住真正在干的会话。
+  const liveRunning = snap.sessionsLive.counts.running;
   const stuckBots = bots
     .filter((b) => b.stale)
     .sort((a, b) => (parseTime(a.last) ?? 0) - (parseTime(b.last) ?? 0));
@@ -8166,8 +8526,8 @@ function MobileAgents({
       <button
         key={b.name}
         type="button"
-        aria-label={`跟${displayName(b.name)}单聊`}
-        onClick={() => onSingle(b)}
+        aria-label={`看${displayName(b.name)}的档案`}
+        onClick={() => onProfile(b)}
         className="flex min-h-[72px] w-full items-center gap-4 rounded-[24px] px-3 py-3.5 text-left hover:bg-[var(--surface-alt)]"
       >
         <Avatar name={b.name} running={b.running} chief={b.name === chief?.name} size={56} />
@@ -8201,16 +8561,20 @@ function MobileAgents({
   return (
     <div>
       <div className="mb-3 space-y-3">
+        <ContextPolicyCard snap={snap} />
         <SessionsLiveCard snap={snap} />
+        <ContextLogCard snap={snap} />
+        <QueueBoard bots={bots} />
+        <AgentMsgSection bots={bots} />
         <OrcaStatusCard snap={snap} />
       </div>
       {/* 首屏先给结论：几人在干、几人可能卡住、几人等验收；
           可能卡住的人紧跟置顶，一行一人，标最后活动时间。 */}
       <section aria-label="谁在干汇总" className="grp mb-3 px-4 py-3.5">
         <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
-          {runningBots.length} 人在干
+          {liveRunning} 个会话在干
+          {runningBots.length > 0 ? ` · ${runningBots.length} 个名册在干` : ""}
           {stuckBots.length > 0 ? ` · ${stuckBots.length} 人可能卡住` : ""}
-          {stoppedBots.length > 0 ? ` · ${stoppedBots.length} 人已停` : ""}
           {verifyingTasks.length > 0 ? ` · ${verifyingTasks.length} 件等验收` : ""}
         </p>
         <p
@@ -8229,8 +8593,8 @@ function MobileAgents({
                 <button
                   key={b.name}
                   type="button"
-                  aria-label={`跟${displayName(b.name)}单聊，他可能卡住了`}
-                  onClick={() => onSingle(b)}
+                  aria-label={`看${displayName(b.name)}的档案，他可能卡住了`}
+                  onClick={() => onProfile(b)}
                   className="flex min-h-[56px] w-full items-center gap-3 py-2 text-left"
                 >
                   <Avatar
@@ -8374,7 +8738,7 @@ function MobileAgents({
 //   交付：每件做完（他负责）+30；已交、等验收 +10
 //   质量：每件他验收且已做完 +15，最多算 90（总指挥验收几十件不爆表）
 //   贡献：想法路线记录每条 +1，最多算 120（防刷屏，交付才是大头）
-// 亲授分：绽亲手授勋章/加分/扣分，存服务端、带理由、可查可撤销。
+// 亲授分：我亲手授勋章/加分/扣分，存服务端、带理由、可查可撤销。
 // 总分 = 基础分 + 亲授分；等级随总分升降，扣分只降分降级，不羞辱。
 type Award = ApiResponse<typeof api, "getAwards">["awards"][number];
 
@@ -9708,11 +10072,23 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
     draft ??
     saved?.draft ??
     `@机器人 现在什么情况？做完几件、谁在干活、有没有等我定的？`;
+  const bound = saved?.status === "bound";
+  const send = useMutation({
+    mutationFn: () => api.feishuSend({ text: draftText.trim() }),
+    onSuccess: (r) => {
+      setError("");
+      setNotice(r.message);
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(e instanceof Error ? e.message : "飞书没发出去。");
+    },
+  });
   const save = useMutation({
     mutationFn: () =>
       api.saveFeishu({ groupName: group.trim(), responderCn, draft: draftText }),
     onSuccess: () => {
-      setNotice("存好了。还没绑定，绑好之前不会往飞书发任何东西。");
+      setNotice(bound ? "存好了。" : "存好了。还没绑定，绑好之前不会往飞书发任何东西。");
       queryClient.invalidateQueries({ queryKey: ["feishu"] });
     },
     onError: (e) => setError(e instanceof Error ? e.message : "没存上，再试一次。"),
@@ -9730,21 +10106,31 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
       <section aria-label="飞书绑定状态" className="rounded-[24px] bg-[var(--surface)] px-5 py-4 ring-1 ring-[var(--accent)]">
         <p className="flex flex-wrap items-center gap-2">
           <span className="text-[17px] font-semibold text-[var(--text)]">飞书群提问</span>
-          <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-0.5 text-[13px] font-semibold text-[var(--amber)]">
-            未绑定
+          <span className={`rounded-full px-2.5 py-0.5 text-[13px] font-semibold ${
+            bound ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--amber)]"
+          }`}>
+            {feishuQ.isPending ? "查绑定中" : bound ? "已绑定" : "未绑定"}
           </span>
         </p>
         <p className="mt-1.5 text-[15px] leading-6 text-[var(--dim)]">
-          还没连通，不假装已绑定。绑好以后：在飞书群里 @机器人 提问，回复会引用原消息，进度用流式卡片展开；没卡片权限时发最终文字。设计借鉴 CrewVela（MIT）。
+          {bound
+            ? "凭据齐了，可以往飞书群发消息。群里提问进现有消息队列，由负责回复的人答，回复回飞书；断网恢复只到一次，不重复。"
+            : "还没连通，不假装已绑定。只接飞书一条通道，不扩其他聊天软件。凭据齐不齐只显状态，绝不显值。"}
         </p>
+        {!feishuQ.isPending && (
+          <p className="mt-1 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+            应用编号 {saved?.hasAppId ? "已注入" : "未注入"} · 应用密钥 {saved?.hasAppSecret ? "已注入" : "未注入"} · 群编号 {saved?.hasChatId ? "已注入" : "未注入"}
+          </p>
+        )}
       </section>
       <section aria-label="绑定步骤" className="rounded-[24px] bg-[var(--surface)] px-5 py-4">
         <p className="text-[16px] font-semibold text-[var(--text)]">绑定步骤</p>
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-[15px] leading-6 text-[var(--dim)]">
-          <li>在飞书开放平台建一个企业自建应用，开启机器人能力，拿到应用凭证（凭证只存安全保管，不写进页面）。</li>
-          <li>把机器人拉进要提问的飞书群，群名填到下面。</li>
-          <li>在群里 @机器人 提问；负责回复的人在下面选好（按中文名）。</li>
-          <li>回复引用原消息；有卡片权限时流式展开进度，没有就发最终文字。</li>
+          <li>在飞书开放平台建一个企业自建应用，开启机器人能力，拿到应用编号和密钥。</li>
+          <li>把机器人拉进要提问的飞书群，取到群编号；群名填到下面。</li>
+          <li>三样凭据存安全保管，由宿主注入环境（FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_CHAT_ID），不写进文件和页面。</li>
+          <li>事件订阅二选一：长连接常驻进程，或公网回调转发进控制台消息队列。收到的提问进现有队列状态机，不另建一套待我定。</li>
+          <li>负责回复的人在下面选好（按中文名）；绑好后这里能直接发测试消息到群里。</li>
         </ol>
       </section>
       <section aria-label="飞书预留设置" className="rounded-[24px] bg-[var(--surface)] px-5 py-4">
@@ -9789,7 +10175,18 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
             className="mt-1 w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none"
           />
         </label>
-        <div className="mt-3 flex gap-1.5">
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {bound && (
+            <button
+              type="button"
+              aria-label="把草稿发到飞书群"
+              disabled={send.isPending || !draftText.trim()}
+              onClick={() => send.mutate()}
+              className="flex min-h-[56px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              发到飞书群
+            </button>
+          )}
           <button
             type="button"
             aria-label="复制测试提问"
@@ -9843,9 +10240,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Muse Spark",
     effort: "思考未记录",
     who: "小总（总指挥）",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "在用 · 总指挥调度、派活、汇总",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "订阅内额度还没接入自动刷新",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9853,14 +10250,14 @@ const PLATFORMS: PlatformInfo[] = [
   },
   {
     name: "Codex CLI",
-    tier: "高端（6.2 Terra 中端）",
-    model: "GPT Plus · 6.3 Astra 优先，6.2 Terra 少用",
+    tier: "高端",
+    model: "示例高端模型",
     effort: "思考按额度压低",
     who: "按需派 GPT 的活（名单里对上的人列在下面）",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "示例壳未接订阅账号",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
-    costUsed: "今日消耗未记录",
+    costNote: "Plus 剩余额度百分比未记录",
+    costUsed: "近 24 小时消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
     costBarLabel: "额度待接入",
@@ -9868,26 +10265,26 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Claude Code",
     tier: "高端",
-    model: "Sonnet 5 主力",
+    model: "示例主力模型（经示例中转站）",
     effort: "思考未记录",
     who: "审美与提示词把关（名单里对上的人列在下面）",
-    status: "示例状态（接真数据后换成真实状态）",
-    costBig: "未记录",
-    costNote: "占位壳未接额度数据",
-    costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    status: "在用 · 审美把关、提示词、EGI",
+    costBig: "未接",
+    costNote: "示例壳未接费用真账，余额不显示",
+    costUsed: "示例数据，未接费用真账",
+    costUpdated: "示例未接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "总量未记录，进度待接入 · 红线：最多可用 60%",
   },
   {
     name: "OpenCode",
     tier: "中端/有限（DeepSeek 中端，免费小模型有限）",
-    model: "Go 订阅 + 免费模型（DeepSeek V4.1 Flash / SubQ Savant 1.4 Free / Muse Ember 1.1 Free 等）",
+    model: "示例订阅 + 免费模型（未接）",
     effort: "思考未记录",
     who: "免费模型小弟（名单里对上的人列在下面）",
-    status: "示例状态（接真数据后换成真实状态）",
-    costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    status: "在用 · 免费共用每日额度，Go 共用池按 5 小时 / 周 / 月窗口",
+    costBig: "未公布",
+    costNote: "免费共用每日额度数量官方未公布；Go 共用池 5 小时 / 周 / 月窗口",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9896,12 +10293,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "DeepSeek",
     tier: "中端",
-    model: "DeepSeek V4.1 Flash（经 OpenCode）",
+    model: "示例免费模型（未接）",
     effort: "思考未记录",
     who: "暂无固定执行者 · 控制台聊天改造按需调用",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "在用 · 经 OpenCode 免费额度",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "跟 OpenCode 免费共用每日额度，单独剩多少未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9913,9 +10310,9 @@ const PLATFORMS: PlatformInfo[] = [
     model: "Qwen / DeepSeek / GLM / Kimi 等常规模型，扣 Credits",
     effort: "思考未记录",
     who: "暂无固定执行者 · 杂活按需调用（免费额度）",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "在用 · 免费额度自己看着用",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "Credits 剩余未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9926,10 +10323,10 @@ const PLATFORMS: PlatformInfo[] = [
     tier: "中端（常规模型；Flash 轻量档有限）",
     model: "Qwen / DeepSeek / GLM / Kimi 等常规模型，扣 Credits",
     effort: "思考未记录",
-    who: "暂无固定执行者 · 杂活按需调用（CN 账号）",
-    status: "示例状态（接真数据后换成真实状态）",
+    who: "暂无固定执行者 · 示例未接",
+    status: "示例壳未接账号",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "Credits 剩余未记录（示例未接）",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9940,10 +10337,10 @@ const PLATFORMS: PlatformInfo[] = [
     tier: "中端",
     model: "GLM",
     effort: "思考未记录",
-    who: "暂无固定执行者 · 7 天体验中，按需调用",
-    status: "示例状态（接真数据后换成真实状态）",
+    who: "暂无固定执行者 · 示例未接",
+    status: "示例壳未接",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "剩余额度未记录（示例未接）",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9952,12 +10349,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "MiniMax Code",
     tier: "中端",
-    model: "MiniMax-M4",
+    model: "示例订阅模型（未接）",
     effort: "思考未记录",
     who: "暂无固定执行者 · 复核与杂活按需调用",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "示例壳未接订阅账号",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "订阅内具体剩余额度未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9966,12 +10363,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "GLM API",
     tier: "中端",
-    model: "glm-5.3",
+    model: "示例模型直连（未接）",
     effort: "思考未记录",
     who: "按需直连调用（名单里对上的人列在下面）",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "示例壳未接，密钥不在公开壳里",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "订阅内具体剩余额度未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9980,12 +10377,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Gemini CLI",
     tier: "中端",
-    model: "Gemini",
+    model: "示例模型（未接）",
     effort: "思考 high，不用 ultra",
     who: "暂无固定执行者 · 搜索与杂活按需调用",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "示例壳未接额度",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "示例壳未接，额度未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -9994,12 +10391,12 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Today",
     tier: "高端",
-    model: "Kimi K3.1 Pro",
+    model: "示例网页模型（未接）",
     effort: "思考未记录",
     who: "暂无固定执行者 · 遇到难题时按需调用",
-    status: "示例状态（接真数据后换成真实状态）",
+    status: "示例壳未接网页会话",
     costBig: "未记录",
-    costNote: "占位壳未接额度数据",
+    costNote: "免费额度剩多少未记录",
     costUsed: "今日消耗未记录",
     costUpdated: "待接入自动刷新",
     costBarPct: null,
@@ -10011,13 +10408,13 @@ const PLATFORMS: PlatformInfo[] = [
     model: "编排层本身免费，成本在 Agent 额度",
     effort: "不适用（编排层）",
     who: "六条线路的执行层",
-    status: "示例状态（接真数据后换成真实状态）",
-    costBig: "未记录",
-    costNote: "占位壳未接额度数据",
-    costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    status: "按需启停 · 闲时不开，不常驻吃内存",
+    costBig: "免费",
+    costNote: "编排层本身不花钱，花的钱算在各 Agent 平台额度里",
+    costUsed: "本身零消耗",
+    costUpdated: "不用刷新",
     costBarPct: 0,
-    costBarLabel: "额度待接入",
+    costBarLabel: "本身不占额度",
   },
 ];
 
@@ -10025,7 +10422,7 @@ const VISION_LINES: Record<
   string,
   { vision: string; stage: string; next: string; platform: string; sStage: string; sNext: string }
 > = {
-  zhongzhong: {
+  "demo-project": {
     vision: "通用开放世界小说运行时，模型原生表达、宿主退到不可见",
     stage: "测试站持续迭代，创角闭环与表达自主权在攻",
     sStage: "创角闭环在攻",
@@ -10082,7 +10479,7 @@ const VISION_LINES: Record<
 // Zoom controls live below the stage in normal flow — never overlaid,
 // never cut off.
 const VISION_LAYOUT: Record<string, { col: 0 | 1; row: 0 | 1 | 2 }> = {
-  zhongzhong: { col: 0, row: 0 },
+  "demo-project": { col: 0, row: 0 },
   egi: { col: 0, row: 1 },
   stream: { col: 0, row: 2 },
   k3: { col: 1, row: 0 },
@@ -10095,8 +10492,8 @@ const VISION_COL_X = [98, 292];
 const VISION_ROW_Y = [146, 294, 442];
 const VISION_DEPS: { from: string; to: string; label: string; lx: number; ly: number }[] = [
   { from: "k3", to: "egi", label: "内核供表达", lx: 195, ly: 220 },
-  { from: "egi", to: "zhongzhong", label: "表达进游戏", lx: 98, ly: 220 },
-  { from: "stream", to: "zhongzhong", label: "流式进游戏", lx: 195, ly: 368 },
+  { from: "egi", to: "demo-project", label: "表达进游戏", lx: 98, ly: 220 },
+  { from: "stream", to: "demo-project", label: "流式进游戏", lx: 195, ly: 368 },
   { from: "infra", to: "console", label: "数据供控制台", lx: 292, ly: 368 },
 ];
 
@@ -11033,7 +11430,7 @@ function CostOverview({ snap }: { snap: Snapshot }) {
           </p>
         </div>
         <div>
-          <p className="text-[13px] font-medium text-[var(--dim)]">中转余额</p>
+          <p className="text-[13px] font-medium text-[var(--dim)]">示例中转站 余额</p>
           <p className="text-[28px] font-bold leading-[36px] tabular-nums text-[var(--text)]">
             {usdText(c.balanceUsd)}
           </p>
@@ -11551,14 +11948,14 @@ function BudgetPanel({
   refreshing: boolean;
 }) {
   const { priceCapOutputUsdPerM, spendCapPct, compliant, banned } = snap.budget;
-  const balanceUsd = snap.costs.balanceUsd ?? snap.budget.balanceUsd;
-  const capUsd = balanceUsd !== null ? (balanceUsd * spendCapPct) / 100 : null;
+  const relayUsd = snap.costs.balanceUsd ?? snap.budget.relayUsd;
+  const capUsd = relayUsd !== null ? (relayUsd * spendCapPct) / 100 : null;
   return (
     <div>
       <CostsPanel snap={snap} history={history} onRefreshCosts={onRefreshCosts} refreshing={refreshing} />
       <h3 className="mt-7 px-1 sec-title">预算账本（同源）</h3>
       <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        <Plaque value={balanceUsd !== null ? `$${balanceUsd.toFixed(2)}` : "—"} label="中转余额" />
+        <Plaque value={relayUsd !== null ? `$${relayUsd.toFixed(2)}` : "—"} label="示例中转站 余额" />
         <Plaque
           value={`${spendCapPct}%`}
           label={capUsd !== null ? `可用上限 · $${capUsd.toFixed(2)}` : "可用上限"}
@@ -11859,6 +12256,9 @@ function buildBots(snap: Snapshot, routes: Routes | undefined, now: number): Bot
   const byName = new Map<string, Bot>();
   for (const fn of routes?.functions ?? []) {
     for (const a of fn.agents) {
+      // 纯历史 agent（7 天以上没活动/没记录）不进名册：治「87 人 0 人在干」
+      // 把历史累计人数当现有人数。feed 里真报到的工位下面还会补进来。
+      if (!a.last || now - (parseTime(a.last) ?? 0) > 7 * 24 * 60 * 60 * 1000) continue;
       byName.set(a.name, {
         name: a.name,
         seat: a.seat,
@@ -11928,8 +12328,7 @@ function buildBots(snap: Snapshot, routes: Routes | undefined, now: number): Bot
 }
 
 // ---------- 日志与索引 ----------
-// 示例快照（占位数据）：总索引 example/agents/INDEX.md，
-// 接真数据后换成宿主落盘的索引与日志。
+// 示例快照（公开壳占位）：总索引 example/INDEX.md + index.json 示例条目，日志本体 example/arch-log.json。
 // 页面只显汇总与日志条目；全量条目在文件里，这里不假装能打开本地文件，
 // 路径可复制，拿去 grep / 派活时贴给执行者。
 const ARCH_LOG_ENTRIES: {
@@ -11940,18 +12339,46 @@ const ARCH_LOG_ENTRIES: {
   owner: string;
 }[] = [
   {
-    date: "2026-01-01",
+    date: "2026-01-02",
     type: "制度变更",
-    title: "示例日志：三区/产物/日志总索引（占位数据，接真数据后替换）",
+    title: "示例总索引 INDEX.md+index.json（示例条目）",
     replaces: "各区自己翻目录找文件",
-    owner: "示例甲",
+    owner: "总控",
+  },
+  {
+    date: "2026-01-02",
+    type: "制度变更",
+    title: "示例：版本同步与旧架构归档",
+    replaces: "目录文件各写一份、旧知识留在现行文件",
+    owner: "总控",
+  },
+  {
+    date: "2026-01-02",
+    type: "架构归档",
+    title: "示例：旧版说明与旧部署规矩归档",
+    replaces: "示例旧目录与旧站点",
+    owner: "总控",
+  },
+  {
+    date: "2026-01-02",
+    type: "版本更新",
+    title: "示例：测试站新版与界面第一批",
+    replaces: "示例旧配置",
+    owner: "总控",
+  },
+  {
+    date: "2026-01-02",
+    type: "版本更新",
+    title: "示例：控制台界面重做与群聊",
+    replaces: "示例旧界面",
+    owner: "总控",
   },
   {
     date: "2026-01-01",
-    type: "版本更新",
-    title: "示例日志：控制台前端壳同步",
-    replaces: "旧版前端壳",
-    owner: "示例乙",
+    type: "架构归档",
+    title: "示例：固定组件取消",
+    replaces: "示例旧套路",
+    owner: "我",
   },
 ];
 
@@ -11963,27 +12390,31 @@ const ARCH_LOG_TYPE_COLOR: Record<string, string> = {
 };
 
 const INDEX_ZONES = [
-  { name: "单独工作区 · 示例甲", path: "example/agents/a/", count: 12 },
-  { name: "单独工作区 · 示例乙", path: "example/agents/b/", count: 8 },
+  { name: "单独工作区 · 示例甲", path: "example/agents/jia/", count: 12 },
+  { name: "单独工作区 · 示例乙", path: "example/agents/yi/", count: 8 },
   { name: "共同工作区", path: "example/agents/shared/", count: 5 },
   { name: "三区入口", path: "example/agents/", count: 3 },
 ];
 const INDEX_KINDS = [
   { name: "任务书", count: 10 },
-  { name: "报告", count: 8 },
+  { name: "报告", count: 7 },
   { name: "日志", count: 4 },
   { name: "守则/现行", count: 3 },
   { name: "其他", count: 2 },
-  { name: "产物", count: 1 },
+  { name: "产物", count: 2 },
 ];
-// 索引里点名的入口与共同文件（示例）。
+// 索引里点名的入口与共同文件（示例索引名；全量条目在 index.json）。
 const INDEX_NAMED = [
   { name: "INDEX.md 总索引（人读）", path: "example/agents/INDEX.md", zone: "三区入口" },
-  { name: "index.json 总索引（机器读）", path: "example/agents/index.json", zone: "三区入口" },
+  { name: "index.json 总索引（机器读，示例）", path: "example/agents/index.json", zone: "三区入口" },
+  { name: "build-index.py 索引生成器（重跑更新）", path: "example/agents/build-index.py", zone: "三区入口" },
   { name: "README.md 三区说明", path: "example/agents/README.md", zone: "三区入口" },
+  { name: "BASIC-INFO.md", path: "example/agents/BASIC-INFO.md", zone: "三区入口" },
   { name: "COMMON-RULES.md 共同守则", path: "example/agents/shared/COMMON-RULES.md", zone: "共同工作区" },
-  { name: "CURRENT.md 现行快照", path: "example/agents/shared/CURRENT.md", zone: "共同工作区" },
+  { name: "CURRENT.md 现行快照（示例）", path: "example/agents/shared/CURRENT.md", zone: "共同工作区" },
   { name: "ARCH-LOG.md 架构日志（人读）", path: "example/agents/shared/ARCH-LOG.md", zone: "共同工作区" },
+  { name: "arch-log.json 架构日志（机器读）", path: "example/agents/shared/arch-log.json", zone: "共同工作区" },
+  { name: "产物区登记 INDEX.md", path: "example/agents/shared/artifacts/INDEX.md", zone: "共同工作区 · 产物" },
 ];
 
 function CopyPathRow({ path, label }: { path: string; label?: string }) {
@@ -12050,7 +12481,7 @@ function ArchLogPanel() {
   const kindHits = q
     ? INDEX_KINDS.filter((k) => k.name.toLowerCase().includes(q))
     : [];
-  const total = INDEX_ZONES.reduce((a, z) => a + z.count, 0);
+  const total = 28;
   return (
     <div className="space-y-7">
       {/* 现行版本卡 */}
@@ -12059,10 +12490,10 @@ function ArchLogPanel() {
           现行版本 · 派活前先读这页对齐
         </p>
         <p className="mt-1 text-[28px] font-bold leading-9 tracking-tight text-[var(--text)]">
-          示例版本 <span className="text-[20px] font-semibold">占位</span>
+          示例版 <span className="text-[20px] font-semibold">示例</span>
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          占位壳的示例版本。旧架构和旧规矩不在现行文件里，往下翻日志归档。
+          测试站现行版。旧架构和旧规矩不在现行文件里，往下翻日志归档。
         </p>
         <ol className="mt-4 space-y-2.5">
           {[
@@ -12096,16 +12527,16 @@ function ArchLogPanel() {
             总索引
           </h3>
           <p className="text-[15px] text-[var(--dim)]">
-            示例 <span className="font-semibold text-[var(--text)]">{total}</span>{" "}
-            条 · 占位数据
+            示例全量 <span className="font-semibold text-[var(--text)]">28</span>{" "}
+            条 · 示例生成时间
           </p>
         </div>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           取东西先查索引，不用各区翻目录。人读 INDEX.md，机器读
-          index.json；文件有增减重跑索引生成器更新。这里是占位示例。
+          index.json；文件有增减重跑索引生成器更新。日志标题条数和实际对不上时进待我定（示例）。
         </p>
         <div className="mt-2">
-          <FreshLine iso="" label="索引生成时间" />
+          <FreshLine iso="" label="索引生成时间（示例未接）" />
         </div>
         <div className="mt-4 space-y-3">
           {INDEX_ZONES.map((z) => (
@@ -12148,7 +12579,7 @@ function ArchLogPanel() {
           <CopyPathRow path="example/agents/INDEX.md" label="总索引 · 人读" />
           <CopyPathRow
             path="example/agents/index.json"
-            label="总索引 · 机器读"
+            label="总索引 · 机器读（示例全量）"
           />
           <CopyPathRow
             path="example/agents/build-index.py"
@@ -12332,7 +12763,7 @@ function ArchLogPanel() {
           </div>
         )}
         <p className="px-1 pt-4 text-[13px] leading-5 text-[var(--dim)]">
-          日志更新到 2026-12-14。版本再更新时先改现行快照，旧内容移进这本日志。
+          日志为示例条目。版本再更新时先改现行快照，旧内容移进这本日志。
         </p>
       </section>
     </div>
@@ -12413,7 +12844,7 @@ function ProactiveCard({
     ...infra.todos
       .filter(
         (t) =>
-          t.dispatchTo === "等绽定" &&
+          t.dispatchTo === "等拍板" &&
           !decidedHidden.has(infraDecisionKey(t.title)),
       )
       .map((t) => ({
@@ -12675,7 +13106,7 @@ function QuotaAlertItem({
   );
 }
 
-// 索引条数对不上提醒（示例），进待我定。选择同样
+// 索引条数对不上提醒（示例条数对不上），进待我定。选择同样
 // 服务端落盘，选完消失不复活。
 function IndexReminderCard() {
   const { hidden, justDecided, decide, undo } = useDecisionsCtx();
@@ -12684,7 +13115,7 @@ function IndexReminderCard() {
   const [error, setError] = useState("");
   const chosen = justDecided[INDEX_DECISION_KEY] ?? "";
   if (!chosen && hidden.has(INDEX_DECISION_KEY)) return null;
-  const options = ["让总指挥把日志标题改对", "先放着，下次重跑索引再说"];
+  const options = ["让总指挥把日志标题条数改对", "先放着，下次重跑索引再说"];
   const send = async () => {
     if (!picked || sending || chosen) return;
     setSending(true);
@@ -12709,10 +13140,10 @@ function IndexReminderCard() {
       <h2 className="px-1 sec-title">有个小对不上</h2>
       <div className="grp px-5 py-4">
         <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
-          日志标题条数和总索引实际条数对不上（示例）
+          日志标题条数与总索引对不上（示例）
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          总索引和架构日志标题写的条数不一致（占位示例）。你定改不改：
+          总索引为示例数据；架构日志标题还写着旧条数。你定改不改：
         </p>
         {chosen ? (
           <DecidedRow
@@ -12782,8 +13213,8 @@ function RouteLine({ snap, t }: { snap: Snapshot; t: Task }) {
       </p>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
         建议回退链（按规矩算，不是已经派了）：免费模型小弟 → 订阅快档 →
-        最强模型定架构。被滤掉的：输出价超过 $3.5/百万的模型、谷歌反重力；
-        预算上限是所有钱最多用 60%，Claude Code 单日上限 $3。
+        最强模型定架构。被滤掉的：输出价超示例上限的模型；
+        预算上限按示例规矩（未接费用真账）。
       </p>
     </div>
   );
@@ -12791,7 +13222,7 @@ function RouteLine({ snap, t }: { snap: Snapshot; t: Task }) {
 
 // 浏览器任务卡（browser-use 式一步一行）：事件源还没接上，明标不编步骤；
 // 撞验证的两个选项可以直接发给总指挥。
-function BrowserTaskCard({ onAsk }: { onAsk: (text: string) => void }) {
+function BrowserTaskCard({ snap, onAsk }: { snap: Snapshot; onAsk: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <section aria-label="浏览器任务" className="rounded-[24px] bg-[var(--surface)] px-5 py-1">
@@ -12807,7 +13238,9 @@ function BrowserTaskCard({ onAsk }: { onAsk: (text: string) => void }) {
             浏览器任务
           </span>
           <span className="one-line block text-[13px] leading-5 text-[var(--dim)]">
-            步骤事件源还没接上，不编步骤
+            {snap.browserEvents.length > 0
+              ? `已收到 ${snap.browserEvents.length} 条真步骤事件`
+              : "步骤事件源还没接上，不编步骤"}
           </span>
         </span>
         <span
@@ -12819,10 +13252,23 @@ function BrowserTaskCard({ onAsk }: { onAsk: (text: string) => void }) {
       </button>
       {open && (
         <div className="obs-item space-y-2.5 border-t border-[var(--border)] pb-4 pt-3">
-          <p className="text-[15px] leading-6 text-[var(--dim)]">
-            浏览器任务的每一步（打开页面、填表、撞验证、等你接管）还没接到控制台，
-            所以这里不显示假步骤。接通后一步一行：完成 / 超时 / 等你接管。
-          </p>
+          {snap.browserEvents.length === 0 ? (
+            <p className="text-[15px] leading-6 text-[var(--dim)]">
+              浏览器任务的每一步（打开页面、填表、撞验证、等你接管）还没接到控制台，
+              所以这里不显示假步骤。真跑的执行者每步落一条事件后，这里一步一行。
+            </p>
+          ) : (
+            <ul className="space-y-1">
+              {snap.browserEvents.slice(-12).map((e) => (
+                <li key={e.id || `${e.ts}-${e.step}`} className="flex flex-wrap gap-x-2 text-[14px] leading-6 text-[var(--dim)]">
+                  <span className="tabular-nums text-[var(--faint)]">{e.ts ? listTimeLabel(e.ts) : ""}</span>
+                  <span className="min-w-0 flex-1 text-[var(--text)]">{e.step}</span>
+                  <span>{e.state === "waiting_user" ? "等你接管" : e.state === "done" ? "完成" : e.state === "timeout" ? "超时" : e.state === "failed" ? "失败" : e.state === "running" ? "正在做" : e.state}</span>
+                  {e.url && <span className="w-full break-all text-[13px]">{e.title ? `${e.title} · ` : ""}{e.url}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="text-[15px] leading-6 text-[var(--dim)]">
             撞到人机验证时记住：换一个 IP 再试，机房 IP 必撞验证。
           </p>
@@ -12986,14 +13432,14 @@ function TaskDag({
       ))}
       {sel && (
         <div className="obs-item space-y-3">
-          {missingDeps.length > 0 && sel.status !== "待绽定" && (
+          {missingDeps.length > 0 && sel.status !== "待拍板" && (
             <p className="grp px-5 py-4 text-[15px] leading-6 text-[var(--text)]">
               「{plainTaskTitle(sel)}」等汇合，还差{" "}
               {missingDeps.map((d) => `「${plainTaskTitle(d)}」`).join("、")}
               这{missingDeps.length}条线做完才能往下走。等汇合不算卡住。
             </p>
           )}
-          {sel.status === "待绽定" && !cardHidden.has(sel.id) && (
+          {sel.status === "待拍板" && !cardHidden.has(sel.id) && (
             <DecisionOptionCard
               t={sel}
               now={now}
@@ -13004,7 +13450,7 @@ function TaskDag({
               onOpen={onOpenTask}
             />
           )}
-          {sel.status === "待绽定" && cardHidden.has(sel.id) && (
+          {sel.status === "待拍板" && cardHidden.has(sel.id) && (
             <p className="grp px-5 py-4 text-[15px] leading-6 text-[var(--text)]">
               你已经定过这件了，下游等总指挥往下派就会亮起来。
             </p>
@@ -13023,6 +13469,192 @@ function TaskDag({
   );
 }
 
+// 任务树：按 dependsOn 的父子层级展开——一件任务挂在它等的前置下面，
+// 每行带主人和状态，点标题打开完整页，点箭头展开/收起下面挂的。
+// 一件任务等多个前置时在每个前置下面都出现，并标明等几件前置。
+function TaskTree({
+  snap,
+  onOpenTask,
+}: {
+  snap: Snapshot;
+  onOpenTask: (t: Task) => void;
+}) {
+  const now = useNow(30000);
+  const { displayName } = usePrefsCtx();
+  const { hidden: decidedHidden } = useDecisionsCtx();
+  const [openOverride, setOpenOverride] = useState<Record<string, boolean>>(
+    {},
+  );
+  const byId = new Map(snap.tasks.map((t) => [t.id, t]));
+  const parentsOf = (t: Task) =>
+    t.dependsOn.filter((d) => byId.has(d) && d !== t.id);
+  const childrenOf = new Map<string, Task[]>();
+  const roots: Task[] = [];
+  for (const t of snap.tasks) {
+    const parents = parentsOf(t);
+    if (parents.length === 0) roots.push(t);
+    else
+      for (const p of parents)
+        childrenOf.set(p, [...(childrenOf.get(p) ?? []), t]);
+  }
+  const sortKids = (list: Task[]) =>
+    [...list].sort((a, b) => {
+      const da = a.status === "DONE" ? 1 : 0;
+      const db = b.status === "DONE" ? 1 : 0;
+      if (da !== db) return da - db;
+      const oa = BOARD_ORDER.indexOf(a.status);
+      const ob = BOARD_ORDER.indexOf(b.status);
+      if (oa !== ob) return oa - ob;
+      return (
+        (parseTime(b.lastActivityAt) ?? 0) -
+        (parseTime(a.lastActivityAt) ?? 0)
+      );
+    });
+  // 下面一共挂了几件（去重、防环），给行尾的计数用。
+  const belowCount = (id: string): number => {
+    const seen = new Set<string>();
+    const walk = (cur: string) => {
+      for (const c of childrenOf.get(cur) ?? []) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        walk(c.id);
+      }
+    };
+    walk(id);
+    return seen.size;
+  };
+  const openTasks = snap.tasks.filter((t) => t.status !== "DONE").length;
+  const setAll = (value: boolean) =>
+    setOpenOverride(
+      Object.fromEntries(snap.tasks.map((t) => [t.id, value])),
+    );
+  const renderNode = (
+    t: Task,
+    depth: number,
+    path: Set<string>,
+  ): React.ReactNode => {
+    const kids = sortKids(childrenOf.get(t.id) ?? []).filter(
+      (c) => !path.has(c.id),
+    );
+    const isOpen =
+      openOverride[t.id] ?? (depth < 1 && t.status !== "DONE");
+    const stale = taskStale(t, now);
+    const statusWord = decidedHidden.has(t.id)
+      ? "你已定"
+      : stale
+        ? "可能卡住"
+        : STATUS_LABEL[t.status];
+    const parents = parentsOf(t).length;
+    const below = belowCount(t.id);
+    return (
+      <div key={`${t.id}-${depth}-${[...path].join("/")}`}>
+        <div className="flex items-start gap-1">
+          {kids.length > 0 ? (
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              aria-label={`${isOpen ? "收起" : "展开"}「${plainTaskTitle(t)}」下面挂的 ${kids.length} 件`}
+              onClick={() =>
+                setOpenOverride((prev) => ({ ...prev, [t.id]: !isOpen }))
+              }
+              className="grid min-h-[48px] w-9 shrink-0 place-items-center text-[var(--faint)]"
+            >
+              <span
+                aria-hidden="true"
+                className={`chevron ${isOpen ? "open" : ""}`}
+              >
+                ▾
+              </span>
+            </button>
+          ) : (
+            <span aria-hidden="true" className="w-9 shrink-0" />
+          )}
+          <button
+            type="button"
+            aria-label={`打开任务：${plainTaskTitle(t)}，${t.owner ? displayName(t.owner) : "还没定负责人"}，${statusWord}`}
+            onClick={() => onOpenTask(t)}
+            className="min-h-[48px] min-w-0 flex-1 rounded-[14px] px-2 py-1.5 text-left hover:bg-[var(--surface-alt)]"
+          >
+            <span className="flex items-center gap-2">
+              <StatusDot status={t.status} stale={stale} />
+              <span
+                className={`line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-6 ${
+                  t.status === "DONE"
+                    ? "text-[var(--faint)]"
+                    : "text-[var(--text)]"
+                }`}
+              >
+                {plainTaskTitle(t)}
+              </span>
+              {below > 0 && (
+                <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[12px] font-medium tabular-nums text-[var(--dim)]">
+                  下面 {below} 件
+                </span>
+              )}
+            </span>
+            <span className="one-line mt-0.5 block pl-[16px] text-[13px] leading-5 text-[var(--dim)]">
+              {t.owner ? displayName(t.owner) : "还没定负责人"} ·{" "}
+              {statusWord}
+              {parents > 1 ? ` · 等 ${parents} 件前置` : ""}
+            </span>
+          </button>
+        </div>
+        {isOpen && kids.length > 0 && (
+          <div
+            className={
+              depth < 5
+                ? "ml-[17px] border-l border-[var(--border)] pl-1.5"
+                : ""
+            }
+          >
+            {kids.map((c) =>
+              renderNode(c, depth + 1, new Set([...path, t.id])),
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+  const topLevel = sortKids(roots.length > 0 ? roots : snap.tasks);
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1.5">
+        <h2 className="text-[17px] font-bold leading-6 text-[var(--text)]">
+          任务树
+          <span className="ml-1.5 text-[13px] font-normal tabular-nums text-[var(--faint)]">
+            共 {snap.tasks.length} 件 · 未做完 {openTasks} 件
+          </span>
+        </h2>
+        <span className="ml-auto flex gap-1">
+          <button
+            type="button"
+            aria-label="展开任务树全部层级"
+            onClick={() => setAll(true)}
+            className="flex min-h-[48px] items-center rounded-full px-3 text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--surface-alt)]"
+          >
+            全部展开
+          </button>
+          <button
+            type="button"
+            aria-label="收起任务树全部层级"
+            onClick={() => setAll(false)}
+            className="flex min-h-[48px] items-center rounded-full px-3 text-[13px] font-medium text-[var(--dim)] hover:bg-[var(--surface-alt)]"
+          >
+            全部收起
+          </button>
+        </span>
+      </div>
+      {snap.tasks.length === 0 ? (
+        <p className="py-6 text-center text-[15px] text-[var(--dim)]">
+          还没有任务，任务树是空的。
+        </p>
+      ) : (
+        <div>{topLevel.map((t) => renderNode(t, 0, new Set()))}</div>
+      )}
+    </div>
+  );
+}
+
 // 记忆时间线（graphiti 双时态 + hindsight 出处）：新说法在上，旧说法
 // 灰字带已作废；现行说法带出处；对不上的进待我定。
 function MemoryPanel() {
@@ -13031,7 +13663,7 @@ function MemoryPanel() {
       <section aria-label="现行说法" className="grp px-5 py-5">
         <p className="text-[13px] font-medium text-[var(--dim)]">现行说法</p>
         <p className="mt-1 text-[22px] font-bold leading-8 text-[var(--text)]">
-          示例版本（占位）
+          示例现行版本
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           出处：现行快照 CURRENT.md。旧架构、旧规矩不在现行文件里，都在下面这条时间线里归档。
@@ -13041,7 +13673,7 @@ function MemoryPanel() {
           <CopyPathRow path="example/agents/shared/COMMON-RULES.md" label="共同守则 · 出处" />
         </div>
         <div className="mt-4">
-          <FreshLine iso="" label="总索引生成时间" />
+          <FreshLine iso="" label="总索引生成时间（示例未接）" />
         </div>
       </section>
 
@@ -13083,7 +13715,7 @@ function MemoryPanel() {
           <CopyPathRow path="example/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读" />
         </div>
         <p className="px-1 pt-4 text-[13px] leading-5 text-[var(--dim)]">
-          这里只显架构日志里登记的示例 {ARCH_LOG_ENTRIES.length}{" "}
+          这里只显架构日志里真实登记的 {ARCH_LOG_ENTRIES.length}{" "}
           条；其余长期记忆条目还没接到这一页，不在这里编。
         </p>
       </section>
@@ -13091,7 +13723,8 @@ function MemoryPanel() {
   );
 }
 
-// 技能库（示例清单）：缺说明头黄点、重名红点；只归档可恢复，永不删除。
+// 技能库（anthropics skills 格式 + hermes curator 生命周期）：25 个真实
+// 技能，5 个缺说明头黄点，1 组重名红点；只归档可恢复，永不删除。
 type SkillItem = {
   id: string;
   cn: string;
@@ -13099,10 +13732,31 @@ type SkillItem = {
   health: "ok" | "nofm" | "dup";
 };
 const SKILLS: SkillItem[] = [
-  { id: "example-skill-a", cn: "示例技能甲", line: "占位示例，接真数据后换成真实技能清单", health: "ok" },
-  { id: "example-skill-b", cn: "示例技能乙", line: "缺说明头的示例（黄点）", health: "nofm" },
-  { id: "example-skill-c", cn: "示例技能丙", line: "重名的示例（红点）", health: "dup" },
-  { id: "example-skill-d", cn: "示例技能丁", line: "正常的示例技能", health: "ok" },
+  { id: "agent_dispatch_integrity", cn: "派活交接把关", line: "派活前核对交接包、回执和真实进度", health: "nofm" },
+  { id: "cangjie-skill", cn: "蒸书成技能", line: "把一本书拆成可执行的技能包", health: "ok" },
+  { id: "daily-life-skills", cn: "日常生活", line: "邮件、日历、快递、账单等日常事", health: "nofm" },
+  { id: "animate", cn: "做动画", line: "从零做一个动画", health: "ok" },
+  { id: "animation-performance", cn: "动画性能", line: "让动画不卡帧", health: "ok" },
+  { id: "animation-vocabulary", cn: "动效词汇", line: "动效说法对照表", health: "dup" },
+  { id: "apple-design", cn: "苹果式设计", line: "苹果界面的设计手感", health: "ok" },
+  { id: "break-ui", cn: "找界面毛病", line: "拿极端数据试界面会不会崩", health: "ok" },
+  { id: "choreograph", cn: "动效编排", line: "多个动效排先后顺序", health: "ok" },
+  { id: "emil-design-eng", cn: "设计工程", line: "Emil 的设计工程做法", health: "ok" },
+  { id: "find-animation-opportunities", cn: "找动效机会", line: "找哪里加动效划算", health: "ok" },
+  { id: "gestures", cn: "手势", line: "拖拽滑动跟手", health: "ok" },
+  { id: "improve-animations", cn: "改好动画", line: "审一遍动画并改好", health: "ok" },
+  { id: "mobile-native", cn: "手机原生感", line: "手机端的小修小补", health: "ok" },
+  { id: "remove-animations", cn: "删动画", line: "删掉没用的动画", health: "ok" },
+  { id: "review-animations", cn: "审动画", line: "按高标准审动画", health: "ok" },
+  { id: "find-skills", cn: "找技能", line: "找现成技能来装", health: "ok" },
+  { id: "live_change_verification", cn: "改动实测", line: "改完真跑一遍验", health: "nofm" },
+  { id: "model_cost_routing_preflight", cn: "花钱预检", line: "派活前查钱和上限", health: "nofm" },
+  { id: "motion-vocab", cn: "动效词汇（另一份）", line: "和动效词汇重名，建议留一份", health: "dup" },
+  { id: "muse-active-learning", cn: "主动学习", line: "卡住时自己找办法", health: "ok" },
+  { id: "product-review", cn: "产品评审", line: "当产品把应用审一遍", health: "ok" },
+  { id: "demo_project", cn: "示例项目", line: "示例游戏的长期管理", health: "nofm" },
+  { id: "serial-novel-1m-v4", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
+  { id: "shadcn-layouts", cn: "布局排版", line: "把页面布局排对", health: "ok" },
 ];
 const SKILL_STATE_KEY = "u05-skill-state";
 function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
@@ -13159,8 +13813,10 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
     list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
   return (
     <div className="space-y-5">
+      <SkillDiskSection />
       <p className="px-1 text-[15px] leading-6 text-[var(--dim)]">
-        一共 {SKILLS.length} 个技能。黄点是缺说明头（机器读不到它的用途），红点是重名。归档只是收起来，随时恢复，永不删除。
+        下面是技能目录对照表：一共 {SKILLS.length} 个技能。黄点是缺说明头（5
+        个，机器读不到它的用途），红点是重名（1 组）。归档只是收起来，随时恢复，永不删除。
       </p>
       <input
         type="search"
@@ -13265,7 +13921,7 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
       <section aria-label="新技能" className="grp px-5 py-5">
         <h3 className="text-[17px] font-semibold text-[var(--text)]">新技能</h3>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          一句话说清这个技能干什么，生成草稿给你看；你点头才存。落盘通道还没直连，点发送是发给总指挥，他确认后存进技能库。
+          一句话说清这个技能干什么，发给总指挥确认后存；也可以在上面「装一个新技能」直接写文件落盘。
         </p>
         <input
           type="text"
@@ -13413,6 +14069,3100 @@ function EvalPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
   );
 }
 
+
+// ---------- 上下文水位 / 自动压缩 / 压缩审批 ----------
+// 真水位只认 context-live.json 的 contextTokens（当前上下文）和
+// usedPct（窗口占比）；cumulativeTokens 是累计用量，单独小字显示，
+// 永不冒充水位。context-live 读不到就明标还没接上，不编数字、
+// 不拿累计过线干提醒。
+const fmtTokens = (n: number): string =>
+  n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, "")} 万` : String(n);
+type ContextSession = Snapshot["contextLive"]["sessions"][number];
+type ContextApproval = Snapshot["contextLive"]["approvals"][number];
+const DEFAULT_CONTEXT_POLICY_UI = {
+  autoCompact: true,
+  thresholdTokens: 200000,
+  thresholdPct: 80,
+  archiveIdleHours: 72,
+};
+function contextApprovalPending(a: ContextApproval): boolean {
+  return (
+    !a.decision &&
+    !["done", "executed", "approved", "skipped", "skip", "archived", "compacted"].includes(
+      a.status,
+    )
+  );
+}
+const compactTriggerLabel = (t: string): string =>
+  t === "auto"
+    ? "自动"
+    : t === "approved" || t === "approve"
+      ? "你批准"
+      : t === "manual"
+        ? "手动"
+        : t === "chief"
+          ? "统筹"
+          : t || "未记录";
+
+// 只有累计数时的一行：明说是累计用量，不是当前上下文，不画假水位条。
+function WaterLine({ total }: { total: number }) {
+  if (!total)
+    return (
+      <span className="text-[13px] text-[var(--dim)]">
+        累计用量没读数，当前上下文未知
+      </span>
+    );
+  return (
+    <span className="text-[13px] tabular-nums text-[var(--dim)]">
+      累计用量 {fmtTokens(total)} token（不是当前上下文）
+    </span>
+  );
+}
+
+// 真水位一行：上下文 token + 占比（窗口未知明标未知但给绝对值）+
+// 处置状态（排队/正在压缩/已压缩前后对比/已归档/等批准）+ 累计小字。
+function ContextWaterLine({
+  s,
+  autoCompact,
+}: {
+  s: ContextSession;
+  autoCompact: boolean;
+}) {
+  const pct = s.usedPct >= 0 ? Math.min(100, s.usedPct) : -1;
+  const last = s.lastCompact;
+  const actionText =
+    s.action === "archived"
+      ? "已归档"
+      : s.action === "compacting"
+        ? "正在压缩"
+        : s.action === "queued" || s.action === "compact-pending"
+          ? "已排队等自动压缩"
+          : s.action === "compacted"
+            ? last && (last.beforeTokens || last.afterTokens)
+              ? `已压缩 ${fmtTokens(last.beforeTokens)} → ${fmtTokens(last.afterTokens)} token`
+              : "已压缩"
+            : s.action === "awaiting-approval" ||
+                s.action === "awaiting_approval" ||
+                s.action === "approval"
+              ? "等你批准压缩（去待我定）"
+              : s.overLine
+                ? autoCompact
+                  ? "已过提醒线，自动压缩开着，等统筹处置"
+                  : "已过提醒线，自动压缩关着，去待我定批准"
+                : "";
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {pct >= 0 && (
+        <span
+          aria-hidden="true"
+          className="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+        >
+          <span
+            className="bar-fill block h-full rounded-full"
+            style={{
+              width: `${pct}%`,
+              background: s.overLine ? "var(--amber)" : "var(--accent)",
+            }}
+          />
+        </span>
+      )}
+      <span
+        className={`text-[13px] tabular-nums ${s.overLine ? "font-semibold text-[var(--amber)]" : "text-[var(--dim)]"}`}
+      >
+        {s.contextTokens < 0
+          ? pct >= 0
+            ? `当前上下文绝对值没读数 · 占 ${Math.round(pct * 10) / 10}%`
+            : "当前上下文没读数，占比也算不出"
+          : `上下文 ${fmtTokens(s.contextTokens)} token${
+              s.windowTokens > 0
+                ? ` / 窗口 ${fmtTokens(s.windowTokens)}`
+                : ""
+            } · ${
+              pct >= 0
+                ? `占 ${Math.round(pct * 10) / 10}%`
+                : "窗口未知，占比算不出"
+            }`}
+        {actionText ? ` · ${actionText}` : ""}
+      </span>
+      {last &&
+        s.action !== "compacted" &&
+        (last.beforeTokens > 0 || last.afterTokens > 0) && (
+          <span className="text-[12px] tabular-nums text-[var(--faint)]">
+            上次压缩 {fmtTokens(last.beforeTokens)} →{" "}
+            {fmtTokens(last.afterTokens)} token
+            {last.at ? `（${clockText(last.at)}）` : ""}
+          </span>
+        )}
+      {s.cumulativeTokens > 0 && (
+        <span className="text-[12px] tabular-nums text-[var(--faint)]">
+          累计用量 {fmtTokens(s.cumulativeTokens)} token
+        </span>
+      )}
+      {s.action === "approval" && s.actionNote && (
+        <span className="w-full text-[12px] leading-5 text-[var(--dim)]">
+          {s.actionNote}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// 自动压缩策略（谁在干顶部）：开关 + 提醒线 + 占比线，保存写后端
+// context-policy.json 并通知统筹；写不了明标后端未同步。
+function ContextPolicyCard({ snap }: { snap: Snapshot }) {
+  const queryClient = useQueryClient();
+  const controlQ = useQuery({
+    queryKey: ["context-control"],
+    queryFn: () => api.getContextControl({}),
+    refetchInterval: 20000,
+  });
+  const hostPolicy = snap.contextLive.generatedAt
+    ? snap.contextLive.policy
+    : null;
+  const effective =
+    controlQ.data?.policy ?? hostPolicy ?? DEFAULT_CONTEXT_POLICY_UI;
+  const [draft, setDraft] = useState<typeof effective | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const cur = draft ?? effective;
+  const dirty =
+    draft !== null && JSON.stringify(draft) !== JSON.stringify(effective);
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveContextPolicy({
+        autoCompact: cur.autoCompact,
+        thresholdTokens: cur.thresholdTokens,
+        thresholdPct: Math.round(cur.thresholdPct),
+        archiveIdleHours: Math.round(cur.archiveIdleHours) || 72,
+      }),
+    onSuccess: async (r) => {
+      setDraft(null);
+      setError("");
+      setNotice(
+        r.synced
+          ? "已保存并同步到后端，统筹已收到，按这份策略盯水位。"
+          : `已存控制台，后端还没同步（${r.syncError || "宿主文件写不了"}），先不算生效；统筹已收到消息去落盘。`,
+      );
+      await queryClient.invalidateQueries({ queryKey: ["context-control"] });
+      await queryClient.invalidateQueries({ queryKey: ["live"] });
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(
+        `没存上：${e instanceof Error ? e.message : "服务异常"}。改动还在页面上，再点一次保存。`,
+      );
+    },
+  });
+  const savedUnsynced =
+    !!controlQ.data?.policy && !controlQ.data.policySynced && !dirty;
+  const statusLine = savedUnsynced
+    ? `上次保存还没同步到后端（${controlQ.data?.policySyncError || "宿主文件写不了"}），先不算生效，统筹已收到消息去落盘。`
+    : controlQ.data?.policy
+      ? "已同步到后端，统筹按这份策略盯水位；过线自动处置，需要你拍板的进待我定。"
+      : hostPolicy
+        ? "这是后端当前策略。改了点保存，写回后端并通知统筹。"
+        : "默认自动开。水位数据还没接上，策略先定好；保存会写给后端并通知统筹，接上就按这份处置。";
+  return (
+    <section aria-label="自动压缩策略" className="grp px-5 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-[17px] font-semibold text-[var(--text)]">
+          自动压缩
+        </p>
+        <span className="text-[13px] text-[var(--dim)]">
+          {cur.autoCompact ? "开着，过线自动压" : "关着，过线等你批准"}
+        </span>
+        <button
+          type="button"
+          aria-pressed={cur.autoCompact}
+          aria-label={cur.autoCompact ? "关掉自动压缩" : "打开自动压缩"}
+          onClick={() => setDraft({ ...cur, autoCompact: !cur.autoCompact })}
+          className={`ml-auto flex min-h-[48px] items-center rounded-full px-4 text-[14px] font-semibold ${
+            cur.autoCompact
+              ? "bg-[var(--accent)] text-[var(--on-accent)]"
+              : "bg-[var(--surface-alt)] text-[var(--dim)]"
+          }`}
+        >
+          {cur.autoCompact ? "自动开" : "自动关"}
+        </button>
+      </div>
+      <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+        {statusLine}
+      </p>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="min-w-[150px] flex-1 text-[13px] text-[var(--dim)]">
+          提醒线（token，{fmtTokens(cur.thresholdTokens)}）
+          <input
+            {...FIELDS.saveContextPolicy.thresholdTokens}
+            aria-label="压缩提醒线 token 数"
+            value={cur.thresholdTokens}
+            onChange={(e) =>
+              setDraft({
+                ...cur,
+                thresholdTokens: Math.max(
+                  0,
+                  Math.trunc(Number(e.target.value) || 0),
+                ),
+              })
+            }
+            className="mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base tabular-nums text-[var(--text)] outline-none"
+          />
+        </label>
+        <label className="min-w-[110px] flex-1 text-[13px] text-[var(--dim)]">
+          占比线（%）
+          <input
+            {...FIELDS.saveContextPolicy.thresholdPct}
+            aria-label="压缩占比线百分比"
+            value={Math.round(cur.thresholdPct)}
+            onChange={(e) =>
+              setDraft({
+                ...cur,
+                thresholdPct: Math.max(
+                  0,
+                  Math.trunc(Number(e.target.value) || 0),
+                ),
+              })
+            }
+            className="mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base tabular-nums text-[var(--text)] outline-none"
+          />
+        </label>
+        <button
+          type="button"
+          aria-label="保存自动压缩策略"
+          disabled={!dirty || save.isPending}
+          onClick={() => {
+            if (cur.thresholdTokens < 10000) {
+              setError("提醒线至少 1 万 token，改大一点再保存。");
+              return;
+            }
+            if (cur.thresholdPct < 10 || cur.thresholdPct > 99) {
+              setError("占比线填 10 到 99 之间的数。");
+              return;
+            }
+            save.mutate();
+          }}
+          className="flex min-h-[48px] items-center rounded-full bg-[var(--accent)] px-5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+        >
+          {save.isPending ? "保存中…" : "保存策略"}
+        </button>
+      </div>
+      {notice && (
+        <p role="status" className="mt-2 text-[14px] leading-6 text-[var(--text)]">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// 最近压缩记录（负责人留痕）：谁、何时、压前压后、自动还是批准。
+// 数据来自 context-live log；没有就明说还没有。
+function ContextLogCard({ snap }: { snap: Snapshot }) {
+  const log = [...snap.contextLive.log].reverse().slice(0, 10);
+  const eventLabel = (e: (typeof log)[number]): string =>
+    e.event === "archived"
+      ? `已归档${e.idleHours > 0 ? `（闲置 ${Math.round(e.idleHours)} 小时）` : ""}`
+      : e.event === "policy-created"
+        ? "自动压缩策略已建立"
+        : e.event === "compacted"
+          ? "已压缩"
+          : e.event === "approved"
+            ? "批准压缩"
+            : e.event === "skipped" || e.event === "skip"
+              ? "先别做"
+              : e.event === "failed"
+                ? "压缩失败"
+                : e.event || "";
+  const titleOf = (e: (typeof log)[number]): string =>
+    e.title ||
+    snap.contextLive.sessions.find((x) => x.sessionId === e.sessionId)
+      ?.title ||
+    "";
+  return (
+    <section aria-label="最近压缩记录" className="grp px-5 py-4">
+      <p className="text-[17px] font-semibold text-[var(--text)]">
+        最近压缩记录
+      </p>
+      {log.length === 0 ? (
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          还没有压缩记录。
+          {snap.contextLive.generatedAt
+            ? "后端处置后会在这里留痕：谁、何时、压前压后多少、自动还是批准。"
+            : "水位数据还没接上，后端处置后会在这里留痕。"}
+        </p>
+      ) : (
+        <ul className="grp-divide mt-1">
+          {log.map((e, i) => (
+            <li
+              key={`${e.at}-${e.agent}-${i}`}
+              className="py-2 text-[14px] leading-6 text-[var(--dim)]"
+            >
+              {e.agent ? (
+                <span className="font-semibold text-[var(--text)]">
+                  {sessionAgentLabel(e.agent)}
+                </span>
+              ) : null}
+              {titleOf(e) ? `「${titleOf(e)}」` : ""}
+              {eventLabel(e) ? ` ${eventLabel(e)}` : ""}
+              {e.at ? ` · ${clockText(e.at)}` : ""}
+              {(e.beforeTokens > 0 || e.afterTokens > 0) && (
+                <span className="tabular-nums">
+                  {" "}
+                  · {fmtTokens(e.beforeTokens)} → {fmtTokens(e.afterTokens)}{" "}
+                  token
+                </span>
+              )}
+              {e.trigger ? ` · ${compactTriggerLabel(e.trigger)}` : ""}
+              {e.result ? ` · ${e.result}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// 待我定压缩审批卡：读 context-live approvals，谁、当前多少、预计
+// 压后多少写清；批准立刻写后端并通知统筹执行，先别做卡不复活。
+function ContextApprovalCards({ snap }: { snap: Snapshot }) {
+  const queryClient = useQueryClient();
+  const [local, setLocal] = useState<
+    Record<string, { decision: string; synced: boolean }>
+  >({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const approvals = snap.contextLive.approvals;
+  if (approvals.length === 0) return null;
+  const executedOf = (a: ContextApproval) =>
+    snap.contextLive.log.find(
+      (e) =>
+        (e.approvalId && e.approvalId === a.id) ||
+        (a.sessionId && e.sessionId === a.sessionId && e.afterTokens > 0),
+    );
+  const decide = async (a: ContextApproval, decision: "approve" | "skip") => {
+    if (busy) return;
+    setBusy(`${a.id}-${decision}`);
+    setError("");
+    try {
+      const r = await api.decideContextApproval({
+        id: a.id,
+        decision,
+        agent: a.agent,
+        sessionId: a.sessionId,
+        title: a.title,
+        contextTokens: a.contextTokens,
+        estAfterTokens: a.estAfterTokens,
+      });
+      setLocal((cur) => ({
+        ...cur,
+        [a.id]: { decision: r.decision.decision, synced: r.decision.synced },
+      }));
+      await queryClient.invalidateQueries({ queryKey: ["live"] });
+      await queryClient.invalidateQueries({ queryKey: ["context-control"] });
+    } catch (e) {
+      setError(
+        `决定没存上：${e instanceof Error ? e.message : "服务异常"}。卡还在，再点一次。`,
+      );
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <>
+      {error && (
+        <p role="alert" className="text-sm text-[var(--red)]">
+          {error}
+        </p>
+      )}
+      {approvals.map((a) => {
+        const decision = local[a.id]?.decision || a.decision;
+        const synced = local[a.id]?.synced ?? a.decisionSynced;
+        const executed = decision === "approve" ? executedOf(a) : undefined;
+        const saved = Math.max(0, a.contextTokens - a.estAfterTokens);
+        return (
+          <section
+            key={a.id}
+            aria-label={`压缩审批：${sessionAgentLabel(a.agent)}`}
+            className="grp px-5 py-4"
+          >
+            <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
+              压缩审批：{sessionAgentLabel(a.agent)}
+              {a.title ? `「${a.title}」` : ""}
+            </p>
+            <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
+              当前上下文 {fmtTokens(a.contextTokens)} token
+              {a.estAfterTokens > 0
+                ? `，预计压后约 ${fmtTokens(a.estAfterTokens)} token${saved > 0 ? `（省 ${fmtTokens(saved)}）` : ""}`
+                : "，压后多少后端没给预计"}
+              。统筹也可以直接批，你点了立刻执行。
+            </p>
+            {(a.note || a.estCostUsd > 0) && (
+              <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                {a.note ? `为什么要你批：${a.note}` : ""}
+                {a.estCostUsd > 0
+                  ? `${a.note ? " · " : ""}预计花费约 $${a.estCostUsd.toFixed(2)}`
+                  : ""}
+              </p>
+            )}
+            {executed ? (
+              <p role="status" className="mt-2 text-[14px] font-medium leading-6 text-[var(--text)]">
+                已执行：{fmtTokens(executed.beforeTokens)} →{" "}
+                {fmtTokens(executed.afterTokens)} token
+                {executed.at ? `（${clockText(executed.at)}）` : ""}
+              </p>
+            ) : decision === "approve" ? (
+              <p role="status" className="mt-2 text-[14px] font-medium leading-6 text-[var(--text)]">
+                已批准，等统筹执行。
+                {synced
+                  ? "决定已同步到后端。"
+                  : "决定已存控制台，后端还没同步，已通知统筹按这条执行。"}
+              </p>
+            ) : decision === "skip" ? (
+              <p role="status" className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
+                已定先别做，这张卡不会再回来。
+              </p>
+            ) : (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  aria-label={`批准压缩${sessionAgentLabel(a.agent)}的会话`}
+                  disabled={!!busy}
+                  onClick={() => void decide(a, "approve")}
+                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                >
+                  {busy === `${a.id}-approve` ? "批准中…" : "批准压缩"}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`先别压缩${sessionAgentLabel(a.agent)}的会话`}
+                  disabled={!!busy}
+                  onClick={() => void decide(a, "skip")}
+                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
+                >
+                  {busy === `${a.id}-skip` ? "保存中…" : "先别做"}
+                </button>
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+// 队列区（谁在干页）：四类真计数 + 待核对单列 + 按队员分道。
+// 暂停/继续/取消/插队/确认已送到都走服务端落盘，失败明说；
+// 已取消不复活（服务端保证），在跑的已投递不放假暂停按钮。
+type QueueEntry = ApiResponse<typeof api, "getQueue">["entries"][number];
+
+// ---------- 处置卡 / 互发 / 事件流 / 记忆审计 / 截屏 / 远程 ----------
+// 审美沿用现行 grp/胶囊样式，不新增视觉令牌；头像用现有 Avatar。
+function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]; chiefCn: string }) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const roomsQ = useQuery({ queryKey: ["rooms"], queryFn: () => api.getRooms({}) });
+  const logQ = useQuery({ queryKey: ["dispositions"], queryFn: () => api.getDispositions({}) });
+  const leads = (roomsQ.data?.rooms ?? [])
+    .filter((r) => r.kind !== "single" && r.leadCn && r.leadCn !== chiefCn)
+    .map((r) => r.leadCn);
+  const actors = ["我", chiefCn, ...[...new Set(leads)]];
+  const [actor, setActor] = useState("我");
+  const [reassignTo, setReassignTo] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  const nowMs = Date.now();
+  const stuck = snap.tasks.filter(
+    (t) =>
+      t.status === "FAILED" ||
+      t.status === "停滞/待输入" ||
+      t.status === "BLOCKED" ||
+      taskStale(t, nowMs),
+  );
+  const act = async (t: Task, op: "resume" | "reassign" | "cancel") => {
+    const toKey = reassignTo[t.id] ?? "";
+    if (op === "reassign" && !toKey) { setError("改派先选接手的人。"); return; }
+    setBusy(`${t.id}-${op}`); setError(""); setDone("");
+    try {
+      const out = await api.disposeTask({
+        taskId: t.id, op, actor,
+        toOwner: op === "reassign" ? toKey : "",
+        toOwnerCn: op === "reassign" ? displayName(toKey) : "",
+        ownerCn: t.owner ? displayName(t.owner) : "",
+        note: "",
+      });
+      setDone(`已处置：影响 ${out.affected.length} 条，指令${out.queueStatus === "queued" ? "已入队等投递" : out.queueStatus}。`);
+      await queryClient.invalidateQueries({ queryKey: ["live"] });
+      await queryClient.invalidateQueries({ queryKey: ["dispositions"] });
+      await queryClient.invalidateQueries({ queryKey: ["queue-board"] });
+    } catch (e) {
+      // 乐观更新失败回滚：界面没先改状态，失败明说，卡原样保留。
+      setError(`处置没成，已回滚：${e instanceof Error ? e.message : "服务异常"}。卡还在，可以重试。`);
+    } finally { setBusy(""); }
+  };
+  const waitsOf = (t: Task): string => {
+    const deps = t.dependsOn
+      .map((id) => snap.tasks.find((x) => x.id === id))
+      .filter((d): d is Task => !!d && d.status !== "DONE");
+    if (deps.length > 0)
+      return `等 ${deps.map((d) => `${displayName(d.owner) || "没主人"} 的「${plainTaskTitle(d)}」`).join("、")}`;
+    const ownerBot = bots.find((b) => b.name === t.owner);
+    if (ownerBot?.running) return `${displayName(t.owner)} 正在忙别的`;
+    return "等谁未知（数据源没给）";
+  };
+  return (
+    <section aria-label="任务处置区" className="grp mb-3 px-4 py-3.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[17px] font-bold text-[var(--text)]">处置区</h3>
+        <span className="text-[13px] text-[var(--dim)]">
+          {stuck.length > 0 ? `${stuck.length} 条卡住/失败` : "没有卡住的任务"}
+        </span>
+        <span className="ml-auto flex flex-wrap gap-1.5" role="group" aria-label="谁来处置">
+          {actors.map((a) => (
+            <button key={a} type="button" aria-pressed={actor === a} onClick={() => setActor(a)}
+              className={`min-h-[48px] rounded-full px-3 text-[13px] font-medium ${actor === a ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+              {a === "我" ? "我自己" : a === chiefCn ? `统筹 ${a}` : `负责人 ${a}`}
+            </button>
+          ))}
+        </span>
+      </div>
+      {stuck.length === 0 && (
+        <p className="mt-1 text-[14px] leading-5 text-[var(--dim)]">
+          正常推进的活不出处置卡。卡住或失败的活会在这里出卡，统筹、频道负责人或你本人都能直接控制。
+        </p>
+      )}
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {done && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{done}</p>}
+      <div className="grp-divide mt-1">
+        {stuck.map((t) => (
+          <div key={t.id} id={`disposition-${t.id}`} className="py-3">
+            <p className="text-[15px] font-semibold leading-6 text-[var(--text)]">{plainTaskTitle(t)}</p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+              主人 {t.owner ? displayName(t.owner) : "没登记"} · {STATUS_LABEL[t.status]}
+              {t.lastActivityAt ? ` · 最后动静 ${clockText(t.lastActivityAt)}` : " · 最后动静未知"}
+            </p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+              原指令：{t.acceptance ? cleanRecordText(t.acceptance).slice(0, 160) : "数据源没给原指令，未知"}
+            </p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+              卡住原因：{t.statusNote ? cleanRecordText(t.statusNote).slice(0, 200) : "数据源没给，未知，不编"}
+            </p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">{waitsOf(t)}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" disabled={!!busy} onClick={() => void act(t, "resume")}
+                className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)] disabled:opacity-50">
+                {busy === `${t.id}-resume` ? "续跑中…" : "续跑"}
+              </button>
+              <select aria-label={`改派给谁：${plainTaskTitle(t)}`} value={reassignTo[t.id] ?? ""}
+                onChange={(e) => setReassignTo((cur) => ({ ...cur, [t.id]: e.target.value }))}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+                <option value="">改派给…</option>
+                {bots.filter((b) => b.name !== t.owner).map((b) => (
+                  <option key={b.name} value={b.name}>{displayName(b.name)}</option>
+                ))}
+              </select>
+              <button type="button" disabled={!!busy} onClick={() => void act(t, "reassign")}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)] disabled:opacity-50">
+                {busy === `${t.id}-reassign` ? "改派中…" : "改派"}
+              </button>
+              <button type="button" disabled={!!busy} onClick={() => void act(t, "cancel")}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--red)] disabled:opacity-50">
+                {busy === `${t.id}-cancel` ? "取消中…" : "取消整支"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {(logQ.data?.dispositions.length ?? 0) > 0 && (
+        <details className="mt-2">
+          <summary className="min-h-[48px] cursor-pointer text-[14px] font-medium text-[var(--dim)]">
+            处置留痕（{logQ.data?.dispositions.length} 条）
+          </summary>
+          <div className="grp-divide">
+            {(logQ.data?.dispositions ?? []).slice(0, 20).map((d) => {
+              const task = snap.tasks.find((t) => t.id === d.taskId);
+              return (
+                <p key={d.id} className="py-2 text-[13px] leading-5 text-[var(--dim)]">
+                  {clockText(d.createdAt)} · {d.actor} {d.op === "resume" ? "续跑" : d.op === "reassign" ? `改派给 ${displayName(d.toOwner)}` : "取消整支"}
+                  「{task ? plainTaskTitle(task) : "一条活"}」
+                  {task && (task.status === "DONE" || task.status === "CANCELLED") ? " · 已终局，不能再处置" : ""}
+                  {d.note ? ` · ${d.note}` : ""}
+                </p>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function AgentMsgSection({ bots }: { bots: Bot[] }) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const discQ = useQuery({ queryKey: ["member-discovery"], queryFn: () => api.getMemberDiscovery({}) });
+  const queueQ = useQuery({
+    queryKey: ["agent-msg-queue"],
+    queryFn: () => api.getQueue({ status: "", limit: 200 }),
+    refetchInterval: 20000,
+  });
+  const [fromCn, setFromCn] = useState("");
+  const [toCn, setToCn] = useState("");
+  const [text, setText] = useState("");
+  const [channel, setChannel] = useState<"free" | "subscription" | "metered">("subscription");
+  const [allowMetered, setAllowMetered] = useState(false);
+  const [replyTo, setReplyTo] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const names = bots.map((b) => displayName(b.name));
+  const send = async () => {
+    if (!fromCn || !toCn || !text.trim()) { setError("选好发件人、收件人，写一句话再发。"); return; }
+    setError(""); setNotice("");
+    try {
+      const out = await api.sendAgentMessage({
+        id: `am-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        fromCn, toCn, text: text.trim(), replyTo, channel, allowMetered,
+      });
+      setNotice(out.gated ? `闸门拦下：${out.gated}` : `已入队：${fromCn} → ${toCn}，等投递回执。`);
+      setText(""); setReplyTo("");
+      await queryClient.invalidateQueries({ queryKey: ["agent-msg-queue"] });
+      await queryClient.invalidateQueries({ queryKey: ["queue-board"] });
+      await queryClient.invalidateQueries({ queryKey: ["member-discovery"] });
+    } catch (e) {
+      setError(`没发出去：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  const entries = (queueQ.data?.entries ?? []).filter(
+    (e) => names.includes(e.from) || names.includes(e.to),
+  );
+  const repliedIds = new Set(entries.map((e) => e.replyTo).filter(Boolean));
+  const receiptOf = (e: (typeof entries)[number]): string =>
+    e.status === "cancelled" ? "已取消"
+    : e.status === "paused" ? `待我定放行${e.error ? `：${e.error}` : ""}`
+    : e.status === "failed" ? `失败${e.error ? `：${e.error}` : ""}`
+    : repliedIds.has(e.id) ? "已回复"
+    : e.readAt ? `已读 ${clockText(e.readAt)}`
+    : e.status === "delivered" ? "已送达，等回复"
+    : "排队中，等投递";
+  return (
+    <section aria-label="队员互发" className="grp mb-3 px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">队员互发</h3>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        成员发现、主动发问、回执都在这。免费/订阅优先；非免费要显式放行，单日 {discQ.data?.dailyLimit ?? 20} 条、单链 {discQ.data?.chainLimit ?? 5} 层上限，超限进待我定。
+      </p>
+      <details className="mt-1">
+        <summary className="min-h-[48px] cursor-pointer text-[14px] font-medium text-[var(--dim)]">
+          成员发现（{discQ.data?.members.length ?? 0} 人）
+        </summary>
+        <div className="grp-divide">
+          {(discQ.data?.members ?? []).map((m) => (
+            <div key={m.key} className="flex flex-wrap items-center gap-2 py-2">
+              <Avatar name={m.key} size={36} />
+              <span className="min-w-0 flex-1 text-[14px] leading-5 text-[var(--text)]">
+                {displayName(m.key)}
+                <span className="block text-[13px] text-[var(--dim)]">
+                  {m.duty ? cleanRecordText(m.duty).slice(0, 60) : "职责未登记"} · {m.busy} · 今日已发 {m.sentToday} · {m.gate}
+                </span>
+              </span>
+              <button type="button" onClick={() => setToCn(displayName(m.key))}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--text)]">
+                发给他
+              </button>
+            </div>
+          ))}
+          {(discQ.data?.members.length ?? 0) === 0 && (
+            <p className="py-2 text-[14px] text-[var(--dim)]">成员名单还没读到，未知，不编。</p>
+          )}
+        </div>
+      </details>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <select aria-label="发件队员" value={fromCn} onChange={(e) => setFromCn(e.target.value)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="">谁发…</option>
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <select aria-label="收件队员" value={toCn} onChange={(e) => setToCn(e.target.value)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="">发给谁…</option>
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <select aria-label="渠道" value={channel} onChange={(e) => setChannel(e.target.value as typeof channel)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="free">免费</option>
+          <option value="subscription">订阅</option>
+          <option value="metered">非免费（按量）</option>
+        </select>
+      </div>
+      {channel === "metered" && (
+        <label className="mt-2 flex min-h-[48px] items-center gap-2 text-[14px] text-[var(--text)]">
+          <input type="checkbox" checked={allowMetered} onChange={(e) => setAllowMetered(e.target.checked)} />
+          显式放行非免费渠道（不勾就进待我定）
+        </label>
+      )}
+      {replyTo && <p className="mt-1 text-[13px] text-[var(--dim)]">正在回复一条消息，线程串联。</p>}
+      <div className="mt-2 flex gap-2">
+        <input aria-label="互发内容" value={text} onChange={(e) => setText(e.target.value)}
+          placeholder="派个小活或问一句" {...FIELDS.sendAgentMessage.text}
+          className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+        <button type="button" onClick={() => void send()}
+          className="min-h-[48px] shrink-0 rounded-full bg-[var(--accent)] px-5 text-[15px] font-medium text-[var(--on-accent)]">
+          发送
+        </button>
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
+      <div className="grp-divide mt-2">
+        {entries.slice(0, 20).map((e) => (
+          <div key={e.id} className={`py-2.5 ${e.replyTo ? "pl-5" : ""}`}>
+            <p className="text-[14px] leading-5 text-[var(--text)]">
+              {e.replyTo ? "↳ " : ""}{e.from} → {e.to}：{cleanRecordText(e.text).slice(0, 160)}
+            </p>
+            <p className="mt-0.5 text-[13px] text-[var(--dim)]">
+              {clockText(e.createdAt)} · 回执：{receiptOf(e)}
+            </p>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {!e.readAt && e.status !== "cancelled" && (
+                <button type="button" aria-label={`标已读：${e.from}发给${e.to}`}
+                  onClick={() => void api.markAgentMsgRead({ id: e.id }).then(() => queryClient.invalidateQueries({ queryKey: ["agent-msg-queue"] }))}
+                  className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--text)]">
+                  标已读
+                </button>
+              )}
+              <button type="button" aria-label={`回复：${e.from}发给${e.to}`}
+                onClick={() => { setFromCn(e.to); setToCn(e.from); setReplyTo(e.id); }}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--text)]">
+                回复
+              </button>
+              {e.status === "failed" && (
+                <button type="button" aria-label={`重新发送：${e.from}发给${e.to}`}
+                  onClick={() => void api.retryQueue({ id: e.id }).then(() => queryClient.invalidateQueries({ queryKey: ["agent-msg-queue"] })).catch((err: unknown) => setError(`重发没成：${err instanceof Error ? err.message : "服务异常"}`))}
+                  className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--text)]">
+                  重新发送
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+        {entries.length === 0 && (
+          <p className="py-2 text-[14px] text-[var(--dim)]">还没有队员互发记录。</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function OverLimitCards() {
+  const queryClient = useQueryClient();
+  const queueQ = useQuery({
+    queryKey: ["queue-board"],
+    queryFn: () => api.getQueue({ status: "", limit: 200 }),
+    refetchInterval: 20000,
+  });
+  const [error, setError] = useState("");
+  const gated = (queueQ.data?.entries ?? []).filter(
+    (e) => e.status === "paused" && e.error.includes("待我定"),
+  );
+  if (gated.length === 0) return null;
+  const op = async (id: string, kind: "resume" | "cancel") => {
+    setError("");
+    try {
+      await api.queueOp({ id, op: kind });
+      await queryClient.invalidateQueries({ queryKey: ["queue-board"] });
+      await queryClient.invalidateQueries({ queryKey: ["agent-msg-queue"] });
+    } catch (e) {
+      setError(`没处理成：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  return (
+    <section aria-label="互发超限待我定" className="grp mb-3 px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">互发超限，等你放行</h3>
+      {error && <p role="alert" className="mt-1 text-sm text-[var(--red)]">{error}</p>}
+      <div className="grp-divide mt-1">
+        {gated.map((e) => (
+          <div key={e.id} className="py-3">
+            <p className="text-[14px] leading-5 text-[var(--text)]">{e.from} → {e.to}：{cleanRecordText(e.text).slice(0, 160)}</p>
+            <p className="mt-0.5 text-[13px] text-[var(--dim)]">{e.error}</p>
+            <div className="mt-2 flex gap-2">
+              <button type="button" onClick={() => void op(e.id, "resume")}
+                className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">放行发送</button>
+              <button type="button" onClick={() => void op(e.id, "cancel")}
+                className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--red)]">丢弃</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EventsPanel() {
+  const [cursor, setCursor] = useState<number>(() => {
+    try { return Number(localStorage.getItem("u05-event-cursor") ?? 0) || 0; } catch { return 0; }
+  });
+  const [seen, setSeen] = useState<{ seq: number; kind: string; summary: string; source: string; createdAt: string }[]>([]);
+  const [gap, setGap] = useState(false);
+  const [error, setError] = useState("");
+  const pull = async (after: number) => {
+    setError("");
+    try {
+      const out = await api.getEvents({ afterSeq: after });
+      setGap(out.gap);
+      setSeen((cur) => {
+        const merged = out.gap ? out.events : [...cur, ...out.events.filter((e) => !cur.some((c) => c.seq === e.seq))];
+        return merged.slice(-200);
+      });
+      setCursor(out.latestSeq);
+      try { localStorage.setItem("u05-event-cursor", String(out.latestSeq)); } catch { /* 游标存不下就下次全量 */ }
+    } catch (e) {
+      setError(`事件流拉取失败：${e instanceof Error ? e.message : "服务异常"}。游标保留，恢复后补齐。`);
+    }
+  };
+  useEffect(() => { void pull(cursor); /* 首进带游标补齐 */ }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <section aria-label="事件流" className="grp px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">事件流</h3>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        服务端事件日志 + 序号游标：断线回来带游标补齐，不漏不重、不重复调用模型。宿主侧真事件源还没接，事件来自控制台自己的落盘动作（处置/互发/审批/记忆/文件/浏览器授权），每行标数据源与时刻；状态新鲜度以时刻为准，过期明标不装新鲜。
+      </p>
+      <p className="mt-1 text-[13px] text-[var(--dim)]">当前游标 {cursor}{gap ? " · 游标太旧补不齐，已全量重拉" : ""}</p>
+      <button type="button" onClick={() => void pull(cursor)}
+        className="mt-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
+        带游标补齐
+      </button>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      <div className="grp-divide mt-2">
+        {[...seen].reverse().map((e) => (
+          <p key={e.seq} className="py-2 text-[14px] leading-5 text-[var(--text)]">
+            {cleanRecordText(e.summary)}
+            <span className="block text-[13px] text-[var(--dim)]">
+              {clockText(e.createdAt)} · 数据源 {e.source || "未知"} · 序号 {e.seq}
+            </span>
+          </p>
+        ))}
+        {seen.length === 0 && <p className="py-2 text-[14px] text-[var(--dim)]">还没有事件记录。</p>}
+      </div>
+    </section>
+  );
+}
+
+function MemoryAuditPanel() {
+  const queryClient = useQueryClient();
+  const auditQ = useQuery({ queryKey: ["memory-audit"], queryFn: () => api.getMemoryAudit({}) });
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const counts = auditQ.data?.counts;
+  const undo = async (id: string) => {
+    setError(""); setNotice("");
+    try {
+      const out = await api.undoMemoryChange({ id });
+      setNotice(`已撤销， 回滚指令${out.queueStatus === "queued" ? "已入队给小总" : out.queueStatus}。`);
+      await queryClient.invalidateQueries({ queryKey: ["memory-audit"] });
+    } catch (e) {
+      setError(`撤销没成：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  return (
+    <section aria-label="记忆变更审计" className="grp px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">记忆变更审计</h3>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        谁改了记忆、改了什么、何时。存储不动现有记忆体系，这里只记审计；能撤的给撤销入口并真入队回滚，不能撤的明说。
+      </p>
+      <p className="mt-1 text-[14px] text-[var(--text)]">
+        新记 {counts?.saved ?? 0} · 改了 {counts?.updated ?? 0} · 忘了 {counts?.forgotten ?? 0}
+      </p>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
+      <div className="grp-divide mt-1">
+        {(auditQ.data?.entries ?? []).map((e) => (
+          <details key={e.id} className="py-1">
+            <summary className="flex min-h-[48px] cursor-pointer flex-wrap items-center gap-2 text-[14px] text-[var(--text)]">
+              <span>{e.who || "有人"} {e.action === "saved" ? "新记" : e.action === "updated" ? "改了" : "忘了"}一条记忆</span>
+              <span className="text-[13px] text-[var(--dim)]">{clockText(e.createdAt)}{e.undone ? " · 已撤销" : ""}</span>
+            </summary>
+            <p className="pb-2 text-[14px] leading-5 text-[var(--dim)]">{cleanRecordText(e.detail)}</p>
+            {!e.undone && (
+              e.reversible ? (
+                <button type="button" onClick={() => void undo(e.id)}
+                  className="mb-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
+                  撤销这条
+                </button>
+              ) : (
+                <p className="pb-2 text-[13px] text-[var(--dim)]">这条不能撤：当时没留回滚依据。</p>
+              )
+            )}
+          </details>
+        ))}
+        {(auditQ.data?.entries.length ?? 0) === 0 && (
+          <p className="py-2 text-[14px] text-[var(--dim)]">还没有记忆变更记录，不编造。总指挥改记忆时回写审计后这里才有。</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ScreenshotAsk({ bots }: { bots: Bot[] }) {
+  const { displayName } = usePrefsCtx();
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [hasImage, setHasImage] = useState(false);
+  const [redacted, setRedacted] = useState(false);
+  const [toCn, setToCn] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const onFile = (file: File | undefined) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const scale = Math.min(1, 900 / img.width);
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      setHasImage(true); setRedacted(false);
+    };
+    img.src = url;
+  };
+  const pos = (e: React.PointerEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+    };
+  };
+  const send = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasImage) { setError("先选一张图。"); return; }
+    if (!redacted) { setError("发送前必须涂黑确认：敏感处涂黑，勾上确认再发。"); return; }
+    if (!toCn || !note.trim()) { setError("选好队员，写一句话再发。"); return; }
+    setError(""); setNotice("");
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      const out = await api.sendScreenshotAsk({
+        id: `shot-${Date.now()}`,
+        toCn, note: note.trim(),
+        imageBase64: dataUrl.split(",")[1] ?? "",
+        mimeType: "image/png", redacted,
+      });
+      setNotice(`已真投递入队给 ${toCn}（${out.entry.status === "queued" ? "排队等投递" : out.entry.status}），回执在队列和互发区看。`);
+      setNote("");
+    } catch (e) {
+      setError(`没发出去：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  return (
+    <section aria-label="截屏提问" className="grp mb-3 px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">截屏提问</h3>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        网页形态做不到真截当前页，明标：用上传图片圈选涂黑的等价入口。在图上拖动涂黑敏感处，确认后走现有消息队列真投递真回执。
+      </p>
+      <label className="mt-2 flex min-h-[48px] cursor-pointer items-center rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
+        选图片
+        <input type="file" accept="image/png,image/jpeg" className="sr-only" aria-label="选要提问的图片"
+          onChange={(e) => onFile(e.target.files?.[0])} />
+      </label>
+      <canvas ref={canvasRef} aria-label="涂黑画布：在图上拖动涂黑敏感处"
+        className={`mt-2 w-full touch-none rounded-[16px] border border-[var(--border)] ${hasImage ? "" : "hidden"}`}
+        onPointerDown={(e) => { dragRef.current = pos(e); }}
+        onPointerMove={(e) => {
+          const start = dragRef.current; const canvas = canvasRef.current;
+          if (!start || !canvas) return;
+          const cur = pos(e);
+          const g = canvas.getContext("2d");
+          if (g) { g.fillStyle = "#000"; g.fillRect(Math.min(start.x, cur.x), Math.min(start.y, cur.y), Math.abs(cur.x - start.x), Math.abs(cur.y - start.y)); }
+        }}
+        onPointerUp={() => { dragRef.current = null; }} />
+      {hasImage && (
+        <label className="mt-2 flex min-h-[48px] items-center gap-2 text-[14px] text-[var(--text)]">
+          <input type="checkbox" checked={redacted} onChange={(e) => setRedacted(e.target.checked)} />
+          涂黑确认：敏感处已涂黑，可以发
+        </label>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <select aria-label="截屏提问发给谁" value={toCn} onChange={(e) => setToCn(e.target.value)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="">发给谁…</option>
+          {bots.map((b) => <option key={b.name} value={displayName(b.name)}>{displayName(b.name)}</option>)}
+        </select>
+        <input aria-label="截屏提问一句话" value={note} onChange={(e) => setNote(e.target.value)}
+          placeholder="一句话问什么" {...FIELDS.sendScreenshotAsk.note}
+          className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+        <button type="button" onClick={() => void send()}
+          className="min-h-[48px] rounded-full bg-[var(--accent)] px-5 text-[15px] font-medium text-[var(--on-accent)]">
+          发送
+        </button>
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
+    </section>
+  );
+}
+
+function RemotePanel() {
+  const [device, setDevice] = useState("");
+  const [out, setOut] = useState<{ code: string; status: string; note: string } | null>(null);
+  const [error, setError] = useState("");
+  const pair = async () => {
+    setError("");
+    try {
+      setOut(await api.createPairingCode({ id: `pair-${Date.now()}`, device: device.trim() }));
+    } catch (e) {
+      setError(`配对码没生成：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  return (
+    <section aria-label="远程直连" className="grp px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">远程直连</h3>
+      <p className="mt-0.5 text-[14px] leading-5 text-[var(--dim)]">
+        状态：待配对，未接。手机直连电脑/家里设备的加密通道还没通，不拿轮询冒充直连。所需条件：电脑或家里设备装配对端、扫码确认授权，之后才建 WebRTC 加密直连与增量同步；断线恢复靠事件流游标补齐。
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <input aria-label="要配对的设备名" value={device} onChange={(e) => setDevice(e.target.value)}
+          placeholder="设备名，如家里电脑" {...FIELDS.createPairingCode.device}
+          className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+        <button type="button" onClick={() => void pair()}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
+          生成配对码
+        </button>
+      </div>
+      {out && (
+        <p role="status" className="mt-2 text-[14px] leading-5 text-[var(--text)]">
+          配对码 {out.code} · 状态 {out.status === "waiting" ? "待配对" : out.status}
+          <span className="block text-[13px] text-[var(--dim)]">{out.note}</span>
+        </p>
+      )}
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+    </section>
+  );
+}
+
+function FileTransferSection({ bots }: { bots: Bot[] }) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const listQ = useQuery({ queryKey: ["file-transfers"], queryFn: () => api.getFileTransfers({}) });
+  const [fromCn, setFromCn] = useState("");
+  const [toCn, setToCn] = useState("");
+  const [path, setPath] = useState("");
+  const [note, setNote] = useState("");
+  const [reviews, setReviews] = useState<Record<string, string>>({});
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const names = bots.map((b) => displayName(b.name));
+  const send = async () => {
+    if (!fromCn || !toCn || !path.trim()) { setError("选好发送人、接收人，填文件定位。"); return; }
+    setError(""); setNotice("");
+    try {
+      const out = await api.sendFileTransfer({
+        id: `ft-${Date.now()}`, fromCn, toCn, path: path.trim(), note: note.trim(),
+      });
+      setNotice(`已登记并入队通知 ${toCn} 评审（${out.queueStatus}）。文件本体不搬家，跨工作区真传输未放开。`);
+      setPath(""); setNote("");
+      await queryClient.invalidateQueries({ queryKey: ["file-transfers"] });
+    } catch (e) {
+      setError(`没发出去：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  const review = async (id: string, reviewer: string) => {
+    const text = (reviews[id] ?? "").trim();
+    if (!text) { setError("评审意见写一句再回写。"); return; }
+    setError("");
+    try {
+      await api.reviewFileTransfer({ id, reviewer, review: text });
+      await queryClient.invalidateQueries({ queryKey: ["file-transfers"] });
+    } catch (e) {
+      setError(`评审没存上：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  return (
+    <section aria-label="文件互发评审" className="grp mt-3 px-4 py-3.5">
+      <h3 className="text-[17px] font-bold text-[var(--text)]">文件互发评审</h3>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        发送/接收/评审意见落盘留痕，文件定位可查。写操作与隔离规矩冲突处先评审明标：跨工作区真传输未放开，文件本体在共享工作区只读看，不擅自任意写。
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <select aria-label="文件发送人" value={fromCn} onChange={(e) => setFromCn(e.target.value)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="">谁发…</option>{names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <select aria-label="文件接收人" value={toCn} onChange={(e) => setToCn(e.target.value)}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+          <option value="">发给谁评审…</option>{names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </div>
+      <input aria-label="文件定位路径" value={path} onChange={(e) => setPath(e.target.value)}
+        placeholder="文件定位，如 work/某文件.md" {...FIELDS.sendFileTransfer.path}
+        className="mt-2 min-h-[48px] w-full rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+      <div className="mt-2 flex gap-2">
+        <input aria-label="文件说明" value={note} onChange={(e) => setNote(e.target.value)}
+          placeholder="说明一句" {...FIELDS.sendFileTransfer.note}
+          className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+        <button type="button" onClick={() => void send()}
+          className="min-h-[48px] shrink-0 rounded-full bg-[var(--accent)] px-5 text-[15px] font-medium text-[var(--on-accent)]">发送评审</button>
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
+      <div className="grp-divide mt-2">
+        {(listQ.data?.transfers ?? []).map((t) => (
+          <div key={t.id} className="py-3">
+            <p className="text-[14px] leading-5 text-[var(--text)]">{t.fromCn} → {t.toCn}：{t.path}</p>
+            <p className="mt-0.5 text-[13px] text-[var(--dim)]">
+              {clockText(t.createdAt)} · {t.status === "reviewed" ? `已评审（${t.reviewer}）` : "等评审"}
+              {t.note ? ` · ${t.note}` : ""}
+            </p>
+            {t.review && <p className="mt-1 text-[14px] leading-5 text-[var(--dim)]">评审：{cleanRecordText(t.review)}</p>}
+            {t.status !== "reviewed" && (
+              <div className="mt-2 flex gap-2">
+                <input aria-label={`评审意见：${t.path}`} value={reviews[t.id] ?? ""}
+                  onChange={(e) => setReviews((cur) => ({ ...cur, [t.id]: e.target.value }))}
+                  placeholder={`${t.toCn} 的评审意见`} {...FIELDS.reviewFileTransfer.review}
+                  className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+                <button type="button" onClick={() => void review(t.id, t.toCn)}
+                  className="min-h-[48px] shrink-0 rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">回写评审</button>
+              </div>
+            )}
+          </div>
+        ))}
+        {(listQ.data?.transfers.length ?? 0) === 0 && (
+          <p className="py-2 text-[14px] text-[var(--dim)]">还没有文件互发记录。</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function QueueBoard({ bots }: { bots: Bot[] }) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const queueQ = useQuery({
+    queryKey: ["queue-board"],
+    queryFn: () => api.getQueue({ status: "", limit: 200 }),
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
+  });
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["queue-board"] });
+    queryClient.invalidateQueries({ queryKey: ["queue"] });
+  };
+  const op = useMutation({
+    mutationFn: (args: { id: string; op: "pause" | "resume" | "cancel" | "bump" | "confirmDelivered" }) =>
+      api.queueOp(args),
+    onSuccess: (_r, args) => {
+      setError("");
+      setNotice(
+        args.op === "pause"
+          ? "暂停了，投递员会跳过这条。"
+          : args.op === "resume"
+            ? "继续排队，已叫投递员。"
+            : args.op === "cancel"
+              ? "取消了，不会再投递，也不会复活。"
+              : args.op === "bump"
+                ? "插队到最前面了。"
+                : "确认已送到，这条结了。",
+      );
+      invalidate();
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`没成：${e instanceof Error ? e.message : "服务异常"}。状态没变。`);
+    },
+  });
+  const retry = useMutation({
+    mutationFn: (id: string) => api.retryQueue({ id }),
+    onSuccess: () => {
+      setError("");
+      setNotice("重新发送已入队，等投递确认。");
+      invalidate();
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`重发没成：${e instanceof Error ? e.message : "服务异常"}。`);
+    },
+  });
+  const data = queueQ.data;
+  const entries = data?.entries ?? [];
+  const isRunning = (e: QueueEntry) =>
+    e.status === "delivered" && (e.roomStatus === "pending" || e.roomStatus === "delivered");
+  const needsCheck = entries.filter((e) => e.status === "failed");
+  const active = entries.filter(
+    (e) => e.status === "queued" || e.status === "paused" || isRunning(e),
+  );
+  const history = entries.filter(
+    (e) => e.status === "cancelled" || (e.status === "delivered" && !isRunning(e)),
+  );
+  const lanes = new Map<string, QueueEntry[]>();
+  for (const e of active) {
+    const list = lanes.get(e.to) ?? [];
+    list.push(e);
+    lanes.set(e.to, list);
+  }
+  const botByCn = new Map(bots.map((b) => [displayName(b.name), b]));
+  const statusWord = (e: QueueEntry) =>
+    e.status === "failed"
+      ? "待核对"
+      : e.status === "paused"
+        ? "已暂停"
+        : e.status === "queued"
+          ? "排队中"
+          : isRunning(e)
+            ? "在跑，等回复"
+            : e.status === "cancelled"
+              ? "已取消"
+              : "已投递";
+  const btn =
+    "flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50";
+  const entryRow = (e: QueueEntry) => (
+    <li key={e.id} className="py-2.5">
+      <p className="flex flex-wrap items-baseline gap-x-2 text-[14px] leading-6">
+        <span className="shrink-0 font-semibold text-[var(--text)]">{e.from} → {e.to}</span>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-semibold ${
+            e.status === "failed"
+              ? "bg-[var(--accent-soft)] text-[var(--red)]"
+              : e.status === "paused"
+                ? "bg-[var(--surface-alt)] text-[var(--amber)]"
+                : "bg-[var(--surface-alt)] text-[var(--dim)]"
+          }`}
+        >
+          {statusWord(e)}
+          {e.priority > 0 && (e.status === "queued" || e.status === "paused") ? " · 已插队" : ""}
+        </span>
+        <span className="shrink-0 tabular-nums text-[12px] text-[var(--faint)]">
+          {listTimeLabel(e.createdAt)}
+        </span>
+      </p>
+      <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">{e.text}</p>
+      {e.error && e.status === "failed" && (
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--red)]">{e.error}</p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {e.status === "failed" && (
+          <>
+            <button type="button" aria-label={`确认给${e.to}的消息已送到`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "confirmDelivered" })} className={btn}>
+              已送到
+            </button>
+            <button type="button" aria-label={`重新发送给${e.to}的消息`} disabled={retry.isPending}
+              onClick={() => retry.mutate(e.id)} className={btn}>
+              重新发送
+            </button>
+            <button type="button" aria-label={`丢弃给${e.to}的待核对消息`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "cancel" })} className={btn}>
+              丢弃
+            </button>
+          </>
+        )}
+        {e.status === "queued" && (
+          <>
+            <button type="button" aria-label={`暂停给${e.to}的排队消息`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "pause" })} className={btn}>暂停</button>
+            <button type="button" aria-label={`给${e.to}的消息插队提前`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "bump" })} className={btn}>插队</button>
+            <button type="button" aria-label={`取消给${e.to}的排队消息`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "cancel" })} className={btn}>取消</button>
+          </>
+        )}
+        {e.status === "paused" && (
+          <>
+            <button type="button" aria-label={`继续给${e.to}的已暂停消息`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "resume" })} className={btn}>继续</button>
+            <button type="button" aria-label={`给${e.to}的已暂停消息插队`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "bump" })} className={btn}>插队</button>
+            <button type="button" aria-label={`取消给${e.to}的已暂停消息`} disabled={op.isPending}
+              onClick={() => op.mutate({ id: e.id, op: "cancel" })} className={btn}>取消</button>
+          </>
+        )}
+      </div>
+    </li>
+  );
+  return (
+    <section aria-label="消息队列" className="grp px-5 py-4">
+      <p className="text-[17px] font-bold leading-6 text-[var(--text)]">消息队列</p>
+      {queueQ.isPending ? (
+        <p className="mt-1 text-[14px] text-[var(--dim)]">读取队列中…</p>
+      ) : queueQ.isError ? (
+        <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">
+          队列读不到，条数先不报，不编造。
+        </p>
+      ) : (
+        <>
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
+            <span>在跑 <b className="text-[var(--text)]">{data?.running ?? 0}</b></span>
+            <span>排队中 <b className="text-[var(--text)]">{data?.queued ?? 0}</b></span>
+            <span>已暂停 <b className="text-[var(--text)]">{data?.paused ?? 0}</b></span>
+            <span className={(data?.needsCheck ?? 0) > 0 ? "font-semibold text-[var(--red)]" : ""}>
+              待核对 <b>{data?.needsCheck ?? 0}</b>
+            </span>
+          </p>
+          {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+          {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
+          {needsCheck.length > 0 && (
+            <div className="mt-2 border-t border-[var(--border)] pt-1">
+              <p className="pt-1 text-[15px] font-semibold text-[var(--red)]">
+                待核对（{needsCheck.length}）· 没确认送没送到，不自动重发，你确认
+              </p>
+              <ul className="grp-divide">{needsCheck.map(entryRow)}</ul>
+            </div>
+          )}
+          {active.length === 0 && needsCheck.length === 0 ? (
+            <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+              现在队列是空的，没有在跑或排队的消息。
+            </p>
+          ) : (
+            [...lanes.entries()].map(([to, list]) => {
+              const bot = botByCn.get(to);
+              return (
+                <div key={to} className="mt-2 border-t border-[var(--border)] pt-2">
+                  <p className="flex items-center gap-2">
+                    {bot && <Avatar name={bot.name} running={bot.running} size={32} />}
+                    <span className="text-[15px] font-semibold text-[var(--text)]">{to}</span>
+                    <span className="text-[13px] tabular-nums text-[var(--dim)]">
+                      {list.filter(isRunning).length} 在跑 · {list.filter((e) => e.status === "queued").length} 排队
+                      {list.some((e) => e.status === "paused") ? ` · ${list.filter((e) => e.status === "paused").length} 暂停` : ""}
+                    </span>
+                  </p>
+                  <ul className="grp-divide">{list.map(entryRow)}</ul>
+                </div>
+              );
+            })
+          )}
+          {history.length > 0 && (
+            <>
+              <button
+                type="button"
+                aria-expanded={showHistory}
+                aria-label={showHistory ? "收起队列历史" : `展开队列历史 ${history.length} 条`}
+                onClick={() => setShowHistory((v) => !v)}
+                className="flex min-h-[48px] w-full items-center justify-center text-[14px] font-medium text-[var(--accent)]"
+              >
+                {showHistory ? "收起历史" : `已投递/已取消历史 ${history.length} 条，展开看`}
+              </button>
+              {showHistory && <ul className="grp-divide border-t border-[var(--border)]">{history.slice(0, 30).map(entryRow)}</ul>}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// 审批闭环卡：hook pending 卡可一键批（决策文件回写执行者），
+// 归口默认统筹/频道负责人，我本人也能批，谁批留痕。原文不全
+// （partial）绝不显批准；答不了的只给跳回命令，不拦截。
+type ApprovalCard = ApiResponse<typeof api, "getApprovals">["cards"][number];
+function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: string }) {
+  const { displayName } = usePrefsCtx();
+  const chiefCn = displayName(chiefKey);
+  const queryClient = useQueryClient();
+  const { hidden: decidedHidden } = useDecisionsCtx();
+  const [approverMode, setApproverMode] = useState<"me" | "lead">("me");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [answers, setAnswers] = useState<Record<string, Record<string, { selected: string[]; custom: string }>>>({});
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const approvalsQ = useQuery({
+    queryKey: ["approvals"],
+    queryFn: () => api.getApprovals({}),
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
+  });
+  const roomsQ = useQuery({
+    queryKey: ["rooms"],
+    queryFn: () => api.getRooms({}),
+    refetchInterval: 20000,
+    refetchIntervalInBackground: false,
+  });
+  const leads = (roomsQ.data?.rooms ?? [])
+    .filter((r) => r.kind !== "single" && r.leadCn && r.leadCn !== chiefCn)
+    .map((r) => ({ room: r.title, leadCn: r.leadCn }));
+  const leadCn = leads[0]?.leadCn ?? chiefCn;
+  const approver = approverMode === "me" ? "我" : leadCn;
+  const decide = useMutation({
+    mutationFn: (args: Parameters<typeof api.decideApproval>[0]) => api.decideApproval(args),
+    onSuccess: (_r, args) => {
+      setError("");
+      setNotice(
+        `已${args.kind === "allow" || args.kind === "approve_plan" ? "批准" : args.kind === "deny" ? "拒绝" : args.kind === "answer" ? "答题" : "退回继续规划"}（${args.approver}），结果已回写执行者。`,
+      );
+      queryClient.invalidateQueries({ queryKey: ["approvals"] });
+      queryClient.invalidateQueries({ queryKey: ["live"] });
+      queryClient.invalidateQueries({ queryKey: ["decisions"] });
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`没批成：${e instanceof Error ? e.message : "服务异常"}。卡还在，没假装已批。`);
+    },
+  });
+  const hookCards = approvalsQ.data?.cards ?? [];
+  const hookKeys = new Set(hookCards.map((c) => `${c.agent}|${c.summary}`));
+  const sessionCards = snap.sessionsLive.waitingForYou.filter(
+    (w) =>
+      !decidedHidden.has(`approval:${w.id}`) &&
+      !hookKeys.has(`${w.agent}|${w.text}`),
+  );
+  const history = approvalsQ.data?.history ?? [];
+  const kindWord = (k: string) =>
+    k === "question" ? "提问" : k === "plan" ? "计划审批" : "权限审批";
+  const primaryBtn =
+    "flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50";
+  const plainBtn =
+    "flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50";
+  const cardShell = (key: string, head: ReactNode, body: ReactNode) => (
+    <li key={key} className="py-3">
+      {head}
+      {body}
+    </li>
+  );
+  const renderHookCard = (c: ApprovalCard) => {
+    const myAnswers = answers[c.id] ?? {};
+    const reason = reasons[c.id] ?? "";
+    const setAnswer = (q: string, patch: Partial<{ selected: string[]; custom: string }>) =>
+      setAnswers((cur) => ({
+        ...cur,
+        [c.id]: {
+          ...(cur[c.id] ?? {}),
+          [q]: { selected: [], custom: "", ...(cur[c.id]?.[q] ?? {}), ...patch },
+        },
+      }));
+    return cardShell(
+      c.id,
+      <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
+        <span className="shrink-0 font-semibold text-[var(--text)]">{sessionAgentLabel(c.agent)}</span>
+        <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent)]">
+          {kindWord(c.kind)}
+        </span>
+        <span className="text-[13px] text-[var(--dim)]">归口：{leadCn}（统筹/负责人）· 你也能批</span>
+        {c.createdAtMs > 0 && (
+          <span className="shrink-0 tabular-nums text-[12px] text-[var(--faint)]">
+            {listTimeLabel(new Date(c.createdAtMs).toISOString())}
+          </span>
+        )}
+      </p>,
+      <>
+        {c.summary && <p className="mt-1 text-[15px] leading-6 text-[var(--text)]">{c.summary}</p>}
+        {c.toolName && (
+          <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">申请工具：{c.toolName}</p>
+        )}
+        {c.detail && (
+          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-2xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--text)]">
+            {c.detail}
+          </pre>
+        )}
+        {c.cwd && <p className="mt-1 break-all text-[13px] leading-5 text-[var(--dim)]">目录：{c.cwd}</p>}
+        {c.plan && (
+          <div className="mt-1.5 max-h-56 overflow-auto rounded-2xl bg-[var(--surface-alt)] px-3.5 py-2.5">
+            <MarkdownText text={c.plan} />
+          </div>
+        )}
+        {c.partial && (
+          <p role="alert" className="mt-1.5 text-[14px] font-medium leading-6 text-[var(--red)]">
+            这张卡原文不全，不能批准。只能拒绝，或跳回原会话看全文。
+          </p>
+        )}
+        {c.kind === "question" && c.questions.map((q) => (
+          <div key={q.question} className="mt-2.5">
+            <p className="text-[15px] font-medium leading-6 text-[var(--text)]">{q.question}</p>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              {q.options.map((o) => {
+                const on = (myAnswers[q.question]?.selected ?? []).includes(o);
+                return (
+                  <button
+                    key={o}
+                    type="button"
+                    aria-pressed={on}
+                    aria-label={`选「${o}」回答：${q.question}`}
+                    onClick={() =>
+                      setAnswer(q.question, {
+                        selected: on
+                          ? (myAnswers[q.question]?.selected ?? []).filter((x) => x !== o)
+                          : [...(myAnswers[q.question]?.selected ?? []), o],
+                      })
+                    }
+                    className={`flex min-h-[48px] items-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+                      on ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
+                    }`}
+                  >
+                    {o}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="text"
+              aria-label={`补充回答：${q.question}`}
+              placeholder="补充一句（可选）"
+              value={myAnswers[q.question]?.custom ?? ""}
+              onChange={(e) => setAnswer(q.question, { custom: e.target.value })}
+              className="mt-2 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+            />
+          </div>
+        ))}
+        {(c.kind !== "question" || c.partial) && (
+          <input
+            {...FIELDS.decideApproval.message}
+            type="text"
+            aria-label="拒绝或退回的理由（可选）"
+            placeholder="拒绝/退回理由（可选，会带给执行者）"
+            value={reason}
+            onChange={(e) => setReasons((cur) => ({ ...cur, [c.id]: e.target.value }))}
+            className="mt-2.5 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+          />
+        )}
+        <div className="mt-2.5 flex flex-wrap gap-2">
+          {c.kind === "permission" && !c.partial && (
+            <button type="button" aria-label={`批准${sessionAgentLabel(c.agent)}的权限申请`} disabled={decide.isPending}
+              onClick={() => decide.mutate({ cardId: c.id, kind: "allow", approver, message: "", answers: {}, partial: c.partial })}
+              className={primaryBtn}>批准</button>
+          )}
+          {c.kind === "plan" && !c.partial && (
+            <button type="button" aria-label="批准这个计划" disabled={decide.isPending}
+              onClick={() => decide.mutate({ cardId: c.id, kind: "approve_plan", approver, message: "", answers: {}, partial: c.partial })}
+              className={primaryBtn}>批准计划</button>
+          )}
+          {c.kind === "question" && !c.partial && (
+            <button type="button" aria-label="提交答案" disabled={decide.isPending}
+              onClick={() => {
+                const filled = Object.fromEntries(
+                  c.questions.map((q) => [q.question, myAnswers[q.question] ?? { selected: [], custom: "" }]),
+                );
+                if (c.questions.some((q) => {
+                  const a = filled[q.question];
+                  return !a || (a.selected.length === 0 && !a.custom.trim());
+                })) {
+                  setError("每道题先选一个或补一句，再提交。");
+                  return;
+                }
+                decide.mutate({ cardId: c.id, kind: "answer", approver, message: "", answers: filled, partial: c.partial });
+              }}
+              className={primaryBtn}>提交答案</button>
+          )}
+          {c.kind === "plan" ? (
+            <button type="button" aria-label="退回继续规划" disabled={decide.isPending}
+              onClick={() => decide.mutate({ cardId: c.id, kind: "keep_planning", approver, message: reason, answers: {}, partial: c.partial })}
+              className={plainBtn}>继续规划</button>
+          ) : (
+            <button type="button" aria-label={`拒绝${sessionAgentLabel(c.agent)}的申请`} disabled={decide.isPending}
+              onClick={() => decide.mutate({ cardId: c.id, kind: "deny", approver, message: reason, answers: {}, partial: c.partial })}
+              className={plainBtn}>拒绝</button>
+          )}
+        </div>
+      </>,
+    );
+  };
+  const total = hookCards.length + sessionCards.length;
+  return (
+    <section aria-label="审批与提问" className="grp px-5 py-4">
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-[17px] font-bold leading-6 text-[var(--text)]">
+          {total > 0 ? `${total} 件等批准/回答` : "没有等批准的"}
+        </span>
+        <span className="text-[13px] text-[var(--dim)]">
+          全局 hook {approvalsQ.data?.hookInstalled ? "已装" : "未确认装上"} · 归口 {leadCn}
+        </span>
+      </p>
+      {leads.length > 0 && (
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          频道负责人：{leads.map((l) => `${l.room} ${l.leadCn}`).join(" · ")}
+        </p>
+      )}
+      {total > 0 && (
+        <div className="mt-2 flex gap-2" role="group" aria-label="谁来批">
+          {([["me", "我自己批"], ["lead", `${leadCn}批`]] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={approverMode === mode}
+              aria-label={`以${label}的名义处置`}
+              onClick={() => setApproverMode(mode)}
+              className={`flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+                approverMode === mode ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {notice && <p role="status" className="mt-2 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+      {error && <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{error}</p>}
+      {approvalsQ.data?.error && (
+        <p className="mt-1 text-[13px] leading-5 text-[var(--amber)]">{approvalsQ.data.error}</p>
+      )}
+      {total === 0 ? (
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          现在没有会话等你批准或回答。有人申请权限、提问或交计划，这里会出现卡，你或{leadCn}都能批；超时没人批就交回原客户端，不擅自放行。
+        </p>
+      ) : (
+        <ul className="grp-divide mt-1 border-t border-[var(--border)]">
+          {hookCards.map(renderHookCard)}
+          {sessionCards.map((w, i) =>
+            cardShell(
+              w.id || `session-${i}`,
+              <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
+                <span className="shrink-0 font-semibold text-[var(--text)]">{sessionAgentLabel(w.agent)}</span>
+                <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[12px] font-semibold text-[var(--dim)]">
+                  {kindWord(w.kind)}
+                </span>
+                <span className="text-[13px] text-[var(--dim)]">归口：{leadCn}</span>
+              </p>,
+              <>
+                {(w.title || w.text) && (
+                  <p className="mt-1 text-[15px] leading-6 text-[var(--text)]">{w.text || w.title}</p>
+                )}
+                {w.plan && (
+                  <div className="mt-1.5 max-h-56 overflow-auto rounded-2xl bg-[var(--surface-alt)] px-3.5 py-2.5">
+                    <MarkdownText text={w.plan} />
+                  </div>
+                )}
+                {w.questions.map((q) => (
+                  <p key={q.question} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+                    {q.question}
+                    {q.options.length > 0 ? `（${q.options.join(" / ")}）` : ""}
+                  </p>
+                ))}
+                <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+                  {w.answerable
+                    ? "这张是会话记录里看到的，hook 卡还没到；等 hook 卡出现就能在这里批，或跳回原会话答。"
+                    : "这家在这里答不了，不拦截，回原客户端答。"}
+                  {w.answerHow ? ` ${w.answerHow}` : ""}
+                </p>
+                {w.jumpCommand && (
+                  <p className="mt-1 break-all rounded-2xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--text)]">
+                    跳回原会话：{w.jumpCommand}
+                    {w.cwd ? `（目录 ${w.cwd}）` : ""}
+                  </p>
+                )}
+              </>,
+            ),
+          )}
+        </ul>
+      )}
+      {history.length > 0 && (
+        <div className="mt-2 border-t border-[var(--border)] pt-2">
+          <p className="text-[14px] font-semibold text-[var(--text)]">最近批过的</p>
+          <ul className="mt-1 space-y-1">
+            {history.slice(0, 8).map((h) => (
+              <li key={h.id} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)]">
+                <span className="font-medium text-[var(--text)]">{sessionAgentLabel(h.agent)}</span>
+                <span className="min-w-0 flex-1">{h.summary || kindWord(h.kind)}</span>
+                <span>
+                  {h.decisionKind === "allow" || h.decisionKind === "approve_plan"
+                    ? "已批准"
+                    : h.decisionKind === "deny"
+                      ? "已拒绝"
+                      : h.decisionKind === "answer"
+                        ? "已答题"
+                        : h.decisionKind === "keep_planning"
+                          ? "退回规划"
+                          : h.decisionKind
+                            ? h.decisionKind
+                            : "超时交回原客户端"}
+                  {h.approver ? ` · ${h.approver}批` : ""}
+                  {h.settledAtMs > 0 ? ` · ${listTimeLabel(new Date(h.settledAtMs).toISOString())}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// 例程管理（档案页内）：新建默认关、编辑、暂停/启用、删除、立即跑。
+// 到点靠现有巡检派活，漏跑明标；时刻按北京时间。
+type Routine = ApiResponse<typeof api, "getRoutines">["routines"][number];
+function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState("");
+  const [form, setForm] = useState({
+    title: "",
+    instruction: "",
+    scheduleKind: "daily" as "daily" | "weekly" | "interval",
+    timeOfDay: "09:00",
+    dayOfWeek: 1,
+    intervalHours: 24,
+    budget: "",
+    enabled: false,
+    resultTarget: "",
+  });
+  const routinesQ = useQuery({
+    queryKey: ["routines", botKey],
+    queryFn: () => api.getRoutines({ botKey }),
+    refetchInterval: 20000,
+    refetchIntervalInBackground: false,
+  });
+  const routines = routinesQ.data?.routines ?? [];
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["routines", botKey] });
+  const save = useMutation({
+    mutationFn: (id: string) =>
+      api.saveRoutine({ id, botKey, botCn, ...form }),
+    onSuccess: (r) => {
+      setError("");
+      setNotice(
+        `存好了。${r.routine.enabled ? `下次 ${r.routine.nextRunAt ? listTimeLabel(r.routine.nextRunAt) : "未定"}（北京时间）` : "默认关着，开了才跑。"}`,
+      );
+      setEditing(null);
+      invalidate();
+    },
+    onError: (e) => setError(`没存上：${e instanceof Error ? e.message : "服务异常"}。草稿还在。`),
+  });
+  const toggle = useMutation({
+    mutationFn: (r: Routine) =>
+      api.saveRoutine({
+        id: r.id, botKey, botCn, title: r.title, instruction: r.instruction,
+        scheduleKind: r.scheduleKind, timeOfDay: r.timeOfDay,
+        dayOfWeek: r.dayOfWeek, intervalHours: r.intervalHours,
+        budget: r.budget, enabled: !r.enabled, resultTarget: r.resultTarget,
+      }),
+    onSuccess: (r) => {
+      setError("");
+      setNotice(r.routine.enabled ? "开了，到点自动派活。" : "暂停了，不会再自动跑。");
+      invalidate();
+    },
+    onError: (e) => setError(`没改成：${e instanceof Error ? e.message : "服务异常"}。`),
+  });
+  const del = useMutation({
+    mutationFn: (id: string) => api.deleteRoutine({ id }),
+    onSuccess: () => {
+      setError("");
+      setNotice("删掉了，不会再跑。");
+      setConfirmDelete("");
+      invalidate();
+    },
+    onError: (e) => setError(`没删掉：${e instanceof Error ? e.message : "服务异常"}。`),
+  });
+  const runNow = useMutation({
+    mutationFn: (id: string) => api.runRoutineNow({ id }),
+    onSuccess: (r) => {
+      setError("");
+      setNotice(`已派活：${r.routine.lastStatus || "等回报"}。`);
+      invalidate();
+    },
+    onError: (e) => setError(`没派出去：${e instanceof Error ? e.message : "服务异常"}。`),
+  });
+  const scheduleWord = (r: Routine) =>
+    r.scheduleKind === "daily"
+      ? `每天 ${r.timeOfDay}`
+      : r.scheduleKind === "weekly"
+        ? `每周${"一二三四五六日"[r.dayOfWeek - 1] ?? ""} ${r.timeOfDay}`
+        : `每 ${r.intervalHours} 小时`;
+  const inputCls =
+    "mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]";
+  const btn =
+    "flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50";
+  const startEdit = (r: Routine | null) => {
+    setError("");
+    if (r) {
+      setEditing(r.id);
+      setForm({
+        title: r.title, instruction: r.instruction,
+        scheduleKind: r.scheduleKind, timeOfDay: r.timeOfDay,
+        dayOfWeek: r.dayOfWeek, intervalHours: r.intervalHours,
+        budget: r.budget, enabled: r.enabled, resultTarget: r.resultTarget,
+      });
+    } else {
+      setEditing("new");
+      setForm({
+        title: "", instruction: "", scheduleKind: "daily", timeOfDay: "09:00",
+        dayOfWeek: 1, intervalHours: 24, budget: "", enabled: false, resultTarget: "",
+      });
+    }
+  };
+  return (
+    <section aria-label={`${botCn}的例程`} className="grp px-5 py-4">
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-[17px] font-semibold text-[var(--text)]">例程</span>
+        <span className="text-[13px] text-[var(--dim)]">
+          定时自动干活 · {routines.filter((r) => r.enabled).length} 条开着 / 共 {routines.length} 条
+        </span>
+      </p>
+      {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+      {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
+      {routines.length === 0 && editing === null && (
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          还没有例程。建一条定时的活，到点自动派给{botCn}，不用总指挥一直盯；新建默认关，你开了才跑。
+        </p>
+      )}
+      <ul className="grp-divide mt-1">
+        {routines.map((r) => (
+          <li key={r.id} className="py-3">
+            <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
+              <span className="font-semibold text-[var(--text)]">{r.title}</span>
+              <span className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${r.enabled ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                {r.enabled ? "开着" : "关着"}
+              </span>
+              {r.missed && (
+                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--red)]">
+                  漏跑了，下次巡检补跑
+                </span>
+              )}
+              <span className="text-[13px] tabular-nums text-[var(--dim)]">{scheduleWord(r)}（北京时间）</span>
+            </p>
+            <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">{r.instruction}</p>
+            <p className="mt-0.5 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+              {r.budget ? `预算上限 ${r.budget} · ` : ""}
+              {`结果去向 ${r.resultTarget === "profile" ? "档案页" : "聊天流标记"} · `}
+              {r.enabled && r.nextRunAt ? `下次 ${listTimeLabel(r.nextRunAt)} · ` : ""}
+              {r.lastRunAt ? `上次 ${listTimeLabel(r.lastRunAt)} · ` : "还没跑过 · "}
+              跑了 {r.runCount} 次
+              {r.lastStatus ? ` · ${r.lastStatus}` : ""}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" aria-label={`${r.enabled ? "暂停" : "启用"}例程 ${r.title}`}
+                disabled={toggle.isPending} onClick={() => toggle.mutate(r)} className={btn}>
+                {r.enabled ? "暂停" : "启用"}
+              </button>
+              <button type="button" aria-label={`立即跑一次例程 ${r.title}`}
+                disabled={runNow.isPending} onClick={() => runNow.mutate(r.id)} className={btn}>
+                立即跑一次
+              </button>
+              <button type="button" aria-label={`编辑例程 ${r.title}`}
+                onClick={() => startEdit(r)} className={btn}>编辑</button>
+              {confirmDelete === r.id ? (
+                <button type="button" aria-label={`确认删除例程 ${r.title}`}
+                  disabled={del.isPending} onClick={() => del.mutate(r.id)}
+                  className="flex min-h-[48px] items-center justify-center rounded-full bg-[var(--red)] px-4 py-2 text-[14px] font-semibold text-white disabled:opacity-50">
+                  确认删除
+                </button>
+              ) : (
+                <button type="button" aria-label={`删除例程 ${r.title}`}
+                  onClick={() => setConfirmDelete(r.id)} className={btn}>删除</button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {editing !== null ? (
+        <div className="mt-2 border-t border-[var(--border)] pt-3">
+          <p className="text-[15px] font-semibold text-[var(--text)]">
+            {editing === "new" ? "新建例程（默认关）" : "编辑例程"}
+          </p>
+          <label className="mt-2 block text-sm text-[var(--dim)]">
+            名字
+            <input {...FIELDS.saveRoutine.title} type="text" aria-label="例程名字"
+              placeholder="比如：每天早上查余额" value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })} className={inputCls} />
+          </label>
+          <label className="mt-2 block text-sm text-[var(--dim)]">
+            要做的事
+            <textarea {...FIELDS.saveRoutine.instruction} aria-label="例程要做的事" rows={3}
+              placeholder="到点派给他的活，写清做什么、交什么" value={form.instruction}
+              onChange={(e) => setForm({ ...form, instruction: e.target.value })}
+              className="mt-1 w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
+          </label>
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="例程节奏">
+            {([["daily", "每天"], ["weekly", "每周"], ["interval", "每几小时"]] as const).map(([kind, label]) => (
+              <button key={kind} type="button" aria-pressed={form.scheduleKind === kind}
+                aria-label={`例程节奏：${label}`}
+                onClick={() => setForm({ ...form, scheduleKind: kind })}
+                className={`flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+                  form.scheduleKind === kind ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {form.scheduleKind !== "interval" ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {form.scheduleKind === "weekly" && (
+                <label className="min-w-[120px] flex-1 text-sm text-[var(--dim)]">
+                  星期
+                  <select aria-label="例程星期" value={form.dayOfWeek}
+                    onChange={(e) => setForm({ ...form, dayOfWeek: Number(e.target.value) })}
+                    className={inputCls}>
+                    {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                      <option key={d} value={d}>周{"一二三四五六日"[d - 1]}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="min-w-[140px] flex-1 text-sm text-[var(--dim)]">
+                时刻（北京时间）
+                <input type="time" aria-label="例程时刻" value={form.timeOfDay}
+                  onChange={(e) => setForm({ ...form, timeOfDay: e.target.value })} className={inputCls} />
+              </label>
+            </div>
+          ) : (
+            <label className="mt-2 block text-sm text-[var(--dim)]">
+              每几小时
+              <input {...FIELDS.saveRoutine.intervalHours} type="number" aria-label="例程间隔小时"
+                value={form.intervalHours}
+                onChange={(e) => setForm({ ...form, intervalHours: Math.max(1, Number(e.target.value) || 1) })}
+                className={inputCls} />
+            </label>
+          )}
+          <label className="mt-2 block text-sm text-[var(--dim)]">
+            预算上限（写进派活指令，超了停并明说）
+            <input {...FIELDS.saveRoutine.budget} type="text" aria-label="例程预算上限与单日封顶"
+              placeholder="预算上限+单日封顶，如：单次最多 $1、单日封顶 $3，或只用免费模型" value={form.budget}
+              onChange={(e) => setForm({ ...form, budget: e.target.value })} className={inputCls} />
+            <select aria-label="例程结果去向" value={form.resultTarget}
+              onChange={(e) => setForm({ ...form, resultTarget: e.target.value })} className={inputCls}>
+              <option value="">结果去向：聊天流留标记</option>
+              <option value="profile">结果去向：只进档案页</option>
+            </select>
+            <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">执行在聊天流留标记；结果去向失效（队员不在了）时派活会明标失败，不假装跑了。</p>
+          </label>
+          <label className="mt-3 flex min-h-[48px] items-center gap-3 text-[15px] text-[var(--text)]">
+            <input type="checkbox" aria-label="保存后立即启用例程" checked={form.enabled}
+              onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+              className="h-6 w-6 shrink-0" />
+            保存后立即启用（不勾就是关着）
+          </label>
+          <div className="mt-2 flex gap-2">
+            <button type="button" aria-label="保存例程" disabled={save.isPending}
+              onClick={() => {
+                if (!form.title.trim() || !form.instruction.trim()) {
+                  setError("名字和要做的事都得写。");
+                  return;
+                }
+                save.mutate(editing === "new" ? `routine-${botKey}-${Date.now()}`.slice(0, 120) : editing);
+              }}
+              className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50">
+              保存例程
+            </button>
+            <button type="button" aria-label="取消编辑例程" onClick={() => setEditing(null)} className={btn}>
+              取消
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" aria-label={`给${botCn}新建例程`} onClick={() => startEdit(null)}
+          className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
+          新建例程
+        </button>
+      )}
+    </section>
+  );
+}
+
+// 队员档案页：真头像原样，状态/集群/等级分数勋章，职责与常驻指令
+// 可编辑落盘，模型/思考/备用/线路/技能/记忆改了即改派活口径
+// （服务端把档案写进派活指令；备用模型先登记不自动切）。
+function ProfilePage({
+  bot,
+  snap,
+  chief,
+  honor,
+  awards,
+  onSingle,
+  onOpenTask,
+  onGoTasks,
+  onGoFiles,
+}: {
+  bot: Bot;
+  snap: Snapshot;
+  chief: Bot | null;
+  honor: HonorRow | undefined;
+  awards: Award[];
+  onSingle: (bot: Bot) => void;
+  onOpenTask: (t: Task) => void;
+  onGoTasks: () => void;
+  onGoFiles: () => void;
+}) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const cn = displayName(bot.name);
+  const isChief = bot.name === chief?.name;
+  const profileQ = useQuery({
+    queryKey: ["member-profile", bot.name],
+    queryFn: () => api.getMemberProfile({ botKey: bot.name }),
+  });
+  const saved = profileQ.data?.profile;
+  const [draft, setDraft] = useState<null | {
+    duty: string; instructions: string; modelOverride: string;
+    effortOverride: string; backupModel: string; routeNote: string;
+    memoryOn: boolean; skills: string[];
+  }>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [compressNotice, setCompressNotice] = useState("");
+  const cur = draft ?? {
+    duty: saved?.duty ?? "",
+    instructions: saved?.instructions ?? "",
+    modelOverride: saved?.modelOverride ?? "",
+    effortOverride: saved?.effortOverride ?? "",
+    backupModel: saved?.backupModel ?? "",
+    routeNote: saved?.routeNote ?? "",
+    memoryOn: saved?.memoryOn ?? true,
+    skills: saved?.skills ?? [],
+  };
+  const dirty =
+    draft !== null &&
+    JSON.stringify(draft) !==
+      JSON.stringify({
+        duty: saved?.duty ?? "", instructions: saved?.instructions ?? "",
+        modelOverride: saved?.modelOverride ?? "",
+        effortOverride: saved?.effortOverride ?? "",
+        backupModel: saved?.backupModel ?? "",
+        routeNote: saved?.routeNote ?? "",
+        memoryOn: saved?.memoryOn ?? true, skills: saved?.skills ?? [],
+      });
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveMemberProfile({
+        botKey: bot.name,
+        duty: cur.duty, instructions: cur.instructions,
+        modelOverride: cur.modelOverride, effortOverride: cur.effortOverride,
+        backupModel: cur.backupModel, routeNote: cur.routeNote,
+        memoryOn: cur.memoryOn, skills: cur.skills,
+        routines: saved?.routines ?? [],
+      }),
+    onSuccess: () => {
+      setError("");
+      setNotice("档案存好了，之后派活按这份档案交代。");
+      setDraft(null);
+      queryClient.invalidateQueries({ queryKey: ["member-profile", bot.name] });
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`没存上：${e instanceof Error ? e.message : "服务异常"}。改动还在页面上。`);
+    },
+  });
+  const compress = useMutation({
+    mutationFn: () =>
+      api.requestContextCompress({
+        botKey: bot.name, botCn: cn, platform: platformOf(bot.model, bot.name, bot.fn),
+      }),
+    onSuccess: (r) =>
+      setCompressNotice(
+        r.entry.status === "delivered"
+          ? "压缩指令已投递，等他回报压了多少。还没压完，不冒充已压缩。"
+          : "压缩指令已入队等投递，还没压，不冒充已压缩。",
+      ),
+    onError: (e) =>
+      setCompressNotice(`压缩指令没发出去：${e instanceof Error ? e.message : "服务异常"}。`),
+  });
+  const patch = (p: Partial<typeof cur>) => setDraft({ ...cur, ...p });
+  const myTasks = snap.tasks.filter((t) => t.owner === bot.name);
+  const myAwards = awards.filter((a) => a.botKey === bot.name);
+  // 水位：优先 context-live 同平台最近会话的真上下文；没接上才退到
+  // sessions-live 累计用量并明说不是当前上下文。没队员键，口径写清。
+  const platform = platformOf(bot.model, bot.name, bot.fn).toLowerCase();
+  const samePlatform = (agent: string) =>
+    platform.includes(sessionAgentLabel(agent).toLowerCase()) ||
+    sessionAgentLabel(agent).toLowerCase().includes(platform.split(" ")[0] ?? "");
+  const waterContext = [...snap.contextLive.sessions.filter((s) => samePlatform(s.agent))].sort(
+    (a, b) => (parseTime(b.lastActivityAt) ?? 0) - (parseTime(a.lastActivityAt) ?? 0),
+  )[0];
+  const platformSessions = snap.sessionsLive.sessions.filter((s) => samePlatform(s.agent));
+  const waterSession = [...platformSessions].sort(
+    (a, b) => (parseTime(b.lastActivityAt) ?? 0) - (parseTime(a.lastActivityAt) ?? 0),
+  )[0];
+  const inputCls =
+    "mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]";
+  const labelCls = "block text-sm text-[var(--dim)]";
+  const statusWord = bot.running
+    ? "在干活"
+    : bot.stale
+      ? "可能卡住"
+      : bot.stopped
+        ? "已停 · 旧记录"
+        : "现在没在干活";
+  return (
+    <div className="space-y-3">
+      <section aria-label={`${cn}档案头`} className="grp px-5 py-4">
+        <div className="flex items-center gap-4">
+          <Avatar name={bot.name} running={bot.running} chief={isChief} size={72} />
+          <div className="min-w-0 flex-1">
+            <p className="flex flex-wrap items-baseline gap-x-2">
+              <span className="text-[20px] font-bold leading-7 text-[var(--text)]">{cn}</span>
+              {isChief && <span className="text-[13px] text-[var(--faint)]">总指挥</span>}
+              {honor && (
+                <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-medium text-[var(--accent)]">
+                  <TierTag tier={honor.tier} /> · {honor.total} 分
+                  {honor.autoMedals.length + honor.medals.length > 0
+                    ? ` · ${honor.autoMedals.length + honor.medals.length} 章`
+                    : ""}
+                </span>
+              )}
+            </p>
+            <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">
+              {statusWord} · {fnLabel(bot.fn)}集群 · {platformTag(bot.model, bot.effort, bot.name, bot.fn)}
+            </p>
+            <p className="text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+              {bot.count} 条记录{bot.last ? ` · 最后活动 ${listTimeLabel(bot.last)}` : ""}
+              {myTasks.length > 0 ? ` · 手上 ${myTasks.filter((t) => t.status !== "DONE").length} 件没做完` : ""}
+            </p>
+          </div>
+        </div>
+        {(bot.latest || bot.thinking) && (
+          <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
+            最新一句：{cleanRecordText(bot.thinking || bot.latest)}
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" aria-label={`给${cn}发消息`} onClick={() => onSingle(bot)}
+            className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)]">
+            发消息
+          </button>
+          <button type="button" aria-label={`派活给${cn}`} onClick={() => onSingle(bot)}
+            className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
+            派活
+          </button>
+          <button type="button" aria-label={`看${cn}的任务`} onClick={onGoTasks}
+            className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
+            看任务
+          </button>
+          <button type="button" aria-label="看工作区文件" onClick={onGoFiles}
+            className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
+            文件
+          </button>
+        </div>
+      </section>
+
+      <section aria-label="上下文水位" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">上下文水位</p>
+        {waterContext ? (
+          <>
+            <div className="mt-2">
+              <ContextWaterLine s={waterContext} autoCompact={snap.contextLive.policy.autoCompact} />
+            </div>
+            <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+              同平台（{sessionAgentLabel(waterContext.agent)}）最近会话
+              {waterContext.title ? `「${waterContext.title}」` : ""}的真实上下文，不是{cn}本人的精确值。自动压缩在「谁在干」顶部定策略，统筹负责处置。
+            </p>
+          </>
+        ) : waterSession ? (
+          <>
+            <div className="mt-2">
+              <WaterLine total={waterSession.tokens.total} />
+            </div>
+            <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+              上下文水位还没接上。同平台（{sessionAgentLabel(waterSession.agent)}）最近会话
+              {waterSession.title ? `「${waterSession.title}」` : ""}只有累计用量，不是{cn}的当前上下文，占比算不出，不编百分比。
+            </p>
+          </>
+        ) : (
+          <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+            水位未知：同平台最近会话没读到数，不编造。
+          </p>
+        )}
+        <button type="button" aria-label={`一键压缩${cn}的上下文`} disabled={compress.isPending}
+          onClick={() => compress.mutate()}
+          className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50">
+          一键压缩（发指令用他 CLI 自家压缩）
+        </button>
+        {compressNotice && (
+          <p role="status" className="mt-2 text-[14px] leading-6 text-[var(--text)]">{compressNotice}</p>
+        )}
+      </section>
+
+      <section aria-label="档案配置" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">档案配置</p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          改了存好，之后派活就按这份档案交代（职责、模型、思考程度、线路、技能、记忆）。备用模型先登记，不自动切换。空着 = 用记录里的值。
+        </p>
+        {profileQ.isPending ? (
+          <p className="mt-2 text-[14px] text-[var(--dim)]">读取档案中…</p>
+        ) : (
+          <div className="mt-3 space-y-3">
+            <label className={labelCls}>
+              职责（空着用「做{fnLabel(bot.fn)}这块」）
+              <input {...FIELDS.saveMemberProfile.duty} type="text" aria-label={`${cn}的职责`}
+                placeholder={`做${fnLabel(bot.fn)}这块`} value={cur.duty}
+                onChange={(e) => patch({ duty: e.target.value })} className={inputCls} />
+            </label>
+            <label className={labelCls}>
+              常驻指令（每次派活都带上）
+              <textarea {...FIELDS.saveMemberProfile.instructions} aria-label={`${cn}的常驻指令`} rows={3}
+                placeholder="比如：先报结论，证据带文件路径" value={cur.instructions}
+                onChange={(e) => patch({ instructions: e.target.value })}
+                className="mt-1 w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
+            </label>
+            <div className="flex flex-wrap gap-3">
+              <label className={`${labelCls} min-w-[150px] flex-1`}>
+                模型（记录里是 {modelText(bot.model)}）
+                <input {...FIELDS.saveMemberProfile.modelOverride} type="text" aria-label={`${cn}的模型`}
+                  placeholder={modelText(bot.model)} value={cur.modelOverride}
+                  onChange={(e) => patch({ modelOverride: e.target.value })} className={inputCls} />
+              </label>
+              <label className={`${labelCls} min-w-[120px] flex-1`}>
+                思考程度（记录里是 {effortText(bot.effort)}）
+                <input {...FIELDS.saveMemberProfile.effortOverride} type="text" aria-label={`${cn}的思考程度`}
+                  placeholder={effortText(bot.effort)} value={cur.effortOverride}
+                  onChange={(e) => patch({ effortOverride: e.target.value })} className={inputCls} />
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <label className={`${labelCls} min-w-[150px] flex-1`}>
+                备用模型（先登记，不自动切）
+                <input {...FIELDS.saveMemberProfile.backupModel} type="text" aria-label={`${cn}的备用模型`}
+                  placeholder="主模型不行时换哪个" value={cur.backupModel}
+                  onChange={(e) => patch({ backupModel: e.target.value })} className={inputCls} />
+              </label>
+              <label className={`${labelCls} min-w-[150px] flex-1`}>
+                线路
+                <input {...FIELDS.saveMemberProfile.routeNote} type="text" aria-label={`${cn}的线路`}
+                  placeholder="比如：订阅快档 / 免费转发" value={cur.routeNote}
+                  onChange={(e) => patch({ routeNote: e.target.value })} className={inputCls} />
+              </label>
+            </div>
+            <label className="flex min-h-[48px] items-center gap-3 text-[15px] text-[var(--text)]">
+              <input type="checkbox" aria-label={`${cn}的长期记忆开关`} checked={cur.memoryOn}
+                onChange={(e) => patch({ memoryOn: e.target.checked })} className="h-6 w-6 shrink-0" />
+              长期记忆{cur.memoryOn ? "开着（派活可引用）" : "关着（派活不引用长期记忆）"}
+            </label>
+            <div>
+              <p className="text-sm text-[var(--dim)]">技能（点选，派活时交代）</p>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                {SKILLS.map((s) => {
+                  const on = cur.skills.includes(s.cn);
+                  return (
+                    <button key={s.id} type="button" aria-pressed={on}
+                      aria-label={`${on ? "去掉" : "加上"}技能 ${s.cn}`}
+                      onClick={() =>
+                        patch({
+                          skills: on
+                            ? cur.skills.filter((x) => x !== s.cn)
+                            : [...cur.skills, s.cn],
+                        })
+                      }
+                      className={`flex min-h-[48px] items-center rounded-full px-3.5 py-2 text-[13px] font-semibold ${
+                        on ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
+                      }`}>
+                      {s.cn}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {notice && <p role="status" className="text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+            {error && <p role="alert" className="text-[14px] text-[var(--red)]">{error}</p>}
+            {dirty && (
+              <button type="button" aria-label="保存档案" disabled={save.isPending}
+                onClick={() => save.mutate()}
+                className="flex min-h-[56px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50">
+                保存档案
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <RoutinesSection botKey={bot.name} botCn={cn} />
+
+      <section aria-label={`${cn}的任务与奖惩`} className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">任务与奖惩</p>
+        {honor && (
+          <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
+            <TierTag tier={honor.tier} /> · 总分 {honor.total}（交付 {honor.delivery} · 质量 {honor.quality} · 贡献 {honor.contribution} · 亲授 {honor.granted}）
+          </p>
+        )}
+        {honor && (honor.autoMedals.length > 0 || honor.medals.length > 0) && (
+          <p className="mt-1.5 flex flex-wrap gap-2">
+            {honor.autoMedals.map((m) => (
+              <span key={m.id} className="flex items-center gap-1.5 text-[13px] text-[var(--dim)]">
+                <MedalCoin char={m.char} name={m.name} />{m.name}
+              </span>
+            ))}
+            {honor.medals.map((a) => (
+              <span key={a.id} className="flex items-center gap-1.5 text-[13px] text-[var(--dim)]">
+                <MedalCoin char={grantMedalOf(a.medal)?.char ?? "章"} name={grantMedalOf(a.medal)?.name ?? "勋章"} granted />
+                {grantMedalOf(a.medal)?.name ?? a.medal}
+              </span>
+            ))}
+          </p>
+        )}
+        {myAwards.length > 0 ? (
+          <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+            {myAwards.slice(0, 10).map((a) => (
+              <li key={a.id} className="py-2 text-[14px] leading-6 text-[var(--dim)]">
+                <span className="font-medium text-[var(--text)]">
+                  {a.kind === "medal" ? grantMedalOf(a.medal)?.name ?? "勋章" : a.kind === "deduct" ? "扣分" : "加分"}
+                  {a.points !== 0 ? ` ${a.points > 0 ? "+" : ""}${a.points} 分` : ""}
+                </span>
+                {a.reason ? ` · ${a.reason}` : ""}
+                <span className="tabular-nums text-[var(--faint)]"> · {listTimeLabel(a.createdAt)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">还没有亲授奖惩记录，基础分按真实交付算。</p>
+        )}
+        {myTasks.length > 0 && (
+          <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+            {myTasks.slice(0, 12).map((t) => (
+              <li key={t.id}>
+                <button type="button" aria-label={`打开任务：${plainTaskTitle(t)}`}
+                  onClick={() => onOpenTask(t)}
+                  className="flex min-h-[52px] w-full flex-wrap items-center gap-x-2 py-2 text-left">
+                  <StatusDot status={t.status} stale={false} />
+                  <span className="min-w-0 flex-1 text-[15px] font-medium leading-6 text-[var(--text)]">
+                    {plainTaskTitle(t)}
+                  </span>
+                  <span className="shrink-0 text-[13px] text-[var(--dim)]">{STATUS_LABEL[t.status]}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// 文件只读浏览（共享工作区）：进文件夹、返回上级、点文件预览。
+// 服务端 realpath 限定在工作区内，没有写/删/改名。
+function FilesPanel() {
+  const [dir, setDir] = useState("");
+  const [openPath, setOpenPath] = useState("");
+  const listQ = useQuery({
+    queryKey: ["work-files", dir],
+    queryFn: () => api.listWorkFiles({ dir }),
+  });
+  const readQ = useQuery({
+    queryKey: ["work-file", openPath],
+    queryFn: () => api.readWorkFile({ path: openPath }),
+    enabled: !!openPath,
+  });
+  const entries = listQ.data?.entries ?? [];
+  const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
+  const sizeWord = (n: number) =>
+    n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+  const file = readQ.data;
+  const binaryLike =
+    !!file?.text && (file.text.includes("�") || /\.(png|jpe?g|gif|webp|pdf|zip|db|sqlite|mp4|mp3)$/i.test(openPath));
+  return (
+    <div className="space-y-3">
+      <section aria-label="工作区文件" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">共享工作区文件（只读）</p>
+        <p className="mt-0.5 break-all text-[13px] leading-5 text-[var(--dim)]">
+          {dir ? `当前：${dir}` : "当前：工作区根目录"} · 只能看，不能改删
+        </p>
+        {dir && (
+          <button type="button" aria-label="返回上级目录"
+            onClick={() => { setDir(parent); setOpenPath(""); }}
+            className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+            ← 返回上级
+          </button>
+        )}
+        {listQ.isPending ? (
+          <p className="mt-2 text-[14px] text-[var(--dim)]">读取中…</p>
+        ) : listQ.data?.error ? (
+          <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{listQ.data.error}</p>
+        ) : entries.length === 0 ? (
+          <p className="mt-2 text-[14px] text-[var(--dim)]">这个目录是空的。</p>
+        ) : (
+          <ul className="grp-divide mt-1">
+            {entries.map((e) => (
+              <li key={e.path}>
+                <button
+                  type="button"
+                  aria-label={e.isDir ? `打开文件夹 ${e.name}` : `预览文件 ${e.name}`}
+                  onClick={() => (e.isDir ? (setDir(e.path), setOpenPath("")) : setOpenPath(e.path))}
+                  className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left"
+                >
+                  <span className="shrink-0 text-[var(--dim)]">
+                    <Icon d={e.isDir ? ICON.folder : ICON.list} size={20} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block break-all text-[15px] font-medium leading-6 text-[var(--text)]">{e.name}</span>
+                    <span className="block text-[12px] tabular-nums text-[var(--dim)]">
+                      {e.isDir ? "文件夹" : sizeWord(e.size)} · {listTimeLabel(new Date(e.mtimeMs).toISOString())}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-[var(--faint)]"><Icon d={ICON.chevRight} size={16} /></span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {openPath && (
+        <section aria-label="文件预览" className="grp px-5 py-4">
+          <p className="break-all text-[16px] font-semibold leading-6 text-[var(--text)]">{openPath}</p>
+          {readQ.isPending ? (
+            <p className="mt-1 text-[14px] text-[var(--dim)]">读取中…</p>
+          ) : file?.error ? (
+            <p role="alert" className="mt-1 text-[14px] leading-6 text-[var(--red)]">{file.error}</p>
+          ) : binaryLike ? (
+            <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+              这是二进制文件（{sizeWord(file?.size ?? 0)}），只读预览不打开，免得满屏乱码。
+            </p>
+          ) : (
+            <>
+              <p className="mt-0.5 text-[13px] tabular-nums text-[var(--dim)]">
+                {sizeWord(file?.size ?? 0)}{file?.truncated ? " · 太长，只显示前 60000 字" : ""}
+              </p>
+              <pre className="mt-2 max-h-[60dvh] overflow-auto whitespace-pre-wrap break-all rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[13px] leading-6 text-[var(--text)]">
+                {file?.text ?? ""}
+              </pre>
+            </>
+          )}
+          <button type="button" aria-label="关闭文件预览" onClick={() => setOpenPath("")}
+            className="mt-3 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+            关闭预览
+          </button>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// 浏览器只看面：多标签 + 地址栏 + 只读 iframe，操控后置明标。
+// 被站点拦截（X-Frame-Options/CSP）时明说并给外部打开。
+// 下方是浏览器任务真事件（browser-events.jsonl），等接管明标。
+function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
+  const { displayName } = usePrefsCtx();
+  const queryClient = useQueryClient();
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const ctrlQ = useQuery({ queryKey: ["browser-control"], queryFn: () => api.getBrowserControl({}) });
+  const [actor, setActor] = useState("我");
+  const [grantName, setGrantName] = useState("");
+  const [typeText, setTypeText] = useState("");
+  const authorizedNames = ["我", "小总", ...(ctrlQ.data?.authorized.map((x) => x.name) ?? [])];
+  const canControl = authorizedNames.includes(actor);
+  const control = async (op: string, fn: (w: Window) => void) => {
+    let ok = false; let detail = "";
+    if (!canControl) { setNotice(`${actor} 未授权操控，只能看。先在下面授权名单里加上。`); return; }
+    try {
+      const w = frameRef.current?.contentWindow;
+      if (!w) throw new Error("页面还没打开");
+      fn(w); ok = true;
+    } catch (e) {
+      detail = "跨站页面浏览器不让控制台直接操控（同源限制），操控没成，不假装成功。负责人真操控要走宿主浏览器事件源/外部打开。";
+      setNotice(detail);
+    }
+    try {
+      await api.recordBrowserOp({ id: `bop-${Date.now()}`, actor, op, detail: detail || (active?.url ?? ""), ok });
+      await queryClient.invalidateQueries({ queryKey: ["browser-control"] });
+      if (ok) setNotice(`${actor} 已${op}，留痕了。`);
+    } catch (e) {
+      setNotice(`操控留痕没成：${e instanceof Error ? e.message : "服务异常"}`);
+    }
+  };
+  const [tabs, setTabs] = useState<{ id: number; url: string }[]>([{ id: 1, url: "" }]);
+  const [activeId, setActiveId] = useState(1);
+  const [address, setAddress] = useState("");
+  const [frameKey, setFrameKey] = useState(0);
+  const [notice, setNotice] = useState("");
+  const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  const go = () => {
+    let url = address.trim();
+    if (!url) {
+      setNotice("先填地址。");
+      return;
+    }
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try {
+      new URL(url);
+    } catch {
+      setNotice("这个地址不像网址，检查一下。");
+      return;
+    }
+    setNotice("");
+    setTabs((cur) => cur.map((t) => (t.id === activeId ? { ...t, url } : t)));
+    setFrameKey((k) => k + 1);
+  };
+  const events = snap.browserEvents;
+  const byTask = new Map<string, typeof events>();
+  for (const e of events) {
+    const list = byTask.get(e.taskId) ?? [];
+    list.push(e);
+    byTask.set(e.taskId, list);
+  }
+  const stateWord = (s: string) =>
+    s === "running" ? "正在做" : s === "done" ? "完成" : s === "timeout" ? "超时" :
+    s === "waiting_user" ? "等你接管" : s === "failed" ? "失败" : s || "未记录";
+  return (
+    <div className="space-y-3">
+      <section aria-label="浏览器只看面" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">浏览器</p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          多标签、地址栏、当前页标题/URL/步骤/截图真上屏，能看能停。操控：我、Muse（小总）、负责人和负责人授权的人可直接操作（点按/输入/滚动/填表），谁操作留痕；未授权只能看。跨站页面受浏览器同源限制，控制台内嵌面操控不到时会明说失败，不假装成功，真操控走宿主浏览器事件源。有些站点不让内嵌，会白屏——点外部打开。
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select aria-label="谁在操控浏览器" value={actor} onChange={(e) => setActor(e.target.value)}
+            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+            <option value="我">我（我）</option>
+            <option value="小总">小总（Muse）</option>
+            {bots.map((b) => <option key={b.name} value={displayName(b.name)}>{displayName(b.name)}</option>)}
+          </select>
+          <span className="text-[13px] text-[var(--dim)]">{canControl ? `${actor} 已授权可操控` : `${actor} 未授权，只能看不能操控`}</span>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="浏览器操控">
+          <button type="button" aria-label="向上滚动当前页" onClick={() => void control("向上滚动", (w) => w.scrollBy(0, -400))}
+            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">上滚</button>
+          <button type="button" aria-label="向下滚动当前页" onClick={() => void control("向下滚动", (w) => w.scrollBy(0, 400))}
+            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">下滚</button>
+          <button type="button" aria-label="点按当前页中心" onClick={() => void control("点按中心", (w) => { const el = w.document.elementFromPoint(w.innerWidth / 2, w.innerHeight / 2) as HTMLElement | null; if (!el) throw new Error("中心没元素"); el.click(); })}
+            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">点中心</button>
+          <button type="button" aria-label="停止加载当前页" onClick={() => void control("停止加载", (w) => w.stop())}
+            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">停</button>
+        </div>
+        <div className="mt-2 flex gap-2">
+          <input aria-label="往当前页输入文字" value={typeText} onChange={(e) => setTypeText(e.target.value)}
+            placeholder="输入/填表文字" {...FIELDS.recordBrowserOp.detail}
+            className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+          <button type="button" aria-label="把文字填进当前页焦点框"
+            onClick={() => void control("输入填表", (w) => { const el = w.document.activeElement as HTMLInputElement | null; if (!el || !("value" in el)) throw new Error("当前页没有焦点输入框"); el.value = typeText; el.dispatchEvent(new Event("input", { bubbles: true })); })}
+            className="min-h-[48px] shrink-0 rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">填入</button>
+        </div>
+        <details className="mt-2">
+          <summary className="min-h-[48px] cursor-pointer text-[14px] font-medium text-[var(--dim)]">
+            操控授权名单（我、小总恒可；已授权 {(ctrlQ.data?.authorized.length ?? 0)} 人）
+          </summary>
+          <div className="grp-divide">
+            {(ctrlQ.data?.authorized ?? []).map((x) => (
+              <div key={x.name} className="flex min-h-[48px] flex-wrap items-center gap-2 py-1">
+                <span className="flex-1 text-[14px] text-[var(--text)]">{x.name}<span className="text-[13px] text-[var(--dim)]"> · {x.grantedBy} 授权</span></span>
+                <button type="button" aria-label={`收回${x.name}的操控授权`}
+                  onClick={() => void api.setBrowserAuth({ name: x.name, grantedBy: actor, grant: false }).then(() => queryClient.invalidateQueries({ queryKey: ["browser-control"] }))}
+                  className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--red)]">收回</button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <select aria-label="授权给谁操控" value={grantName} onChange={(e) => setGrantName(e.target.value)}
+              className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+              <option value="">授权给…</option>
+              {bots.map((b) => <option key={b.name} value={displayName(b.name)}>{displayName(b.name)}</option>)}
+            </select>
+            <button type="button" aria-label="确认授权操控"
+              onClick={() => { if (!grantName) { setNotice("先选授权给谁。"); return; } void api.setBrowserAuth({ name: grantName, grantedBy: actor, grant: true }).then(() => queryClient.invalidateQueries({ queryKey: ["browser-control"] })); }}
+              className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">授权</button>
+          </div>
+          {(ctrlQ.data?.ops.length ?? 0) > 0 && (
+            <div className="grp-divide mt-2">
+              {(ctrlQ.data?.ops ?? []).slice(0, 10).map((o) => (
+                <p key={o.id} className="py-1.5 text-[13px] leading-5 text-[var(--dim)]">
+                  {clockText(o.createdAt)} · {o.actor} {o.op} · {o.ok ? "成了" : "没成"}
+                </p>
+              ))}
+            </div>
+          )}
+        </details>
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="浏览器标签">
+          {tabs.map((t, i) => (
+            <span key={t.id} className="flex items-center gap-1">
+              <button type="button" aria-pressed={t.id === activeId}
+                aria-label={`切换到标签 ${i + 1}${t.url ? `：${t.url}` : ""}`}
+                onClick={() => { setActiveId(t.id); setAddress(t.url); }}
+                className={`flex min-h-[48px] max-w-[180px] items-center rounded-full px-4 py-2 text-[13px] font-semibold ${
+                  t.id === activeId ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}>
+                <span className="one-line">{t.url ? t.url.replace(/^https?:\/\//, "") : `标签 ${i + 1}`}</span>
+              </button>
+              {tabs.length > 1 && (
+                <button type="button" aria-label={`关闭标签 ${i + 1}`}
+                  onClick={() => {
+                    const next = tabs.filter((x) => x.id !== t.id);
+                    setTabs(next);
+                    if (t.id === activeId && next[0]) {
+                      setActiveId(next[0].id);
+                      setAddress(next[0].url);
+                    }
+                  }}
+                  className="grid h-12 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--dim)]">
+                  <Icon d={ICON.x} size={16} />
+                </button>
+              )}
+            </span>
+          ))}
+          <button type="button" aria-label="新建浏览器标签"
+            onClick={() => {
+              const id = Date.now();
+              setTabs((cur) => [...cur, { id, url: "" }]);
+              setActiveId(id);
+              setAddress("");
+            }}
+            className="flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+            + 新标签
+          </button>
+        </div>
+        <div className="mt-2 flex gap-2">
+          <input type="url" inputMode="url" aria-label="浏览器地址栏" placeholder="填网址，比如 example.com"
+            value={address} onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") go(); }}
+            className="min-h-[52px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
+          <button type="button" aria-label="打开这个网址" onClick={go}
+            className="flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-2.5 text-[15px] font-semibold text-[var(--on-accent)]">
+            打开
+          </button>
+        </div>
+        {notice && <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{notice}</p>}
+        {active?.url ? (
+          <>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" aria-label="刷新当前页" onClick={() => setFrameKey((k) => k + 1)}
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+                刷新
+              </button>
+              <a href={active.url} target="_blank" rel="noreferrer" aria-label="在外部打开当前页"
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+                外部打开
+              </a>
+              <button type="button" aria-label="复制当前地址"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(active.url)
+                    .then(() => setNotice("地址复制好了。"))
+                    .catch(() => setNotice("复制没成，长按地址栏手动复制。"));
+                }}
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+                复制地址
+              </button>
+            </div>
+            <iframe
+              ref={frameRef}
+              key={`${active.id}-${frameKey}`}
+              title={`浏览器只看：${active.url}`}
+              src={active.url}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              className="mt-3 h-[55dvh] w-full rounded-[24px] border border-[var(--border)] bg-white"
+            />
+            <p className="mt-1.5 text-[13px] leading-5 text-[var(--dim)]">
+              白屏多半是站点不让内嵌，点外部打开看。页面里的点击输入不回传控制台。
+            </p>
+          </>
+        ) : (
+          <p className="mt-3 text-[14px] leading-6 text-[var(--dim)]">填个网址点打开，就能在这里看。</p>
+        )}
+      </section>
+      <ScreenshotAsk bots={bots} />
+      <section aria-label="浏览器任务事件" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">浏览器任务</p>
+        {events.length === 0 ? (
+          <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+            事件源还没接到：没有浏览器任务在往控制台报步骤，不编步骤。真跑浏览器任务的执行者每步落一条事件，这里一步一行，停了停在最后一步标时间。
+          </p>
+        ) : (
+          [...byTask.entries()].map(([taskId, list]) => {
+            const last = list[list.length - 1];
+            return (
+              <div key={taskId} className="mt-2 border-t border-[var(--border)] pt-2">
+                <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
+                  <span className="font-semibold text-[var(--text)]">{last?.title || taskId}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${
+                    last?.state === "waiting_user"
+                      ? "bg-[var(--accent-soft)] text-[var(--red)]"
+                      : "bg-[var(--surface-alt)] text-[var(--dim)]"
+                  }`}>
+                    {stateWord(last?.state ?? "")}
+                  </span>
+                  {last?.ts && (
+                    <span className="tabular-nums text-[12px] text-[var(--faint)]">
+                      最后一步 {listTimeLabel(last.ts)}
+                    </span>
+                  )}
+                </p>
+                {last?.url && <p className="break-all text-[13px] leading-5 text-[var(--dim)]">{last.url}</p>}
+                <ul className="mt-1 space-y-1">
+                  {list.slice(-12).map((e) => (
+                    <li key={e.id || `${e.ts}-${e.step}`} className="flex flex-wrap gap-x-2 text-[14px] leading-6 text-[var(--dim)]">
+                      <span className="tabular-nums text-[var(--faint)]">{e.ts ? listTimeLabel(e.ts) : ""}</span>
+                      <span className="min-w-0 flex-1 text-[var(--text)]">{e.step}</span>
+                      <span>{stateWord(e.state)}</span>
+                      {e.note && <span className="w-full text-[13px]">{e.note}</span>}
+                      {e.screenshot && <span className="w-full break-all text-[13px]">截图：{e.screenshot}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ACP 统一接入面：逐家入口实测（--version 探针），协议本身未通明标，
+// 现行 argv 适配继续用，不推倒。反重力按我的规矩停用不测。
+const ACP_PROVIDERS: { id: string; name: string; note: string }[] = [
+  { id: "claude-code", name: "Claude Code", note: "现行 argv 适配在用" },
+  { id: "codex", name: "Codex CLI", note: "现行 argv 适配在用" },
+  { id: "opencode", name: "OpenCode", note: "现行 argv 适配在用" },
+  { id: "qoder", name: "Qoder 国际版", note: "现行 argv 适配在用" },
+  { id: "qoder-cn", name: "Qoder CN", note: "现行 argv 适配在用" },
+  { id: "zcode", name: "ZCode", note: "现行 argv 适配在用" },
+  { id: "minimax", name: "MiniMax Code", note: "现行 argv 适配在用" },
+  { id: "gemini", name: "Gemini CLI", note: "现行 argv 适配在用" },
+  { id: "muse", name: "Muse", note: "总指挥本机，无本地 CLI 入口探针" },
+  { id: "deepseek", name: "DeepSeek", note: "经 OpenCode 用，无独立入口" },
+  { id: "glm", name: "GLM API", note: "API 接入，无本地入口" },
+  { id: "today", name: "Today", note: "网页/App，无 CLI/API" },
+  { id: "orca", name: "Orca", note: "编排服务，按需启停" },
+  { id: "antigravity", name: "谷歌反重力", note: "按你的规矩停用，不测不用" },
+];
+function AcpPanel({ snap }: { snap: Snapshot }) {
+  const probeQ = useQuery({
+    queryKey: ["acp-probe"],
+    queryFn: () => api.acpProbe({}),
+    staleTime: 60000,
+  });
+  const probed = new Map((probeQ.data?.providers ?? []).map((p) => [p.id, p]));
+  const sessionsByAgent = new Map(snap.sessionsLive.byAgent.map((b) => [b.agent, b.count]));
+  return (
+    <div className="space-y-3">
+      <section aria-label="ACP 接入状态" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">ACP 统一接入</p>
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          ACP 协议本身还没接通，下面是逐家入口实测（本机有没有这个 CLI、什么版本）。现行 argv 适配继续用，不推倒；哪家入口通了先标出来，协议接通再逐家切。
+        </p>
+        <p className="mt-1 text-[13px] tabular-nums text-[var(--dim)]">
+          {probeQ.isPending
+            ? "正在逐家实测入口…"
+            : probeQ.isError
+              ? "入口实测没跑成，下面只标已知口径，不编造。"
+              : `实测于 ${probeQ.data?.probedAt ? listTimeLabel(probeQ.data.probedAt) : "刚刚"}`}
+        </p>
+        <button type="button" aria-label="重新实测各家入口" disabled={probeQ.isFetching}
+          onClick={() => void probeQ.refetch()}
+          className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50">
+          重新实测
+        </button>
+      </section>
+      <section aria-label="各家入口" className="grp grp-divide">
+        {ACP_PROVIDERS.map((p) => {
+          const probe = probed.get(p.id);
+          const sessions = sessionsByAgent.get(p.id);
+          return (
+            <div key={p.id} className="px-5 py-3.5">
+              <p className="flex flex-wrap items-baseline gap-x-2">
+                <span className="min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">{p.name}</span>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold ${
+                  p.id === "antigravity"
+                    ? "bg-[var(--surface-alt)] text-[var(--dim)]"
+                    : probe?.found
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "bg-[var(--surface-alt)] text-[var(--dim)]"
+                }`}>
+                  {p.id === "antigravity"
+                    ? "已停用"
+                    : probe
+                      ? probe.found
+                        ? "入口在"
+                        : "入口没找到"
+                      : "无本地入口/未测"}
+                </span>
+              </p>
+              <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                ACP 未通 · {p.note}
+                {probe?.found && probe.version ? ` · ${probe.version}` : ""}
+                {sessions ? ` · 会话 ${sessions} 个` : ""}
+              </p>
+            </div>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
+// 技能落盘区（技能库页顶）：页面状态以文件为准，装/卸/启停真写文件，
+// 变更留记录可回滚，刷新不回弹。不做市场、不外网自动装。
+function SkillDiskSection() {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [form, setForm] = useState({ slug: "", name: "", description: "", body: "" });
+  const [confirmUninstall, setConfirmUninstall] = useState("");
+  const diskQ = useQuery({
+    queryKey: ["skills-disk"],
+    queryFn: () => api.getSkillsDisk({}),
+    refetchInterval: 20000,
+    refetchIntervalInBackground: false,
+  });
+  const op = useMutation({
+    mutationFn: (args: Parameters<typeof api.skillOp>[0]) => api.skillOp(args),
+    onSuccess: (r) => {
+      setError("");
+      setNotice(r.message);
+      setConfirmUninstall("");
+      queryClient.invalidateQueries({ queryKey: ["skills-disk"] });
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`没成：${e instanceof Error ? e.message : "服务异常"}。文件状态没变。`);
+    },
+  });
+  const skills = diskQ.data?.skills ?? [];
+  const history = diskQ.data?.history ?? [];
+  const btn =
+    "flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50";
+  const inputCls =
+    "mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]";
+  return (
+    <section aria-label="技能落盘" className="grp px-5 py-4">
+      <p className="text-[17px] font-semibold text-[var(--text)]">技能落盘（文件为准）</p>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        下面是技能目录里真实在的技能：启用 = 文件在，停用 = 文件改名收起，卸下 = 移到回收区不真删。装新的直接写文件，覆盖先备份可回滚。
+      </p>
+      {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+      {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
+      {diskQ.isPending ? (
+        <p className="mt-2 text-[14px] text-[var(--dim)]">读取技能目录中…</p>
+      ) : diskQ.data?.error ? (
+        <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{diskQ.data.error}</p>
+      ) : skills.length === 0 ? (
+        <p className="mt-2 text-[14px] text-[var(--dim)]">技能目录里还没有技能文件。</p>
+      ) : (
+        <ul className="grp-divide mt-1">
+          {skills.map((s) => (
+            <li key={s.slug} className="py-3">
+              <p className="flex flex-wrap items-baseline gap-x-2">
+                <span className="min-w-0 flex-1 text-[16px] font-semibold leading-6 text-[var(--text)]">
+                  {s.title || s.slug}
+                </span>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold ${
+                  s.enabled ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"
+                }`}>
+                  {s.enabled ? "启用中" : "已停用"}
+                </span>
+              </p>
+              {s.description && (
+                <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">{s.description}</p>
+              )}
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" aria-label={`${s.enabled ? "停用" : "启用"}技能 ${s.title || s.slug}`}
+                  disabled={op.isPending}
+                  onClick={() => op.mutate({ op: s.enabled ? "disable" : "enable", slug: s.slug, name: "", description: "", body: "" })}
+                  className={btn}>
+                  {s.enabled ? "停用" : "启用"}
+                </button>
+                {s.hasBackup && (
+                  <button type="button" aria-label={`回滚技能 ${s.title || s.slug} 到上一版`}
+                    disabled={op.isPending}
+                    onClick={() => op.mutate({ op: "rollback", slug: s.slug, name: "", description: "", body: "" })}
+                    className={btn}>
+                    回滚上一版
+                  </button>
+                )}
+                {confirmUninstall === s.slug ? (
+                  <button type="button" aria-label={`确认卸下技能 ${s.title || s.slug}`}
+                    disabled={op.isPending}
+                    onClick={() => op.mutate({ op: "uninstall", slug: s.slug, name: "", description: "", body: "" })}
+                    className="flex min-h-[48px] items-center justify-center rounded-full bg-[var(--red)] px-4 py-2 text-[14px] font-semibold text-white disabled:opacity-50">
+                    确认卸下
+                  </button>
+                ) : (
+                  <button type="button" aria-label={`卸下技能 ${s.title || s.slug}`}
+                    onClick={() => setConfirmUninstall(s.slug)} className={btn}>
+                    卸下
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-2 border-t border-[var(--border)] pt-3">
+        <p className="text-[15px] font-semibold text-[var(--text)]">装一个新技能（真写文件）</p>
+        <div className="mt-2 space-y-2">
+          <label className="block text-sm text-[var(--dim)]">
+            编号（小写字母/数字/-/_）
+            <input {...FIELDS.skillOp.slug} type="text" aria-label="新技能编号"
+              placeholder="比如 check-balance-first" value={form.slug}
+              onChange={(e) => setForm({ ...form, slug: e.target.value })} className={inputCls} />
+          </label>
+          <label className="block text-sm text-[var(--dim)]">
+            显示名
+            <input {...FIELDS.skillOp.name} type="text" aria-label="新技能显示名"
+              placeholder="比如：查账先行" value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputCls} />
+          </label>
+          <label className="block text-sm text-[var(--dim)]">
+            用途一句话（干什么、什么时候用）
+            <input {...FIELDS.skillOp.description} type="text" aria-label="新技能用途"
+              placeholder="查账时先看余额再决定派谁" value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
+          </label>
+          <label className="block text-sm text-[var(--dim)]">
+            正文（步骤、规矩）
+            <textarea {...FIELDS.skillOp.body} aria-label="新技能正文" rows={4}
+              placeholder="把做法写清：先做什么、再做什么、什么不能做" value={form.body}
+              onChange={(e) => setForm({ ...form, body: e.target.value })}
+              className="mt-1 w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
+          </label>
+          <button type="button" aria-label="安装新技能到文件" disabled={op.isPending}
+            onClick={() => {
+              if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(form.slug.trim())) {
+                setError("编号只能用小写字母、数字、-、_，2–64 字。");
+                return;
+              }
+              if (form.description.trim().length < 6) {
+                setError("用途至少 6 个字，一句话说清。");
+                return;
+              }
+              if (form.body.trim().length < 20) {
+                setError("正文太短，至少 20 字，不落盘空技能。");
+                return;
+              }
+              op.mutate({ op: "install", slug: form.slug.trim(), name: form.name, description: form.description, body: form.body });
+            }}
+            className="flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50">
+            装上（写文件）
+          </button>
+        </div>
+      </div>
+      {history.length > 0 && (
+        <div className="mt-3 border-t border-[var(--border)] pt-2">
+          <p className="text-[14px] font-semibold text-[var(--text)]">变更记录</p>
+          <ul className="mt-1 space-y-1">
+            {history.slice(0, 10).map((h, i) => (
+              <li key={`${h.ts}-${i}`} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)]">
+                <span className="tabular-nums">{h.ts ? listTimeLabel(h.ts) : ""}</span>
+                <span className="font-medium text-[var(--text)]">{h.slug}</span>
+                <span>{h.note || h.op}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// 费用真账逐条 + 记账入口（费用页按人区内）：逐条加总与汇总一致，
+// 订阅/免费记额度消耗不硬折钱，分不清归属进 unknown 不摊派。
+function CostLedgerSection({ snap }: { snap: Snapshot }) {
+  const queryClient = useQueryClient();
+  const [openWho, setOpenWho] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [form, setForm] = useState({ who: "", model: "", channel: "metered" as "subscription" | "free" | "metered" | "preset", costUsd: "", taskId: "", note: "" });
+  const live = snap.costLive;
+  const record = useMutation({
+    mutationFn: (args: Parameters<typeof api.recordCost>[0]) => api.recordCost(args),
+    onSuccess: () => {
+      setError("");
+      setNotice("记上了，账本已追加一行，汇总随之更新。");
+      queryClient.invalidateQueries({ queryKey: ["live"] });
+    },
+    onError: (e) => {
+      setNotice("");
+      setError(`没记上：${e instanceof Error ? e.message : "服务异常"}。`);
+    },
+  });
+  const inputCls =
+    "mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]";
+  const rowsOf = (who: string) => live.rows.filter((r) => (who === "unknown" ? !r.who : r.who === who));
+  const detail = (who: string) => (
+    <ul className="mt-1 space-y-1 border-t border-[var(--border)] pt-2">
+      {rowsOf(who).slice(-20).reverse().map((r, i) => (
+        <li key={`${r.ts}-${i}`} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)]">
+          <span className="tabular-nums">{r.ts ? listTimeLabel(r.ts) : "时刻未记录"}</span>
+          <span className="min-w-0 flex-1">
+            {r.model || "模型未记录"} · {r.channel || "渠道未记录"}
+            {r.taskId ? ` · 任务 ${r.taskId}` : ""}
+            {r.note ? ` · ${r.note}` : ""}
+          </span>
+          <span className="tabular-nums font-medium text-[var(--text)]">${r.usd.toFixed(2)}</span>
+        </li>
+      ))}
+      <li className="text-[13px] tabular-nums text-[var(--dim)]">
+        逐条加总 ${rowsOf(who).reduce((s, r) => s + r.usd, 0).toFixed(2)}，与汇总一致。
+      </li>
+    </ul>
+  );
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-3">
+      <p className="text-[15px] font-semibold text-[var(--text)]">真账逐条与记账</p>
+      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        账本在 work/cost-ledger.jsonl，每行一笔真账（时间/队员/模型/渠道/金额/任务）。今后队列和适配器每次调用都 append 一行；订阅和免费记额度消耗，不硬折成钱；分不清归属进 unknown，不摊派。记错了记一笔负数冲正，不改历史。
+      </p>
+      {live.rows.length > 0 ? (
+        <div className="mt-2 space-y-1">
+          {[...live.byPerson.map((p) => p.name), ...(live.unknownUsd !== 0 ? ["unknown"] : [])].map((who) => (
+            <div key={who}>
+              <button type="button" aria-expanded={openWho === who}
+                aria-label={`${openWho === who ? "收起" : "展开"}${who === "unknown" ? "归属不明" : who}的逐条账`}
+                onClick={() => setOpenWho(openWho === who ? "" : who)}
+                className="flex min-h-[48px] w-full items-center gap-2 text-left text-[14px] font-medium text-[var(--accent)]">
+                {who === "unknown" ? `归属不明 $${live.unknownUsd.toFixed(2)}` : `${who} 逐条`}
+                <span aria-hidden="true" className={`chevron ${openWho === who ? "open" : ""}`}>▾</span>
+              </button>
+              {openWho === who && detail(who)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          还没有真账行。记第一笔后，这里按人列金额、点开逐条。
+        </p>
+      )}
+      <div className="mt-3 space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <label className="min-w-[130px] flex-1 text-sm text-[var(--dim)]">
+            队员中文名（分不清留空）
+            <input {...FIELDS.recordCost.who} type="text" aria-label="记账队员" value={form.who}
+              onChange={(e) => setForm({ ...form, who: e.target.value })} className={inputCls} />
+          </label>
+          <label className="min-w-[130px] flex-1 text-sm text-[var(--dim)]">
+            模型
+            <input {...FIELDS.recordCost.model} type="text" aria-label="记账模型" value={form.model}
+              onChange={(e) => setForm({ ...form, model: e.target.value })} className={inputCls} />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <label className="min-w-[130px] flex-1 text-sm text-[var(--dim)]">
+            渠道
+            <select aria-label="记账渠道" value={form.channel}
+              onChange={(e) => setForm({ ...form, channel: e.target.value as typeof form.channel })}
+              className={inputCls}>
+              <option value="metered">按量付费</option>
+              <option value="subscription">订阅（记额度消耗）</option>
+              <option value="free">免费（记额度消耗）</option>
+              <option value="preset">预置钥匙</option>
+            </select>
+          </label>
+          <label className="min-w-[130px] flex-1 text-sm text-[var(--dim)]">
+            金额（美元，订阅/免费填 0 并在备注写额度）
+            <input {...FIELDS.recordCost.costUsd} type="number" step="0.01" aria-label="记账金额" value={form.costUsd}
+              onChange={(e) => setForm({ ...form, costUsd: e.target.value })} className={inputCls} />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <label className="min-w-[130px] flex-1 text-sm text-[var(--dim)]">
+            任务（可空）
+            <input {...FIELDS.recordCost.taskId} type="text" aria-label="记账任务" value={form.taskId}
+              onChange={(e) => setForm({ ...form, taskId: e.target.value })} className={inputCls} />
+          </label>
+          <label className="min-w-[160px] flex-1 text-sm text-[var(--dim)]">
+            备注（来源/口径）
+            <input {...FIELDS.recordCost.note} type="text" aria-label="记账备注" value={form.note}
+              placeholder="比如：查账余额差" onChange={(e) => setForm({ ...form, note: e.target.value })}
+              className={inputCls} />
+          </label>
+        </div>
+        {notice && <p role="status" className="text-[14px] font-medium text-[var(--text)]">{notice}</p>}
+        {error && <p role="alert" className="text-[14px] text-[var(--red)]">{error}</p>}
+        <button type="button" aria-label="记一笔真账" disabled={record.isPending}
+          onClick={() => {
+            const usd = Number(form.costUsd);
+            if (form.costUsd.trim() === "" || !Number.isFinite(usd)) {
+              setError("金额得填数字；订阅/免费填 0，额度写备注。");
+              return;
+            }
+            record.mutate({
+              who: form.who.trim(), model: form.model.trim(), channel: form.channel,
+              costUsd: usd, taskId: form.taskId.trim(), note: form.note.trim(),
+            });
+          }}
+          className="flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50">
+          记一笔
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ---------- reference pages: 更多网格 / 设置分组 / 站点列表 ----------
 // Bottom big capsule search shared by the three pages （照截图）.
 function BottomSearch({
@@ -13477,6 +17227,8 @@ type MoreItem = {
   icon: string;
   color: string;
   run: () => void;
+  // 分组卡：点开在下方展开组内原入口（更多页首屏只留 9 张卡）。
+  children?: MoreItem[];
 };
 
 // 更多：回到两列卡片，名称+一行小字在上、单色图标在下，去搜索框（v4）。
@@ -13491,14 +17243,18 @@ function MorePage({
 }) {
   void query;
   void setQuery;
-  return (
-    <div className="more-grid">
-      {items.map((item, i) => (
+  const [openGroup, setOpenGroup] = useState("");
+  const card = (item: MoreItem, i: number) => (
         <button
           key={item.label}
           type="button"
-          aria-label={`打开${item.label}`}
-          onClick={item.run}
+          aria-label={item.children ? `${openGroup === item.label ? "收起" : "点开看"}${item.label}` : `打开${item.label}`}
+          aria-expanded={item.children ? openGroup === item.label : undefined}
+          onClick={() =>
+            item.children
+              ? setOpenGroup((cur) => (cur === item.label ? "" : item.label))
+              : item.run()
+          }
           style={{ "--lc-i": i } as React.CSSProperties}
           className="more-card"
         >
@@ -13510,7 +17266,17 @@ function MorePage({
             <Icon d={item.icon} size={28} />
           </span>
         </button>
-      ))}
+  );
+  const open = items.find((it) => it.label === openGroup && it.children);
+  return (
+    <div>
+      <div className="more-grid">{items.map(card)}</div>
+      {open?.children && (
+        <section aria-label={`${open.label}分组`} className="obs-panel">
+          <p className="mb-2 px-1 text-[15px] font-semibold text-[var(--text)]">{open.label}</p>
+          <div className="more-grid">{open.children.map(card)}</div>
+        </section>
+      )}
     </div>
   );
 }
@@ -13579,12 +17345,12 @@ function SettingsPage({
   );
   return (
     <div className="space-y-7">
-      {(!q || "账户 绽".includes(q)) && (
+      {(!q || "账户 我".includes(q)) && (
         <div className="grp grp-divide">
           <div className="flex min-h-[62px] items-center gap-4 px-5 py-3">
             <Avatar name={chiefKey} chief size={34} />
             <span className="flex-1 text-[17px] text-[var(--text)]">账户</span>
-            <span className="text-[15px] text-[var(--dim)]">绽</span>
+            <span className="text-[15px] text-[var(--dim)]">我</span>
             <span className="shrink-0 text-[var(--faint)]">
               <Icon d={ICON.chevRight} size={18} />
             </span>
@@ -13918,6 +17684,8 @@ export function App() {
         ? `task:${view.id}`
         : view.kind === "bot"
           ? `bot:${view.name}`
+          : view.kind === "profile"
+            ? `profile:${view.name}`
           : view.kind === "room"
             ? `room:${view.room.id}`
             : view.kind;
@@ -13944,7 +17712,8 @@ export function App() {
   const routesQ = useQuery({
     queryKey: ["routes"],
     queryFn: () => api.getRoutes({}),
-    refetchInterval: auto ? 15000 : false,
+    // 名册变化远慢于消息：60 秒一轮，减轻整份 routes 解析的卡顿。
+    refetchInterval: auto ? 60000 : false,
     refetchIntervalInBackground: false,
   });
   const refresh = useMutation({
@@ -14213,6 +17982,8 @@ export function App() {
     if (chief && bot.name === chief.name) openChiefInbox();
     else openRoom(singleRoomRef(bot, displayName));
   };
+  const openProfile = (bot: Bot) => openView({ kind: "profile", name: bot.name });
+  const openProfileByName = (name: string) => openView({ kind: "profile", name });
 
   const heartbeatMs = snap ? parseTime(snap.heartbeat) : null;
   const heartbeatAge = heartbeatMs !== null ? now - heartbeatMs : null;
@@ -14225,6 +17996,11 @@ export function App() {
         heartbeatMs ?? 0,
         live.data?.feedMtimeMs ?? 0,
         parseTime(snap.updated) ?? 0,
+        parseTime(snap.sessionsLive.generatedAt) ?? 0,
+        parseTime(snap.quota.fetchedAt ?? "") ?? 0,
+        parseTime(snap.orca.liveReadAt ?? "") ?? 0,
+        parseTime(snap.costLive.generatedAt) ?? 0,
+        parseTime(snap.infra.generatedAt ?? "") ?? 0,
       ) || null
     : null;
   const dataAge = dataMs !== null ? now - dataMs : null;
@@ -14275,6 +18051,7 @@ export function App() {
     [honorRows],
   );
   const doneTasks = snap?.tasks.filter((t) => t.status === "DONE").length ?? 0;
+  const openTasks = (snap?.tasks.length ?? 0) - doneTasks;
   const verifying = snap?.tasks.filter((t) => t.status === "VERIFYING").length ?? 0;
   // Decided cards vanish from every list/count at once; the card she
   // just tapped lingers a few seconds (justDecided) showing 已定 + 撤销.
@@ -14662,7 +18439,9 @@ export function App() {
   }, [routesQ.data, bots]);
 
   const currentBot =
-    view.kind === "bot" ? bots.find((b) => b.name === view.name) ?? null : null;
+    view.kind === "bot" || view.kind === "profile"
+      ? bots.find((b) => b.name === view.name) ?? null
+      : null;
   const currentTask =
     view.kind === "task" ? snap?.tasks.find((t) => t.id === view.id) ?? null : null;
   const headerTitle =
@@ -14690,9 +18469,11 @@ export function App() {
                 ? "所有人全景"
                 : view.kind === "bot"
                   ? displayName(view.name)
+                  : view.kind === "profile"
+                    ? `${displayName(view.name)}的档案`
                   : view.kind === "room"
                     ? view.room.title
-                    : { honors: "奖惩榜", vision: "愿景导图", platforms: "平台", disputes: "验收与争议", replay: "以前的情况", budget: "费用", templates: "任务模板", daily: "日报", search: "历史搜索", feishu: "飞书提问", archlog: "日志与索引", memory: "记忆时间线", skills: "技能库", eval: "评测榜" }[view.panel];
+                    : { honors: "奖惩榜", vision: "愿景导图", platforms: "平台", disputes: "验收与争议", replay: "以前的情况", budget: "费用", templates: "任务模板", daily: "日报", search: "历史搜索", feishu: "飞书提问", archlog: "日志与索引", memory: "记忆时间线", skills: "技能库", eval: "评测榜", browser: "浏览器", acp: "ACP 接入", files: "文件", events: "事件流", memaudit: "记忆审计", remote: "远程直连" }[view.panel];
   const headerSub =
     view.kind === "more"
       ? "细分功能都在这里"
@@ -14722,7 +18503,9 @@ export function App() {
       ? `${bots.length} 个人 · ${groupMeta.total || snap?.messages.length || 0} 条记录${
           groupMeta.source === "stored" ? " · 存下来的情况" : ""
         }`
-      : view.kind === "bot" && currentBot
+      : view.kind === "profile" && currentBot
+        ? `${fnLabel(currentBot.fn)}集群 · 职责模型技能例程都在这改`
+        : view.kind === "bot" && currentBot
         ? currentBot.name === chief?.name
           ? `总指挥 · 管派活的${currentBot.running ? " · 正在干活" : ""}`
           : `${fnLabel(currentBot.fn)}${currentBot.running ? " · 正在干活" : currentBot.stale ? " · 可能卡住" : " · 现在没在干活"}`
@@ -14739,15 +18522,21 @@ export function App() {
               platforms: `${PLATFORMS.length} 个平台 · 等级 · 模型 · 思考程度`,
               disputes: `等验收 ${verifying} 件`,
               replay: `${live.data?.history.length ?? 0} 个以前的时间点`,
-              budget: snap?.costs.balanceUsd != null ? `中转还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
+              budget: snap?.costs.balanceUsd != null ? `示例中转站 还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
               templates: "填参预览后填入草稿，不直接发",
               daily: "按真实数据生成，结论先行",
               search: "跨聊天任务想法，点跳回原处",
               feishu: "未绑定 · 绑定步骤和测试草稿",
-              archlog: "示例版本 · 总索引占位",
+              archlog: "示例现行版 · 总索引示例条目",
               memory: "新说法在上，旧说法已作废",
-              skills: "25 个技能 · 只归档不删除",
+              skills: "落盘真状态 · 装卸启停可回滚",
               eval: "按真实记录算，样本少明标",
+              browser: "只看面 · 任务步骤真事件",
+              acp: "逐家入口实测 · 协议未通明标",
+              files: "共享工作区只读浏览 · 互发评审",
+              events: "游标补齐 · 每行标数据源与时刻",
+              memaudit: "谁改了记忆 · 可查可撤",
+              remote: "待配对未接 · 不冒充直连",
             }[view.panel]
           : "";
 
@@ -15064,10 +18853,16 @@ export function App() {
     { id: "daily", label: "日报", icon: ICON.daily2, meta: "真实数据生成" },
     { id: "search", label: "历史搜索", icon: ICON.hsearch, meta: "跳回原处" },
     { id: "feishu", label: "飞书提问", icon: ICON.feishu2, meta: "未绑定" },
-    { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引占位" },
+    { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引示例" },
     { id: "memory", label: "记忆时间线", icon: ICON.clock, meta: "新说法替代旧说法" },
     { id: "skills", label: "技能库", icon: ICON.star, meta: "25 个 · 5 缺说明头" },
     { id: "eval", label: "评测榜", icon: ICON.chart, meta: "按真实记录算" },
+    { id: "browser", label: "浏览器", icon: ICON.site, meta: "只看 · 任务事件" },
+    { id: "acp", label: "ACP 接入", icon: ICON.platform, meta: "逐家入口实测" },
+    { id: "files", label: "文件", icon: ICON.folder, meta: "工作区只读 · 互发评审" },
+    { id: "events", label: "事件流", icon: ICON.list, meta: "游标补齐不漏不重" },
+    { id: "memaudit", label: "记忆审计", icon: ICON.clock, meta: "谁改了记忆可查可撤" },
+    { id: "remote", label: "远程直连", icon: ICON.site, meta: "待配对未接明标" },
   ];
 
   return (
@@ -15279,7 +19074,7 @@ export function App() {
                     id: "tasks",
                     label: "任务",
                     icon: ICON.branch,
-                    sub: `做完 ${doneTasks}/${snap.tasks.length} 件`,
+                    sub: `共 ${snap.tasks.length} 件 · 做完 ${doneTasks} 件`,
                     badge: decisionGates > 0 ? `${decisionGates} 等你拍板` : "",
                     active: view.kind === "tasks" || view.kind === "task",
                     run: () => openView({ kind: "tasks" }),
@@ -15832,6 +19627,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   dataMs={dataMs}
                   now={now}
                   onSingle={openSingle}
+                  onProfile={openProfile}
                   onOpenRoom={openRoom}
                   onOpenHonors={() => openView({ kind: "panel", panel: "honors" })}
                 />
@@ -15841,6 +19637,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 <div className="md:hidden">
                   <MobileTasks
                     snap={snap}
+                    bots={bots.filter((b) => !isHidden(b))}
                     chiefName={chief?.name ?? "总指挥"}
                     onOpenTask={openTask}
                     onTalkTask={talkTask}
@@ -15855,6 +19652,8 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 <div className="hidden md:block">
                   <TasksPage
                     snap={snap}
+                    bots={bots.filter((b) => !isHidden(b))}
+                    chiefName={chief?.name ?? "总指挥"}
                     onOpenTask={openTask}
                     onDecision={() => openView({ kind: "decision" })}
                   />
@@ -15907,6 +19706,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 <div className="hidden md:block">
                   <DecisionPage
                     snap={snap}
+                    chiefName={chief?.name ?? "总指挥"}
                     unreplied={unreplied}
                     onBot={openBot}
                     onOpenTask={openTask}
@@ -15952,6 +19752,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   scrollRef={scrollRef}
                   onOpenRoom={openRoom}
                   onBotDetail={openBot}
+                  onProfile={openProfileByName}
                   onChiefChat={openChiefInbox}
                   onRename={(key, name) => setBotPref(key, { displayName: name })}
                   onBack={() => openView({ kind: "chat" })}
@@ -15979,9 +19780,30 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     tabRequest={botTabRequest}
                     onBot={openBot}
                     onSingle={openSingle}
+                    onProfile={openProfile}
                     onResend={(id) => resendMessage.mutate(id)}
                     resendingId={resendingId}
                     scrollRef={scrollRef}
+                  />
+                </div>
+              ) : (
+                <p className="py-16 text-center text-sm text-[var(--dim)]">
+                  名单里没有这个人了。
+                </p>
+              )
+            ) : view.kind === "profile" ? (
+              currentBot ? (
+                <div key={`profile-${view.name}`} className="obs-panel">
+                  <ProfilePage
+                    bot={currentBot}
+                    snap={snap}
+                    chief={chief}
+                    honor={honorByName.get(currentBot.name)}
+                    awards={awards}
+                    onSingle={openSingle}
+                    onOpenTask={openTask}
+                    onGoTasks={() => openView({ kind: "tasks" })}
+                    onGoFiles={() => openView({ kind: "panel", panel: "files" })}
                   />
                 </div>
               ) : (
@@ -16023,26 +19845,32 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       color: "#e07b39",
                       run: () => openView({ kind: "orchestration" }),
                     },
-                    ...panelNav.map((item, i) => ({
-                      label: item.label,
-                      meta: item.meta,
-                      icon: item.icon,
-                      color: [
-                        "#f5a623",
-                        "#5b8def",
-                        "#7c5cd6",
-                        "#d64545",
-                        "#0e9f6e",
-                        "#e07b39",
-                        "#9a4b27",
-                        "#111111",
-                        "#5b8def",
-                        "#0e9f6e",
-                      ][i % 10] as string,
-                      run: () => {
-                        if (item.id === "templates") setTemplateRoom(null);
-                        openView({ kind: "panel", panel: item.id });
-                      },
+                    ...(
+                      [
+                        { label: "看板", meta: "奖惩 · 愿景 · 平台 · 费用", icon: ICON.chart, ids: ["honors", "vision", "platforms", "disputes", "replay", "budget"] },
+                        { label: "产出", meta: "模板 · 日报 · 搜索 · 日志", icon: ICON.tmpl, ids: ["templates", "daily", "search", "archlog"] },
+                        { label: "记忆与技能", meta: "记忆 · 技能 · 评测", icon: ICON.clock, ids: ["memory", "skills", "eval", "memaudit"] },
+                        { label: "接入与文件", meta: "飞书 · 浏览器 · 文件", icon: ICON.folder, ids: ["feishu", "browser", "acp", "files", "events", "remote"] },
+                      ] as const
+                    ).map((g) => ({
+                      label: g.label,
+                      meta: g.meta,
+                      icon: g.icon,
+                      color: "#9a4b27",
+                      run: () => {},
+                      children: g.ids
+                        .map((id) => panelNav.find((p) => p.id === id))
+                        .filter((item): item is (typeof panelNav)[number] => !!item)
+                        .map((item) => ({
+                          label: item.label,
+                          meta: item.meta,
+                          icon: item.icon,
+                          color: "#9a4b27",
+                          run: () => {
+                            if (item.id === "templates") setTemplateRoom(null);
+                            openView({ kind: "panel", panel: item.id });
+                          },
+                        })),
                     })),
                     {
                       label: "设置",
@@ -16144,7 +19972,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       {
                         label: "日志与索引",
                         icon: ICON.list,
-                        meta: "占位",
+                        meta: "示例条目",
                         run: () => openView({ kind: "panel", panel: "archlog" }),
                       },
                     ],
@@ -16265,6 +20093,12 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {view.panel === "memory" && <MemoryPanel />}
                 {view.panel === "skills" && <SkillsPanel onAsk={quickAsk} />}
                 {view.panel === "eval" && <EvalPanel snap={snap} bots={bots} />}
+                {view.panel === "browser" && <BrowserPanel snap={snap} bots={bots.filter((b) => !isHidden(b))} />}
+                {view.panel === "acp" && <AcpPanel snap={snap} />}
+                {view.panel === "files" && <><FilesPanel /><FileTransferSection bots={bots.filter((b) => !isHidden(b))} /></>}
+                {view.panel === "events" && <EventsPanel />}
+                {view.panel === "memaudit" && <MemoryAuditPanel />}
+                {view.panel === "remote" && <RemotePanel />}
                 {view.panel === "search" && <SearchPanel onJump={jumpToHit} />}
                 {view.panel === "feishu" && (
                   <FeishuPanel bots={bots} chiefName={chiefDisplay} />
@@ -16277,7 +20111,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     onRefreshCosts={() => {
                       refresh.mutate();
                       quickAsk(
-                        "刷新费用真数据：重跑额度抓取脚本更新 quota-live.json，把 MiniMax/GLM 真数据（5小时/本周剩余、窗口已用剩余）与抓取时间经 saveSnapshot 的 quota 字段回写控制台；OpenCode Go/Qoder/ZCode/Kimi 接口已备但登录态加密不提取明文，明标待安全通道。再核对 中转余额等其余平台，查不到的明标未记录，不要编造数字。",
+                        "刷新费用真数据：重跑 示例工作区/quota.py 更新 quota-live.json，把 MiniMax/GLM 真数据（5小时/本周剩余、窗口已用剩余）与抓取时间经 saveSnapshot 的 quota 字段回写控制台；OpenCode Go/Qoder/ZCode/Kimi 接口已备但登录态加密不提取明文，明标待安全通道。再核对 示例中转站 余额等其余平台，查不到的明标未记录，不要编造数字。",
                       );
                     }}
                   />
@@ -16306,7 +20140,7 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
           </button>
         )}
 
-        {view.kind !== "panel" && view.kind !== "fleet" && view.kind !== "room" && snap && (
+        {view.kind !== "panel" && view.kind !== "fleet" && view.kind !== "room" && view.kind !== "profile" && snap && (
           <div
             className={`shrink-0 px-3 sm:px-4 ${chatSurface ? "bg-[var(--chat-bg)]" : ""} ${
               view.kind === "chat" || view.kind === "bot" || view.kind === "group"
@@ -16803,14 +20637,14 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   label: "任务",
                   icon: ICON.tabTasks,
                   active: mobileOpen && (view.kind === "tasks" || view.kind === "task"),
-                  badge: 0,
+                  badge: openTasks,
                   run: () => openView({ kind: "tasks" }),
                 },
                 {
                   id: "agents",
                   label: "谁在干",
                   icon: ICON.tabAgents,
-                  active: mobileOpen && (view.kind === "agents" || view.kind === "bot"),
+                  active: mobileOpen && (view.kind === "agents" || view.kind === "bot" || view.kind === "profile"),
                   badge: 0,
                   run: () => openView({ kind: "agents" }),
                 },

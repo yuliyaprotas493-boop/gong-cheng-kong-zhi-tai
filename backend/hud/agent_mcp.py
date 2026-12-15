@@ -36,7 +36,7 @@ for line in sys.stdin:
     if not line.strip(): continue
     req = json.loads(line); mid = req.get("id"); method = req.get("method","")
     if method == "initialize":
-        res = {"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"agent-hud-port-messaging","version":"0.1"}}
+        res = {"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"console-messaging","version":"0.1"}}
     elif method == "tools/list": res = {"tools":TOOLS}
     elif method == "tools/call":
         p = req.get("params",{})

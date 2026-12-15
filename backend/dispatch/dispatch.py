@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """免费模型并行派活调度器 — 供工程控制台调度层调用。
 机制(2026-12-14 实测+官方文档):
-- 免费清单动态拉 https://opencode.ai/zen/v1/models 筛 -free,排除 jev 决策模型,不写死
+- 免费清单动态拉 https://opencode.ai/zen/v1/models 筛 -free,排除 EXCLUDE 里的模型,不写死
 - 只能走 opencode run 客户端(直连API被门控拒);二进制 ~/.opencode/bin/opencode
-- 同IP共享每日桶(subq/muse-ember 独立桶);全局并发信号量默认3,启动错峰500ms
+- 同IP共享每日桶(OWN_BUCKET 里的模型独立桶);全局并发信号量默认3,启动错峰500ms
 - 429/FreeUsageLimitError: 解析 retry-after 停车该桶到重置(预期UTC午夜=北京08:00),任务切其他桶,不重试风暴
 - 数据分级: 代码活只派零保留 deepseek-v4.1-flash-free/hy4-flash-free/mimo; 隐身/NVIDIA只派无敏感杂活
 - 台账 ledger.jsonl + status.json 供控制台读: 通道/桶状态/当日用量/撞限记录,逐日学实际限额
@@ -14,8 +14,9 @@ import json, subprocess, sys, time, urllib.request, pathlib, concurrent.futures,
 HERE = pathlib.Path(__file__).parent
 BIN = str(pathlib.Path.home() / ".opencode/bin/opencode")
 ZERO_RETENTION = {"deepseek-v4.1-flash-free","hy4-flash-free","mimo-v2.6-flash-free"}
-OWN_BUCKET = {"subq-savant-1.4-free","muse-ember-1.1-free"}
-EXCLUDE = {"jev-1.13-free"}
+import os as _os
+OWN_BUCKET = set(filter(None, _os.environ.get("DISPATCH_OWN_BUCKET", "").split(",")))
+EXCLUDE = set(filter(None, _os.environ.get("DISPATCH_EXCLUDE", "").split(",")))
 MAX_CONC, STAGGER = 3, 0.5
 
 def free_models():

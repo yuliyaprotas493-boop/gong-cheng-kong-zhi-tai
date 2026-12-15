@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """控制台接线层: agentctl(scan/route/reflect/ledger) + evolution账本 + quota
--> orca-trial/console-infra.json (控制台数据文件, 与 quota-live.json 同级同格式习惯)
+-> 数据目录 console-infra.json (与 quota-live.json 同级)
 六项: scan进待办 / route进派活 / reflect晋升守则 / evolution账本 / proactive todos / free dispatch
 纯标准库, 只读真实落盘数据, 未真通明标, 编号不露(只给标题/中文名)。
 """
@@ -9,12 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import agentctl as A
 
-ROOT = Path.home() / "workspace"
-DB = Path(__file__).with_name("agent.db")
-OUT = ROOT / "goals/example-project/work/orca-trial/console-infra.json"
-EVOL = ROOT / "goals/example-project/work/agents/shared/evolution"
-RULES = ROOT / "goals/example-project/work/agents/shared/COMMON-RULES.md"
-QUOTA = ROOT / "goals/example-project/work/orca-trial/quota-live.json"
+HERE = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+DB = Path(os.environ.get("AGENT_DB", HERE / "agent.db"))
+OUT = DATA / "console-infra.json"
+EVOL = Path(os.environ.get("EVOLUTION_DIR", HERE.parent / "evolution"))
+RULES = Path(os.environ.get("COMMON_RULES", DATA / "COMMON-RULES.md"))
+QUOTA = DATA / "quota-live.json"
 REASON_ZH = {"overdue": "已逾期", "blocked": "被阻塞"}
 
 def age_zh(ts):
@@ -24,9 +26,9 @@ def age_zh(ts):
 def dispatch_for(task, spent, budget=6.0):
     """route进派活: 按任务性质定最低等级, route()选最便宜够用 + 回退链 + 被滤原因。"""
     title, owner = task["title"], task.get("owner", "")
-    if owner == "用户" or task["status"] == "waiting_user":
+    if owner in ("用户", "user") or task["status"] == "waiting_user":
         return {"派给": "等用户定", "模型": None, "回退链": [], "被滤原因": ["需用户拍板, 不自动派"]}
-    if any(k in title for k in ("架构", "重构", "审查", "EGI", "K3")):
+    if any(k in title for k in ("架构", "重构", "审查")):
         tier, need = "mid", ["text", "tools"]
     elif any(k in title for k in ("查", "整理", "扫描", "统计", "索引")):
         tier, need = "limited", ["text"]

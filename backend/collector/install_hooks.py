@@ -3,17 +3,17 @@
 默认 dry-run 只打印计划; --apply 才真改. 改全局配置属持久状态, 须用户/主对话点头后跑 --apply.
 Codex 装完还需在 Codex 里 Review hooks 放行新命令; Qoder/ZCode/Claude 下个会话生效.
 """
-import argparse, json, shutil, time
+import argparse, json, os, shutil, time
 from pathlib import Path
 
 HOME = Path.home(); HERE = Path(__file__).resolve().parent
 RECV = HERE / "hook_receiver.py"
-MARK = "console-attack-20261214/E-evidence/hook_receiver.py"
+MARK = "hook_receiver.py"  # 已装判定: 配置里出现本接收器文件名即算装过
 TARGETS = {  # agent: (配置文件, 布局)
     "claude-code": (HOME / ".claude/settings.json", "groups"),
     "codex": (HOME / ".codex/hooks.json", "groups"),
     "qoder": (HOME / ".qoder/settings.json", "groups"),
-    "qoder-cn": (HOME / ".qoder-cn-fresh/settings.json", "groups"),
+    "qoder-cn": (Path(os.environ.get("QODERCN_CONFIG_DIR", HOME / ".qoder-cn")) / "settings.json", "groups"),
     "zcode": (HOME / ".zcode/cli/config.json", "nested"),  # hooks.events.<Event>
 }
 EVENTS = ["PermissionRequest", "UserPromptSubmit", "PostToolUse", "Stop", "Notification"]

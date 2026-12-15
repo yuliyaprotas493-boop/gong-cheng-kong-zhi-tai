@@ -17,8 +17,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LINES = [("zhongzhong", "示例项目主线"), ("egi", "表达智能"), ("k3", "K3内核"),
-         ("stream", "流式界面编译器"), ("console", "工程控制台"),
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+# 示例工作线: key 对应 runs.objective="line:<key> cluster", 改成自己的线名。
+LINES = [("main", "示例项目主线"), ("research", "研究"), ("kernel", "内核"),
+         ("stream", "流式界面"), ("console", "工程控制台"),
          ("infra", "工具/Orca/通道")]
 
 def server_running():
@@ -41,8 +44,8 @@ def server_running():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=str(HERE / "data/orchestration.db"))
-    ap.add_argument("--out", default=str(HERE / "orca-live.json"))
+    ap.add_argument("--db", default=os.environ.get("ORCA_DB", str(DATA / "orchestration.db")))
+    ap.add_argument("--out", default=str(DATA / "orca-live.json"))
     a = ap.parse_args()
     db, out = Path(a.db), Path(a.out)
     if not db.exists():
@@ -91,6 +94,7 @@ def main():
                  f"Orca 服务{'在跑' if running else '未跑(按需启停,闲时不开)'};"
                  f"六线 smoke {done}/6 completed。"),
     }
+    out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, out)

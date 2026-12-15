@@ -7,7 +7,7 @@
   pip install --target $VOICE_HOME/vosk vosk
   模型: huggingface rhasspy/piper-voices zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx(+.json)
         alphacephei.com/vosk/models/voREDACTED.22.zip
-环境变量: VOICE_HOME(默认 /tmp/d-voice-home;正式用放 ~/workspace/voice-home),
+环境变量: VOICE_HOME(默认 /tmp/d-voice-home;正式用放 $HOME/voice-home),
   PIPER_MODEL, VOSK_MODEL 覆盖模型路径。PYTHONPATH 需含 piper/vosk 的 --target 目录,
   本脚本自动把 $VOICE_HOME/{piper,vosk} 加进 sys.path。
 用法: voice_local.py probe | tts "文本" out.wav | stt in.wav

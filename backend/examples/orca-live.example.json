@@ -1,0 +1,21 @@
+{
+ "readAt": "2026-01-01T00:00:00+00:00",
+ "connected": false,
+ "serverRunning": false,
+ "runCount": 0,
+ "messageCount": 0,
+ "terminalCount": 0,
+ "gates": [],
+ "runs": [],
+ "tasks": [],
+ "messages": [],
+ "sixLines": [
+  {
+   "line": "main",
+   "name": "示例项目主线",
+   "status": "unknown",
+   "completedAt": null
+  }
+ ],
+ "note": "示例数据"
+}

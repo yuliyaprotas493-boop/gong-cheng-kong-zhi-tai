@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CrewVela 真会话统一适配器 (2026-12-14)
 给成员名+消息 -> 真 CLI 一问一答 -> 回复落盘 JSONL。
-钱的规矩: 免费/订阅优先; relay-example 永不使用; Claude Code 无订阅登录时硬拒绝,
+钱的规矩: 免费/订阅优先; 付费中转永不使用; Claude Code 无订阅登录时硬拒绝,
 有订阅时单次 --max-budget-usd 0.50 封顶。
 用法:
   crewvela_adapter.py members
@@ -11,13 +11,13 @@
   crewvela_adapter.py template --name daily|handoff|review|broadcast [--send-to gemini] --vars k=v,k2=v2
   crewvela_adapter.py daily [--out 日报.md]
   crewvela_adapter.py search --keyword CREWVELA
-落盘: 同目录 F-evidence/messages.jsonl (每条真回复一行) + results/<id>.json
+落盘: CREWVELA_DATA_DIR(默认同目录 data/) 下 messages.jsonl (每条真回复一行) + results/<id>.json
 """
 import argparse, concurrent.futures, json, os, re, subprocess, sys, time, uuid
 from datetime import datetime, timezone, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-EVID = os.path.join(BASE, "F-evidence")
+EVID = os.environ.get("CREWVELA_DATA_DIR", os.path.join(BASE, "data"))
 SANDBOX = os.path.join(EVID, "sandbox")
 LOG = os.path.join(EVID, "messages.jsonl")
 os.makedirs(SANDBOX, exist_ok=True)
@@ -28,7 +28,7 @@ PATH = os.path.expanduser("~/.npm-global/bin") + ":" + os.path.expanduser("~/.lo
 
 def _gemini_env(env):
     # 免费 Key 只在子进程环境里用, 永不打印/落盘
-    p = os.path.expanduser("~/.config/gemini-api-cli/config.json")
+    p = os.environ.get("GEMINI_CLI_CONFIG", os.path.expanduser("~/.config/gemini-api-cli/config.json"))
     try:
         env["GEMINI_API_KEY"] = json.load(open(p))["apiKey"]
     except Exception:
@@ -36,24 +36,24 @@ def _gemini_env(env):
     return env
 
 MEMBERS = {
- "opencode-free": ("OpenCode免费", "OpenCode免费模型 subq-savant-1.4-free",
-   lambda m: ["opencode", "run", "--format", "json", "-m", "opencode/subq-savant-1.4-free", m], None, 240),
+ "opencode-free": ("OpenCode免费", "OpenCode 免费模型 (OPENCODE_FREE_MODEL 指定)",
+   lambda m: ["opencode", "run", "--format", "json", "-m", os.environ.get("OPENCODE_FREE_MODEL", "opencode/example-free-model"), m], None, 240),
  "qoder-cn": ("Qoder国内", "Qoder CN 订阅/额度 (qoderclicn)",
    lambda m: ["qoderclicn", "-p", "--dangerously-skip-permissions", m],
-   lambda e: {**e, "QODERCN_CONFIG_DIR": os.path.expanduser("~/.qoder-cn-fresh")}, 240),
+   lambda e: {**e, "QODERCN_CONFIG_DIR": os.environ.get("QODERCN_CONFIG_DIR", os.path.expanduser("~/.qoder-cn"))}, 240),
  "qoder-intl": ("Qoder国际", "Qoder 国际订阅/额度 (qodercli)",
    lambda m: ["qodercli", "-p", "--dangerously-skip-permissions", m], None, 240),
- "gemini": ("Gemini", "Gemini 免费 Key (gemini-3.5-flash-lite; 3.5-flash 高负载503时用lite)",
-   lambda m: ["gemini", "-p", m, "-m", "gemini-3.5-flash-lite", "-o", "json", "--skip-trust", "--approval-mode", "plan"], _gemini_env, 180),
+ "gemini": ("Gemini", "Gemini 免费 Key (GEMINI_MODEL 指定)",
+   lambda m: ["gemini", "-p", m, "-m", os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"), "-o", "json", "--skip-trust", "--approval-mode", "plan"], _gemini_env, 180),
  "minimax-mcode": ("MiniMax", "MiniMax 订阅 (mcode exec)",
    lambda m: ["mcode", "exec", "--mode", "lightweight", "--timeout", "150s", "--max-steps", "3", "--output-format", "text", m], None, 200),
- "glm": ("GLM", "GLM 已配置 provider console-z/glm-5.3-flash (经 OpenCode)",
-   lambda m: ["opencode", "run", "--format", "json", "-m", "console-z/glm-5.3-flash", m], None, 240),
+ "glm": ("GLM", "GLM (经 OpenCode, GLM_MODEL 指定 provider/model)",
+   lambda m: ["opencode", "run", "--format", "json", "-m", os.environ.get("GLM_MODEL", "example-provider/glm-example"), m], None, 240),
  "zcode": ("ZCode", "ZCode 订阅/试用 (zcode -p, GLM 系)",
    lambda m: ["zcode", "--json", "--mode", "plan", "--no-color", "--prompt", m], None, 240),
- "codex": ("Codex", "GPT Plus 订阅 (run-codex.sh exec gpt-6.3-astra)",
-   lambda m: [os.path.expanduser("~/.codex/run-codex.sh"), "exec", "-m", "gpt-6.3-astra", m], None, 240),
- "claude-code": ("ClaudeCode", "Claude 订阅(未登录则拒绝; relay-example禁用) 单次上限$0.50",
+ "codex": ("Codex", "Codex 订阅 (CODEX_CMD/CODEX_MODEL 指定)",
+   lambda m: [os.environ.get("CODEX_CMD", "codex"), "exec", "-m", os.environ.get("CODEX_MODEL", "example-codex-model"), m], None, 240),
+ "claude-code": ("ClaudeCode", "Claude 订阅(未登录则拒绝; 付费中转禁用) 单次上限$0.50",
    lambda m: ["claude", "-p", m, "--output-format", "json", "--max-budget-usd", "0.50"], None, 180),
 }
 ALIASES = {"opencode": "opencode-free", "qoder": "qoder-cn", "minimax": "minimax-mcode", "claude": "claude-code"}
@@ -129,7 +129,7 @@ def ask(member, message, kind="ask", extra=None):
         except Exception as e:
             logged, rec["error"] = False, f"auth status 失败: {e}"
         if not logged:
-            rec["error"] = rec["error"] or "未登录 Claude 订阅(auth status loggedIn=false); relay-example路线禁用, 未发起调用"
+            rec["error"] = rec["error"] or "未登录 Claude 订阅(auth status loggedIn=false); 付费中转路线禁用, 未发起调用"
             rec["duration_s"] = 0
             return _persist(rec)
     argv = build(message)
@@ -246,7 +246,7 @@ def main():
         print("dsh              DSH          不可用: 本机只有未构建源码, 需先构建或接家庭服务器")
         print("zcode状态: --prompt已修, 但账号provider未进注册表(疑登录失效), 需用户重新登录 zcode login zai")
         print("qoder-intl状态: 403套餐/额度, CN版可用")
-        print("claude-code状态: 订阅未登录; relay-example包装实测可通(19.4s)但本适配器按禁用口径未接, 待总控裁决")
+        print("claude-code状态: 订阅未登录; 付费中转按禁用口径未接, 待总控裁决")
     elif args.cmd == "ask":
         print(json.dumps(ask(args.member, args.message), ensure_ascii=False, indent=2))
     elif args.cmd == "group":

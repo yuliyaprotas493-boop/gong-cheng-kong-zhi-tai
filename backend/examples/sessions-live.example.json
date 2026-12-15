@@ -1,0 +1,43 @@
+{
+ "schema": "console-sessions-live/v1",
+ "generatedAt": "2026-01-01T00:00:00Z",
+ "counts": {
+  "sessions": 1,
+  "waiting": 0,
+  "running": 1,
+  "byAgent": {
+   "claude-code": 1
+  }
+ },
+ "sessions": [
+  {
+   "agent": "claude-code",
+   "sessionId": "example-session",
+   "title": "示例会话",
+   "state": "running",
+   "cwd": "/tmp/example",
+   "lastActivityMs": 0,
+   "tokens": {
+    "input": 1000,
+    "output": 200,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 1200,
+    "costUsd": null
+   },
+   "pending": []
+  }
+ ],
+ "waitingForYou": [],
+ "sources": {
+  "claude-code": {
+   "ok": true,
+   "files": 1,
+   "sessions": 1
+  }
+ },
+ "capabilities": {},
+ "quota": {
+  "codexRateLimits": null
+ }
+}

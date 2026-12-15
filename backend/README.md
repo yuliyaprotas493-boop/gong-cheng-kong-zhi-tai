@@ -1,5 +1,153 @@
-# 后端代码
+# 工程控制台后端
 
-工程控制台后端：会话收集、Orca 状态、额度读取、消息桥、CrewVela 适配、巡检自愈、工具包。
+多 Agent 工程控制台的后端脚本集：会话收集、额度读取、Orca 状态、费用归因、
+上下文水位巡检与自动压缩、频道任务树与待我定队列、消息桥、巡检自愈、工具包。
 
-只含代码，不含记录、密钥、账号数据；路径与项目名为示例，接入时改成自己的。
+只含代码和示例数据，不含真实记录、密钥、账号。路径、项目名、模型名均为示例，
+接入时用环境变量改成自己的（清单见 `config.example.json`；脚本实际读环境变量，
+不读该文件）。
+
+## 依赖
+
+- Python 3.10+，全部脚本纯标准库。
+- 可选外部件（缺了如实报未接通，不假装）：
+  - `hud/quota.py` 需要连接器代理模块 `dynamic_credentials`
+    （`CONNECTOR_PROXY_BIN` 指向其目录）挂 surrogate 凭证；脚本不接触明文密钥。
+    没有代理时各厂家返回 `ok=false` + `blocked/needs`。
+  - `crewvela/` 与 `context_guard` 压缩执行会调用本机已装的各 Agent CLI，
+    没装/没登录的成员调用即失败落盘。
+  - `scripts/voice_local.py` 需要本地 Piper/Vosk；`feishu_bot.py` 需要飞书凭据
+    走环境变量注入，无凭据明标未绑。
+
+## 数据目录
+
+`*-live.json`、队列、日志默认落 `backend/data/`，`CONSOLE_DATA_DIR` 可改。
+后端原子写（`.tmp` + `os.replace`），前端读不到半截文件。
+
+## 目录与怎么跑
+
+### collector/ 会话与审批收集
+- `collector.py [--out PATH] [--watch 秒] [--max-age-hours 168]`：只读各 Agent
+  日志/DB/注册表 + hook-inbox → `sessions-live.json`。
+- `hook_receiver.py <agent>`：hook 调用入口；PermissionRequest 落 pending 卡等
+  `decisions/<id>.json`，超时无输出退出（绝不擅自 allow）。`CONSOLE_HOOK_HOLD_SEC` 默认 300。
+- `install_hooks.py`：追加 hook 到各 Agent 配置，默认 dry-run，`--apply` 才真改
+  （改全局配置须用户点头，先备份、幂等）。
+- `test_hook_closed_loop.py`：模拟 payload 审批全闭环实测，不装全局 hook。
+
+### hud/ 额度与消息
+- `quota.py`：经连接器代理只读各厂家额度 → `hud/quota.json`。
+- `agent_mcp.py`：stdio JSON-RPC MCP，`send_message/list_messages/reply_message`，
+  投递落同目录 `messages.jsonl`。
+
+### orca/ 刷新、巡检、上下文水位
+- `refresh.py [--status|--start-watch|--stop-watch]`：一键刷
+  quota→collector→orca→cost→context→接线清单。
+- `refresh_orca.py [--db PATH] [--out PATH]`：只读直读 Orca `orchestration.db`
+  （`ORCA_DB`）→ `orca-live.json`；服务在跑与否靠进程表实测。工作线为示例值
+  （文件头 `LINES`），改成自己的。
+- `watchdog.py --once|--watch [秒]|--ensure|--stop|--status`：线路巡检自愈，
+  过期自动重刷，连续失败退避。
+- `context_guard.py --once|--read-only|--probe agent:sessionId|--compact agent:sessionId [--force]`：
+  **上下文水位真读 + 自动压缩巡检**。逐家读会话记录算真实 `contextTokens`
+  （累计用量不算水位）；过线且 idle 自动压缩（worker 子进程不阻塞巡检），
+  running 排队等 idle，超费用闸/不支持自动/压缩失败出审批卡，闲置太久只归档
+  收起不删数据。策略在数据目录 `context-policy.json`（首次自动生成，示例见
+  `examples/context-policy.example.json`）；批准决定写 `context-approvals.json`：
+  `[{"id":"...","decision":"approve|skip","at":"..."}]`。
+  Claude 压缩命令 `CLAUDE_COMPACT_CMD`（默认 `claude`），单次硬顶与单日上限在 policy。
+- `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` → `cost-live.json`。
+
+### channels/ 频道任务树与待我定（新件）
+- `channel_tasks.py`：频道有负责人（lead）与常驻指令；`@成员` 开头路由给该成员，
+  否则归 lead，未知 @ 报错不静默改道。任务派生子任务成树，父等子收尾自动醒；
+  分支级 resume/reassign/cancel；待我定队列收失败/提问/审批/接管/回复，
+  审批与提问不可 dismiss 绕过。JSON 存储（`CHANNEL_TASKS_DB`），
+  `export` 写 `console-attention.json`。`python3 channels/channel_tasks.py --help`
+- `test_channel_tasks.py`：39 个单元测试。
+
+### crewvela/ 真会话适配与队列桥
+- `crewvela_adapter.py members|ask|group|handoff|template|daily|search`：
+  成员名+消息 → 真 CLI 一问一答 → 落盘 JSONL。免费/订阅优先，付费中转不用，
+  Claude Code 无订阅登录硬拒绝。模型名走环境变量（见 config.example.json）。
+- `queue_bridge.py [--queue PATH] [--limit N] [--dry-run] [--allow-paid]`：
+  读 `messages.jsonl` 未投递消息，@ 路由，回复 append 回队列并标 delivered；
+  默认只放行免费成员。
+
+### dispatch/ 免费模型派活
+- `dispatch.py run tasks.json` / `status`：动态拉免费模型清单不写死，
+  并发信号量、429 停车切桶。`DISPATCH_OWN_BUCKET`/`DISPATCH_EXCLUDE` 逗号分隔。
+
+### evolution/ 纠错进化账本
+- `evolve.py idea|verify|mistake|correct|recur|score|promote`：
+  `ledger.jsonl` 只追加，积分汇总，纠错导出守则候选（人工确认才进守则）。
+
+### toolkit/ 本地基础设施
+- `agentctl.py`：时序事实（supersede 不覆盖）、模型路由+预算账本、任务扫描、
+  反思、checkpoint/resume，单 SQLite（`AGENT_DB`）。模型池为示例值。
+- `console_wire.py`：agentctl + evolution 账本 + quota → `console-infra.json`。
+- `test_agentctl.py`、`test_console_wire.py`：单元测试。
+
+### scripts/ 杂项
+- `cost_by_person.py`：费用按人归因，只认真实账，分不清进 unknown，活动量不换算成钱。
+- `browser_events.py emit|tail|scan-comms`：浏览器任务事件 JSONL。
+- `feishu_bot.py check|send|parse-event`：凭据只从环境变量读。
+- `proactive_todo.py`：扫描记忆/快照/守则未完成事项 → 待办 JSON。
+- `skill_writer.py --slug ... --description ... --body-file ...`：技能落盘通道。
+- `voice_local.py probe|tts|stt`：本机 Piper TTS + Vosk STT。
+
+## 数据文件形状（示例，非真实记录；完整版在 examples/）
+
+`sessions-live.json`
+```json
+{"schema":"console-sessions-live/v1","generatedAt":"2026-01-01T00:00:00Z",
+ "counts":{"sessions":1,"waiting":0,"running":1,"byAgent":{"claude-code":1}},
+ "sessions":[{"agent":"claude-code","sessionId":"example-session","title":"示例会话",
+   "state":"running","lastActivityMs":0,
+   "tokens":{"input":0,"output":0,"total":0,"costUsd":null}}],
+ "waitingForYou":[],"sources":{},"capabilities":{},"quota":{}}
+```
+
+`quota-live.json`
+```json
+{"fetched_at":"2026-01-01T00:00:00+00:00",
+ "providers":[{"provider":"example","ok":true,"lanes":[{"window":"weekly","used_pct":10}]}],
+ "pending":{"other":"在安全通道注册连接器后重跑"}}
+```
+
+`context-live.json`
+```json
+{"schema":"context-live/v1","generatedAt":"2026-01-01T00:00:00Z","policy":{},
+ "claudeSpendTodayUsd":0,
+ "counts":{"sessions":1,"overLine":0,"archived":0,"approvalsPending":0,"unknownContext":0},
+ "sessions":[{"agent":"claude-code","sessionId":"example-session","title":"示例会话",
+   "model":"example-model","state":"idle","contextTokens":50000,"cumulativeTokens":90000,
+   "windowTokens":200000,"usedPct":25,"overLine":false,"action":"none","actionNote":""}],
+ "approvals":[],"log":[]}
+```
+
+`cost-live.json` 与账本 `cost-ledger.jsonl`（一行一笔）
+```json
+{"generatedAt":"2026-01-01T00:00:00Z","byPerson":{"小明":{"costUsd":1.23}},"unknownCostUsd":0,"ledgerRows":1}
+{"ts":"2026-01-01T00:00:00Z","who":"小明","model":"example-model","channel":"subscription","costUsd":1.23,"taskId":"t1","note":"示例"}
+```
+
+`messages.jsonl`（一行一条）
+```json
+{"id":"m1","from":"用户","to":"小明","text":"@gemini 你好","ts":"2026-01-01T00:00:00Z","delivered":false}
+```
+
+`console-attention.json`：`schema=console-attention/v1`，含
+`needs_count/reply_count/counts_by_type/attention/channels/tasks`。
+
+## 未真通 / 接入时自己补（明标）
+
+- `hud/quota.py`：无连接器代理时全部 `ok=false`；未注册连接器的厂家接口
+  未经真实凭证验证。
+- `crewvela/`：成员 CLI 没装/没登录即失败落盘；模型名示例值须换自己的。
+- `refresh_orca.py`：无 `orchestration.db` 时报错退出，不编数据。
+- `collector` 能力表安装状态为占位，以本机实际为准；OpenCode 回写、ZCode
+  跳回命令等未实测项代码内明标。
+- `feishu_bot.py`：无飞书应用凭据只报未绑。
+- `context_guard`：gemini/zcode 读不到真实上下文明标 `unsupported`；
+  Qoder usage 为 0 时只有比例，note 如实标。

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""技能落盘通道: 把控制台确认过的新技能写进 ~/workspace/custom-skills/<slug>/SKILL.md
+"""技能落盘通道: 把控制台确认过的新技能写进 CUSTOM_SKILLS_ROOT/<slug>/SKILL.md
 规则: slug 白名单字符、说明头必填、已存在不覆盖(除非 --force 且先备份)、原子写。
-控制台 server 不能直写 workspace(特权层只读), 由总指挥 spawnTask 后跑本脚本,
+控制台 server 不能直写技能目录时, 由总指挥 spawnTask 后跑本脚本,
 或将来给 privileged 加 writeSkill 合同后直调同一校验逻辑。
 用法: skill_writer.py --slug my-skill --name 显示名 --description 一句话用途 --body-file 正文.md [--dry-run] [--force]
 """
 import argparse, os, re, shutil, sys, tempfile
 from pathlib import Path
 
-ROOT = Path(os.environ.get("CUSTOM_SKILLS_ROOT", Path.home() / "workspace/custom-skills"))
+ROOT = Path(os.environ.get("CUSTOM_SKILLS_ROOT", Path.home() / "custom-skills"))
 SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 
 def build(slug, name, description, body):

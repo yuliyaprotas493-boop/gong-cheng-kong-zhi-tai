@@ -2,11 +2,12 @@
 """主动待办发现：从长期记忆/现行快照/共同守则扫描未完成事项，生成控制台可消费 JSON。
 借 mem0/hindsight 的记忆分层思想（事实层/现行层/规则层分开扫），不引入外部服务。
 提醒分级：urgent=钱/安全/卡住，decision=待用户定，todo=未完成。去重按归一化文本。"""
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 HOME=Path.home()
-SOURCES=[("memory",HOME/"MEMORY.md"),("current",HOME/"workspace/goals/example-project/work/agents/shared/CURRENT.md"),("rules",HOME/"workspace/goals/example-project/work/agents/shared/COMMON-RULES.md")]
-KEYS={"urgent":r"超线|余额|限额|卡住|失效|被拒|429|安全|泄露","decision":r"待用户|待定|待裁决|等她|需确认|未验收|待真机","todo":r"未做|未通|未接|待办|残余|缺口|还没|未完成|待补"}
+DATA=Path(os.environ.get("CONSOLE_DATA_DIR", Path(__file__).resolve().parent.parent/"data"))
+SOURCES=[("memory",Path(os.environ.get("MEMORY_MD", HOME/"MEMORY.md"))),("current",DATA/"CURRENT.md"),("rules",DATA/"COMMON-RULES.md")]
+KEYS={"urgent":r"超线|余额|限额|卡住|失效|被拒|429|安全|泄露","decision":r"待用户|待定|待裁决|等用户|需确认|未验收|待真机","todo":r"未做|未通|未接|待办|残余|缺口|还没|未完成|待补"}
 def scan():
     items={}; 
     for layer,path in SOURCES:
@@ -29,5 +30,4 @@ if __name__=="__main__":
     dest=Path(__file__).parent/"proactive-todos.json"; dest.write_text(json.dumps(out,ensure_ascii=False,indent=1))
     print(json.dumps({k:out[k] for k in ("count","by_level")},ensure_ascii=False))
     for i in items[:8]: print(i["level"],i["text"][:90])
-    assert items and out["by_level"]["decision"]>=0
-    print("PASS proactive scan, json written",dest)
+    print("proactive scan done, json written",dest)

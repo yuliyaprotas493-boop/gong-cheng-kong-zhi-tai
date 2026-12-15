@@ -4,7 +4,7 @@ Source: https://github.com/bowenliang123/dsh-context (package.json
 repository; cloned as KKxiaolin/dsh-context), commit `3bf5525`,
 version 0.78.2, Apache License 2.0 — see `LICENSE` in this directory.
 Local clone used for the copy:
-`~/workspace/research_notes/dsh-context-console/dsh-context`.
+`示例工作区/dsh-context`.
 Only static UI/CSS/component source was read and copied; no install
 scripts or executables from the clone were run, and no dependency was
 added.

@@ -1,0 +1,927 @@
+#!/usr/bin/env python3
+"""上下文水位真读 + 自动压缩后端 (2026-12-15 用户令)。
+
+病根: sessions-live.json 的 tokens.total 是累计用量, 不是当前上下文占用,
+拿它算占比/过线全是误报。本文件逐家读会话记录算真实 contextTokens:
+  claude-code/qoder/qoder-cn  transcript 最后一条 usage: input+cacheRead+cacheWrite
+                              (Qoder usage 多为 0, CN 版另有 context_usage_ratio)
+  codex                       rollout token_count.last_token_usage.input_tokens
+                              (+cache_write), 窗口=model_context_window 字段
+  opencode                    DB session_message 最后一条 assistant tokens:
+                              input+cache.read+cache.write; 窗口查 /api/model limit
+  gemini/zcode                读不到/未接收集 -> contextTokens=null 明标 unsupported
+
+处置 (policy 见 context-policy.json, 控制台可改):
+  过线 = contextTokens>=thresholdTokens 或 usedPct>=thresholdPct
+  idle 且过线且 autoCompact -> 自动压缩 (worker 子进程执行, 不阻塞巡检)
+  running/刚活动 -> queued 等 idle, 不打断
+  闲置>archiveIdleHours -> archived (只在控制台收起, 不删数据)
+  费用超自动额度 / 不支持自动 / 压缩失败 -> approvals 出卡, 统筹/用户批
+  批准决定读 context-approvals.json: [{id, decision: approve|skip, at}]
+钱的规矩: Claude 走 CLAUDE_COMPACT_CMD 指定命令(默认 claude, 可填自己的包装脚本), 单次 --max-budget-usd 硬顶,
+  当日累计 (本文件账本) 不超 policy.claudeDailyCapUsd (默认 $3);
+  估算超 claudeAutoMaxUsd 的不自动压, 出审批卡。
+落盘: context-live.json (控制台契约) + context-log.jsonl (留痕)
+      + context-state.json (冷却/归档/费用账本) + context-policy.json
+用法:
+  context_guard.py --once          # 读+处置(压缩派 worker)+写 context-live.json
+  context_guard.py --read-only     # 只读只写快照, 不处置
+  context_guard.py --compact agent:sessionId [--force]  # 同步压一条(测试/手动)
+  context_guard.py --probe agent:sessionId              # 只报真上下文
+  context_guard.py --worker        # 内部: 执行队列里的压缩
+不读凭据明文; OpenCode /api/model 响应只取 limit 字段, 原文不落盘不打印。
+"""
+import argparse, hashlib, json, os, re, sqlite3, subprocess, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+SESSIONS = DATA / "sessions-live.json"
+LIVE = DATA / "context-live.json"
+POLICY_F = DATA / "context-policy.json"
+APPROVALS_F = DATA / "context-approvals.json"
+STATE_F = DATA / "context-state.json"
+LOG_F = DATA / "context-log.jsonl"
+QUEUE_F = DATA / "context-queue.json"
+MODELS_CACHE = DATA / "context-models.json"
+LOCK_F = DATA / ".context-guard.lock"
+CLAUDE_CMD = os.environ.get("CLAUDE_COMPACT_CMD", "claude")
+QODER_CN_DIR = Path(os.environ.get("QODERCN_CONFIG_DIR", HOME / ".qoder-cn"))
+PATH_ENV = ":".join([str(HOME / ".npm-global/bin"), str(HOME / ".local/bin"),
+                     str(HOME / ".opencode/bin"), os.environ.get("PATH", "")])
+
+DEFAULT_POLICY = {
+    "autoCompact": True,
+    "thresholdTokens": 200000,
+    "thresholdPct": 80,
+    "archiveIdleHours": 72,
+    # 费用闸 (Claude 压缩调用): 自动压单次估算上限 / 硬顶 / 单日上限 / 估算单价(保守)
+    "claudeAutoMaxUsd": 0.5,
+    "claudeHardCapUsd": 1.0,
+    "claudeDailyCapUsd": 3.0,
+    "claudeEstUsdPerMTok": 4.5,
+    "compactCooldownHours": 6,
+    "maxAutoPerCycle": 3,
+}
+# 模型能力档案 (声明窗口; 读不到的给 null 明标未知, 不编)
+WINDOW_TABLE = [
+    (re.compile(r"claude-sonnet-5"), 1000000),   # CLI modelUsage 实报 contextWindow
+    (re.compile(r"claude"), 200000),
+    (re.compile(r"gemini"), 1000000),
+]
+SUPPORTED = {"claude-code", "codex", "opencode", "qoder", "qoder-cn"}
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def load_json(p, default):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def atomic_write(p, obj):
+    tmp = Path(str(p) + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def log_event(ev):
+    ev = {"ts": now_iso(), **ev}
+    with open(LOG_F, "a", encoding="utf-8") as f:
+        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    return ev
+
+
+def load_policy():
+    pol = load_json(POLICY_F, None)
+    if not isinstance(pol, dict):
+        pol = dict(DEFAULT_POLICY)
+        atomic_write(POLICY_F, pol)
+        log_event({"event": "policy-created", "policy": pol})
+    else:
+        merged = {**DEFAULT_POLICY, **pol}
+        if merged != pol:
+            atomic_write(POLICY_F, merged)
+        pol = merged
+    return pol
+
+
+def load_state():
+    st = load_json(STATE_F, {})
+    st.setdefault("sessions", {})
+    st.setdefault("claudeSpend", {})
+    st.setdefault("decisionsSeen", {})
+    return st
+
+
+def window_for(model):
+    if not model:
+        return None
+    for rx, w in WINDOW_TABLE:
+        if rx.search(str(model)):
+            return w
+    return None
+
+
+# ---------- 真上下文读者 ----------
+def tail_rows(p, tail_bytes=8_000_000):
+    rows = []
+    try:
+        size = p.stat().st_size
+        with p.open("rb") as f:
+            if size > tail_bytes:
+                f.seek(size - tail_bytes)
+                f.readline()
+            for raw in f:
+                try:
+                    rows.append(json.loads(raw))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return rows
+
+
+def read_claude_like(source_file):
+    """返回 dict(contextTokens, usedPct, lastCompactAt, compactMarks, note)"""
+    out = {"contextTokens": None, "usedPct": None, "lastCompactAt": None,
+           "compactMarks": 0, "note": None}
+    if not source_file or not Path(source_file).exists():
+        out["note"] = "transcript missing"
+        return out
+    last_usage = None
+    last_usage_ts = last_compact_ts = ""
+    for o in tail_rows(Path(source_file)):
+        if not isinstance(o, dict):
+            continue
+        if o.get("isCompactSummary") or o.get("type") == "compact_boundary":
+            out["compactMarks"] += 1
+            ts = o.get("timestamp")
+            if isinstance(ts, str):
+                out["lastCompactAt"] = ts
+                last_compact_ts = max(last_compact_ts, ts)
+        u = (o.get("message") or {}).get("usage") or {}
+        if isinstance(u, dict) and u:
+            last_usage = u
+            if isinstance(o.get("timestamp"), str):
+                last_usage_ts = max(last_usage_ts, o["timestamp"])
+    if last_usage:
+        inp = last_usage.get("input_tokens") or 0
+        cr = last_usage.get("cache_read_input_tokens") or 0
+        cc = last_usage.get("cache_creation_input_tokens") or 0
+        # 中转首轮会把 input 与 cache_creation 重叠上报(实测 input98k/cc116k,
+        # 真 prompt≈116k): 无 cacheRead 且 input 接近 cc 时取 max 防双算;
+        # 正常轮次 input 是新增未缓存部分, 三者相加。
+        if cr == 0 and cc > 0 and inp > 0.5 * cc:
+            ctx = max(inp, cc)
+        else:
+            ctx = inp + cr + cc
+        ratio = last_usage.get("context_usage_ratio")
+        if ctx > 0:
+            out["contextTokens"] = ctx
+        elif ratio is not None:
+            out["usedPct"] = round(ratio * 100, 2)
+            out["note"] = "usage tokens zeroed by provider; ratio only"
+        else:
+            out["note"] = "usage present but zero"
+    else:
+        out["note"] = "no usage rows in transcript"
+    if last_compact_ts and last_compact_ts > last_usage_ts and out["contextTokens"]:
+        out["preCompactTokens"] = out["contextTokens"]
+        out["contextTokens"] = None
+        out["usedPct"] = None
+        out["note"] = "已压缩, 下一轮对话后刷新水位"
+    return out
+
+
+def read_codex(source_file):
+    out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "cumulativeTokens": None, "lastCompactAt": None, "compactMarks": 0, "note": None}
+    if not source_file or not Path(source_file).exists():
+        out["note"] = "rollout missing"
+        return out
+    for o in tail_rows(Path(source_file)):
+        if not isinstance(o, dict):
+            continue
+        pl = o.get("payload") or {}
+        t = pl.get("type")
+        if o.get("type") == "compacted" or t in ("context_compaction", "compacted"):
+            out["compactMarks"] += 1
+            if isinstance(o.get("timestamp"), str):
+                out["lastCompactAt"] = o["timestamp"]
+        if o.get("type") == "event_msg" and t == "token_count":
+            info = pl.get("info") or {}
+            last = info.get("last_token_usage") or {}
+            tot = info.get("total_token_usage") or {}
+            if last.get("input_tokens") is not None:
+                out["contextTokens"] = (last.get("input_tokens") or 0) + (last.get("cache_write_input_tokens") or 0)
+            if tot.get("total_tokens") is not None:
+                out["cumulativeTokens"] = tot["total_tokens"]
+            if info.get("model_context_window"):
+                out["windowTokens"] = info["model_context_window"]
+    if out["contextTokens"] == 0 and out["compactMarks"]:
+        out["contextTokens"] = None
+        out["note"] = "已压缩, 下一轮对话后刷新水位"
+    if out["contextTokens"] is None and not out["note"]:
+        out["note"] = "no token_count in rollout"
+    return out
+
+
+def opencode_models():
+    """模型窗口表: /api/model 只取 id/provider/limit, 缓存 1h; 失败用旧缓存。"""
+    cache = load_json(MODELS_CACHE, {})
+    if cache.get("fetchedAtMs") and time.time() * 1000 - cache["fetchedAtMs"] < 3600_000:
+        return cache.get("models") or {}
+    try:
+        r = subprocess.run(["opencode", "api", "GET", "/api/model"],
+                           capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "PATH": PATH_ENV}, stdin=subprocess.DEVNULL)
+        data = (json.loads(r.stdout) or {}).get("data") or []
+        models = {}
+        for m in data:
+            lim = (m.get("limit") or {}).get("context")
+            if m.get("id") and lim:
+                models[m["id"]] = lim
+                if m.get("providerID"):
+                    models[f"{m['providerID']}/{m['id']}"] = lim
+        if models:
+            atomic_write(MODELS_CACHE, {"fetchedAtMs": int(time.time() * 1000), "models": models})
+            return models
+    except Exception as e:
+        log_event({"event": "opencode-models-failed", "err": str(e)[:200]})
+    return cache.get("models") or {}
+
+
+def read_opencode(session_id, models):
+    out = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+           "lastCompactAt": None, "compactMarks": 0, "note": None}
+    db = HOME / ".local/share/opencode/opencode.db"
+    if not db.exists():
+        out["note"] = "opencode db missing"
+        return out
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+        s = con.execute("select model,time_compacting from session_v2 where id=?",
+                        (session_id,)).fetchone()
+        if s:
+            try:
+                mj = json.loads(s["model"]) if isinstance(s["model"], str) else {}
+            except Exception:
+                mj = {}
+            mid, prov = mj.get("id"), mj.get("providerID")
+            out["windowTokens"] = models.get(f"{prov}/{mid}") or models.get(mid)
+            if s["time_compacting"]:
+                out["lastCompactAt"] = datetime.fromtimestamp(
+                    s["time_compacting"] / 1000, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        rows = con.execute(
+            "select type,data from session_message where session_id=? order by seq desc limit 60",
+            (session_id,)).fetchall()
+        for r in rows:
+            if r["type"] in ("compaction", "compact"):
+                out["compactMarks"] += 1
+                try:
+                    d = json.loads(r["data"])
+                except Exception:
+                    d = {}
+                summary = d.get("summary")
+                if summary and out["contextTokens"] is None:
+                    # 摘要已生成: 水位≈系统基线(实测~13.5k)+摘要 token 估算
+                    out["contextTokens"] = 13500 + round(len(summary) / 3)
+                    out["contextEstimated"] = True
+                    out["note"] = "压缩后估算(摘要长度), 下一轮对话后刷新真值"
+                    break
+                continue
+            if r["type"] != "assistant":
+                continue
+            try:
+                d = json.loads(r["data"])
+            except Exception:
+                continue
+            if d.get("summary"):
+                out["compactMarks"] += 1
+            tok = d.get("tokens") or {}
+            if tok:
+                cache = tok.get("cache") or {}
+                out["contextTokens"] = ((tok.get("input") or 0) + (cache.get("read") or 0)
+                                        + (cache.get("write") or 0))
+                break
+        con.close()
+    except Exception as e:
+        out["note"] = f"db read failed: {str(e)[:120]}"
+    if out["contextTokens"] is None and not out["note"]:
+        out["note"] = "no assistant tokens yet"
+    return out
+
+
+def claude_running_ids():
+    """注册表 pid 存活且 busy 的 claude 会话 (死 pid 的陈旧注册不算)。"""
+    out = set()
+    d = HOME / ".claude/sessions"
+    if d.exists():
+        for p in d.glob("*.json"):
+            try:
+                o = json.loads(p.read_text())
+                pid = int(o.get("pid") or 0)
+                os.kill(pid, 0)
+                if o.get("status") == "busy" and o.get("sessionId"):
+                    out.add(o["sessionId"])
+            except Exception:
+                pass
+    return out
+
+
+def approval_id(agent, sid):
+    return "ctx-" + hashlib.sha1(f"{agent}:{sid}".encode()).hexdigest()[:12]
+
+
+def est_after(ctx):
+    return max(8000, round(ctx * 0.15)) if ctx else None
+
+
+def claude_est_usd(ctx, pol):
+    return round((ctx or 0) / 1e6 * pol["claudeEstUsdPerMTok"], 4)
+
+
+def today_spend(state):
+    day = datetime.now().strftime("%Y-%m-%d")
+    return round(state["claudeSpend"].get(day, 0.0), 4), day
+
+
+def collect(pol, state):
+    """读 sessions-live + 逐家真上下文 -> 会话行列表 (未处置)。"""
+    data = load_json(SESSIONS, {})
+    models = opencode_models()
+    running_claude = claude_running_ids()
+    rows = []
+    for s in data.get("sessions") or []:
+        agent, sid = s.get("agent"), s.get("sessionId")
+        if not agent or not sid:
+            continue
+        if agent in ("claude-code", "qoder", "qoder-cn"):
+            r = read_claude_like(s.get("sourceFile"))
+            r.setdefault("windowTokens", window_for(s.get("model")) if agent == "claude-code" else None)
+            r.setdefault("cumulativeTokens", None)
+        elif agent == "codex":
+            r = read_codex(s.get("sourceFile"))
+        elif agent == "opencode":
+            r = read_opencode(sid, models)
+            r.setdefault("cumulativeTokens", None)
+        else:
+            r = {"contextTokens": None, "usedPct": None, "windowTokens": None,
+                 "cumulativeTokens": None, "lastCompactAt": None, "compactMarks": 0,
+                 "note": f"{agent}: context not collected (unsupported)"}
+        ctx, win = r.get("contextTokens"), r.get("windowTokens")
+        used = r.get("usedPct")
+        if used is None and ctx is not None and win:
+            used = round(ctx / win * 100, 2)
+        cum = r.get("cumulativeTokens")
+        if cum is None:
+            cum = (s.get("tokens") or {}).get("total")
+        last_ms = s.get("lastActivityMs") or 0
+        idle_h = round((time.time() * 1000 - last_ms) / 3600_000, 2) if last_ms else None
+        state_name = s.get("state") or "unknown"
+        if agent == "claude-code" and sid in running_claude:
+            state_name = "running"
+        over = bool((ctx is not None and ctx >= pol["thresholdTokens"])
+                    or (used is not None and used >= pol["thresholdPct"]))
+        key = f"{agent}:{sid}"
+        st = state["sessions"].get(key) or {}
+        rows.append({
+            "agent": agent, "sessionId": sid, "title": s.get("title"),
+            "model": s.get("model"), "state": state_name, "cwd": s.get("cwd"),
+            "lastActivityAt": s.get("lastActivityAt"), "idleHours": idle_h,
+            "contextTokens": ctx, "cumulativeTokens": cum,
+            "windowTokens": win, "usedPct": used, "overLine": over,
+            "action": "none", "actionNote": r.get("note"),
+            "lastCompact": st.get("lastCompactAt") or r.get("lastCompactAt"),
+            "compactMarks": r.get("compactMarks") or 0,
+            "sourceFile": s.get("sourceFile"),
+            "contextEstimated": bool(r.get("contextEstimated")),
+            "preCompactTokens": r.get("preCompactTokens"),
+            "_key": key, "_st": st,
+        })
+    # 同 sessionId 多 rollout (codex 子线程) 只留上下文最大的一条
+    best = {}
+    for row in rows:
+        k = row["_key"]
+        if k not in best or (row["contextTokens"] or 0) > (best[k]["contextTokens"] or 0):
+            best[k] = row
+    return sorted(best.values(), key=lambda x: -(x["contextTokens"] or 0))
+
+
+def decide(rows, pol, state, decisions):
+    """给每行定 action, 返回 (approvals, jobs)。jobs=[{agent,sessionId,reason,approvalId}]"""
+    approvals, jobs = [], []
+    spend, _day = today_spend(state)
+    now = time.time()
+    for row in rows:
+        st, key = row["_st"], row["_key"]
+        aid = approval_id(row["agent"], row["sessionId"])
+        row["approvalId"] = aid
+        dec = decisions.get(aid)
+        idle_h = row["idleHours"] if row["idleHours"] is not None else 0
+        recent_compact = bool(st.get("lastCompactAtMs")
+                              and now * 1000 - st["lastCompactAtMs"] < 24 * 3600_000
+                              and (row["contextTokens"] or 0) <= (st.get("ctxAtCompact") or 0) * 1.05 + 2000)
+        if row["state"] != "running" and idle_h > pol["archiveIdleHours"]:
+            if not st.get("archivedAtMs") or (row["lastActivityAt"] or "") > (st.get("archivedForActivity") or ""):
+                st["archivedAtMs"] = int(now * 1000)
+                st["archivedForActivity"] = row["lastActivityAt"]
+                state["sessions"][key] = st
+                log_event({"event": "archived", "agent": row["agent"],
+                           "sessionId": row["sessionId"], "idleHours": idle_h,
+                           "contextTokens": row["contextTokens"]})
+            row["action"] = "archived"
+            continue
+        if st.get("archivedAtMs") and (row["lastActivityAt"] or "") > (st.get("archivedForActivity") or ""):
+            st.pop("archivedAtMs", None)  # 又活动了, 取消归档
+            state["sessions"][key] = st
+        if not row["overLine"]:
+            row["action"] = "compacted" if recent_compact else "none"
+            continue
+        if recent_compact:
+            row["action"] = "compacted"
+            row["actionNote"] = "已压缩, 下一轮对话后水位刷新"
+            continue
+        if dec and dec.get("decision") == "skip" and dec.get("atMs", 0) > now * 1000 - 7 * 86400_000:
+            row["action"] = "skipped"
+            approvals.append(mk_approval(row, aid, "skipped", pol))
+            continue
+        approved = bool(dec and dec.get("decision") == "approve"
+                        and st.get("approvalDoneId") != aid + str(dec.get("at")))
+        if row["state"] == "running" or idle_h < 0.17:
+            row["action"] = "queued"
+            row["actionNote"] = "正在跑/刚活动, 等 idle 再压, 不打断"
+            continue
+        if row["agent"] not in SUPPORTED:
+            row["action"] = "unsupported"
+            approvals.append(mk_approval(row, aid, "pending", pol,
+                                         "该 CLI 无自动压缩通道, 需手动处理"))
+            continue
+        cooldown_until = st.get("cooldownUntilMs") or 0
+        if not approved and cooldown_until > now * 1000:
+            row["action"] = "compact-failed"
+            row["actionNote"] = st.get("lastError") or "上次压缩失败, 冷却中"
+            approvals.append(mk_approval(row, aid, "pending", pol, row["actionNote"]))
+            continue
+        if row["agent"] == "claude-code" and not approved:
+            est = claude_est_usd(row["contextTokens"], pol)
+            if est > pol["claudeAutoMaxUsd"] or spend + est > pol["claudeDailyCapUsd"]:
+                row["action"] = "approval"
+                row["actionNote"] = (f"Claude 压缩估算 ${est}, 超自动额度"
+                                     f"(单次${pol['claudeAutoMaxUsd']}/单日${pol['claudeDailyCapUsd']}, 今日已花${spend})")
+                approvals.append(mk_approval(row, aid, "pending", pol, row["actionNote"]))
+                continue
+        if not pol["autoCompact"] and not approved:
+            row["action"] = "approval"
+            approvals.append(mk_approval(row, aid, "pending", pol, "autoCompact 已关"))
+            continue
+        if len(jobs) >= pol["maxAutoPerCycle"] and not approved:
+            row["action"] = "queued"
+            row["actionNote"] = "本轮自动压缩名额已满, 下轮处理"
+            continue
+        row["action"] = "compact-queued"
+        jobs.append({"agent": row["agent"], "sessionId": row["sessionId"],
+                     "title": row["title"], "cwd": row["cwd"],
+                     "contextTokens": row["contextTokens"],
+                     "reason": "approved" if approved else "auto-over-line",
+                     "approvalId": aid, "decisionAt": (dec or {}).get("at")})
+        if approved:
+            approvals.append(mk_approval(row, aid, "approved", pol))
+    return approvals, jobs
+
+
+def mk_approval(row, aid, status, pol, note=None):
+    return {"id": aid, "agent": row["agent"], "sessionId": row["sessionId"],
+            "title": row["title"], "contextTokens": row["contextTokens"],
+            "windowTokens": row["windowTokens"], "usedPct": row["usedPct"],
+            "estAfterTokens": est_after(row["contextTokens"]),
+            "estCostUsd": claude_est_usd(row["contextTokens"], pol)
+            if row["agent"] == "claude-code" else 0,
+            "status": status, "note": note or row.get("actionNote")}
+
+
+def load_decisions():
+    raw = load_json(APPROVALS_F, [])
+    items = raw.get("decisions") if isinstance(raw, dict) else raw
+    out = {}
+    for d in items or []:
+        if not isinstance(d, dict) or not d.get("id"):
+            continue
+        at = d.get("at")
+        at_ms = 0
+        if isinstance(at, (int, float)):
+            at_ms = int(at)
+        elif isinstance(at, str):
+            try:
+                at_ms = int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() * 1000)
+            except Exception:
+                pass
+        out[d["id"]] = {"decision": d.get("decision"), "at": at, "atMs": at_ms}
+    return out
+
+
+# ---------- 压缩执行器 ----------
+def run_cmd(argv, timeout, cwd=None, env_extra=None):
+    env = {**os.environ, "PATH": PATH_ENV, **(env_extra or {})}
+    t0 = time.time()
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           cwd=cwd or str(HOME), env=env, stdin=subprocess.DEVNULL)
+        return {"rc": r.returncode, "sec": round(time.time() - t0, 1),
+                "out": (r.stdout or "")[-4000:], "err": (r.stderr or "")[-1000:]}
+    except subprocess.TimeoutExpired as e:
+        return {"rc": None, "sec": round(time.time() - t0, 1),
+                "out": (e.stdout or "")[-2000:] if isinstance(e.stdout, str) else "",
+                "err": f"timeout {timeout}s"}
+    except Exception as e:
+        return {"rc": None, "sec": round(time.time() - t0, 1), "out": "", "err": str(e)[:300]}
+
+
+def probe(agent, sid, source_file=None):
+    if agent in ("claude-code", "qoder", "qoder-cn"):
+        if not source_file:
+            hits = list(HOME.glob(f".claude/projects/*/{sid}.jsonl")) or \
+                   list(HOME.glob(f".qoder/projects/*/{sid}.jsonl")) or \
+                   list(QODER_CN_DIR.glob(f"projects/*/{sid}.jsonl"))
+            source_file = str(hits[0]) if hits else None
+        return read_claude_like(source_file)
+    if agent == "codex":
+        if not source_file:
+            hits = list(HOME.glob(f".codex/sessions/*/*/*/rollout-*-{sid}.jsonl"))
+            source_file = str(hits[0]) if hits else None
+        return read_codex(source_file)
+    if agent == "opencode":
+        return read_opencode(sid, opencode_models())
+    return {"contextTokens": None, "note": "unsupported"}
+
+
+def transcript_cwd(agent, sid):
+    """qoder/claude resume 按 cwd 找会话; 从 transcript 读 cwd 兜底。"""
+    pats = {"claude-code": ".claude/projects/*/", "qoder": ".qoder/projects/*/",
+            "qoder-cn": None}
+    if agent == "qoder-cn":
+        hits = list(QODER_CN_DIR.glob("projects/*/" + sid + ".jsonl"))
+    else:
+        pat = pats.get(agent)
+        if not pat:
+            return None
+        hits = list(HOME.glob(pat + sid + ".jsonl"))
+    if not hits:
+        return None
+    for o in tail_rows(hits[0], 2_000_000):
+        if isinstance(o, dict) and o.get("cwd"):
+            return o["cwd"]
+    return None
+
+def compact_opencode(sid, cwd):
+    before = probe("opencode", sid)
+    r = run_cmd(["opencode", "api", "POST", f"/api/session/{sid}/compact", "-d", "{}"], 600, cwd)
+    ok = r["rc"] == 0 and "error" not in r["out"][:200].lower()
+    after = probe("opencode", sid)
+    # 压缩异步执行: compaction 请求行立刻落, 摘要约十几秒后生成;
+    # 等摘要出现(水位变估算值)才算真压完, 最多 5 分钟。
+    deadline = time.time() + 300
+    while ok and time.time() < deadline:
+        if after.get("contextEstimated"):
+            break
+        if (after.get("contextTokens") or 1e18) < (before.get("contextTokens") or 0) * 0.8:
+            break
+        time.sleep(10)
+        after = probe("opencode", sid)
+    verified = bool(after.get("contextEstimated")
+                    or (after.get("contextTokens") or 1e18) < (before.get("contextTokens") or 0) * 0.8)
+    return {"ok": ok and verified, "before": before.get("contextTokens"),
+            "after": after.get("contextTokens"), "costUsd": 0, "sec": r["sec"],
+            "detail": (r["out"] or r["err"])[:300],
+            "verifiedBy": "compaction-marker" if verified else "unverified"}
+
+
+def compact_codex(sid, cwd):
+    """exec resume "/compact" 只会被当普通提示词(实测); 真通道是 app-server
+    JSON-RPC: initialize -> thread/resume -> thread/compact/start,
+    等 ContextCompaction item / thread/compacted / rollout compacted 标记。"""
+    import select as _select
+    before = probe("codex", sid)
+    t0 = time.time()
+    env = {**os.environ, "PATH": PATH_ENV}
+    detail = ""
+    try:
+        p = subprocess.Popen(
+            ["codex", "--dangerously-bypass-approvals-and-sandbox",
+             "-s", "danger-full-access", "app-server"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, env=env, cwd=cwd or str(HOME))
+    except Exception as e:
+        return {"ok": False, "before": before.get("contextTokens"), "after": None,
+                "costUsd": None, "sec": 0, "detail": f"app-server spawn failed: {e}",
+                "verifiedBy": "unverified"}
+
+    def send(o):
+        p.stdin.write(json.dumps(o) + "\n")
+        p.stdin.flush()
+
+    stage, deadline = 0, time.time() + 600
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"clientInfo": {"name": "context-guard", "version": "1.0"}}})
+        while time.time() < deadline:
+            if stage >= 2:  # 已发起压缩: rollout 标记出现即成功, 不死等通知
+                cur = probe("codex", sid)
+                if (cur.get("compactMarks") or 0) > (before.get("compactMarks") or 0):
+                    detail = "rollout compacted marker"
+                    break
+            r, _, _ = _select.select([p.stdout], [], [], 5)
+            if not r:
+                continue
+            line = p.stdout.readline()
+            if not line:
+                detail = "app-server EOF"
+                break
+            try:
+                o = json.loads(line)
+            except Exception:
+                continue
+            m = o.get("method")
+            if o.get("id") == 1 and stage == 0:
+                send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+                send({"jsonrpc": "2.0", "id": 2, "method": "thread/resume",
+                      "params": {"threadId": sid, "excludeTurns": True}})
+                stage = 1
+            elif o.get("id") == 2 and stage == 1:
+                if o.get("error"):
+                    detail = f"thread/resume error: {json.dumps(o['error'])[:200]}"
+                    break
+                send({"jsonrpc": "2.0", "id": 3, "method": "thread/compact/start",
+                      "params": {"threadId": sid}})
+                stage = 2
+            elif o.get("id") == 3 and o.get("error"):
+                detail = f"compact/start error: {json.dumps(o['error'])[:200]}"
+                break
+            elif m in ("thread/compacted", "context/compacted"):
+                detail = m
+                break
+            elif m in ("item/completed", "turn/completed") and stage >= 2:
+                if "ContextCompaction" in line or m == "turn/completed":
+                    detail = m
+                    break
+            elif m == "error" and stage >= 2:
+                detail = f"error notification: {line[:200]}"
+                break
+        else:
+            detail = "timeout 600s"
+    finally:
+        try:
+            p.terminate()
+        except Exception:
+            pass
+    after = probe("codex", sid)
+    verified = (after.get("compactMarks") or 0) > (before.get("compactMarks") or 0)
+    return {"ok": verified, "before": before.get("contextTokens"),
+            "after": after.get("contextTokens"), "costUsd": None,
+            "sec": round(time.time() - t0, 1), "detail": detail,
+            "verifiedBy": "compacted-event" if verified else "unverified"}
+
+
+def compact_claude(sid, cwd, pol, state):
+    before = probe("claude-code", sid)
+    spend, day = today_spend(state)
+    est = claude_est_usd(before.get("contextTokens"), pol)
+    if spend + est > pol["claudeDailyCapUsd"]:
+        return {"ok": False, "before": before.get("contextTokens"), "after": None,
+                "costUsd": 0, "sec": 0,
+                "detail": f"单日上限拦截: 今日已花${spend}+估算${est}>${pol['claudeDailyCapUsd']}",
+                "verifiedBy": "budget-gate"}
+    cap = str(pol["claudeHardCapUsd"])
+    r = run_cmd([CLAUDE_CMD, "--resume", sid, "-p", "/compact",
+                 "--output-format", "json", "--max-budget-usd", cap], 900, cwd)
+    cost, result_text = None, ""
+    for line in r["out"].splitlines():
+        try:
+            o = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(o, dict) and o.get("total_cost_usd") is not None:
+            cost = o["total_cost_usd"]
+            result_text = str(o.get("result") or "")[:200]
+    if cost:
+        state["claudeSpend"][day] = round(state["claudeSpend"].get(day, 0) + cost, 4)
+    after = probe("claude-code", sid)
+    verified = (after.get("compactMarks") or 0) > (before.get("compactMarks") or 0)
+    return {"ok": r["rc"] == 0 and verified, "before": before.get("contextTokens"),
+            "after": after.get("contextTokens"), "costUsd": cost, "sec": r["sec"],
+            "detail": result_text or (r["err"] or r["out"])[-300:],
+            "verifiedBy": "compact-summary-marker" if verified else "unverified"}
+
+
+def compact_qoder(agent, sid, cwd):
+    before = probe(agent, sid)
+    if agent == "qoder-cn":
+        argv = ["qoderclicn", "--resume", sid, "-p", "/compact",
+                "--dangerously-skip-permissions"]
+        env = {"QODERCN_CONFIG_DIR": str(QODER_CN_DIR)}
+    else:
+        argv = ["qodercli", "--resume", sid, "-p", "/compact",
+                "--dangerously-skip-permissions"]
+        env = None
+    r = run_cmd(argv, 600, cwd, env)
+    after = probe(agent, sid)
+    verified = bool((after.get("compactMarks") or 0) > (before.get("compactMarks") or 0)
+                    or (after.get("usedPct") is not None and before.get("usedPct") is not None
+                        and after["usedPct"] < before["usedPct"]))
+    return {"ok": r["rc"] == 0 and verified, "before": before.get("contextTokens"),
+            "beforePct": before.get("usedPct"), "after": after.get("contextTokens"),
+            "afterPct": after.get("usedPct"), "costUsd": None, "sec": r["sec"],
+            "detail": (r["out"] or r["err"])[-300:],
+            "verifiedBy": "marker/ratio-drop" if verified else "unverified"}
+
+
+def execute_compact(job, pol, state):
+    agent, sid = job["agent"], job["sessionId"]
+    log_event({"event": "compact-start", "agent": agent, "sessionId": sid,
+               "reason": job.get("reason"), "contextTokens": job.get("contextTokens")})
+    if agent == "opencode":
+        res = compact_opencode(sid, job.get("cwd"))
+    elif agent == "codex":
+        res = compact_codex(sid, job.get("cwd"))
+    elif agent == "claude-code":
+        res = compact_claude(sid, job.get("cwd"), pol, state)
+    elif agent in ("qoder", "qoder-cn"):
+        res = compact_qoder(agent, sid, job.get("cwd"))
+    else:
+        res = {"ok": False, "detail": "unsupported agent", "before": None, "after": None}
+    key = f"{agent}:{sid}"
+    st = state["sessions"].setdefault(key, {})
+    st["lastAttemptAtMs"] = int(time.time() * 1000)
+    if res["ok"]:
+        st["lastCompactAtMs"] = int(time.time() * 1000)
+        st["lastCompactAt"] = now_iso()
+        st["ctxAtCompact"] = res.get("before")
+        st["lastResult"] = res
+        st.pop("cooldownUntilMs", None)
+        st.pop("lastError", None)
+        if job.get("reason") == "approved":
+            st["approvalDoneId"] = job.get("approvalId", "") + str(job.get("decisionAt"))
+    else:
+        st["cooldownUntilMs"] = int((time.time() + pol["compactCooldownHours"] * 3600) * 1000)
+        st["lastError"] = f"压缩失败: {res.get('detail')}"[:300]
+        st["lastResult"] = res
+    atomic_write(STATE_F, state)
+    log_event({"event": "compact-done" if res["ok"] else "compact-failed",
+               "agent": agent, "sessionId": sid, **res})
+    return res
+
+
+# ---------- 快照 / 主流程 ----------
+def snapshot(act=True):
+    pol = load_policy()
+    state = load_state()
+    decisions = load_decisions()
+    rows = collect(pol, state)
+    approvals, jobs = decide(rows, pol, state, decisions)
+    if not act:
+        for row in rows:
+            if row["action"] == "compact-queued":
+                row["action"] = "compact-pending"
+        jobs = []
+    atomic_write(STATE_F, state)
+    spend, day = today_spend(state)
+    log_tail = []
+    if LOG_F.exists():
+        for ln in LOG_F.read_text(encoding="utf-8", errors="ignore").splitlines()[-50:]:
+            try:
+                log_tail.append(json.loads(ln))
+            except Exception:
+                pass
+    out_sessions = []
+    for row in rows:
+        item = {k: row[k] for k in (
+            "agent", "sessionId", "title", "model", "state", "lastActivityAt",
+            "idleHours", "contextTokens", "cumulativeTokens", "windowTokens",
+            "usedPct", "overLine", "action", "actionNote", "lastCompact")}
+        if row.get("contextEstimated"):
+            item["contextEstimated"] = True
+        if row.get("preCompactTokens"):
+            item["preCompactTokens"] = row["preCompactTokens"]
+        out_sessions.append(item)
+    live = {
+        "schema": "context-live/v1",
+        "generatedAt": now_iso(),
+        "policy": pol,
+        "claudeSpendTodayUsd": spend,
+        "counts": {
+            "sessions": len(rows),
+            "overLine": sum(1 for r in rows if r["overLine"]),
+            "archived": sum(1 for r in rows if r["action"] == "archived"),
+            "approvalsPending": sum(1 for a in approvals if a["status"] == "pending"),
+            "unknownContext": sum(1 for r in rows if r["contextTokens"] is None),
+        },
+        "sessions": out_sessions,
+        "approvals": approvals,
+        "log": log_tail,
+        "note": "contextTokens=当前上下文真实占用(最后一次请求); cumulativeTokens=累计用量, "
+                "两者分开。windowTokens 读不到为 null 明标未知。action=archived 只收起不删数据。",
+    }
+    atomic_write(LIVE, live)
+    if jobs:
+        atomic_write(QUEUE_F, {"queuedAt": now_iso(), "jobs": jobs})
+        log = open(DATA / "context-worker.log", "ab")
+        p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker"],
+                             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                             start_new_session=True, cwd=str(DATA))
+        log_event({"event": "worker-spawned", "pid": p.pid,
+                   "jobs": [f"{j['agent']}:{j['sessionId'][:12]}" for j in jobs]})
+        live["workerPid"] = p.pid
+    return live
+
+
+def worker():
+    # 单实例: lock 文件 mtime 新鲜且 pid 活着就不重复跑
+    try:
+        if LOCK_F.exists() and time.time() - LOCK_F.stat().st_mtime < 1800:
+            pid = int(LOCK_F.read_text().strip() or 0)
+            os.kill(pid, 0)
+            print(json.dumps({"worker": "already-running", "pid": pid}))
+            return 0
+    except Exception:
+        pass
+    LOCK_F.write_text(str(os.getpid()))
+    try:
+        queue = load_json(QUEUE_F, {})
+        jobs = queue.get("jobs") or []
+        pol, state = load_policy(), load_state()
+        results = []
+        for job in jobs:
+            # 执行前复查: 又活动起来就不打断
+            rows = collect(pol, state)
+            cur = next((r for r in rows if r["_key"] == f"{job['agent']}:{job['sessionId']}"), None)
+            if cur and (cur["state"] == "running" or (cur["idleHours"] or 0) < 0.05):
+                log_event({"event": "compact-deferred-running", "agent": job["agent"],
+                           "sessionId": job["sessionId"]})
+                results.append({"sessionId": job["sessionId"], "ok": False, "deferred": True})
+                continue
+            if not job.get("cwd"):
+                job["cwd"] = transcript_cwd(job["agent"], job["sessionId"])
+            results.append({"sessionId": job["sessionId"],
+                            **execute_compact(job, pol, state)})
+        QUEUE_F.unlink(missing_ok=True)
+        snapshot(act=False)
+        print(json.dumps({"worker": "done", "results": results}, ensure_ascii=False))
+        return 0
+    finally:
+        LOCK_F.unlink(missing_ok=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--read-only", action="store_true")
+    ap.add_argument("--worker", action="store_true")
+    ap.add_argument("--compact", metavar="agent:sessionId")
+    ap.add_argument("--probe", metavar="agent:sessionId")
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    if a.worker:
+        return worker()
+    if a.probe or a.compact:
+        target = a.probe or a.compact
+        agent, _, sid = target.partition(":")
+        if a.probe:
+            print(json.dumps({"agent": agent, "sessionId": sid, **probe(agent, sid)},
+                             ensure_ascii=False, indent=1))
+            return 0
+        pol, state = load_policy(), load_state()
+        rows = collect(pol, state)
+        cur = next((r for r in rows if r["_key"] == target), None)
+        if cur and cur["state"] == "running" and not a.force:
+            print(json.dumps({"ok": False, "detail": "session running, 不打断 (--force 强压)"},
+                             ensure_ascii=False))
+            return 1
+        job = {"agent": agent, "sessionId": sid,
+               "cwd": (cur or {}).get("cwd") or transcript_cwd(agent, sid),
+               "contextTokens": (cur or {}).get("contextTokens"), "reason": "manual"}
+        res = execute_compact(job, pol, state)
+        snapshot(act=False)
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0 if res["ok"] else 1
+    live = snapshot(act=not a.read_only)
+    print(json.dumps({"generatedAt": live["generatedAt"], "counts": live["counts"],
+                      "claudeSpendTodayUsd": live["claudeSpendTodayUsd"],
+                      "workerPid": live.get("workerPid"),
+                      "overLine": [{k: s[k] for k in ("agent", "sessionId", "contextTokens",
+                                                      "windowTokens", "usedPct", "action")}
+                                   for s in live["sessions"] if s["overLine"]]},
+                     ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

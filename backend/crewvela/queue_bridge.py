@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """控制台队列 <-> CrewVela 适配器桥 (2026-12-14)
-读 orca-trial/messages.jsonl 里 delivered=false 的消息:
+读消息队列 messages.jsonl 里 delivered=false 的消息:
   路由 = 正文 @成员 (adapter.parse_mentions) 优先; 无 @ 时看 to 字段是否成员名/中文名。
   无路由 (如 to=自测) -> 跳过, 不动原消息。
 调 crewvela_adapter.ask() 真问一答, 回复 append 回同一队列
@@ -10,7 +10,7 @@
 幂等: 队列里已有 reply_to=原id 的回复则只补标 delivered, 不重复调用模型。
 用法:
   queue_bridge.py [--queue 路径] [--limit N] [--dry-run] [--allow-paid]
-落盘日志: 同目录 bridge-log.jsonl
+落盘日志: 数据目录 bridge-log.jsonl
 """
 import argparse, fcntl, json, os, sys, uuid
 from datetime import datetime, timezone
@@ -19,9 +19,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import crewvela_adapter as adapter
 
-DEFAULT_QUEUE = os.path.expanduser(
-    "~/workspace/goals/example-project/work/orca-trial/messages.jsonl")
-LOG = os.path.join(BASE, "bridge-log.jsonl")
+DATA = os.environ.get("CONSOLE_DATA_DIR", os.path.join(os.path.dirname(BASE), "data"))
+DEFAULT_QUEUE = os.environ.get("CONSOLE_MESSAGES", os.path.join(DATA, "messages.jsonl"))
+LOG = os.environ.get("QUEUE_BRIDGE_LOG", os.path.join(DATA, "bridge-log.jsonl"))
 FREE_MEMBERS = {"opencode-free", "gemini"}  # gemini 成员即 gemini-3.5-flash-lite 免费 Key
 
 # 成员名 -> adapter key: key / 别名 / 中文名 全认

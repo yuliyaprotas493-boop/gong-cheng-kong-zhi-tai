@@ -2,11 +2,13 @@
 """控制台数据一键刷新: quota + collector + orca + console_wire。
 
 落盘(控制台数据同级, 本目录):
-  quota-live.json    <- agent-hud-port/port/quota.py 产出 quota.json 原子同步
-  sessions-live.json <- console-attack-20261214/E-evidence/collector.py --out 本目录
-  orca-live.json     <- refresh_orca.py 只读直读 data/orchestration.db
-  console-wire.json  <- console_wire 步: 校验上三份可解析/新鲜度/counts 并写接线清单
-                        (若同级或 console-attack 目录出现 console_wire.py, 优先跑它)
+  quota-live.json    <- ../hud/quota.py 产出 quota.json 原子同步
+  sessions-live.json <- ../collector/collector.py --out 数据目录
+  orca-live.json     <- refresh_orca.py 只读直读 ORCA_DB
+  cost-live.json     <- cost_refresh.py 跑 ../scripts/cost_by_person.py
+  context-live.json  <- context_guard.py --once (真上下文水位+自动压缩巡检)
+  console-wire.json  <- 接线清单: 校验各份可解析/新鲜度/counts (内置步)
+数据目录: 环境变量 CONSOLE_DATA_DIR, 默认 backend/data/。
 
 顺序 quota 先于 collector: collector 会把 quota.json 摘要嵌进 sessions-live.json,
 先刷 quota 才不嵌上一轮的旧值。常驻模式下 collector --watch 每 30s 自刷,
@@ -25,17 +27,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-WORK = HERE.parent
-COLLECTOR = WORK / "console-attack-20261214/E-evidence/collector.py"
-QUOTA_PY = WORK / "agent-hud-port/port/quota.py"
-QUOTA_SRC = WORK / "agent-hud-port/port/quota.json"
+BACKEND = HERE.parent
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+COLLECTOR = Path(os.environ.get("COLLECTOR_PY", BACKEND / "collector/collector.py"))
+QUOTA_PY = Path(os.environ.get("QUOTA_PY", BACKEND / "hud/quota.py"))
+QUOTA_SRC = Path(os.environ.get("QUOTA_SRC", BACKEND / "hud/quota.json"))
 REFRESH_ORCA = HERE / "refresh_orca.py"
-SESSIONS = HERE / "sessions-live.json"
-QUOTA_LIVE = HERE / "quota-live.json"
-ORCA_LIVE = HERE / "orca-live.json"
-WIRE = HERE / "console-wire.json"
-PIDFILE = HERE / ".collector-watch.pid"
-LOGFILE = HERE / "collector-watch.log"
+REFRESH_COST = HERE / "cost_refresh.py"
+CONTEXT_GUARD = HERE / "context_guard.py"
+CONTEXT_LIVE = DATA / "context-live.json"
+COST_LIVE = DATA / "cost-live.json"
+SESSIONS = DATA / "sessions-live.json"
+QUOTA_LIVE = DATA / "quota-live.json"
+ORCA_LIVE = DATA / "orca-live.json"
+WIRE = DATA / "console-wire.json"
+PIDFILE = DATA / ".collector-watch.pid"
+LOGFILE = DATA / "collector-watch.log"
 WATCH_SEC = 30
 STALE_SEC = 90
 
@@ -109,7 +117,7 @@ def stop_watch():
 
 def file_info(p, time_key=None):
     if not p.exists():
-        return {"path": str(p), "exists": False}
+        return {"path": str(p), "exists": False}, None
     info = {"path": str(p), "exists": True, "bytes": p.stat().st_size,
             "mtimeAgeSec": round(time.time() - p.stat().st_mtime, 1),
             "sha256": sha256(p)[:16]}
@@ -130,8 +138,7 @@ def secret_scan(p):
 
 def console_wire(steps_ok):
     """接线步: 外部 console_wire.py 若已落地优先跑; 否则内置校验+清单。"""
-    for cand in (HERE / "console_wire.py",
-                 WORK / "console-attack-20261214/console_wire.py"):
+    for cand in (Path(os.environ["CONSOLE_WIRE_PY"]),) if os.environ.get("CONSOLE_WIRE_PY") else ():
         if cand.exists():
             r = run_step("console_wire", [sys.executable, str(cand)])
             r["via"] = str(cand)
@@ -152,8 +159,17 @@ def console_wire(steps_ok):
         o_info["counts"] = {k: o.get(k) for k in
                             ("runCount", "messageCount", "terminalCount", "serverRunning")}
         o_info["sixLines"] = {x["line"]: x["status"] for x in o.get("sixLines", [])}
+    c_info, c = file_info(COST_LIVE, "generatedAt")
+    if c:
+        c_info["ledgerRows"] = c.get("ledgerRows")
+        c_info["activityMessages"] = (c.get("activity") or {}).get("totalMessages")
+    x_info, x = file_info(CONTEXT_LIVE, "generatedAt")
+    if x:
+        x_info["counts"] = x.get("counts")
+        x_info["approvalsPending"] = (x.get("counts") or {}).get("approvalsPending")
     files = {"sessions-live.json": s_info, "quota-live.json": q_info,
-             "orca-live.json": o_info}
+             "orca-live.json": o_info, "cost-live.json": c_info,
+             "context-live.json": x_info}
     for name, info in files.items():
         fresh = info.get("exists") and info.get("parseOk") and info.get("mtimeAgeSec", 1e9) < 600
         info["fresh"] = bool(fresh)
@@ -162,7 +178,7 @@ def console_wire(steps_ok):
         ok = ok and q_info["secretHits"] == 0 and q_info["syncIdentical"]
     manifest = {"schema": "console-wire/v1", "wiredAt": now_iso(), "ok": ok,
                 "collectorWatchPid": daemon_pid(), "files": files,
-                "note": "控制台读本目录 sessions-live/quota-live/orca-live; "
+                "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live; "
                         "collector --watch 常驻自刷 sessions, 其余靠 refresh.py 一键刷。"}
     tmp = Path(str(WIRE) + ".tmp")
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
@@ -183,8 +199,15 @@ def status():
     if o:
         o_info["counts"] = {k: o.get(k) for k in
                             ("runCount", "messageCount", "terminalCount", "serverRunning")}
+    c_info, c = file_info(COST_LIVE, "generatedAt")
+    if c:
+        c_info["ledgerRows"] = c.get("ledgerRows")
+    x_info, x = file_info(CONTEXT_LIVE, "generatedAt")
+    if x:
+        x_info["counts"] = x.get("counts")
     return {"at": now_iso(), "collectorWatchPid": daemon_pid(),
-            "sessions": s_info, "quota": q_info, "orca": o_info}
+            "sessions": s_info, "quota": q_info, "orca": o_info, "cost": c_info,
+            "context": x_info}
 
 def refresh():
     steps = []
@@ -217,7 +240,11 @@ def refresh():
                               [sys.executable, str(COLLECTOR), "--out", str(SESSIONS)]))
     # 3) orca
     steps.append(run_step("orca", [sys.executable, str(REFRESH_ORCA)]))
-    # 4) console_wire
+    # 4) cost (按人费用真数据, 之前断更 12h 的线)
+    steps.append(run_step("cost", [sys.executable, str(REFRESH_COST)]))
+    # 5) context: 真上下文水位+过线自动处置 (压缩派 worker, 本步只等快照)
+    steps.append(run_step("context", [sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180))
+    # 6) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
     ok = all(s["ok"] for s in steps)
     print(json.dumps({"ok": ok, "at": now_iso(), "steps": steps,

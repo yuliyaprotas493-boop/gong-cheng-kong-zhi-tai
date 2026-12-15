@@ -1,0 +1,15 @@
+{
+ "generatedAt": "2026-01-01T00:00:00Z",
+ "generatedBy": "scripts/cost_by_person.py",
+ "byPerson": {
+  "小明": {
+   "costUsd": 1.23,
+   "rows": 1
+  }
+ },
+ "unknownCostUsd": 0,
+ "ledgerRows": 1,
+ "activity": {
+  "totalMessages": 0
+ }
+}

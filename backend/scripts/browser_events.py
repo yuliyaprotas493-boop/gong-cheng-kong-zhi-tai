@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """浏览器任务事件源: 约定落盘文件 + 监听/归一化。
-事件文件(append-only jsonl): ~/workspace/goals/example-project/work/browser-events.jsonl
+事件文件(append-only jsonl): 数据目录 browser-events.jsonl (CONSOLE_DATA_DIR)
 每行: {id, ts(UTC ISO), taskId, step, state: running|done|timeout|waiting_user|failed,
        url(可空,不带凭据/query密钥), note}
 谁写: 真跑浏览器任务的执行者每步 append 一行(本脚本 emit 子命令);
-      历史兜底: scan-comms 从 u05-comms.jsonl 抠浏览器相关提及(标 source=comms-mention,
+      历史兜底: scan-comms 从 comms.jsonl 抠浏览器相关提及(标 source=comms-mention,
       不是步骤事件,不许冒充)。
 控制台接线: privileged.readWorkspaceState 加读 browser-events.jsonl(同 commsJsonl 模式,
 4MB cap), BrowserTaskCard 按 taskId 分组一步一行。文件不存在=明标未接,不编步骤。
@@ -16,9 +16,9 @@ import argparse, hashlib, json, os, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-WORK = Path.home() / "workspace/goals/example-project/work"
-EVENTS = Path(os.environ.get("BROWSER_EVENTS", WORK / "browser-events.jsonl"))
-COMMS = WORK / "u05-comms.jsonl"
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
+EVENTS = Path(os.environ.get("BROWSER_EVENTS", DATA / "browser-events.jsonl"))
+COMMS = Path(os.environ.get("COMMS_JSONL", DATA / "comms.jsonl"))
 STATES = {"running", "done", "timeout", "waiting_user", "failed"}
 
 def emit(task, step, state, url="", note="", path=EVENTS):
@@ -77,7 +77,7 @@ def scan_comms(path=COMMS):
                              "text": str(r.get("text", ""))[:160]})
     return hits
 
-SNAPSHOTS = Path.home() / "workspace/.hatch-browser/snapshots"
+SNAPSHOTS = Path(os.environ.get("BROWSER_SNAPSHOTS", DATA / "browser-snapshots"))
 
 def scan_snapshots(root=SNAPSHOTS):
     """真实事件源(已落盘): 每个 browser-task:<id>/ 下时间戳子目录=一步快照。
@@ -97,7 +97,7 @@ def scan_snapshots(root=SNAPSHOTS):
                     "steps": len(steps), "firstStep": steps[0], "lastStep": steps[-1],
                     "lastActivityAgeSec": int(age),
                     "state": "running" if age < 300 else "idle_unknown",
-                    "source": "hatch-browser-snapshots"})
+                    "source": "browser-snapshots"})
     return sorted(out, key=lambda r: r["lastActivityAgeSec"])
 
 if __name__ == "__main__":

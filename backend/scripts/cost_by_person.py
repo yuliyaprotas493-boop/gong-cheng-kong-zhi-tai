@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """费用按人归因: 只认真实账,分不清的进 unknown,不按消息数摊钱冒充费用。
 数据源(实测 2026-12-14):
- 1) agent-infra toolkit/agent.db ledger(id,model,cost,ts,note) —— 无 who 列,当前 0 行。
- 2) 约定新账本 cost-ledger.jsonl(同目录 work/): {ts,who,model,channel,costUsd,taskId,note}
+ 1) toolkit/agent.db ledger(id,model,cost,ts,note) —— 无 who 列时进 unknown。
+ 2) 约定新账本 cost-ledger.jsonl(数据目录): {ts,who,model,channel,costUsd,taskId,note}
     派活/查账时 append;who 用中文名。channel: subscription|free|metered|preset。
- 3) u05-comms.jsonl: 只有 from/model,无 cost/token 字段 —— 只出"活动量"(消息数/模型分布),
+ 3) comms.jsonl: 只有 from/model,无 cost/token 字段 —— 只出"活动量"(消息数/模型分布),
     明标 activity_not_cost,绝不换算成钱。
  4) snapshot costs.daily/models: 平台/模型口径总量,无 who —— 只作对账总额参考。
 输出 JSON: byPerson(真账), unknownCostUsd, activityByPerson, reconciliation。
@@ -12,11 +12,12 @@
 import json, os, sqlite3, collections
 from pathlib import Path
 
-WORK = Path.home() / "workspace/goals/example-project/work"
-AGENT_DB = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/agent.db"
-COST_LEDGER = Path(os.environ.get("COST_LEDGER", WORK / "cost-ledger.jsonl"))
-COMMS = WORK / "u05-comms.jsonl"
-SNAPSHOT = WORK / "u05-snapshot-payload.json"
+HERE = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+AGENT_DB = Path(os.environ.get("AGENT_DB", HERE.parent / "toolkit/agent.db"))
+COST_LEDGER = Path(os.environ.get("COST_LEDGER", DATA / "cost-ledger.jsonl"))
+COMMS = Path(os.environ.get("COMMS_JSONL", DATA / "comms.jsonl"))
+SNAPSHOT = Path(os.environ.get("COST_SNAPSHOT", DATA / "snapshot-payload.json"))
 
 def from_agent_db(db=AGENT_DB):
     if not db.exists():

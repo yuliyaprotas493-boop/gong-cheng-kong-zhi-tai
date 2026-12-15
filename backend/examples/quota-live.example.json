@@ -1,0 +1,26 @@
+{
+ "fetched_at": "2026-01-01T00:00:00+00:00",
+ "source": "example",
+ "providers": [
+  {
+   "provider": "example",
+   "ok": true,
+   "lanes": [
+    {
+     "window": "weekly",
+     "used_pct": 10,
+     "resets_at": "2026-01-08T00:00:00Z"
+    }
+   ]
+  },
+  {
+   "provider": "other",
+   "ok": false,
+   "blocked": "连接器未注册",
+   "needs": "在安全通道注册后重跑"
+  }
+ ],
+ "pending": {
+  "other": "在安全通道注册后重跑"
+ }
+}

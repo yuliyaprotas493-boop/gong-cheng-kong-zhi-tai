@@ -8,7 +8,10 @@ from pathlib import Path
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
-INBOX = HERE / "hook-inbox"
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
+DATA.mkdir(parents=True, exist_ok=True)
+INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", DATA / "hook-inbox"))
+QODER_CN_DIR = Path(os.environ.get("QODERCN_CONFIG_DIR", HOME / ".qoder-cn"))
 NOW = lambda: int(time.time() * 1000)
 
 def iso(ms):
@@ -65,7 +68,7 @@ def jump(agent, sid, cwd):
         "codex": f"codex resume {sid}",
         "opencode": f"opencode --session {sid}",
         "qoder": f"qodercli --resume {sid}",
-        "qoder-cn": f"QODERCN_CONFIG_DIR=$HOME/.qoder-cn-fresh qoderclicn --resume {sid}",
+        "qoder-cn": f"QODERCN_CONFIG_DIR={QODER_CN_DIR} qoderclicn --resume {sid}",
     }
     if agent in cmds:
         return {"kind": "command", "command": cmds[agent], "cwd": cwd, "verified": agent in ("opencode", "qoder")}
@@ -333,16 +336,17 @@ CAPABILITIES = {
     "codex": {"permission": True, "question": False, "plan": False, "writeback": "hook PermissionRequest 同上; 需 approvals_reviewer=user 且用户在 Codex 里 Review hooks 放行新命令; request_permissions 不进 hook", "installed": "未装(现有 hooks 全是 Orca 的, 不动)"},
     "opencode": {"permission": True, "question": True, "plan": False, "writeback": "plugin 事件 permission.asked/question.asked 落 pending; 回写走 OpenCode server API(需 server 在跑, 未实测) 或跳回 TUI 答", "installed": "未装(现有 plugin 是 Orca 的, 不动); console-approval-plugin.js 待放 ~/.config/opencode/plugins/"},
     "qoder": {"permission": True, "question": False, "plan": False, "writeback": "hook PermissionRequest; AskUserQuestion/ExitPlanMode HUD 标 unanswerable", "installed": "未装(现有 hooks 全是 Orca 的)"},
-    "qoder-cn": {"permission": True, "question": False, "plan": False, "writeback": "同 qoder; 配置目录 ~/.qoder-cn-fresh (QODERCN_CONFIG_DIR)", "installed": "未装"},
+    "qoder-cn": {"permission": True, "question": False, "plan": False, "writeback": "同 qoder; 配置目录由 QODERCN_CONFIG_DIR 指定", "installed": "未装"},
     "zcode": {"permission": True, "question": True, "plan": False, "writeback": "hook PermissionRequest(嵌套 hooks.events 布局); ExitPlanMode unanswerable", "installed": "未装(现有 hook 是 Orca 的 zcode-hook.sh)"},
 }
 
 def collect(max_age_h=168):
     sessions, sources = [], {}
     reg = claude_registry()
+    _qcn = QODER_CN_DIR.name if QODER_CN_DIR.parent == HOME else ".qoder-cn"
     for agent, glob in [("claude-code", ".claude/projects/*/*.jsonl"),
                         ("qoder", ".qoder/projects/*/*.jsonl"),
-                        ("qoder-cn", ".qoder-cn-fresh/projects/*/*.jsonl")]:
+                        ("qoder-cn", f"{_qcn}/projects/*/*.jsonl")]:
         fs = recent_files(glob, max_age_h)
         got = []
         for p in fs:
@@ -391,12 +395,12 @@ def collect(max_age_h=168):
         waiting.append({**c, "title": s["title"] if s else None, "jump": s["jump"] if s else jump(c.get("agent"), c.get("sessionId"), c.get("cwd"))})
         if s: s["state"], s["stateEvidence"] = "waiting", "hook pending request"
     quota = {"codexRateLimits": rate}
-    qf = HERE.parent.parent / "agent-hud-port/port/quota.json"
+    qf = Path(os.environ.get("QUOTA_JSON", DATA / "quota-live.json"))
     if qf.exists():
         try:
             q = json.loads(qf.read_text())
             quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"), "providers": q.get("providers"), "pending": q.get("pending"),
-                                     "note": "B 任务额度源, 本收集器只引用不重跑"}
+                                     "note": "额度源, 本收集器只引用不重跑"}
         except Exception: pass
     return {"schema": "console-sessions-live/v1", "generatedAt": iso(NOW()), "generatedAtMs": NOW(),
             "sources": sources, "capabilities": CAPABILITIES,
@@ -408,12 +412,13 @@ def collect(max_age_h=168):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(HERE / "sessions-live.json"))
+    ap.add_argument("--out", default=str(DATA / "sessions-live.json"))
     ap.add_argument("--watch", type=float, default=0, help="轮询间隔秒, 0=单次")
     ap.add_argument("--max-age-hours", type=float, default=168)
     a = ap.parse_args()
     while True:
         t0 = time.time(); data = collect(a.max_age_hours)
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         tmp = a.out + ".tmp"
         Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1))
         os.replace(tmp, a.out)

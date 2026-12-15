@@ -73,10 +73,10 @@ def proactive_scan(c, stale_hours=24):
 # ---- model routing + budget (litellm-lite) ----
 DEFAULT_MODELS = [
     {"name": "free-flash", "tier": "limited", "cost_per_mtok": 0.0, "healthy": True, "capabilities": ["text"]},
-    {"name": "minimax-m3.1-flash", "tier": "mid", "cost_per_mtok": 0.5, "healthy": True, "capabilities": ["text", "tools"]},
-    {"name": "glm-5.3", "tier": "mid", "cost_per_mtok": 1.0, "healthy": True, "capabilities": ["text", "tools"]},
-    {"name": "sonnet", "tier": "high", "cost_per_mtok": 3.0, "healthy": True, "capabilities": ["text", "tools", "vision"]},
-    {"name": "astra-6.3", "tier": "high", "cost_per_mtok": 3.5, "healthy": True, "capabilities": ["text", "tools", "vision"]},
+    {"name": "example-mid", "tier": "mid", "cost_per_mtok": 0.5, "healthy": True, "capabilities": ["text", "tools"]},
+    {"name": "example-mid-2", "tier": "mid", "cost_per_mtok": 1.0, "healthy": True, "capabilities": ["text", "tools"]},
+    {"name": "example-high", "tier": "high", "cost_per_mtok": 3.0, "healthy": True, "capabilities": ["text", "tools", "vision"]},
+    {"name": "example-high-2", "tier": "high", "cost_per_mtok": 3.5, "healthy": True, "capabilities": ["text", "tools", "vision"]},
 ]
 TIER_RANK = {"limited": 0, "mid": 1, "high": 2}
 
