@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """工程控制台数据备份 (2026-12-15 低风险升级): 每小时快照 live json/messages/context-state。
 
-范围: 只收数据目录白名单文件 (*-live.json、console-*.json、watchdog-status.json、
+范围: 只收本目录白名单文件 (*-live.json、console-*.json、watchdog-status.json、
 messages.jsonl、context-state/models/policy/approvals、cost-ledger.jsonl)。
 永不收: data/ 子树、密钥类文件名 (secret/key/token/password/credential/.env)、
 *.pid/*.lock/*.log、backups/ 自身。疑似密钥内容命中的文件跳过并在 manifest 明标。
@@ -18,7 +18,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 BACKUP_DIRNAME = "backups"
 STATUS_NAME = "backup-status.json"
 INCLUDE_GLOBS = ("*-live.json", "console-*.json", "watchdog-status.json",
@@ -160,9 +159,9 @@ def write_status(base, payload):
     os.replace(tmp, base / STATUS_NAME)
 
 
-def make_backup(base=None, force=False, now=None):
+def make_backup(base=HERE, force=False, now=None):
     """小时快照。最新快照 <1h 且校验过则跳过 (force 除外)。返回结果 dict。"""
-    base = Path(base) if base else DATA
+    base = Path(base)
     now = now or time.time()
     root = base / BACKUP_DIRNAME
     root.mkdir(exist_ok=True)
@@ -227,9 +226,9 @@ def make_backup(base=None, force=False, now=None):
         lock_f.close()
 
 
-def drill(base=None, snapshot=None):
+def drill(base=HERE, snapshot=None):
     """恢复演练 (只读): 快照完整性 + 与现行文件逐项对账, 不写任何现行文件。"""
-    base = Path(base) if base else DATA
+    base = Path(base)
     snap = (base / BACKUP_DIRNAME / snapshot) if snapshot else (
         latest_snapshot(base) or {}).get("dir")
     if not snap or not Path(snap).is_dir():
@@ -274,8 +273,8 @@ def restore_to(base, target):
             "files": [e["name"] for e in man.get("files", [])]}
 
 
-def status(base=None):
-    base = Path(base) if base else DATA
+def status(base=HERE):
+    base = Path(base)
     latest = latest_snapshot(base)
     snaps = list_snapshots(base)
     return {"ok": bool(latest) and time.time() - latest["createdAtEpoch"] < HOUR_SEC + 300,
@@ -293,20 +292,18 @@ def main():
     ap.add_argument("--drill", nargs="?", const="", default=None)
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--restore-to")
-    ap.add_argument("--data-dir", default=None, help="数据目录 (默认 CONSOLE_DATA_DIR 或 backend/data)")
     a = ap.parse_args()
-    base = Path(a.data_dir) if a.data_dir else DATA
     if a.status:
-        r = status(base)
+        r = status()
     elif a.verify:
-        latest = latest_snapshot(base)
+        latest = latest_snapshot(HERE)
         r = verify_snapshot(latest["dir"]) if latest else {"ok": False, "err": "无快照"}
     elif a.drill is not None:
-        r = drill(base, a.drill or None)
+        r = drill(HERE, a.drill or None)
     elif a.restore_to:
-        r = restore_to(base, a.restore_to)
+        r = restore_to(HERE, a.restore_to)
     else:
-        r = make_backup(base, force=a.force)
+        r = make_backup(HERE, force=a.force)
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0 if r.get("ok") else 1
 

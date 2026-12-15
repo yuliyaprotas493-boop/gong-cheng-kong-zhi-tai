@@ -67,7 +67,7 @@ type Routes = ApiResponse<typeof api, "getRoutes">;
 type InboxData = ApiResponse<typeof api, "getInbox">;
 type InboxMessage = InboxData["messages"][number];
 
-type Panel = "events" | "memaudit" | "remote" | "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval" | "browser" | "acp" | "files" | "realtime";
+type Panel = "events" | "memaudit" | "remote" | "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval" | "browser" | "acp" | "files" | "realtime" | "sansheng";
 type View =
   | { kind: "chat" }
   | { kind: "more" }
@@ -448,9 +448,15 @@ function assignCnNames(keys: string[], chiefKey: string): Map<string, string> {
   const out = new Map<string, string>();
   const used = new Set<string>(["小总"]);
   if (chiefKey) out.set(chiefKey, "小总");
+  // A key that already is a human-friendly Chinese name (灵光, 小总) is a
+  // display name, not an internal workstation code: never rename it.
+  // Placeholders (示例甲) still get a friendly name.
+  const isDisplayName = (s: string) =>
+    /^[\u4e00-\u9fa5]{2,6}$/.test(s) && !s.startsWith("示例");
   let i = 0;
   for (const key of keys) {
     if (!key || key === "我" || out.has(key)) continue;
+    if (isDisplayName(key)) { out.set(key, key); used.add(key); continue; }
     let idx = (i * 37 + 11) % CN_NAME_POOL.length;
     while (used.has(CN_NAME_POOL[idx] ?? "")) idx = (idx + 1) % CN_NAME_POOL.length;
     const name = CN_NAME_POOL[idx] ?? `小伙伴${i + 1}`;
@@ -8617,6 +8623,82 @@ const rtChecked = (iso: string, now: number) => {
   const ms = parseTime(iso);
   return ms === null ? "还没查过" : `${listTimeLabel(iso)} · ${ageText(Math.max(0, now - ms))}`;
 };
+
+
+// ---------- 三省六部（调度管家制度看板） ----------
+// 数据来自后端 sansheng.py 快照；「更多 → 三省六部」看角色/流转/封驳/管家巡检。
+type SanshengData = {
+  schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
+  readError?: string; stuckMin?: number;
+  roles: { role: string; duty: string; who: string }[];
+  departments: { dept: string; duty: string; who: string }[];
+  stages: { key: string; label: string; count: number }[];
+  tasks: { id: string; title: string; stage: string; dept: string; who: string;
+           lastActivityAt: string; rejections?: { reason: string; at: string }[] }[];
+  rejections: { task: string; reason: string; at: string }[];
+  patrol: { task: string; kind: string; text: string }[];
+};
+const SS_STAGE: Record<string,string> = { triage:"太子分拣", planning:"中书规划",
+  review:"门下审查", dispatch:"尚书派发", executing:"六部执行",
+  acceptance:"验收", done:"已完成" };
+function SanshengPanel({ data, onRefresh, refreshing }: {
+  data: SanshengData | null; onRefresh: () => void; refreshing: boolean;
+}) {
+  if (!data) return (
+    <section aria-label="三省六部" className="grp px-5 py-4">
+      <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">流转数据还没读到，不编造。</p>
+    </section>);
+  return (
+    <section aria-label="三省六部" className="grp px-5 py-4">
+      <div className="flex items-baseline gap-2">
+        <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">三省六部</p>
+        {data.demo && <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--red)]">示例</span>}
+        <button type="button" onClick={onRefresh} disabled={refreshing}
+          className="shrink-0 text-[13px] font-medium text-[var(--dim)]">{refreshing ? "刷新中" : "刷新"}</button>
+      </div>
+      <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+        太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
+        {data.readError ? ` · ${data.readError}` : ""}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {data.stages.map((st) => (
+          <span key={st.key} className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[12px] text-[var(--text)]">
+            {st.label} {st.count}
+          </span>))}
+      </div>
+      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
+      {data.roles.map((r) => (
+        <div key={r.role} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
+          <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{r.role}</span>
+          <span className="min-w-[52%] flex-1 text-[var(--dim)]">{r.duty}</span>
+          <span className="w-full pl-14 text-[var(--dim)]">{r.who}</span>
+        </div>))}
+      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">六部专长</p>
+      {data.departments.map((d) => (
+        <div key={d.dept} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
+          <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{d.dept}</span>
+          <span className="min-w-[52%] flex-1 text-[var(--dim)]">{d.duty}</span>
+          <span className="w-full pl-14 text-[var(--dim)]">{d.who}</span>
+        </div>))}
+      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
+      {data.tasks.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无任务。</p>}
+      {data.tasks.map((t) => (
+        <div key={t.id} className="mt-2 text-[14px] leading-6">
+          <span className="font-medium text-[var(--text)]">{t.title}</span>
+          <span className="text-[var(--dim)]"> · {SS_STAGE[t.stage] ?? t.stage} · {t.dept} · {t.who}</span>
+        </div>))}
+      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">门下封驳</p>
+      {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无封驳。</p>}
+      {data.rejections.map((r, i) => (
+        <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{r.task}：{r.reason}</p>))}
+      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">尚书管家巡检</p>
+      {data.patrol.length === 0
+        ? <p className="mt-1 text-[14px] text-[var(--dim)]">执行中任务落盘正常，无卡住（{data.stuckMin ?? 30} 分钟无落盘催活）。</p>
+        : data.patrol.map((n, i) => (
+            <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
+    </section>);
+}
 
 function RealtimeSearchCard({
   data,
@@ -18381,6 +18463,13 @@ export function App() {
     refetchIntervalInBackground: false,
   });
   const realtime = (realtimeQ.data ?? null) as RealtimeData | null;
+  const sanshengQ = useQuery({
+    queryKey: ["sansheng"],
+    queryFn: () => api.getSansheng({}),
+    refetchInterval: auto ? 30000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const sansheng = (sanshengQ.data ?? null) as SanshengData | null;
   const refresh = useMutation({
     mutationFn: () => api.refreshFromWorkspace({}),
     onSuccess: (r) => {
@@ -20526,6 +20615,13 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       color: "#9a4b27",
                       run: () => openView({ kind: "panel", panel: "realtime" }),
                     },
+                    {
+                      label: "三省六部",
+                      meta: sansheng ? `流转 ${sansheng.tasks.length} 件 · 封驳 ${sansheng.rejections.length}` : "调度管家制度",
+                      icon: ICON.chart,
+                      color: "#9a4b27",
+                      run: () => openView({ kind: "panel", panel: "sansheng" }),
+                    },
                     ...(
                       [
                         { label: "看板", meta: "奖惩 · 愿景 · 平台 · 费用", icon: ICON.chart, ids: ["honors", "vision", "platforms", "disputes", "replay", "budget"] },
@@ -20786,6 +20882,11 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                     onRefresh={() => realtimeQ.refetch()}
                     refreshing={realtimeQ.isFetching}
                   />
+                )}
+                {view.panel === "sansheng" && (
+                  <SanshengPanel data={sansheng}
+                    onRefresh={() => sanshengQ.refetch()}
+                    refreshing={sanshengQ.isFetching} />
                 )}
                 {view.panel === "search" && <SearchPanel onJump={jumpToHit} />}
                 {view.panel === "feishu" && (

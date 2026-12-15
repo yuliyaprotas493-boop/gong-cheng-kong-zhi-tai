@@ -38,6 +38,7 @@ REFRESH_ORCA = HERE / "refresh_orca.py"
 REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
 REALTIME_SEARCH = BACKEND / "collector/realtime_search.py"
+SANSHENG = BACKEND / "collector/sansheng.py"
 CONTEXT_LIVE = DATA / "context-live.json"
 COST_LIVE = DATA / "cost-live.json"
 SESSIONS = DATA / "sessions-live.json"
@@ -262,7 +263,13 @@ def refresh():
     else:
         steps.append({"step": "realtime", "ok": True, "skipped": "realtime_search.py 不在",
                       "out": "", "err": ""})
-    # 7) console_wire
+    # 7) sansheng: 三省六部流转+管家巡检 -> sansheng-live.json (更多页看板)
+    if SANSHENG.exists():
+        steps.append(run_step("sansheng", [sys.executable, str(SANSHENG)]))
+    else:
+        steps.append({"step": "sansheng", "ok": True, "skipped": "sansheng.py 不在",
+                      "out": "", "err": ""})
+    # 8) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
     ok = all(s["ok"] for s in steps)
     print(json.dumps({"ok": ok, "at": now_iso(), "steps": steps,
