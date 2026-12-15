@@ -17,6 +17,11 @@
 // 独立壳里放宽为 any，改数据形状时不用先改类型。
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
+
+// 灵光（botbridge）真快照：登录态/会话/产物/派活回执由 bridge 落盘生成。
+import { LINGGUANG } from "./lingguang.generated";
+const LG = (key: string): Any[] =>
+  LINGGUANG && Array.isArray(LINGGUANG[key]) ? LINGGUANG[key] : [];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 
@@ -219,6 +224,43 @@ const REALTIME_DEMO = {
   errors: [{ source: "示例源·会失败的地址", error: "示例：HTTP 404" }],
 };
 
+
+// ---------- 三省六部（调度管家制度） ----------
+// 真数据由 backend/collector/sansheng.py 读账本写 sansheng-live.json；
+// 读不到回示例并明标，不冒充。
+const SANSHENG_URL = "/sansheng-live.json";
+const SANSHENG_DEMO = {
+  schema: "console-sansheng/v1", generatedAt: minsAgo(1), demo: true, stuckMin: 30,
+  roles: [
+    { role: "绽", duty: "定方向、验收", who: "绽" },
+    { role: "太子", duty: "分拣：小事自动办，大事建任务写清验收", who: "程序规则 + Muse 判断" },
+    { role: "中书", duty: "规划判断，不亲力亲为", who: "Muse" },
+    { role: "门下", duty: "独立审方案，封驳带理由；作者不自审", who: "Claude Opus 5.5" },
+    { role: "尚书", duty: "调度管家：派活催活查落盘、卡住换人、额度分配、更新记录入仓库", who: "程序巡检 + GLM-5.3 处理异常" },
+  ],
+  departments: [
+    { dept: "工部", duty: "前端、界面、动画、排版落地", who: "MiniMax M4" },
+    { dept: "兵部", duty: "最难架构、核心研发，只许愿不定形", who: "GPT-6.3 Astra" },
+    { dept: "户部", duty: "费用账、额度读数、每日查余额、超限立刻报", who: "账本程序 + GLM-5.3 核对" },
+    { dept: "吏部", duty: "名册、职能统计、奖惩榜、履历更新", who: "SubQ Savant 1.4 Free 整理 + Muse 定稿" },
+    { dept: "礼部", duty: "文档、文本、审计报告", who: "Gemini" },
+    { dept: "刑部", duty: "审成品：密钥、权限、未真通明标、逐文件验", who: "门下轮换（Opus 主、Sonnet 副）" },
+  ],
+  stages: [
+    { key: "triage", label: "太子分拣", count: 0 }, { key: "planning", label: "中书规划", count: 1 },
+    { key: "review", label: "门下审查", count: 1 }, { key: "dispatch", label: "尚书派发", count: 0 },
+    { key: "executing", label: "六部执行", count: 1 }, { key: "acceptance", label: "验收", count: 0 },
+    { key: "done", label: "已完成", count: 0 },
+  ],
+  tasks: [
+    { id: "demo-1", title: "示例：控制台三省六部看板", stage: "executing", dept: "工部", who: "MiniMax M4", lastActivityAt: minsAgo(2), rejections: [] },
+    { id: "demo-2", title: "示例：后端巡检优化", stage: "review", dept: "兵部", who: "Claude Opus 5.5", lastActivityAt: minsAgo(5), rejections: [{ reason: "示例封驳：没真测证据，退回补", at: minsAgo(9) }] },
+    { id: "demo-3", title: "示例：费用账本核对", stage: "planning", dept: "户部", who: "Muse", lastActivityAt: minsAgo(12), rejections: [] },
+  ],
+  rejections: [{ task: "示例：后端巡检优化", reason: "示例封驳：没真测证据，退回补", at: minsAgo(9) }],
+  patrol: [],
+};
+
 // ---------- 示例快照（getLiveState 的 snapshot） ----------
 const msg = (id: string, from: string, to: string, text: string, mins: number) => {
   const f = memberOf(from);
@@ -240,19 +282,23 @@ const SNAP_MESSAGES = [
 function buildSnapshot(): Any {
   const costByPerson = new Map<string, number>();
   for (const r of state.costRows) costByPerson.set(r.who, (costByPerson.get(r.who) ?? 0) + r.usd);
-  return {
+  const base: Any = {
     updated: now(), heartbeat: now(),
-    tasks: state.tasks,
-    agents: MEMBERS.map((m) => ({
-      legion: m.name, role: m.role, fn: m.fn, model: m.model, effort: m.effort,
-      status: "RUNNING", task: m.task, thinking: m.thinking, updatedAt: minsAgo(m.mins), seat: m.seat,
-    })),
+    tasks: [...state.tasks, ...LG("tasks")],
+    agents: [
+      ...MEMBERS.map((m) => ({
+        legion: m.name, role: m.role, fn: m.fn, model: m.model, effort: m.effort,
+        status: "RUNNING", task: m.task, thinking: m.thinking, updatedAt: minsAgo(m.mins), seat: m.seat,
+      })),
+      ...LG("agents"),
+    ],
     events: [
+      ...LG("events"),
       { time: minsAgo(8), text: "示例事件：一条投递失败，等处置。" },
       { time: minsAgo(15), text: "示例事件：群里发了新消息，群负责人已接话。" },
       { time: minsAgo(40), text: "示例事件：控制台壳已打开，数据来自 src/api.ts 示例，刷新清零。" },
     ],
-    messages: SNAP_MESSAGES,
+    messages: [...LG("messages"), ...SNAP_MESSAGES],
     budget: {
       relayUsd: null, priceCapOutputUsdPerM: 0, spendCapPct: 60,
       compliant: ["示例模型·免费档", "示例模型·订阅档"], banned: ["示例：超价模型不用"],
@@ -382,6 +428,14 @@ function buildSnapshot(): Any {
       { id: "bev-demo-2", ts: minsAgo(23), taskId: "demo-1", step: "示例浏览器步骤：点顶部小按钮", state: "done", url: "https://example.com/", title: "示例页面", note: "示例", screenshot: "" },
     ],
   };
+  // 灵光（botbridge 真快照）合入聊天列表、任务与事件流。
+  if (LINGGUANG) {
+    base.agents = [...base.agents, ...(LINGGUANG.agents || [])];
+    base.messages = [...(LINGGUANG.messages || []), ...base.messages];
+    base.tasks = [...base.tasks, ...(LINGGUANG.tasks || [])];
+    base.events = [...(LINGGUANG.events || []), ...base.events];
+  }
+  return base;
 }
 
 // ---------- 接口实现（全部内存态，刷新清零） ----------
@@ -454,6 +508,20 @@ export const api: ApiClient = {
         ...REALTIME_DEMO, demo: true, wired: false,
         readError: `没读到实时搜查数据（${e instanceof Error ? e.message : "读取失败"}），下面是示例`,
       };
+    }
+  },
+
+  // 三省六部：后端 sansheng.py 快照；读不到回示例并明标。
+  getSansheng: async () => {
+    try {
+      const r = await fetch(SANSHENG_URL, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (!d || d.schema !== "console-sansheng/v1") throw new Error("数据形状不对");
+      return { ...d, wired: true };
+    } catch (e) {
+      return { ...SANSHENG_DEMO, demo: true, wired: false,
+        readError: `没读到三省六部数据（${e instanceof Error ? e.message : "读取失败"}），下面是示例` };
     }
   },
   getRoutes: () => Promise.resolve({

@@ -1,0 +1,1055 @@
+#!/usr/bin/env python3
+"""Channel task-tree + "needs me" attention queue backend (P0).
+
+Mechanism borrowed in spirit from channel-agent products (a channel has a
+lead, a leading @mention routes work, tasks delegate into a tree, and a
+human attention queue collects what only a human can settle).  All code
+here is written from scratch for this project; no third-party source is
+copied.
+
+Model
+-----
+Channel   : id, name, lead, instructions, members, revision.
+            `lead` owns anything not explicitly routed; `instructions`
+            is the channel's standing brief handed to whoever works it.
+Routing   : a message whose first token is ``@member`` goes to that
+            member; anything else (including an @mention later in the
+            text) goes to the channel lead.  An unknown leading
+            @mention is an error, never a silent reroute to the lead.
+Task      : id, root, parent, channel_id, owner, state, instruction,
+            error, result, revision, timestamps.  `root` is the id of
+            the tree's root task (== id for a root), `parent` is None
+            for a root.  `revision` bumps on every mutation and can be
+            used as an optimistic-concurrency token.
+States    : queued -> running -> waiting / paused / failed / completed
+            / cancelled, with the full table in TRANSITIONS below.
+            completed and cancelled are terminal.
+Delegate  : delegating a subtask puts the parent into `waiting`.  When
+            the last active child finishes cleanly the parent returns
+            to `queued`; if a child failed the parent stays `waiting`
+            (blocked) and a `failed` attention item is raised.
+Branch ops: resume / reassign / cancel act on the whole subtree.
+            - cancel: every non-terminal node in the branch is
+              cancelled; its open attention items are closed as
+              `cancelled` (an explicit human act, not an ignore).
+            - resume: paused/failed nodes go back to `queued`,
+              waiting nodes with no active children go to `queued`,
+              waiting nodes with active children stay waiting,
+              terminal nodes are untouched.  Resume is refused while
+              an approval/question item is open anywhere in the
+              branch -- those may not be bypassed.
+            - reassign: every non-terminal node changes owner;
+              running nodes return to `queued` for the new owner,
+              waiting nodes with active children stay waiting.
+Attention : the "needs me" queue.  Five types: failed, question,
+            approval, takeover, reply.
+            - `needs_count` counts open items EXCLUDING reply; replies
+              are reported separately as `reply_count`.
+            - approval and question items cannot be dismissed/ignored;
+              they must be decided / answered.
+            - partial approval is forbidden: an approval covering
+              several parts is approved for all of them or rejected
+              for all of them; naming a subset raises and leaves the
+              item open.
+            - a task entering `failed` raises a `failed` item
+              automatically (one open item per task).
+
+Persistence: a single JSON document, written atomically (temp file in
+the same directory + fsync + os.replace + directory fsync).  A corrupt
+store raises on load and is never overwritten implicitly.
+
+Pure standard library.  CLI at the bottom; `export` writes
+console-attention.json for the console front end.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+EXPORT_SCHEMA = "console-attention/v1"
+
+TASK_STATES = (
+    "queued", "running", "waiting", "paused",
+    "failed", "completed", "cancelled",
+)
+TERMINAL_STATES = frozenset({"completed", "cancelled"})
+ACTIVE_STATES = frozenset({"queued", "running", "waiting", "paused"})
+
+# Legal single-task transitions.  Branch operations and the delegate /
+# wake-up machinery only ever move tasks along these edges.
+TRANSITIONS = {
+    "queued":    frozenset({"running", "paused", "cancelled"}),
+    "running":   frozenset({"waiting", "paused", "failed",
+                            "completed", "cancelled", "queued"}),
+    "waiting":   frozenset({"queued", "running", "paused",
+                            "failed", "cancelled"}),
+    "paused":    frozenset({"queued", "cancelled", "failed"}),
+    "failed":    frozenset({"queued", "cancelled"}),
+    "completed": frozenset(),
+    "cancelled": frozenset(),
+}
+
+ATTENTION_TYPES = ("failed", "question", "approval", "takeover", "reply")
+# Queue order: decisions that block work first, replies last.
+ATTENTION_PRIORITY = {name: i for i, name in enumerate(
+    ("approval", "question", "failed", "takeover", "reply"))}
+# Types a human may not wave away.
+UNDISMISSABLE_TYPES = frozenset({"approval", "question"})
+
+_MEMBER_RE = re.compile(r"^[^\s@]+$")
+_MENTION_RE = re.compile(r"^@([^\s@]+)(?:\s+(.*))?$", re.DOTALL)
+
+
+class ChannelTaskError(Exception):
+    """Base class for all domain errors."""
+
+
+class NotFoundError(ChannelTaskError):
+    pass
+
+
+class ValidationError(ChannelTaskError):
+    pass
+
+
+class InvalidTransitionError(ChannelTaskError):
+    pass
+
+
+class BlockedError(ChannelTaskError):
+    """The operation is refused until something else is settled."""
+
+
+class PartialApprovalError(ChannelTaskError):
+    """Approving a subset of an approval's parts is not allowed."""
+
+
+class RevisionConflictError(ChannelTaskError):
+    pass
+
+
+class StoreCorruptError(ChannelTaskError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _check_member_name(name) -> str:
+    if not isinstance(name, str) or not _MEMBER_RE.match(name.strip()):
+        raise ValidationError(f"invalid member name: {name!r}")
+    return name.strip()
+
+
+class ChannelTasks:
+    """In-memory model + JSON persistence for channels/tasks/attention."""
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else None
+        self._lock = threading.RLock()
+        self._data = self._empty()
+        if self.path is not None and self.path.exists():
+            self._data = self._load(self.path)
+
+    # ------------------------------------------------------------------
+    # persistence
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _empty() -> dict:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "counters": {"channel": 0, "task": 0, "attention": 0},
+            "channels": {},
+            "tasks": {},
+            "attention": {},
+        }
+
+    @staticmethod
+    def _load(path: Path) -> dict:
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            raise StoreCorruptError(f"cannot load store {path}: {exc}") from exc
+        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+            raise StoreCorruptError(f"unsupported store format in {path}")
+        for key in ("counters", "channels", "tasks", "attention"):
+            if not isinstance(data.get(key), dict):
+                raise StoreCorruptError(f"store {path} missing {key!r} object")
+        return data
+
+    def save(self) -> None:
+        """Atomically persist (no-op for an in-memory store)."""
+        if self.path is None:
+            return
+        with self._lock:
+            payload = json.dumps(self._data, ensure_ascii=False, indent=1)
+            directory = self.path.parent
+            directory.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(directory), prefix=self.path.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                    fh.write("\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            # Make the rename itself durable where the FS supports it.
+            try:
+                dir_fd = os.open(str(directory), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
+
+    def _next_id(self, kind: str, prefix: str) -> str:
+        self._data["counters"][kind] += 1
+        return f"{prefix}-{self._data['counters'][kind]:04d}"
+
+    # ------------------------------------------------------------------
+    # channels
+    # ------------------------------------------------------------------
+    def create_channel(self, name, lead, instructions="", members=None,
+                       channel_id=None) -> dict:
+        with self._lock:
+            if not isinstance(name, str) or not name.strip():
+                raise ValidationError("channel name must be non-empty")
+            lead = _check_member_name(lead)
+            member_list = []
+            for member in members or []:
+                member = _check_member_name(member)
+                if member not in member_list:
+                    member_list.append(member)
+            if lead not in member_list:
+                member_list.insert(0, lead)
+            cid = channel_id or self._next_id("channel", "ch")
+            if cid in self._data["channels"]:
+                raise ValidationError(f"channel already exists: {cid}")
+            now = _now()
+            channel = {
+                "id": cid,
+                "name": name.strip(),
+                "lead": lead,
+                "instructions": instructions or "",
+                "members": member_list,
+                "revision": 1,
+                "created_at": now,
+                "updated_at": now,
+            }
+            self._data["channels"][cid] = channel
+            self.save()
+            return dict(channel)
+
+    def get_channel(self, channel_id) -> dict:
+        channel = self._data["channels"].get(channel_id)
+        if channel is None:
+            raise NotFoundError(f"no such channel: {channel_id}")
+        return dict(channel)
+
+    def list_channels(self) -> list:
+        return [dict(c) for c in self._data["channels"].values()]
+
+    def update_channel(self, channel_id, *, lead=None, instructions=None,
+                       add_members=None) -> dict:
+        with self._lock:
+            channel = self._channel_ref(channel_id)
+            if add_members:
+                for member in add_members:
+                    member = _check_member_name(member)
+                    if member not in channel["members"]:
+                        channel["members"].append(member)
+            if lead is not None:
+                lead = _check_member_name(lead)
+                if lead not in channel["members"]:
+                    channel["members"].append(lead)
+                channel["lead"] = lead
+            if instructions is not None:
+                channel["instructions"] = instructions
+            channel["revision"] += 1
+            channel["updated_at"] = _now()
+            self.save()
+            return dict(channel)
+
+    def _channel_ref(self, channel_id) -> dict:
+        channel = self._data["channels"].get(channel_id)
+        if channel is None:
+            raise NotFoundError(f"no such channel: {channel_id}")
+        return channel
+
+    # ------------------------------------------------------------------
+    # routing: leading @member, otherwise the lead
+    # ------------------------------------------------------------------
+    @staticmethod
+    def route(channel: dict, text: str):
+        """Return (owner, instruction) for a message in `channel`.
+
+        Only a mention at the very start of the message routes; a
+        mention anywhere else is ordinary text for the lead.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise ValidationError("message text must be non-empty")
+        stripped = text.lstrip()
+        match = _MENTION_RE.match(stripped)
+        if match:
+            owner = match.group(1)
+            if owner not in channel["members"]:
+                raise ValidationError(
+                    f"@{owner} is not a member of channel "
+                    f"{channel['id']!r}; refusing to reroute silently")
+            instruction = (match.group(2) or "").strip()
+            if not instruction:
+                raise ValidationError("message after @mention is empty")
+            return owner, instruction
+        return channel["lead"], text.strip()
+
+    def post_message(self, channel_id, text) -> dict:
+        """Route a channel message into a new root task (queued)."""
+        with self._lock:
+            channel = self._channel_ref(channel_id)
+            owner, instruction = self.route(channel, text)
+            task = self._new_task(channel_id, owner, instruction,
+                                  parent=None, root=None)
+            self.save()
+            return dict(task)
+
+    # ------------------------------------------------------------------
+    # tasks
+    # ------------------------------------------------------------------
+    def _new_task(self, channel_id, owner, instruction, parent, root) -> dict:
+        task_id = self._next_id("task", "t")
+        now = _now()
+        task = {
+            "id": task_id,
+            "root": root or task_id,
+            "parent": parent,
+            "channel_id": channel_id,
+            "owner": owner,
+            "state": "queued",
+            "instruction": instruction,
+            "error": None,
+            "result": None,
+            "revision": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._data["tasks"][task_id] = task
+        return task
+
+    def _task_ref(self, task_id) -> dict:
+        task = self._data["tasks"].get(task_id)
+        if task is None:
+            raise NotFoundError(f"no such task: {task_id}")
+        return task
+
+    def get_task(self, task_id) -> dict:
+        return dict(self._task_ref(task_id))
+
+    def list_tasks(self, channel_id=None, state=None, owner=None) -> list:
+        tasks = list(self._data["tasks"].values())
+        if channel_id is not None:
+            tasks = [t for t in tasks if t["channel_id"] == channel_id]
+        if state is not None:
+            tasks = [t for t in tasks if t["state"] == state]
+        if owner is not None:
+            tasks = [t for t in tasks if t["owner"] == owner]
+        return [dict(t) for t in tasks]
+
+    def children_of(self, task_id) -> list:
+        self._task_ref(task_id)
+        return [dict(t) for t in self._data["tasks"].values()
+                if t["parent"] == task_id]
+
+    def branch_of(self, task_id) -> list:
+        """The task plus every descendant, parents before children."""
+        root = self._task_ref(task_id)
+        branch, queue = [], [root]
+        while queue:
+            node = queue.pop(0)
+            branch.append(node)
+            queue.extend(t for t in self._data["tasks"].values()
+                         if t["parent"] == node["id"])
+        return branch  # internal refs; callers copy as needed
+
+    def _touch(self, task) -> None:
+        task["revision"] += 1
+        task["updated_at"] = _now()
+
+    def _check_revision(self, task, expected_revision) -> None:
+        if (expected_revision is not None
+                and expected_revision != task["revision"]):
+            raise RevisionConflictError(
+                f"task {task['id']} is at revision {task['revision']}, "
+                f"not {expected_revision}")
+
+    def _transition(self, task, new_state) -> None:
+        if new_state == task["state"]:
+            return
+        if new_state not in TRANSITIONS[task["state"]]:
+            raise InvalidTransitionError(
+                f"task {task['id']}: {task['state']} -> {new_state} "
+                f"is not allowed")
+        task["state"] = new_state
+        self._touch(task)
+
+    def _active_children(self, task_id) -> list:
+        return [t for t in self._data["tasks"].values()
+                if t["parent"] == task_id
+                and t["state"] in ACTIVE_STATES]
+
+    def _require_member(self, channel_id, owner) -> str:
+        owner = _check_member_name(owner)
+        channel = self._channel_ref(channel_id)
+        if owner not in channel["members"]:
+            raise ValidationError(
+                f"{owner!r} is not a member of channel {channel_id!r}")
+        return owner
+
+    # -- single-task lifecycle ------------------------------------------
+    def start(self, task_id, expected_revision=None) -> dict:
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            self._transition(task, "running")
+            self.save()
+            return dict(task)
+
+    def pause(self, task_id, expected_revision=None) -> dict:
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            self._transition(task, "paused")
+            self.save()
+            return dict(task)
+
+    def wait(self, task_id, expected_revision=None) -> dict:
+        """Running task blocks on something external (not a subtask)."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            self._transition(task, "waiting")
+            self.save()
+            return dict(task)
+
+    def complete(self, task_id, result=None, expected_revision=None) -> dict:
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            if self._active_children(task_id):
+                raise BlockedError(
+                    f"task {task_id} still has active subtasks; "
+                    f"wait for them or cancel the branch")
+            self._transition(task, "completed")
+            if result is not None:
+                task["result"] = result
+            task["error"] = None
+            self._after_child_terminal(task)
+            self.save()
+            return dict(task)
+
+    def fail(self, task_id, error, expected_revision=None) -> dict:
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            if not isinstance(error, str) or not error.strip():
+                raise ValidationError("fail() requires an error message")
+            if self._active_children(task_id):
+                raise BlockedError(
+                    f"task {task_id} still has active subtasks; "
+                    f"cancel the branch to stop the whole tree")
+            self._transition(task, "failed")
+            task["error"] = error.strip()
+            self._raise_failed_attention(task)
+            self._after_child_terminal(task)
+            self.save()
+            return dict(task)
+
+    # -- delegation ------------------------------------------------------
+    def delegate(self, parent_id, owner, instruction) -> dict:
+        """Create a subtask; the parent moves to `waiting`."""
+        with self._lock:
+            parent = self._task_ref(parent_id)
+            if parent["state"] not in ("running", "waiting"):
+                raise InvalidTransitionError(
+                    f"task {parent_id} is {parent['state']}; only a "
+                    f"running/waiting task can delegate")
+            if not isinstance(instruction, str) or not instruction.strip():
+                raise ValidationError("subtask instruction must be non-empty")
+            owner = self._require_member(parent["channel_id"], owner)
+            child = self._new_task(parent["channel_id"], owner,
+                                   instruction.strip(),
+                                   parent=parent["id"], root=parent["root"])
+            if parent["state"] == "running":
+                self._transition(parent, "waiting")
+            self.save()
+            return dict(child)
+
+    def _after_child_terminal(self, child) -> None:
+        """Wake a waiting parent once no active children remain.
+
+        A failed child keeps the parent blocked in `waiting`; the
+        human settles it via the failed attention item (resume the
+        child, reassign, or cancel).  A paused parent is left alone.
+        """
+        parent_id = child["parent"]
+        if not parent_id:
+            return
+        parent = self._data["tasks"].get(parent_id)
+        if parent is None or parent["state"] != "waiting":
+            return
+        if self._active_children(parent_id):
+            return
+        siblings = [t for t in self._data["tasks"].values()
+                    if t["parent"] == parent_id]
+        if any(t["state"] == "failed" for t in siblings):
+            return
+        self._transition(parent, "queued")
+
+    # -- branch operations ------------------------------------------------
+    def cancel(self, task_id, expected_revision=None) -> list:
+        """Cancel the whole branch; terminal nodes are untouched."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            if task["state"] in TERMINAL_STATES:
+                raise InvalidTransitionError(
+                    f"task {task_id} is already {task['state']}")
+            cancelled = []
+            for node in self.branch_of(task_id):
+                if node["state"] in TERMINAL_STATES:
+                    continue
+                self._transition(node, "cancelled")
+                cancelled.append(dict(node))
+                for item in self._open_attention_for(node["id"]):
+                    self._close_attention(item, "cancelled",
+                                          "task branch cancelled")
+            # A cancelled child may unblock a waiting parent outside
+            # the branch.
+            self._after_child_terminal(task)
+            self.save()
+            return cancelled
+
+    def resume(self, task_id, expected_revision=None) -> list:
+        """Resume the whole branch back to queued where it can run.
+
+        Refused while an approval/question item is open in the branch:
+        those decisions may not be bypassed by resuming around them.
+        """
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            if task["state"] in TERMINAL_STATES:
+                raise InvalidTransitionError(
+                    f"task {task_id} is already {task['state']}")
+            branch = self.branch_of(task_id)
+            for node in branch:
+                for item in self._open_attention_for(node["id"]):
+                    if item["type"] in UNDISMISSABLE_TYPES:
+                        raise BlockedError(
+                            f"{item['type']} {item['id']} on task "
+                            f"{node['id']} must be settled before resume")
+            resumed = []
+            # Children first so a waiting parent sees settled children.
+            for node in reversed(branch):
+                if node["state"] in ("paused", "failed"):
+                    self._transition(node, "queued")
+                    node["error"] = None
+                    resumed.append(dict(node))
+                    for item in self._open_attention_for(node["id"]):
+                        if item["type"] == "failed":
+                            self._close_attention(item, "resolved",
+                                                  "task resumed")
+                elif node["state"] == "waiting" \
+                        and not self._active_children(node["id"]):
+                    # Blocked only by a failed child that has now been
+                    # resumed above, or by an external wait.
+                    self._transition(node, "queued")
+                    resumed.append(dict(node))
+            self.save()
+            return resumed
+
+    def reassign(self, task_id, new_owner, expected_revision=None) -> list:
+        """Hand the whole branch to a new owner.
+
+        Non-terminal nodes change owner; running nodes return to
+        `queued`, waiting nodes with active children stay waiting.
+        Open approval/question items stay open for the new owner;
+        an open takeover item on the branch root is settled by this.
+        """
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_revision(task, expected_revision)
+            if task["state"] in TERMINAL_STATES:
+                raise InvalidTransitionError(
+                    f"task {task_id} is already {task['state']}")
+            new_owner = self._require_member(task["channel_id"], new_owner)
+            changed = []
+            for node in self.branch_of(task_id):
+                if node["state"] in TERMINAL_STATES:
+                    continue
+                node["owner"] = new_owner
+                if node["state"] == "running":
+                    node["state"] = "queued"
+                self._touch(node)
+                changed.append(dict(node))
+            for item in self._open_attention_for(task_id):
+                if item["type"] == "takeover":
+                    self._close_attention(item, "resolved",
+                                          f"reassigned to {new_owner}")
+            self.save()
+            return changed
+
+    # ------------------------------------------------------------------
+    # attention queue ("needs me")
+    # ------------------------------------------------------------------
+    def _open_attention_for(self, task_id) -> list:
+        return [a for a in self._data["attention"].values()
+                if a["task_id"] == task_id and a["state"] == "open"]
+
+    def _new_attention(self, type_, task_id, title, body="", items=None):
+        item_id = self._next_id("attention", "a")
+        channel_id = None
+        if task_id is not None:
+            channel_id = self._task_ref(task_id)["channel_id"]
+        item = {
+            "id": item_id,
+            "type": type_,
+            "task_id": task_id,
+            "channel_id": channel_id,
+            "title": title,
+            "body": body or "",
+            "items": list(items) if items else [],
+            "state": "open",
+            "resolution": None,
+            "revision": 1,
+            "created_at": _now(),
+            "resolved_at": None,
+        }
+        self._data["attention"][item_id] = item
+        return item
+
+    def _raise_failed_attention(self, task) -> None:
+        for item in self._open_attention_for(task["id"]):
+            if item["type"] == "failed":
+                return  # one open failed item per task
+        self._new_attention(
+            "failed", task["id"],
+            title=f"Task failed: {task['instruction'][:80]}",
+            body=task["error"] or "")
+
+    def add_attention(self, type_, title, task_id=None, body="",
+                      items=None) -> dict:
+        """Raise a question / approval / takeover / reply item.
+
+        `items` (approval only) names the parts covered; approval must
+        cover all of them or none.  Raising a question/approval on a
+        running task parks it in `waiting` until settled.
+        """
+        with self._lock:
+            if type_ not in ATTENTION_TYPES:
+                raise ValidationError(f"unknown attention type: {type_!r}")
+            if type_ == "failed":
+                raise ValidationError(
+                    "failed items are raised by fail(), not manually")
+            if not isinstance(title, str) or not title.strip():
+                raise ValidationError("attention title must be non-empty")
+            if items and type_ != "approval":
+                raise ValidationError("only approval items carry parts")
+            if items is not None:
+                items = [str(i) for i in items]
+                if len(set(items)) != len(items):
+                    raise ValidationError("approval parts must be unique")
+            task = self._task_ref(task_id) if task_id else None
+            if task is not None and task["state"] in TERMINAL_STATES \
+                    and type_ in UNDISMISSABLE_TYPES:
+                raise ValidationError(
+                    f"cannot raise {type_} on a {task['state']} task")
+            item = self._new_attention(type_, task_id, title.strip(),
+                                       body, items)
+            if task is not None and type_ in UNDISMISSABLE_TYPES \
+                    and task["state"] == "running":
+                self._transition(task, "waiting")
+            self.save()
+            return dict(item)
+
+    def get_attention(self, attention_id) -> dict:
+        item = self._data["attention"].get(attention_id)
+        if item is None:
+            raise NotFoundError(f"no such attention item: {attention_id}")
+        return dict(item)
+
+    def _attention_ref(self, attention_id) -> dict:
+        item = self._data["attention"].get(attention_id)
+        if item is None:
+            raise NotFoundError(f"no such attention item: {attention_id}")
+        return item
+
+    def attention_queue(self) -> list:
+        """Open items, blocking decisions first, then oldest first."""
+        open_items = [a for a in self._data["attention"].values()
+                      if a["state"] == "open"]
+        open_items.sort(key=lambda a: (ATTENTION_PRIORITY[a["type"]],
+                                       a["created_at"], a["id"]))
+        return [dict(a) for a in open_items]
+
+    def attention_counts(self) -> dict:
+        counts = {t: 0 for t in ATTENTION_TYPES}
+        for item in self._data["attention"].values():
+            if item["state"] == "open":
+                counts[item["type"]] += 1
+        # Replies are informational: they never count as "needs me".
+        needs = sum(n for t, n in counts.items() if t != "reply")
+        return {
+            "needs_count": needs,
+            "reply_count": counts["reply"],
+            "total_open": needs + counts["reply"],
+            "by_type": counts,
+        }
+
+    def _close_attention(self, item, state, resolution) -> None:
+        item["state"] = state
+        item["resolution"] = resolution
+        item["resolved_at"] = _now()
+        item["revision"] += 1
+
+    def _require_open(self, item) -> None:
+        if item["state"] != "open":
+            raise InvalidTransitionError(
+                f"attention {item['id']} is already {item['state']}")
+
+    def dismiss_attention(self, attention_id) -> dict:
+        """Wave an item away.  Approval/question may not be ignored."""
+        with self._lock:
+            item = self._attention_ref(attention_id)
+            self._require_open(item)
+            if item["type"] in UNDISMISSABLE_TYPES:
+                raise BlockedError(
+                    f"{item['type']} {attention_id} cannot be ignored; "
+                    f"it must be "
+                    f"{'decided' if item['type'] == 'approval' else 'answered'}")
+            self._close_attention(item, "dismissed", "dismissed")
+            self.save()
+            return dict(item)
+
+    def answer_question(self, attention_id, answer) -> dict:
+        with self._lock:
+            item = self._attention_ref(attention_id)
+            self._require_open(item)
+            if item["type"] != "question":
+                raise ValidationError(
+                    f"attention {attention_id} is {item['type']}, "
+                    f"not a question")
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValidationError("answer must be non-empty")
+            self._close_attention(item, "resolved", answer.strip())
+            self._wake_task_after_attention(item)
+            self.save()
+            return dict(item)
+
+    def decide_approval(self, attention_id, approved, item_ids=None) -> dict:
+        """Approve all parts or reject all; partial approval is refused.
+
+        `item_ids` may be omitted (the decision covers every part) or
+        must name exactly the full set of parts.  Naming a subset --
+        or unknown parts -- raises PartialApprovalError and leaves
+        the item open.  Approval wakes the task to `queued`;
+        rejection parks it in `paused` with the reason recorded.
+        """
+        with self._lock:
+            item = self._attention_ref(attention_id)
+            self._require_open(item)
+            if item["type"] != "approval":
+                raise ValidationError(
+                    f"attention {attention_id} is {item['type']}, "
+                    f"not an approval")
+            parts = item["items"]
+            if item_ids is not None:
+                named = [str(i) for i in item_ids]
+                if set(named) != set(parts) or len(named) != len(parts):
+                    raise PartialApprovalError(
+                        f"approval {attention_id} covers {parts!r}; "
+                        f"partial approval of {named!r} is not allowed "
+                        f"-- approve all or reject all")
+            if approved:
+                self._close_attention(item, "resolved", "approved")
+                self._wake_task_after_attention(item)
+            else:
+                self._close_attention(item, "resolved", "rejected")
+                task = self._data["tasks"].get(item["task_id"] or "")
+                if task is not None and task["state"] in (
+                        "waiting", "running", "queued"):
+                    task["state"] = "paused"
+                    task["error"] = "approval rejected"
+                    self._touch(task)
+            self.save()
+            return dict(item)
+
+    def _wake_task_after_attention(self, item) -> None:
+        task = self._data["tasks"].get(item["task_id"] or "")
+        if task is None:
+            return
+        if any(a["type"] in UNDISMISSABLE_TYPES
+               for a in self._open_attention_for(task["id"])):
+            return  # another decision still blocks this task
+        if task["state"] == "waiting" \
+                and not self._active_children(task["id"]):
+            self._transition(task, "queued")
+        elif task["state"] == "paused":
+            self._transition(task, "queued")
+
+    def resolve_takeover(self, attention_id, new_owner) -> dict:
+        """Settle a takeover by handing the task branch to new_owner."""
+        with self._lock:
+            item = self._attention_ref(attention_id)
+            self._require_open(item)
+            if item["type"] != "takeover":
+                raise ValidationError(
+                    f"attention {attention_id} is {item['type']}, "
+                    f"not a takeover")
+            if not item["task_id"]:
+                raise ValidationError("takeover item has no task to hand over")
+            # reassign() closes the takeover item on the branch root.
+            self.reassign(item["task_id"], new_owner)
+            if item["state"] == "open":
+                self._close_attention(item, "resolved",
+                                      f"reassigned to {new_owner}")
+                self.save()
+            return dict(item)
+
+    # ------------------------------------------------------------------
+    # console export
+    # ------------------------------------------------------------------
+    def export_console(self) -> dict:
+        with self._lock:
+            counts = self.attention_counts()
+            children = {}
+            for task in self._data["tasks"].values():
+                children.setdefault(task["parent"], []).append(task["id"])
+            tasks = []
+            for task in self._data["tasks"].values():
+                row = dict(task)
+                row["children"] = children.get(task["id"], [])
+                tasks.append(row)
+            return {
+                "schema": EXPORT_SCHEMA,
+                "generated_at": _now(),
+                "needs_count": counts["needs_count"],
+                "reply_count": counts["reply_count"],
+                "total_open": counts["total_open"],
+                "counts_by_type": counts["by_type"],
+                "attention": self.attention_queue(),
+                "channels": self.list_channels(),
+                "tasks": tasks,
+            }
+
+    def write_console_export(self, out_path) -> dict:
+        payload = self.export_console()
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(out.parent), prefix=out.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=1)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, out)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return payload
+
+
+# ----------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------
+def _print(obj) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=1))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="channel_tasks",
+        description="Channel lead/@ routing, task tree, needs-me queue.")
+    parser.add_argument("--db", default="channel-tasks.json",
+                        help="JSON store path (default channel-tasks.json)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("add-channel")
+    p.add_argument("--id", dest="channel_id")
+    p.add_argument("--name", required=True)
+    p.add_argument("--lead", required=True)
+    p.add_argument("--instructions", default="")
+    p.add_argument("--member", action="append", default=[])
+
+    sub.add_parser("list-channels")
+
+    p = sub.add_parser("update-channel")
+    p.add_argument("channel_id")
+    p.add_argument("--lead")
+    p.add_argument("--instructions")
+    p.add_argument("--member", action="append", default=[])
+
+    p = sub.add_parser("post", help="post a message; leading @ routes")
+    p.add_argument("channel_id")
+    p.add_argument("text")
+
+    p = sub.add_parser("delegate")
+    p.add_argument("task_id")
+    p.add_argument("--owner", required=True)
+    p.add_argument("instruction")
+
+    for name in ("start", "pause", "wait", "resume", "cancel", "show"):
+        p = sub.add_parser(name)
+        p.add_argument("task_id")
+
+    p = sub.add_parser("complete")
+    p.add_argument("task_id")
+    p.add_argument("--result")
+
+    p = sub.add_parser("fail")
+    p.add_argument("task_id")
+    p.add_argument("error")
+
+    p = sub.add_parser("reassign", help="hand the whole branch over")
+    p.add_argument("task_id")
+    p.add_argument("new_owner")
+
+    sub.add_parser("list-tasks")
+
+    p = sub.add_parser("attention-add")
+    p.add_argument("type", choices=[t for t in ATTENTION_TYPES
+                                    if t != "failed"])
+    p.add_argument("--task")
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", default="")
+    p.add_argument("--item", action="append", default=[],
+                   help="approval part (repeatable)")
+
+    sub.add_parser("attention-list")
+
+    p = sub.add_parser("attention-dismiss")
+    p.add_argument("attention_id")
+
+    p = sub.add_parser("attention-answer")
+    p.add_argument("attention_id")
+    p.add_argument("answer")
+
+    p = sub.add_parser("attention-approve")
+    p.add_argument("attention_id")
+    p.add_argument("--item", action="append", default=None,
+                   help="named part; must be all parts or omitted")
+
+    p = sub.add_parser("attention-reject")
+    p.add_argument("attention_id")
+
+    p = sub.add_parser("attention-takeover")
+    p.add_argument("attention_id")
+    p.add_argument("new_owner")
+
+    p = sub.add_parser("export", help="write console-attention.json")
+    p.add_argument("--out", default="console-attention.json")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        store = ChannelTasks(args.db)
+        cmd = args.command
+        if cmd == "add-channel":
+            _print(store.create_channel(
+                args.name, args.lead, args.instructions,
+                members=args.member, channel_id=args.channel_id))
+        elif cmd == "list-channels":
+            _print(store.list_channels())
+        elif cmd == "update-channel":
+            _print(store.update_channel(
+                args.channel_id, lead=args.lead,
+                instructions=args.instructions,
+                add_members=args.member or None))
+        elif cmd == "post":
+            _print(store.post_message(args.channel_id, args.text))
+        elif cmd == "delegate":
+            _print(store.delegate(args.task_id, args.owner,
+                                  args.instruction))
+        elif cmd == "start":
+            _print(store.start(args.task_id))
+        elif cmd == "pause":
+            _print(store.pause(args.task_id))
+        elif cmd == "wait":
+            _print(store.wait(args.task_id))
+        elif cmd == "complete":
+            _print(store.complete(args.task_id, result=args.result))
+        elif cmd == "fail":
+            _print(store.fail(args.task_id, args.error))
+        elif cmd == "resume":
+            _print(store.resume(args.task_id))
+        elif cmd == "cancel":
+            _print(store.cancel(args.task_id))
+        elif cmd == "reassign":
+            _print(store.reassign(args.task_id, args.new_owner))
+        elif cmd == "show":
+            task = store.get_task(args.task_id)
+            task["children"] = [c["id"]
+                                for c in store.children_of(args.task_id)]
+            _print(task)
+        elif cmd == "list-tasks":
+            _print(store.list_tasks())
+        elif cmd == "attention-add":
+            _print(store.add_attention(
+                args.type, args.title, task_id=args.task,
+                body=args.body, items=args.item or None))
+        elif cmd == "attention-list":
+            _print({"counts": store.attention_counts(),
+                    "queue": store.attention_queue()})
+        elif cmd == "attention-dismiss":
+            _print(store.dismiss_attention(args.attention_id))
+        elif cmd == "attention-answer":
+            _print(store.answer_question(args.attention_id, args.answer))
+        elif cmd == "attention-approve":
+            _print(store.decide_approval(args.attention_id, True,
+                                         item_ids=args.item))
+        elif cmd == "attention-reject":
+            _print(store.decide_approval(args.attention_id, False))
+        elif cmd == "attention-takeover":
+            _print(store.resolve_takeover(args.attention_id,
+                                          args.new_owner))
+        elif cmd == "export":
+            payload = store.write_console_export(args.out)
+            _print({"written": args.out,
+                    "needs_count": payload["needs_count"],
+                    "reply_count": payload["reply_count"],
+                    "total_open": payload["total_open"]})
+        else:  # pragma: no cover - argparse enforces the set
+            raise AssertionError(cmd)
+    except ChannelTaskError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

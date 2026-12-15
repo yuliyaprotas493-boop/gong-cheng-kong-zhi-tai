@@ -18,8 +18,8 @@ import snapshot_guard  # noqa: E402
 HERE = Path(__file__).resolve().parent
 HEALTH = HERE / "health-live.json"
 # 日志 -> 上限字节 (超了才轮转, 保留 3 代)
-LOG_CAPS = {"collector-watch.log": 2 * 1024 * 1024,
-            "watchdog-daemon.log": 1024 * 1024,
+LOG_CAPS = {"collector-watch.log": 512 * 1024,
+            "watchdog-daemon.log": 512 * 1024,
             "context-worker.log": 512 * 1024,
             "watchdog-log.jsonl": 1024 * 1024,
             "context-log.jsonl": 512 * 1024,
