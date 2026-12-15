@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""控制台线路巡检自愈 (2026-12-14 用户令: 线路一直通畅, 断了自动重连)。
+"""控制台线路巡检自愈 (2026-12-14 绽令: 线路一直通畅, 断了自动重连)。
 
 巡检线 (每 30s 一轮; 2026-12-15 触发线提前到半衰期, 数据年龄锯齿减半):
   collector  常驻进程活着 且 sessions-live.json 年龄 <90s; 死/僵 -> 重启常驻
@@ -11,10 +11,17 @@
   context    context-live.json 年龄 <90s; 过期 -> context_guard.py --once
              (真上下文水位+过线自动压缩/审批卡/归档, 压缩派 worker 不阻塞巡检)
   backup     最新快照年龄 <3600s; 过期 -> backup.py --once (小时快照, 24h+7d 保留)
+  sse        sse_server.py 进程活着 且 /healthz 通 且不假活; 死/僵 -> 杀旧拉新
+             (127.0.0.1:8765, heartbeat 5s 拉起)。假活三判: 进程在但 healthz 不通;
+             seq 停涨 >120s 且源文件在此期间变过 (盯文件线程死了); /events 流
+             在 heartbeat 窗口内既无 heartbeat 注释也无事件 (流线程死了);
+             另 healthz 自报 lastScanAt 停滞 >10s 亦判假活。seq 单独不涨不判
+             (无文件变化时本就不涨)。熔断同其他线: 连续自愈失败 5 次进 FATAL
+             写 pending-decisions.json 待我定, 不再自动拉起。
 每轮顺带: 日志超上限轮转 (health.rotate_logs, copytruncate 不删近期) +
   health-live.json 聚合 (各线年龄/最近失败/一句话结论)。
 自愈退避: 同线连续失败重试间隔 30->60->120->240->480->600s 封顶, 成功清零。
-状态机 (2026-12-15 借 Supervisor 机制, BSD 许可, 只借状态机不复制代码): 每线 RUNNING/BACKOFF/HEALING/FATAL,
+状态机 (2026-12-15 借 Supervisor): 每线 RUNNING/BACKOFF/HEALING/FATAL,
   状态落 watchdog-state.json 跨重启不丢; 连续自愈失败达重启预算 5 次进 FATAL,
   不再自动拉起, 写 pending-decisions.json 待我定; 外部修好 (检查转 ok) 自动
   回 RUNNING 并销待我定项; 手动清 FATAL: watchdog.py --reset-line <line>。
@@ -31,39 +38,47 @@
   watchdog.py --stop            # 停常驻
   watchdog.py --status          # 只读状态文件
 """
-import argparse, json, os, signal, subprocess, sys, time
+import argparse, json, os, signal, socket, subprocess, sys, time, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BACKEND = HERE.parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
-DATA.mkdir(parents=True, exist_ok=True)
+WORK = HERE.parent
 REFRESH = HERE / "refresh.py"
 REFRESH_ORCA = HERE / "refresh_orca.py"
 REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
 BACKUP_PY = HERE / "backup.py"
-BACKUP_STATUS = DATA / "backup-status.json"
+BACKUP_STATUS = HERE / "backup-status.json"
 sys.path.insert(0, str(HERE))
 import health as health_mod  # noqa: E402  日志轮转 + health-live 聚合
 import snapshot_guard  # noqa: E402  快照 seq/心跳盖章 + 旧 seq 拒收校验
-CONSOLE_WIRE = Path(os.environ.get("CONSOLE_WIRE_PY", BACKEND / "toolkit/console_wire.py"))
-QUEUE_BRIDGE = Path(os.environ.get("QUEUE_BRIDGE_PY", BACKEND / "crewvela/queue_bridge.py"))
-SESSIONS = DATA / "sessions-live.json"
-QUOTA = DATA / "quota-live.json"
-ORCA = DATA / "orca-live.json"
-INFRA = DATA / "console-infra.json"
-COST = DATA / "cost-live.json"
-CONTEXT = DATA / "context-live.json"
-QUEUE = DATA / "messages.jsonl"
-STATUS = DATA / "watchdog-status.json"
-STATE_FILE = DATA / "watchdog-state.json"
-PENDING_FILE = DATA / "pending-decisions.json"
+CONSOLE_WIRE = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/console_wire.py"
+QUEUE_BRIDGE = WORK / "console-attack-20261214/queue_bridge.py"
+SESSIONS = HERE / "sessions-live.json"
+QUOTA = HERE / "quota-live.json"
+ORCA = HERE / "orca-live.json"
+INFRA = HERE / "console-infra.json"
+COST = HERE / "cost-live.json"
+CONTEXT = HERE / "context-live.json"
+QUEUE = HERE / "messages.jsonl"
+OUTBOX_LIVE = HERE / "outbox-live.json"  # 发送五态 (send_outbox.py 落盘)
+STATUS = HERE / "watchdog-status.json"
+STATE_FILE = HERE / "watchdog-state.json"
+PENDING_FILE = HERE / "pending-decisions.json"
 MAX_RESTARTS = 5  # 重启预算: 连续自愈失败达此数进 FATAL (Supervisor startretries)
-LOG = DATA / "watchdog-log.jsonl"
-PIDFILE = DATA / ".watchdog.pid"
-COLLECTOR_PIDFILE = DATA / ".collector-watch.pid"
+LOG = HERE / "watchdog-log.jsonl"
+PIDFILE = HERE / ".watchdog.pid"
+COLLECTOR_PIDFILE = HERE / ".collector-watch.pid"
+SSE_PY = HERE / "sse_server.py"
+SSE_PIDFILE = HERE / ".sse.pid"
+SSE_LOG = HERE / "sse-server.log"
+SSE_HOST = os.environ.get("WATCHDOG_SSE_HOST", "127.0.0.1")
+SSE_PORT = int(os.environ.get("WATCHDOG_SSE_PORT", "8765"))
+SSE_HEARTBEAT_SEC = float(os.environ.get("WATCHDOG_SSE_HEARTBEAT_SEC", "5"))
+SSE_SEQ_STUCK_SEC = float(os.environ.get("WATCHDOG_SSE_SEQ_STUCK_SEC", "120"))
+SSE_SCAN_STUCK_SEC = 10.0  # healthz lastScanAt 停滞超此 = 盯文件线程死 (poll 0.5s)
+SSE_WATCH_FILES = [SESSIONS, QUOTA, HERE / "health-live.json", CONTEXT]
 
 # 线 -> (文件, 触发秒): 2026-12-15 半衰期触发 (600->300, 300->150), 年龄锯齿减半
 FILE_LINES = {"quota": (QUOTA, 300), "orca": (ORCA, 150), "infra": (INFRA, 300), "cost": (COST, 300),
@@ -83,7 +98,10 @@ def new_line_state():
     return {"state": "RUNNING", "fails": 0, "nextRetryAt": 0, "backoffSec": 0,
             "restartBudget": MAX_RESTARTS, "lastHealAt": None, "lastHealOk": None,
             "lastHealSec": None, "lastFailAt": None, "lastError": None,
-            "fatalAt": None, "heartbeatAt": None}
+            "fatalAt": None, "heartbeatAt": None,
+            # sse 线假活跟踪 (跨巡检轮/跨 watchdog 重启不丢; 其他线不用)
+            "ssePid": None, "sseLastSeq": None, "sseSeqSince": None,
+            "sseLastHeartbeatAt": None}
 
 
 def load_state():
@@ -238,8 +256,19 @@ def run(cmd, timeout=240):
         return False, round(time.time() - t0, 2), str(e)[:300]
 
 
+def outbox_by_queue_id():
+    """outbox-live.json -> {queueId: item}; 读不到返回 {} (不拖垮巡检)。"""
+    try:
+        d = json.loads(OUTBOX_LIVE.read_text(encoding="utf-8"))
+        return {i["queueId"]: i for i in d.get("items") or [] if i.get("queueId")}, d.get("counts") or {}
+    except Exception:
+        return {}, {}
+
+
 def queue_backlog():
-    """积压>60s 且可路由到免费成员的未投递消息数; 自测/无路由行不算断线。"""
+    """积压>60s 且可路由到免费成员的未投递消息数; 自测/无路由行不算断线。
+    outbox 已判 dead (等手动 requeue-dead) 或 failed 退避未到期的不算积压:
+    桥跑了也发不了, 反复自愈只会空转; 状态在 outbox-live.json 可查。"""
     n, oldest = 0, None
     try:
         lines = QUEUE.read_text(encoding="utf-8").splitlines()
@@ -255,9 +284,21 @@ def queue_backlog():
         msgs.append(m)
         if m.get("reply_to"):
             replied.add(m["reply_to"])
+    ob_items, _ = outbox_by_queue_id()
     for m in msgs:
         if m.get("delivered") or m.get("id") in replied:
             continue
+        ob = ob_items.get(m.get("id")) or {}
+        if ob.get("state") == "dead":
+            continue
+        if ob.get("state") == "failed" and ob.get("nextAttemptAt"):
+            try:
+                nxt = datetime.fromisoformat(
+                    ob["nextAttemptAt"].replace("Z", "+00:00")).timestamp()
+                if nxt > time.time():
+                    continue
+            except Exception:
+                pass
         text = (m.get("text") or "").lower()
         to = str(m.get("to") or "").lower()
         if not any(f"@{k}" in text or to == k for k in FREE_ROUTABLE):
@@ -271,6 +312,237 @@ def queue_backlog():
             n += 1
             oldest = max(oldest or 0, round(age))
     return n, oldest
+
+
+# ---------- sse 线: 进程保活 + /healthz 探活 + 假活判定 ----------
+_sse_hb_cache = {"pid": None, "at": 0.0, "result": None}  # 同轮 check 两次只探一次流
+
+
+def sse_pid():
+    """pidfile 优先; pidfile 丢了就扫 /proc 认领外部拉起的 sse (防重复拉起撞端口)。"""
+    try:
+        pid = int(SSE_PIDFILE.read_text().strip())
+        if pid_alive(pid, "sse_server.py"):
+            return pid
+    except Exception:
+        pass
+    try:
+        for p in Path("/proc").iterdir():
+            if p.name.isdigit() and pid_alive(int(p.name), "sse_server.py",
+                                              "--port", str(SSE_PORT)):
+                return int(p.name)
+    except Exception:
+        pass
+    return None
+
+
+def sse_healthz(timeout=2.0):
+    """探 /healthz, 返回 (ok, payload|None, err, latencySec)。"""
+    t0 = time.time()
+    try:
+        req = urllib.request.Request(f"http://{SSE_HOST}:{SSE_PORT}/healthz")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode("utf-8"))
+        ok = r.status == 200 and payload.get("ok") is True \
+            and isinstance(payload.get("seq"), int)
+        err = "" if ok else f"healthz payload abnormal: {payload!r:.200}"
+        return ok, payload, err, round(time.time() - t0, 2)
+    except Exception as e:
+        return False, None, f"{type(e).__name__}: {e}"[:200], round(time.time() - t0, 2)
+
+
+def sse_heartbeat_probe(pid, heartbeat_sec):
+    """连 /events 等 heartbeat/事件, 判流线程死活。
+
+    初始 retry+快照不算数 (那只证明连接能建); 快照之后 heartbeat 窗口内
+    收到 `: heartbeat` 注释或任一事件才算流活着。外部以大 heartbeat
+    (如默认 15s) 拉起时窗口封顶 8s, 没等到只记 inconclusive 不判假活,
+    避免巡检被拖住/误杀; watchdog 自己拉起用 5s, 判定是确凿的。
+    返回 {heartbeatOk: True/False/None, waitSec, saw}。
+    """
+    now = time.time()
+    if _sse_hb_cache["pid"] == pid and now - _sse_hb_cache["at"] < 12:
+        return _sse_hb_cache["result"]
+    window = float(heartbeat_sec or SSE_HEARTBEAT_SEC) + 3
+    conclusive = window <= 11
+    deadline = now + min(window, 8)
+    result = {"heartbeatOk": None, "waitSec": None, "saw": None}
+    try:
+        with socket.create_connection((SSE_HOST, SSE_PORT), timeout=2) as s:
+            s.sendall(f"GET /events?channels=health HTTP/1.1\r\n"
+                      f"Host: {SSE_HOST}:{SSE_PORT}\r\n"
+                      "Accept: text/event-stream\r\nConnection: close\r\n\r\n".encode())
+            buf, past_snapshot = b"", False
+            while time.time() < deadline:
+                s.settimeout(max(0.1, deadline - time.time()))
+                try:
+                    chunk = s.recv(65536)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                text = buf.decode("utf-8", "replace")
+                if ": heartbeat" in text:
+                    result = {"heartbeatOk": True, "saw": "heartbeat",
+                              "waitSec": round(time.time() - now, 2)}
+                    break
+                # 快照帧之后再出现的事件帧 = 流在推进 (初始快照本身不算)
+                frames = [f for f in text.split("\n\n") if "event:" in f]
+                if past_snapshot and frames:
+                    result = {"heartbeatOk": True, "saw": "event",
+                              "waitSec": round(time.time() - now, 2)}
+                    break
+                if frames:
+                    past_snapshot = True
+                    buf = b""  # 初始帧清掉, 后续帧才是新证据
+            else:
+                pass
+            if result["heartbeatOk"] is None:
+                result = {"heartbeatOk": False if conclusive else None,
+                          "saw": "nothing" if conclusive else "inconclusive",
+                          "waitSec": round(time.time() - now, 2)}
+    except Exception as e:
+        result = {"heartbeatOk": False, "saw": f"connect-fail: {e}"[:120],
+                  "waitSec": round(time.time() - now, 2)}
+    _sse_hb_cache.update(pid=pid, at=time.time(), result=result)
+    return result
+
+
+def check_sse(now=None):
+    """sse 线健康度: 进程 + healthz + 假活 (seq 停涨/heartbeat 停/scan 停)。"""
+    now = now or time.time()
+    load_state()
+    st = state.setdefault("sse", new_line_state())
+    pid = sse_pid()
+    hz_ok, hz, hz_err, hz_sec = sse_healthz()
+    if hz_ok and hz.get("pid") and pid_alive(hz["pid"], "sse_server.py"):
+        pid = hz["pid"]  # healthz 自报 pid 最可信, 顺带认领
+        try:
+            SSE_PIDFILE.write_text(str(pid))
+        except Exception:
+            pass
+    seq = hz.get("seq") if hz_ok else None
+    # seq 跟踪: 换 pid / seq 回退 = 新进程, 重新起算; seq 涨了刷新 seqSince
+    if seq is not None:
+        if st.get("ssePid") != pid or st.get("sseLastSeq") is None \
+                or seq != st["sseLastSeq"]:
+            if st.get("ssePid") != pid or st.get("sseLastSeq") is None \
+                    or seq < (st.get("sseLastSeq") or 0):
+                st["sseSeqSince"] = now
+            elif seq > st["sseLastSeq"]:
+                st["sseSeqSince"] = now
+        st["ssePid"], st["sseLastSeq"] = pid, seq
+    seq_since = st.get("sseSeqSince")
+    seq_stuck_sec = round(now - seq_since, 1) if (seq is not None and seq_since) else None
+    newest_src = None
+    for p in SSE_WATCH_FILES:
+        try:
+            newest_src = max(newest_src or 0, p.stat().st_mtime)
+        except Exception:
+            pass
+    # seq 停涨且源文件在停涨期间变过 = 盯文件线程死了; 单纯没变化不判
+    seq_fake = bool(seq_stuck_sec is not None
+                    and seq_stuck_sec > SSE_SEQ_STUCK_SEC
+                    and newest_src and seq_since and newest_src > seq_since + 5)
+    scan_age = None
+    if hz_ok and hz.get("lastScanAt"):
+        scan_age = round(now - float(hz["lastScanAt"]), 1)
+    scan_fake = scan_age is not None and scan_age > SSE_SCAN_STUCK_SEC
+    hb = {"heartbeatOk": None, "waitSec": None, "saw": None}
+    if hz_ok:
+        hb = sse_heartbeat_probe(pid, hz.get("heartbeatSec"))
+        if hb["heartbeatOk"]:
+            st["sseLastHeartbeatAt"] = now
+    hb_fake = hb["heartbeatOk"] is False
+    last_hb = st.get("sseLastHeartbeatAt")
+    hb_age = round(now - last_hb, 1) if last_hb else None
+    fake = bool(pid or hz_ok) and (not hz_ok or seq_fake or scan_fake or hb_fake)
+    reasons = [r for r, on in (("healthz-down", bool(pid) and not hz_ok),
+                               ("seq-stuck", seq_fake), ("scan-stuck", scan_fake),
+                               ("heartbeat-stopped", hb_fake)) if on]
+    return {"ok": bool(pid) and hz_ok and not fake,
+            "pid": pid, "processAlive": bool(pid),
+            "processCpuTimeSec": process_cpu_sec(pid) if pid else None,
+            "url": f"http://{SSE_HOST}:{SSE_PORT}",
+            "healthzOk": hz_ok, "healthzErr": hz_err or None,
+            "healthzLatencySec": hz_sec,
+            "seq": seq, "channels": hz.get("channels") if hz_ok else None,
+            "uptimeSec": hz.get("uptimeSec") if hz_ok else None,
+            "seqStuckSec": seq_stuck_sec, "seqStuckLimitSec": SSE_SEQ_STUCK_SEC,
+            "scanAgeSec": scan_age,
+            "heartbeatOk": hb["heartbeatOk"], "heartbeatSaw": hb["saw"],
+            "heartbeatWaitSec": hb["waitSec"],
+            "heartbeatAt": (datetime.fromtimestamp(last_hb, timezone.utc)
+                            .isoformat(timespec="seconds").replace("+00:00", "Z")
+                            if last_hb else None),
+            "heartbeatAgeSec": hb_age,
+            "fileAgeSec": hb_age, "limitSec": SSE_HEARTBEAT_SEC + 3,
+            "fakeAlive": fake, "fakeReasons": reasons}
+
+
+def sse_stop(pid=None):
+    pid = pid or sse_pid()
+    if not pid:
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    for _ in range(30):
+        if not pid_alive(pid, "sse_server.py"):
+            break
+        time.sleep(0.1)
+    if pid_alive(pid, "sse_server.py"):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except Exception:
+            pass
+        time.sleep(0.5)
+    SSE_PIDFILE.unlink(missing_ok=True)
+    _sse_hb_cache.update(pid=None, at=0.0, result=None)
+    return not pid_alive(pid, "sse_server.py")
+
+
+def heal_sse():
+    """杀旧 (死/僵/假活) 拉新, 等 healthz 通才算自愈成功。"""
+    t0 = time.time()
+    pid = sse_pid()
+    hz_ok, hz, _, _ = sse_healthz(timeout=1.0)
+    if hz_ok and not pid:
+        # healthz 通但认不出进程: 可能是别人占的端口, 不乱杀, 报失败进退避/熔断
+        return False, round(time.time() - t0, 2), \
+            f"port {SSE_PORT} healthz ok but process unidentified, refuse to kill"
+    if pid and not sse_stop(pid):
+        return False, round(time.time() - t0, 2), f"old sse pid {pid} would not die"
+    log = open(SSE_LOG, "ab")
+    try:
+        p = subprocess.Popen(
+            [sys.executable, str(SSE_PY), "--host", SSE_HOST,
+             "--port", str(SSE_PORT), "--heartbeat", str(SSE_HEARTBEAT_SEC)],
+            stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+            start_new_session=True, cwd=str(HERE))
+    except Exception as e:
+        return False, round(time.time() - t0, 2), f"spawn failed: {e}"[:300]
+    finally:
+        log.close()  # 子进程已继承 fd, 父进程这份关掉
+    SSE_PIDFILE.write_text(str(p.pid))
+    _sse_hb_cache.update(pid=None, at=0.0, result=None)
+    err = "healthz not up in 10s"
+    while time.time() - t0 < 10:
+        if p.poll() is not None:
+            err = f"sse exited rc={p.returncode}"
+            break
+        ok, hz, hz_err, _ = sse_healthz(timeout=1.0)
+        if ok and hz.get("pid") == p.pid:
+            return True, round(time.time() - t0, 2), ""
+        err = hz_err or err
+        time.sleep(0.25)
+    try:
+        tail = SSE_LOG.read_text(encoding="utf-8", errors="replace")[-300:]
+    except Exception:
+        tail = ""
+    return False, round(time.time() - t0, 2), f"{err}; log tail: {tail.strip()}"[:300]
 
 
 def heal(line):
@@ -295,7 +567,9 @@ def heal(line):
     if line == "context":
         return run([sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180)
     if line == "backup":
-        return run([sys.executable, str(BACKUP_PY), "--once", "--data-dir", str(DATA)], timeout=180)
+        return run([sys.executable, str(BACKUP_PY), "--once"], timeout=180)
+    if line == "sse":
+        return heal_sse()
     return False, 0, "unknown line"
 
 
@@ -334,8 +608,11 @@ def check():
                      "fileAgeSec": age, "limitSec": limit,
                      "heartbeatAt": mtime_iso(p), "heartbeatAgeSec": age}
     n, oldest = queue_backlog()
+    _, ob_counts = outbox_by_queue_id()
     out["queue"] = {"ok": n == 0, "backlog": n, "oldestAgeSec": oldest,
-                    "heartbeatAt": mtime_iso(QUEUE)}
+                    "heartbeatAt": mtime_iso(QUEUE),
+                    "outboxCounts": ob_counts,
+                    "outboxDead": ob_counts.get("dead", 0)}
     snap_age, snap_name = None, None
     try:
         bs = json.loads(BACKUP_STATUS.read_text(encoding="utf-8"))
@@ -348,6 +625,7 @@ def check():
                      "limitSec": BACKUP_LIMIT_SEC, "snapshot": snap_name,
                      "heartbeatAt": mtime_iso(BACKUP_STATUS),
                      "heartbeatAgeSec": snap_age}
+    out["sse"] = check_sse()
     return out
 
 
@@ -411,18 +689,20 @@ def cycle():
               "healedThisCycle": healed, "lines": lines,
               "note": "collector 30s 自刷; quota/infra/cost 300s、orca 150s 半衰期触发重刷; "
                       "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
-                      "backup 每小时快照; 日志超上限轮转; health-live.json 聚合; "
+                      "backup 每小时快照; sse 进程保活+/healthz 探活+假活判定"
+                      "(seq 停涨且源文件变过/heartbeat 停/scan 停) 崩了自动拉起; "
+                      "日志超上限轮转; health-live.json 聚合; "
                       "状态机 RUNNING/BACKOFF/HEALING/FATAL, 退避封顶 600s, "
                       "连续失败 5 次进 FATAL 写待我定不再自动拉起。"}
-    snapshot_guard.stamp(status, "watchdog-status", DATA,
+    snapshot_guard.stamp(status, "watchdog-status", HERE,
                          heartbeat_at=after.get("collector", {}).get("heartbeatAt"))
     save_state()
     tmp = Path(str(STATUS) + ".tmp")
     tmp.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, STATUS)
     try:  # 轮转+health 聚合失败不许拖垮巡检主线
-        rotation = health_mod.rotate_logs(DATA)
-        status["health"] = health_mod.write_health(status, DATA, rotation)
+        rotation = health_mod.rotate_logs(HERE)
+        status["health"] = health_mod.write_health(status, HERE, rotation)
     except Exception as e:
         log_event({"event": "health-error", "err": str(e)[:300]})
         status["health"] = {"ok": False, "err": str(e)[:300]}
@@ -441,7 +721,7 @@ def ensure(interval):
     pid = watchdog_pid()
     if pid:
         return {"watchdog": "already-running", "pid": pid}
-    log = open(DATA / "watchdog-daemon.log", "ab")
+    log = open(HERE / "watchdog-daemon.log", "ab")
     p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--watch", str(interval)],
                          stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                          start_new_session=True)
@@ -460,6 +740,10 @@ def main():
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--reset-line", metavar="LINE",
                     help="手动清某线 FATAL/失败计数, 恢复自动自愈")
+    ap.add_argument("--sse-status", action="store_true", help="只查 sse 线 (不自愈)")
+    ap.add_argument("--start-sse", action="store_true", help="手动拉起/重启 sse")
+    ap.add_argument("--stop-sse", action="store_true",
+                    help="手动停 sse (注意: 常驻巡检下一轮会按保活再拉起)")
     a = ap.parse_args()
     if a.stop:
         pid = watchdog_pid()
@@ -479,6 +763,19 @@ def main():
         log_event({"event": "reset-line", "line": a.reset_line, "fromState": was})
         print(json.dumps({"line": a.reset_line, "fromState": was,
                           "state": "RUNNING"}, ensure_ascii=False))
+        return 0
+    if a.sse_status:
+        print(json.dumps(check_sse(), ensure_ascii=False, indent=1))
+        return 0
+    if a.start_sse:
+        ok, sec, err = heal_sse()
+        print(json.dumps({"sse": "started" if ok else "failed", "pid": sse_pid(),
+                          "sec": sec, "err": err}, ensure_ascii=False))
+        return 0 if ok else 1
+    if a.stop_sse:
+        pid = sse_pid()
+        print(json.dumps({"sse": "stopped" if sse_stop(pid) else "stop-failed",
+                          "pid": pid}, ensure_ascii=False))
         return 0
     if a.status:
         print(STATUS.read_text(encoding="utf-8") if STATUS.exists() else '{"ok":false,"note":"no status yet"}')

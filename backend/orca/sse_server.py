@@ -135,6 +135,7 @@ class EventBus:
         self._cond = threading.Condition()
         self._buf: deque[dict] = deque(maxlen=buffer_size)
         self._seq = 0
+        self.last_publish_at: Optional[float] = None  # watchdog 假活判定用
 
     @property
     def latest_seq(self) -> int:
@@ -146,6 +147,7 @@ class EventBus:
             self._seq += 1
             ev = {"seq": self._seq, "type": event_type, "channel": channel,
                   "ts": time.time(), "data": data}
+            self.last_publish_at = ev["ts"]
             self._buf.append(ev)
             self._cond.notify_all()
             return ev
@@ -179,6 +181,7 @@ class ChannelStore:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self.last_scan_at: Optional[float] = None  # 盯文件线程心跳, watchdog 判假活
 
     def snapshot(self, channel: str) -> Any:
         with self._lock:
@@ -206,6 +209,7 @@ class ChannelStore:
                                 {"delta": ops, "changedKeys": changed})
 
     def _scan_once(self):
+        self.last_scan_at = time.time()
         for channel, path in self.watch.items():
             try:
                 with open(path, "rb") as f:
@@ -274,8 +278,16 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/events", "/sse"):
             self._serve_sse(parsed)
         elif parsed.path == "/healthz":
+            now = time.time()
             self._json(200, {"ok": True, "seq": self.app.bus.latest_seq,
-                             "channels": self.app.store.channels()})
+                             "channels": self.app.store.channels(),
+                             "pid": os.getpid(),
+                             "startedAt": self.app.started_at,
+                             "uptimeSec": round(now - self.app.started_at, 1),
+                             "heartbeatSec": self.app.heartbeat,
+                             "pollIntervalSec": self.app.store.poll_interval,
+                             "lastScanAt": self.app.store.last_scan_at,
+                             "lastPublishAt": self.app.bus.last_publish_at})
         elif parsed.path == "/snapshot":
             qs = parse_qs(parsed.query)
             ch = (qs.get("channel") or [None])[0]
@@ -394,6 +406,7 @@ class SSEServer:
         self.bus = EventBus(buffer_size=buffer_size)
         self.store = ChannelStore(self.bus, watch, poll_interval=poll_interval)
         self.heartbeat = heartbeat
+        self.started_at = time.time()
         self.stopping = threading.Event()
         self.httpd = ThreadingHTTPServer((host, port), _Handler)
         self.httpd.daemon_threads = True

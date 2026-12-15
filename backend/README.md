@@ -75,11 +75,18 @@
   （真实记录不进公开仓，形状见 `examples/acp-live.example.json`）。
   5/6 全通，Claude 卡登录，证据 `ACP-REPORT.md`；`test_acp_client.py` 离线真测。
 - `sse_server.py`：AG-UI 词表（MIT）SSE 推送替轮询。快照/JSON Patch 增量/
-  heartbeat/Last-Event-ID 续传/gap resync。**前端 EventSource 未接线，
-  纳入 watchdog 未接线。**
-- `outbox.py`：五态发件箱（借 pg-boss MIT 状态机 + NATS JetStream
-  Apache-2.0 租约 ack，sqlite3）。退避/租约 fencing/死信重投/幂等键。
-  **发送通道改走 outbox 未接线。** 与 SSE 合测 `test_sse_outbox.py`。
+  heartbeat/Last-Event-ID 续传/gap resync。**已接线（2026-12-15）**：
+  控制台服务端 `waitLiveEvents` 持宿主 EventSource 长等、前端收到事件
+  立即刷 live/队列（推送通时轮询降为 60 秒安全网，SSE 断了明标
+  「20 秒轮询兜底」不冒充推送）；watchdog 新增 sse 线（进程保活 +
+  /healthz 探活 + seq/heartbeat/scan 假活判定，崩了自动拉起）。
+- `outbox.py` + `send_outbox.py`：五态发件箱（借 pg-boss MIT 状态机 +
+  NATS JetStream Apache-2.0 租约 ack，sqlite3）。退避/租约 fencing/
+  死信重投/幂等键。**已接线（2026-12-15）**：控制台发送先落
+  message_queue 五态（queued/sending/delivered/failed/dead，队列板
+  五态计数 + 死信重投/确认/丢弃），宿主发送走 `send_outbox.py`
+  enqueue→claim→投递→ack/nack，`outbox-live.json` 供巡检读计数。
+  真测 `test_sse_outbox.py` + `test_send_outbox.py` + `test_sse_watchdog.py`。
 - `task_state_machine.py [--db PATH] list|next|recover`：任务树状态机
   （借 BullMQ MIT + DBOS MIT 去重思想）。优先级/父等子/退避/暂停取消整枝/
   幂等键/检查点/租约 recover，桥接 `channels/channel_tasks.py`。
@@ -211,9 +218,10 @@
   Qoder usage 为 0 时只有比例，note 如实标。
 - `acp_client.py`：5/6 家真通；Claude 卡登录（未登录 Anthropic），
   控制台前端接入 ACP 未接线。
-- SSE/outbox/任务树状态机后端真测全过，但接线待办未做：前端 EventSource
-  替轮询、发送走 outbox、SSE 纳入 watchdog、任务页读状态机——均未接线，
-  现行仍是必达重试加轮询，不冒充已切换。
+- SSE/outbox 三件接线已做（2026-12-15）：前端 SSE 推送替 20 秒轮询
+  （断线明标轮询兜底）、发送走 outbox 五态、SSE 纳入 watchdog 巡检
+  （9 线全通，含 sse 线 healthz/heartbeat 真探）。任务页读任务树
+  状态机仍未接线。
 - `feishu_bridge.py`：待扫码建应用填凭证，真收发未验。
 - `webrtc_lan.py`：信令回环通，真设备数据通道未验，TURN 未部署。
 
@@ -228,9 +236,9 @@
 | ACP 适配器 codex-acp / claude-agent-acp（@agentclientprotocol） | Apache-2.0 | 本体无 ACP 的 Codex/Claude Code 经适配器接 ACP | 已落地：Codex 经适配器真通，Claude 经适配器通道通卡登录；适配器为外部安装件，不在仓内 |
 | ccusage | MIT | 读本地 CLI 日志按日×模型出 token 分型与价格表估算 | 已落地：`cost_ccusage.py` 经 `npx` 调用（不复制其代码）灌估算账行，`cost_source=price_map_estimate` 明标估算、不是实付 |
 | Supervisor | BSD | 进程状态机与重启预算机制（BACKOFF/FATAL） | 已落地机制：`watchdog.py` 每线 RUNNING/BACKOFF/HEALING/FATAL，连续失败 5 次进 FATAL 写待我定；只借状态机，不复制代码 |
-| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 已落地机制：`outbox.py` 五态发件箱真测全过（只借机制不引依赖）；发送通道改走 outbox 未接线 |
-| NATS JetStream | Apache-2.0 | ack-wait 租约、超时重投、max-deliver 死信 | 已落地机制：`outbox.py` 租约 fencing + 过期回收真测全过；未接线同上 |
-| AG-UI | MIT | 事件词表 + SSE 推送、断线续传 | 已落地机制：`sse_server.py` 快照/增量/heartbeat/Last-Event-ID 续传真测全过；前端 EventSource 与 watchdog 纳入未接线 |
+| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 已落地机制：`outbox.py` 五态发件箱真测全过（只借机制不引依赖）；发送已走 outbox 五态接线 |
+| NATS JetStream | Apache-2.0 | ack-wait 租约、超时重投、max-deliver 死信 | 已落地机制：`outbox.py` 租约 fencing + 过期回收真测全过；发送接线同上 |
+| AG-UI | MIT | 事件词表 + SSE 推送、断线续传 | 已落地机制：`sse_server.py` 快照/增量/heartbeat/Last-Event-ID 续传真测全过；前端推送与 watchdog sse 线已接线 |
 | BullMQ | MIT | 队列状态机（优先级/插队/暂停/取消/父等子） | 已落地机制：`task_state_machine.py` 真测全过，与 channel_tasks 桥接不换其存储；前端调度视图未接线 |
 | DBOS | MIT | 崩溃续跑去重：幂等键 + 步骤检查点 | 已落地思想：`task_state_machine.py` 幂等提交/检查点/租约 recover，未引入其库 |
 | LiteLLM 价格表机制 | MIT（enterprise 目录除外） | 价格表组织方式 | 只借机制：本地 `price_map.json` 骨架，无价明标不编；不装网关 |

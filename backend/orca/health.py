@@ -16,14 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import snapshot_guard  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
-HEALTH = DATA / "health-live.json"
+HEALTH = HERE / "health-live.json"
 # 日志 -> 上限字节 (超了才轮转, 保留 3 代)
 LOG_CAPS = {"collector-watch.log": 2 * 1024 * 1024,
             "watchdog-daemon.log": 1024 * 1024,
             "context-worker.log": 512 * 1024,
             "watchdog-log.jsonl": 1024 * 1024,
-            "context-log.jsonl": 512 * 1024}
+            "context-log.jsonl": 512 * 1024,
+            "sse-server.log": 512 * 1024}
 KEEP_GENS = 3
 LINE_FILES = {"collector": "sessions-live.json", "quota": "quota-live.json",
               "orca": "orca-live.json", "infra": "console-infra.json",
@@ -57,13 +57,12 @@ def rotate_one(path, cap, keep=KEEP_GENS):
             "note": "copytruncate: 截断前内容在 .1, 近期不删"}
 
 
-def rotate_logs(base=None, caps=None):
-    base = Path(base) if base else DATA
+def rotate_logs(base=HERE, caps=None):
+    base = Path(base)
     return [rotate_one(base / name, cap) for name, cap in (caps or LOG_CAPS).items()]
 
 
-def log_sizes(base=None):
-    base = Path(base) if base else DATA
+def log_sizes(base=HERE):
     out = {}
     for name, cap in LOG_CAPS.items():
         p = Path(base) / name
@@ -71,9 +70,9 @@ def log_sizes(base=None):
     return out
 
 
-def last_failures(base=None, tail=400):
+def last_failures(base=HERE, tail=400):
     """从 watchdog-log.jsonl 尾部读各线最近一次失败 (daemon 重启也不丢)。"""
-    p = (Path(base) if base else DATA) / "watchdog-log.jsonl"
+    p = Path(base) / "watchdog-log.jsonl"
     out = {}
     try:
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-tail:]
@@ -94,9 +93,9 @@ def last_failures(base=None, tail=400):
     return out
 
 
-def build_health(status, base=None, rotation=None):
+def build_health(status, base=HERE, rotation=None):
     """status = watchdog cycle() 的 status dict。产出 health-live 聚合 dict。"""
-    base = Path(base) if base else DATA
+    base = Path(base)
     failures = last_failures(base)
     lines = {}
     for name, h in (status.get("lines") or {}).items():
@@ -128,14 +127,36 @@ def build_health(status, base=None, rotation=None):
             lines[name]["oldestAgeSec"] = h.get("oldestAgeSec")
         if name == "backup":
             lines[name]["snapshot"] = h.get("snapshot")
+        if name == "sse":  # 无数据文件, 年龄=heartbeat 年龄; 细节全带上
+            lines[name].update({
+                "pid": h.get("pid"), "processAlive": h.get("processAlive"),
+                "url": h.get("url"), "healthzOk": h.get("healthzOk"),
+                "healthzErr": h.get("healthzErr"),
+                "healthzLatencySec": h.get("healthzLatencySec"),
+                "seq": h.get("seq"), "seqStuckSec": h.get("seqStuckSec"),
+                "seqStuckLimitSec": h.get("seqStuckLimitSec"),
+                "scanAgeSec": h.get("scanAgeSec"),
+                "heartbeatOk": h.get("heartbeatOk"),
+                "heartbeatSaw": h.get("heartbeatSaw"),
+                "channels": h.get("channels"), "uptimeSec": h.get("uptimeSec"),
+                "fakeReasons": h.get("fakeReasons"),
+            })
     bad = [n for n, v in lines.items() if not v["ok"]]
     ages = [(v["ageSec"], n) for n, v in lines.items() if isinstance(v.get("ageSec"), (int, float))]
     oldest = max(ages) if ages else (None, None)
     if bad:
-        detail = "; ".join(
-            f"{n} 年龄 {lines[n]['ageSec']}s/触发 {lines[n]['triggerSec']}s"
-            + (f", 最近失败 {lines[n]['lastFailure']['at']}" if lines[n].get("lastFailure") else "")
-            for n in bad)
+        def _detail(n):
+            v = lines[n]
+            if n == "sse":
+                why = ",".join(v.get("fakeReasons") or []) or \
+                    ("healthz 不通" if not v.get("healthzOk") else "进程不在")
+                s = f"sse 异常({why}, pid={v.get('pid')}, seq={v.get('seq')})"
+            else:
+                s = f"{n} 年龄 {v['ageSec']}s/触发 {v['triggerSec']}s"
+            if v.get("lastFailure"):
+                s += f", 最近失败 {v['lastFailure']['at']}"
+            return s
+        detail = "; ".join(_detail(n) for n in bad)
         conclusion = f"{len(bad)} 线异常: {detail}。watchdog 退避自愈中, 细节看 lines。"
     else:
         conclusion = (f"全部 {len(lines)} 线通畅; 最旧数据 {oldest[1]} {oldest[0]}s"
@@ -152,13 +173,11 @@ def build_health(status, base=None, rotation=None):
     return health
 
 
-def write_health(status, base=None, rotation=None):
-    base = Path(base) if base else DATA
-    base.mkdir(parents=True, exist_ok=True)
+def write_health(status, base=HERE, rotation=None):
     health = build_health(status, base, rotation)
-    tmp = base / "health-live.json.tmp"
+    tmp = Path(base) / "health-live.json.tmp"
     tmp.write_text(json.dumps(health, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, base / "health-live.json")
+    os.replace(tmp, Path(base) / "health-live.json")
     return health
 
 
