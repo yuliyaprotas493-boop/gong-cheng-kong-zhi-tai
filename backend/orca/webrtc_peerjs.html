@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- WebRTC 局域网页面片段：由 webrtc_lan.py 在 / 提供，也可整段嵌进控制台。
+     默认走原生 RTCPeerConnection + 本机 HTTP 长轮询信令（局域网零外部依赖，真能通）；
+     PeerJS（MIT）为可选封装：把官方 peerjs.min.js 放到同目录 vendor/ 后取消下面
+     script 注释即可用 Peer 模式（PeerJS 另需 PeerServer broker，局域网自建）。
+     数据通道消息格式与 webrtc_lan.py 一致：{v:1,id,type,ts,payload} -->
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>局域网直连</title>
+<!-- <script src="vendor/peerjs.min.js"></script> PeerJS MIT，本地 vendor 后启用 -->
+<style>
+body{font-family:system-ui,sans-serif;background:#F4F1E9;color:#292620;margin:16px}
+.card{background:#fff;border-radius:16px;padding:16px;max-width:560px;margin:auto}
+button{min-height:48px;border:0;border-radius:12px;padding:0 18px;background:#292620;color:#fff}
+input{min-height:48px;border:1px solid #ddd6c8;border-radius:12px;padding:0 12px;width:55%}
+#log{white-space:pre-wrap;font-size:14px;margin-top:12px}
+</style></head><body><div class="card">
+<h3>局域网直连</h3>
+<p><button id="create">建房拿配对码</button> <b id="code"></b></p>
+<p><input id="joinCode" placeholder="输入配对码 XXXX-XXXX"> <button id="join">加入</button></p>
+<p><input id="text" placeholder="数据通道消息"> <button id="send" disabled>发送</button></p>
+<div id="log"></div></div>
+<script>
+const $=id=>document.getElementById(id), log=m=>$("log").textContent+=m+"\n";
+let me=null, pc=null, dc=null;
+const dcMsg=(type,payload)=>({v:1,id:Math.random().toString(16).slice(2,18),type,ts:Date.now(),payload});
+async function api(path,body){const r=await fetch(path,{method:body?"POST":"GET",
+  headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+  const j=await r.json(); if(!j.ok) throw new Error(j.error||r.status); return j;}
+async function setupPeer(isHost){
+  const ice=await api("/api/ice");
+  pc=new RTCPeerConnection({iceServers:ice.iceServers});
+  pc.onicecandidate=e=>{if(e.candidate) signal({type:"ice",payload:{candidate:e.candidate.toJSON()}});};
+  pc.onconnectionstatechange=()=>log("连接状态: "+pc.connectionState);
+  if(isHost){ dc=pc.createDataChannel("console"); bindDc();
+    const offer=await pc.createOffer(); await pc.setLocalDescription(offer);
+    await signal({type:"offer",payload:{sdp:offer.sdp}}); }
+  else pc.ondatachannel=e=>{dc=e.channel; bindDc();};
+  poll();
+}
+function bindDc(){ dc.onopen=()=>{log("数据通道已开");$("send").disabled=false;
+    dc.send(JSON.stringify(dcMsg("ping",{from:me.role})));};
+  dc.onmessage=e=>{const m=JSON.parse(e.data); log("收到["+m.type+"] "+JSON.stringify(m.payload));
+    if(m.type==="ping") dc.send(JSON.stringify(dcMsg("pong",{})));}; }
+async function signal(s){ await api("/api/signal",{code:me.code,peer_id:me.peer_id,token:me.token,signal:s}); }
+async function poll(){ while(me){ try{
+    const j=await api(`/api/poll?code=${me.code}&peer_id=${me.peer_id}&token=${me.token}&timeout=25`);
+    const s=j.signal; if(!s) continue;
+    if(s.type==="offer"){ await pc.setRemoteDescription({type:"offer",sdp:s.payload.sdp});
+      const a=await pc.createAnswer(); await pc.setLocalDescription(a);
+      await signal({type:"answer",payload:{sdp:a.sdp}}); }
+    else if(s.type==="answer") await pc.setRemoteDescription({type:"answer",sdp:s.payload.sdp});
+    else if(s.type==="ice") await pc.addIceCandidate(s.payload.candidate);
+  }catch(e){ log("信令: "+e.message); await new Promise(r=>setTimeout(r,1000)); } } }
+$("create").onclick=async()=>{ me=await api("/api/room",{}); $("code").textContent=me.code;
+  log("配对码 "+me.code+"（10 分钟内有效），等对方加入后自动发 offer"); setupPeer(true); };
+$("join").onclick=async()=>{ me=await api("/api/join",{code:$("joinCode").value});
+  log("已加入 "+me.code); setupPeer(false); };
+$("send").onclick=()=>{ dc.send(JSON.stringify(dcMsg("chat",{text:$("text").value})));
+  log("已发: "+$("text").value); };
+/* PeerJS 可选模式（vendor/peerjs.min.js + 局域网 PeerServer 就绪后）：
+   const peer=new Peer(me.peer_id,{host:location.hostname,port:9000,path:"/peerjs"});
+   const conn=peer.connect(对方peer_id); conn.on("open",()=>conn.send(dcMsg("chat",{text:"hi"})));
+   peer.on("connection",c=>c.on("data",d=>log(JSON.stringify(d)))); */
+</script></body></html>

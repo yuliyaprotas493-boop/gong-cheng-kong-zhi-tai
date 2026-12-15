@@ -18,8 +18,11 @@
     没装/没登录的成员调用即失败落盘。
   - `scripts/voice_local.py` 需要本地 Piper/Vosk；`feishu_bot.py` 需要飞书凭据
     走环境变量注入，无凭据明标未绑。
-  - `orca/acp_probe.py` 需要本机装好 OpenCode（`opencode acp` 入口）；
-    只许免费模型，切不成不发 prompt。
+  - `orca/acp_client.py` 需要本机装好各家 CLI（OpenCode/Gemini/Qoder CN/
+    mcode 本体 ACP，Codex/Claude Code 经 Apache-2.0 适配器）；
+    只切便宜/免费模型，切不成不发 prompt，权限请求一律拒绝。
+  - `orca/feishu_bridge.py` 可选装飞书官方 SDK `lark-oapi`（MIT）；
+    凭证只走环境变量，未装/未绑明标待绑。
   - `orca/cost_ccusage.py` 需要 Node 的 `npx` 拉 ccusage（MIT，
     遥测已关 `CCUSAGE_TELEMETRY_DISABLED=1`）；跑不通时估算层明标失败，
     token 真账不受影响。
@@ -64,10 +67,28 @@
 - `backup.py [--once|--force|--verify|--drill|--status|--restore-to DIR]`：
   数据目录白名单小时快照，sha256 对账，密钥类文件永不收，
   恢复只许写到显式空目录。
-- `acp_probe.py [--model 免费模型] [--timeout 秒]`：ACP 真打通探针。
-  手写 JSON-RPC stdio 客户端（协议 Apache-2.0，未复制 SDK 代码）：
-  initialize → session/new → 切免费模型并校验 → session/prompt →
-  流式收 `agent_message_chunk`；权限请求一律拒绝。退出码 0 为全通。
+- `acp_probe.py [--model 免费模型] [--timeout 秒]`：ACP 真打通探针（OpenCode 一家）。
+- `acp_client.py [--only 家] [--no-prompt]`：通用 ACP 客户端六家真探
+  （手写 JSON-RPC stdio，协议 Apache-2.0，未复制 SDK 代码）：
+  initialize → session/new → 切便宜/免费模型校验 → session/prompt →
+  流式收 `agent_message_chunk`；权限请求一律拒绝；结果写 `acp-live.json`
+  （真实记录不进公开仓，形状见 `examples/acp-live.example.json`）。
+  5/6 全通，Claude 卡登录，证据 `ACP-REPORT.md`；`test_acp_client.py` 离线真测。
+- `sse_server.py`：AG-UI 词表（MIT）SSE 推送替轮询。快照/JSON Patch 增量/
+  heartbeat/Last-Event-ID 续传/gap resync。**前端 EventSource 未接线，
+  纳入 watchdog 未接线。**
+- `outbox.py`：五态发件箱（借 pg-boss MIT 状态机 + NATS JetStream
+  Apache-2.0 租约 ack，sqlite3）。退避/租约 fencing/死信重投/幂等键。
+  **发送通道改走 outbox 未接线。** 与 SSE 合测 `test_sse_outbox.py`。
+- `task_state_machine.py [--db PATH] list|next|recover`：任务树状态机
+  （借 BullMQ MIT + DBOS MIT 去重思想）。优先级/父等子/退避/暂停取消整枝/
+  幂等键/检查点/租约 recover，桥接 `channels/channel_tasks.py`。
+  **前端调度视图未接线。** 真测 `test_task_cost.py`。
+- `feishu_bridge.py`：飞书官方 SDK（lark-oapi，MIT）长连接准备层。
+  凭证只走环境变量，未绑明标待绑；**待扫码建应用后真收发。**
+- `webrtc_lan.py` + `webrtc_peerjs.html`：局域网 WebRTC 信令（配对码+
+  长轮询，PeerJS MIT 页面片段；coturn BSD 只预留 ICE 注入未部署）。
+  信令回环真测通，**真设备直连未验。** 合测 `test_feishu_webrtc.py`。
 - `context_guard.py --once|--read-only|--probe agent:sessionId|--compact agent:sessionId [--force]`：
   **上下文水位真读 + 自动压缩巡检**。逐家读会话记录算真实 `contextTokens`
   （累计用量不算水位）；过线且 idle 自动压缩（worker 子进程不阻塞巡检），
@@ -78,9 +99,11 @@
   Claude 压缩命令 `CLAUDE_COMPACT_CMD`（默认 `claude`），单次硬顶与单日上限在 policy。
 - `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` 并并入
   token 真账、金额层与 ccusage 估算层 → `cost-live.json`（盖快照 seq）。
-- `cost_ledger.py [--collect] [--summary]`：token 真账层。会话累计做差
-  落 `cost-ledger.jsonl`（增量/历史快照/重置明标，幂等），
-  压缩观察行不计入合计，金额不在本层产出。
+- `cost_ledger.py [--collect] [--summary] [--aggregate [--by person|model|day|all] [--csv PATH]]`：
+  token 真账层。会话累计做差落 `cost-ledger.jsonl`（增量/历史快照/重置明标，
+  幂等），压缩观察行不计入合计；聚合按人/模型/日，估算/源记录/实付分开标，
+  实付无账单接入恒 null。真实 `cost-aggregate.csv` 不进公开仓，
+  形状见 `examples/cost-aggregate.example.csv`。
 - `cost_amount.py [--config PATH]`：金额口径层。订阅月费摊销、按量实价、
   credits 折算、免费记 0；估算明标，待填渠道金额 null 不编。
   真实配置放数据目录 `cost_config.json`（不进公开仓），
@@ -186,10 +209,13 @@
 - `feishu_bot.py`：无飞书应用凭据只报未绑。
 - `context_guard`：gemini/zcode 读不到真实上下文明标 `unsupported`；
   Qoder usage 为 0 时只有比例，note 如实标。
-- `acp_probe.py`：只真打通 OpenCode 一家免费模型；其余各家 ACP 入口
-  与控制台前端接入未真通。
-- outbox 五态（借 pg-boss 状态机）与 SSE 推送（借 AG-UI 事件词表）
-  为规划借鉴，尚未落地，现行仍是必达重试加轮询。
+- `acp_client.py`：5/6 家真通；Claude 卡登录（未登录 Anthropic），
+  控制台前端接入 ACP 未接线。
+- SSE/outbox/任务树状态机后端真测全过，但接线待办未做：前端 EventSource
+  替轮询、发送走 outbox、SSE 纳入 watchdog、任务页读状态机——均未接线，
+  现行仍是必达重试加轮询，不冒充已切换。
+- `feishu_bridge.py`：待扫码建应用填凭证，真收发未验。
+- `webrtc_lan.py`：信令回环通，真设备数据通道未验，TURN 未部署。
 
 ## 借鉴来源与许可证
 
@@ -198,15 +224,18 @@
 
 | 借鉴对象 | 许可证 | 借什么 | 落地状态 |
 | --- | --- | --- | --- |
-| ACP（Agent Client Protocol）官方协议与 Python SDK | Apache-2.0 | JSON-RPC stdio 协议面：initialize / session/new / session/prompt / session/update 流式通知 / 权限回调 | 已落地一家：`backend/orca/acp_probe.py` 手写客户端真打通 OpenCode 免费模型（未复制 SDK 代码，后续可换官方 SDK）；其余各家与前端接入未真通 |
+| ACP（Agent Client Protocol）官方协议与 Python SDK | Apache-2.0 | JSON-RPC stdio 协议面：initialize / session/new / session/prompt / session/update 流式通知 / 权限回调 | 已落地六家真探：`backend/orca/acp_client.py` 手写客户端（未复制 SDK 代码）5/6 全通（OpenCode/Gemini/Qoder CN/mcode/Codex），Claude 卡登录；证据 `ACP-REPORT.md`；前端接入未接线 |
+| ACP 适配器 codex-acp / claude-agent-acp（@agentclientprotocol） | Apache-2.0 | 本体无 ACP 的 Codex/Claude Code 经适配器接 ACP | 已落地：Codex 经适配器真通，Claude 经适配器通道通卡登录；适配器为外部安装件，不在仓内 |
 | ccusage | MIT | 读本地 CLI 日志按日×模型出 token 分型与价格表估算 | 已落地：`cost_ccusage.py` 经 `npx` 调用（不复制其代码）灌估算账行，`cost_source=price_map_estimate` 明标估算、不是实付 |
 | Supervisor | BSD | 进程状态机与重启预算机制（BACKOFF/FATAL） | 已落地机制：`watchdog.py` 每线 RUNNING/BACKOFF/HEALING/FATAL，连续失败 5 次进 FATAL 写待我定；只借状态机，不复制代码 |
-| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 规划借鉴：outbox 五态升级时借机制，尚未落地，不冒充已通 |
-| NATS JetStream | Apache-2.0 | 回执四动词协议思路 | 规划借鉴：消息回执升级时借协议思路，尚未落地 |
-| AG-UI | MIT | 事件词表 + SSE 推送、断线续传思路 | 规划借鉴：替轮询时借，尚未落地 |
-| BullMQ | MIT | 队列状态机（插队/暂停/取消/父等子） | 规划借鉴：任务树补强时借状态机，不换现有实现 |
-| DBOS | MIT | 当库嵌入的队列可靠性 | 规划选型：队列桥升级候选，未引入 |
+| pg-boss | MIT | 任务状态机：五态 + 租约 + 死信 | 已落地机制：`outbox.py` 五态发件箱真测全过（只借机制不引依赖）；发送通道改走 outbox 未接线 |
+| NATS JetStream | Apache-2.0 | ack-wait 租约、超时重投、max-deliver 死信 | 已落地机制：`outbox.py` 租约 fencing + 过期回收真测全过；未接线同上 |
+| AG-UI | MIT | 事件词表 + SSE 推送、断线续传 | 已落地机制：`sse_server.py` 快照/增量/heartbeat/Last-Event-ID 续传真测全过；前端 EventSource 与 watchdog 纳入未接线 |
+| BullMQ | MIT | 队列状态机（优先级/插队/暂停/取消/父等子） | 已落地机制：`task_state_machine.py` 真测全过，与 channel_tasks 桥接不换其存储；前端调度视图未接线 |
+| DBOS | MIT | 崩溃续跑去重：幂等键 + 步骤检查点 | 已落地思想：`task_state_machine.py` 幂等提交/检查点/租约 recover，未引入其库 |
 | LiteLLM 价格表机制 | MIT（enterprise 目录除外） | 价格表组织方式 | 只借机制：本地 `price_map.json` 骨架，无价明标不编；不装网关 |
 | summarization（pydantic-ai 生态） | MIT | 压缩预警/工具对保护/摘要失败降级机制 | 规划借鉴：上下文守卫补强时借机制 |
-| PeerJS / MacBridge 设计 | MIT | WebRTC 数据通道与配对码钉公钥设计 | 规划借鉴：WebRTC 配对最后做，尚未落地 |
+| PeerJS | MIT | WebRTC 数据通道封装 | 已落地页面片段 `webrtc_peerjs.html` + 自写局域网信令 `webrtc_lan.py`，信令回环真测通；真设备直连未验 |
+| coturn | BSD | 跨 NAT TURN 中继 | 规划借鉴：只预留 ICE 配置注入，未部署，不假装有中继 |
+| 飞书官方 SDK lark-oapi | MIT | 长连接收事件（免公网回调） | 已落地准备层 `feishu_bridge.py`（可选依赖，凭证走环境变量）；待扫码建应用后真收发，未绑不假装通 |
 

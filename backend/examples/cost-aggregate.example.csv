@@ -1,0 +1,2 @@
+dimension,key,rows,input,output,cacheRead,cacheWrite,reasoning,totalTokens,estimateRows,estimateTotalTokens,estimatedCostUsd,recordedSourceCostUsdPartial,actualPaidUsd,actualPaidStatus,basis
+person,example-person,1,1000,100,0,0,0,1100,0,0,0.01,,,"无账单实付数据接入,不编",示例行非真实账;estimatedCostUsd为价格表估算非实付

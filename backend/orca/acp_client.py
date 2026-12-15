@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""通用 ACP 客户端 + 六家真探 (2026-12-15, 负责人令 ACP 铺六家)。
+
+协议: Agent Client Protocol = newline-delimited JSON-RPC 2.0 over stdio。
+手写零依赖 (官方 SDK agent-client-protocol 为 Apache-2.0, 协议面一致, 后可换)。
+借鉴/适配器许可证 (只用 Apache/MIT/BSD, AGPL 不碰):
+  - Codex:  本体无 ACP 入口 (--help 无 acp), 用 @agentclientprotocol/codex-acp
+            2.15.0 (Apache-2.0, npm 实查) -> 命令 codex-acp, 走 ChatGPT 登录态。
+  - Claude: 本体无 ACP 入口 (--help 无 acp), 用 @agentclientprotocol/
+            claude-agent-acp 0.117.1 (Apache-2.0, npm 实查) -> claude-agent-acp。
+六家真实入口 (逐个 --help / 真发 initialize 实测, 不编):
+  opencode   opencode acp                      (help 明示)
+  gemini     gemini --acp --skip-trust -m ...  (help 明示 --acp; 模型走 API Key
+             免费档 gemini-3.5-flash-lite
+             (3.5-flash 当日免费额度已耗尽 429 实测), Key 从 ~/.config/gemini-api-cli/
+             config.json 读入环境变量, 不打印不落盘)
+  qoder-cn   qoderclicn --acp                  (help 未列, 真发 initialize 通;
+             需 QODERCN_CONFIG_DIR=~/.qoder-cn-fresh 才认 CN 登录态)
+  mcode      mcode acp                         (help 明示, MiniMax 订阅)
+  codex      codex-acp                         (适配器, 见上)
+  claude     claude-agent-acp                  (适配器, 见上; 本机未登录
+             Anthropic, 探活如实报卡哪步, 不注入中转钥匙)
+链路: initialize -> session/new (失败且有 authMethods 时 authenticate 后重试
+一次) -> 按策略切便宜/免费模型并校验 -> session/prompt 一句话探活 ->
+收 session/update 流式 (agent_message_chunk 拼文本) -> stopReason。
+省钱铁律: OpenCode 切不成免费模型绝不发 prompt; 其余家只发一句
+"只回复 ok", 优先选 flash/mini/lite/free 档, 不烧中转大额。
+权限: session/request_permission 一律 reject_once/reject_always/cancelled,
+探活不授权任何工具; 其他反向请求回 -32601 明说不支持。
+用法: python3 acp_client.py [--only opencode,gemini] [--no-prompt]
+      [--timeout 120] [--out acp-live.json]
+退出码: 0 至少一家全通; 1 一家都没通 (细节看 JSON 每家 stage/err)。
+"""
+import argparse, json, os, queue, shutil, subprocess, sys, threading, time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+PROMPT_TEXT = "只回复 ok 两个字母, 不要调用任何工具。"
+CHEAP_HINTS = ("free", "flash", "mini", "lite", "haiku", "nano", "small")
+
+
+def _which(*cands):
+    for c in cands:
+        p = Path(c).expanduser()
+        if p.is_absolute() and p.exists():
+            return str(p)
+        w = shutil.which(c)
+        if w:
+            return w
+    return None
+
+
+def _gemini_env():
+    env = {}
+    cfg = HOME / ".config/gemini-api-cli/config.json"
+    try:
+        key = json.loads(cfg.read_text()).get("apiKey")
+        if key:
+            env["GEMINI_API_KEY"] = key  # 只进子进程环境, 永不打印/落盘
+    except Exception:
+        pass
+    return env
+
+
+@dataclass
+class Provider:
+    name: str
+    label: str
+    argv: list            # None 元素 = 二进制没找到
+    env: dict = field(default_factory=dict)
+    strict_free_model: str = None   # 设了则必须切到该免费模型才许 prompt
+    note: str = ""
+
+
+def providers():
+    oc = _which("~/.opencode/bin/opencode", "opencode")
+    gm = _which("~/.npm-global/bin/gemini", "gemini")
+    qd = _which("~/.local/bin/qoderclicn", "qoderclicn")
+    mc = _which("~/.npm-global/bin/mcode", "mcode")
+    cx = _which("codex-acp")
+    cl = _which("claude-agent-acp")
+    return [
+        Provider("opencode", "OpenCode", [oc, "acp"],
+                 strict_free_model="opencode/subq-savant-1.4-free",
+                 note="本体 opencode acp; 强制免费模型"),
+        Provider("gemini", "Gemini CLI",
+                 [gm, "--acp", "--skip-trust", "-m", "gemini-3.5-flash-lite"],
+                 env=_gemini_env(),
+                 note="本体 gemini --acp; API Key 免费档 gemini-3.5-flash-lite"),
+        Provider("qoder-cn", "Qoder CN", [qd, "--acp"],
+                 env={"QODERCN_CONFIG_DIR": str(HOME / ".qoder-cn-fresh")},
+                 note="本体 qoderclicn --acp (help 未列, 实测通); CN 登录态"),
+        Provider("mcode", "MiniMax mcode", [mc, "acp"],
+                 note="本体 mcode acp; MiniMax 订阅"),
+        Provider("codex", "Codex", [cx],
+                 note="本体无 ACP; @agentclientprotocol/codex-acp 2.15.0 "
+                      "Apache-2.0 适配器; ChatGPT 登录态"),
+        Provider("claude", "Claude Code", [cl],
+                 note="本体无 ACP; @agentclientprotocol/claude-agent-acp "
+                      "0.117.1 Apache-2.0 适配器; 本机未登录 Anthropic"),
+    ]
+
+
+def choose_model(provider, model_option):
+    """从 session/new 的 model configOption 里挑便宜档; 返回要切的值或 None。
+
+    纯函数 (离线可测)。strict_free_model 优先; 否则在可选值里按
+    CHEAP_HINTS 找第一个便宜档, 当前已是便宜档就不切; 没便宜档不切
+    (用默认订阅档发一句话), 绝不往贵了切。
+    """
+    if provider.strict_free_model:
+        return provider.strict_free_model
+    if not model_option:
+        return None
+    current = str(model_option.get("currentValue") or "")
+    if any(h in current.lower() for h in CHEAP_HINTS):
+        return None
+    values = []
+    for o in model_option.get("options") or []:
+        if isinstance(o, dict):
+            if o.get("value"):
+                values.append(str(o["value"]))
+            for sub in o.get("options") or []:  # 分组选项
+                if isinstance(sub, dict) and sub.get("value"):
+                    values.append(str(sub["value"]))
+        elif isinstance(o, str):
+            values.append(o)
+    for hint in CHEAP_HINTS:
+        for v in values:
+            if hint in v.lower():
+                return v
+    return None
+
+
+class AcpClient:
+    """一个 ACP agent 子进程的 JSON-RPC stdio 通道。"""
+
+    def __init__(self, argv, env=None, cwd=None):
+        full_env = dict(os.environ)
+        full_env["PATH"] = ":".join(
+            [str(HOME / ".npm-global/bin"), str(HOME / ".opencode/bin"),
+             str(HOME / ".local/bin"), full_env.get("PATH", "")])
+        full_env.update(env or {})
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  bufsize=1, env=full_env,
+                                  cwd=cwd or str(HERE))
+        self.q = queue.Queue()
+        self.updates = []
+        self.text_parts = []
+        self.permission_requests = 0
+        self.stderr_tail = []
+        threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._err_reader, daemon=True).start()
+        self._id = 0
+
+    def _reader(self):
+        try:
+            for ln in self.p.stdout:
+                self.q.put(ln)
+        except Exception:
+            pass
+        self.q.put(None)  # EOF 哨兵
+
+    def _err_reader(self):
+        try:
+            for ln in self.p.stderr:
+                self.stderr_tail = (self.stderr_tail + [ln.rstrip()])[-8:]
+        except Exception:
+            pass
+
+    def send(self, obj):
+        self.p.stdin.write(json.dumps(obj) + "\n")
+        self.p.stdin.flush()
+
+    def call(self, method, params, timeout):
+        """发请求等同 id 响应; 途中通知/反向请求就地处理。超时/EOF 返回 None。"""
+        self._id += 1
+        rid = self._id
+        try:
+            self.send({"jsonrpc": "2.0", "id": rid, "method": method,
+                       "params": params})
+        except Exception:
+            return None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                ln = self.q.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty:
+                break
+            if ln is None:  # 子进程 stdout 关闭
+                return None
+            try:
+                m = json.loads(ln)
+            except Exception:
+                continue  # 非 JSON 行 (banner 等) 跳过
+            if m.get("id") == rid and ("result" in m or "error" in m):
+                return m
+            if m.get("method") == "session/update":
+                upd = (m.get("params") or {}).get("update") or {}
+                kind = upd.get("sessionUpdate")
+                self.updates.append(kind)
+                if kind == "agent_message_chunk":
+                    self.text_parts.append(
+                        ((upd.get("content") or {}).get("text")) or "")
+            elif m.get("method") == "session/request_permission" and "id" in m:
+                self.permission_requests += 1
+                opts = (m.get("params") or {}).get("options") or []
+                reject = next((o for o in opts if o.get("kind") in
+                               ("reject_once", "reject_always")), None)
+                outcome = ({"outcome": "selected",
+                            "optionId": reject["optionId"]}
+                           if reject else {"outcome": "cancelled"})
+                self._reply(m["id"], result={"outcome": outcome})
+            elif "method" in m and "id" in m:
+                self._reply(m["id"], error={
+                    "code": -32601,
+                    "message": f"console acp client does not support "
+                               f"{m['method']}"})
+        return None
+
+    def _reply(self, rid, result=None, error=None):
+        msg = {"jsonrpc": "2.0", "id": rid}
+        msg["result" if error is None else "error"] = \
+            result if error is None else error
+        try:
+            self.send(msg)
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.p.wait(timeout=5)
+        except Exception:
+            self.p.kill()
+            try:
+                self.p.wait(timeout=5)
+            except Exception:
+                pass
+        for f in (self.p.stdout, self.p.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
+def _err_of(resp):
+    if resp is None:
+        return "timeout or process exited"
+    e = resp.get("error")
+    if isinstance(e, dict):
+        return f"{e.get('code')}: {e.get('message')}"[:500]
+    return str(e)[:500]
+
+
+def probe(provider, do_prompt=True, timeout=120, cwd=None):
+    t0 = time.time()
+    out = {"provider": provider.name, "label": provider.label,
+           "command": " ".join(str(a) for a in provider.argv),
+           "note": provider.note, "ok": False, "stage": "spawn"}
+    if not provider.argv or not provider.argv[0]:
+        out["err"] = "binary not found"
+        out["sec"] = round(time.time() - t0, 2)
+        return out
+    try:
+        acp = AcpClient(provider.argv, provider.env, cwd)
+    except Exception as e:
+        out["err"] = f"spawn failed: {e}"
+        out["sec"] = round(time.time() - t0, 2)
+        return out
+    try:
+        out["stage"] = "initialize"
+        r = acp.call("initialize", {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": False, "writeTextFile": False},
+                "terminal": False},
+            "clientInfo": {"name": "console-acp-client", "version": "1.0"}},
+            30)
+        if not r or "error" in r:
+            out["err"] = _err_of(r)
+            return out
+        res = r.get("result") or {}
+        out["agent"] = res.get("agentInfo") or {}
+        out["protocolVersion"] = res.get("protocolVersion")
+        auth_methods = res.get("authMethods") or []
+        out["authMethods"] = [a.get("id") for a in auth_methods
+                              if isinstance(a, dict)]
+
+        out["stage"] = "session/new"
+        r = acp.call("session/new",
+                     {"cwd": cwd or str(HERE), "mcpServers": []}, 60)
+        if (not r or "error" in r) and auth_methods:
+            # 有些家 (如 Gemini) 先 authenticate 才给建会话; 挑最像
+            # 已有登录态/API Key 的方法试一次, 再重试 session/new。
+            pref = next((a for a in auth_methods if isinstance(a, dict) and
+                         any(k in str(a.get("id", "")).lower()
+                             for k in ("api-key", "api_key", "login",
+                                       "oauth", "env"))),
+                        auth_methods[0])
+            out["stage"] = "authenticate"
+            out["authMethodTried"] = pref.get("id")
+            ra = acp.call("authenticate", {"methodId": pref.get("id")}, 30)
+            if ra and "error" not in ra:
+                out["stage"] = "session/new"
+                r = acp.call("session/new",
+                             {"cwd": cwd or str(HERE), "mcpServers": []}, 60)
+            else:
+                out["err"] = f"authenticate: {_err_of(ra)}"
+                return out
+        if not r or "error" in r:
+            out["err"] = _err_of(r)
+            return out
+        res = r.get("result") or {}
+        sid = res.get("sessionId")
+        if not sid:
+            out["err"] = "session/new returned no sessionId"
+            return out
+        out["sessionId"] = sid
+        opts = {o.get("id"): o for o in res.get("configOptions") or []
+                if isinstance(o, dict)}
+        model_opt = opts.get("model")
+        out["defaultModel"] = (model_opt or {}).get("currentValue")
+        out["configOptionIds"] = sorted(k for k in opts if k)
+
+        target = choose_model(provider, model_opt)
+        out["currentModel"] = out["defaultModel"]
+        if target and target != out["defaultModel"]:
+            out["stage"] = "session/set_config_option"
+            r = acp.call("session/set_config_option",
+                         {"sessionId": sid, "configId": "model",
+                          "value": target}, 30)
+            if not r or "error" in r:
+                out["err"] = _err_of(r)
+                if provider.strict_free_model:
+                    return out  # 切不成免费绝不发 prompt, 防烧订阅
+                out["modelSwitchErr"] = out.pop("err")
+            else:
+                new_opts = {o.get("id"): o for o in
+                            (r.get("result") or {}).get("configOptions") or []
+                            if isinstance(o, dict)}
+                out["currentModel"] = (new_opts.get("model") or {}).get(
+                    "currentValue", target)
+                if provider.strict_free_model and \
+                        out["currentModel"] != provider.strict_free_model:
+                    out["err"] = (f"free model switch not confirmed: "
+                                  f"{out['currentModel']}")
+                    return out
+        elif provider.strict_free_model and \
+                out["defaultModel"] != provider.strict_free_model and \
+                not model_opt:
+            out["err"] = "no model configOption, cannot guarantee free model"
+            return out
+
+        if not do_prompt:
+            out["stage"] = "done-no-prompt"
+            out["ok"] = True
+            return out
+
+        out["stage"] = "session/prompt"
+        r = acp.call("session/prompt", {"sessionId": sid, "prompt": [
+            {"type": "text", "text": PROMPT_TEXT}]}, timeout)
+        out["updateKinds"] = acp.updates
+        out["streamedText"] = "".join(acp.text_parts)[:500]
+        out["permissionRequests"] = acp.permission_requests
+        if not r or "error" in r:
+            out["err"] = _err_of(r)
+            return out
+        out["stopReason"] = (r.get("result") or {}).get("stopReason")
+        out["stage"] = "done"
+        out["ok"] = bool(out["streamedText"].strip())
+        if not out["ok"]:
+            out["err"] = "prompt returned but no streamed text"
+        return out
+    finally:
+        out["sec"] = round(time.time() - t0, 2)
+        if acp.stderr_tail and not out.get("ok"):
+            out["stderrTail"] = acp.stderr_tail[-4:]
+        acp.close()
+
+
+def run_all(only=None, do_prompt=True, timeout=120):
+    results = []
+    for p in providers():
+        if only and p.name not in only:
+            continue
+        print(f"[acp] probing {p.name} ...", file=sys.stderr, flush=True)
+        r = probe(p, do_prompt=do_prompt, timeout=timeout)
+        print(f"[acp] {p.name}: ok={r['ok']} stage={r['stage']} "
+              f"sec={r['sec']} err={r.get('err', '')}", file=sys.stderr,
+              flush=True)
+        results.append(r)
+    return {
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "summary": {"total": len(results),
+                    "ok": sum(1 for r in results if r["ok"]),
+                    "okProviders": [r["provider"] for r in results if r["ok"]],
+                    "failedProviders": [r["provider"] for r in results
+                                        if not r["ok"]]},
+        "providers": results,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="",
+                    help="逗号分隔 provider 名, 缺省六家全探")
+    ap.add_argument("--no-prompt", action="store_true",
+                    help="只探到 session/new + 切模型, 不发 prompt")
+    ap.add_argument("--timeout", type=int, default=120,
+                    help="单家 prompt 超时秒")
+    ap.add_argument("--out", default=str(HERE / "acp-live.json"))
+    a = ap.parse_args()
+    only = {s.strip() for s in a.only.split(",") if s.strip()} or None
+    report = run_all(only=only, do_prompt=not a.no_prompt, timeout=a.timeout)
+    if only and Path(a.out).exists():
+        try:
+            old = {r["provider"]: r for r in
+                   json.loads(Path(a.out).read_text()).get("providers", [])}
+            old.update({r["provider"]: r for r in report["providers"]})
+            order = [p.name for p in providers()]
+            merged = [old[n] for n in order if n in old]
+            report["providers"] = merged
+            report["summary"] = {
+                "total": len(merged),
+                "ok": sum(1 for r in merged if r["ok"]),
+                "okProviders": [r["provider"] for r in merged if r["ok"]],
+                "failedProviders": [r["provider"] for r in merged
+                                    if not r["ok"]]}
+        except Exception:
+            pass
+    Path(a.out).write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    return 0 if report["summary"]["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

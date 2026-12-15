@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""费用金额口径层 (2026-12-15 用户令补齐): 配置驱动,估算明标,待填不编。
+"""费用金额口径层 (2026-12-15 负责人令补齐): 配置驱动,估算明标,待填不编。
 
-口径见数据目录 cost_config.json (可改,带生效日期; 仓内只有
-cost_config.example.json 示例骨架, 真实月费/实价自己填, 不进公开仓):
+口径见 cost_config.json (可改,带生效日期):
   subscription  月费摊销到 token: amount=monthlyFee*tokens/allocationPeriodTokens
                 (allocationPeriodTokens 未填=账本期该渠道 token,即整月费摊账本期)
   metered       按量实价分型: sum(typeTokens*ratesPer1M/1e6); 缺实价=null 待填
@@ -20,7 +19,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 sys.path.insert(0, str(HERE))
 import cost_ledger  # noqa: E402
 
@@ -32,12 +30,7 @@ def now_iso():
 
 
 def load_config(path=None):
-    if path:
-        p = Path(path)
-    elif (DATA / "cost_config.json").exists():
-        p = DATA / "cost_config.json"
-    else:  # 无真实配置时用示例骨架 (金额全待填, 不编)
-        p = HERE / "cost_config.example.json"
+    p = Path(path) if path else HERE / "cost_config.json"
     return json.loads(p.read_text(encoding="utf-8")), p
 
 
@@ -78,12 +71,12 @@ def _list_price_estimate(rows_tokens_by_model, price_map):
             "note": "price_map.json 牌价骨架估算,待核对;不是实付,不进金额合计"}
 
 
-def summary(base=None, config_path=None):
-    base = Path(base) if base else DATA
-    cfg, cfg_path = load_config(config_path or (base / "cost_config.json"
-                                 if (base / "cost_config.json").exists() else None))
+def summary(base=HERE, config_path=None, ledger_path=None):
+    base = Path(base)
+    cfg, cfg_path = load_config(config_path or base / "cost_config.json")
     channels_cfg = cfg.get("channels") or []
-    rows, bad = cost_ledger.read_ledger(base / "cost-ledger.jsonl")
+    rows, bad = cost_ledger.read_ledger(
+        Path(ledger_path) if ledger_path else base / "cost-ledger.jsonl")
     counted = [r for r in rows if r.get("countInTotals")]
 
     agg = {}
@@ -130,13 +123,10 @@ def summary(base=None, config_path=None):
                 agg[ch["id"]]["credits"] += float(credits)
                 agg[ch["id"]]["creditsSessions"] += 1
 
-    price_map = {}
-    for cand in (base / "price_map.json", HERE / "price_map.json"):
-        try:
-            price_map = json.loads(cand.read_text(encoding="utf-8"))
-            break
-        except Exception:
-            pass
+    try:
+        price_map = json.loads((base / "price_map.json").read_text(encoding="utf-8"))
+    except Exception:
+        price_map = {}
 
     out_channels, totals, unknown_channels = [], defaultdict(float), []
     amount_layer_total = unmatched["tokens"]["total"]
@@ -212,7 +202,7 @@ def summary(base=None, config_path=None):
     return {
         "schema": "amount-account/v1",
         "generatedAt": now_iso(),
-        "configFile": cfg_path.name,
+        "configFile": str(cfg_path),
         "effectiveFrom": cfg.get("effectiveFrom"),
         "basis": cfg.get("basis"),
         "amortization": cfg.get("amortization"),

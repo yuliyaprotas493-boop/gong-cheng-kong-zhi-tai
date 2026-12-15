@@ -1,0 +1,26 @@
+{
+  "_note": "示例结构，非真实探活记录。真跑 python3 backend/orca/acp_client.py 生成 acp-live.json（不进公开仓）。",
+  "generatedAt": "2026-01-01T00:00:00+00:00",
+  "summary": {"total": 6, "ok": 5, "okProviders": ["opencode", "gemini", "qoder-cn", "mcode", "codex"], "failedProviders": ["claude"]},
+  "providers": [
+    {
+      "provider": "opencode", "label": "OpenCode", "command": "opencode acp",
+      "note": "示例", "ok": true, "stage": "done",
+      "agent": {"name": "example-agent", "version": "0.0.0"},
+      "protocolVersion": 1, "authMethods": ["example-login"],
+      "sessionId": "example-session", "defaultModel": "example/free-model",
+      "configOptionIds": ["model"], "currentModel": "example/free-model",
+      "updateKinds": ["agent_message_chunk"], "streamedText": "ok",
+      "permissionRequests": 0, "stopReason": "end_turn", "sec": 1.0
+    },
+    {
+      "provider": "claude", "label": "Claude Code", "command": "claude-agent-acp",
+      "note": "示例：通道通、卡登录时形状", "ok": false, "stage": "session/prompt",
+      "agent": {"name": "example-adapter", "version": "0.0.0"},
+      "protocolVersion": 1, "authMethods": [], "sessionId": "example-session",
+      "defaultModel": "default", "configOptionIds": ["model"], "currentModel": "haiku",
+      "updateKinds": [], "streamedText": "", "permissionRequests": 0,
+      "err": "-32000: Authentication required", "sec": 1.0
+    }
+  ]
+}

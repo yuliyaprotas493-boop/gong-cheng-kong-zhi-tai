@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""任务树状态机 (2026-12-15 落地): 借 BullMQ 机制 (MIT), 不引 Redis。
+
+借的是机制不是代码 (全部从零写, 纯标准库, 单 JSON 文件原子落盘):
+  BullMQ  waiting/active/paused/completed/failed/cancelled 状态集,
+          优先级队列 (数值大先跑, 同级 FIFO), 插队=抬优先级,
+          父任务等子任务 (BullMQ flow 的 waiting-children, 这里并入
+          waiting + waiting_reason="children" 明标, 不另造状态),
+          失败重试 + 指数退避 delay, 暂停/取消整枝。
+  DBOS    崩溃续跑去重思想: 幂等键 (idempotency_key) 重复提交只回
+          已有任务不新建; 步骤检查点 record_step 落盘, 续跑时
+          has_step 命中就跳过已做完的副作用; active 任务带租约
+          (lease_token + heartbeat), 崩溃后 recover() 把租约过期
+          的 active 放回 waiting 重跑, 旧 worker 拿旧租约令牌
+          complete/fail 会被 fencing 拒绝, 不会双写终态。
+
+与 channel_tasks.py 对接: ChannelTaskBridge 把频道任务树镜像进本
+状态机 (queued->waiting/queue, running->active, waiting->waiting/
+children, 其余同名), 优先级/租约/检查点只存本机侧车, 不改
+channel_tasks 的存储与接口 (其 39 测试不受影响)。桥的写操作先调
+channel_tasks (审批/子任务阻塞等规则以它为准), 成功后再镜像状态,
+失败则两边都不动。
+
+时钟可注入 (now_fn 返回 epoch 秒), 便于真测退避与租约过期。
+用法: task_state_machine.py [--db task-state.json] list|next|recover
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+STATES = ("waiting", "active", "paused", "completed", "failed", "cancelled")
+TERMINAL = frozenset({"completed", "cancelled"})
+# waiting 的三种等法: queue=排队等调度, children=父等子, external=等外部事件
+WAITING_REASONS = ("queue", "children", "external")
+
+TRANSITIONS = {
+    "waiting": frozenset({"active", "paused", "cancelled", "failed"}),
+    "active": frozenset({"waiting", "paused", "completed", "failed",
+                         "cancelled"}),
+    "paused": frozenset({"waiting", "cancelled", "failed"}),
+    "failed": frozenset({"waiting", "cancelled"}),
+    "completed": frozenset(),
+    "cancelled": frozenset(),
+}
+
+# channel_tasks 状态 -> (本机状态, waiting_reason)
+FROM_CHANNEL = {
+    "queued": ("waiting", "queue"),
+    "running": ("active", None),
+    "waiting": ("waiting", "children"),
+    "paused": ("paused", None),
+    "failed": ("failed", None),
+    "completed": ("completed", None),
+    "cancelled": ("cancelled", None),
+}
+TO_CHANNEL = {
+    "waiting": "queued", "active": "running", "paused": "paused",
+    "completed": "completed", "failed": "failed", "cancelled": "cancelled",
+}
+
+
+class TaskStateError(Exception):
+    pass
+
+
+class NotFoundError(TaskStateError):
+    pass
+
+
+class InvalidTransitionError(TaskStateError):
+    pass
+
+
+class BlockedError(TaskStateError):
+    pass
+
+
+class ConflictError(TaskStateError):
+    """幂等键/id 冲突, 或租约 fencing 拒绝。"""
+
+
+class StoreCorruptError(TaskStateError):
+    pass
+
+
+class TaskStateMachine:
+    """单文件 JSON 状态机。path=None 为纯内存 (测试用)。"""
+
+    def __init__(self, path=None, now_fn=None, lease_sec=120):
+        self.path = Path(path) if path else None
+        self._now = now_fn or time.time
+        self.lease_sec = lease_sec
+        self._lock = threading.RLock()
+        self._data = {"schema_version": SCHEMA_VERSION, "seq": 0, "tasks": {}}
+        if self.path is not None and self.path.exists():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise StoreCorruptError(f"cannot load {self.path}: {exc}") from exc
+            if not isinstance(data, dict) \
+                    or data.get("schema_version") != SCHEMA_VERSION \
+                    or not isinstance(data.get("tasks"), dict):
+                raise StoreCorruptError(f"unsupported store format in {self.path}")
+            self._data = data
+
+    # -- persistence ---------------------------------------------------
+    def save(self):
+        if self.path is None:
+            return
+        with self._lock:
+            payload = json.dumps(self._data, ensure_ascii=False, indent=1)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(self.path.parent),
+                                       prefix=self.path.name + ".",
+                                       suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            try:
+                dfd = os.open(str(self.path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+
+    # -- helpers ---------------------------------------------------------
+    def _ref(self, task_id):
+        task = self._data["tasks"].get(task_id)
+        if task is None:
+            raise NotFoundError(f"no such task: {task_id}")
+        return task
+
+    def get(self, task_id):
+        return json.loads(json.dumps(self._ref(task_id)))
+
+    def list_tasks(self, state=None, owner=None, parent_id="__any__"):
+        out = []
+        for t in sorted(self._data["tasks"].values(), key=lambda x: x["seq"]):
+            if state is not None and t["state"] != state:
+                continue
+            if owner is not None and t.get("owner") != owner:
+                continue
+            if parent_id != "__any__" and t.get("parent_id") != parent_id:
+                continue
+            out.append(json.loads(json.dumps(t)))
+        return out
+
+    def children_of(self, task_id):
+        self._ref(task_id)
+        return self.list_tasks(parent_id=task_id)
+
+    def branch_of(self, task_id):
+        """任务 + 全部后代 (父在前), 内部引用。"""
+        branch, queue = [], [self._ref(task_id)]
+        while queue:
+            node = queue.pop(0)
+            branch.append(node)
+            queue.extend(t for t in sorted(self._data["tasks"].values(),
+                                           key=lambda x: x["seq"])
+                         if t.get("parent_id") == node["id"])
+        return branch
+
+    def _event(self, task, kind, detail=""):
+        task["history"].append({"at": self._now(), "kind": kind,
+                                "detail": detail})
+        task["updated_at"] = self._now()
+        task["revision"] += 1
+
+    def _transition(self, task, new_state, reason=None, detail=""):
+        if new_state != task["state"] \
+                and new_state not in TRANSITIONS[task["state"]]:
+            raise InvalidTransitionError(
+                f"task {task['id']}: {task['state']} -> {new_state} "
+                f"is not allowed")
+        task["state"] = new_state
+        task["waiting_reason"] = reason if new_state == "waiting" else None
+        if new_state != "active":
+            task["lease_token"] = None
+            task["worker"] = None
+        self._event(task, f"state:{new_state}", detail)
+
+    def _open_children(self, task_id):
+        return [t for t in self._data["tasks"].values()
+                if t.get("parent_id") == task_id and t["state"] not in TERMINAL]
+
+    def _check_lease(self, task, lease_token):
+        if lease_token is not None and task.get("lease_token") != lease_token:
+            raise ConflictError(
+                f"task {task['id']}: stale lease token (fencing); "
+                f"the task was recovered/re-claimed by someone else")
+
+    # -- create / delegate ----------------------------------------------
+    def add_task(self, title, owner=None, parent_id=None, priority=0,
+                 task_id=None, idempotency_key=None, payload=None,
+                 max_attempts=1):
+        """新建 waiting(queue) 任务。
+
+        去重: idempotency_key 已存在 -> 原样返回已有任务 (deduplicated
+        标在返回副本上), 不新建、不改优先级。同 task_id 不同幂等键
+        -> ConflictError。有 parent_id 时父任务进 waiting(children)。
+        """
+        with self._lock:
+            if not isinstance(title, str) or not title.strip():
+                raise TaskStateError("title must be non-empty")
+            if idempotency_key is not None:
+                for t in self._data["tasks"].values():
+                    if t.get("idempotency_key") == idempotency_key:
+                        out = self.get(t["id"])
+                        out["deduplicated"] = True
+                        return out
+            parent = self._ref(parent_id) if parent_id else None
+            if parent is not None and parent["state"] in TERMINAL:
+                raise InvalidTransitionError(
+                    f"parent {parent_id} is {parent['state']}; cannot delegate")
+            if task_id is not None and task_id in self._data["tasks"]:
+                raise ConflictError(f"task already exists: {task_id}")
+            self._data["seq"] += 1
+            tid = task_id or f"ts-{self._data['seq']:04d}"
+            now = self._now()
+            task = {
+                "id": tid, "title": title.strip(), "owner": owner,
+                "parent_id": parent_id,
+                "root_id": parent["root_id"] if parent else tid,
+                "state": "waiting", "waiting_reason": "queue",
+                "priority": int(priority), "seq": self._data["seq"],
+                "attempts": 0, "max_attempts": max(1, int(max_attempts)),
+                "delay_until": None, "worker": None, "lease_token": None,
+                "heartbeat_at": None, "idempotency_key": idempotency_key,
+                "payload": payload, "result": None, "error": None,
+                "steps": {}, "revision": 1,
+                "created_at": now, "updated_at": now,
+                "history": [{"at": now, "kind": "created", "detail": ""}],
+            }
+            self._data["tasks"][tid] = task
+            if parent is not None and parent["state"] in ("active", "waiting"):
+                # 父等子: 不管父在跑还是排队, 有未完子任务就先等子
+                if not (parent["state"] == "waiting"
+                        and parent["waiting_reason"] == "children"):
+                    self._transition(parent, "waiting", "children",
+                                     f"delegated {tid}")
+            self.save()
+            return self.get(tid)
+
+    def delegate(self, parent_id, title, **kw):
+        return self.add_task(title, parent_id=parent_id, **kw)
+
+    # -- priority / scheduling -------------------------------------------
+    def set_priority(self, task_id, priority):
+        with self._lock:
+            task = self._ref(task_id)
+            if task["state"] in TERMINAL:
+                raise InvalidTransitionError(f"task {task_id} is {task['state']}")
+            task["priority"] = int(priority)
+            self._event(task, "priority", str(priority))
+            self.save()
+            return self.get(task_id)
+
+    def expedite(self, task_id):
+        """插队: 优先级抬到当前所有排队任务之上。"""
+        with self._lock:
+            task = self._ref(task_id)
+            if task["state"] != "waiting" or task["waiting_reason"] != "queue":
+                raise InvalidTransitionError(
+                    f"task {task_id} is {task['state']}/"
+                    f"{task['waiting_reason']}; only queued tasks can jump")
+            top = max([t["priority"] for t in self._data["tasks"].values()
+                       if t["state"] == "waiting"
+                       and t["waiting_reason"] == "queue"] or [0])
+            return self.set_priority(task_id, top + 1)
+
+    def ready_queue(self, owner=None):
+        """可调度队列: waiting(queue) 且退避到期, 优先级降序、同级 FIFO。"""
+        now = self._now()
+        ready = [t for t in self._data["tasks"].values()
+                 if t["state"] == "waiting" and t["waiting_reason"] == "queue"
+                 and (t["delay_until"] is None or t["delay_until"] <= now)
+                 and (owner is None or t.get("owner") == owner)]
+        ready.sort(key=lambda t: (-t["priority"], t["seq"]))
+        return [json.loads(json.dumps(t)) for t in ready]
+
+    def claim_next(self, worker, owner=None):
+        """领下一个任务 -> active + 租约令牌。无可领返回 None。"""
+        with self._lock:
+            ready = self.ready_queue(owner=owner)
+            if not ready:
+                return None
+            task = self._ref(ready[0]["id"])
+            task["attempts"] += 1
+            task["delay_until"] = None
+            task["worker"] = worker
+            task["lease_token"] = uuid.uuid4().hex
+            task["heartbeat_at"] = self._now()
+            self._transition(task, "active", detail=f"claimed by {worker}")
+            self.save()
+            return self.get(task["id"])
+
+    def heartbeat(self, task_id, lease_token):
+        with self._lock:
+            task = self._ref(task_id)
+            self._check_lease(task, lease_token)
+            if task["state"] != "active":
+                raise InvalidTransitionError(f"task {task_id} is {task['state']}")
+            task["heartbeat_at"] = self._now()
+            self.save()
+            return self.get(task_id)
+
+    # -- lifecycle ---------------------------------------------------------
+    def pause(self, task_id, branch=False):
+        with self._lock:
+            nodes = self.branch_of(task_id) if branch else [self._ref(task_id)]
+            paused = []
+            for node in nodes:
+                if node["state"] in ("waiting", "active"):
+                    self._transition(node, "paused", detail="pause")
+                    paused.append(node["id"])
+            if not paused and not branch:
+                raise InvalidTransitionError(
+                    f"task {task_id} is {nodes[0]['state']}; cannot pause")
+            self.save()
+            return [self.get(i) for i in paused]
+
+    def resume(self, task_id, branch=False):
+        """paused/failed -> waiting; 有未完子任务的回 waiting(children)。"""
+        with self._lock:
+            nodes = self.branch_of(task_id) if branch else [self._ref(task_id)]
+            resumed = []
+            for node in reversed(nodes):  # 子先, 父后看子状态
+                if node["state"] in ("paused", "failed"):
+                    reason = "children" if self._open_children(node["id"]) \
+                        else "queue"
+                    node["error"] = None
+                    node["delay_until"] = None
+                    self._transition(node, "waiting", reason, "resume")
+                    resumed.append(node["id"])
+            if not resumed and not branch:
+                raise InvalidTransitionError(
+                    f"task {task_id} is {nodes[0]['state']}; cannot resume")
+            self.save()
+            return [self.get(i) for i in resumed]
+
+    def cancel(self, task_id):
+        """取消整枝 (终态节点不动); 取消子任务可能唤醒等子的父。"""
+        with self._lock:
+            root = self._ref(task_id)
+            if root["state"] in TERMINAL:
+                raise InvalidTransitionError(
+                    f"task {task_id} is already {root['state']}")
+            cancelled = []
+            for node in self.branch_of(task_id):
+                if node["state"] in TERMINAL:
+                    continue
+                self._transition(node, "cancelled", detail="cancel branch")
+                cancelled.append(node["id"])
+            self._after_child_terminal(root)
+            self.save()
+            return [self.get(i) for i in cancelled]
+
+    def wait_external(self, task_id, lease_token=None):
+        with self._lock:
+            task = self._ref(task_id)
+            self._check_lease(task, lease_token)
+            self._transition(task, "waiting", "external", "wait external")
+            self.save()
+            return self.get(task_id)
+
+    def complete(self, task_id, result=None, lease_token=None):
+        with self._lock:
+            task = self._ref(task_id)
+            self._check_lease(task, lease_token)
+            if self._open_children(task_id):
+                raise BlockedError(
+                    f"task {task_id} still has open subtasks; parent waits")
+            if task["state"] != "active":
+                raise InvalidTransitionError(
+                    f"task {task_id} is {task['state']}; only active completes")
+            task["result"] = result
+            task["error"] = None
+            self._transition(task, "completed", detail="complete")
+            self._after_child_terminal(task)
+            self.save()
+            return self.get(task_id)
+
+    def fail(self, task_id, error, lease_token=None, retryable=False,
+             backoff_base_sec=5):
+        """active -> failed; retryable 且 attempts<max_attempts 时按
+        指数退避回 waiting(queue) (delay_until 到期前不可领)。"""
+        with self._lock:
+            task = self._ref(task_id)
+            self._check_lease(task, lease_token)
+            if not isinstance(error, str) or not error.strip():
+                raise TaskStateError("fail() requires an error message")
+            if self._open_children(task_id):
+                raise BlockedError(
+                    f"task {task_id} still has open subtasks; cancel branch")
+            if task["state"] not in ("active", "waiting", "paused"):
+                raise InvalidTransitionError(
+                    f"task {task_id} is {task['state']}; cannot fail")
+            task["error"] = error.strip()
+            if retryable and task["attempts"] < task["max_attempts"]:
+                delay = backoff_base_sec * (2 ** max(0, task["attempts"] - 1))
+                task["delay_until"] = self._now() + delay
+                self._transition(task, "waiting", "queue",
+                                 f"retry in {delay}s: {error.strip()[:80]}")
+            else:
+                self._transition(task, "failed", detail=error.strip()[:120])
+                self._after_child_terminal(task)
+            self.save()
+            return self.get(task_id)
+
+    def _after_child_terminal(self, child):
+        """子终态后: 父在等子且无未完子 -> 全成/取消则父回队列;
+        有子 failed 则父继续等 (blocked, 与 channel_tasks 同口径),
+        等人 resume 子或 cancel 整枝。"""
+        parent_id = child.get("parent_id")
+        if not parent_id:
+            return
+        parent = self._data["tasks"].get(parent_id)
+        if parent is None or parent["state"] != "waiting" \
+                or parent["waiting_reason"] != "children":
+            return
+        if self._open_children(parent_id):
+            return
+        siblings = [t for t in self._data["tasks"].values()
+                    if t.get("parent_id") == parent_id]
+        if any(t["state"] == "failed" for t in siblings):
+            self._event(parent, "blocked", "a subtask failed")
+            return
+        self._transition(parent, "waiting", "queue",
+                         "all subtasks done; parent ready")
+
+    # -- DBOS 式检查点去重 -------------------------------------------------
+    def record_step(self, task_id, step_key, result=None):
+        """记一步已完成 (落盘)。重复记同一步返回已有结果不覆盖。"""
+        with self._lock:
+            task = self._ref(task_id)
+            if step_key in task["steps"]:
+                return {"step": step_key, "result": task["steps"][step_key]["result"],
+                        "deduplicated": True}
+            task["steps"][step_key] = {"result": result, "at": self._now()}
+            self._event(task, f"step:{step_key}")
+            self.save()
+            return {"step": step_key, "result": result, "deduplicated": False}
+
+    def has_step(self, task_id, step_key):
+        return step_key in self._ref(task_id)["steps"]
+
+    def get_step(self, task_id, step_key):
+        step = self._ref(task_id)["steps"].get(step_key)
+        return None if step is None else step["result"]
+
+    # -- 崩溃续跑 ------------------------------------------------------------
+    def recover(self, stale_after_sec=None):
+        """租约过期 (heartbeat 超时) 的 active 放回 waiting(queue) 重跑;
+        attempts/steps 保留, 续跑靠检查点去重。未过期 active 不动
+        (可能真有人在跑)。返回被回收的任务 id 列表。"""
+        with self._lock:
+            stale = self.lease_sec if stale_after_sec is None else stale_after_sec
+            now = self._now()
+            recovered = []
+            for task in self._data["tasks"].values():
+                if task["state"] != "active":
+                    continue
+                hb = task.get("heartbeat_at") or task["updated_at"]
+                if now - hb > stale:
+                    task["delay_until"] = None
+                    self._transition(task, "waiting", "queue",
+                                     "recovered: lease expired after crash")
+                    recovered.append(task["id"])
+            if recovered:
+                self.save()
+            return recovered
+
+    def counts(self):
+        out = {s: 0 for s in STATES}
+        for t in self._data["tasks"].values():
+            out[t["state"]] += 1
+        out["waiting_children"] = sum(
+            1 for t in self._data["tasks"].values()
+            if t["state"] == "waiting" and t["waiting_reason"] == "children")
+        out["ready"] = len(self.ready_queue())
+        return out
+
+
+class ChannelTaskBridge:
+    """channel_tasks <-> TaskStateMachine 桥。channel 是任务树/审批的
+    权威, 状态机是调度侧车 (优先级/租约/检查点)。不改 channel_tasks。"""
+
+    def __init__(self, channel_store, machine):
+        self.channel = channel_store
+        self.machine = machine
+
+    def import_channel_tasks(self):
+        """把频道任务镜像进状态机 (幂等: 重复导入只同步状态不新建,
+        不复活终态以外的本地调度字段 priority/steps)。"""
+        created, synced = [], []
+        tasks = self.channel.list_tasks()
+        # 父在前, 保证 parent_id 引用已存在
+        tasks.sort(key=lambda t: (t["parent"] is not None, t["created_at"], t["id"]))
+        for ct in tasks:
+            state, reason = FROM_CHANNEL[ct["state"]]
+            existing = self.machine._data["tasks"].get(ct["id"])
+            if existing is None:
+                # 直接建镜像行, 不走 add_task 的父等子副作用 (状态以频道为准)
+                m = self.machine
+                with m._lock:
+                    m._data["seq"] += 1
+                    now = m._now()
+                    m._data["tasks"][ct["id"]] = {
+                        "id": ct["id"], "title": ct["instruction"],
+                        "owner": ct["owner"], "parent_id": ct["parent"],
+                        "root_id": ct["root"], "state": state,
+                        "waiting_reason": reason, "priority": 0,
+                        "seq": m._data["seq"], "attempts": 0, "max_attempts": 1,
+                        "delay_until": None, "worker": None,
+                        "lease_token": None, "heartbeat_at": None,
+                        "idempotency_key": f"channel:{ct['id']}",
+                        "payload": {"channel_id": ct["channel_id"]},
+                        "result": ct.get("result"), "error": ct.get("error"),
+                        "steps": {}, "revision": 1,
+                        "created_at": now, "updated_at": now,
+                        "history": [{"at": now, "kind": "imported",
+                                     "detail": ct["state"]}],
+                    }
+                created.append(ct["id"])
+            elif existing["state"] != state \
+                    or existing["waiting_reason"] != reason:
+                with self.machine._lock:
+                    existing["state"] = state
+                    existing["waiting_reason"] = reason
+                    existing["owner"] = ct["owner"]
+                    self.machine._event(existing, "synced", ct["state"])
+                synced.append(ct["id"])
+        self.machine.save()
+        return {"created": created, "synced": synced,
+                "total": len(tasks)}
+
+    def _mirror(self, task_id):
+        ct = self.channel.get_task(task_id)
+        state, reason = FROM_CHANNEL[ct["state"]]
+        m = self.machine
+        with m._lock:
+            node = m._ref(task_id)
+            node["state"], node["waiting_reason"] = state, reason
+            node["owner"] = ct["owner"]
+            node["result"], node["error"] = ct.get("result"), ct.get("error")
+            if state != "active":
+                node["lease_token"] = node["worker"] = None
+            m._event(node, "mirrored", ct["state"])
+            m.save()
+        return m.get(task_id)
+
+    def claim_next(self, worker, owner=None):
+        """按优先级领任务: 先在状态机挑, 再 channel.start, 成功才 active。
+        channel 拒绝 (如已被暂停) 则同步状态后挑下一个, 不硬领。"""
+        for _ in range(100):
+            ready = self.machine.ready_queue(owner=owner)
+            if not ready:
+                return None
+            task_id = ready[0]["id"]
+            try:
+                self.channel.start(task_id)
+            except Exception:
+                self._mirror(task_id)  # 以频道为准修正镜像, 再挑下一个
+                if self.machine.get(task_id)["state"] == "waiting" \
+                        and self.machine.get(task_id)["waiting_reason"] == "queue":
+                    raise  # 镜像说可领但频道拒绝且状态没变: 真冲突, 抛出
+                continue
+            claimed = self.machine.claim_next(worker, owner=owner)
+            assert claimed is not None and claimed["id"] == task_id
+            return claimed
+        return None
+
+    def complete(self, task_id, result=None, lease_token=None):
+        self.machine._check_lease(self.machine._ref(task_id), lease_token)
+        self.channel.complete(task_id, result=result)
+        out = self._mirror(task_id)
+        self._mirror_parent(task_id)
+        return out
+
+    def fail(self, task_id, error, lease_token=None):
+        self.machine._check_lease(self.machine._ref(task_id), lease_token)
+        self.channel.fail(task_id, error)
+        out = self._mirror(task_id)
+        self._mirror_parent(task_id)
+        return out
+
+    def pause(self, task_id):
+        self.channel.pause(task_id)
+        return self._mirror(task_id)
+
+    def resume(self, task_id):
+        resumed = self.channel.resume(task_id)
+        for node in self.channel.branch_of(task_id):
+            if node["id"] in self.machine._data["tasks"]:
+                self._mirror(node["id"])
+        return resumed
+
+    def cancel(self, task_id):
+        cancelled = self.channel.cancel(task_id)
+        for node in cancelled:
+            if node["id"] in self.machine._data["tasks"]:
+                self._mirror(node["id"])
+        self._mirror_parent(task_id)
+        return cancelled
+
+    def _mirror_parent(self, task_id):
+        parent = self.channel.get_task(task_id).get("parent")
+        if parent and parent in self.machine._data["tasks"]:
+            self._mirror(parent)
+
+    def expedite(self, task_id):
+        return self.machine.expedite(task_id)
+
+    def set_priority(self, task_id, priority):
+        return self.machine.set_priority(task_id, priority)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="任务树状态机 (BullMQ 机制, 无 Redis)")
+    ap.add_argument("--db", default="task-state.json")
+    ap.add_argument("command", choices=["list", "next", "recover", "counts"])
+    a = ap.parse_args(argv)
+    machine = TaskStateMachine(a.db)
+    if a.command == "list":
+        out = machine.list_tasks()
+    elif a.command == "next":
+        ready = machine.ready_queue()
+        out = ready[0] if ready else None
+    elif a.command == "recover":
+        out = {"recovered": machine.recover()}
+    else:
+        out = machine.counts()
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
