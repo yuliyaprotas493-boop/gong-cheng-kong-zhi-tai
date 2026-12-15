@@ -34,6 +34,13 @@
 - `install_hooks.py`：追加 hook 到各 Agent 配置，默认 dry-run，`--apply` 才真改
   （改全局配置须用户点头，先备份、幂等）。
 - `test_hook_closed_loop.py`：模拟 payload 审批全闭环实测，不装全局 hook。
+- `realtime_search.py [--dir PATH] [--out PATH] [--events N] [--stdout]`：
+  只读 realtime_watch 的账本（`sources.json`/`state.json`/`events.jsonl`/
+  `pending.json`/`realtime-watch.pid`）→ `realtime-search-live.json`
+  （schema `console-realtime-search/v1`）：每源最后查时间、状态、条目数、失败原因、
+  推送 hub，最近变化事件（含页面 diff），常驻进程真在跑与否按 `/proc/<pid>/cmdline` 判定。
+  状态目录由 `REALTIME_SEARCH_DIR` 指定（默认 `~/workspace/realtime-search`）。
+- `test_realtime_search.py`：读账本、状态分类、事件尾部、陈旧 pid 等 7 项单元测试。
 
 ### hud/ 额度与消息
 - `quota.py`：经连接器代理只读各厂家额度 → `hud/quota.json`。
@@ -126,6 +133,22 @@
  "approvals":[],"log":[]}
 ```
 
+`realtime-search-live.json`（realtime_watch 账本的只读摘要）
+```json
+{"schema":"console-realtime-search/v1","generatedAt":"2026-01-01T00:00:00Z",
+ "daemon":{"running":true,"pid":1234,"startedAt":"2026-01-01T00:00:00Z"},
+ "seq":2,"pending":0,
+ "counts":{"sources":1,"ok":1,"noChange":0,"errors":0,"newEntries":1,"pageChanges":0,"hubPushes":0},
+ "eventsTotal":2,"eventsShown":1,
+ "lastCheckedAt":"2026-01-01T00:00:00Z",
+ "sources":[{"name":"示例源","url":"https://example.com/feed","type":"feed","interval":600,
+   "status":"ok","lastCheckedAt":"2026-01-01T00:00:00Z","items":10,"fails":0,
+   "lastError":"","hub":"","stale":false}],
+ "events":[{"seq":2,"at":"2026-01-01T00:00:00Z","source":"示例源","kind":"new_entry",
+   "title":"示例新条目","link":"https://example.com/1","diff":""}],
+ "errors":[]}
+```
+
 `cost-live.json` 与账本 `cost-ledger.jsonl`（一行一笔）
 ```json
 {"generatedAt":"2026-01-01T00:00:00Z","byPerson":{"小明":{"costUsd":1.23}},"unknownCostUsd":0,"ledgerRows":1}
@@ -174,4 +197,9 @@
   飞书单向通知，凭据只走环境变量；未绑明标不假发，新卡只发一次去重在控制台侧。
 - `hud/quota.py`：7 家额度只读，凭证走连接器代理，未注册明标 pending 不编数。
 - 测试：`orca/test_amount_water.py`、`orca/test_acp_client.py`、
-  `channels/test_channel_tasks.py`、`collector/test_hook_closed_loop.py`。
+  `channels/test_channel_tasks.py`、`collector/test_hook_closed_loop.py`、
+  `collector/test_realtime_search.py`。
+- `collector/realtime_search.py`：读 realtime_watch 账本
+  （`REALTIME_SEARCH_DIR`）→ `realtime-search-live.json`，
+  前端「谁在干」摘要卡与「更多 → 实时搜查」面板上屏：搜查源、最后查时间、
+  变化事件（页面变化带 diff）、失败原因、常驻进程真假。

@@ -67,7 +67,7 @@ type Routes = ApiResponse<typeof api, "getRoutes">;
 type InboxData = ApiResponse<typeof api, "getInbox">;
 type InboxMessage = InboxData["messages"][number];
 
-type Panel = "events" | "memaudit" | "remote" | "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval" | "browser" | "acp" | "files";
+type Panel = "events" | "memaudit" | "remote" | "honors" | "vision" | "platforms" | "disputes" | "replay" | "budget" | "templates" | "daily" | "search" | "feishu" | "archlog" | "memory" | "skills" | "eval" | "browser" | "acp" | "files" | "realtime";
 type View =
   | { kind: "chat" }
   | { kind: "more" }
@@ -8540,6 +8540,374 @@ function MobileTasks({
   );
 }
 
+// ---------- 实时搜查（realtime_watch 状态） ----------
+// 数据来自后端 realtime_search.py 读 realtime_watch 的账本后写出的快照；
+// 「谁在干」放摘要卡，「更多 → 实时搜查」放全部源与变化事件。
+type RealtimeSource = {
+  name: string;
+  url: string;
+  type: string;
+  interval: number;
+  status: "ok" | "nochange" | "error" | "never" | string;
+  rawStatus?: string;
+  lastCheckedAt: string;
+  lastCheckedAgeSec: number | null;
+  items: number;
+  fails: number;
+  lastError: string;
+  hub: string;
+  nextCheckAt: string;
+  baseline: boolean;
+  stale: boolean;
+  latestEventAt: string;
+  latestEventTitle: string;
+};
+type RealtimeEvent = {
+  seq: number;
+  at: string;
+  source: string;
+  sourceUrl?: string;
+  kind: string;
+  title: string;
+  link: string;
+  updated: string;
+  summaryLen: number;
+  diff: string;
+};
+type RealtimeData = {
+  schema: string;
+  generatedAt: string;
+  stateDir?: string;
+  demo?: boolean;
+  wired?: boolean;
+  readError?: string;
+  daemon: { running: boolean; pid: number | null; startedAt?: string; logAgeSec?: number | null };
+  seq?: number;
+  pending?: number;
+  counts: {
+    sources: number;
+    ok: number;
+    noChange: number;
+    errors: number;
+    newEntries: number;
+    pageChanges: number;
+    hubPushes: number;
+  };
+  eventsTotal?: number;
+  eventsShown?: number;
+  lastCheckedAt?: string;
+  lastCheckedAgeSec?: number | null;
+  sources: RealtimeSource[];
+  events: RealtimeEvent[];
+  errors: { source: string; error: string }[];
+};
+const RT_STATUS: Record<string, { text: string; cls: string }> = {
+  ok: { text: "正常", cls: "bg-[var(--surface-alt)] text-[var(--green)]" },
+  nochange: { text: "没变化", cls: "bg-[var(--surface-alt)] text-[var(--dim)]" },
+  error: { text: "失败", cls: "bg-[var(--accent-soft)] text-[var(--red)]" },
+  never: { text: "还没查", cls: "bg-[var(--surface-alt)] text-[var(--faint)]" },
+};
+const RT_KIND: Record<string, string> = {
+  new_entry: "新条目",
+  page_changed: "页面变化",
+  hub_push: "推送到达",
+};
+const rtStatus = (s: string) => RT_STATUS[s] ?? RT_STATUS.never;
+const rtChecked = (iso: string, now: number) => {
+  const ms = parseTime(iso);
+  return ms === null ? "还没查过" : `${listTimeLabel(iso)} · ${ageText(Math.max(0, now - ms))}`;
+};
+
+function RealtimeSearchCard({
+  data,
+  now,
+  onOpen,
+}: {
+  data: RealtimeData | null;
+  now: number;
+  onOpen: () => void;
+}) {
+  if (!data) {
+    return (
+      <section aria-label="实时搜查" className="grp px-5 py-4">
+        <p className="text-[17px] font-bold leading-6 text-[var(--text)]">实时搜查</p>
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+          搜查源和变化事件还没读到，不编造。
+        </p>
+      </section>
+    );
+  }
+  const c = data.counts;
+  const recent = [...data.events].slice(-3).reverse();
+  return (
+    <section aria-label="实时搜查" className="grp px-5 py-4">
+      <div className="flex items-baseline gap-2">
+        <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">
+          实时搜查
+        </p>
+        <span
+          className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+            data.daemon.running
+              ? "bg-[var(--surface-alt)] text-[var(--green)]"
+              : "bg-[var(--accent-soft)] text-[var(--red)]"
+          }`}
+        >
+          {data.daemon.running ? "常驻在跑" : "常驻没在跑"}
+        </span>
+        {data.demo && (
+          <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[12px] font-medium text-[var(--amber)]">
+            示例
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
+        {c.sources} 个源 · 最后查 {rtChecked(data.lastCheckedAt ?? "", now)} ·{" "}
+        {data.eventsTotal ?? c.newEntries + c.pageChanges + c.hubPushes} 条变化
+        {c.errors > 0 ? ` · ${c.errors} 个源失败` : ""}
+      </p>
+      {data.sources.length > 0 && (
+        <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+          {data.sources.slice(0, 5).map((s) => {
+            const st = rtStatus(s.status);
+            return (
+              <li
+                key={s.url}
+                className="flex items-baseline gap-2 py-1.5 text-[14px] leading-5"
+              >
+                <span className="one-line min-w-0 flex-1 font-medium text-[var(--text)]">
+                  {s.name}
+                </span>
+                <span className="shrink-0 text-[12px] tabular-nums text-[var(--dim)]">
+                  {rtChecked(s.lastCheckedAt, now)}
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-medium ${st.cls}`}
+                >
+                  {st.text}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {recent.length > 0 && (
+        <div className="mt-2 border-t border-[var(--border)] pt-2">
+          <p className="text-[13px] font-semibold text-[var(--text)]">最近变化</p>
+          {recent.map((e) => (
+            <p
+              key={`${e.seq}-${e.source}-${e.at}`}
+              className="one-line mt-0.5 text-[13px] leading-5 text-[var(--dim)]"
+            >
+              <span className="font-medium text-[var(--text)]">{e.source}</span>
+              {" · "}
+              {e.title || RT_KIND[e.kind] || e.kind}
+              {" · "}
+              {listTimeLabel(e.at)}
+            </p>
+          ))}
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 text-[15px] font-medium text-[var(--accent)]"
+      >
+        看全部搜查源和变化
+      </button>
+    </section>
+  );
+}
+
+function RealtimeSearchPanel({
+  data,
+  onRefresh,
+  refreshing,
+}: {
+  data: RealtimeData | null;
+  onRefresh: () => void;
+  refreshing: boolean;
+}) {
+  if (!data) {
+    return (
+      <section aria-label="实时搜查" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">实时搜查</p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          搜查源和变化事件还没读到。后端 realtime_search.py 产出快照后这里自动显示。
+        </p>
+      </section>
+    );
+  }
+  const c = data.counts;
+  const now = Date.now();
+  return (
+    <div className="space-y-3">
+      <section aria-label="实时搜查概况" className="grp px-5 py-4">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[17px] font-semibold text-[var(--text)]">实时搜查</p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+              {data.daemon.running
+                ? `常驻在跑${data.daemon.pid ? ` · pid ${data.daemon.pid}` : ""}`
+                : "常驻没在跑"}
+              {data.daemon.startedAt ? ` · ${listTimeLabel(data.daemon.startedAt)} 起` : ""}
+              {" · "}
+              {c.sources} 个源
+            </p>
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+              最后查 {rtChecked(data.lastCheckedAt ?? "", now)} ·{" "}
+              {data.eventsTotal ?? 0} 条变化
+              {data.pending ? ` · ${data.pending} 条待插件取走` : ""}
+              {data.seq ? ` · 事件序号到 ${data.seq}` : ""}
+            </p>
+            {data.demo && (
+              <p
+                role="status"
+                className="mt-1 text-[13px] leading-5 text-[var(--amber)]"
+              >
+                {data.readError || "示例数据：没连上实时搜查快照。"}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="刷新实时搜查"
+            onClick={onRefresh}
+            className="flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--accent)]"
+          >
+            {refreshing ? "刷新中" : "刷新"}
+          </button>
+        </div>
+      </section>
+
+      <section aria-label="搜查源" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">搜查源</p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          每个源的最后查时间、状态、条目数；失败带原因，不拿旧数充新数。
+        </p>
+        {data.sources.length === 0 ? (
+          <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
+            还没有搜查源。realtime_watch 的 sources.json 里加源后这里会出现。
+          </p>
+        ) : (
+          <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+            {data.sources.map((s) => {
+              const st = rtStatus(s.status);
+              return (
+                <li key={s.url} className="py-2.5">
+                  <div className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-[var(--text)]">
+                      {s.name}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-medium ${st.cls}`}
+                    >
+                      {st.text}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                    最后查 {rtChecked(s.lastCheckedAt, now)}
+                    {s.interval ? ` · 每 ${Math.max(1, Math.round(s.interval / 60))} 分钟` : ""}
+                    {s.items ? ` · ${s.items} 条` : ""}
+                    {s.fails ? ` · 连续失败 ${s.fails} 次` : ""}
+                  </p>
+                  {s.hub && (
+                    <p className="one-line mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                      推送 hub：{s.hub}
+                    </p>
+                  )}
+                  {s.lastError && (
+                    <p className="mt-0.5 text-[13px] leading-5 text-[var(--red)]">
+                      上次失败：{s.lastError}
+                    </p>
+                  )}
+                  {s.stale && (
+                    <p className="mt-0.5 text-[13px] leading-5 text-[var(--amber)]">
+                      超过三个间隔没查，可能卡住了。
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section aria-label="变化事件" className="grp px-5 py-4">
+        <p className="text-[17px] font-semibold text-[var(--text)]">变化事件</p>
+        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+          最近的在前，带来源、时间和改动摘要；页面变化可展开看 diff。
+        </p>
+        {data.events.length === 0 ? (
+          <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
+            还没有变化事件。源有更新时这里会出现。
+          </p>
+        ) : (
+          <ol className="mt-2 border-t border-[var(--border)]">
+            {[...data.events].reverse().map((e) => (
+              <li
+                key={`${e.seq}-${e.source}-${e.at}`}
+                className="border-b border-[var(--border)] py-2.5 last:border-b-0"
+              >
+                <div className="flex items-baseline gap-2">
+                  <span className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-[var(--text)]">
+                    {e.title || RT_KIND[e.kind] || e.kind}
+                  </span>
+                  <span className="shrink-0 text-[12px] tabular-nums text-[var(--dim)]">
+                    {listTimeLabel(e.at)}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                  {e.source} · {RT_KIND[e.kind] ?? (e.kind || "事件")}
+                  {e.seq ? ` · #${e.seq}` : ""}
+                </p>
+                {e.link && (
+                  <a
+                    href={e.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-0.5 block min-h-[32px] truncate text-[13px] leading-5 text-[var(--accent)]"
+                  >
+                    {e.link}
+                  </a>
+                )}
+                {e.diff && (
+                  <details className="mt-1">
+                    <summary className="min-h-[32px] cursor-pointer text-[13px] leading-5 text-[var(--accent)]">
+                      看改动
+                    </summary>
+                    <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-[var(--surface-alt)] p-3 text-[12px] leading-5 text-[var(--text)]">
+                      {e.diff}
+                    </pre>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        {data.events.length > 0 && data.eventsTotal && data.eventsTotal > data.events.length && (
+          <p className="mt-2 text-[13px] leading-5 text-[var(--faint)]">
+            只显示最近 {data.events.length} 条，共 {data.eventsTotal} 条。
+          </p>
+        )}
+      </section>
+
+      {data.errors.length > 0 && (
+        <section aria-label="搜查错误" className="grp px-5 py-4">
+          <p className="text-[17px] font-semibold text-[var(--text)]">失败的源</p>
+          <ul className="grp-divide mt-2 border-t border-[var(--border)]">
+            {data.errors.map((e, i) => (
+              <li key={`${e.source}-${i}`} className="py-2 text-[14px] leading-6">
+                <span className="font-semibold text-[var(--text)]">{e.source}</span>
+                <span className="text-[var(--red)]"> · {e.error}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 function MobileAgents({
   snap,
   bots,
@@ -8551,6 +8919,8 @@ function MobileAgents({
   dataMs,
   now,
   pushMode,
+  realtime,
+  onOpenRealtime,
   onSingle,
   onProfile,
   onOpenRoom,
@@ -8568,6 +8938,8 @@ function MobileAgents({
   now: number;
   // SSE 推送真状态：live=推送中，fallback=SSE 没接上明标轮询，off=自动关。
   pushMode?: "live" | "fallback" | "off";
+  realtime: RealtimeData | null;
+  onOpenRealtime: () => void;
   onSingle: (bot: Bot) => void;
   onProfile: (bot: Bot) => void;
   onOpenRoom: (room: RoomRef) => void;
@@ -8649,6 +9021,7 @@ function MobileAgents({
     <div>
       <div className="mb-3 space-y-3">
         <PatrolCard snap={snap} pushMode={pushMode} />
+        <RealtimeSearchCard data={realtime} now={now} onOpen={onOpenRealtime} />
         <ContextPolicyCard snap={snap} />
         <SessionsLiveCard snap={snap} />
         <ContextLogCard snap={snap} />
@@ -17999,6 +18372,15 @@ export function App() {
     refetchInterval: auto ? 60000 : false,
     refetchIntervalInBackground: false,
   });
+  // 实时搜查：后端 realtime_search.py 读 realtime_watch 账本后写快照；
+  // 30 秒一轮与搜查器自身节奏相当，读不到时 api 层回示例并明标。
+  const realtimeQ = useQuery({
+    queryKey: ["realtime-search"],
+    queryFn: () => api.getRealtimeSearch({}),
+    refetchInterval: auto ? 30000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const realtime = (realtimeQ.data ?? null) as RealtimeData | null;
   const refresh = useMutation({
     mutationFn: () => api.refreshFromWorkspace({}),
     onSuccess: (r) => {
@@ -18284,11 +18666,17 @@ export function App() {
         parseTime(snap.orca.liveReadAt ?? "") ?? 0,
         parseTime(snap.costLive.generatedAt) ?? 0,
         parseTime(snap.infra.generatedAt ?? "") ?? 0,
+        parseTime(realtime?.generatedAt ?? "") ?? 0,
       ) || null
     : null;
   const dataAge = dataMs !== null ? now - dataMs : null;
   const dataStale = !!snap && (dataMs === null || (dataAge ?? 0) > 15 * 60 * 1000);
   const runningBots = bots.filter((b) => b.running).length;
+  const realtimeMeta = realtime
+    ? `${realtime.counts.sources} 源 · 最后查 ${
+        realtime.lastCheckedAt ? listTimeLabel(realtime.lastCheckedAt) : "还没"
+      } · ${realtime.eventsTotal ?? 0} 条变化`
+    : "还没读到";
   const staleBots = bots.filter((b) => b.stale).length;
   const stoppedBots = bots.filter((b) => b.stopped).length;
   // 数据超 15 分钟未更新：顶部明示（下面横条）并自动触发
@@ -19910,6 +20298,8 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                   dataMs={dataMs}
                   now={now}
                   pushMode={pushMode}
+                  realtime={realtime}
+                  onOpenRealtime={() => openView({ kind: "panel", panel: "realtime" })}
                   onSingle={openSingle}
                   onProfile={openProfile}
                   onOpenRoom={openRoom}
@@ -20128,6 +20518,13 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                       icon: ICON.waits,
                       color: "#e07b39",
                       run: () => openView({ kind: "orchestration" }),
+                    },
+                    {
+                      label: "实时搜查",
+                      meta: realtimeMeta,
+                      icon: ICON.search,
+                      color: "#9a4b27",
+                      run: () => openView({ kind: "panel", panel: "realtime" }),
                     },
                     ...(
                       [
@@ -20383,6 +20780,13 @@ className="flex items-center gap-2 truncate text-base font-bold leading-6 tracki
                 {view.panel === "events" && <EventsPanel />}
                 {view.panel === "memaudit" && <MemoryAuditPanel />}
                 {view.panel === "remote" && <RemotePanel />}
+                {view.panel === "realtime" && (
+                  <RealtimeSearchPanel
+                    data={realtime}
+                    onRefresh={() => realtimeQ.refetch()}
+                    refreshing={realtimeQ.isFetching}
+                  />
+                )}
                 {view.panel === "search" && <SearchPanel onJump={jumpToHit} />}
                 {view.panel === "feishu" && (
                   <FeishuPanel bots={bots} chiefName={chiefDisplay} />

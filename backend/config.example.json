@@ -6,6 +6,7 @@
  "CONSOLE_HOOK_HOLD_SEC": "300",
  "CHANNEL_TASKS_DB": "backend/data/channel-tasks.json",
  "CONSOLE_ATTENTION_OUT": "backend/data/console-attention.json",
+ "REALTIME_SEARCH_DIR": "~/workspace/realtime-search",
  "ORCA_DB": "backend/data/orchestration.db",
  "AGENT_DB": "backend/toolkit/agent.db",
  "COST_LEDGER": "backend/data/cost-ledger.jsonl",

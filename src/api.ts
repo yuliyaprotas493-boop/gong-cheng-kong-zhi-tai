@@ -189,6 +189,36 @@ const pushEvent = (kind: string, summary: string) => {
   state.events.push({ seq: seqNo, kind, summary, source: "示例", createdAt: now() });
 };
 
+// ---------- 实时搜查（realtime_watch 状态） ----------
+// 真数据由后端 backend/collector/realtime_search.py 读 realtime_watch 的
+// state.json / events.jsonl / sources.json 后写成 realtime-search-live.json，
+// 前端从同源地址读；读不到就明显示例，不冒充真数据。
+const REALTIME_SEARCH_URL = "/realtime-search-live.json";
+const REALTIME_DEMO = {
+  schema: "console-realtime-search/v1",
+  generatedAt: minsAgo(1),
+  stateDir: "example/realtime-search",
+  daemon: { running: true, pid: 0, startedAt: hoursAgo(2), logAgeSec: 30 },
+  seq: 3,
+  pending: 1,
+  counts: { sources: 3, ok: 1, noChange: 1, errors: 1, newEntries: 1, pageChanges: 1, hubPushes: 1 },
+  eventsTotal: 3,
+  eventsShown: 3,
+  lastCheckedAt: minsAgo(2),
+  lastCheckedAgeSec: 120,
+  sources: [
+    { name: "示例源·发布说明", url: "https://example.com/releases.atom", type: "feed", interval: 600, status: "ok", rawStatus: "ok", lastCheckedAt: minsAgo(2), lastCheckedAgeSec: 120, items: 10, fails: 0, lastError: "", hub: "", nextCheckAt: minsAgo(-8), baseline: true, stale: false, latestEventAt: minsAgo(8), latestEventTitle: "示例：v2.4.0 修好队列重试" },
+    { name: "示例源·页面监控", url: "https://example.com/price", type: "page", interval: 600, status: "nochange", rawStatus: "304", lastCheckedAt: minsAgo(3), lastCheckedAgeSec: 180, items: 0, fails: 0, lastError: "", hub: "", nextCheckAt: minsAgo(-7), baseline: false, stale: false, latestEventAt: minsAgo(15), latestEventTitle: "页面变化" },
+    { name: "示例源·会失败的地址", url: "https://example.com/broken", type: "feed", interval: 600, status: "error", rawStatus: "", lastCheckedAt: hoursAgo(1), lastCheckedAgeSec: 3600, items: 0, fails: 2, lastError: "示例：HTTP 404", hub: "", nextCheckAt: minsAgo(-5), baseline: false, stale: true, latestEventAt: "", latestEventTitle: "" },
+  ],
+  events: [
+    { seq: 1, at: minsAgo(20), source: "示例源·推送", sourceUrl: "https://example.com/feed", kind: "hub_push", title: "示例：推送到达，新文章已收", link: "https://example.com/post/1", updated: "", summaryLen: 0, diff: "" },
+    { seq: 2, at: minsAgo(15), source: "示例源·页面监控", sourceUrl: "https://example.com/price", kind: "page_changed", title: "页面变化", link: "https://example.com/price", updated: "", summaryLen: 0, diff: "--- before\n+++ after\n-旧价格 $12\n+新价格 $10" },
+    { seq: 3, at: minsAgo(8), source: "示例源·发布说明", sourceUrl: "https://example.com/releases.atom", kind: "new_entry", title: "示例：v2.4.0 修好队列重试", link: "https://example.com/releases/2.4.0", updated: "", summaryLen: 120, diff: "" },
+  ],
+  errors: [{ source: "示例源·会失败的地址", error: "示例：HTTP 404" }],
+};
+
 // ---------- 示例快照（getLiveState 的 snapshot） ----------
 const msg = (id: string, from: string, to: string, text: string, mins: number) => {
   const f = memberOf(from);
@@ -411,6 +441,21 @@ export const api: ApiClient = {
     ok: false, latestSeq: 0, events: [], resync: false,
     error: "示例壳未接 SSE 推送服务，20 秒轮询兜底", healthJson: "",
   }),
+  // 实时搜查：后端 realtime_search.py 产出的快照；读不到回示例并明标。
+  getRealtimeSearch: async () => {
+    try {
+      const r = await fetch(REALTIME_SEARCH_URL, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (!d || d.schema !== "console-realtime-search/v1") throw new Error("数据形状不对");
+      return { ...d, demo: false, wired: true };
+    } catch (e) {
+      return {
+        ...REALTIME_DEMO, demo: true, wired: false,
+        readError: `没读到实时搜查数据（${e instanceof Error ? e.message : "读取失败"}），下面是示例`,
+      };
+    }
+  },
   getRoutes: () => Promise.resolve({
     source: "stored", updated: now(), modelNote: "示例名册：模型都是示例档，接真数据后换真名册",
     totalRecords: SNAP_MESSAGES.length, agentCount: MEMBERS.length,

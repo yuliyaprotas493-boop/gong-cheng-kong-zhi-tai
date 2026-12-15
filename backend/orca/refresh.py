@@ -7,6 +7,7 @@
   orca-live.json     <- refresh_orca.py 只读直读 ORCA_DB
   cost-live.json     <- cost_refresh.py 跑 ../scripts/cost_by_person.py
   context-live.json  <- context_guard.py --once (真上下文水位+自动压缩巡检)
+  realtime-search-live.json <- ../collector/realtime_search.py (读 realtime_watch 账本)
   console-wire.json  <- 接线清单: 校验各份可解析/新鲜度/counts (内置步)
 数据目录: 环境变量 CONSOLE_DATA_DIR, 默认 backend/data/。
 
@@ -25,8 +26,6 @@ refresh 的 collector 步只验新鲜度(>90s 才补跑一次, 避免与 daemon 
 import argparse, hashlib, json, os, re, signal, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import snapshot_guard  # noqa: E402  快照 seq/心跳盖章, 防过期装活
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -38,11 +37,13 @@ QUOTA_SRC = Path(os.environ.get("QUOTA_SRC", BACKEND / "hud/quota.json"))
 REFRESH_ORCA = HERE / "refresh_orca.py"
 REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
+REALTIME_SEARCH = BACKEND / "collector/realtime_search.py"
 CONTEXT_LIVE = DATA / "context-live.json"
 COST_LIVE = DATA / "cost-live.json"
 SESSIONS = DATA / "sessions-live.json"
 QUOTA_LIVE = DATA / "quota-live.json"
 ORCA_LIVE = DATA / "orca-live.json"
+REALTIME_LIVE = DATA / "realtime-search-live.json"
 WIRE = DATA / "console-wire.json"
 PIDFILE = DATA / ".collector-watch.pid"
 LOGFILE = DATA / "collector-watch.log"
@@ -128,9 +129,6 @@ def file_info(p, time_key=None):
         info["parseOk"] = True
         if time_key and d.get(time_key):
             info[time_key] = d[time_key]
-        for k in ("seq", "generated_at", "collector_heartbeat_at"):
-            if d.get(k) is not None:
-                info[k] = d[k]
         return info, d
     except Exception as e:
         info["parseOk"] = False
@@ -172,9 +170,14 @@ def console_wire(steps_ok):
     if x:
         x_info["counts"] = x.get("counts")
         x_info["approvalsPending"] = (x.get("counts") or {}).get("approvalsPending")
+    rt_info, rt = file_info(REALTIME_LIVE, "generatedAt")
+    if rt:
+        rt_info["counts"] = rt.get("counts")
+        rt_info["daemonRunning"] = (rt.get("daemon") or {}).get("running")
+        rt_info["lastCheckedAt"] = rt.get("lastCheckedAt")
     files = {"sessions-live.json": s_info, "quota-live.json": q_info,
              "orca-live.json": o_info, "cost-live.json": c_info,
-             "context-live.json": x_info}
+             "context-live.json": x_info, "realtime-search-live.json": rt_info}
     for name, info in files.items():
         fresh = info.get("exists") and info.get("parseOk") and info.get("mtimeAgeSec", 1e9) < 600
         info["fresh"] = bool(fresh)
@@ -183,15 +186,8 @@ def console_wire(steps_ok):
         ok = ok and q_info["secretHits"] == 0 and q_info["syncIdentical"]
     manifest = {"schema": "console-wire/v1", "wiredAt": now_iso(), "ok": ok,
                 "collectorWatchPid": daemon_pid(), "files": files,
-                "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live; "
+                "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live/realtime-search-live; "
                         "collector --watch 常驻自刷 sessions, 其余靠 refresh.py 一键刷。"}
-    _hb = None
-    try:
-        _hb = datetime.fromtimestamp(SESSIONS.stat().st_mtime, timezone.utc) \
-            .isoformat(timespec="seconds").replace("+00:00", "Z")
-    except Exception:
-        pass
-    snapshot_guard.stamp(manifest, "console-wire", DATA, heartbeat_at=_hb)
     tmp = Path(str(WIRE) + ".tmp")
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     os.replace(tmp, WIRE)
@@ -217,9 +213,13 @@ def status():
     x_info, x = file_info(CONTEXT_LIVE, "generatedAt")
     if x:
         x_info["counts"] = x.get("counts")
+    rt_info, rt = file_info(REALTIME_LIVE, "generatedAt")
+    if rt:
+        rt_info["counts"] = rt.get("counts")
+        rt_info["daemonRunning"] = (rt.get("daemon") or {}).get("running")
     return {"at": now_iso(), "collectorWatchPid": daemon_pid(),
             "sessions": s_info, "quota": q_info, "orca": o_info, "cost": c_info,
-            "context": x_info}
+            "context": x_info, "realtimeSearch": rt_info}
 
 def refresh():
     steps = []
@@ -256,7 +256,13 @@ def refresh():
     steps.append(run_step("cost", [sys.executable, str(REFRESH_COST)]))
     # 5) context: 真上下文水位+过线自动处置 (压缩派 worker, 本步只等快照)
     steps.append(run_step("context", [sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180))
-    # 6) console_wire
+    # 6) realtime: 读 realtime_watch 账本 -> realtime-search-live.json (谁在干/更多页上屏)
+    if REALTIME_SEARCH.exists():
+        steps.append(run_step("realtime", [sys.executable, str(REALTIME_SEARCH)]))
+    else:
+        steps.append({"step": "realtime", "ok": True, "skipped": "realtime_search.py 不在",
+                      "out": "", "err": ""})
+    # 7) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
     ok = all(s["ok"] for s in steps)
     print(json.dumps({"ok": ok, "at": now_iso(), "steps": steps,
