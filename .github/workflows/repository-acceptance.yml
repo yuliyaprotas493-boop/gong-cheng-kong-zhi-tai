@@ -46,7 +46,11 @@ jobs:
           node-version: '22'
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 'latest'
+          bun-version: '1.4.5'
+      - name: Diagnose stale lockfile with actual Bun resolution
+        run: |
+          bun install --lockfile-only
+          git diff -- bun.lock
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run check:arch
@@ -57,3 +61,6 @@ jobs:
           ./node_modules/.bin/tsc src/goalRuntimePolicy.ts --target es2022 --module commonjs --skipLibCheck --outDir "$tmp"
           node scripts/test-goal-runtime-policy.cjs "$tmp/goalRuntimePolicy.js"
       - run: bun run build
+      - name: Require committed lockfile
+        if: always()
+        run: git diff --exit-code -- bun.lock
