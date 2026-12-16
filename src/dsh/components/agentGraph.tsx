@@ -101,6 +101,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
     for (const n of forest.nodes) totalTokens += n.head !== null ? n.head.tokens : 0
 
     const lit = lineageOf(forest, focusId)
+    const inspected = forest.nodes.find(node => node.id === pinnedId) ?? null
 
     const open = (id: string): void => {
       props.onOpen?.(id)
@@ -233,6 +234,11 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
               </div>
             </div>
 
+            {inspected && <section className="lc-agents-selection" aria-label="协作成员详情">
+              <div className="lc-agents-selection-head"><span className="lc-agents-selection-mark" aria-hidden="true"/><div className="lc-agents-selection-name"><strong>{teammateNameOf(team, inspected) ?? inspected.label}</strong><span>{inspected.label}</span></div>{props.onOpen && <button type="button" onClick={()=>open(inspected.id)}>打开会话 ›</button>}</div>
+              <div className="lc-agents-selection-meta"><span>记录状态</span><b>{inspected.running?"运行记录":inspected.completed?"完成记录":"未记录运行或完成"}</b><span>相关记录</span><b>{fmt(inspected.requests)} 条</b><span>活跃跨度</span><b>{inspected.durationMs!==null?fmtDurationCompact(inspected.durationMs):"未知"}</b><span>上级关系</span><b>{inspected.parentId?forest.nodes.find(n=>n.id===inspected.parentId)?.label??"上级未读到":"未记录上级"}</b></div>
+              <p>只展示当前图的记录关系，不推断授权、真实在线或模型调用。</p>
+            </section>}
             {forest.solo ? <div className="lc-empty lc-agents-solo">{t('agents.solo')}</div> : null}
           </div>
 

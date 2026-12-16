@@ -125,3 +125,12 @@
 .lc-agents .lc-agent-card { border-radius: 12px; box-shadow: 0 2px 7px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent); }
 .lc-agents .lc-agent-pinned { outline: 2px solid var(--dsw-alias-brand-primary, var(--color-blue-500)); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .lc-agents .lc-agents-flow, .lc-agents .lc-agent-card, .lc-agents .lc-agent-bar-seg { animation: none !important; transition: none !important; } }
+
+.lc-agents-selection{margin-top:12px;padding:12px 4px 2px;border-top:1px solid var(--dsw-alias-border-l2);min-width:0;font-size:12px}
+.lc-agents-selection-head{display:flex;gap:9px;align-items:center}
+.lc-agents-selection-mark{width:10px;height:10px;border-radius:50%;background:var(--dsw-alias-brand-primary,var(--color-blue-500));flex:none}
+.lc-agents-selection-name{flex:1;min-width:0;overflow-wrap:anywhere;display:grid;gap:2px;color:var(--dsw-alias-label-primary)}
+.lc-agents-selection-name span,.lc-agents-selection p{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.lc-agents-selection-head button{min-height:44px;flex:none;border:0;background:none;color:var(--dsw-alias-brand-primary,var(--color-blue-500));cursor:pointer;font:inherit}
+.lc-agents-selection-meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 12px;margin:9px 0;color:var(--dsw-alias-label-secondary)}
+.lc-agents-selection-meta b{font-weight:550;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
