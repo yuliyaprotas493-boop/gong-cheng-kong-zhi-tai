@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from acp_reuse import connect, reuse_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "collector"))
@@ -377,11 +378,11 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
                         rec["attempts"].append(attempt)
                         atomic_json(receipt_path, rec)
-                        client = None
                         prompt_started = False
                         try:
-                            with tempfile.TemporaryDirectory(prefix="console-acp-text-") as cwd:
-                                client = factory(source, cwd)
+                            key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
+                                            effort=effort, enabled=factory is open_client, temporary=temporary)
+                            with connect(source, factory, key=key) as (client, cwd):
                                 session = BoundSession(client, cwd).open()
                                 level = session.bind(binding, policy, effort)
                                 def guard(options):
@@ -420,6 +421,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 if isinstance(result, dict):
                                     attempt["stopReason"] = result.get("stopReason")
                                 atomic_json(receipt_path, rec)
+                                if key is not None and rec["state"] == "completed":
+                                    client.mark_reusable()
                                 return rec
                         except PreflightError as exc:
                             if prompt_started:
@@ -442,12 +445,6 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 return rec
                             attempt.update(state="preflight_failed", reason="adapter_error")
                             atomic_json(receipt_path, rec)
-                        finally:
-                            if client is not None:
-                                try:
-                                    client.close()
-                                except Exception:
-                                    pass
                 except BlockingIOError:
                     continue
         return rec
