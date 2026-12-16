@@ -24,31 +24,25 @@ export function startSse(onEvent: (channel: string, type: string) => void) {
     (typeof window !== "undefined" ? `${window.location.origin}/events` : "/events");
   let es: EventSource | null = null;
   let closed = false;
-  let retry = 0;
-  const connect = () => {
+  setStatus("connecting");
+  es = new EventSource(url);
+  const handle = (type: string) => (e: MessageEvent) => {
     if (closed) return;
-    setStatus("connecting");
-    es = new EventSource(url);
-    const handle = (type: string) => (e: MessageEvent) => {
-      retry = 0;
-      setStatus("live");
-      try {
-        const msg = JSON.parse(e.data);
-        onEvent(msg.channel || "", type);
-      } catch {
-        onEvent("", type);
-      }
-    };
-    es.addEventListener("STATE_SNAPSHOT", handle("STATE_SNAPSHOT"));
-    es.addEventListener("STATE_DELTA", handle("STATE_DELTA"));
-    es.addEventListener("CUSTOM", handle("CUSTOM"));
-    es.onopen = () => { retry = 0; setStatus("live"); };
-    es.onerror = () => {
-      setStatus("down");
-      es?.close();
-      if (!closed) setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
-    };
+    try {
+      const msg = JSON.parse(e.data);
+      if (!msg || typeof msg !== "object") return;
+      onEvent(typeof msg.channel === "string" ? msg.channel : "", type);
+    } catch {
+      // Malformed events are not evidence of a state change.
+    }
   };
-  connect();
+  es.addEventListener("STATE_SNAPSHOT", handle("STATE_SNAPSHOT"));
+  es.addEventListener("STATE_DELTA", handle("STATE_DELTA"));
+  es.addEventListener("CUSTOM", handle("CUSTOM"));
+  es.onopen = () => { if (!closed) setStatus("live"); };
+  es.onerror = () => {
+    if (!closed) setStatus("down");
+    // Keep this EventSource alive: native reconnect retains Last-Event-ID.
+  };
   return () => { closed = true; es?.close(); setStatus("down"); };
 }

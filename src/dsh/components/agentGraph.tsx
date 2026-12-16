@@ -49,7 +49,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
     const [internalHover, setInternalHover] = useState<string | null>(null)
     const [showAll, setShowAll] = useState(false)
     const hoverId = props.hoverId !== undefined ? props.hoverId : internalHover
-    const focusId = hoverId ?? (props.focusId ?? null)
+    const focusId = hoverId ?? props.focusId ?? props.pinnedId ?? null
     const onHover = props.onHover ?? setInternalHover
 
     const stageRef = useRef<HTMLDivElement | null>(null)
@@ -84,6 +84,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
 
     const layout = useMemo(() => (forest !== null ? layoutForest(forest, stageWidth) : null), [forest, stageWidth])
 
+    const pointById = useMemo(() => new Map(layout?.points.map(p => [p.id, p]) ?? []), [layout])
     if (forest === null || layout === null) return null
     const tallFamily = layout.height > STAGE_H
     const overflowsStage = showAll || (tallFamily && layout.height > stageHeight)
@@ -204,7 +205,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
                   })}
                 </svg>
                 {forest.nodes.map((node, index) => {
-                  const point = layout.points.find(p => p.id === node.id)
+                  const point = pointById.get(node.id)
                   /* v8 ignore next 2 */
                   if (point === undefined) return null
                   return (

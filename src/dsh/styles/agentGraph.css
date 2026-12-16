@@ -119,3 +119,9 @@
 .lc-agents-legend-item i { width: 8px; height: 8px; border-radius: 2px; }
 .lc-agents-legend-free { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent); }
 .lc-agents-legend-edge { width: 14px !important; height: 0 !important; border-radius: 0 !important; border-top: 2px dashed var(--dsw-alias-label-secondary); }
+
+/* Approved collaboration graph: scoped visual refinement, existing geometry retained. */
+.lc-agents .lc-agents-stage { border-radius: 12px; background-image: radial-gradient(circle, color-mix(in srgb, var(--dsw-alias-label-secondary) 19%, transparent) 0.7px, transparent 0.9px); background-size: 15px 15px; }
+.lc-agents .lc-agent-card { border-radius: 12px; box-shadow: 0 2px 7px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent); }
+.lc-agents .lc-agent-pinned { outline: 2px solid var(--dsw-alias-brand-primary, var(--color-blue-500)); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .lc-agents .lc-agents-flow, .lc-agents .lc-agent-card, .lc-agents .lc-agent-bar-seg { animation: none !important; transition: none !important; } }
