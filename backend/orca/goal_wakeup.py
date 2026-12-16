@@ -119,8 +119,16 @@ def advance_goal(config, row, *, config_path=None):
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
     lanes = config.get("stepParallelism", 1)
+    def enrolled():
+        from channel_tasks import ChannelTasks
+        current = read_config(config_path)
+        if current != config:
+            return False
+        root = ChannelTasks(config["db"]).get_task(row["id"])
+        return authorization_digest(config["db"], root) == row["authorizationDigest"]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
-                   auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes)
+                   auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes,
+                   **({"authorization_guard": enrolled} if config_path is not None else {}))
 
 
 @contextmanager
