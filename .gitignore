@@ -18,3 +18,4 @@ backend/data/resource-pools/
 backend/data/resource-receipts/
 backend/data/.resource-*.tmp
 backend/data/resource-status-live.json
+backend/data/agent-capacity/

@@ -261,8 +261,47 @@ def discover(index, factory=open_client):
             "billingVerified": False, "promptVerified": False}
 
 
+@contextlib.contextmanager
+def agent_capacity(root, agent, limit):
+    """Local temporary text Agent capacity, shared by cooperating processes.
+
+    Count every occupied slot, including slots above a newly lowered limit.
+    A slot is an OS lock, not evidence that a model is working. No live roster
+    or task-completion claim is made from these locks.
+    """
+    if limit == 0:
+        yield False
+        return
+    directory = Path(root) / "agent-capacity"
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(lock(directory / ("agent-" + agent + ".lock"), nonblocking=True))
+        except BlockingIOError:
+            yield False
+            return
+        with lock(directory / ".allocate.lock"):
+            busy = 0
+            candidate = None
+            for i in range(50):
+                probe = contextlib.ExitStack()
+                try:
+                    probe.enter_context(lock(directory / ("slot-" + str(i) + ".lock"), nonblocking=True))
+                except BlockingIOError:
+                    busy += 1
+                    probe.close()
+                    continue
+                if candidate is None:
+                    candidate = probe
+                    held.callback(candidate.close)
+                else:
+                    probe.close()
+            allowed = candidate is not None and busy < limit
+        yield allowed
+
+
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
-              effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time):
+              effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
+              temporary=None, capacity=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -271,12 +310,23 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
     """
     if not identifier(invocation) or not string(prompt) or not org.permits(seat, action, author_seat=author):
         raise ValueError("invalid invocation or role action")
+    if temporary is not None:
+        if (not isinstance(temporary, dict) or set(temporary) != {"agent", "task"}
+                or not all(identifier(v) for v in temporary.values())
+                or (seat, action) not in {("muse.1", "delegate"), ("shangshu.1", "dispatch")}
+                or type(capacity) is not int or not 0 <= capacity <= 50):
+            raise ValueError("invalid temporary Agent delegation")
+    elif capacity is not None:
+        raise ValueError("capacity is only for temporary Agents")
     if not set(required) <= {"text"}:
         raise ValueError("run-text does not authorize tool execution")
     org.validate_bindings(bindings)
     root = Path(root)
     receipt_path = root / "resource-receipts" / (invocation + ".json")
-    fingerprint = hashlib.sha256(json.dumps([seat, action, author, prompt, list(required), effort, allow_subscription], ensure_ascii=False).encode()).hexdigest()
+    inputs = [seat, action, author, prompt, list(required), effort, allow_subscription]
+    if temporary is not None:
+        inputs.append(temporary)
+    fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     with lock(receipt_path.with_suffix(".lock")):
         if receipt_path.exists():
             rec = json.loads(receipt_path.read_text())
@@ -292,89 +342,104 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
                    "state": "resource_waiting", "attempts": []}
         rec["state"] = "resource_waiting"
+        if temporary is not None:
+            rec["temporary"] = temporary
+        rec.pop("waitingReason", None)
         atomic_json(receipt_path, rec)
-        for binding in bindings:
-            source = index.get(binding["sourceId"])
-            if not source or source["platform"] != binding["platform"]:
-                continue
-            policy = source["models"].get(binding["model"])
-            if not policy or not set(required) <= set(policy["capabilities"]):
-                continue
-            if source["funding"] == "metered" or (source["funding"] == "subscription" and not allow_subscription):
-                continue
-            pool = source["quotaPool"]
-            pool_path = root / "resource-pools" / (pool + ".json")
-            try:
-                with lock(pool_path.with_suffix(".lock"), nonblocking=True):
-                    cooling = json.loads(pool_path.read_text()) if pool_path.exists() else {}
-                    if cooling.get("until", 0) > now():
-                        continue
-                    attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
-                    rec["attempts"].append(attempt)
-                    atomic_json(receipt_path, rec)
-                    client = None
-                    prompt_started = False
-                    try:
-                        with tempfile.TemporaryDirectory(prefix="console-acp-text-") as cwd:
-                            client = factory(source, cwd)
-                            session = BoundSession(client, cwd).open()
-                            level = session.bind(binding, policy, effort)
-                            def guard(options):
-                                opt = effort_option(options)
-                                actual = opt.get("currentValue") if opt else None
-                                return (confirm(options, model_option, binding["model"])
-                                        and actual in session.allowed_efforts
-                                        and confirm(options, effort_option, actual))
-                            client.config_guard = guard
-                            client.bound_session_id = session.sid
-                            attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
-                            rec["state"] = "in_flight"
-                            atomic_json(receipt_path, rec)  # crash fence before prompt transmission
-                            prompt_started = True
-                            reply = client.call("session/prompt", {"sessionId": session.sid,
-                                "prompt": [{"type": "text", "text": prompt}]}, 180)
-                            attempt["state"] = "response_received"
-                            text = "".join(client.text_parts)
-                            error = reply.get("error") if isinstance(reply, dict) else None
-                            delay = quota_delay(error)
+        slot = agent_capacity(root, temporary["agent"], capacity) if temporary is not None else contextlib.nullcontext(True)
+        with slot as acquired:
+            if not acquired:
+                rec["waitingReason"] = "agent_capacity"
+                atomic_json(receipt_path, rec)
+                return rec
+            for binding in bindings:
+                source = index.get(binding["sourceId"])
+                if not source or source["platform"] != binding["platform"]:
+                    continue
+                policy = source["models"].get(binding["model"])
+                if not policy or not set(required) <= set(policy["capabilities"]):
+                    continue
+                if source["funding"] == "metered" or (source["funding"] == "subscription" and not allow_subscription):
+                    continue
+                pool = source["quotaPool"]
+                pool_path = root / "resource-pools" / (pool + ".json")
+                try:
+                    with lock(pool_path.with_suffix(".lock"), nonblocking=True):
+                        try:
+                            cooling = json.loads(pool_path.read_text()) if pool_path.exists() else {}
+                            until = cooling.get("until", 0)
+                            if type(until) not in (int, float) or not 0 <= until < float("inf"):
+                                continue
+                        except (OSError, ValueError, AttributeError):
+                            continue
+                        if until > now():
+                            continue
+                        attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
+                        rec["attempts"].append(attempt)
+                        atomic_json(receipt_path, rec)
+                        client = None
+                        prompt_started = False
+                        try:
+                            with tempfile.TemporaryDirectory(prefix="console-acp-text-") as cwd:
+                                client = factory(source, cwd)
+                                session = BoundSession(client, cwd).open()
+                                level = session.bind(binding, policy, effort)
+                                def guard(options):
+                                    opt = effort_option(options)
+                                    actual = opt.get("currentValue") if opt else None
+                                    return (confirm(options, model_option, binding["model"])
+                                            and actual in session.allowed_efforts
+                                            and confirm(options, effort_option, actual))
+                                client.config_guard = guard
+                                client.bound_session_id = session.sid
+                                attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
+                                rec["state"] = "in_flight"
+                                atomic_json(receipt_path, rec)  # crash fence before prompt transmission
+                                prompt_started = True
+                                reply = client.call("session/prompt", {"sessionId": session.sid,
+                                    "prompt": [{"type": "text", "text": prompt}]}, 180)
+                                attempt["state"] = "response_received"
+                                text = "".join(client.text_parts)
+                                error = reply.get("error") if isinstance(reply, dict) else None
+                                delay = quota_delay(error)
+                                if delay is not None:
+                                    atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                                result = reply.get("result") if isinstance(reply, dict) else None
+                                rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
+                                rec["output"] = text
+                                if isinstance(result, dict):
+                                    attempt["stopReason"] = result.get("stopReason")
+                                atomic_json(receipt_path, rec)
+                                return rec
+                        except PreflightError as exc:
+                            if prompt_started:
+                                rec["state"] = "needs_review"
+                                attempt["state"] = "uncertain"
+                                atomic_json(receipt_path, rec)
+                                return rec
+                            attempt.update(state="preflight_failed", reason=exc.stage)
+                            delay = quota_delay(exc.error)
                             if delay is not None:
                                 atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
-                            result = reply.get("result") if isinstance(reply, dict) else None
-                            rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
-                            rec["output"] = text
-                            if isinstance(result, dict):
-                                attempt["stopReason"] = result.get("stopReason")
                             atomic_json(receipt_path, rec)
-                            return rec
-                    except PreflightError as exc:
-                        if prompt_started:
-                            rec["state"] = "needs_review"
-                            attempt["state"] = "uncertain"
+                        except Exception:
+                            # Unknown transport failure after the crash fence must
+                            # not become another potentially charged execution.
+                            if prompt_started or rec["state"] in ("in_flight", "completed", "needs_review"):
+                                rec["state"] = "needs_review"
+                                attempt["state"] = "uncertain"
+                                atomic_json(receipt_path, rec)
+                                return rec
+                            attempt.update(state="preflight_failed", reason="adapter_error")
                             atomic_json(receipt_path, rec)
-                            return rec
-                        attempt.update(state="preflight_failed", reason=exc.stage)
-                        delay = quota_delay(exc.error)
-                        if delay is not None:
-                            atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
-                        atomic_json(receipt_path, rec)
-                    except Exception:
-                        # Unknown transport failure after the crash fence must
-                        # not become another potentially charged execution.
-                        if prompt_started or rec["state"] in ("in_flight", "completed", "needs_review"):
-                            rec["state"] = "needs_review"
-                            attempt["state"] = "uncertain"
-                            atomic_json(receipt_path, rec)
-                            return rec
-                        attempt.update(state="preflight_failed", reason="adapter_error")
-                        atomic_json(receipt_path, rec)
-                    finally:
-                        if client is not None:
-                            try:
-                                client.close()
-                            except Exception:
-                                pass
-            except BlockingIOError:
-                continue
+                        finally:
+                            if client is not None:
+                                try:
+                                    client.close()
+                                except Exception:
+                                    pass
+                except BlockingIOError:
+                    continue
         return rec
 
 
@@ -386,7 +451,7 @@ def main():
     sub.add_parser("discover")
     sub.add_parser("config-show")
     sub.add_parser("status")
-    for command in ("set-sources", "set-bindings"):
+    for command in ("set-sources", "set-bindings", "set-agent-pool"):
         edit = sub.add_parser(command)
         edit.add_argument("--expected-revision", required=True)
         edit.add_argument("--input", required=True)
@@ -400,12 +465,22 @@ def main():
     p.add_argument("--input", required=True, help="original text/checkpoint input file")
     p.add_argument("--effort", default="min", help="min, max, or exact native level within every selected model's bounds")
     p.add_argument("--allow-subscription", action="store_true")
+    a = sub.add_parser("run-agent-text")
+    a.add_argument("--seat", required=True, choices=("muse.1", "shangshu.1"))
+    a.add_argument("--agent", required=True)
+    a.add_argument("--task", required=True)
+    a.add_argument("--invocation", required=True)
+    a.add_argument("--input", required=True)
+    a.add_argument("--effort", default="min")
+    a.add_argument("--allow-subscription", action="store_true")
     args = ap.parse_args()
     root = Path(args.data_dir)
     runtime = sys.modules[__name__]
-    if args.command in ("set-sources", "set-bindings"):
+    if args.command in ("set-sources", "set-bindings", "set-agent-pool"):
         value = json.loads(Path(args.input).read_text())
-        kw = {"sources": value} if args.command == "set-sources" else {"seat": args.seat, "bindings": value}
+        kw = ({"sources": value} if args.command == "set-sources" else
+              {"agent_pool": value} if args.command == "set-agent-pool" else
+              {"seat": args.seat, "bindings": value})
         rev = config_admin.change(root, runtime, args.expected_revision, **kw)
         print(json.dumps({"revision": rev, "saved": True}))
         return 0
@@ -417,7 +492,7 @@ def main():
     sources, registry, index, rev = config_admin.snapshot(root, runtime)
     if args.command == "config-show":
         print(json.dumps({"revision": rev, "sources": sources, "seats": [{"id": sid, "role": record["role"],
-            "displayName": record["displayName"], "bindings": record["bindings"]} for sid, record in registry["seats"].items()]}, ensure_ascii=False))
+            "displayName": record["displayName"], "bindings": record["bindings"]} for sid, record in registry["seats"].items()], "agentPool": registry["agentPool"]}, ensure_ascii=False))
         return 0
     if args.command == "discover":
         report = discover(index)
@@ -425,12 +500,19 @@ def main():
         atomic_json(root / "model-resources-live.json", report)
         print(json.dumps(report, ensure_ascii=False))
         return 0
-    seat = registry["seats"].get(args.seat)
-    if not seat:
-        raise ValueError("unknown seat")
-    rec = run_bound(root, index, seat["bindings"], args.invocation, Path(args.input).read_text(),
-                    seat=args.seat, action=args.action, author=args.author_seat, effort=args.effort,
-                    allow_subscription=args.allow_subscription)
+    if args.command == "run-agent-text":
+        pool = registry["agentPool"]
+        rec = run_bound(root, index, pool["bindings"], args.invocation, Path(args.input).read_text(),
+                        seat=args.seat, action="delegate" if args.seat == "muse.1" else "dispatch",
+                        effort=args.effort, allow_subscription=args.allow_subscription,
+                        temporary={"agent": args.agent, "task": args.task}, capacity=pool["maxConcurrent"])
+    else:
+        seat = registry["seats"].get(args.seat)
+        if not seat:
+            raise ValueError("unknown seat")
+        rec = run_bound(root, index, seat["bindings"], args.invocation, Path(args.input).read_text(),
+                        seat=args.seat, action=args.action, author=args.author_seat, effort=args.effort,
+                        allow_subscription=args.allow_subscription)
     print(json.dumps({"state": rec["state"], "invocation": args.invocation, "receipt": str(root / "resource-receipts" / (args.invocation + ".json"))}, ensure_ascii=False))
     return 0 if rec["state"] == "completed" else 1
 

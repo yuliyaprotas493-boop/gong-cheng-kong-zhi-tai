@@ -24,6 +24,7 @@ def read_locked(root, runtime):
     sources = json.loads(source_path.read_text()) if source_path.exists() else {"version": 1, "sources": []}
     registry = org.reconcile(json.loads(org_path.read_text()) if org_path.exists() else {"version": 1, "seats": {}})
     index = runtime.source_index(sources)
+    registry["agentPool"] = pool_config(registry.get("agentPool", {"maxConcurrent": 0, "bindings": []}))
     return sources, registry, index
 
 
@@ -56,10 +57,18 @@ def validate_routes(bindings, index):
     return bindings
 
 
-def change(root, runtime, expected, *, seat=None, bindings=None, sources=None):
+def pool_config(raw):
+    if (not isinstance(raw, dict) or set(raw) != {"maxConcurrent", "bindings"}
+            or type(raw["maxConcurrent"]) is not int or not 0 <= raw["maxConcurrent"] <= 50):
+        raise ValueError("invalid agent pool configuration")
+    org.validate_bindings(raw["bindings"])
+    return raw
+
+
+def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, agent_pool=None):
     """Compare-and-swap a single authoritative file, preserving other fields."""
     root = Path(root)
-    if (sources is None) == (bindings is None):
+    if sum(v is not None for v in (sources, bindings, agent_pool)) != 1:
         raise ValueError("choose one configuration change")
     with runtime.lock(root / ".organization.lock"):
         old_sources, registry, index = read_locked(root, runtime)
@@ -70,7 +79,14 @@ def change(root, runtime, expected, *, seat=None, bindings=None, sources=None):
             # Never silently unbind seats when a source or model is removed.
             for record in registry["seats"].values():
                 validate_routes(record["bindings"], index)
+            validate_routes(registry["agentPool"]["bindings"], index)
             runtime.atomic_json(root / "model-sources.json", sources)
+        elif agent_pool is not None:
+            pool = pool_config(agent_pool)
+            validate_routes(pool["bindings"], index)
+            registry["agentPool"] = pool
+            runtime.atomic_json(root / "organization.json", registry)
+            sources = old_sources
         else:
             if seat not in org.SEATS:
                 raise ValueError("unknown seat")
@@ -114,10 +130,9 @@ def status(root, runtime, *, now=time.time):
             pools[pool] = {"status": "unverified", "until": None}
         except (OSError, ValueError, KeyError, TypeError):
             pools[pool] = {"status": "unknown", "until": None}
-    seats = []
-    for sid, record in registry["seats"].items():
+    def route_states(bindings):
         routes = []
-        for binding in record["bindings"]:
+        for binding in bindings:
             source = index.get(binding["sourceId"])
             problem = binding_problem(binding, index)
             state = problem or "unverified"
@@ -134,8 +149,12 @@ def status(root, runtime, *, now=time.time):
                         state = "configuration_read"
             routes.append({"platform": binding["platform"], "model": binding["model"],
                            "minEffort": binding["minEffort"], "maxEffort": binding["maxEffort"], "status": state})
-        seats.append({"id": sid, "role": record["role"], "displayName": record["displayName"], "routes": routes})
+        return routes
+    seats = [{"id": sid, "role": record["role"], "displayName": record["displayName"],
+              "routes": route_states(record["bindings"])} for sid, record in registry["seats"].items()]
+    pool = registry["agentPool"]
     return {"schema": "console-resource-status/v1", "generatedAt": now(), "revision": rev,
             "seatCount": len(seats), "sourceCount": len(index), "poolCount": len(pools),
             "coolingPoolCount": sum(p["status"] == "cooling" for p in pools.values()),
-            "catalogFresh": bool(observed), "billingVerified": False, "promptVerified": False, "seats": seats}
+            "catalogFresh": bool(observed), "billingVerified": False, "promptVerified": False, "seats": seats,
+            "agentPool": {"maxConcurrent": pool["maxConcurrent"], "routes": route_states(pool["bindings"])}}
