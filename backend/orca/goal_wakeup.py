@@ -29,7 +29,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -37,6 +37,9 @@ def read_config(path):
                 or not 0 <= row["repairLimit"] <= 3 or (row["repairLimit"] and not row["autoReview"])
                 or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
+        if "engineering" in row:
+            from engineering_delivery import validate_policy
+            validate_policy(row["engineering"])
         seen.add(row["id"])
     return raw
 
@@ -59,6 +62,10 @@ def inspect_goal(config, row, *, store=None):
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
+    if "engineering" in row:
+        from engineering_delivery import pending_task
+        if pending_task(store, (root, goal, children), row["engineering"], gr) is not None:
+            return "ready"
     for task in children:
         state = gr.step_state(store, task)
         if state in ("ready", "ready_finalize", "ready_recover"):
@@ -85,11 +92,28 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0)]
+    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
 def advance_goal(config, row, *, config_path=None):
     import goal_runner as gr
+    if "engineering" in row:
+        import engineering_delivery as ed
+        from channel_tasks import ChannelTasks
+        if config_path is None or read_config(config_path) != config:
+            return {"actions": [{"action": "engineering_delivery", "state": "requires_recheck"}]}
+        store = ChannelTasks(config["db"])
+        loaded = gr.load_goal(store, row["id"])
+        if authorization_digest(config["db"], loaded[0]) != row["authorizationDigest"]:
+            return {"actions": [{"action": "engineering_delivery", "state": "requires_recheck"}]}
+        policy = row["engineering"]
+        task = ed.pending_task(store, loaded, policy, gr)
+        if task is not None:
+            result = ed.deliver(config["db"], config["dataDir"], task["id"], task["revision"],
+                task["textExecution"]["outputDigest"], policy["repo"], policy["destination"],
+                policy["baseCommit"], policy["allowedPaths"], host_guard=lambda: read_config(config_path) == config)
+            return {"actions": [{"taskId": task["id"], "action": "engineering_delivery",
+                                 "state": "delivery_recorded" if result.get("ledgerRecorded") is True else "requires_recheck"}]}
     if row.get("replanLimit", 0) and config_path is not None:
         import goal_planner
         from channel_tasks import ChannelTasks
@@ -106,7 +130,9 @@ def advance_goal(config, row, *, config_path=None):
         if read_config(config_path) != config:
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
-    lanes = config.get("stepParallelism", 1)
+    # Hand off an accepted artifact before the next scheduler action. Manual
+    # tick/accept remain separate trusted operator entry points.
+    lanes = 1 if "engineering" in row else config.get("stepParallelism", 1)
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
                    auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes)
 
