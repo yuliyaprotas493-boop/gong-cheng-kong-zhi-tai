@@ -32,3 +32,5 @@ channel-tasks.json.lock
 channel-tasks.json.*.tmp
 # Private local text task execution locks
 *.text-locks/
+# Local channel bridge lock
+*.bridge.lock

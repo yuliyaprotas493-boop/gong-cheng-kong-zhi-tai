@@ -457,6 +457,22 @@ class ChannelTasks:
                 raise BlockedError(f"ancestor {tid} is {node['state']}")
             node = self._task_ref(node["parent"]) if node["parent"] else None
 
+    def dispatch_blocker(self, task_id, *, claimed=False):
+        """Read-only legacy queue eligibility from the authoritative task tree."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            if task.get("textExecution") is not None:
+                return "managed_text"
+            if task["state"] != ("running" if claimed else "queued"):
+                return "not_dispatchable"
+            try:
+                self._require_unblocked_ancestry(task)
+            except BlockedError:
+                return "approval_or_ancestor"
+            if self._unsettled_children(task_id):
+                return "unsettled_children"
+            return None
+
     # -- single-task lifecycle ------------------------------------------
     def start(self, task_id, expected_revision=None) -> dict:
         with self._lock:
