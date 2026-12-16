@@ -197,7 +197,7 @@ def revision_key(goal_id, plan_revision):
     return goal_id + ":" + str(plan_revision)
 
 
-def replan(db, root, goal_id, reason, *, factory=mr.open_client):
+def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard=None):
     """Explicit, bounded Muse revision proposal; at most one prompt per plan revision."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("replanning reason required")
@@ -211,6 +211,8 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client):
         if row["state"] not in ("queued", "waiting") or goal["contract"]["expiresAt"] <= time.time():
             raise BlockedError("goal is not active")
         store._require_unblocked_ancestry(row)
+        if automatic_guard is not None and not automatic_guard(store, row, goal, children, False):
+            raise BlockedError("automatic revision no longer authorized or due")
         previous = store._data.get("goalReplanning", {}).get(key)
         if previous and (previous["scope"] != tt.scope_of(root) or previous["planSnapshot"] != snapshot or previous["replanContext"]["reason"] != reason):
             raise BlockedError("existing revision proposal is stale or authorization changed")
@@ -263,6 +265,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client):
             active = fresh.get_task(goal_id)
             return (fresh._data.get("goalReplanning", {}).get(key) == record
                     and gc.plan_snapshot(fresh, active) == snapshot and goal["contract"]["expiresAt"] > time.time()
+                    and (automatic_guard is None or automatic_guard(fresh, *gr.load_goal(fresh, goal_id), True))
                     and cfg.snapshot(root, mr)[3] == config_revision)
         mr.run_bound(root, index, registry["seats"]["muse.1"]["bindings"], record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max", factory=factory, before_prompt=authorized)
@@ -270,6 +273,22 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client):
         if gc.plan_snapshot(fresh, fresh.get_task(goal_id)) != snapshot or goal["contract"]["expiresAt"] <= time.time():
             return {"goalId": goal_id, "planRevision": version, "state": "stale_proposal"}
         return {"goalId": goal_id, "planRevision": version, **proposal(root, record)}
+
+
+def replan_status(db, root, goal_id):
+    """Read the exact current revision proposal without invoking a model."""
+    store = ChannelTasks(db)
+    row, goal, _ = gr.load_goal(store, goal_id)
+    version = goal.get("planRevision", 1)
+    record = store._data.get("goalReplanning", {}).get(revision_key(goal_id, version))
+    result = {"goalId": goal_id, "planRevision": version}
+    if not record:
+        return {**result, "state": "no_revision_proposal"}
+    if (record["scope"] != tt.scope_of(root) or row["state"] not in ("queued", "waiting")
+            or goal["contract"]["expiresAt"] <= time.time()
+            or gc.plan_snapshot(store, row) != record["planSnapshot"]):
+        return {**result, "state": "stale_proposal"}
+    return {**result, **proposal(root, record)}
 
 
 def apply_replan(db, root, goal_id, plan_revision, expected_digest):
@@ -311,6 +330,8 @@ def main(argv=None):
     a = sub.add_parser("replan")
     a.add_argument("goal_id")
     a.add_argument("--reason", required=True)
+    a = sub.add_parser("replan-status")
+    a.add_argument("goal_id")
     a = sub.add_parser("apply-replan")
     a.add_argument("goal_id")
     a.add_argument("--plan-revision", required=True, type=int)
@@ -323,6 +344,8 @@ def main(argv=None):
             result = apply(args.db, args.data_dir, args.request_id, args.proposal_digest)
         elif args.command == "replan":
             result = replan(args.db, args.data_dir, args.goal_id, args.reason)
+        elif args.command == "replan-status":
+            result = replan_status(args.db, args.data_dir, args.goal_id)
         else:
             result = apply_replan(args.db, args.data_dir, args.goal_id, args.plan_revision, args.proposal_digest)
     except (ChannelTaskError, OSError, ValueError, TypeError, KeyError) as exc:

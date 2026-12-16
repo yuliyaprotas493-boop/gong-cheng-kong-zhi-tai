@@ -29,12 +29,13 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or set(row) != {"id", "authorizationDigest", "autoReview", "repairLimit"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
                 or type(row["autoReview"]) is not bool or type(row["repairLimit"]) is not int
-                or not 0 <= row["repairLimit"] <= 3 or (row["repairLimit"] and not row["autoReview"])):
+                or not 0 <= row["repairLimit"] <= 3 or (row["repairLimit"] and not row["autoReview"])
+                or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
         seen.add(row["id"])
     return raw
@@ -66,6 +67,10 @@ def inspect_goal(config, row, *, store=None):
             return "ready"
         if row["repairLimit"] and state == "paused" and gr.gc.repair_blocker(store, task, row["repairLimit"]) is None:
             return "ready"
+    if row.get("replanLimit", 0):
+        from goal_replan_policy import due
+        if due(store, root, goal, children, row["replanLimit"], gr.gc):
+            return "ready"
     return "waiting"
 
 
@@ -80,11 +85,27 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"]]
+    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0)]
 
 
-def advance_goal(config, row):
+def advance_goal(config, row, *, config_path=None):
     import goal_runner as gr
+    if row.get("replanLimit", 0) and config_path is not None:
+        import goal_planner
+        from channel_tasks import ChannelTasks
+        from goal_replan_policy import due, REASON
+        def guard(store, root, goal, children, pending):
+            return (read_config(config_path) == config
+                    and authorization_digest(config["db"], root) == row["authorizationDigest"]
+                    and due(store, root, goal, children, row["replanLimit"], gr.gc, pending=pending))
+        store = ChannelTasks(config["db"])
+        loaded = gr.load_goal(store, row["id"])
+        if guard(store, *loaded, False):
+            result = goal_planner.replan(config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
+            return {"actions": [{"action": "replan_proposal", "state": result["state"] if result["state"] == "proposal_ready" else "requires_recheck"}]}
+        if read_config(config_path) != config:
+            return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
+
     lanes = config.get("stepParallelism", 1)
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
                    auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes)
@@ -195,7 +216,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
             if read_config(path) != config or inspect(config, chosen) != "ready":
                 state = "recheck"
             else:
-                result = advance(config, chosen)
+                result = advance(config, chosen, config_path=path) if advance is advance_goal else advance(config, chosen)
                 state = "action_processed" if result.get("actions") and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in result["actions"]) else "recheck"
         except Exception:
             state = "execution_error"
@@ -260,7 +281,7 @@ def wake_from_watchdog():
     return "worker_spawned" if previous_exit in (None, 0) else "worker_spawned_after_error"
 
 
-def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0):
+def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0, replan_limit=0):
     """Apply an explicitly accepted proposal and enroll it in the existing wakeup config.
 
     Two durable commits, not a cross-file transaction. A failed enrollment leaves
@@ -274,7 +295,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             or not isinstance(proposal_digest, str) or len(proposal_digest) != 64
             or any(c not in "0123456789abcdef" for c in proposal_digest)
             or type(auto_review) is not bool or type(repair_limit) is not int
-            or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review)):
+            or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review)
+            or type(replan_limit) is not int or not 0 <= replan_limit <= 3):
         raise ValueError("explicit proposal and valid review policy required")
     path = Path(path).resolve()
     config = read_config(path)
@@ -300,6 +322,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             return {"state": "enrollment_pending", "goalId": goal_id, "reason": "goal_blocked"}
         row = {"id": goal_id, "authorizationDigest": authorization_digest(current["db"], root),
                "autoReview": auto_review, "repairLimit": repair_limit}
+        if replan_limit:
+            row["replanLimit"] = replan_limit
         old = next((r for r in current["goals"] if r["id"] == goal_id), None)
         if old is not None:
             if old != row:
@@ -332,6 +356,7 @@ def main():
     e.add_argument("--proposal-digest", required=True)
     e.add_argument("--auto-review", action="store_true")
     e.add_argument("--repair-limit", type=int, default=0)
+    e.add_argument("--replan-limit", type=int, default=0)
     d = sub.add_parser("digest")
     d.add_argument("db")
     d.add_argument("goal_id")
@@ -340,7 +365,7 @@ def main():
         from channel_tasks import ChannelTasks
         print(authorization_digest(a.db, ChannelTasks(a.db).get_task(a.goal_id)))
     elif a.command == "activate":
-        result = activate_plan(a.config, a.request_id, a.proposal_digest, auto_review=a.auto_review, repair_limit=a.repair_limit)
+        result = activate_plan(a.config, a.request_id, a.proposal_digest, auto_review=a.auto_review, repair_limit=a.repair_limit, replan_limit=a.replan_limit)
         print(json.dumps(result))
         return 0 if result["state"] == "enrolled" else 1
     elif a.command == "serve":
