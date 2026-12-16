@@ -14,6 +14,7 @@ from pathlib import Path
 
 import model_resources as mr
 import task_text as tt
+import goal_review
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
 from channels import goal_contract as gc
 
@@ -63,7 +64,8 @@ def status(db, goal_id):
     store = ChannelTasks(db)
     root, goal, children = load_goal(store, goal_id)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
-              "state": step_state(store, t), "revision": t["revision"]} for t in children]
+              "state": step_state(store, t), "revision": t["revision"],
+              "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status")} for t in children]
     states = {s["state"] for s in steps}
     if root["state"] in ("completed", "cancelled", "failed", "paused"):
         phase = "user_accepted" if root["state"] == "completed" and goal.get("acceptanceEvidence") else root["state"]
@@ -84,8 +86,10 @@ def status(db, goal_id):
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
 
-def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client):
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False):
     """One bounded serial sweep; no duplicate attempt or blocked-head starvation."""
+    if type(auto_review) is not bool:
+        raise ValueError("explicit review authorization required")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("tick limit must be 1–20")
     actions = []
@@ -104,9 +108,16 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client):
                 break
             task = store.get_task(entry["id"])
             state = step_state(store, task)
-            if state not in ("ready", "ready_finalize"):
+            review = auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]
+            if state not in ("ready", "ready_finalize") and not review:
                 continue
             try:
+                if review:
+                    outcome = goal_review.review_step(db, data_dir, task["id"], expected_revision=task["revision"], factory=factory)
+                    # An unconfigured reviewer consumes no action slot or model quota.
+                    if outcome["attempted"] or outcome["state"] != "review_unconfigured":
+                        actions.append({"taskId": task["id"], "action": "auto_review", **outcome})
+                    continue
                 if state == "ready_finalize":
                     row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"])
                 else:
@@ -121,11 +132,11 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client):
         return {**status(db, goal_id), "actions": actions}
 
 
-def watch(db, root, goal_id, *, interval=30, limit=4):
+def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False):
     if not 5 <= interval <= 300:
         raise ValueError("watch interval must be 5–300 seconds")
     while True:
-        report = tick(db, root, goal_id, limit=limit)
+        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review)
         print(json.dumps(report, ensure_ascii=False), flush=True)
         if report["phase"] not in ("ready", "waiting") or any(a["state"] == "requires_recheck" for a in report["actions"]):
             return report
@@ -146,6 +157,7 @@ def main(argv=None):
         a.add_argument("goal_id")
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
+            a.add_argument("--auto-review", action="store_true", help="explicitly authorize configured independent free text review")
         if name == "watch":
             a.add_argument("--interval", type=int, default=30)
         if name == "accept":
@@ -159,9 +171,9 @@ def main(argv=None):
         elif args.command == "status":
             result = status(args.db, args.goal_id)
         elif args.command == "tick":
-            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit)
+            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review)
         elif args.command == "watch":
-            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit)
+            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review)
             return 0
         else:
             ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)

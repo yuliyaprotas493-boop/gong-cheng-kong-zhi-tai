@@ -734,7 +734,7 @@ class ChannelTasks:
             self.save()
             return deepcopy(task)
 
-    def record_text_review(self, task_id, *, reviewer, output_digest, approved, evidence, expected_revision):
+    def record_text_review(self, task_id, *, reviewer, output_digest, approved, evidence, expected_revision, model_evidence=None):
         """Record a trusted operator's review attestation for the exact output."""
         with self._lock:
             task = self._task_ref(task_id)
@@ -747,7 +747,17 @@ class ChannelTasks:
                     or type(approved) is not bool or not isinstance(evidence, str) or not evidence.strip()
                     or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
                 raise BlockedError("review must match the current output and independent reviewer")
+            if model_evidence is not None:
+                marker = run.get("autoReview") or {}
+                if (marker.get("reviewer") != reviewer or marker.get("status") != "claimed"
+                        or marker.get("invocation") != model_evidence.get("invocation")
+                        or model_evidence.get("decision") not in ("approve", "conditional", "reject")
+                        or approved != (model_evidence["decision"] == "approve")):
+                    raise BlockedError("model review does not match current review claim")
+                marker["status"] = "recorded"
             run["review"] = {"reviewer": reviewer, "approved": approved, "evidence": evidence.strip(), "outputDigest": output_digest}
+            if model_evidence is not None:
+                run["review"]["modelEvidence"] = deepcopy(model_evidence)
             run["status"] = "review_recorded" if approved else "review_rejected"
             if not approved:
                 self._transition(task, "paused")
