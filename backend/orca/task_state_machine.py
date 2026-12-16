@@ -36,6 +36,11 @@ import time
 import uuid
 from pathlib import Path
 
+if __package__:
+    from .task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
+else:
+    from task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
+
 SCHEMA_VERSION = 1
 STATES = ("waiting", "active", "paused", "completed", "failed", "cancelled")
 TERMINAL = frozenset({"completed", "cancelled"})
@@ -101,47 +106,42 @@ class TaskStateMachine:
         self.lease_sec = lease_sec
         self._lock = threading.RLock()
         self._data = {"schema_version": SCHEMA_VERSION, "seq": 0, "tasks": {}}
-        if self.path is not None and self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise StoreCorruptError(f"cannot load {self.path}: {exc}") from exc
-            if not isinstance(data, dict) \
-                    or data.get("schema_version") != SCHEMA_VERSION \
-                    or not isinstance(data.get("tasks"), dict):
-                raise StoreCorruptError(f"unsupported store format in {self.path}")
-            self._data = data
+        self._store = JsonSnapshot(self.path) if self.path is not None else None
+        self._storage_revision = None
+        if self._store is not None:
+            self.reload()
 
     # -- persistence ---------------------------------------------------
-    def save(self):
-        if self.path is None:
+    def reload(self):
+        """Discard an in-memory snapshot and load the current committed version."""
+        if self._store is None:
             return
         with self._lock:
-            payload = json.dumps(self._data, ensure_ascii=False, indent=1)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=str(self.path.parent),
-                                       prefix=self.path.name + ".",
-                                       suffix=".tmp")
+            self._data = None  # failed reload must not leave dirty data usable
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(payload + "\n")
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
+                data, version = self._store.read()
+            except (OSError, SnapshotCorrupt) as exc:
+                raise StoreCorruptError(f"cannot load {self.path}: {exc}") from exc
+            if version is None:
+                data = {"schema_version": SCHEMA_VERSION, "seq": 0, "tasks": {}}
+            if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("tasks"), dict):
+                raise StoreCorruptError(f"unsupported store format in {self.path}")
+            self._data, self._storage_revision = data, version
+
+    def save(self):
+        if self._store is None:
+            return
+        with self._lock:
+            if self._data is None:
+                raise StoreCorruptError("task snapshot unavailable; reload first")
             try:
-                dfd = os.open(str(self.path.parent), os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
-            except OSError:
-                pass
+                self._storage_revision = self._store.commit(self._storage_revision, self._data)
+            except SnapshotConflict as exc:
+                self.reload()
+                raise ConflictError("task snapshot changed; re-evaluate command against current state") from exc
+            except (OSError, SnapshotCorrupt, ValueError, TypeError) as exc:
+                self.reload()
+                raise StoreCorruptError("task snapshot commit failed") from exc
 
     # -- helpers ---------------------------------------------------------
     def _ref(self, task_id):
