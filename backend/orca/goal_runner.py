@@ -65,7 +65,9 @@ def status(db, goal_id):
     root, goal, children = load_goal(store, goal_id)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
               "state": step_state(store, t), "revision": t["revision"],
-              "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status")} for t in children]
+              "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
+              "repairCount": len(t.get("textAttemptHistory", [])),
+              "repairEligible": gc.repair_blocker(store, t, 3) is None} for t in children]
     states = {s["state"] for s in steps}
     if root["state"] in ("completed", "cancelled", "failed", "paused"):
         phase = "user_accepted" if root["state"] == "completed" and goal.get("acceptanceEvidence") else root["state"]
@@ -86,16 +88,18 @@ def status(db, goal_id):
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
 
-def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False):
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0):
     """One bounded serial sweep; no duplicate attempt or blocked-head starvation."""
     if type(auto_review) is not bool:
         raise ValueError("explicit review authorization required")
+    if type(repair_limit) is not int or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review):
+        raise ValueError("repair limit 0–3 requires explicit auto-review authorization")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("tick limit must be 1–20")
     actions = []
     with mr.lock(tt.task_lock(db, goal_id)):
         view = status(db, goal_id)
-        if view["phase"] not in ("ready", "waiting"):
+        if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
         # A task is considered at most once per sweep. Recheck live state
         # before every action; newly released work can be picked next sweep.
@@ -109,9 +113,14 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             task = store.get_task(entry["id"])
             state = step_state(store, task)
             review = auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]
-            if state not in ("ready", "ready_finalize") and not review:
+            repair = repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None
+            if state not in ("ready", "ready_finalize") and not review and not repair:
                 continue
             try:
+                if repair:
+                    row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit)
+                    actions.append({"taskId": task["id"], "action": "prepare_repair", "state": row["state"]})
+                    continue
                 if review:
                     outcome = goal_review.review_step(db, data_dir, task["id"], expected_revision=task["revision"], factory=factory)
                     # An unconfigured reviewer consumes no action slot or model quota.
@@ -132,13 +141,17 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         return {**status(db, goal_id), "actions": actions}
 
 
-def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False):
+def repair_available(report, limit):
+    return bool(limit and report["phase"] == "blocked" and any(s.get("repairEligible") and s["repairCount"] < limit for s in report["steps"]))
+
+
+def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_limit=0):
     if not 5 <= interval <= 300:
         raise ValueError("watch interval must be 5–300 seconds")
     while True:
-        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review)
+        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review, repair_limit=repair_limit)
         print(json.dumps(report, ensure_ascii=False), flush=True)
-        if report["phase"] not in ("ready", "waiting") or any(a["state"] == "requires_recheck" for a in report["actions"]):
+        if (report["phase"] not in ("ready", "waiting") and not repair_available(report, repair_limit)) or any(a["state"] == "requires_recheck" for a in report["actions"]):
             return report
         # A host can stop this process; this is not a promise of remote cancel.
         time.sleep(interval)
@@ -158,6 +171,7 @@ def main(argv=None):
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
             a.add_argument("--auto-review", action="store_true", help="explicitly authorize configured independent free text review")
+            a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
         if name == "watch":
             a.add_argument("--interval", type=int, default=30)
         if name == "accept":
@@ -171,9 +185,9 @@ def main(argv=None):
         elif args.command == "status":
             result = status(args.db, args.goal_id)
         elif args.command == "tick":
-            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review)
+            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit)
         elif args.command == "watch":
-            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review)
+            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit)
             return 0
         else:
             ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)
