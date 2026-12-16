@@ -5,3 +5,9 @@ backend/data/organization.json
 backend/data/.organization.lock
 backend/data/.organization-*.tmp
 backend/data/.sansheng-*.tmp
+# Local free dispatch state and execution receipts
+backend/dispatch/.dispatch.lock
+backend/dispatch/state.json
+backend/dispatch/status.json
+backend/dispatch/ledger.jsonl
+backend/dispatch/.*.tmp
