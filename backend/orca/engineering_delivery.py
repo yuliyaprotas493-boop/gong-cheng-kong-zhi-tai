@@ -108,12 +108,63 @@ def record(db, task_id, revision, report, guard):
                 raise
 
 
-def deliver(db, data_dir, task_id, revision, digest, repo, destination, base, allowed):
+def deliver(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, *, host_guard=None):
     def operation(repo, destination, base, output, allowed, evidence, guard):
+        original_guard = guard
+        def guard():
+            return (host_guard is None or host_guard() is True) and original_guard() is True
         report = build(repo, destination, base, output, allowed, evidence, guard)
         proof = record(db, task_id, revision, {**report, '_rootRevision': evidence['rootRevision']}, guard)
         return {**proof, 'ledgerRecorded': True}
     return ea.from_task(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, materializer=operation)
+
+
+def validate_policy(policy):
+    """A private host enrollment, not a model-supplied permission."""
+    if (not isinstance(policy, dict) or set(policy) != {"stepKey", "planDigest", "repo", "destination", "baseCommit", "allowedPaths"}
+            or not isinstance(policy["stepKey"], str) or not policy["stepKey"]
+            or not isinstance(policy["planDigest"], str) or not ea.HEX.fullmatch(policy["planDigest"])
+            or not isinstance(policy["baseCommit"], str) or not ea.COMMIT.fullmatch(policy["baseCommit"])
+            or not isinstance(policy["allowedPaths"], list) or not 1 <= len(policy["allowedPaths"]) <= 32):
+        raise ValueError("invalid engineering enrollment")
+    for key in ("repo", "destination"):
+        if not isinstance(policy[key], str) or not Path(policy[key]).is_absolute():
+            raise ValueError("explicit engineering host paths required")
+    paths = [ea.safe_path(p) for p in policy["allowedPaths"]]
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate engineering paths")
+
+
+def pending_task(store, loaded, policy, gr):
+    """Return the reviewed artifact step, or fail closed on a changed plan."""
+    validate_policy(policy)
+    root, goal, children = loaded
+    if goal["digest"] != policy["planDigest"]:
+        raise ValueError("engineering enrollment plan changed")
+    task_id = goal["stepIds"].get(policy["stepKey"])
+    task = next((t for t in children if t["id"] == task_id), None)
+    if task is None:
+        raise ValueError("engineering enrollment step missing")
+    if root["state"] not in ("queued", "waiting"):
+        return None
+    state = gr.step_state(store, task)
+    proof = task.get("engineeringDelivery")
+    if proof is not None:
+        run = task.get("textExecution", {})
+        evidence = proof.get("evidence", {})
+        expected = {"goalId": root["id"], "taskId": task_id, "taskRevision": task["revision"],
+                    "planDigest": goal["digest"], "invocation": run.get("invocation")}
+        if (state != "accepted" or proof.get("schema") != "console-engineering-delivery/v1"
+                or proof.get("baseCommit") != policy["baseCommit"] or proof.get("outputDigest") != run.get("outputDigest")
+                or evidence != expected or proof.get("patchApplyVerified") is not True
+                or proof.get("projectTestsVerified") is not False or proof.get("published") is not False):
+            raise ValueError("recorded engineering delivery changed")
+        # Ledger evidence only counts as delivered for the configured destination.
+        destination = Path(policy["destination"])
+        if destination.is_symlink() or json.loads(ep.read_regular(destination / "delivery.json", ea.MAX_TOTAL), object_pairs_hook=ea.unique) != proof:
+            raise ValueError("configured delivery report missing or changed")
+        return None
+    return task if state == "accepted" else None
 
 
 def main():
