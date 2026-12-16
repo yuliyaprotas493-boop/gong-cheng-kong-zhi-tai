@@ -72,6 +72,39 @@ def accepted(task):
             and review.get("approved") is True and review.get("outputDigest") == run.get("outputDigest"))
 
 
+def active_plan_children(store, root):
+    """The active plan and explicitly retired unstarted history share one tree."""
+    goal = root["goalContract"]
+    ids, retired = goal.get("stepIds"), goal.get("retiredStepIds", [])
+    if (not isinstance(ids, dict) or set(ids) != {s["key"] for s in goal["contract"]["steps"]}
+            or not isinstance(retired, list) or len(set(retired)) != len(retired)
+            or len(set(ids.values())) != len(ids) or set(ids.values()) & set(retired)):
+        raise ValueError("invalid active/retired goal plan")
+    children = store.children_of(root["id"])
+    if set(ids.values()) | set(retired) != {t["id"] for t in children}:
+        raise ValueError("goal children differ from authorized plan")
+    by_id = {t["id"]: t for t in children}
+    for tid in retired:
+        row = by_id[tid]
+        if row["state"] != "cancelled" or row.get("textExecution") is not None or row.get("goalStep", {}).get("retired") is not True:
+            raise ValueError("retired step must have no execution and remain cancelled")
+    return [t for t in children if t["id"] in ids.values()]
+
+
+def plan_snapshot(store, root):
+    """Fence changes to any child or decision, not only the root revision."""
+    children = store.children_of(root["id"])
+    ids = {root["id"], *(t["id"] for t in children)}
+    decisions = [a for a in store._data["attention"].values() if a.get("task_id") in ids]
+    return digest([root, children, store.get_channel(root["channel_id"]), decisions])
+
+
+def frozen_step(store, task):
+    """Only untouched queued/cancelled steps can be replaced or retired."""
+    return (task.get("textExecution") is not None or task["state"] not in ("queued", "cancelled")
+            or bool(store._open_attention_for(task["id"])))
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:

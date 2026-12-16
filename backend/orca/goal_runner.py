@@ -24,12 +24,10 @@ def load_goal(store, goal_id):
     if not isinstance(goal, dict) or goal.get("version") != 1 or goal.get("digest") != gc.digest(goal.get("contract")):
         raise BlockedError("goal contract not verified")
     gc.validate(goal["contract"], mr.org.permits)
-    children = store.children_of(goal_id)
-    ids = goal.get("stepIds")
-    if (not isinstance(ids, dict) or set(ids) != {s["key"] for s in goal["contract"]["steps"]}
-            or set(ids.values()) != {t["id"] for t in children} or len(ids) != len(children)
-            or type(goal.get("dispatchCount")) is not int or goal["dispatchCount"] < 0):
-        raise BlockedError("goal task plan differs from its contract")
+    children = gc.active_plan_children(store, root)
+    if (type(goal.get("dispatchCount")) is not int or goal["dispatchCount"] < 0
+            or type(goal.get("planRevision", 1)) is not int or goal.get("planRevision", 1) < 1):
+        raise BlockedError("invalid goal plan counters")
     return root, goal, children
 
 
@@ -80,7 +78,8 @@ def status(db, goal_id):
     else:
         phase = "blocked"
     return {"schema": "console-goal-status/v1", "goalId": goal_id, "goalVersion": goal["version"],
-            "revision": root["revision"], "phase": phase, "expiresAt": goal["contract"]["expiresAt"],
+            "revision": root["revision"], "planRevision": goal.get("planRevision", 1),
+            "planSnapshot": gc.plan_snapshot(store, root), "retiredStepCount": len(goal.get("retiredStepIds", [])), "phase": phase, "expiresAt": goal["contract"]["expiresAt"],
             "dispatchCount": goal["dispatchCount"], "maxDispatches": goal["contract"]["maxDispatches"],
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
