@@ -45,11 +45,12 @@ def authorization_digest(db, root):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def inspect_goal(config, row):
+def inspect_goal(config, row, *, store=None):
     import goal_runner as gr
     from channel_tasks import ChannelTasks
     import goal_review
-    store = ChannelTasks(config["db"])
+    if store is None:
+        store = ChannelTasks(config["db"])
     root, goal, children = gr.load_goal(store, row["id"])
     if authorization_digest(config["db"], root) != row["authorizationDigest"]:
         return "authorization_changed"
@@ -64,6 +65,20 @@ def inspect_goal(config, row):
         if row["repairLimit"] and state == "paused" and gr.gc.repair_blocker(store, task, row["repairLimit"]) is None:
             return "ready"
     return "waiting"
+
+
+def inspection_stamp(config, row):
+    """Cheap change hint; never used as authorization or receipt evidence."""
+    root = Path(config["dataDir"])
+    files = (Path(config["db"]), root / "organization.json", root / "model-sources.json")
+    stamp = []
+    for path in files:
+        try:
+            st = path.stat()
+            stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
+        except OSError:
+            stamp.append(None)
+    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"]]
 
 
 def advance_goal(config, row):
@@ -125,10 +140,16 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                 now = clock()
                 rows = sorted(config["goals"], key=lambda r: (last.get(r["id"], {}).get("at", 0), r["id"]))
                 chosen = None
+                scan_store = None
                 for row in rows:
                     tid = row["id"]
-                    if last.get(tid, {}).get("retryAt", 0) > now:
-                        continue
+                    prior = last.get(tid, {})
+                    stamp = inspection_stamp(config, row)
+                    if prior.get("retryAt", 0) > now:
+                        # A decision, resume or resource configuration change can
+                        # wake a waiting goal early. Never bypass failure backoff.
+                        if prior.get("state") not in ("waiting", "paused", "authorization_changed") or prior.get("stamp") == stamp:
+                            continue
                     goal_lock = str(path) + ".goal-" + hashlib.sha256(tid.encode()).hexdigest() + ".lock"
                     probe = ExitStack()
                     try:
@@ -138,11 +159,17 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                         continue
                     try:
                         try:
-                            state = inspect(config, row)
+                            if inspect is inspect_goal:
+                                if scan_store is None:
+                                    from channel_tasks import ChannelTasks
+                                    scan_store = ChannelTasks(config["db"])
+                                state = inspect(config, row, store=scan_store)
+                            else:
+                                state = inspect(config, row)
                         except Exception:
                             state = "inspection_error"
                         if state != "ready":
-                            last[tid] = {"at": now, "retryAt": now + 30, "state": state}
+                            last[tid] = {"at": now, "retryAt": now + 30, "state": state, "stamp": stamp}
                             continue
                         if read_config(path) != config:
                             return {"state": "configuration_changed"}
