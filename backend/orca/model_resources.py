@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Authorized model resource routing over the existing ACP transport.
+
+ACP v1 session config contract: agentclientprotocol/agent-client-protocol
+2624ef67b53d50f4802a8a41b303b93501d45ed5, docs/protocol/v1/session-config-options.mdx.
+No SDK fork, no new model gateway. Local operator config is the authority for
+funding and capability allowlists; ACP metadata is NOT a quota/billing proof.
+This entry point is for bounded text calls, not a substitute for engineering
+agents' tool/approval runtime. A sent prompt is never replayed automatically.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "collector"))
+import organization as org
+
+ADAPTERS = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
+            "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode"}
+ID = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
+EFFORT_IDS = {"thought_level", "reasoning_effort", "effort", "thinking"}
+LIMIT_CODES = {"rate_limit_exceeded", "insufficient_quota", "quota_exceeded", "free_usage_limit"}
+
+
+def string(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def identifier(v):
+    return isinstance(v, str) and bool(ID.fullmatch(v))
+
+
+def ordered_strings(values):
+    return isinstance(values, list) and bool(values) and all(string(v) for v in values) and len(set(values)) == len(values)
+
+
+def source_index(raw):
+    """Reject ambiguous identities rather than pretend two aliases are two accounts."""
+    if not isinstance(raw, dict) or raw.get("version") != 1 or set(raw) != {"version", "sources"} or not isinstance(raw["sources"], list):
+        raise ValueError("invalid model-sources schema")
+    index, adapter_models = {}, set()
+    for s in raw["sources"]:
+        keys = {"id", "adapter", "platform", "quotaPool", "funding", "models"}
+        if not isinstance(s, dict) or set(s) != keys or not identifier(s["id"]) or not identifier(s["quotaPool"]):
+            raise ValueError("invalid model source")
+        if s["id"] in index or not string(s["adapter"]) or s["adapter"] not in ADAPTERS or ADAPTERS[s["adapter"]] != s["platform"]:
+            raise ValueError("duplicate source or unsupported platform/adapter")
+        if s["funding"] not in ("free", "subscription", "metered") or not isinstance(s["models"], list):
+            raise ValueError("invalid funding or model list")
+        models = {}
+        for m in s["models"]:
+            if not isinstance(m, dict) or set(m) != {"id", "effortOrder", "capabilities"} or not string(m["id"]):
+                raise ValueError("invalid authorized model")
+            if not ordered_strings(m["effortOrder"]) or not ordered_strings(m["capabilities"]) or "text" not in m["capabilities"]:
+                raise ValueError("model requires explicit native effort order and text capability")
+            identity = (s["adapter"], m["id"])
+            if identity in adapter_models:
+                raise ValueError("adapter/model aliases cannot identify distinct real credentials")
+            adapter_models.add(identity)
+            models[m["id"]] = m
+        index[s["id"]] = {**s, "models": models}
+    return index
+
+
+class PreflightError(Exception):
+    def __init__(self, stage, error=None):
+        super().__init__(stage)
+        self.stage, self.error = stage, error
+
+
+def result_of(reply, stage):
+    if not isinstance(reply, dict) or "error" in reply or not isinstance(reply.get("result"), dict):
+        raise PreflightError(stage, reply.get("error") if isinstance(reply, dict) else None)
+    return reply["result"]
+
+
+def quota_delay(error):
+    """Use structured error evidence only; never search generated model text."""
+    if not isinstance(error, dict):
+        return None
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    if (error.get("code") not in (429, *LIMIT_CODES) and data.get("status") != 429
+            and not (isinstance(data.get("code"), str) and data["code"] in LIMIT_CODES)):
+        return None
+    value = data.get("retryAfterSeconds")
+    return max(1, min(86400, float(value))) if type(value) in (int, float) and 0 < value < float("inf") else 300
+
+
+def option_values(option):
+    if not isinstance(option, dict) or option.get("type", "select") != "select":
+        return []
+    options = option.get("options")
+    if not isinstance(options, list):
+        return []
+    vals = []
+    for entry in options:
+        group = entry.get("options") if isinstance(entry, dict) else None
+        for item in group if isinstance(group, list) else [entry]:
+            v = item.get("value") if isinstance(item, dict) else item
+            if not string(v):
+                return []
+            vals.append(v)
+    return vals if len(vals) == len(set(vals)) else []
+
+
+def find_option(options, category, ids):
+    if not isinstance(options, list):
+        return None
+    candidates = [o for o in options if isinstance(o, dict) and string(o.get("id"))
+                  and (o.get("category") == category or o["id"] in ids)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def model_option(options):
+    return find_option(options, "model", {"model"})
+
+
+def effort_option(options):
+    return find_option(options, "thought_level", EFFORT_IDS)
+
+
+def confirm(options, get_option, value):
+    option = get_option(options)
+    return bool(option and option.get("currentValue") == value and value in option_values(option))
+
+
+class BoundSession:
+    def __init__(self, client, cwd, timeout=30):
+        self.client, self.cwd, self.timeout = client, cwd, timeout
+        self.sid, self.options, self.allowed_efforts = None, [], []
+
+    def open(self):
+        init = result_of(self.client.call("initialize", {"protocolVersion": 1,
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            "clientInfo": {"name": "console-model-resources", "version": "1.0"}}, self.timeout), "initialize")
+        if init.get("protocolVersion") != 1:
+            raise PreflightError("protocol_version")
+        res = result_of(self.client.call("session/new", {"cwd": self.cwd, "mcpServers": []}, self.timeout), "session/new")
+        self.sid, self.options = res.get("sessionId"), res.get("configOptions")
+        if not string(self.sid):
+            raise PreflightError("session_id_missing")
+        return self
+
+    def set(self, get_option, target):
+        option = get_option(self.options)
+        if not option or target not in option_values(option):
+            raise PreflightError("option_not_supported")
+        if option.get("currentValue") != target:
+            res = result_of(self.client.call("session/set_config_option", {"sessionId": self.sid,
+                "configId": option["id"], "value": target}, self.timeout), "set_config_option")
+            self.options = res.get("configOptions")
+        if not confirm(self.options, get_option, target):
+            raise PreflightError("config_not_confirmed")
+
+    def bind(self, binding, policy, effort):
+        self.set(model_option, binding["model"])
+        observed = option_values(effort_option(self.options))
+        order = policy["effortOrder"]
+        # ACP does not define an ascending order for thought-level values.
+        # Never infer it from display labels or option position.
+        if set(observed) != set(order):
+            raise PreflightError("effort_order_unverified")
+        try:
+            lo, hi = order.index(binding["minEffort"]), order.index(binding["maxEffort"])
+        except ValueError:
+            raise PreflightError("effort_bounds_unavailable") from None
+        if lo > hi:
+            raise PreflightError("effort_bounds_reversed")
+        allowed = order[lo:hi+1]
+        level = allowed[0] if effort == "min" else allowed[-1] if effort == "max" else effort
+        if level not in allowed:
+            raise PreflightError("effort_outside_bounds")
+        self.set(effort_option, level)
+        self.allowed_efforts = allowed
+        if not confirm(self.options, model_option, binding["model"]):
+            raise PreflightError("model_changed_with_effort")
+        return level
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".resource-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+@contextlib.contextmanager
+def lock(path, nonblocking=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        yield
+
+
+def open_client(source, cwd):
+    # Existing host ACP adapters supply their own authenticated process.
+    # No arbitrary command, URL, credentials, or auto-login in source config.
+    import acp_client
+    provider = next((p for p in acp_client.providers() if p.name == source["adapter"]), None)
+    if provider is None or not provider.argv or not provider.argv[0]:
+        raise PreflightError("adapter_unavailable")
+    return acp_client.AcpClient(provider.argv, provider.env, cwd)
+
+
+def discover(index, factory=open_client):
+    """Real no-prompt model discovery. Expose configuration, not fake availability."""
+    rows = []
+    for source in index.values():
+        row = {"sourceId": source["id"], "platform": source["platform"], "funding": source["funding"],
+               "quotaPool": source["quotaPool"], "status": "unverified", "models": []}
+        client = None
+        try:
+            with tempfile.TemporaryDirectory(prefix="console-acp-discovery-") as cwd:
+                client = factory(source, cwd)
+                session = BoundSession(client, cwd).open()
+                ids = option_values(model_option(session.options))
+                row["models"] = [{"id": m, "authorized": m in source["models"]} for m in ids]
+                row["status"] = "configuration_read" if ids else "model_selector_unavailable"
+                for m in row["models"]:
+                    if not m["authorized"]:
+                        continue
+                    try:
+                        session.set(model_option, m["id"])
+                        levels = option_values(effort_option(session.options))
+                        order = source["models"][m["id"]]["effortOrder"]
+                        m.update(effortLevels=levels, effortOrderVerified=bool(levels) and set(levels) == set(order))
+                    except PreflightError as exc:
+                        m["status"] = exc.stage
+        except PreflightError as exc:
+            row["status"] = exc.stage
+        except (OSError, ValueError):
+            row["status"] = "adapter_error"
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+        rows.append(row)
+    return {"schema": "console-model-resources/v1", "generatedAt": time.time(), "sources": rows,
+            "billingVerified": False, "promptVerified": False}
+
+
+def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
+              effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time):
+    """Cross-source preflight fallback; one potentially side-effecting prompt.
+
+    Receipts identify a model invocation, not a separate task ledger. The caller
+    owns task/agent/session identity and must reconcile uncertain attempts with
+    the existing task/outbox state before issuing a new invocation ID.
+    """
+    if not identifier(invocation) or not string(prompt) or not org.permits(seat, action, author_seat=author):
+        raise ValueError("invalid invocation or role action")
+    if not set(required) <= {"text"}:
+        raise ValueError("run-text does not authorize tool execution")
+    org.validate_bindings(bindings)
+    root = Path(root)
+    receipt_path = root / "resource-receipts" / (invocation + ".json")
+    fingerprint = hashlib.sha256(json.dumps([seat, action, author, prompt, list(required), effort, allow_subscription], ensure_ascii=False).encode()).hexdigest()
+    with lock(receipt_path.with_suffix(".lock")):
+        if receipt_path.exists():
+            rec = json.loads(receipt_path.read_text())
+            if rec.get("fingerprint") != fingerprint:
+                raise ValueError("invocation ID already used for different input")
+            if rec.get("state") == "in_flight":
+                rec["state"] = "needs_review"
+                rec["recoveryReason"] = "previous_prompt_outcome_unknown"
+                atomic_json(receipt_path, rec)
+            if rec.get("state") != "resource_waiting":
+                return rec
+        else:
+            rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
+                   "state": "resource_waiting", "attempts": []}
+        rec["state"] = "resource_waiting"
+        atomic_json(receipt_path, rec)
+        for binding in bindings:
+            source = index.get(binding["sourceId"])
+            if not source or source["platform"] != binding["platform"]:
+                continue
+            policy = source["models"].get(binding["model"])
+            if not policy or not set(required) <= set(policy["capabilities"]):
+                continue
+            if source["funding"] == "metered" or (source["funding"] == "subscription" and not allow_subscription):
+                continue
+            pool = source["quotaPool"]
+            pool_path = root / "resource-pools" / (pool + ".json")
+            try:
+                with lock(pool_path.with_suffix(".lock"), nonblocking=True):
+                    cooling = json.loads(pool_path.read_text()) if pool_path.exists() else {}
+                    if cooling.get("until", 0) > now():
+                        continue
+                    attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
+                    rec["attempts"].append(attempt)
+                    atomic_json(receipt_path, rec)
+                    client = None
+                    prompt_started = False
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="console-acp-text-") as cwd:
+                            client = factory(source, cwd)
+                            session = BoundSession(client, cwd).open()
+                            level = session.bind(binding, policy, effort)
+                            def guard(options):
+                                opt = effort_option(options)
+                                actual = opt.get("currentValue") if opt else None
+                                return (confirm(options, model_option, binding["model"])
+                                        and actual in session.allowed_efforts
+                                        and confirm(options, effort_option, actual))
+                            client.config_guard = guard
+                            client.bound_session_id = session.sid
+                            attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
+                            rec["state"] = "in_flight"
+                            atomic_json(receipt_path, rec)  # crash fence before prompt transmission
+                            prompt_started = True
+                            reply = client.call("session/prompt", {"sessionId": session.sid,
+                                "prompt": [{"type": "text", "text": prompt}]}, 180)
+                            attempt["state"] = "response_received"
+                            text = "".join(client.text_parts)
+                            error = reply.get("error") if isinstance(reply, dict) else None
+                            delay = quota_delay(error)
+                            if delay is not None:
+                                atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                            result = reply.get("result") if isinstance(reply, dict) else None
+                            rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
+                            rec["output"] = text
+                            if isinstance(result, dict):
+                                attempt["stopReason"] = result.get("stopReason")
+                            atomic_json(receipt_path, rec)
+                            return rec
+                    except PreflightError as exc:
+                        if prompt_started:
+                            rec["state"] = "needs_review"
+                            attempt["state"] = "uncertain"
+                            atomic_json(receipt_path, rec)
+                            return rec
+                        attempt.update(state="preflight_failed", reason=exc.stage)
+                        delay = quota_delay(exc.error)
+                        if delay is not None:
+                            atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                        atomic_json(receipt_path, rec)
+                    except Exception:
+                        # Unknown transport failure after the crash fence must
+                        # not become another potentially charged execution.
+                        if prompt_started or rec["state"] in ("in_flight", "completed", "needs_review"):
+                            rec["state"] = "needs_review"
+                            attempt["state"] = "uncertain"
+                            atomic_json(receipt_path, rec)
+                            return rec
+                        attempt.update(state="preflight_failed", reason="adapter_error")
+                        atomic_json(receipt_path, rec)
+                    finally:
+                        if client is not None:
+                            try:
+                                client.close()
+                            except Exception:
+                                pass
+            except BlockingIOError:
+                continue
+        return rec
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(ROOT / "data")))
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("discover")
+    p = sub.add_parser("run-text")
+    p.add_argument("--seat", required=True)
+    p.add_argument("--action", required=True)
+    p.add_argument("--author-seat")
+    p.add_argument("--invocation", required=True)
+    p.add_argument("--input", required=True, help="original text/checkpoint input file")
+    p.add_argument("--effort", default="min", help="min, max, or exact native level within every selected model's bounds")
+    p.add_argument("--allow-subscription", action="store_true")
+    args = ap.parse_args()
+    root = Path(args.data_dir)
+    config = root / "model-sources.json"
+    index = source_index(json.loads(config.read_text()) if config.exists() else {"version": 1, "sources": []})
+    if args.command == "discover":
+        report = discover(index)
+        atomic_json(root / "model-resources-live.json", report)
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+    registry = org.load_or_initialize(root)
+    seat = registry["seats"].get(args.seat)
+    if not seat:
+        raise ValueError("unknown seat")
+    rec = run_bound(root, index, seat["bindings"], args.invocation, Path(args.input).read_text(),
+                    seat=args.seat, action=args.action, author=args.author_seat, effort=args.effort,
+                    allow_subscription=args.allow_subscription)
+    print(json.dumps({"state": rec["state"], "invocation": args.invocation, "receipt": str(root / "resource-receipts" / (args.invocation + ".json"))}, ensure_ascii=False))
+    return 0 if rec["state"] == "completed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
