@@ -11,3 +11,9 @@ backend/dispatch/state.json
 backend/dispatch/status.json
 backend/dispatch/ledger.jsonl
 backend/dispatch/.*.tmp
+# Local model resource config, pool state and private receipts
+backend/data/model-sources.json
+backend/data/model-resources-live.json
+backend/data/resource-pools/
+backend/data/resource-receipts/
+backend/data/.resource-*.tmp
