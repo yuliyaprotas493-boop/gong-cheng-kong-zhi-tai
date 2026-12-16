@@ -70,7 +70,11 @@ def step_state(store, task):
 
 def status(db, goal_id):
     store = ChannelTasks(db)
-    root, goal, children = load_goal(store, goal_id)
+    return snapshot_status(store, goal_id, load_goal(store, goal_id))
+
+
+def snapshot_status(store, goal_id, loaded):
+    root, goal, children = loaded
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
               "state": step_state(store, t), "revision": t["revision"],
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
@@ -96,6 +100,15 @@ def status(db, goal_id):
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
 
+def next_action(store, task, goal, auto_review, repair_limit):
+    state = step_state(store, task)
+    if auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]:
+        return "auto_review"
+    if repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None:
+        return "prepare_repair"
+    return state if state in ("ready", "ready_finalize", "ready_recover") else None
+
+
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0):
     """One bounded serial sweep; no duplicate attempt or blocked-head starvation."""
     if type(auto_review) is not bool:
@@ -106,30 +119,45 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         raise ValueError("tick limit must be 1–20")
     actions = []
     with mr.lock(tt.task_lock(db, goal_id)):
-        view = status(db, goal_id)
+        store = ChannelTasks(db)
+        loaded = load_goal(store, goal_id)
+        view = snapshot_status(store, goal_id, loaded)
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
-        # A task is considered at most once per sweep. Recheck live state
-        # before every action; newly released work can be picked next sweep.
+        # Reuse a read-only snapshot for skipped steps. Re-read the authority
+        # before each selected action and invalidate after every attempt.
         for entry in view["steps"]:
             if len(actions) >= limit:
                 break
-            store = ChannelTasks(db)
-            root, goal, _ = load_goal(store, goal_id)
+            if store is None:
+                store = ChannelTasks(db)
+                loaded = load_goal(store, goal_id)
+            root, goal, children = loaded
             if root["state"] not in ("queued", "waiting"):
                 break
-            task = store.get_task(entry["id"])
-            state = step_state(store, task)
-            review = auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]
-            repair = repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None
-            if state not in ("ready", "ready_finalize", "ready_recover") and not review and not repair:
+            if entry["id"] not in goal["stepIds"].values():
                 continue
+            task = store.get_task(entry["id"])
+            if next_action(store, task, goal, auto_review, repair_limit) is None:
+                continue
+            store = ChannelTasks(db)
+            loaded = load_goal(store, goal_id)
+            root, goal, children = loaded
+            if root["state"] not in ("queued", "waiting"):
+                break
+            if entry["id"] not in goal["stepIds"].values():
+                continue
+            task = store.get_task(entry["id"])
+            state = next_action(store, task, goal, auto_review, repair_limit)
+            if state is None:
+                continue
+            store = None
             try:
-                if repair:
+                if state == "prepare_repair":
                     row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit)
                     actions.append({"taskId": task["id"], "action": "prepare_repair", "state": row["state"]})
                     continue
-                if review:
+                if state == "auto_review":
                     outcome = goal_review.review_step(db, data_dir, task["id"], expected_revision=task["revision"], factory=factory)
                     # An unconfigured reviewer consumes no action slot or model quota.
                     if outcome["attempted"] or outcome["state"] != "review_unconfigured":
@@ -161,6 +189,12 @@ def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_
         print(json.dumps(report, ensure_ascii=False), flush=True)
         if (report["phase"] not in ("ready", "waiting") and not repair_available(report, repair_limit)) or any(a["state"] == "requires_recheck" for a in report["actions"]):
             return report
+        # Do not impose the idle polling delay between proven local transitions.
+        # Resource waits, stale receipts and empty sweeps still sleep normally.
+        if any(a.get("state") in ("completed", "review_recorded", "review_rejected")
+               or (a.get("action") == "prepare_repair" and a.get("state") == "queued")
+               or a.get("receiptStatus") == "review_required" for a in report["actions"]):
+            continue
         # A host can stop this process; this is not a promise of remote cancel.
         time.sleep(interval)
 
