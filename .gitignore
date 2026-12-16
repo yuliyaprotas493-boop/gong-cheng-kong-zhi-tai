@@ -17,3 +17,4 @@ backend/data/model-resources-live.json
 backend/data/resource-pools/
 backend/data/resource-receipts/
 backend/data/.resource-*.tmp
+backend/data/resource-status-live.json
