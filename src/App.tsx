@@ -14,6 +14,7 @@ type ReactNode,
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS as PLACEHOLDER_FIELDS, type ApiResponse } from "./api";
+import { activeGroupRooms, historicalDepartmentRooms, isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
 // DS Bot's original avatar system, copied verbatim (Apache-2.0) — see
 // src/dsbot/README.md. Untyped upstream JS; the pieces used here are
 // wrapped with local types below. LiveMark is upstream's lazy proxy: flat
@@ -4976,7 +4977,7 @@ const memberInput = (
 ): RoomMemberInput => ({
   key: bot.name,
   cn: displayName(bot.name),
-  fn: deptOf(bot),
+  fn: bot.fn,
   model: bot.model,
   effort: bot.effort,
   latest: (bot.thinking || bot.latest || "").slice(0, 600),
@@ -4990,36 +4991,13 @@ const singleRoomRef = (
   title: displayName(bot.name),
   members: [memberInput(bot, displayName)],
 });
-const clusterRoomRef = (
-  fn: string,
-  members: Bot[],
-  displayName: (name: string) => string,
-): RoomRef => ({
-  id: `cluster:${fn}`,
-  kind: "cluster",
-  title: `${fnLabel(fn)}群`,
-  members: members.map((b) => memberInput(b, displayName)),
-});
-// 三省六部重组（2026-12-15 绽令）：群跟着职能调。旧职能名不再上屏，
-// 按名册专长归部：模型专长优先，旧职能兜底。
-const DEPT_ORDER = ["中书规划","门下审查","尚书调度","工部·前端界面","兵部·难活架构","户部·费用额度","吏部·人事名册","礼部·文档沟通","刑部·审查合规"];
+// Department categories are labels, never room IDs or inferred model roles.
+const DEPT_ORDER = ["Muse","太子","中书","门下","尚书","吏部","户部","礼部","兵部","刑部","工部"];
 function deptOf(b: Bot): string {
-  const m = (b.model||"").toLowerCase();
-  if (isChief(b.name, b.fn)) return "中书规划";
-  if (m.includes("opus")) return "门下审查";
-  if (m.includes("minimax")) return "工部·前端界面";
-  if (m.includes("gemini") || m.includes("kimi")) return "礼部·文档沟通";
-  if (m.includes("glm")) return "户部·费用额度";
-  const map: Record<string,string> = {
-    "总控调度":"中书规划","独立审判":"门下审查","工程控制台":"尚书调度",
-    "审美呈现":"工部·前端界面","接入移植":"工部·前端界面",
-    "首席科学家·K3":"兵部·难活架构","首席科学家·K3外":"兵部·难活架构",
-    "提示词缩减":"兵部·难活架构","其他职能":"吏部·人事名册",
-    "修复验收":"刑部·审查合规","mind研究":"礼部·文档沟通",
-  };
-  return map[b.fn] ?? "吏部·人事名册";
+  if (DEPT_ORDER.includes(b.fn)) return b.fn;
+  return b.fn ? "旧职能·" + fnLabel(b.fn) : "职能待核验";
 }
-function clusterGroups(bots: Bot[], fnOrder: string[]): { fn: string; bots: Bot[] }[] {
+function departmentGroups(bots: Bot[], fnOrder: string[]): { fn: string; bots: Bot[] }[] {
   void fnOrder;
   const byFn = new Map<string, Bot[]>();
   for (const b of bots) { const d = deptOf(b); byFn.set(d, [...(byFn.get(d) ?? []), b]); }
@@ -5167,17 +5145,19 @@ function ChatListSection({
   const [createError, setCreateError] = useState("");
   const [workFilter, setWorkFilter] = useState<WorkFilter>("all");
   const [searchOpen, setSearchOpen] = useState(false);
-  const clusters = useMemo(() => clusterGroups(bots, fnOrder), [bots, fnOrder]);
+  const clusters = useMemo(() => departmentGroups(bots, fnOrder), [bots, fnOrder]);
   const roomById = new Map(rooms.map((r) => [r.id, r]));
-  const customRooms = rooms.filter((r) => r.kind === "custom");
+  const groupRooms = activeGroupRooms(rooms);
+  const historyRooms = historicalDepartmentRooms(rooms);
+  const people = bots.filter(b => b.name !== chief?.name);
   const q = query.trim().toLowerCase();
   const found = q
     ? bots.filter((b) =>
         `${displayName(b.name)} ${b.fn} ${roomById.get(`single:${b.name}`)?.lastText ?? ""}`.toLowerCase().includes(q),
       )
     : [];
-  const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q)) : [];
-  const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q)) : [];
+  const foundRooms = q ? groupRooms.filter(r => (r.title + " " + (r.lastText ?? "") + " " + r.members.map(m=>displayName(m.key)).join(" ")).toLowerCase().includes(q)) : [];
+  const visibleHistory = historyRooms.filter(r => !q || (r.title + " " + (r.lastText ?? "")).toLowerCase().includes(q));
   useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();setCreating(false);}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
   const pickerMatch = (b: Bot) => `${displayName(b.name)} ${fnLabel(b.fn)}`.toLowerCase().includes(pickerQuery.trim().toLowerCase());
   const createGroup = useMutation({
@@ -5283,9 +5263,9 @@ function ChatListSection({
         </button>
       </div>
       <WorkTabs value={workFilter} onChange={setWorkFilter} counts={{
-        all: clusters.length + customRooms.length + (chief ? 1 : 0),
-        running: clusters.filter((c) => c.bots.some((b) => b.running)).length + (chief?.running ? 1 : 0),
-        pending: rooms.filter((r) => r.unreplied > 0).length + (chiefUnreplied > 0 ? 1 : 0),
+        all: people.length + groupRooms.length + (chief ? 1 : 0),
+        running: people.filter(b=>b.running).length + groupRooms.filter(r=>r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))).length + (chief?.running ? 1 : 0),
+        pending: groupRooms.filter(r=>r.unreplied>0).length + people.filter(b=>(roomById.get("single:"+b.name)?.unreplied??0)>0).length + (chiefUnreplied>0?1:0),
       }} />
       {searchOpen && (
         <input type="search" autoFocus aria-label="搜索会话或联系人" placeholder="搜索群聊、联系人、最近消息"
@@ -5352,10 +5332,9 @@ function ChatListSection({
       )}
       {q ? (
         <div className="wx-conversation-list">
-          {foundRooms.map(r => <GroupRow key={r.id} title={r.title} count={r.members.length} faces={r.members.map(m=>m.key)} running={r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))} preview={r.lastText || "群聊"} at={r.lastAt} unreplied={r.unreplied} onOpen={()=>onOpenRoom({id:r.id,kind:"custom",title:r.title,members:r.members})}/>)}
-          {foundClusters.map(c=>{const room=roomById.get(`cluster:${c.fn}`);const pv=groupPreview(c.bots,room,displayName);return <GroupRow key={c.fn} title={`${fnLabel(c.fn)}群`} count={c.bots.length} faces={c.bots.map(b=>b.name)} running={c.bots.some(b=>b.running)} preview={pv.text} at={pv.at} unreplied={room?.unreplied??0} onOpen={()=>onOpenRoom(clusterRoomRef(c.fn,c.bots,displayName))}/>})}
+          {foundRooms.map(r => <GroupRow key={r.id} title={r.title} count={r.members.length} faces={r.members.map(m=>m.key)} running={r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))} preview={r.lastText || "群聊"} at={r.lastAt} unreplied={r.unreplied} onOpen={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}/>)}
           {found.map(personRow)}
-          {found.length + foundClusters.length + foundRooms.length === 0 && (
+          {found.length + foundRooms.length + visibleHistory.length === 0 && (
             <p className="py-8 text-center text-[15px] text-[var(--dim)]">
               没有找到相关会话或联系人。
             </p>
@@ -5397,11 +5376,11 @@ function ChatListSection({
             </button>
           )}
           {[
-            ...customRooms.map((r) => {
+            ...groupRooms.map((r) => {
               const memberBots = r.members
                 .map((m) => bots.find((b) => b.name === m.key))
                 .filter((b): b is Bot => !!b);
-              const pv = groupPreview(memberBots, r, displayName);
+              const pv = { text: r.lastText || "群聊", at: r.lastAt || "" };
               return {
                 key: r.id,
                 running: memberBots.some((b) => b.running),
@@ -5419,45 +5398,29 @@ function ChatListSection({
                     at={pv.at}
                     unreplied={r.unreplied}
                     onOpen={() =>
-                      onOpenRoom({ id: r.id, kind: "custom", title: r.title, members: r.members })
+                      onOpenRoom({ id: r.id, kind: r.kind, title: r.title, members: r.members })
                     }
                   />
                 ),
               };
             }),
-            ...clusters.map((c) => {
-              const room = roomById.get(`cluster:${c.fn}`);
-              const pv = groupPreview(c.bots, room, displayName);
-              return {
-                key: c.fn,
-                running: c.bots.some((b) => b.running),
-                pending: (room?.unreplied ?? 0) > 0,
-                preview: pv.text,
-                at: parseTime(pv.at) ?? 0,
-                node: (
-                  <div key={c.fn}>
-                    <GroupRow
-                      title={`${fnLabel(c.fn)}群`}
-                      count={
-                        c.bots.length -
-                        (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
-                      }
-                      faces={c.bots.map((b) => b.name)}
-                      running={c.bots.some((b) => b.running)}
-                      preview={pv.text}
-                      at={pv.at}
-                      unreplied={room?.unreplied ?? 0}
-                      onOpen={() => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName))}
-                    />
-                  </div>
-                ),
-              };
+            ...people.map(b => {
+              const room = roomById.get("single:"+b.name);
+              return { key:b.name, running:b.running, pending:(room?.unreplied??0)>0,
+                       preview:room?.lastText||b.latest, at:parseTime(room?.lastAt||b.last)??0,
+                       node:personRow(b) };
             }),
           ]
             .sort((a, b) => b.at - a.at)
             .filter((x) => workFilter === "all" || (workFilter === "running" ? x.running : x.pending))
             .map((x) => x.node)}
         </div>
+      )}
+      {visibleHistory.length > 0 && (
+        <details className="wx4-disclosure">
+          <summary>历史部门群（只读） · {visibleHistory.length}<span aria-hidden="true">›</span></summary>
+          {visibleHistory.map(r => <button key={r.id} type="button" className="min-h-[48px] w-full border-b border-[var(--border)] px-2 text-left text-sm" onClick={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}>{r.title} · 历史记录</button>)}
+        </details>
       )}
     </section>
   );
@@ -5737,7 +5700,23 @@ function readRoomDraft(id:string) {
   if (roomDrafts.has(id)) return roomDrafts.get(id)!;
   try { return JSON.parse(sessionStorage.getItem(`wx-room-draft:${id}`) || 'null') as RoomDraftState|null; } catch { return null; }
 }
-function RoomView({
+function HistoricalDepartmentRoom({ roomRef, onBack }: {roomRef: RoomRef; onBack:()=>void}) {
+  const [limit,setLimit] = useState(200);
+  const q = useQuery({queryKey:["room-history",roomRef.id,limit],queryFn:()=>api.getRoom({roomId:roomRef.id,limit})});
+  const messages = q.data?.messages ?? [];
+  return <section className="grp px-4 py-3 space-y-3" aria-label="历史部门群">
+    <button type="button" className="min-h-[48px] text-sm text-[var(--accent)]" onClick={onBack}>返回</button>
+    <h2 className="text-[17px] font-semibold">{q.data?.room?.title || roomRef.title}</h2>
+    <p className="text-sm text-[var(--dim)]">此控制台不再向旧部门群派活，仅保留历史记录。宿主迁移状态需另行核验。</p>
+    {messages.length >= limit && <button type="button" className="min-h-[48px] text-sm text-[var(--accent)]" onClick={()=>setLimit(n=>n+200)}>查看更早记录</button>}
+    {q.isPending ? <p>读取中…</p> : q.isError ? <button type="button" onClick={()=>q.refetch()} className="min-h-[48px]">读取失败 · 重试</button> :
+      messages.length ? messages.map((m:RoomMsg)=><div key={m.id} className="border-t border-[var(--border)] pt-2"><p className="text-xs text-[var(--dim)]">{m.fromCn} · {listTimeLabel(m.createdAt)}</p><p className="whitespace-pre-wrap break-words text-sm">{m.text}</p></div>) : <p className="text-sm text-[var(--dim)]">未读到历史消息。</p>}
+  </section>;
+}
+function RoomView(props: Parameters<typeof ActiveRoomView>[0]) {
+  return isLegacyDepartmentRoom(props.roomRef.id) ? <HistoricalDepartmentRoom roomRef={props.roomRef} onBack={props.onBack}/> : <ActiveRoomView {...props}/>;
+}
+function ActiveRoomView({
   roomRef,
   bots,
   chief,
@@ -5835,7 +5814,7 @@ function RoomView({
   useEffect(() => {
     let cancelled = false;
     const flush = async () => {
-      if (outboxFlushingRef.current) return;
+      if (outboxFlushingRef.current || !mayWriteRoom(roomRef.id, roomRef.kind, !!stored)) return;
       const pending = loadOutbox().filter(
         (x) => x.roomId === roomRef.id && (x.state === "queued" || x.state === "failed"),
       );
@@ -5869,7 +5848,7 @@ function RoomView({
     window.addEventListener("online", onOnline);
     return () => { cancelled = true; window.removeEventListener("online", onOnline); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomRef.id]);
+  }, [roomRef.id, !!stored]);
   const [editDraft, setEditDraft] = useState<{ id: string; text: string } | null>(null);
   const [editError,setEditError]=useState("");
   const editMessage=useMutation({mutationFn:(args:{id:string;text:string})=>api.editRoomMessage(args),onSuccess:()=>{setEditDraft(null);setEditError("");invalidate();},onError:(e:unknown)=>setEditError(e instanceof Error?e.message:"改不下来，请重试。")});
@@ -6051,6 +6030,7 @@ function RoomView({
       setManageError(e instanceof Error ? e.message : "群没删掉，再试一次。"),
   });
   const doSend = () => {
+    if (!mayWriteRoom(roomRef.id, roomRef.kind, !!stored)) { setSendError("群尚未正式建立或已归档，不能发送。"); return; }
     const raw = text.trim();
     const body = quote
       ? `引用 ${quote.who}：「${quote.text.replace(/\s+/g, " ").slice(0, 120)}」\n${raw}`
@@ -6537,7 +6517,7 @@ function RoomView({
           <div>
             <p className="text-sm text-[var(--dim)]">拉人进群 / 移出群</p>
             <div className="thin-scroll mt-1.5 max-h-[36dvh] space-y-2 overflow-y-auto overscroll-contain pr-1">
-              {clusterGroups(bots, []).map((c) => (
+              {departmentGroups(bots, []).map((c) => (
                 <div key={c.fn}>
                   <p className="px-1 py-0.5 text-[13px] font-semibold text-[var(--faint)]">
                     {fnLabel(c.fn)}
@@ -9090,7 +9070,7 @@ function MobileAgents({
   const matches = (b: Bot) =>
     (!onlyRunning || b.running) &&
     (!q || `${displayName(b.name)} ${b.fn}`.toLowerCase().includes(q));
-  const clusters = clusterGroups(bots.filter(matches), fnOrder);
+  const clusters = departmentGroups(bots.filter(matches), fnOrder);
   const row = (b: Bot) => {
     const line = b.running && b.task
       ? `正在干活：${cleanRecordText(b.task)}`
@@ -9275,36 +9255,7 @@ function MobileAgents({
         </button>
       </div>
       <div className="grp grp-divide mt-3">
-        {q || onlyRunning
-          ? clusters.flatMap((c) => c.bots).map(row)
-          : clusters.map((c) => {
-          const room = rooms.find((r) => r.id === `cluster:${c.fn}`);
-          const pv = groupPreview(c.bots, room, displayName);
-          return (
-            <GroupRow
-              key={c.fn}
-              title={`${fnLabel(c.fn)}群`}
-              count={
-                c.bots.length -
-                (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
-              }
-              faces={c.bots.map((b) => b.name)}
-              running={c.bots.some((b) => b.running)}
-              preview={pv.text}
-              at={pv.at}
-              unreplied={room?.unreplied ?? 0}
-              onOpen={() =>
-                onOpenRoom(
-                  clusterRoomRef(
-                    c.fn,
-                    bots.filter((b) => b.fn === c.fn),
-                    displayName,
-                  ),
-                )
-              }
-            />
-          );
-        })}
+        {clusters.flatMap(c => c.bots).map(row)}
         {clusters.length === 0 && (
           <p className="py-10 text-center text-[15px] text-[var(--dim)]">
             没有这样的人。
@@ -12626,7 +12577,7 @@ function FleetPanel({
         (parseTime(b.last) ?? 0) - (parseTime(a.last) ?? 0) ||
         b.count - a.count,
     );
-  const groups = clusterGroups(list, []);
+  const groups = departmentGroups(list, []);
   const grouped = groups.flatMap((g) => g.bots.map((bot, i) => ({bot, first: i === 0, count: g.bots.length, department: g.fn})));
   const shown = grouped.slice(0, visible);
   const filters: { id: PeopleFilter; label: string }[] = [
@@ -17602,6 +17553,7 @@ function SitesPage({
   snap,
   bots,
   fnOrder,
+  rooms,
   tab,
   setTab,
   query,
@@ -17615,6 +17567,7 @@ function SitesPage({
   snap: Snapshot;
   bots: Bot[];
   fnOrder: string[];
+  rooms: RoomListItem[];
   tab: "mine" | "shared";
   setTab: (t: "mine" | "shared") => void;
   query: string;
@@ -17641,9 +17594,7 @@ function SitesPage({
   const extraRepos = snap.git.repos.filter(
     (r) => !LINES.some((l) => l.gitKey === r.key),
   );
-  const clusters = clusterGroups(bots, fnOrder).filter(
-    (c) => !q || fnLabel(c.fn).toLowerCase().includes(q),
-  );
+  const sharedRooms = activeGroupRooms(rooms).filter(r => !q || r.title.toLowerCase().includes(q));
   const seg = (id: "mine" | "shared", label: string) => (
     <button
       key={id}
@@ -17754,38 +17705,16 @@ function SitesPage({
         </div>
       ) : (
         <div className="mt-4">
-          {clusters.map((c) => {
-            const running = c.bots.filter((b) => b.running).length;
-            return (
-              <button
-                key={c.fn}
-                type="button"
-                aria-label={`打开${fnLabel(c.fn)}群工作区`}
-                onClick={() => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName))}
-                className="flex min-h-[76px] w-full items-center gap-4 border-b border-[var(--border)] px-1 py-3 text-left hover:bg-[var(--surface-alt)]"
-              >
-                <span
-                  aria-hidden="true"
-                  className="grid h-[54px] w-[54px] shrink-0 place-items-center rounded-[16px] border border-[var(--border)] bg-[var(--surface-alt)] text-[var(--text)]"
-                >
-                  <Icon d={ICON.users} size={24} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="one-line block text-[17px] font-semibold leading-6 text-[var(--text)]">
-                    {fnLabel(c.fn)}群
-                  </span>
-                  <span className="one-line block text-[14px] leading-5 text-[var(--dim)]">
-                    {c.bots.length} 个人共享这个工作区
-                    {running ? ` · ${running} 人在干活` : ""}
-                  </span>
-                </span>
-                <span className="shrink-0 text-[var(--faint)]">
-                  <Icon d={ICON.chevRight} size={18} />
-                </span>
-              </button>
-            );
-          })}
-          {clusters.length === 0 && (
+          {sharedRooms.map(r => (
+            <button key={r.id} type="button" aria-label={"打开"+r.title+"工作区"}
+              onClick={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}
+              className="flex min-h-[76px] w-full items-center gap-4 border-b border-[var(--border)] px-1 py-3 text-left hover:bg-[var(--surface-alt)]">
+              <span className="grid h-[54px] w-[54px] shrink-0 place-items-center rounded-[16px] border border-[var(--border)] bg-[var(--surface-alt)]"><Icon d={ICON.users} size={24}/></span>
+              <span className="min-w-0 flex-1"><span className="one-line block text-[17px] font-semibold">{r.title}</span><span className="one-line block text-[14px] text-[var(--dim)]">{r.members.length} 位成员</span></span>
+              <Icon d={ICON.chevRight} size={18}/>
+            </button>
+          ))}
+          {sharedRooms.length === 0 && (
             <p className="py-16 text-center text-[15px] text-[var(--dim)]">
               没有共享的工作区。
             </p>
@@ -19492,7 +19421,7 @@ export function App() {
                   )}
                 </div>
               ) : (
-                clusterGroups(
+                departmentGroups(
                   bots.filter(
                     (b) =>
                       b !== chief &&
@@ -19535,29 +19464,12 @@ export function App() {
                             }`}
                           />
                           <span className="one-line min-w-0 text-sm font-semibold text-[var(--text)]">
-                            {fnLabel(g.fn)}群
+                            {fnLabel(g.fn)}
                             <span className="ml-1 text-[13px] font-normal text-[var(--faint)]">
                               ({list.length}){running > 0 ? ` · ${running} 人在干活` : ""}
                             </span>
                           </span>
                           <span aria-hidden="true" className={`chevron ml-auto shrink-0 text-[var(--faint)] ${isCollapsed ? "" : "open"}`}>▾</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`进${fnLabel(g.fn)}群聊`}
-                          onClick={() =>
-                            openRoom(
-                              clusterRoomRef(
-                                g.fn,
-                                bots.filter((b) => b.fn === g.fn && !isHidden(b)),
-                                displayName,
-                              ),
-                            )
-                          }
-                          className="flex min-h-[48px] shrink-0 items-center gap-1 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-[13px] font-medium text-[var(--text)]"
-                        >
-                          <Icon d={ICON.users} size={14} />
-                          群聊
                         </button>
                       </div>
                       <div className={`obs-collapse ${isCollapsed && !editMode ? "" : "open"}`}>
@@ -20356,6 +20268,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               <div key="sites" className="obs-panel">
                 <SitesPage
                   snap={snap}
+                  rooms={roomsQ.data?.rooms ?? []}
                   bots={bots.filter((b) => !isHidden(b))}
                   fnOrder={fnOrder}
                   tab={sitesTab}

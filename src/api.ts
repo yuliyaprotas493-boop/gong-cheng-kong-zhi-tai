@@ -19,6 +19,7 @@
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 
 // 灵光（botbridge）真快照：登录态/会话/产物/派活回执由 bridge 落盘生成。
+import { isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
 import { LINGGUANG } from "./lingguang.generated";
 import { DASHBOARD_SNAPSHOT } from "./dashboard.generated";
 const LG = (key: string): Any[] =>
@@ -650,6 +651,7 @@ export const api: ApiClient = {
     return Promise.resolve({ room, messages });
   },
   createRoom: (a: Any) => {
+    if (isLegacyDepartmentRoom(a.id)) return Promise.reject(new Error("旧部门群不能重新建立"));
     const room = {
       id: a.id || nextId("room"), kind: "custom", title: a.title || "示例群",
       members: a.members?.length ? a.members : [roomMember("示例甲")],
@@ -662,6 +664,7 @@ export const api: ApiClient = {
   },
   updateRoom: (a: Any) => {
     let room = roomOf(a.id);
+    if (!mayWriteRoom(a.id, a.kind, !!room)) return Promise.reject(new Error("群未建立或为历史只读群"));
     if (!room) {
       room = { id: a.id, kind: a.kind || "custom", title: a.title || "示例群", members: a.members || [], memory: a.memory || "", todos: a.todos || [], leadKey: a.leadKey || "", leadCn: a.leadCn || "", parentRoomId: "", branchFromMessageId: "", updatedAt: now() };
       state.rooms = [...state.rooms, room];
@@ -678,12 +681,14 @@ export const api: ApiClient = {
     return Promise.resolve({ room });
   },
   deleteRoom: (a: Any) => {
+    if (isLegacyDepartmentRoom(a.id)) return Promise.reject(new Error("历史部门群只读"));
     state.rooms = state.rooms.filter((r: Any) => r.id !== a.id);
     state.roomMessages = state.roomMessages.filter((m: Any) => m.roomId !== a.id);
     return ok();
   },
   sendRoomMessage: (a: Any) => {
     let room = roomOf(a.roomId);
+    if (!mayWriteRoom(a.roomId, a.kind, !!room)) return Promise.reject(new Error("群未建立或为历史只读群"));
     if (!room) {
       room = { id: a.roomId, kind: a.kind || "custom", title: a.title || "示例群", members: a.members || [], memory: "", todos: [], leadKey: "", leadCn: "", parentRoomId: "", branchFromMessageId: "", updatedAt: now() };
       state.rooms = [...state.rooms, room];
@@ -702,25 +707,31 @@ export const api: ApiClient = {
     return Promise.resolve({ message, room });
   },
   resendRoomMessage: (a: Any) => {
-    const m = state.roomMessages.find((x: Any) => x.id === a.id) ?? state.roomMessages[state.roomMessages.length - 1];
+    const m = state.roomMessages.find((x: Any) => x.id === a.id);
+    if (!m || !mayWriteRoom(m.roomId, roomOf(m.roomId)?.kind, !!roomOf(m.roomId))) return Promise.reject(new Error("消息不存在或所属群已归档"));
     return Promise.resolve({ message: { ...m, status: "replied", updatedAt: now() } });
   },
   markRoomMessageFailed: (a: Any) => {
     const m = state.roomMessages.find((x: Any) => x.id === a.id);
+    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     if (m) { m.status = "failed"; m.error = a.error || "示例失败"; m.updatedAt = now(); }
     return Promise.resolve({ message: m ?? roomMsg(a.id, "", "user", "我", "", 0, { status: "failed", error: a.error || "" }) });
   },
   editRoomMessage: (a: Any) => {
     const m = state.roomMessages.find((x: Any) => x.id === a.id);
+    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     if (m) { m.text = a.text; m.updatedAt = now(); }
     return ok();
   },
   withdrawRoomMessage: (a: Any) => {
+    const m = state.roomMessages.find((x: Any) => x.id === a.id);
+    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     state.roomMessages = state.roomMessages.filter((m: Any) => m.id !== a.id);
     return ok();
   },
   branchRoom: (a: Any) => {
     const src = roomOf(a.roomId);
+    if (!src || isLegacyDepartmentRoom(a.roomId) || isLegacyDepartmentRoom(a.newRoomId)) return Promise.reject(new Error("历史部门群只读或来源不存在"));
     const srcMsgs = state.roomMessages.filter((m: Any) => m.roomId === a.roomId);
     const cut = srcMsgs.findIndex((m: Any) => m.id === a.messageId);
     const copiedMsgs = (cut >= 0 ? srcMsgs.slice(0, cut + 1) : srcMsgs).map((m: Any) => ({
