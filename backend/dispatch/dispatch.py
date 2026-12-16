@@ -33,7 +33,7 @@ def save_state(s): (HERE/"state.json").write_text(json.dumps(s,ensure_ascii=Fals
 def pick(models, state, sensitive):
     now = time.time()
     pool = [m for m in models if state["parked"].get(bucket(m),0) < now]
-    if sensitive: pool = [m for m in pool if m in ZERO_RETENTION] or pool
+    if sensitive: pool = [m for m in pool if m in ZERO_RETENTION]  # fail closed, never fallback to unverified retention
     # 独立桶优先分流,其次当日用量少
     pool.sort(key=lambda m:(0 if m in OWN_BUCKET else 1, state["usage"].get(bucket(m),0)))
     return pool[0] if pool else None

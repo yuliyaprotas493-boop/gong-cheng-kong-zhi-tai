@@ -183,15 +183,18 @@ class Outbox:
                     state = "failed"
                     nxt = now + self.backoff_for(msg.attempts)
                     out["to_failed"] += 1
-                self._db.execute(
+                cur = self._db.execute(
                     "UPDATE outbox SET state=?, next_attempt_at=?, lease_owner=NULL,"
                     "lease_token=NULL, lease_expires_at=NULL, "
                     "last_error='lease expired (worker did not ack)', updated_at=?, "
-                    "history=? WHERE id=? AND state='sending' AND lease_token IS ?",
+                    "history=? WHERE id=? AND state='sending' AND lease_token IS ? AND lease_expires_at<=?",
                     (state, nxt, now,
                      self._hist(msg.history, now, state, "lease expired"),
-                     msg.id, msg.lease_token))
-                out["reclaimed"] += 1
+                     msg.id, msg.lease_token, now))
+                if cur.rowcount == 1:
+                    out["reclaimed"] += 1
+                else:
+                    out["to_dead" if state == "dead" else "to_failed"] -= 1
         return out
 
     # ---------- 领取 ----------
@@ -245,12 +248,12 @@ class Outbox:
             msg = self._fetch(mid)
             if not msg or msg.state != "sending" or msg.lease_token != lease_token:
                 return False
-            self._db.execute(
+            cur = self._db.execute(
                 "UPDATE outbox SET state='delivered', delivered_at=?, updated_at=?, "
                 "lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL, "
                 "last_error=NULL, history=? WHERE id=? AND lease_token=?",
                 (now, now, self._hist(msg.history, now, "delivered"), mid, lease_token))
-            return True
+            return cur.rowcount == 1
 
     def nack(self, mid: int, lease_token: str, error: str = "") -> Optional[str]:
         """失败回执。返回新状态 'failed'/'dead'，token 不符返回 None。"""
@@ -263,13 +266,13 @@ class Outbox:
                 state, nxt = "dead", None
             else:
                 state, nxt = "failed", now + self.backoff_for(msg.attempts)
-            self._db.execute(
+            cur = self._db.execute(
                 "UPDATE outbox SET state=?, next_attempt_at=?, last_error=?, "
                 "updated_at=?, lease_owner=NULL, lease_token=NULL, "
                 "lease_expires_at=NULL, history=? WHERE id=? AND lease_token=?",
                 (state, nxt, error or None, now,
                  self._hist(msg.history, now, state, error), mid, lease_token))
-            return state
+            return state if cur.rowcount == 1 else None
 
     def extend_lease(self, mid: int, lease_token: str,
                      seconds: Optional[float] = None) -> bool:
@@ -316,6 +319,21 @@ class Outbox:
                 " ORDER BY id LIMIT ?",
                 ((state, limit) if state else (limit,))).fetchall()
             return [self._row(r) for r in rows]
+
+    def live_snapshot(self, limit: int = 50) -> tuple[dict, list[Message]]:
+        """Consistent counts and bounded newest rows in one read transaction."""
+        if limit < 0:
+            raise ValueError("limit must be nonnegative")
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                counts = self.stats()
+                rows = self._db.execute("SELECT * FROM outbox ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return counts, [self._row(r) for r in rows]
 
     def stats(self) -> dict:
         with self._lock:

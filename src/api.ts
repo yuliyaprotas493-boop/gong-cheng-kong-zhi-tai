@@ -20,6 +20,7 @@ export type ApiResponse<_T = unknown, _K extends string = string> = any;
 
 // 灵光（botbridge）真快照：登录态/会话/产物/派活回执由 bridge 落盘生成。
 import { LINGGUANG } from "./lingguang.generated";
+import { DASHBOARD_SNAPSHOT } from "./dashboard.generated";
 const LG = (key: string): Any[] =>
   LINGGUANG && Array.isArray(LINGGUANG[key]) ? LINGGUANG[key] : [];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -522,6 +523,19 @@ export const api: ApiClient = {
     } catch (e) {
       return { ...SANSHENG_DEMO, demo: true, wired: false,
         readError: `没读到三省六部数据（${e instanceof Error ? e.message : "读取失败"}），下面是示例` };
+    }
+  },
+  // 数据仪表盘：后端 dashboard.py 真采集快照；读不到回内置真快照并标时间。
+  getDashboard: async () => {
+    try {
+      const r = await fetch("/dashboard-live.json", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (!d || d.schema !== "console-dashboard/v1") throw new Error("数据形状不对");
+      return { ...d, wired: true };
+    } catch (e) {
+      return { ...DASHBOARD_SNAPSHOT, wired: false,
+        readError: `没读到最新采集（${e instanceof Error ? e.message : "读取失败"}），下面是内置快照` };
     }
   },
   getRoutes: () => Promise.resolve({

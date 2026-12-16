@@ -23,7 +23,7 @@ OUTBOX_BACKOFF_BASE / OUTBOX_BACKOFF_CAP / OUTBOX_LEASE_SEC。
   send_outbox.py list [--state dead]    # 列条目
   send_outbox.py requeue-dead [--id N]  # 死信重投 (不给 id 重投全部)
 """
-import argparse, json, os, sqlite3, sys, time
+import argparse, json, os, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -80,26 +80,26 @@ def _item(msg):
 def write_live(ob, live_path=None):
     """五态计数 + 最近条目原子落 outbox-live.json; 返回该 dict。"""
     live_path = Path(live_path or LIVE_PATH)
-    counts = ob.stats()
-    items = [_item(m) for m in ob.list(limit=100000)[-LIVE_LIMIT:]]
-    items.reverse()  # 最新在前, 前端直接读
+    counts, recent = ob.live_snapshot(LIVE_LIMIT)
+    items = [_item(m) for m in recent]
     doc = {"schema": "outbox-live/v1", "generatedAt": now_iso(),
            "states": list(STATES), "counts": counts,
            "total": sum(counts.values()), "items": items,
            "note": "控制台发送五态: queued/sending/delivered/failed/dead; "
                    "failed 退避到期自动重试, dead 用 send_outbox.py requeue-dead 重投。"}
     live_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(str(live_path) + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, live_path)
-    # WAL checkpoint: 让 outbox.db 本体尽量含最新状态 (备份/查账不漏尾巴)
-    if ob.path != ":memory:":
-        try:
-            c = sqlite3.connect(ob.path, timeout=2)
-            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            c.close()
-        except Exception:
-            pass
+    # Unique temporary file avoids collisions between concurrent writers.
+    fd, name = tempfile.mkstemp(prefix=live_path.name + ".", suffix=".tmp", dir=live_path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=1)
+        if live_path.exists():
+            os.chmod(name, live_path.stat().st_mode & 0o777)
+        os.replace(name, live_path)
+    finally:
+        try: os.unlink(name)
+        except FileNotFoundError: pass
+    # SQLite WAL automatic checkpointing; do not truncate WAL on each UI refresh.
     return doc
 
 

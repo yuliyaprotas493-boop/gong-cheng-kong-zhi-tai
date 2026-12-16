@@ -1,0 +1,88 @@
+/* 2026-12-16 全域精修：本文件最后加载，同名规则以本文件为生效值；page-design/polish 死声明已清理。 */
+/* 全页面具体施工（2026-12-15 37节）：只改排列/尺寸/默认展示/条目结构。
+   禁改颜色字体主题导航九宫格结构——本文件不定义任何颜色变量、不改字体族。 */
+
+/* 01 聊天首页：统计条76-90、快捷单行、会话行64-72固定结构 */
+.ov-stats{max-height:90px}
+.chat-row{height:68px}
+.group-row{height:68px;min-height:68px!important;padding:8px 10px!important;gap:12px!important}
+.group-face{width:48px!important;height:48px!important;flex:none}
+.chips-scroll{scrollbar-width:none}
+.chips-scroll::-webkit-scrollbar{display:none}
+.chips-scroll>button{min-height:44px!important;height:44px;padding-top:0!important;padding-bottom:0!important}
+
+/* 02/03/04 群聊与私聊：功能行紧凑、成员行64、长汇报全宽 */
+.chat-prose{max-width:100%!important}
+.msg-prose{overflow-wrap:anywhere}
+
+/* 05 侧边菜单：行高44-48、图标列固定 */
+.side-row,.sidebar-row{min-height:46px!important}
+
+/* 06 九宫格：卡92-110、内边距12-14、图标32-36、间距10-12，内部紧凑整体 */
+.more-grid{gap:11px!important}
+.more-card{height:104px;min-height:104px!important;padding:13px!important;display:flex;flex-direction:column}
+.more-card-top{display:flex;justify-content:space-between}
+.more-card-ico{width:34px!important;height:34px!important}
+.more-card-text{margin-top:8px!important;display:block}
+.more-card-label{display:block}
+.more-card-meta{display:block;margin-top:3px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;max-width:100%}
+.more-group-head{margin:14px 2px 8px!important}
+
+/* 07 全景：统计紧凑条、人员64-72、状态贴名、时间右固定 */
+.people-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0!important;border-radius:16px;overflow:hidden;margin-bottom:10px}
+.people-stat{border-radius:0!important;padding:8px 6px!important;text-align:center}
+.people-stat b{font-size:22px!important;line-height:26px;display:block}
+.people-stat span{font-size:12px;line-height:16px}
+.person-row{height:68px;min-height:68px!important;padding:8px 12px!important;gap:12px!important}
+
+/* 09/10 任务：条目68、分组节奏、详情一级容器 */
+.task-card{margin-bottom:8px}
+.fold-head{min-height:48px!important}
+
+/* 11/12 待我定与审批：事项先行、操作贴对象 */
+.decision-card{padding:14px!important}
+.decision-title{line-height:1.4!important}
+
+/* 13 谁等谁：等待组优先、节点紧凑、连接线左对齐 */
+.dep-node{padding:10px 12px!important}
+.dep-link{margin-left:18px!important}
+
+/* 14 记录：分类一条横栏、条目两行固定 */
+.record-filter{display:flex;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.record-filter::-webkit-scrollbar{display:none}
+.record-filter button{flex:none;min-height:44px!important;height:44px}
+
+/* 15/16/17/18/19/20 站点产出模板日报搜索日志：条目60-72、名称主体 */
+.file-row,.archive-row,.plat-row{height:64px;min-height:64px!important;padding-top:8px!important;padding-bottom:8px!important}
+.type-tile,.plat-logo{width:38px!important;height:38px!important;flex:none}
+
+/* 21/22 仪表盘清理：指标同构、数字对齐、总量贴操作 */
+.dash-status{padding:10px 12px!important}
+.data-row,.cost-row{padding-top:8px!important;padding-bottom:8px!important}
+.clean-total{line-height:1.15}
+
+/* 23/24 排行授奖：行68、积分右对齐、奖章双列统一 */
+.rank-row{height:68px;min-height:68px!important;padding:8px 11px!important}
+.rank-score{text-align:right;flex:none}
+.medal-chip{min-height:56px!important}
+
+/* 25/26/27/28/29/30/31 愿景平台验收历史费用记忆接入 */
+.hist-range{padding:10px 12px!important}
+.cost-hero>div{padding:10px!important}
+.opinion-card{padding:12px!important}
+
+/* 32 设置：行48-56、图标20-24列、右状态对齐、分组间距12-16 */
+.settings-row{min-height:52px!important;padding:7px 14px!important}
+.settings-row .s-ico{width:30px!important;height:30px!important;flex:none}
+
+/* 33 弹窗菜单：限高独立滚动、操作一行一项 */
+[role=dialog]{max-height:86dvh;overflow-y:auto}
+.bottom-sheet,.sheet-panel{max-height:86dvh}
+
+@media(max-width:767px){
+  .page-lede{padding-top:2px!important;padding-bottom:2px!important}
+}
+.icon-pill{width:44px!important;height:44px!important;min-height:44px!important}
+
+/* 群聊面板限高不顶走消息：只限专属类，绝不能套 .obs-panel（每页根容器，套上整页被压到52dvh半屏空白，2026-12-15录屏实证） */
+@media(max-width:767px){.group-func-panel{max-height:52dvh;overflow-y:auto;overscroll-behavior:contain}}

@@ -1,0 +1,202 @@
+{
+  "ts": "2026-12-15T14:39:47+08:00",
+  "all_ok": true,
+  "cases": [
+    {
+      "case": "allow",
+      "agent": "claude-code",
+      "card_id": "fdcd324938f4703e",
+      "card": {
+        "kind": "permission",
+        "agent": "claude-code",
+        "sessionId": "bridge-test-allow",
+        "toolName": "Bash",
+        "summary": "echo hook-closed-loop-allow",
+        "answerable": true
+      },
+      "collector": {
+        "sec": 0.7,
+        "line": "2026-12-15T14:39:44Z sessions=48 waiting=1 running=0 byAgent={'claude-code': 12, 'qoder': 8, 'qoder-cn': 0, 'codex': 12, 'opencode': 15, 'zcode': 1} collectSec=0.63 out=/tmp/tmp711nefe0.json",
+        "waiting_total": 1,
+        "card_in_waitingForYou": true,
+        "decisionFile": "/home/hatch/workspace/console-repo-sync/repo/backend/data/hook-inbox/decisions/fdcd324938f4703e.json"
+      },
+      "decision_written": {
+        "kind": "allow"
+      },
+      "receiver_exit": 0,
+      "stdout": "{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\"}}}",
+      "stderr": "",
+      "decision_out": {
+        "behavior": "allow"
+      },
+      "expect_ok": true,
+      "pending_gone": true,
+      "done_archived": true,
+      "done_decision": {
+        "kind": "allow"
+      },
+      "cleaned": true,
+      "ok": true
+    },
+    {
+      "case": "deny",
+      "agent": "claude-code",
+      "card_id": "a0ee71fb3b83954c",
+      "card": {
+        "kind": "permission",
+        "agent": "claude-code",
+        "sessionId": "bridge-test-deny",
+        "toolName": "Bash",
+        "summary": "echo hook-closed-loop-deny",
+        "answerable": true
+      },
+      "collector": {
+        "sec": 0.3,
+        "line": "2026-12-15T14:39:45Z sessions=48 waiting=1 running=0 byAgent={'claude-code': 12, 'qoder': 8, 'qoder-cn': 0, 'codex': 12, 'opencode': 15, 'zcode': 1} collectSec=0.24 out=/tmp/tmpo17nbwb5.json",
+        "waiting_total": 1,
+        "card_in_waitingForYou": true,
+        "decisionFile": "/home/hatch/workspace/console-repo-sync/repo/backend/data/hook-inbox/decisions/a0ee71fb3b83954c.json"
+      },
+      "decision_written": {
+        "kind": "deny",
+        "message": "先别跑, 等我确认"
+      },
+      "receiver_exit": 0,
+      "stdout": "{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"deny\", \"message\": \"The user denied this tool call in the console. Their reply: 先别跑, 等我确认\"}}}",
+      "stderr": "",
+      "decision_out": {
+        "behavior": "deny",
+        "message": "The user denied this tool call in the console. Their reply: 先别跑, 等我确认"
+      },
+      "expect_ok": true,
+      "pending_gone": true,
+      "done_archived": true,
+      "done_decision": {
+        "kind": "deny",
+        "message": "先别跑, 等我确认"
+      },
+      "cleaned": true,
+      "ok": true
+    },
+    {
+      "case": "answer",
+      "agent": "claude-code",
+      "card_id": "0d361fecae7dbe54",
+      "card": {
+        "kind": "question",
+        "agent": "claude-code",
+        "sessionId": "bridge-test-answer",
+        "toolName": "AskUserQuestion",
+        "summary": "选哪个?",
+        "answerable": true
+      },
+      "collector": {
+        "sec": 0.3,
+        "line": "2026-12-15T14:39:45Z sessions=48 waiting=1 running=0 byAgent={'claude-code': 12, 'qoder': 8, 'qoder-cn': 0, 'codex': 12, 'opencode': 15, 'zcode': 1} collectSec=0.23 out=/tmp/tmpm9di3xp0.json",
+        "waiting_total": 1,
+        "card_in_waitingForYou": true,
+        "decisionFile": "/home/hatch/workspace/console-repo-sync/repo/backend/data/hook-inbox/decisions/0d361fecae7dbe54.json"
+      },
+      "decision_written": {
+        "kind": "answer",
+        "answers": {
+          "选哪个?": {
+            "selected": [
+              "A"
+            ],
+            "custom": "补充说明"
+          }
+        }
+      },
+      "receiver_exit": 0,
+      "stdout": "{\"hookSpecificOutput\": {\"hookEventName\": \"PermissionRequest\", \"decision\": {\"behavior\": \"allow\", \"updatedInput\": {\"questions\": [{\"question\": \"选哪个?\", \"options\": [{\"label\": \"A\"}, {\"label\": \"B\"}]}], \"answers\": {\"选哪个?\": \"A, 补充说明\"}}}}}",
+      "stderr": "",
+      "decision_out": {
+        "behavior": "allow",
+        "updatedInput": {
+          "questions": [
+            {
+              "question": "选哪个?",
+              "options": [
+                {
+                  "label": "A"
+                },
+                {
+                  "label": "B"
+                }
+              ]
+            }
+          ],
+          "answers": {
+            "选哪个?": "A, 补充说明"
+          }
+        }
+      },
+      "expect_ok": true,
+      "pending_gone": true,
+      "done_archived": true,
+      "done_decision": {
+        "kind": "answer",
+        "answers": {
+          "选哪个?": {
+            "selected": [
+              "A"
+            ],
+            "custom": "补充说明"
+          }
+        }
+      },
+      "cleaned": true,
+      "ok": true
+    },
+    {
+      "case": "timeout-leave",
+      "agent": "claude-code",
+      "card_id": "a0a1a60622c822d9",
+      "card": {
+        "kind": "permission",
+        "agent": "claude-code",
+        "sessionId": "bridge-test-timeout",
+        "toolName": "Bash",
+        "summary": "echo hook-closed-loop-timeout",
+        "answerable": true
+      },
+      "collector": {
+        "sec": 0.3,
+        "line": "2026-12-15T14:39:46Z sessions=48 waiting=1 running=0 byAgent={'claude-code': 12, 'qoder': 8, 'qoder-cn': 0, 'codex': 12, 'opencode': 15, 'zcode': 1} collectSec=0.24 out=/tmp/tmplv4v3xiy.json",
+        "waiting_total": 1,
+        "card_in_waitingForYou": true,
+        "decisionFile": "/home/hatch/workspace/console-repo-sync/repo/backend/data/hook-inbox/decisions/a0a1a60622c822d9.json"
+      },
+      "receiver_exit": 0,
+      "stdout": "",
+      "stderr": "",
+      "decision_out": null,
+      "expect_ok": true,
+      "pending_gone": true,
+      "done_archived": true,
+      "done_decision": null,
+      "cleaned": true,
+      "ok": true
+    },
+    {
+      "case": "qoder-unanswerable",
+      "agent": "qoder",
+      "card_id": null,
+      "card_absent_as_expected": true,
+      "receiver_exit": 0,
+      "stdout": "",
+      "stderr": "",
+      "decision_out": null,
+      "expect_ok": true,
+      "ok": true
+    }
+  ],
+  "inbox_leftovers_after_cleanup": {
+    "pending": [],
+    "decisions": [],
+    "done": []
+  },
+  "global_hook_installed": false
+}
