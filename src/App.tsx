@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS as PLACEHOLDER_FIELDS, type ApiResponse } from "./api";
 import { activeGroupRooms, historicalDepartmentRooms, isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
+import { ledgerHasEvidence, type LedgerStatus, type ResourceSummary } from "./sanshengPolicy";
 // DS Bot's original avatar system, copied verbatim (Apache-2.0) — see
 // src/dsbot/README.md. Untyped upstream JS; the pieces used here are
 // wrapped with local types below. LiveMark is upstream's lazy proxy: flat
@@ -8685,9 +8686,10 @@ const rtChecked = (iso: string, now: number) => {
 type SanshengData = {
   schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
   readError?: string; stuckMin?: number;
+  ledgerStatus?: LedgerStatus; resources?: ResourceSummary;
   roles: { role: string; duty: string; who: string }[];
   departments: { dept: string; duty: string; who: string }[];
-  stages: { key: string; label: string; count: number }[];
+  stages: { key: string; label: string; count: number | null }[];
   tasks: { id: string; title: string; stage: string; dept: string; who: string;
            lastActivityAt: string; rejections?: { reason: string; at: string }[] }[];
   rejections: { task: string; reason: string; at: string }[];
@@ -8705,6 +8707,8 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
       <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
       <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">流转数据还没读到，不编造。</p>
     </section>);
+  const observed = ledgerHasEvidence(data.ledgerStatus);
+  const resources = data.resources;
   return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <div className="flex items-baseline gap-2">
@@ -8714,29 +8718,39 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
           className="shrink-0 text-[13px] font-medium text-[var(--dim)]">{refreshing ? "刷新中" : "刷新"}</button>
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-        太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
-        
+        三省六部是专业组织；以下流转仅展示账本记录，不规定任务执行顺序。
       </p>
+      {!observed && <p role="status" className="mt-2 text-[13px] text-[var(--amber)]">{data.ledgerStatus==="invalid"?"任务账本异常":data.ledgerStatus==="missing"?"尚未接入任务账本":"任务账本未核验"} · 任务数未知，不代表没有任务。</p>}
+      {data.ledgerStatus==="legacy" && <p className="mt-2 text-[13px] text-[var(--dim)]">旧版快照 · 仅供历史参考，当前状态待核验。</p>}
+      <div className="mt-3 border-t border-[var(--border)] pt-3 text-[13px] leading-6 text-[var(--dim)]">
+        <p className="font-semibold text-[var(--text)]">模型资源</p>
+        {!resources || resources.state==="unknown" ? <p>资源配置未核验。</p> : <>
+          <p>{resources.state==="unconfigured"?"尚未配置模型来源":`已配置 ${resources.sourceCount} 个来源 · ${resources.poolCount} 个额度池`}{!!resources.coolingPoolCount && ` · ${resources.coolingPoolCount} 个冷却中`}</p>
+          <p>固定席位已配置绑定 {resources.boundSeatCount}/14 · 临时 Agent 配置上限 {resources.agentLimit}</p>
+          <p>{resources.catalogFresh?"模型目录近期已读回":"模型目录未核验或已过期"} · 未验证真实推理和扣费</p>
+        </>}
+      </div>
       {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
-      <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
-      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
+      <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:observed?`封驳 ${data.rejections.length}`:"封驳 —"},{id:"patrol",label:observed?`巡检 ${data.patrol.length}`:"巡检 —"},{id:"roles",label:"职责"}]}/>
+      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count ?? "—"}</b></button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
-      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无任务。</p>}
+      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"该账本暂无对应任务。":"任务状态未知。"}</p>}
       {data.tasks.filter(t=>!stage||t.stage===stage).map((t) => (
         <div key={t.id} className="mt-2 text-[14px] leading-6">
           <span className="font-medium text-[var(--text)]">{t.title}</span>
           <span className="text-[var(--dim)]"> · {SS_STAGE[t.stage] ?? t.stage} · {t.dept} · {t.who}</span>
         </div>))}
       </>}{tab==="review"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">门下封驳</p>
-      {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无封驳。</p>}
+      {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"该账本暂无封驳记录。":"封驳状态未知。"}</p>}
       {data.rejections.map((r, i) => (
         <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{r.task}：{r.reason}</p>))}
       </>}{tab==="patrol"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">尚书管家巡检</p>
       {data.patrol.length === 0
-        ? <p className="mt-1 text-[14px] text-[var(--dim)]">执行中任务落盘正常，无卡住（{data.stuckMin ?? 30} 分钟无落盘催活）。</p>
+        ? <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"账本未发现卡住记录；不代表全部执行者在线。":"巡检状态未知。"}</p>
         : data.patrol.map((n, i) => (
             <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
 </>}{tab==="roles"&&<div>      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
+      {data.roles.length===0 && <p className="mt-2 text-[13px] text-[var(--dim)]">名册未读取。</p>}
       {data.roles.map((r) => (
         <div key={r.role} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
           <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{r.role}</span>
@@ -20064,7 +20078,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     },
                     {
                       label: "三省六部",
-                      meta: sansheng ? `流转 ${sansheng.tasks.length} 件 · 封驳 ${sansheng.rejections.length}` : "调度管家制度",
+                      meta: sansheng && ledgerHasEvidence(sansheng.ledgerStatus) ? `${sansheng.demo?"示例 · ":sansheng.ledgerStatus==="legacy"?"历史 · ":""}流转 ${sansheng.tasks.length} 件 · 封驳 ${sansheng.rejections.length}` : "组织与资源状态（任务待核验）",
                       icon: ICON.chart,
                       color: "#9a4b27",
                       run: () => openView({ kind: "panel", panel: "sansheng" }),

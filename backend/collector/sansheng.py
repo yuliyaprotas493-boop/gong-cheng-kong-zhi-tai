@@ -8,8 +8,8 @@
 
 固定十四席与职责来自 organization.py；模型绑定由本地组织注册表提供。
 历史任务流转仅作兼容展示，不代表宿主已完成组织迁移。
-账本：backend/data/sansheng-ledger.json（tasks 列表）；没有账本时
-产出示例快照并明标 demo，不冒充真数据。
+账本：backend/data/sansheng-ledger.json（tasks 列表）；缺失或损坏时
+标记未知，不注入示例任务。资源状态通过现有本地配置读取，不发模型请求。
 """
 import json
 import os
@@ -20,6 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND / "orca"))
+import model_resources
+import resource_config
+
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
 LEDGER = DATA / "sansheng-ledger.json"
 OUT = DATA / "sansheng-live.json"
@@ -101,6 +105,10 @@ def butler_patrol(tasks, now=None):
                           "text": "读不到最后活动，不冒充在跑"})
             continue
         age_min = (now - last).total_seconds() / 60
+        if age_min < 0:
+            notes.append({"task": t.get("title", ""), "kind": "unknown",
+                          "text": "最后活动时间异常，不冒充在跑"})
+            continue
         if age_min > STUCK_MIN:
             notes.append({"task": t.get("title", ""), "kind": "stuck",
                           "text": f"{int(age_min)} 分钟无落盘，催活，无果换人"})
@@ -113,7 +121,8 @@ def _now():
 
 def _parse(s):
     try:
-        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        value = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        return value if value.tzinfo is not None else None
     except Exception:
         return None
 
@@ -132,25 +141,54 @@ def demo_tasks():
     ]
 
 
+def read_resources(root, registry):
+    """Only aggregate evidence enters the existing organization snapshot."""
+    try:
+        configuration = resource_config.snapshot(root, model_resources)
+        report = resource_config.status(root, model_resources, configuration=configuration)
+        summary = {"state": "configured" if report["sourceCount"] else "unconfigured",
+                   "sourceCount": report["sourceCount"], "poolCount": report["poolCount"],
+                   "coolingPoolCount": report["coolingPoolCount"], "catalogFresh": report["catalogFresh"],
+                   "boundSeatCount": sum(bool(s["routes"]) for s in report["seats"]),
+                   "agentLimit": report["agentPool"]["maxConcurrent"],
+                   "agentRouteCount": len(report["agentPool"]["routes"]),
+                   "promptVerified": False, "billingVerified": False}
+        return configuration[1], summary
+    except (OSError, ValueError, TypeError, KeyError):
+        # Resource configuration must not fabricate availability or erase the roster.
+        return registry, {"state": "unknown", "promptVerified": False, "billingVerified": False}
+
+
+def read_ledger(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], "missing"
+    except (OSError, ValueError):
+        return [], "invalid"
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if not isinstance(tasks, list) or any(not isinstance(t, dict) or not isinstance(t.get("id"), str)
+            or not t["id"] or t.get("stage") not in STAGES or not isinstance(t.get("rejections", []), list)
+            or any(not isinstance(r, dict) for r in t.get("rejections", [])) for t in tasks):
+        return [], "invalid"
+    if len({t["id"] for t in tasks}) != len(tasks):
+        return [], "invalid"
+    return tasks, "loaded"
+
+
 def snapshot(data_dir=None):
     root = Path(data_dir) if data_dir is not None else DATA
     registry = organization.load_or_initialize(root)
+    registry, resources = read_resources(root, registry)
     roles, departments = roster_rows(registry)
-    ledger = root / "sansheng-ledger.json"
-    demo = True
-    tasks = demo_tasks()
-    if ledger.exists():
-        try:
-            data = json.loads(ledger.read_text(encoding="utf-8"))
-            if isinstance(data.get("tasks"), list):
-                tasks, demo = data["tasks"], False
-        except Exception:
-            pass  # 账本坏了回示例并明标，不编造
-    counts = {s: sum(1 for t in tasks if t.get("stage") == s) for s in STAGES}
+    tasks, ledger_status = read_ledger(root / "sansheng-ledger.json")
+    counts = {s: sum(1 for t in tasks if t.get("stage") == s) if ledger_status == "loaded" else None for s in STAGES}
     return {
         "schema": "console-sansheng/v1",
         "generatedAt": _now(),
-        "demo": demo,
+        "demo": False,
+        "ledgerStatus": ledger_status,
+        "resources": resources,
         "roles": roles,
         "departments": departments,
         "organization": organization.public_roster(registry),
@@ -176,7 +214,7 @@ def main():
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    print(f"sansheng: demo={snap['demo']} tasks={len(snap['tasks'])} "
+    print(f"sansheng: ledger={snap['ledgerStatus']} tasks={len(snap['tasks'])} "
           f"patrol={len(snap['patrol'])} -> {OUT}")
     return 0
 

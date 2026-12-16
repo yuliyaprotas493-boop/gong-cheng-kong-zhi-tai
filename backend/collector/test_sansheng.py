@@ -57,7 +57,11 @@ class TestSansheng(unittest.TestCase):
         self.assertTrue(any(r["role"] == "尚书" for r in s["roles"]))
         self.assertEqual(s["organization"]["seatCount"], 14)
         self.assertEqual(s["organization"]["readyCount"], 0)
-        self.assertTrue(s["demo"])
+        self.assertFalse(s["demo"])
+        self.assertEqual(s["ledgerStatus"], "missing")
+        self.assertEqual(s["tasks"], [])
+        self.assertTrue(all(st["count"] is None for st in s["stages"]))
+        self.assertEqual(s["resources"]["state"], "unconfigured")
 
     def test_no_hardcoded_model_occupants(self):
         with tempfile.TemporaryDirectory() as d:
@@ -94,6 +98,52 @@ class TestSansheng(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertEqual((root / "organization.json").read_text(), "invalid")
             self.assertEqual((root / "sansheng-live.json").read_bytes(), before)
+
+    def test_corrupt_ledger_is_unknown_not_demo(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "sansheng-ledger.json"
+            for raw in ("bad json", '{"tasks":[null]}', '{"tasks":[{"id":"x","stage":"unknown"}]}',
+                        '{"tasks":[{"id":"x","stage":"done"},{"id":"x","stage":"done"}]}'):
+                p.write_text(raw)
+                out = sansheng.snapshot(d)
+                self.assertEqual(out["ledgerStatus"], "invalid")
+                self.assertEqual(out["tasks"], [])
+                self.assertTrue(all(st["count"] is None for st in out["stages"]))
+                self.assertEqual(p.read_text(), raw)
+
+    def test_empty_valid_ledger_is_distinct_from_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sansheng-ledger.json").write_text('{"tasks":[]}')
+            out = sansheng.snapshot(d)
+        self.assertEqual(out["ledgerStatus"], "loaded")
+        self.assertTrue(all(st["count"] == 0 for st in out["stages"]))
+
+    def test_unknown_activity_times_are_not_healthy(self):
+        now = datetime.now(timezone.utc)
+        tasks = [{"stage": "executing", "title": "naive", "lastActivityAt": "2026-12-16T10:00:00"},
+                 {"stage": "executing", "title": "future", "lastActivityAt": (now + timedelta(hours=1)).isoformat()}]
+        self.assertEqual([n["kind"] for n in sansheng.butler_patrol(tasks, now=now)], ["unknown", "unknown"])
+
+    def test_resource_projection_no_model_or_source_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mr, cfg = sansheng.model_resources, sansheng.resource_config
+            sources = {"version": 1, "sources": [{"id": "private-source", "adapter": "opencode", "platform": "OpenCode",
+                "quotaPool": "private-pool", "funding": "free", "models": [{"id": "private-model", "effortOrder": ["low", "high"], "capabilities": ["text"]}]}]}
+            rev = cfg.change(root, mr, cfg.snapshot(root, mr)[3], sources=sources)
+            routes = [{"sourceId": "private-source", "platform": "OpenCode", "model": "private-model", "minEffort": "low", "maxEffort": "high"}]
+            rev = cfg.change(root, mr, rev, seat="bing.1", bindings=routes)
+            cfg.change(root, mr, rev, agent_pool={"maxConcurrent": 12, "bindings": routes})
+            out = sansheng.snapshot(d)
+            self.assertEqual(out["resources"]["boundSeatCount"], 1)
+            self.assertEqual(out["resources"]["agentLimit"], 12)
+            self.assertFalse(out["resources"]["promptVerified"])
+            self.assertNotIn("private-", json.dumps(out))
+            self.assertFalse((root / "resource-receipts").exists())
+            (root / "model-sources.json").write_text("invalid")
+            out = sansheng.snapshot(d)
+            self.assertEqual(out["resources"]["state"], "unknown")
+            self.assertEqual(out["organization"]["seatCount"], 14)
 
 
 if __name__ == "__main__":
