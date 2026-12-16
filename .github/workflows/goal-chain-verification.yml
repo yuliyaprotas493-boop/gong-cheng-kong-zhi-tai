@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/goal-chain-verification.yml'
       - 'scripts/verify-goal-chain.sh'
+      - 'src/**'
+      - 'backend/**'
+      - 'package.json'
 permissions:
   contents: read
 jobs:

@@ -35,7 +35,7 @@ export function normalizeGoalRuntime(value: unknown, generatedAt: unknown, now =
       steps.push({id: step.id, key: step.key, seat: step.seat, state: step.state, deliveryRecorded: step.state === "accepted" && step.deliveryRecorded});
     }
     ids.add(id);
-    goals.push({id, phase, dispatchCount, maxDispatches, steps});
+    goals.push({id, phase, dispatchCount: integer(dispatchCount) ? dispatchCount : null, maxDispatches: integer(maxDispatches) ? maxDispatches : null, steps});
   }
   return { state: "loaded", goals };
 }
