@@ -379,10 +379,19 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
 
 
 def main():
+    import resource_config as config_admin
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(ROOT / "data")))
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("discover")
+    sub.add_parser("config-show")
+    sub.add_parser("status")
+    for command in ("set-sources", "set-bindings"):
+        edit = sub.add_parser(command)
+        edit.add_argument("--expected-revision", required=True)
+        edit.add_argument("--input", required=True)
+        if command == "set-bindings":
+            edit.add_argument("--seat", required=True)
     p = sub.add_parser("run-text")
     p.add_argument("--seat", required=True)
     p.add_argument("--action", required=True)
@@ -393,14 +402,29 @@ def main():
     p.add_argument("--allow-subscription", action="store_true")
     args = ap.parse_args()
     root = Path(args.data_dir)
-    config = root / "model-sources.json"
-    index = source_index(json.loads(config.read_text()) if config.exists() else {"version": 1, "sources": []})
+    runtime = sys.modules[__name__]
+    if args.command in ("set-sources", "set-bindings"):
+        value = json.loads(Path(args.input).read_text())
+        kw = {"sources": value} if args.command == "set-sources" else {"seat": args.seat, "bindings": value}
+        rev = config_admin.change(root, runtime, args.expected_revision, **kw)
+        print(json.dumps({"revision": rev, "saved": True}))
+        return 0
+    if args.command == "status":
+        report = config_admin.status(root, runtime)
+        atomic_json(root / "resource-status-live.json", report)
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+    sources, registry, index, rev = config_admin.snapshot(root, runtime)
+    if args.command == "config-show":
+        print(json.dumps({"revision": rev, "sources": sources, "seats": [{"id": sid, "role": record["role"],
+            "displayName": record["displayName"], "bindings": record["bindings"]} for sid, record in registry["seats"].items()]}, ensure_ascii=False))
+        return 0
     if args.command == "discover":
         report = discover(index)
+        report["sourceRevision"] = config_admin.revision(sources, {})
         atomic_json(root / "model-resources-live.json", report)
         print(json.dumps(report, ensure_ascii=False))
         return 0
-    registry = org.load_or_initialize(root)
     seat = registry["seats"].get(args.seat)
     if not seat:
         raise ValueError("unknown seat")
