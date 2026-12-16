@@ -76,8 +76,18 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError(str(exc)) from exc
             return apply_receipt(db, current, receipt)
         _, registry, index, config_revision = cfg.snapshot(root, mr)
-        task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
-            allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
+        for attempt in range(3):
+            try:
+                task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
+                    allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
+                break
+            except RevisionConflictError:
+                if attempt == 2:
+                    raise
+                # Only retry an uncommitted claim; the task revision must
+                # still match the original selection. Never resend a prompt.
+                store = ChannelTasks(db)
+                store._check_text_revision(store.get_task(task_id), expected_revision)
         run = task["textExecution"]
         def authorized():
             current = ChannelTasks(db)

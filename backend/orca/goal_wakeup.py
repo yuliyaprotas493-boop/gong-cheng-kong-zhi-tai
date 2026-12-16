@@ -16,10 +16,12 @@ from task_snapshot import JsonSnapshot
 
 def read_config(path):
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or set(raw) not in ({"version", "db", "dataDir", "goals"}, {"version", "db", "dataDir", "goals", "maxConcurrent"}) or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
     if type(raw.get("maxConcurrent", 1)) is not int or not 1 <= raw.get("maxConcurrent", 1) <= 4:
         raise ValueError("maxConcurrent must be 1–4")
+    if type(raw.get("stepParallelism", 1)) is not int or not 1 <= raw.get("stepParallelism", 1) <= 4 or raw.get("maxConcurrent", 1) * raw.get("stepParallelism", 1) > 4:
+        raise ValueError("stepParallelism must be 1–4; total configured lanes at most 4")
     for key in ("db", "dataDir"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError("explicit absolute host paths required")
@@ -83,8 +85,9 @@ def inspection_stamp(config, row):
 
 def advance_goal(config, row):
     import goal_runner as gr
-    return gr.tick(config["db"], config["dataDir"], row["id"], limit=1,
-                   auto_review=row["autoReview"], repair_limit=row["repairLimit"])
+    lanes = config.get("stepParallelism", 1)
+    return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
+                   auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes)
 
 
 @contextmanager

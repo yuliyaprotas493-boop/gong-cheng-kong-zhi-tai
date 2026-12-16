@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import model_resources as mr
@@ -109,8 +110,41 @@ def next_action(store, task, goal, auto_review, repair_limit):
     return state if state in ("ready", "ready_finalize", "ready_recover") else None
 
 
-def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0):
-    """One bounded serial sweep; no duplicate attempt or blocked-head starvation."""
+def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit):
+    """Select only independent ready work, at most one step per fixed seat."""
+    root, goal, children = loaded
+    if parallelism == 1 or root["state"] not in ("queued", "waiting"):
+        return []
+    capacity = min(limit, parallelism, goal["contract"]["maxDispatches"] - goal["dispatchCount"])
+    if capacity < 2:
+        return []
+    chosen, seats = [], set()
+    for task in children:
+        action = next_action(store, task, goal, auto_review, repair_limit)
+        # Prioritize recovery, review and finalization; these change the DAG.
+        if action is not None and action != "ready":
+            return []
+        if action == "ready" and task["owner"] not in seats and len(chosen) < capacity:
+            chosen.append(task)
+            seats.add(task["owner"])
+    return chosen if len(chosen) > 1 else []
+
+
+def run_construction(db, data_dir, task, factory):
+    try:
+        step = task["goalStep"]
+        row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
+                          effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory)
+        return {"taskId": task["id"], "action": "ready", "state": row["state"],
+                "receiptStatus": row.get("textExecution", {}).get("status")}
+    except (ChannelTaskError, ValueError, OSError):
+        return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
+
+
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0, parallelism=1):
+    """One bounded sweep; independent construction can run concurrently when enabled."""
+    if type(parallelism) is not int or not 1 <= parallelism <= 4:
+        raise ValueError("parallelism must be 1–4")
     if type(auto_review) is not bool:
         raise ValueError("explicit review authorization required")
     if type(repair_limit) is not int or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review):
@@ -124,6 +158,16 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         view = snapshot_status(store, goal_id, loaded)
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
+        batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
+                                      auto_review=auto_review, repair_limit=repair_limit)
+        if batch:
+            # The original goal lock excludes another tick/replan. Each call
+            # still independently checks task revision, dependencies, budget,
+            # resource pool and current authorization before sending a prompt.
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                futures = [executor.submit(run_construction, db, data_dir, task, factory) for task in batch]
+                actions = [future.result() for future in futures]
+            return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
         # before each selected action and invalidate after every attempt.
         for entry in view["steps"]:
@@ -181,11 +225,11 @@ def repair_available(report, limit):
     return bool(limit and report["phase"] == "blocked" and any(s.get("repairEligible") and s["repairCount"] < limit for s in report["steps"]))
 
 
-def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_limit=0):
+def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_limit=0, parallelism=1):
     if not 5 <= interval <= 300:
         raise ValueError("watch interval must be 5–300 seconds")
     while True:
-        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review, repair_limit=repair_limit)
+        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review, repair_limit=repair_limit, parallelism=parallelism)
         print(json.dumps(report, ensure_ascii=False), flush=True)
         if (report["phase"] not in ("ready", "waiting") and not repair_available(report, repair_limit)) or any(a["state"] == "requires_recheck" for a in report["actions"]):
             return report
@@ -212,6 +256,7 @@ def main(argv=None):
         a.add_argument("goal_id")
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
+            a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
             a.add_argument("--auto-review", action="store_true", help="explicitly authorize configured independent free text review")
             a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
         if name == "watch":
@@ -227,9 +272,9 @@ def main(argv=None):
         elif args.command == "status":
             result = status(args.db, args.goal_id)
         elif args.command == "tick":
-            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit)
+            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit, parallelism=args.parallelism)
         elif args.command == "watch":
-            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit)
+            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit, parallelism=args.parallelism)
             return 0
         else:
             ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)
