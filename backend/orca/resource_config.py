@@ -97,10 +97,10 @@ def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, a
         return revision(sources, registry)
 
 
-def status(root, runtime, *, now=time.time):
+def status(root, runtime, *, now=time.time, configuration=None):
     """Read local evidence only. A configured or cooled-down source is not online."""
     root = Path(root)
-    sources, registry, index, rev = snapshot(root, runtime)
+    sources, registry, index, rev = configuration if configuration is not None else snapshot(root, runtime)
     try:
         discovery = json.loads((root / "model-resources-live.json").read_text())
         if not isinstance(discovery, dict):
