@@ -260,6 +260,64 @@ def wake_from_watchdog():
     return "worker_spawned" if previous_exit in (None, 0) else "worker_spawned_after_error"
 
 
+def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0):
+    """Apply an explicitly accepted proposal and enroll it in the existing wakeup config.
+
+    Two durable commits, not a cross-file transaction. A failed enrollment leaves
+    the created goal intact and inactive for automatic wakeup; retry the exact
+    proposal to finish enrollment. Never call a model here.
+    """
+    import goal_planner
+    import goal_runner as gr
+    from channel_tasks import ChannelTasks
+    if (not isinstance(request_id, str) or not request_id
+            or not isinstance(proposal_digest, str) or len(proposal_digest) != 64
+            or any(c not in "0123456789abcdef" for c in proposal_digest)
+            or type(auto_review) is not bool or type(repair_limit) is not int
+            or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review)):
+        raise ValueError("explicit proposal and valid review policy required")
+    path = Path(path).resolve()
+    config = read_config(path)
+    # Validate the configuration before creating any task. Applying is a local
+    # exact-digest operation; never generate a proposal or infer acceptance.
+    result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest)
+    goal_id = result["goalId"]
+    with worker_lock(str(path) + ".worker.lock"):
+        snapshot = JsonSnapshot(path)
+        current, revision = snapshot.read()
+        if current != config or read_config(path) != current:
+            return {"state": "enrollment_pending", "goalId": goal_id, "reason": "configuration_changed"}
+        store = ChannelTasks(current["db"])
+        root, goal, _ = gr.load_goal(store, goal_id)
+        if (root["state"] not in ("queued", "waiting")
+                or goal["contract"]["expiresAt"] <= time.time()
+                or goal["contract"]["requestId"] != request_id
+                or goal["digest"] != proposal_digest):
+            return {"state": "enrollment_pending", "goalId": goal_id, "reason": "goal_not_active_or_plan_changed"}
+        try:
+            store._require_unblocked_ancestry(root)
+        except Exception:
+            return {"state": "enrollment_pending", "goalId": goal_id, "reason": "goal_blocked"}
+        row = {"id": goal_id, "authorizationDigest": authorization_digest(current["db"], root),
+               "autoReview": auto_review, "repairLimit": repair_limit}
+        old = next((r for r in current["goals"] if r["id"] == goal_id), None)
+        if old is not None:
+            if old != row:
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "existing_policy_differs"}
+        else:
+            if len(current["goals"]) >= 100:
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "enrollment_limit"}
+            current["goals"].append(row)
+            try:
+                snapshot.commit(revision, current)
+            except (OSError, ValueError, RuntimeError):
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "configuration_write_failed"}
+            except Exception:
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "configuration_conflict"}
+        return {"state": "enrolled", "goalId": goal_id, "autoReview": auto_review,
+                "repairLimit": repair_limit, "modelCallIssued": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -268,6 +326,12 @@ def main():
     w = sub.add_parser("serve")
     w.add_argument("config")
     w.add_argument("--parent", type=int)
+    e = sub.add_parser("activate")
+    e.add_argument("config")
+    e.add_argument("request_id")
+    e.add_argument("--proposal-digest", required=True)
+    e.add_argument("--auto-review", action="store_true")
+    e.add_argument("--repair-limit", type=int, default=0)
     d = sub.add_parser("digest")
     d.add_argument("db")
     d.add_argument("goal_id")
@@ -275,6 +339,10 @@ def main():
     if a.command == "digest":
         from channel_tasks import ChannelTasks
         print(authorization_digest(a.db, ChannelTasks(a.db).get_task(a.goal_id)))
+    elif a.command == "activate":
+        result = activate_plan(a.config, a.request_id, a.proposal_digest, auto_review=a.auto_review, repair_limit=a.repair_limit)
+        print(json.dumps(result))
+        return 0 if result["state"] == "enrolled" else 1
     elif a.command == "serve":
         serve(a.config, parent=a.parent)
     else:
@@ -282,4 +350,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
