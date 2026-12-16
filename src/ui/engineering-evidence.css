@@ -26,3 +26,12 @@
 .ee-event-text{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto}
 .ee-action:focus-visible,.ee-dir:focus-visible,.ee-file:focus-visible,.ee-point:focus-visible,.ee-search:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @media(prefers-reduced-motion:reduce){.ee-workspace *, .ee-files *, .ee-replay *{transition:none!important;animation:none!important}}
+
+.ee-artifact-glyph{flex:none;color:var(--accent)}
+.ee-knowledge,.ee-context{display:grid;gap:9px;min-width:0;font-size:14px;color:var(--text)}
+.ee-context-bar{height:12px;border-radius:4px;background:var(--surface-alt);overflow:hidden;border:1px solid var(--border)}
+.ee-context-bar>span{display:block;height:100%;background:var(--accent);transition:width .18s ease}
+.ee-knowledge .ee-event-text{margin:0;font:inherit}
+.ee-artifact-row{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.ee-artifact-meta{min-width:0;flex:1;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.ee-context-bar>span{transition:none}}

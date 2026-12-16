@@ -105,3 +105,56 @@ export function ReplayEvidence({ entries, position, onSeek, sourceLabel, formatT
     <div className="ee-head"><button type="button" className="ee-action" disabled={pos===0} onClick={()=>onSeek(pos-1)}>‹ 上一事件</button><button type="button" className="ee-action" disabled={pos>=entries.length} onClick={()=>onSeek(pos+1)}>下一事件 ›</button></div>
   </section>;
 }
+
+export function ArtifactGlyph({ extension }: { extension: string }) {
+  const ext=(extension||"文件").slice(0,5).toUpperCase();
+  return <svg className="ee-artifact-glyph" viewBox="0 0 42 52" width="36" height="45" aria-hidden="true">
+    <path d="M5 1h23l12 12v34q0 4-4 4H5q-4 0-4-4V5q0-4 4-4z" fill="currentColor" opacity=".10"/>
+    <path d="M28 1v12h12M10 21h20M10 26h15M10 31h20" stroke="currentColor" opacity=".65" strokeWidth="1.4" fill="none" strokeLinecap="round"/>
+    <rect x="5" y="37" width="32" height="11" rx="3" fill="currentColor"/>
+    <text x="21" y="45" fontSize="7.5" fontWeight="650" textAnchor="middle" fill="var(--on-accent)">{ext}</text>
+  </svg>;
+}
+export function KnowledgeOutline({ text, demo, truncated }: { text:string; demo:boolean; truncated:boolean }) {
+  const [query,setQuery]=useState("");
+  const [selected,setSelected]=useState<number|null>(null);
+  const [limit,setLimit]=useState(30);
+  const sections=useMemo(()=>{
+    const rows=text.split(/\r?\n/);
+    const out:{index:number;level:number;title:string;excerpt:string}[]=[];
+    let fence="";
+    for(let i=0;i<rows.length;i++){
+      const line=rows[i];
+      const marker=line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if(marker){if(!fence)fence=marker[1];else if(marker[1][0]===fence[0]&&marker[1].length>=fence.length)fence="";continue;}
+      if(fence)continue;
+      const h=line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+      if(h){out.push({index:i,level:h[1].length,title:h[2],excerpt:""});}
+    }
+    return out.map((h,i)=>({...h,excerpt:rows.slice(h.index+1,Math.min(out[i+1]?.index??rows.length,h.index+9)).join("\n").trim()}));
+  },[text]);
+  const filtered=sections.filter(s=>s.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const active=filtered.find(s=>s.index===selected);
+  return <section className="ee-knowledge" aria-label="项目知识透视">
+    <div className="ee-head"><strong>知识目录</strong><span className="ee-caption">{sections.length} 个已读取标题</span></div>
+    <p className="ee-caption">{demo?"示例文件 · 非生产知识": "按当前读到的 CURRENT.md 原文整理"}{truncated?" · 原文已截断":""}；不代表完整知识库或模型实际装载。</p>
+    {sections.length>0&&<><input type="search" className="ee-search" aria-label="搜索知识标题" placeholder="搜索知识标题" value={query} onChange={e=>{setQuery(e.target.value);setLimit(30)}}/>
+    <div className="ee-tree">{filtered.slice(0,limit).map(s=><button type="button" key={s.index} aria-pressed={selected===s.index} className="ee-file" style={{paddingLeft:8+Math.min(s.level-1,4)*10}} onClick={()=>setSelected(selected===s.index?null:s.index)}><span className="ee-caption">H{s.level}</span><span className="ee-grow">{s.title}</span><span aria-hidden="true">{selected===s.index?"⌄":"›"}</span></button>)}</div>
+    {!filtered.length&&<p className="ee-empty">没有匹配标题</p>}
+    {filtered.length>limit&&<button type="button" className="ee-action" onClick={()=>setLimit(n=>n+30)}>继续显示</button>}
+    {active&&<div className="ee-selected"><span className="ee-caption">原文摘录 · 第 {active.index+1} 行标题</span><strong>{active.title}</strong><pre className="ee-event-text">{active.excerpt||"该标题后没有可展示的正文片段。"}</pre></div>}</>}
+    {!sections.length&&<p className="ee-caption">这份文件没有可识别的 Markdown 标题，请查看下方原文。</p>}
+  </section>;
+}
+export function ContextEvidence({ used, capacity, estimated, reference, sourceLabel }: {
+  used:unknown; capacity:unknown; estimated:boolean; reference:boolean; sourceLabel:string;
+}) {
+  const valid=typeof used==="number"&&Number.isFinite(used)&&used>=0&&typeof capacity==="number"&&Number.isFinite(capacity)&&capacity>0;
+  const pct=valid?Math.max(0,Math.min(100,Number(used)/Number(capacity)*100)):null;
+  return <section className="ee-context" aria-label="上下文装载透视">
+    <div className="ee-head"><strong>窗口占用</strong><span className="ee-caption">{pct===null?"无完整读数":(Number(used)/Number(capacity)*100).toFixed(1)+"%"}</span></div>
+    <p className="ee-caption">{sourceLabel}{reference?" · 同平台参考，非本人":""}{estimated?" · 估算值":""}</p>
+    {pct!==null?<><div className="ee-context-bar" role="img" aria-label={"窗口占用 "+pct.toFixed(1)+"%"}><span style={{width:pct+"%"}}/></div><div className="ee-head ee-caption"><span>已占用 {Number(used).toLocaleString()} token</span><span>窗口 {Number(capacity).toLocaleString()}</span></div>{Number(used)>Number(capacity)&&<p className="ee-caption">读数超过窗口，保留原值，需核对统计口径。</p>}</>:<p className="ee-empty">实际用量或窗口容量未取得</p>}
+    <div className="ee-caption">分类装载数据未接入：系统规则、目标、历史、记忆与工具结果的 Token 构成未知，不生成占比。</div>
+  </section>;
+}
