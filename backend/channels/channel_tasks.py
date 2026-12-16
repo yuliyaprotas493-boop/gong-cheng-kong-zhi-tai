@@ -54,9 +54,10 @@ Attention : the "needs me" queue.  Five types: failed, question,
             - a task entering `failed` raises a `failed` item
               automatically (one open item per task).
 
-Persistence: a single JSON document, written atomically (temp file in
-the same directory + fsync + os.replace + directory fsync).  A corrupt
-store raises on load and is never overwritten implicitly.
+Persistence: one JSON document, atomically written with cross-process
+compare-and-swap. Old snapshots cannot overwrite new claims or decisions.
+A corrupt store raises and is never overwritten implicitly. Conflicts require
+re-evaluation, not unconditional command replay.
 
 Pure standard library.  CLI at the bottom; `export` writes
 console-attention.json for the console front end.
@@ -73,6 +74,11 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from copy import deepcopy
+
+# Both historical entry points use the same snapshot writer and lock namespace.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from orca.task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
 
 SCHEMA_VERSION = 1
 EXPORT_SCHEMA = "console-attention/v1"
@@ -158,8 +164,10 @@ class ChannelTasks:
         self.path = Path(path) if path else None
         self._lock = threading.RLock()
         self._data = self._empty()
-        if self.path is not None and self.path.exists():
-            self._data = self._load(self.path)
+        self._store = JsonSnapshot(self.path) if self.path is not None else None
+        self._storage_revision = None
+        if self._store is not None:
+            self.reload()
 
     # ------------------------------------------------------------------
     # persistence
@@ -175,12 +183,7 @@ class ChannelTasks:
         }
 
     @staticmethod
-    def _load(path: Path) -> dict:
-        try:
-            raw = path.read_text(encoding="utf-8")
-            data = json.loads(raw)
-        except (OSError, ValueError) as exc:
-            raise StoreCorruptError(f"cannot load store {path}: {exc}") from exc
+    def _validate_data(path, data):
         if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
             raise StoreCorruptError(f"unsupported store format in {path}")
         for key in ("counters", "channels", "tasks", "attention"):
@@ -188,38 +191,44 @@ class ChannelTasks:
                 raise StoreCorruptError(f"store {path} missing {key!r} object")
         return data
 
-    def save(self) -> None:
-        """Atomically persist (no-op for an in-memory store)."""
-        if self.path is None:
+    @staticmethod
+    def _load(path: Path) -> dict:
+        try:
+            data, revision = JsonSnapshot(path).read()
+        except (OSError, SnapshotCorrupt) as exc:
+            raise StoreCorruptError(f"cannot load store {path}: {exc}") from exc
+        if revision is None:
+            raise StoreCorruptError(f"store {path} missing")
+        return ChannelTasks._validate_data(path, data)
+
+    def reload(self):
+        """Discard local edits and read the current committed snapshot."""
+        if self._store is None:
             return
         with self._lock:
-            payload = json.dumps(self._data, ensure_ascii=False, indent=1)
-            directory = self.path.parent
-            directory.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(directory), prefix=self.path.name + ".", suffix=".tmp")
+            self._data = None
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                    fh.write("\n")
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp_name, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-            # Make the rename itself durable where the FS supports it.
+                data, revision = self._store.read()
+            except (OSError, SnapshotCorrupt) as exc:
+                raise StoreCorruptError(f"cannot load store {self.path}: {exc}") from exc
+            data = self._empty() if revision is None else self._validate_data(self.path, data)
+            self._data, self._storage_revision = data, revision
+
+    def save(self) -> None:
+        """Publish only against the version read; never overwrite a newer claim."""
+        if self._store is None:
+            return
+        with self._lock:
+            if self._data is None:
+                raise StoreCorruptError("store unavailable; reload first")
             try:
-                dir_fd = os.open(str(directory), os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except OSError:
-                pass
+                self._storage_revision = self._store.commit(self._storage_revision, self._data)
+            except SnapshotConflict as exc:
+                self.reload()
+                raise RevisionConflictError("channel snapshot changed; reload and re-evaluate") from exc
+            except (OSError, SnapshotCorrupt, ValueError, TypeError) as exc:
+                self.reload()
+                raise StoreCorruptError("channel snapshot commit failed") from exc
 
     def _next_id(self, kind: str, prefix: str) -> str:
         self._data["counters"][kind] += 1
@@ -257,28 +266,28 @@ class ChannelTasks:
             }
             self._data["channels"][cid] = channel
             self.save()
-            return dict(channel)
+            return deepcopy(channel)
 
     def get_channel(self, channel_id) -> dict:
         channel = self._data["channels"].get(channel_id)
         if channel is None:
             raise NotFoundError(f"no such channel: {channel_id}")
-        return dict(channel)
+        return deepcopy(channel)
 
     def list_channels(self) -> list:
-        return [dict(c) for c in self._data["channels"].values()]
+        return [deepcopy(c) for c in self._data["channels"].values()]
 
     def update_channel(self, channel_id, *, lead=None, instructions=None,
                        add_members=None) -> dict:
         with self._lock:
             channel = self._channel_ref(channel_id)
-            if add_members:
-                for member in add_members:
-                    member = _check_member_name(member)
-                    if member not in channel["members"]:
-                        channel["members"].append(member)
+            additions = [_check_member_name(member) for member in (add_members or [])]
             if lead is not None:
                 lead = _check_member_name(lead)
+            for member in additions:
+                if member not in channel["members"]:
+                    channel["members"].append(member)
+            if lead is not None:
                 if lead not in channel["members"]:
                     channel["members"].append(lead)
                 channel["lead"] = lead
@@ -287,7 +296,7 @@ class ChannelTasks:
             channel["revision"] += 1
             channel["updated_at"] = _now()
             self.save()
-            return dict(channel)
+            return deepcopy(channel)
 
     def _channel_ref(self, channel_id) -> dict:
         channel = self._data["channels"].get(channel_id)
@@ -329,7 +338,7 @@ class ChannelTasks:
             task = self._new_task(channel_id, owner, instruction,
                                   parent=None, root=None)
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     # ------------------------------------------------------------------
     # tasks
@@ -361,7 +370,7 @@ class ChannelTasks:
         return task
 
     def get_task(self, task_id) -> dict:
-        return dict(self._task_ref(task_id))
+        return deepcopy(self._task_ref(task_id))
 
     def list_tasks(self, channel_id=None, state=None, owner=None) -> list:
         tasks = list(self._data["tasks"].values())
@@ -371,11 +380,11 @@ class ChannelTasks:
             tasks = [t for t in tasks if t["state"] == state]
         if owner is not None:
             tasks = [t for t in tasks if t["owner"] == owner]
-        return [dict(t) for t in tasks]
+        return [deepcopy(t) for t in tasks]
 
     def children_of(self, task_id) -> list:
         self._task_ref(task_id)
-        return [dict(t) for t in self._data["tasks"].values()
+        return [deepcopy(t) for t in self._data["tasks"].values()
                 if t["parent"] == task_id]
 
     def branch_of(self, task_id) -> list:
@@ -423,14 +432,41 @@ class ChannelTasks:
                 f"{owner!r} is not a member of channel {channel_id!r}")
         return owner
 
+    def _unsettled_children(self, task_id):
+        return [t for t in self._data["tasks"].values()
+                if t["parent"] == task_id and t["state"] not in TERMINAL_STATES]
+
+    def _decision_pending(self, task_id):
+        return any(a["type"] in UNDISMISSABLE_TYPES for a in self._open_attention_for(task_id))
+
+    def _require_unblocked_ancestry(self, task):
+        """Local authorization guard. Does not prove external agents have stopped."""
+        seen = set()
+        node = task
+        while node is not None:
+            tid = node["id"]
+            if tid in seen:
+                raise StoreCorruptError("task ancestry cycle")
+            seen.add(tid)
+            if self._decision_pending(tid):
+                raise BlockedError(f"task {tid} has an unsettled approval/question")
+            if node is not task and node["state"] in ("paused", "failed", "cancelled", "completed"):
+                raise BlockedError(f"ancestor {tid} is {node['state']}")
+            node = self._task_ref(node["parent"]) if node["parent"] else None
+
     # -- single-task lifecycle ------------------------------------------
     def start(self, task_id, expected_revision=None) -> dict:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
+            if task["state"] not in ("queued", "waiting"):
+                raise InvalidTransitionError(f"task {task_id} is {task['state']}; cannot start again")
+            self._require_unblocked_ancestry(task)
+            if self._unsettled_children(task_id):
+                raise BlockedError(f"task {task_id} has unsettled children")
             self._transition(task, "running")
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     def pause(self, task_id, expected_revision=None) -> dict:
         with self._lock:
@@ -438,7 +474,7 @@ class ChannelTasks:
             self._check_revision(task, expected_revision)
             self._transition(task, "paused")
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     def wait(self, task_id, expected_revision=None) -> dict:
         """Running task blocks on something external (not a subtask)."""
@@ -447,23 +483,26 @@ class ChannelTasks:
             self._check_revision(task, expected_revision)
             self._transition(task, "waiting")
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     def complete(self, task_id, result=None, expected_revision=None) -> dict:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
-            if self._active_children(task_id):
+            if self._unsettled_children(task_id):
                 raise BlockedError(
-                    f"task {task_id} still has active subtasks; "
+                    f"task {task_id} still has unsettled subtasks; "
                     f"wait for them or cancel the branch")
+            self._require_unblocked_ancestry(task)
+            if task["state"] != "running":
+                raise InvalidTransitionError(f"task {task_id} is {task['state']}; cannot complete")
             self._transition(task, "completed")
             if result is not None:
-                task["result"] = result
+                task["result"] = deepcopy(result)
             task["error"] = None
             self._after_child_terminal(task)
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     def fail(self, task_id, error, expected_revision=None) -> dict:
         with self._lock:
@@ -480,7 +519,7 @@ class ChannelTasks:
             self._raise_failed_attention(task)
             self._after_child_terminal(task)
             self.save()
-            return dict(task)
+            return deepcopy(task)
 
     # -- delegation ------------------------------------------------------
     def delegate(self, parent_id, owner, instruction) -> dict:
@@ -493,6 +532,7 @@ class ChannelTasks:
                     f"running/waiting task can delegate")
             if not isinstance(instruction, str) or not instruction.strip():
                 raise ValidationError("subtask instruction must be non-empty")
+            self._require_unblocked_ancestry(parent)
             owner = self._require_member(parent["channel_id"], owner)
             child = self._new_task(parent["channel_id"], owner,
                                    instruction.strip(),
@@ -500,7 +540,7 @@ class ChannelTasks:
             if parent["state"] == "running":
                 self._transition(parent, "waiting")
             self.save()
-            return dict(child)
+            return deepcopy(child)
 
     def _after_child_terminal(self, child) -> None:
         """Wake a waiting parent once no active children remain.
@@ -519,7 +559,7 @@ class ChannelTasks:
             return
         siblings = [t for t in self._data["tasks"].values()
                     if t["parent"] == parent_id]
-        if any(t["state"] == "failed" for t in siblings):
+        if any(t["state"] == "failed" for t in siblings) or self._decision_pending(parent_id):
             return
         self._transition(parent, "queued")
 
@@ -537,7 +577,7 @@ class ChannelTasks:
                 if node["state"] in TERMINAL_STATES:
                     continue
                 self._transition(node, "cancelled")
-                cancelled.append(dict(node))
+                cancelled.append(deepcopy(node))
                 for item in self._open_attention_for(node["id"]):
                     self._close_attention(item, "cancelled",
                                           "task branch cancelled")
@@ -572,17 +612,17 @@ class ChannelTasks:
                 if node["state"] in ("paused", "failed"):
                     self._transition(node, "queued")
                     node["error"] = None
-                    resumed.append(dict(node))
+                    resumed.append(deepcopy(node))
                     for item in self._open_attention_for(node["id"]):
                         if item["type"] == "failed":
                             self._close_attention(item, "resolved",
                                                   "task resumed")
                 elif node["state"] == "waiting" \
-                        and not self._active_children(node["id"]):
+                        and not self._unsettled_children(node["id"]):
                     # Blocked only by a failed child that has now been
                     # resumed above, or by an external wait.
                     self._transition(node, "queued")
-                    resumed.append(dict(node))
+                    resumed.append(deepcopy(node))
             self.save()
             return resumed
 
@@ -609,7 +649,7 @@ class ChannelTasks:
                 if node["state"] == "running":
                     node["state"] = "queued"
                 self._touch(node)
-                changed.append(dict(node))
+                changed.append(deepcopy(node))
             for item in self._open_attention_for(task_id):
                 if item["type"] == "takeover":
                     self._close_attention(item, "resolved",
@@ -684,17 +724,19 @@ class ChannelTasks:
                     f"cannot raise {type_} on a {task['state']} task")
             item = self._new_attention(type_, task_id, title.strip(),
                                        body, items)
-            if task is not None and type_ in UNDISMISSABLE_TYPES \
-                    and task["state"] == "running":
-                self._transition(task, "waiting")
+            if task is not None and type_ in UNDISMISSABLE_TYPES:
+                if task["state"] == "running":
+                    self._transition(task, "waiting")
+                else:
+                    self._touch(task)
             self.save()
-            return dict(item)
+            return deepcopy(item)
 
     def get_attention(self, attention_id) -> dict:
         item = self._data["attention"].get(attention_id)
         if item is None:
             raise NotFoundError(f"no such attention item: {attention_id}")
-        return dict(item)
+        return deepcopy(item)
 
     def _attention_ref(self, attention_id) -> dict:
         item = self._data["attention"].get(attention_id)
@@ -708,7 +750,7 @@ class ChannelTasks:
                       if a["state"] == "open"]
         open_items.sort(key=lambda a: (ATTENTION_PRIORITY[a["type"]],
                                        a["created_at"], a["id"]))
-        return [dict(a) for a in open_items]
+        return [deepcopy(a) for a in open_items]
 
     def attention_counts(self) -> dict:
         counts = {t: 0 for t in ATTENTION_TYPES}
@@ -747,7 +789,7 @@ class ChannelTasks:
                     f"{'decided' if item['type'] == 'approval' else 'answered'}")
             self._close_attention(item, "dismissed", "dismissed")
             self.save()
-            return dict(item)
+            return deepcopy(item)
 
     def answer_question(self, attention_id, answer) -> dict:
         with self._lock:
@@ -762,7 +804,7 @@ class ChannelTasks:
             self._close_attention(item, "resolved", answer.strip())
             self._wake_task_after_attention(item)
             self.save()
-            return dict(item)
+            return deepcopy(item)
 
     def decide_approval(self, attention_id, approved, item_ids=None) -> dict:
         """Approve all parts or reject all; partial approval is refused.
@@ -780,6 +822,8 @@ class ChannelTasks:
                 raise ValidationError(
                     f"attention {attention_id} is {item['type']}, "
                     f"not an approval")
+            if type(approved) is not bool:
+                raise ValidationError("approval must be an explicit boolean")
             parts = item["items"]
             if item_ids is not None:
                 named = [str(i) for i in item_ids]
@@ -800,7 +844,7 @@ class ChannelTasks:
                     task["error"] = "approval rejected"
                     self._touch(task)
             self.save()
-            return dict(item)
+            return deepcopy(item)
 
     def _wake_task_after_attention(self, item) -> None:
         task = self._data["tasks"].get(item["task_id"] or "")
@@ -808,12 +852,14 @@ class ChannelTasks:
             return
         if any(a["type"] in UNDISMISSABLE_TYPES
                for a in self._open_attention_for(task["id"])):
+            self._touch(task)
             return  # another decision still blocks this task
         if task["state"] == "waiting" \
-                and not self._active_children(task["id"]):
+                and not self._unsettled_children(task["id"]):
             self._transition(task, "queued")
-        elif task["state"] == "paused":
-            self._transition(task, "queued")
+        else:
+            # Resolving a decision cannot undo a manual pause or earlier rejection.
+            self._touch(task)
 
     def resolve_takeover(self, attention_id, new_owner) -> dict:
         """Settle a takeover by handing the task branch to new_owner."""
@@ -832,7 +878,7 @@ class ChannelTasks:
                 self._close_attention(item, "resolved",
                                       f"reassigned to {new_owner}")
                 self.save()
-            return dict(item)
+            return deepcopy(item)
 
     # ------------------------------------------------------------------
     # console export
@@ -845,7 +891,7 @@ class ChannelTasks:
                 children.setdefault(task["parent"], []).append(task["id"])
             tasks = []
             for task in self._data["tasks"].values():
-                row = dict(task)
+                row = deepcopy(task)
                 row["children"] = children.get(task["id"], [])
                 tasks.append(row)
             return {
