@@ -19,3 +19,10 @@ backend/data/resource-receipts/
 backend/data/.resource-*.tmp
 backend/data/resource-status-live.json
 backend/data/agent-capacity/
+# Task state local snapshot and cross-process lock (default paths)
+backend/orca/task-state.json
+backend/orca/task-state.json.lock
+backend/orca/task-state.json.*.tmp
+backend/data/task-state.json
+backend/data/task-state.json.lock
+backend/data/task-state.json.*.tmp
