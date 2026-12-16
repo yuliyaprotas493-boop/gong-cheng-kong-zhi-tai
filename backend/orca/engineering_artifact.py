@@ -161,7 +161,7 @@ def materialize(repo, destination, base, output, allowed, evidence, guard):
         raise
 
 
-def from_task(db, data_dir, task_id, revision, digest, repo, destination, base, allowed):
+def from_task(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, *, materializer=materialize):
     import model_resources as mr
     import task_text as tt
     import goal_runner as gr
@@ -187,7 +187,7 @@ def from_task(db, data_dir, task_id, revision, digest, repo, destination, base, 
             return output, {'goalId': root_id, 'taskId': task_id, 'taskRevision': revision,
                             'rootRevision': root['revision'], 'planDigest': goal['digest'], 'invocation': task['textExecution']['invocation']}
         output, evidence = check()
-        return materialize(repo, destination, base, output, allowed, evidence, lambda: check() == (output, evidence))
+        return materializer(repo, destination, base, output, allowed, evidence, lambda: check() == (output, evidence))
 
 
 def main():
