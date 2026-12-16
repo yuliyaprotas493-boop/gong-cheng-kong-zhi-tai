@@ -1,0 +1,121 @@
+"""Authorized immutable text-goal contracts in the existing channel ledger.
+
+Planning is supplied by the trusted host (Muse/operator); these checks are
+execution rules, not a template for how a model must think. Version one only.
+"""
+import hashlib
+import json
+import math
+import re
+import time
+
+# Text output only: no tool execution, publication or extra paid authorization.
+TEXT_ACTIONS = frozenset({"strategy", "plan", "decompose", "research", "document", "communicate"})
+KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def validate(contract, permits):
+    fields = {"requestId", "authorizationRef", "originalInput", "objective", "boundaries",
+              "acceptance", "expiresAt", "maxDispatches", "retryDelaySec", "steps"}
+    if not isinstance(contract, dict) or set(contract) != fields:
+        raise ValueError("invalid goal contract fields")
+    if not isinstance(contract["requestId"], str) or not KEY.fullmatch(contract["requestId"]):
+        raise ValueError("invalid request ID")
+    for k in ("authorizationRef", "originalInput", "objective", "boundaries", "acceptance"):
+        if not isinstance(contract[k], str) or not contract[k].strip():
+            raise ValueError("missing goal field: " + k)
+    if (type(contract["expiresAt"]) not in (int, float) or not math.isfinite(contract["expiresAt"])
+            or type(contract["maxDispatches"]) is not int or not 1 <= contract["maxDispatches"] <= 10000
+            or type(contract["retryDelaySec"]) is not int or not 30 <= contract["retryDelaySec"] <= 86400):
+        raise ValueError("invalid bounded execution policy")
+    steps = contract["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 100:
+        raise ValueError("expected 1–100 explicit text steps")
+    by_key = {}
+    for s in steps:
+        if not isinstance(s, dict) or set(s) != {"key", "seat", "action", "instruction", "effort", "dependsOn"}:
+            raise ValueError("invalid step fields")
+        if any(not isinstance(s[k], str) or not s[k].strip() for k in ("key", "seat", "action", "instruction", "effort")):
+            raise ValueError("invalid step text")
+        if not KEY.fullmatch(s["key"]) or s["key"] in by_key:
+            raise ValueError("duplicate or invalid step key")
+        if s["action"] not in TEXT_ACTIONS or not permits(s["seat"], s["action"]):
+            raise ValueError("step is outside bounded text role")
+        deps = s["dependsOn"]
+        if not isinstance(deps, list) or any(not isinstance(k, str) for k in deps) or len(set(deps)) != len(deps):
+            raise ValueError("invalid dependencies")
+        by_key[s["key"]] = s
+    if any(k not in by_key for s in steps for k in s["dependsOn"]):
+        raise ValueError("dependency outside this goal")
+    remaining = set(by_key)
+    while remaining:
+        ready = {k for k in remaining if not remaining.intersection(by_key[k]["dependsOn"])}
+        if not ready:
+            raise ValueError("dependency cycle")
+        remaining -= ready
+    if contract["maxDispatches"] < len(steps):
+        raise ValueError("dispatch cap below minimum step count")
+
+
+def accepted(task):
+    run = task.get("textExecution") or {}
+    review = run.get("review") or {}
+    output = task.get("result")
+    return (task["state"] == "completed" and run.get("status") == "accepted"
+            and isinstance(output, str) and bool(output.strip())
+            and hashlib.sha256(output.encode()).hexdigest() == run.get("outputDigest")
+            and review.get("approved") is True and review.get("outputDigest") == run.get("outputDigest"))
+
+
+def step_context(store, task):
+    step = task.get("goalStep")
+    if step is None:
+        return None
+    root = store._task_ref(task["root"])
+    goal = root.get("goalContract") or {}
+    contract = goal.get("contract") or {}
+    if (goal.get("version") != step.get("goalVersion") or goal.get("digest") != digest(contract)
+            or goal.get("channelBriefDigest") != digest(store._channel_ref(root["channel_id"])["instructions"])
+            or root["id"] != task["parent"] or goal.get("stepIds", {}).get(step.get("key")) != task["id"]):
+        raise ValueError("goal contract mismatch")
+    plan = next((s for s in contract["steps"] if s["key"] == step["key"]), None)
+    if (plan is None or step.get("action") != plan["action"] or step.get("effort") != plan["effort"]
+            or task["owner"] != plan["seat"] or task["instruction"] != plan["instruction"]
+            or step.get("dependencyIds") != [goal["stepIds"][k] for k in plan["dependsOn"]]):
+        raise ValueError("step authorization changed")
+    dependencies = []
+    for tid in step["dependencyIds"]:
+        dep = store._task_ref(tid)
+        if dep["root"] != root["id"] or not accepted(dep):
+            raise ValueError("dependency not accepted: " + tid)
+        dependencies.append({"taskId": tid, "instruction": dep["instruction"], "output": dep["result"]})
+    return root, goal, {"version": goal["version"], "originalInput": contract["originalInput"],
+                         "objective": contract["objective"], "boundaries": contract["boundaries"],
+                         "acceptance": contract["acceptance"], "dependencies": dependencies}
+
+
+def launch_blocker(store, task, *, now=None, claiming=True):
+    if task.get("goalContract") is not None:
+        return "goal_root_not_executable"
+    if task.get("goalStep") is None:
+        return None
+    try:
+        root, goal, _ = step_context(store, task)
+        if root["state"] not in ("queued", "waiting"):
+            return "goal_not_active"
+        now = time.time() if now is None else now
+        if now >= goal["contract"]["expiresAt"]:
+            return "goal_expired"
+        if claiming and goal["dispatchCount"] >= goal["contract"]["maxDispatches"]:
+            return "goal_dispatch_limit"
+        run = task.get("textExecution") or {}
+        if claiming and run.get("status") == "resource_waiting" and now < run.get("retryAfter", 0):
+            return "resource_backoff"
+    except (KeyError, TypeError, ValueError):
+        return "goal_or_dependency_unverified"
+    return None

@@ -82,6 +82,8 @@ from copy import deepcopy
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from orca.task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
 from collector import organization as text_organization
+from channels import goal_contract
+import time
 
 SCHEMA_VERSION = 1
 EXPORT_SCHEMA = "console-attention/v1"
@@ -461,6 +463,8 @@ class ChannelTasks:
         """Read-only legacy queue eligibility from the authoritative task tree."""
         with self._lock:
             task = self._task_ref(task_id)
+            if task.get("goalContract") is not None or task.get("goalStep") is not None:
+                return "managed_goal"
             if task.get("textExecution") is not None:
                 return "managed_text"
             if task["state"] != ("running" if claimed else "queued"):
@@ -478,8 +482,8 @@ class ChannelTasks:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
-            if task.get("textExecution") is not None:
-                raise BlockedError("managed text task requires task_text runner")
+            if task.get("textExecution") is not None or task.get("goalContract") is not None or task.get("goalStep") is not None:
+                raise BlockedError("managed task requires its authorized runner")
             if task["state"] not in ("queued", "waiting"):
                 raise InvalidTransitionError(f"task {task_id} is {task['state']}; cannot start again")
             self._require_unblocked_ancestry(task)
@@ -488,6 +492,61 @@ class ChannelTasks:
             self._transition(task, "running")
             self.save()
             return deepcopy(task)
+
+    def create_goal(self, channel_id, contract):
+        """Create an explicitly authorized text DAG atomically; request replay is idempotent."""
+        with self._lock:
+            goal_contract.validate(contract, text_organization.permits)
+            contract = deepcopy(contract)
+            signature = goal_contract.digest(contract)
+            for row in self._data["tasks"].values():
+                existing = row.get("goalContract")
+                if existing and existing["contract"]["requestId"] == contract["requestId"]:
+                    if existing["digest"] != signature or row["channel_id"] != channel_id:
+                        raise RevisionConflictError("goal request ID already used for different authorization")
+                    return deepcopy(row)
+            if contract["expiresAt"] <= time.time():
+                raise ValidationError("goal authorization already expired")
+            self._require_member(channel_id, "muse.1")
+            for step in contract["steps"]:
+                self._require_member(channel_id, step["seat"])
+            root = self._new_task(channel_id, "muse.1", contract["objective"], None, None)
+            self._transition(root, "running")
+            self._transition(root, "waiting")
+            nodes = {step["key"]: self._new_task(channel_id, step["seat"], step["instruction"], root["id"], root["id"])
+                     for step in contract["steps"]}
+            ids = {key: node["id"] for key, node in nodes.items()}
+            root["goalContract"] = {"version": 1, "contract": contract, "digest": signature,
+                                    "dispatchCount": 0, "stepIds": ids,
+                                    "channelBriefDigest": goal_contract.digest(self._channel_ref(channel_id)["instructions"])}
+            for step in contract["steps"]:
+                nodes[step["key"]]["goalStep"] = {"goalVersion": 1, "key": step["key"], "action": step["action"],
+                    "effort": step["effort"], "dependencyIds": [ids[k] for k in step["dependsOn"]]}
+            self.save()
+            return deepcopy(root)
+
+    def accept_goal(self, goal_id, *, expected_revision, evidence):
+        """Trusted operator records explicit user acceptance; does not authenticate a remote user."""
+        with self._lock:
+            root = self._task_ref(goal_id)
+            self._check_text_revision(root, expected_revision)
+            goal = root.get("goalContract")
+            if (not goal or root["state"] not in ("queued", "waiting") or not isinstance(evidence, str) or not evidence.strip()
+                    or goal["digest"] != goal_contract.digest(goal["contract"])):
+                raise BlockedError("current goal and explicit acceptance evidence required")
+            self._require_unblocked_ancestry(root)
+            if set(goal["stepIds"].values()) != {t["id"] for t in self.children_of(goal_id)}:
+                raise BlockedError("goal children differ from authorized plan")
+            for tid in goal["stepIds"].values():
+                task = self._task_ref(tid)
+                self._require_unblocked_ancestry(task)
+                if not goal_contract.accepted(task) or task["textExecution"]["inputDigest"] != hashlib.sha256(self.text_input(tid).encode()).hexdigest():
+                    raise BlockedError("goal step lacks current reviewed output: " + tid)
+            goal["acceptanceEvidence"] = evidence
+            self._transition(root, "running")
+            self._transition(root, "completed")
+            self.save()
+            return deepcopy(root)
 
     def _check_text_revision(self, task, expected_revision):
         if type(expected_revision) is not int or expected_revision < 1:
@@ -506,8 +565,11 @@ class ChannelTasks:
         with self._lock:
             task = self._task_ref(task_id)
             channel = self._channel_ref(task["channel_id"])
-            return json.dumps({"channelBrief": channel["instructions"],
-                               "instruction": task["instruction"]}, ensure_ascii=False, sort_keys=True)
+            content = {"channelBrief": channel["instructions"], "instruction": task["instruction"]}
+            context = goal_contract.step_context(self, task)
+            if context is not None:
+                content["goal"] = context[2]
+            return json.dumps(content, ensure_ascii=False, sort_keys=True)
 
     def begin_text(self, task_id, *, seat, action, effort, allow_subscription, scope, expected_revision):
         """Bind one stable invocation to a task. Only the trusted local runner calls this."""
@@ -517,6 +579,12 @@ class ChannelTasks:
             if not text_organization.permits(seat, action) or type(allow_subscription) is not bool or not isinstance(effort, str) or not effort.strip():
                 raise BlockedError("seat action or resource authorization is invalid")
             self._text_guard(task, seat)
+            blocker = goal_contract.launch_blocker(self, task)
+            if blocker:
+                raise BlockedError(blocker)
+            step = task.get("goalStep")
+            if step is not None and (step["action"] != action or step["effort"] != effort or allow_subscription):
+                raise BlockedError("goal permits only the authorized free text step")
             prompt = self.text_input(task_id)
             identity = {"seat": seat, "action": action, "effort": effort,
                         "allowSubscription": allow_subscription, "scope": scope,
@@ -542,6 +610,10 @@ class ChannelTasks:
             else:
                 self._transition(task, "running")
             existing["claimRevision"] = task["revision"]
+            if step is not None:
+                root = self._task_ref(task["root"])
+                root["goalContract"]["dispatchCount"] += 1
+                self._touch(root)
             self.save()
             return deepcopy(task), prompt
 
@@ -552,7 +624,8 @@ class ChannelTasks:
             self._check_text_revision(task, expected_revision)
             self._text_guard(task, seat)
             run = task.get("textExecution", {})
-            return (task["state"] == "running" and run.get("status") == "claimed"
+            return (not goal_contract.launch_blocker(self, task, claiming=False)
+                    and task["state"] == "running" and run.get("status") == "claimed"
                     and run.get("invocation") == invocation and self.text_input(task_id) == prompt)
 
     def apply_text_receipt(self, task_id, receipt, *, expected_revision):
@@ -572,6 +645,8 @@ class ChannelTasks:
                 run["outputDigest"] = hashlib.sha256(receipt["output"].encode()).hexdigest()
             elif state == "resource_waiting":
                 run["status"] = "resource_waiting"
+                if task.get("goalStep") is not None:
+                    run["retryAfter"] = time.time() + self._task_ref(task["root"])["goalContract"]["contract"]["retryDelaySec"]
             else:
                 run["status"] = "reconciliation_required"
                 run["reconciliationReason"] = "receipt_missing" if state == "missing_receipt" else "outcome_not_verified"
@@ -645,8 +720,8 @@ class ChannelTasks:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
-            if task.get("textExecution") is not None:
-                raise BlockedError("managed text task requires reviewed receipt finalization")
+            if task.get("textExecution") is not None or task.get("goalContract") is not None or task.get("goalStep") is not None:
+                raise BlockedError("managed task requires reviewed receipt finalization")
             if self._unsettled_children(task_id):
                 raise BlockedError(
                     f"task {task_id} still has unsettled subtasks; "
@@ -684,8 +759,8 @@ class ChannelTasks:
         """Create a subtask; the parent moves to `waiting`."""
         with self._lock:
             parent = self._task_ref(parent_id)
-            if parent.get("textExecution") is not None:
-                raise BlockedError("managed text task cannot delegate; use a separate authorized task")
+            if parent.get("textExecution") is not None or parent.get("goalContract") is not None or parent.get("goalStep") is not None:
+                raise BlockedError("managed task cannot create unapproved subtask")
             if parent["state"] not in ("running", "waiting"):
                 raise InvalidTransitionError(
                     f"task {parent_id} is {parent['state']}; only a "
@@ -800,6 +875,8 @@ class ChannelTasks:
             if task["state"] in TERMINAL_STATES:
                 raise InvalidTransitionError(
                     f"task {task_id} is already {task['state']}")
+            if any(n.get("goalContract") is not None or n.get("goalStep") is not None for n in self.branch_of(task_id)):
+                raise BlockedError("immutable goal plan cannot be reassigned in place")
             new_owner = self._require_member(task["channel_id"], new_owner)
             changed = []
             for node in self.branch_of(task_id):
