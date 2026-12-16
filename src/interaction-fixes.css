@@ -1,0 +1,52 @@
+/* 208项页面交互整改（2026-12-15）：只修页面内部操作，不改格局、
+   九宫格、底栏、色彩、字体与功能组织。DeepSeek审计采纳项在内。 */
+:root{--spring:cubic-bezier(.22,1,.36,1)}
+@supports (animation-timing-function:linear(0,1)){:root{--spring:linear(0,.5 18%,.86 38%,1.02 58%,1)}}
+html,body,#root{height:100%;height:100dvh;max-width:100%;overflow-x:clip}
+body{overscroll-behavior:none}
+*{box-sizing:border-box}
+button,[role="button"],a,summary,label{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button:not(:disabled),[role="button"]:not([aria-disabled="true"]),summary{cursor:pointer}
+button:disabled,[aria-disabled="true"]{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grp :focus-visible,.list-rows :focus-visible,.fold :focus-visible{outline-offset:-2px}
+@media(max-width:767px){
+ button,[role="button"],select,summary{min-height:48px}
+ input,textarea,select{font-size:16px!important}
+ input[type="search"]{min-height:48px!important}
+ .moment-reply input{height:48px;font-size:16px}
+ .moment-reply button{height:48px;min-width:64px}
+ .icon-pill,.float-btn{position:relative}
+ .icon-pill::after,.float-btn::after{content:"";position:absolute;inset:-4px}
+ .more-card{min-height:128px;height:100%}
+ .more-grid{align-items:stretch;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+ .tabbar{padding-bottom:env(safe-area-inset-bottom)}
+}
+.chips-scroll,.day-strip{touch-action:pan-x pan-y;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+.thin-scroll,[class*="overflow-y-auto"],[class*="overflow-auto"]{overscroll-behavior:contain;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch}
+.msg-prose,.chat-bubble{overflow-wrap:anywhere;min-width:0}
+.msg-prose pre,.msg-prose table{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.msg-prose code{overflow-wrap:anywhere}
+.chat-bubble-me .msg-prose code{background:color-mix(in srgb,var(--on-bubble-me) 22%,transparent)}
+.chat-bubble-me .msg-prose pre{background:color-mix(in srgb,var(--on-bubble-me) 16%,transparent);border-color:color-mix(in srgb,var(--on-bubble-me) 30%,transparent)}
+.chat-bubble-me .msg-prose blockquote{border-left-color:color-mix(in srgb,var(--on-bubble-me) 45%,transparent);color:color-mix(in srgb,var(--on-bubble-me) 88%,transparent)}
+.chat-bubble-me .msg-prose li::marker{color:color-mix(in srgb,var(--on-bubble-me) 70%,transparent)}
+.chat-bubble-me .msg-prose td{border-bottom-color:color-mix(in srgb,var(--on-bubble-me) 30%,transparent)}
+.chat-bubble-me .msg-prose th{background:color-mix(in srgb,var(--on-bubble-me) 18%,transparent)}
+.row-btn,.group-row,.plat-row,.more-card{min-width:0;width:100%;text-align:left}
+.row-label,.more-card-text,.more-card-label{min-width:0;overflow-wrap:anywhere}
+.more-card-label{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+@media(hover:hover){.row-btn:hover,.more-card:hover,.group-row:hover{background:var(--surface-alt)}}
+.more-card:active,.row-btn:active{transform:none}
+.tab-slider{transition:transform 300ms var(--spring),opacity 160ms ease}
+.tg-fill{transition:transform 300ms var(--spring),opacity 160ms ease}
+.tab-btn[data-on] .tab-ico{animation:none}
+textarea{max-height:40dvh;overflow-y:auto;resize:none}
+[role="dialog"],[aria-modal="true"]{max-width:min(100vw,560px);max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));overscroll-behavior:contain}
+img,svg,video,canvas{max-width:100%}
+.tabular-nums,[class*="tabular"]{font-variant-numeric:tabular-nums}
+@layer utilities{@media(max-width:767px){input,textarea,select{font-size:16px!important}}}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+ .chips-scroll,.day-strip{scroll-snap-type:none!important}
+}

@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@tanstack/react-query": "^5.100.10",
+    "@tanstack/react-virtual": "^3.15.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   },
@@ -18,8 +19,10 @@
   "private": true,
   "scripts": {
     "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "vite --host",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "check:arch": "node scripts/check-arch.mjs"
   },
   "type": "module",
   "version": "1.0.0"

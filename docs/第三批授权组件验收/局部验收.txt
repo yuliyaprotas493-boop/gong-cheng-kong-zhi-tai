@@ -1,0 +1,4 @@
+[('21_flow', 'PASS'), ('22_lines', 'PASS'), ('23_realtime', 'PASS'), ('24_patrol', 'PASS'), ('25_context', 'PASS'), ('26_quota', 'FAIL', 'Locator.click: Timeout 1500ms exceeded.\nCall log:\n  - waiting for get_by_role("button", name="待我定", exact=True).first\n'), ('27_index', 'PASS'), ('28_agent', 'PASS'), ('29_shot', 'PASS'), ('30_acp', 'PASS')]
+[]
+额度测试夹具复测：[('26_quota', 'PASS')]
+[]

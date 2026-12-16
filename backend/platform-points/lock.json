@@ -1,0 +1,1 @@
+{"license":"MIT","mode":"phase1-checkin-and-balance-only","note":"绽已批准运行上游插件13家全装；克隆后系统执行风险检查拦截，未运行/未安装/未复制上游代码。待绽在知悉该拦截后再次明确确认，才执行安装与逐家接通。凭据只存本机0600，不进仓库。","pinnedAt":"2026-12-15","pinnedCommit":"72e88bea2add56f645e8cd9f78ace9503d3cbdd3","pinnedVersion":"1.3.12","status":"blocked-execution-risk-check","upstream":"https://github.com/AIcivilization/dsh-checkin-all"}

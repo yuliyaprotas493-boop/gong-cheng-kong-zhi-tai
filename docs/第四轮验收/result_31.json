@@ -1,0 +1,16 @@
+{
+  "page": "动态",
+  "group": "nav",
+  "title": "谁在干活",
+  "width": 390,
+  "main": true,
+  "buttons": [
+    {
+      "text": "奖惩榜第一 小晨 31 分 · 点开授勋章",
+      "h": 66
+    }
+  ],
+  "folds": 6,
+  "status": "PASS",
+  "errors": []
+}

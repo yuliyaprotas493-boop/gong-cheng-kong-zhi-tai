@@ -271,6 +271,15 @@ def refresh():
                       "out": "", "err": ""})
     # 8) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
+    # 9) Rust 核心快照: 校验全部 *-live.json 并原子写一份紧凑总快照,
+    #    前端一次读取。没有二进制明标跳过, 不冒充已用 Rust。
+    core = BACKEND / "core-rust/target/release/console-core"
+    if core.exists():
+        steps.append(run_step("core-rust-snapshot",
+                              [str(core), "snapshot", str(DATA)], timeout=30))
+    else:
+        steps.append({"step": "core-rust-snapshot", "ok": True,
+                      "skipped": "console-core 未构建(backend/core-rust 里 cargo build --release)"})
     ok = all(s["ok"] for s in steps)
     print(json.dumps({"ok": ok, "at": now_iso(), "steps": steps,
                       "status": status()}, ensure_ascii=False, indent=1))

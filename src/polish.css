@@ -1,0 +1,112 @@
+/* 2026-12-16 全域精修：被 construction.css 同名覆盖的死声明已清理，生效值不变；多选择器合写行里个别声明仍被 construction 覆盖，以 construction 为准。 */
+/* 全站页面精修（2026-12-15）：不改格局/入口/九宫格/业务，只修每页内部。
+   恢复既定米黄白主题（refine层曾覆盖成黑灰），列表按成熟聊天/通讯录/待办习惯组织。 */
+:root:root{
+  --bg:#f6f2ea; --sidebar:#f6f2ea; --surface:#fffdf8; --surface-alt:#f3ede2;
+  --hover:#eee5d7; --bubble:#efe7da; --text:#2c2721; --dim:#756b5f; --faint:#a79a8a;
+  --border:#e3d9ca; --accent:#9a4b27; --accent-soft:#f3e4d7; --on-accent:#fffaf3; --primary:#9a4b27;
+  --chat-bg:#f6f2ea; --bubble-other:#fffdf8; --bubble-me:#9a4b27; --on-bubble-me:#fffaf3;
+  --chat-meta:#a79a8a; --chat-line:#e3d9ca; --radius:16px;
+  --polish-line:color-mix(in srgb,var(--border) 82%,transparent);
+  --polish-soft:color-mix(in srgb,var(--accent-soft) 58%,var(--surface));
+}
+@media(prefers-color-scheme:dark){:root:root{
+  --bg:#171410;--sidebar:#171410;--surface:#221e19;--surface-alt:#2a251f;--hover:#332c24;
+  --bubble:#2a251f;--text:#f3ede3;--dim:#b7aa99;--faint:#8d8071;--border:#3a332a;
+  --accent:#d08a5a;--accent-soft:#3a2c22;--on-accent:#211812;--primary:#d08a5a;
+  --chat-bg:#171410;--bubble-other:#26211c;--bubble-me:#8a4a2b;--on-bubble-me:#fff7ee;
+  --chat-meta:#8d8071;--chat-line:#3a332a;
+}}
+body{background:var(--bg);color:var(--text)}
+.grp{border-radius:16px!important;border-color:var(--polish-line)!important;background:var(--surface)!important}
+.grp-divide>*+*{border-top-color:var(--polish-line)!important}
+.sec-title{font-size:16px!important;line-height:23px!important;font-weight:720!important}
+.page-lede{font-size:13.5px!important;line-height:1.55!important;padding:0 2px!important}
+button:focus-visible,[role=button]:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:2px}
+
+/* 首页/总览：数据先行，卡片收紧，快捷指令像常用操作条 */
+.obs-panel section,.obs-panel>div>section{border-radius:16px!important}
+.chips-scroll>button{padding:0 13px!important;font-size:13.5px!important;border-radius:999px!important}
+.chips-scroll>button[aria-pressed=true]{background:var(--accent)!important;color:var(--on-accent)!important}
+.notice-card,.notice-strip{border-radius:14px!important;background:var(--polish-soft)!important;border-color:var(--polish-line)!important}
+.group-face{border-radius:14px!important}
+.row-btn:active,.person-row:active,.settings-row:active,.more-card:active{background:var(--hover)!important}
+
+/* 聊天：短消息熟悉气泡，长汇报自然正文；身份退后，正文主导 */
+.chat-bubble{border-radius:18px!important;padding:10px 14px!important}
+.chat-bubble-me{background:var(--bubble-me)!important;color:var(--on-bubble-me)!important;border-bottom-right-radius:6px!important}
+.chat-bubble-other{background:var(--bubble-other)!important;border:1px solid var(--polish-line)!important;border-bottom-left-radius:6px!important}
+.chat-prose{background:transparent!important;border:0!important;padding:2px 0 8px!important}
+.chat-prose .msg-prose{font-size:16px!important;line-height:1.72!important}
+.msg-prose h3,.msg-prose h4{letter-spacing:-.01em}
+.msg-prose table{display:block;max-width:100%;overflow-x:auto}
+.chat-tools-dock{border-radius:18px!important;background:var(--surface)!important;border-color:var(--polish-line)!important}
+
+/* 九宫格：保留双列顺序；图标与标题同排，说明紧随，消除中段空白 */
+.more-card{border-radius:16px!important;justify-content:flex-start!important}
+.more-card-top{align-items:center!important;gap:10px}
+.more-card-ico{border-radius:12px!important;background:var(--polish-soft)!important;color:var(--accent)!important}
+.more-card-text{padding-top:0!important}
+.more-card-label{font-size:16px!important;line-height:22px!important}
+.more-card-meta{font-size:12.5px!important;line-height:18px!important}
+.more-card-num{font-size:17px!important;color:var(--accent)!important}
+
+/* 通讯录/全景/个人：人先行，固定行，状态小而清楚 */
+.people-stat{background:var(--surface)!important}
+.person-row{border-radius:14px!important}
+.person-status{font-size:11.5px!important;padding:2px 7px!important}
+
+/* 任务/决策/依赖：事项先行，状态贴标题，操作贴对象 */
+.decision-card{border-radius:16px!important;box-shadow:none!important}
+.decision-title{font-size:18px!important}
+.decision-advice{border-radius:12px!important;background:var(--polish-soft)!important;padding:11px 12px!important}
+.task-row-title{font-size:15.5px!important;line-height:1.42!important}
+.task-row-meta{font-size:12.5px!important;line-height:18px!important}
+.status-word{font-size:11.5px!important;padding:2px 8px!important}
+.dep-node{border-radius:14px!important}
+.plaque-num{font-size:25px!important}
+
+/* 记录/档案/产出/文件/记忆技能：名称主体，路径与技术说明退后 */
+.record-filter button{padding:0 13px!important;font-size:13.5px!important}
+.record-filter button[aria-pressed=true]{background:var(--accent)!important;color:var(--on-accent)!important}
+.type-tile,.plat-logo{border-radius:12px!important;background:var(--polish-soft)!important}
+.path-quiet{font-size:11.5px!important;line-height:1.45!important}
+
+/* 排行榜/授奖：排名头像固定，积分右对齐，奖章统一 */
+.rank-row{border-radius:14px!important}
+.rank-score b{font-size:20px!important}
+.medal-chip{border-radius:14px!important}
+.award-summary,.award-target{border-radius:14px!important}
+
+/* 仪表盘/清理/费用：数据主体，说明退后，数字对齐 */
+.dash-status b{font-size:21px!important}
+.clean-total{font-size:28px!important}
+.cost-hero{gap:8px!important}
+.cost-hero>div{border-radius:14px!important}
+.cost-hero b{font-size:20px!important}
+
+/* 历史/验收/愿景/平台 */
+.hist-range,.opinion-card,.vision-stage{border-radius:14px!important}
+.hist-date{padding-top:16px!important}
+.verdict{font-size:14.5px!important}
+
+/* 设置：微信式分组行，右状态对齐 */
+.settings-row{gap:12px!important}
+.settings-row .s-ico{border-radius:10px!important;background:var(--polish-soft)!important}
+.settings-row .s-meta{max-width:38%!important}
+
+/* 弹窗/抽屉/菜单：对象清楚，贴近拇指，内容独立滚动 */
+[role=dialog]{border-radius:18px!important;border-color:var(--polish-line)!important}
+.bottom-sheet,.sheet-panel{border-radius:20px 20px 0 0!important}
+@media(max-width:767px){
+  input[type=search]{min-height:48px!important;border-radius:999px!important}
+}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+.status-word.fail{background:color-mix(in srgb,var(--red) 13%,var(--surface));color:var(--red)}
+.decision-card{border:1px solid var(--polish-line)!important;box-shadow:none!important}
+.dep-down{margin-left:0!important}
+.dep-node.done{opacity:.78!important}
+.rank-row.top1{background:var(--polish-soft)!important}
+.person-row{border-radius:0!important;background:transparent!important}
+.grp:has(.person-row){border-radius:16px!important;overflow:hidden}

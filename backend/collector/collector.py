@@ -3,7 +3,9 @@
 只读本机各 Agent 日志/DB/注册表 + hook-inbox, 产出控制台可读 JSON. 不读任何凭据文件.
 用法: collector.py [--out sessions-live.json] [--watch 秒] [--max-age-hours 168]
 """
-import argparse, json, os, re, sqlite3, sys, time
+import argparse, json, os, re, sqlite3, sys, time, stat
+from datetime import datetime
+from collections import Counter
 from pathlib import Path
 
 HOME = Path.home()
@@ -25,22 +27,44 @@ def trunc(s, n=160):
 
 def recent_files(glob, max_age_h, limit=12):
     cutoff = time.time() - max_age_h * 3600
-    fs = [p for p in HOME.glob(glob) if p.is_file() and p.stat().st_mtime >= cutoff]
-    return sorted(fs, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    fs = []
+    for p in HOME.glob(glob):
+        try:
+            st = p.stat()
+            if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff:
+                fs.append((st.st_mtime, p))
+        except OSError:
+            continue  # rotating logs must not abort the entire scan
+    return [p for _, p in sorted(fs, key=lambda x: x[0], reverse=True)[:limit]]
+
 
 def read_jsonl(p, tail_bytes=6_000_000):
-    rows = []
+    """Stream records within the existing tail window instead of materializing a list."""
     try:
-        size = p.stat().st_size
         with p.open("rb") as f:
+            size = os.fstat(f.fileno()).st_size
             if size > tail_bytes:
-                f.seek(size - tail_bytes); f.readline()
+                offset = size - tail_bytes
+                f.seek(offset - 1)
+                if f.read(1) != b"\n":
+                    f.readline()
             for raw in f:
-                try: rows.append(json.loads(raw))
-                except Exception: pass
-    except Exception:
-        pass
-    return rows
+                try:
+                    row = json.loads(raw)
+                    if isinstance(row, dict):
+                        yield row
+                except (ValueError, UnicodeDecodeError):
+                    continue
+    except OSError:
+        return
+
+
+def timestamp_ms(ts):
+    """Honor timezone offsets and subsecond precision; naive timestamps stay local."""
+    try:
+        return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
 
 def state_from_age(last_ms, completed=False):
     if completed: return "idle", "completion-event"
@@ -88,8 +112,7 @@ def parse_claude_like(agent, p):
         ts = o.get("timestamp")
         if isinstance(ts, (int, float)): last_ms = max(last_ms, int(ts))
         elif isinstance(ts, str):
-            try: last_ms = max(last_ms, int(time.mktime(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))) * 1000)
-            except Exception: pass
+            last_ms = max(last_ms, timestamp_ms(ts))
         if o.get("type") == "last-prompt" and o.get("lastPrompt"): title = trunc(o["lastPrompt"], 120)
         if o.get("type") == "cost-state": cost = o.get("totalCostUSD")
         if o.get("type") == "runtime-config" and o.get("model"): model = o["model"]
@@ -170,8 +193,7 @@ def parse_codex(p):
     for o in rows:
         ts = o.get("timestamp")
         if isinstance(ts, str):
-            try: last_ms = max(last_ms, int(time.mktime(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))) * 1000)
-            except Exception: pass
+            last_ms = max(last_ms, timestamp_ms(ts))
         pl = o.get("payload") or {}
         if o.get("type") == "session_meta":
             sid = pl.get("id") or sid; cwd = pl.get("cwd") or cwd
@@ -230,6 +252,7 @@ def parse_codex(p):
 def db_sessions(agent, db_path, v2):
     sessions = []
     if not db_path.exists(): return sessions, "db missing"
+    con = None
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
         con.row_factory = sqlite3.Row
@@ -308,10 +331,11 @@ def db_sessions(agent, db_path, v2):
                                         "costUsd": d.get("cost")},
                              "lastTool": last_tool, "pending": pending,
                              "jump": jump(agent, sid, d.get("directory")), "sourceFile": str(db_path)})
-        con.close()
         return sessions, f"{table} rows={len(sessions)}"
     except Exception as e:
         return sessions, f"db error: {e}"
+    finally:
+        if con is not None: con.close()
 
 def hook_inbox():
     cards, events = [], []
@@ -402,13 +426,14 @@ def collect(max_age_h=168):
             quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"), "providers": q.get("providers"), "pending": q.get("pending"),
                                      "note": "额度源, 本收集器只引用不重跑"}
         except Exception: pass
+    by_agent = Counter(s["agent"] for s in sessions)
     return {"schema": "console-sessions-live/v1", "generatedAt": iso(NOW()), "generatedAtMs": NOW(),
             "sources": sources, "capabilities": CAPABILITIES,
             "waitingForYou": waiting, "sessions": sessions, "quota": quota,
             "hookEventsRecent": events[-20:],
             "counts": {"sessions": len(sessions), "waiting": len(waiting),
                        "running": sum(1 for s in sessions if s["state"] == "running"),
-                       "byAgent": {a: sum(1 for s in sessions if s["agent"] == a) for a in sources}}}
+                       "byAgent": {a: by_agent[a] for a in sources}}}
 
 def main():
     ap = argparse.ArgumentParser()

@@ -1,0 +1,148 @@
+/* 2026-12-16 全域精修：本文件被 polish/construction 同名覆盖的死声明已清理，生效值不变；改尺寸先看 construction.css（最后加载）。 */
+/* 页面级设计整改（2026-12-15 绽22页方案）：格局/九宫格/底栏/入口/色彩/字体全保留，
+   只重做每页内部排列、组件形态、视觉层级、信息密度、操作位置。最后加载。 */
+:root{
+  --bubble-me:#9a4b27; --on-bubble-me:#fffdf9; --bubble-other:#fffdf9;
+  --pd-line:color-mix(in srgb,var(--border) 78%,transparent);
+  --pd-soft:color-mix(in srgb,var(--accent-soft) 62%,var(--surface));
+}
+@media (prefers-color-scheme:dark){:root{--bubble-me:#4a3423;--on-bubble-me:#fff7ee;--bubble-other:#211c16}}
+/* 全局内部节奏：标题更像产品、说明退后、分组卡去厚重感 */
+.page-lede{color:var(--dim)!important;max-width:34em}
+.sec-title{letter-spacing:-.01em}
+.grp{box-shadow:none!important}
+.obs-panel{animation-duration:160ms}
+.fold-head{font-size:15px!important;font-weight:650!important}
+details.fold>summary{list-style:none}
+button:active{transition:transform .12s ease,background-color .12s ease}
+
+/* 01 九宫格：图标/标题/状态三层，数字是状态主体 */
+.more-card{gap:0!important;background:var(--surface)!important}
+.more-card:active{transform:scale(.975)!important}
+.more-card-top{width:100%}
+.more-card-ico{display:grid!important;place-items:center}
+.more-card-chev{color:var(--faint);font-size:18px;line-height:1;padding-top:4px}
+.more-card-text{width:100%}
+.more-card-label{font-weight:700!important;letter-spacing:-.01em}
+.more-card-meta{color:var(--dim)!important}
+.more-card-num{font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.more-group-head{display:flex;align-items:baseline;gap:8px}
+.more-group-head b{font-size:16px}
+.more-group-head span{font-size:12px;color:var(--faint)}
+
+/* 02 聊天首页：会话行统一、未读贴时间、工具与输入成一体（结构类见App） */
+.group-face{background:var(--pd-soft)!important}
+.row-btn{border-radius:16px}
+.chat-tools-dock{border:1px solid var(--pd-line);padding:6px}
+
+/* 03 聊天详情：长汇报自然正文全宽，短消息气泡；自己气泡柔赭石不厚黑 */
+.chat-bubble-me{border:1px solid color-mix(in srgb,var(--accent) 18%,transparent)}
+.chat-prose{width:100%;border-radius:0!important;box-shadow:none!important}
+.chat-prose .msg-prose h3,.chat-prose .msg-prose h4{font-size:17px;margin-top:18px}
+.chat-prose .msg-prose>*+*{margin-top:10px}
+.msg-prose table{font-size:13.5px}
+.msg-prose th{background:var(--pd-soft)!important}
+.msg-prose pre{border-radius:14px!important;background:var(--surface-alt)!important}
+
+/* 04 记录：横向筛选一条、日期居中、类型色标 */
+.record-filter{gap:8px;padding:2px 2px 10px;touch-action:pan-x pan-y}
+.record-filter button{border-radius:99px;background:var(--surface);border:1px solid var(--pd-line);font-weight:600;color:var(--dim)}
+.record-filter button[aria-pressed="true"]{background:var(--text);color:var(--bg);border-color:transparent}
+.record-filter .n{font-variant-numeric:tabular-nums;opacity:.65;font-weight:500;margin-left:4px}
+.record-date{text-align:center;font-size:12px;color:var(--faint);padding:14px 0 6px;font-variant-numeric:tabular-nums}
+
+/* 05 全景：固定人员行结构、顶部三数 */
+.people-stat{border:1px solid var(--pd-line)}
+.people-stat b{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.people-stat span{display:block;margin-top:5px;color:var(--dim)}
+.person-status{flex:none;font-weight:650;border-radius:99px;background:var(--pd-soft);color:var(--accent)}
+.person-status.run{background:color-mix(in srgb,var(--green) 14%,var(--surface));color:var(--green)}
+.person-status.stuck{background:color-mix(in srgb,var(--amber) 16%,var(--surface));color:var(--amber)}
+.person-status.stop{background:var(--surface-alt);color:var(--faint)}
+
+/* 06 谁等谁：统计数字主体、完整进度、上下游连接线 */
+.plaque-num{letter-spacing:-.03em}
+.dep-node{position:relative;border:1px solid var(--pd-line);background:var(--surface)}
+.dep-node.waiting{border-color:color-mix(in srgb,var(--amber) 45%,var(--border))}
+.dep-link{width:2px;height:22px;margin:0 0 0 26px;background:repeating-linear-gradient(var(--faint) 0 4px,transparent 4px 8px)}
+.dep-up{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--faint);text-transform:none}
+
+/* 07 决策 / 08 任务：先事项状态、建议依据分层、操作贴对象 */
+.decision-kicker{font-size:12px;font-weight:700;letter-spacing:.05em;color:var(--accent)}
+.decision-title{font-weight:750!important;letter-spacing:-.01em}
+.task-row-title{font-weight:700!important}
+.task-row-meta{color:var(--dim)!important}
+.status-word{flex:none;font-weight:700;border-radius:99px;background:var(--surface-alt);color:var(--dim)}
+.status-word.run{background:color-mix(in srgb,var(--green) 14%,var(--surface));color:var(--green)}
+.status-word.wait{background:color-mix(in srgb,var(--amber) 16%,var(--surface));color:var(--amber)}
+.status-word.done{background:var(--pd-soft);color:var(--accent)}
+
+/* 09 档案/19产出/20记忆技能/21接入文件：名称主体、路径退后、类型预览 */
+.file-row,.archive-row{align-items:center!important}
+.path-quiet{color:var(--faint)!important;word-break:break-all}
+.type-tile{display:grid;place-items:center;color:var(--accent);font-size:13px;font-weight:750}
+.plat-logo{border:0!important;box-shadow:none!important}
+.plat-detail{padding-left:74px!important;border-top:1px dashed var(--pd-line);margin:0 16px 12px;padding-top:10px!important}
+
+/* 10 仪表盘/11清理：数据主体、统一数据行、文件名先行 */
+.dash-status{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.dash-status b{letter-spacing:-.02em}
+.dash-when{font-size:12.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.clean-total{font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.clean-item{padding:10px 0;border-top:1px solid var(--pd-line)}
+.clean-item:first-of-type{border-top:0}
+.clean-name{display:flex;align-items:baseline;gap:10px}
+.clean-name b{flex:1;min-width:0;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.clean-name span{flex:none;font-weight:700;font-variant-numeric:tabular-nums}
+.clean-dir{font-size:12px;font-weight:700;color:var(--accent);margin:14px 0 2px}
+
+/* 12 排行榜/13授奖：排名头像固定组、积分突出、奖章双列统一、提交摘要 */
+.rank-row{gap:12px!important}
+.rank-no{flex:none;width:30px;text-align:center;font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--faint)}
+.rank-row.top3 .rank-no{color:var(--accent);font-size:20px}
+.rank-row.top1 .rank-no{font-size:23px}
+.rank-score b{display:block;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.rank-score span{font-size:11.5px;color:var(--faint)}
+.medal-chip{border:1px solid var(--pd-line);background:var(--surface);text-align:left;padding:10px 12px!important}
+.medal-chip[aria-pressed="true"]{border-color:var(--accent);background:var(--pd-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.award-summary{display:flex;align-items:center;gap:10px;background:var(--pd-soft);padding:12px 14px;font-weight:700}
+.award-target{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--pd-line);padding:12px 14px}
+
+/* 14 愿景：导图主体、节点只标题状态 */
+.vision-stage{background:var(--surface);border:1px solid var(--pd-line);padding:8px}
+
+/* 16 验收争议：结论紧跟标题、观点并列 */
+.verdict{font-weight:750}
+.verdict.pass{color:var(--green)} .verdict.fail{color:var(--red)} .verdict.wait{color:var(--amber)}
+.opinion-grid{display:grid;gap:10px}
+@media(min-width:640px){.opinion-grid{grid-template-columns:1fr 1fr}}
+.opinion-card{border:1px solid var(--pd-line);background:var(--surface)}
+
+/* 17 历史：日期一级、相同状态合并区间、变化突出 */
+.hist-date{font-size:13px;font-weight:800;letter-spacing:.04em;color:var(--dim);padding:18px 4px 8px}
+.hist-range{border:1px solid var(--pd-line);background:var(--surface);margin-bottom:10px}
+.hist-range .chg{font-weight:750;font-size:15.5px;line-height:1.5}
+.hist-range .meta{margin-top:4px;font-size:12.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.hist-range details{margin-top:8px}
+.hist-range summary{min-height:44px!important;display:flex;align-items:center;font-size:13.5px;font-weight:650;color:var(--accent);cursor:pointer}
+
+/* 18 费用：周期总量主体、三类分开、明细紧凑 */
+.cost-hero{display:grid;grid-template-columns:repeat(3,1fr)}
+.cost-hero>div{background:var(--surface);border:1px solid var(--pd-line);min-width:0}
+.cost-hero b{display:block;letter-spacing:-.02em;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.cost-hero span{display:block;margin-top:4px;font-size:12px;color:var(--dim);line-height:1.45}
+.cost-row{display:flex;align-items:baseline;gap:10px;padding:11px 2px;border-top:1px solid var(--pd-line)}
+.cost-row:first-of-type{border-top:0}
+
+/* 22 设置：左图标中名称右状态箭头、分组节奏（结构保留） */
+.settings-row .s-ico{display:grid;place-items:center;color:var(--accent)}
+.settings-row .s-meta{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 通用数据行对齐 */
+.data-row{display:flex;align-items:baseline;gap:10px;padding:10px 2px}
+.data-row .grow{flex:1;min-width:0}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+@media (prefers-reduced-motion:reduce){.more-card,.chat-prose{animation:none!important;transition:none!important}}
+/* 长汇报挣脱窄气泡容器 */
+div:has(.chat-bubble.chat-prose){max-width:100%!important}
+.chat-bubble.chat-prose{width:100%}

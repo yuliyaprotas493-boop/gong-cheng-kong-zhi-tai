@@ -131,10 +131,10 @@ def apply_json_patch(doc: Any, ops: list[dict]) -> Any:
 
 # ---------- 事件总线：seq + 环形缓冲 + 条件变量唤醒 ----------
 class EventBus:
-    def __init__(self, buffer_size: int = 1000):
+    def __init__(self, buffer_size: int = 1000, initial_seq: int = 0):
         self._cond = threading.Condition()
         self._buf: deque[dict] = deque(maxlen=buffer_size)
-        self._seq = 0
+        self._seq = initial_seq
         self.last_publish_at: Optional[float] = None  # watchdog 假活判定用
 
     @property
@@ -156,9 +156,9 @@ class EventBus:
         """返回 (seq>last_seq 的事件, 是否有 gap=中间事件已被淘汰)。"""
         with self._cond:
             if not self._buf:
-                return [], last_seq > 0 and last_seq < self._seq
+                return [], last_seq != self._seq
             oldest = self._buf[0]["seq"]
-            gap = last_seq < oldest - 1
+            gap = last_seq < oldest - 1 or last_seq > self._seq
             return [e for e in self._buf if e["seq"] > last_seq], gap
 
     def wait_since(self, last_seq: int, timeout: float) -> list[dict]:
@@ -178,6 +178,7 @@ class ChannelStore:
         self.poll_interval = poll_interval
         self._state: dict[str, Any] = {}
         self._hash: dict[str, str] = {}
+        self._fingerprints: dict[str, tuple] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -190,43 +191,57 @@ class ChannelStore:
     def channels(self) -> list[str]:
         return list(self.watch)
 
+    def snapshot_bundle(self, channels=None):
+        """State and cursor captured under the publication lock."""
+        with self._lock:
+            return self.bus.latest_seq, {c: self._state.get(c) for c in (self.watch if channels is None else channels)}
+
     def set_state(self, channel: str, new: Any, *, publish: bool = True) -> Optional[dict]:
-        """更新通道状态并发布增量。无变化返回 None（不刷屏）。"""
+        """Keep state replacement and event ordering atomic across publishers."""
         with self._lock:
             old = self._state.get(channel)
             if old == new:
                 return None
             self._state[channel] = new
-        if not publish:
-            return None
-        if old is None:
-            return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
-        ops = json_patch_diff(old, new)
-        if len(ops) > MAX_PATCH_OPS:
-            return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
-        changed = sorted({op["path"].split("/")[1] for op in ops if op["path"]})
-        return self.bus.publish(EV_DELTA, channel,
-                                {"delta": ops, "changedKeys": changed})
+            if not publish:
+                return None
+            if old is None:
+                return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
+            ops = json_patch_diff(old, new)
+            if len(ops) > MAX_PATCH_OPS:
+                return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
+            changed = sorted({op["path"].split("/")[1] for op in ops if op["path"]})
+            return self.bus.publish(EV_DELTA, channel, {"delta": ops, "changedKeys": changed})
+
+    @staticmethod
+    def _fingerprint(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
     def _scan_once(self):
         self.last_scan_at = time.time()
         for channel, path in self.watch.items():
             try:
+                fp = self._fingerprint(os.stat(path))
+                if self._fingerprints.get(channel) == fp:
+                    continue
                 with open(path, "rb") as f:
+                    before = self._fingerprint(os.fstat(f.fileno()))
                     raw = f.read()
+                    after = self._fingerprint(os.fstat(f.fileno()))
+                if before != after or after != self._fingerprint(os.stat(path)):
+                    continue  # concurrent file replacement or write: retry
             except OSError:
-                continue  # 文件暂缺：保留上次状态，不发假事件
+                self._fingerprints.pop(channel, None)
+                continue
             h = hashlib.sha256(raw).hexdigest()
-            if self._hash.get(channel) == h:
-                continue
-            try:
-                data = json.loads(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError) as e:
-                # 写了一半的 JSON 很常见：不更新 hash，下轮重试；
-                # 持续坏才值得报，这里不刷 RUN_ERROR 屏。
-                continue
-            self._hash[channel] = h
-            self.set_state(channel, data)
+            if self._hash.get(channel) != h:
+                try:
+                    data = json.loads(raw)
+                except (ValueError, UnicodeDecodeError):
+                    continue  # retry partial writes
+                self.set_state(channel, data)
+                self._hash[channel] = h
+            self._fingerprints[channel] = after
 
     def start(self):
         self._scan_once()  # 先灌初始状态，新连接快照才有货
@@ -292,13 +307,11 @@ class _Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             ch = (qs.get("channel") or [None])[0]
             if ch:
-                self._json(200, {"channel": ch,
-                                 "snapshot": self.app.store.snapshot(ch),
-                                 "seq": self.app.bus.latest_seq})
+                cursor, states = self.app.store.snapshot_bundle([ch])
+                self._json(200, {"channel": ch, "snapshot": states[ch], "seq": cursor})
             else:
-                self._json(200, {"seq": self.app.bus.latest_seq, "channels": {
-                    c: self.app.store.snapshot(c)
-                    for c in self.app.store.channels()}})
+                cursor, states = self.app.store.snapshot_bundle()
+                self._json(200, {"seq": cursor, "channels": states})
         else:
             self._json(404, {"error": "not found",
                              "routes": ["/events", "/snapshot", "/healthz"]})
@@ -311,8 +324,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "publish is loopback-only"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}")
+            if not 0 < n <= 16 * 1024 * 1024:
+                self.close_connection = True
+                return self._json(413, {"error": "publish body must be 1..16777216 bytes"})
+            self.connection.settimeout(15)
+            body = json.loads(self.rfile.read(n))
             channel, data = body["channel"], body["data"]
+            if not isinstance(channel, str) or not channel or len(channel) > 128:
+                raise ValueError("invalid channel")
         except Exception as e:
             return self._json(400, {"error": f"bad publish body: {e}"})
         ev = self.app.store.set_state(channel, data)
@@ -347,50 +366,41 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             w.write(b"retry: 3000\n\n")
             w.flush()
-            if last_seq is None:
-                # 新连接：先快照，后增量。游标钉在快照前一刻的 seq，
-                # 快照之后发生的增量一条不漏（可能与快照重叠一条，
-                # patch 幂等 apply 无害；宁可重叠不可漏）。
-                cursor = self.app.bus.latest_seq
-                for ch in self.app.store.channels():
-                    if wanted and ch not in wanted:
-                        continue
-                    snap = self.app.store.snapshot(ch)
+            def resync(previous=None):
+                cursor, states = self.app.store.snapshot_bundle()
+                if previous is not None:
+                    send({"seq": cursor, "type": EV_CUSTOM, "channel": "", "ts": time.time(),
+                          "data": {"name": "resync_required", "value": {"lastEventId": previous, "latestSeq": cursor}}})
+                for ch, snap in states.items():
                     if snap is not None:
                         send({"seq": cursor, "type": EV_SNAPSHOT, "channel": ch,
                               "ts": time.time(), "data": {"snapshot": snap}})
+                return cursor
+
+            if last_seq is None:
+                cursor = resync()
             else:
                 events, gap = self.app.bus.since(last_seq)
                 if gap:
-                    cursor = self.app.bus.latest_seq
-                    send({"seq": cursor, "type": EV_CUSTOM, "channel": "",
-                          "ts": time.time(),
-                          "data": {"name": "resync_required",
-                                   "value": {"lastEventId": last_seq,
-                                             "latestSeq": cursor}}})
-                    for ch in self.app.store.channels():
-                        if wanted and ch not in wanted:
-                            continue
-                        snap = self.app.store.snapshot(ch)
-                        if snap is not None:
-                            send({"seq": cursor, "type": EV_SNAPSHOT,
-                                  "channel": ch, "ts": time.time(),
-                                  "data": {"snapshot": snap}})
+                    cursor = resync(last_seq)
                 else:
                     cursor = last_seq
                     for ev in events:
                         send(ev)
                         cursor = ev["seq"]
-            # 实时段：等新事件或 heartbeat 到期
             while not self.app.stopping.is_set():
-                events = self.app.bus.wait_since(cursor, timeout=self.app.heartbeat)
+                self.app.bus.wait_since(cursor, timeout=self.app.heartbeat)
+                events, gap = self.app.bus.since(cursor)
+                if gap:
+                    cursor = resync(cursor)
+                    continue
                 if not events:
                     w.write(f": heartbeat {int(time.time())}\n\n".encode())
                     w.flush()
                     continue
                 for ev in events:
                     send(ev)
-                    cursor = max(cursor, ev["seq"])
+                    cursor = ev["seq"]
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass  # 客户端断了是常态，等它带 Last-Event-ID 回来
 
@@ -403,7 +413,7 @@ class SSEServer:
         base = base_dir or os.path.dirname(os.path.abspath(__file__))
         if watch is None:
             watch = {c: os.path.join(base, f) for c, f in DEFAULT_CHANNELS.items()}
-        self.bus = EventBus(buffer_size=buffer_size)
+        self.bus = EventBus(buffer_size=buffer_size, initial_seq=time.time_ns() // 1000)
         self.store = ChannelStore(self.bus, watch, poll_interval=poll_interval)
         self.heartbeat = heartbeat
         self.started_at = time.time()

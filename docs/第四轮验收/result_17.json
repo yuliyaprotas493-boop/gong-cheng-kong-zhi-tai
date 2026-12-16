@@ -1,0 +1,16 @@
+{
+  "page": "记忆时间线",
+  "group": "记忆与技能",
+  "title": "记忆时间线",
+  "width": 390,
+  "main": true,
+  "buttons": [
+    {
+      "text": "共同守则 · 出处work/agents/shared/COMMON-RULES.md复制",
+      "h": 68
+    }
+  ],
+  "folds": 7,
+  "status": "PASS",
+  "errors": []
+}

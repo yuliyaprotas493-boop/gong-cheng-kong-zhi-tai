@@ -1,0 +1,60 @@
+{
+  "page": "日志",
+  "group": "产出",
+  "title": "日志与索引",
+  "width": 390,
+  "main": true,
+  "buttons": [
+    {
+      "text": "2026-12-14制度变更三区/产物/日志总索引 INDEX.md+index.json",
+      "h": 152
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    },
+    {
+      "text": "2026-12-14制度变更版本同步知识+旧架构归档日志+三区划分（共同/单独/产物）替代",
+      "h": 148
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    },
+    {
+      "text": "2026-12-14架构归档BASIC-INFO 旧版与 qoder 旧部署规矩归档替代：",
+      "h": 148
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    },
+    {
+      "text": "2026-12-14版本更新测试站 v1.3.164 RC6+界面第一批，限额钥匙自动切回",
+      "h": 128
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    },
+    {
+      "text": "2026-12-14版本更新控制台白底重做+额度看板+奖惩榜+群聊复刻替代：米黄日志式界面",
+      "h": 128
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    },
+    {
+      "text": "2026-12-13架构归档固定组件取消替代：[选]灰卡固定套路",
+      "h": 104
+    },
+    {
+      "text": "日志本体 · 机器读work/agents/shared/arch-log.json复制",
+      "h": 68
+    }
+  ],
+  "folds": 2,
+  "status": "PASS",
+  "errors": []
+}

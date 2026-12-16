@@ -1,0 +1,39 @@
+[
+  {
+    "test": "群聊搜索与进入",
+    "status": "PASS"
+  },
+  {
+    "test": "建群选人搜索/选择/取消",
+    "status": "PASS"
+  },
+  {
+    "test": "房间草稿返回/设置往返",
+    "status": "PASS"
+  },
+  {
+    "test": "多人回复模式/成员恢复",
+    "status": "PASS"
+  },
+  {
+    "test": "@输入与选择/删除后发送",
+    "status": "PASS"
+  },
+  {
+    "test": "消息菜单/引用/选中文字/Escape",
+    "status": "PASS"
+  },
+  {
+    "test": "聊天记录搜索定位",
+    "status": "PASS"
+  },
+  {
+    "test": "任务详情返回",
+    "status": "PASS"
+  },
+  {
+    "test": "脚本错误",
+    "status": "PASS",
+    "errors": []
+  }
+]

@@ -262,7 +262,7 @@ button:active, [role="button"]:active { transform: none; }
   mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
 }
 .chips-scroll > * { scroll-snap-align: start; flex: none; }
-.chips-scroll > button { min-height: 36px !important; height: 36px; padding: 0 14px !important; font-size: 14px !important; }
+.chips-scroll > button { min-height: 48px !important; height: 48px; padding: 0 14px !important; font-size: 14px !important; }
 .chips-scroll > button:active { transform: none !important; }
 .chips-scroll > button[aria-pressed="true"],
 .chips-scroll > button.bg-\[var\(--accent\)\] { background: var(--text) !important; color: var(--surface) !important; }
