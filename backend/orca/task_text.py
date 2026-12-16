@@ -15,7 +15,8 @@ from pathlib import Path
 
 import model_resources as mr
 import resource_config as cfg
-from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
+from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
+from receipt_recovery import recover_claim
 
 
 def scope_of(root):
@@ -42,14 +43,39 @@ def read_output(root, task):
     return output
 
 
+def apply_receipt(db, task, receipt):
+    """Retry only the same CAS write after unrelated ledger changes."""
+    run = task["textExecution"]
+    for _ in range(3):
+        try:
+            fresh = ChannelTasks(db)
+            return fresh.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
+        except RevisionConflictError:
+            # Recheck exact claim, original input and ancestry on every retry.
+            continue
+        except ChannelTaskError:
+            break
+    return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
+
+
 def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
     root = Path(root).resolve()
     with mr.lock(task_lock(db, task_id)):
         store = ChannelTasks(db)
+        current = store.get_task(task_id)
+        previous = current.get("textExecution")
+        if previous and previous.get("status") == "claimed":
+            store._check_text_revision(current, expected_revision)
+            store._text_guard(current, seat)
+            try:
+                receipt = recover_claim(root, current, store.text_input(task_id), seat=seat, action=action,
+                    effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr)
+            except ValueError as exc:
+                raise BlockedError(str(exc)) from exc
+            return apply_receipt(db, current, receipt)
         _, registry, index, config_revision = cfg.snapshot(root, mr)
-        previous = store.get_task(task_id).get("textExecution")
         task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
             allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
         run = task["textExecution"]
@@ -65,12 +91,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             receipt = mr.run_bound(root, index, registry["seats"][seat]["bindings"], run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
                 factory=factory, before_prompt=authorized)
-        try:
-            fresh = ChannelTasks(db)
-            return fresh.apply_text_receipt(task_id, receipt, expected_revision=task["revision"])
-        except ChannelTaskError:
-            # A later operator decision wins. Receipt is retained, never replayed under a new ID.
-            return {"id": task_id, "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
+        return apply_receipt(db, task, receipt)
 
 
 def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision):

@@ -51,8 +51,16 @@ def step_state(store, task):
         return "ready_finalize"
     if run.get("status") in ("review_required", "review_rejected", "reconciliation_required"):
         return run["status"]
-    if run.get("status") == "claimed" and run.get("claimRevision") != task["revision"]:
-        return "reconciliation_required"
+    if run.get("status") == "claimed":
+        if run.get("claimRevision") != task["revision"] or task["state"] != "running":
+            return "reconciliation_required"
+        try:
+            if run.get("inputDigest") != hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest():
+                return "reconciliation_required"
+        except (ChannelTaskError, KeyError, TypeError, ValueError):
+            return "reconciliation_required"
+        # Recover only existing evidence, even after deadline or dispatch cap.
+        return "ready_recover"
     if run and run.get("status") not in ("claimed", "resource_waiting"):
         return "reconciliation_required"
     if task["state"] == "running" and not run:
@@ -73,7 +81,7 @@ def status(db, goal_id):
         phase = "user_accepted" if root["state"] == "completed" and goal.get("acceptanceEvidence") else root["state"]
     elif states == {"accepted"}:
         phase = "waiting_user_acceptance"
-    elif states & {"ready", "ready_finalize"}:
+    elif states & {"ready", "ready_finalize", "ready_recover"}:
         phase = "ready"
     elif time.time() >= goal["contract"]["expiresAt"]:
         phase = "deadline_reached"
@@ -114,7 +122,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             state = step_state(store, task)
             review = auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]
             repair = repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None
-            if state not in ("ready", "ready_finalize") and not review and not repair:
+            if state not in ("ready", "ready_finalize", "ready_recover") and not review and not repair:
                 continue
             try:
                 if repair:
