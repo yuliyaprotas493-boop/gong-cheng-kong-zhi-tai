@@ -631,6 +631,11 @@ def check():
 
 def cycle():
     load_state()
+    try:
+        from goal_wakeup import wake_from_watchdog
+        goal_wakeup = wake_from_watchdog()
+    except Exception:
+        goal_wakeup = "launch_error"
     health = check()
     healed = []
     for line, h in health.items():
@@ -687,6 +692,7 @@ def cycle():
     status = {"schema": "console-watchdog/v1", "at": now_iso(),
               "ok": all(h["ok"] for h in after.values()),
               "healedThisCycle": healed, "lines": lines,
+              "goalWakeup": goal_wakeup,
               "note": "collector 30s 自刷; quota/infra/cost 300s、orca 150s 半衰期触发重刷; "
                       "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
                       "backup 每小时快照; sse 进程保活+/healthz 探活+假活判定"
