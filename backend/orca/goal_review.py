@@ -98,12 +98,14 @@ def save_marker(store, task, marker):
     return task["revision"]
 
 
-def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client):
+def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client, authorization_guard=None):
     root = Path(root).resolve()
     with mr.lock(tt.task_lock(db, task_id)):
         store = ChannelTasks(db)
         task = store.get_task(task_id)
         store._check_text_revision(task, expected_revision)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
         goal, run, author, prompt = check_task(store, root, task)
         if not due(task):
             return {"state": run["autoReview"]["status"], "attempted": False}
@@ -133,13 +135,16 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client)
             reviewer, action = marker["reviewer"], marker["action"]
         marker.update(status="claimed", rootRevision=goal["revision"])
         marker.pop("retryAfter", None)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
         revision = save_marker(store, task, marker)
         receipt_path = root / "resource-receipts" / (marker["invocation"] + ".json")
         def authorized():
             fresh = ChannelTasks(db)
             current = fresh.get_task(task_id)
             active, _, _, current_prompt = check_task(fresh, root, current)
-            return (current["revision"] == revision and active["revision"] == marker["rootRevision"] and current_prompt == prompt
+            return ((authorization_guard is None or authorization_guard() is True)
+                    and current["revision"] == revision and active["revision"] == marker["rootRevision"] and current_prompt == prompt
                     and cfg.snapshot(root, mr)[3] == config_revision)
         if previous and not receipt_path.exists():
             rec = {"state": "missing_receipt"}

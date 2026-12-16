@@ -58,11 +58,13 @@ def apply_receipt(db, task, receipt):
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
-def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client):
+def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
     root = Path(root).resolve()
     with mr.lock(task_lock(db, task_id)):
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
         store = ChannelTasks(db)
         current = store.get_task(task_id)
         previous = current.get("textExecution")
@@ -77,6 +79,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             return apply_receipt(db, current, receipt)
         _, registry, index, config_revision = cfg.snapshot(root, mr)
         for attempt in range(3):
+            if authorization_guard is not None and authorization_guard() is not True:
+                raise BlockedError("automatic enrollment changed")
             try:
                 task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
                     allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
@@ -91,7 +95,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         run = task["textExecution"]
         def authorized():
             current = ChannelTasks(db)
-            return (current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
+            return ((authorization_guard is None or authorization_guard() is True)
+                    and current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
                     and cfg.snapshot(root, mr)[3] == config_revision)
         receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
         if previous is not None and not receipt_path.exists():

@@ -130,18 +130,19 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
     return chosen if len(chosen) > 1 else []
 
 
-def run_construction(db, data_dir, task, factory):
+def run_construction(db, data_dir, task, factory, authorization_guard=None):
     try:
         step = task["goalStep"]
         row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                          effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory)
+                          effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                          **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
         return {"taskId": task["id"], "action": "ready", "state": row["state"],
                 "receiptStatus": row.get("textExecution", {}).get("status")}
     except (ChannelTaskError, ValueError, OSError):
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0, parallelism=1):
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0, parallelism=1, authorization_guard=None):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if type(parallelism) is not int or not 1 <= parallelism <= 4:
         raise ValueError("parallelism must be 1–4")
@@ -156,6 +157,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         store = ChannelTasks(db)
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
+        if authorization_guard is not None and authorization_guard() is not True:
+            return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
@@ -165,7 +168,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             # still independently checks task revision, dependencies, budget,
             # resource pool and current authorization before sending a prompt.
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-                futures = [executor.submit(run_construction, db, data_dir, task, factory) for task in batch]
+                futures = [executor.submit(run_construction, db, data_dir, task, factory, authorization_guard) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
@@ -197,12 +200,15 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 continue
             store = None
             try:
+                if authorization_guard is not None and authorization_guard() is not True:
+                    raise BlockedError("automatic enrollment changed")
                 if state == "prepare_repair":
                     row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit)
                     actions.append({"taskId": task["id"], "action": "prepare_repair", "state": row["state"]})
                     continue
                 if state == "auto_review":
-                    outcome = goal_review.review_step(db, data_dir, task["id"], expected_revision=task["revision"], factory=factory)
+                    outcome = goal_review.review_step(db, data_dir, task["id"], expected_revision=task["revision"], factory=factory,
+                        **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
                     # An unconfigured reviewer consumes no action slot or model quota.
                     if outcome["attempted"] or outcome["state"] != "review_unconfigured":
                         actions.append({"taskId": task["id"], "action": "auto_review", **outcome})
@@ -212,7 +218,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 else:
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                        effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory)
+                        effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                        **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
                 actions.append({"taskId": task["id"], "action": state, "state": row["state"],
                                 "receiptStatus": row.get("textExecution", {}).get("status")})
             except (ChannelTaskError, ValueError, OSError):

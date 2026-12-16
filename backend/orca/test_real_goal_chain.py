@@ -1,0 +1,92 @@
+"""Exercise the real persisted channel ledger, scheduler, Git and collector.
+Only the provider protocol is substituted; no external model or deployment.
+"""
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+import engineering_artifact as ea
+import goal_runner as gr
+import goal_wakeup as gw
+import goal_projection as gp
+from channel_tasks import ChannelTasks
+import test_goal_runner as fixture
+
+
+class RealChainTests(unittest.TestCase):
+    setUp = fixture.GoalRunnerTests.setUp
+    create = fixture.GoalRunnerTests.create
+    factory = fixture.GoalRunnerTests.factory
+    prompts = fixture.GoalRunnerTests.prompts
+    task = fixture.GoalRunnerTests.task
+    tick = fixture.GoalRunnerTests.tick
+    approve = fixture.GoalRunnerTests.approve
+
+    def test_revocation_during_provider_preflight_never_sends(self):
+        self.create()
+        allowed = [True]
+        self.hook = lambda method, _: allowed.__setitem__(0, False) if method == "session/new" else None
+        self.tick(authorization_guard=lambda: allowed[0])
+        self.assertFalse(allowed[0])
+        self.assertEqual(self.prompts(), [])
+        self.assertEqual(self.task("a")["textExecution"]["status"], "resource_waiting")
+
+    def test_revocation_before_claim_does_not_consume_dispatch(self):
+        self.create()
+        self.tick(authorization_guard=lambda: False)
+        self.assertEqual(gr.status(self.db, self.id)["dispatchCount"], 0)
+        self.assertEqual(self.clients, [])
+
+    def test_reviewed_output_to_real_git_delivery_and_projection(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
+        git("init", "-q")
+        git("config", "user.name", "Integration Test")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "a.txt").write_text("old\n")
+        git("add", ".")
+        git("commit", "-qm", "fixture")
+        commit = git("rev-parse", "HEAD").strip()
+        output = json.dumps({"baseCommit": commit, "changes": [
+            {"path": "a.txt", "beforeSha256": ea.sha(b"old\n"), "content": "new\n"}]})
+        self.contract["steps"] = self.contract["steps"][:1]
+        root = self.create()
+        def factory(source, cwd):
+            client = self.factory(source, cwd)
+            original = client.call
+            def call(method, params, timeout):
+                reply = original(method, params, timeout)
+                if method == "session/prompt":
+                    client.text_parts = [output]
+                return reply
+            client.call = call
+            return client
+        gr.tick(self.db, self.root, self.id, factory=factory)
+        self.approve("a")
+        self.assertEqual(self.tick()["phase"], "waiting_user_acceptance")
+        destination = self.root / "delivery"
+        policy = {"taskId": self.ids["a"], "planDigest": root["goalContract"]["digest"],
+                  "baseCommit": commit, "repo": str(repo), "destination": str(destination),
+                  "allowedPaths": ["a.txt"]}
+        config = {"version": 1, "db": str(self.db), "dataDir": str(self.root), "goals": [{
+            "id": self.id, "authorizationDigest": gw.authorization_digest(self.db, root),
+            "autoReview": False, "repairLimit": 0, "engineering": policy}]}
+        path = self.root / "autorun.json"
+        path.write_text(json.dumps(config))
+        self.assertFalse(gp.read_projection(path)["goals"][0]["steps"][0]["deliveryRecorded"])
+        self.assertEqual(gw.cycle(path)["state"], "action_processed")
+        proof = self.task("a")["engineeringDelivery"]
+        self.assertTrue(proof["patchApplyVerified"])
+        self.assertFalse(proof["projectTestsVerified"])
+        self.assertEqual((destination / "candidate/files/a.txt").read_text(), "new\n")
+        self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(gw.cycle(path)["state"], "idle")
+        self.assertTrue(gp.read_projection(path)["goals"][0]["steps"][0]["deliveryRecorded"])
+        self.assertEqual(len(self.prompts()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
