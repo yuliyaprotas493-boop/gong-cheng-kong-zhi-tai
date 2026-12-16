@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import sansheng
@@ -43,26 +49,51 @@ class TestSansheng(unittest.TestCase):
         self.assertEqual(kinds, {"卡住的": "stuck", "没数据的": "unknown"})
 
     def test_snapshot_shape(self):
-        s = sansheng.snapshot()
+        with tempfile.TemporaryDirectory() as d:
+            s = sansheng.snapshot(d)
         self.assertEqual(s["schema"], "console-sansheng/v1")
         self.assertEqual(len(s["stages"]), 7)
         self.assertEqual(len(s["departments"]), 6)
         self.assertTrue(any(r["role"] == "尚书" for r in s["roles"]))
+        self.assertEqual(s["organization"]["seatCount"], 14)
+        self.assertEqual(s["organization"]["readyCount"], 0)
+        self.assertTrue(s["demo"])
 
+    def test_no_hardcoded_model_occupants(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = sansheng.snapshot(d)
+            roster = json.loads((Path(d) / "organization.json").read_text())
+            roster["seats"]["menxia.1"]["displayName"] = "审查员"
+            roster["seats"]["menxia.1"]["bindings"] = [{"sourceId": "opaque", "platform": "OpenCode", "model": "test-model", "minEffort": "low", "maxEffort": "high"}]
+            (Path(d) / "organization.json").write_text(json.dumps(roster))
+            new = sansheng.snapshot(d)
+        roles = {r["role"]: r["who"] for r in new["roles"]}
+        self.assertEqual(roles["门下"], "审查员（待核验）")
+        self.assertEqual(roles["中书"].count("待绑定"), 2)
+        self.assertNotIn("opaque", json.dumps(new))
+        self.assertNotIn("test-model", json.dumps(new))
+        self.assertEqual(new["organization"]["readyCount"], 0)
 
-    def test_no_placeholder_seats(self):
-        # 2026-12-15 逐人职能名册：6 占位席位必须坐具体人
-        placeholders = {"自动分拣", "强模型复核", "调度管家", "账本巡检", "名册看板", "门下复核"}
-        whos = [r["who"] for r in sansheng.ROLES] + [d["who"] for d in sansheng.DEPARTMENTS]
-        self.assertTrue(placeholders.isdisjoint(whos), whos)
-        seats = {r["role"]: r["who"] for r in sansheng.ROLES}
-        seats.update({d["dept"]: d["who"] for d in sansheng.DEPARTMENTS})
-        self.assertIn("Opus", seats["门下"])
-        self.assertIn("GLM-5.3", seats["尚书"])
-        self.assertIn("GLM-5.3", seats["户部"])
-        self.assertIn("SubQ", seats["吏部"])
-        self.assertIn("Opus", seats["刑部"])
-        self.assertIn("Muse", seats["太子"])
+    def test_real_entry_and_ledger_preservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ledger = root / "sansheng-ledger.json"
+            ledger.write_text(json.dumps({"tasks": [{"id": "old", "stage": "done"}]}))
+            original = ledger.read_bytes()
+            for _ in range(2):
+                p = subprocess.run([sys.executable, sansheng.__file__], env={**os.environ, "CONSOLE_DATA_DIR": d}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(ledger.read_bytes(), original)
+            s = json.loads((root / "sansheng-live.json").read_text())
+            self.assertFalse(s["demo"])
+            self.assertEqual(s["tasks"][0]["id"], "old")
+            self.assertEqual(s["organization"]["seatCount"], 14)
+            (root / "organization.json").write_text("invalid")
+            before = (root / "sansheng-live.json").read_bytes()
+            p = subprocess.run([sys.executable, sansheng.__file__], env={**os.environ, "CONSOLE_DATA_DIR": d}, capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual((root / "organization.json").read_text(), "invalid")
+            self.assertEqual((root / "sansheng-live.json").read_bytes(), before)
 
 
 if __name__ == "__main__":

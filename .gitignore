@@ -1,2 +1,7 @@
 node_modules/
 backend/core-rust/target/
+# Local organization configuration and lock
+backend/data/organization.json
+backend/data/.organization.lock
+backend/data/.organization-*.tmp
+backend/data/.sansheng-*.tmp
