@@ -57,7 +57,7 @@ def inspect_goal(config, row):
         return root["state"]
     for task in children:
         state = gr.step_state(store, task)
-        if state in ("ready", "ready_finalize"):
+        if state in ("ready", "ready_finalize", "ready_recover"):
             return "ready"
         if row["autoReview"] and state == "review_required" and time.time() < goal["contract"]["expiresAt"] and goal_review.due(task):
             return "ready"
