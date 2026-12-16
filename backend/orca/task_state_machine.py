@@ -27,6 +27,9 @@ channel_tasks (审批/子任务阻塞等规则以它为准), 成功后再镜像�
 from __future__ import annotations
 
 import argparse
+import fcntl
+from contextlib import contextmanager
+from functools import wraps
 import json
 import os
 import sys
@@ -298,13 +301,29 @@ class TaskStateMachine:
         ready.sort(key=lambda t: (-t["priority"], t["seq"]))
         return [json.loads(json.dumps(t)) for t in ready]
 
-    def claim_next(self, worker, owner=None):
-        """领下一个任务 -> active + 租约令牌。无可领返回 None。"""
+    @staticmethod
+    def is_channel_mirror(task):
+        return task.get("idempotency_key") == "channel:" + task["id"] and isinstance(task.get("payload"), dict) and "channel_id" in task["payload"]
+
+    def claim_next(self, worker, owner=None, *, task_id=None, channel_claim_revision=None):
+        """Claim a standalone task, or the exact task already claimed by the channel authority."""
         with self._lock:
             ready = self.ready_queue(owner=owner)
+            if channel_claim_revision is None:
+                ready = [t for t in ready if not self.is_channel_mirror(t)]
+            else:
+                if task_id is None or type(channel_claim_revision) is not int or channel_claim_revision < 1:
+                    raise ConflictError("channel claim requires exact task and revision")
+                ready = [t for t in ready if self.is_channel_mirror(t) and not t["payload"].get("managedTextStatus")
+                         and t["payload"].get("channelRevision") == channel_claim_revision - 1]
+            if task_id is not None:
+                ready = [t for t in ready if t["id"] == task_id]
             if not ready:
                 return None
             task = self._ref(ready[0]["id"])
+            if channel_claim_revision is not None:
+                task["payload"]["channelRevision"] = channel_claim_revision
+                task["payload"]["channelClaimRevision"] = channel_claim_revision
             task["attempts"] += 1
             task["delay_until"] = None
             task["worker"] = worker
@@ -483,8 +502,12 @@ class TaskStateMachine:
                 hb = task.get("heartbeat_at") or task["updated_at"]
                 if now - hb > stale:
                     task["delay_until"] = None
-                    self._transition(task, "waiting", "queue",
-                                     "recovered: lease expired after crash")
+                    if self.is_channel_mirror(task):
+                        task["payload"].pop("channelClaimRevision", None)
+                        task["payload"]["channelBlockedReason"] = "claim_expired_requires_reconciliation"
+                        self._transition(task, "waiting", "external", "channel lease expired; do not replay")
+                    else:
+                        self._transition(task, "waiting", "queue", "recovered: lease expired after crash")
                     recovered.append(task["id"])
             if recovered:
                 self.save()
@@ -501,137 +524,234 @@ class TaskStateMachine:
         return out
 
 
+def _serialized_bridge(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._bridge_guard():
+            return method(self, *args, **kwargs)
+    return guarded
+
+
 class ChannelTaskBridge:
-    """channel_tasks <-> TaskStateMachine 桥。channel 是任务树/审批的
-    权威, 状态机是调度侧车 (优先级/租约/检查点)。不改 channel_tasks。"""
+    """Channel is authoritative; the sidecar projects state and legacy claims.
+
+    Managed text invocations belong to task_text, not the old queue. Cross-file
+    writes are not atomic: an orphaned channel start is reconciled, never replayed.
+    """
 
     def __init__(self, channel_store, machine):
         self.channel = channel_store
         self.machine = machine
+        self._bridge_thread_lock = threading.RLock()
+        self._bridge_depth = 0
 
+    @contextmanager
+    def _bridge_guard(self):
+        # Serialize short bridge transactions, not external execution. Direct
+        # channel commands still use their own snapshot CAS and can preempt us.
+        with self._bridge_thread_lock:
+            if self._bridge_depth or self.channel.path is None:
+                self._bridge_depth += 1
+                try:
+                    yield
+                finally:
+                    self._bridge_depth -= 1
+                return
+            path = self.channel.path.resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path.with_name(path.name + ".bridge.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+            with os.fdopen(fd, "a+") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                self._bridge_depth = 1
+                try:
+                    yield
+                finally:
+                    self._bridge_depth = 0
+
+    def _fresh(self):
+        self.channel.reload()
+        self.machine.reload()
+
+    def _projection(self, ct, existing):
+        state, reason = FROM_CHANNEL[ct["state"]]
+        payload = dict((existing or {}).get("payload") or {})
+        payload.update(channel_id=ct["channel_id"], channelRevision=ct["revision"])
+        payload.pop("channelBlockedReason", None)
+        managed = ct.get("textExecution")
+        if managed is not None:
+            payload["managedTextStatus"] = managed.get("status", "unknown")
+            if ct["state"] in ("queued", "running", "waiting"):
+                state, reason = "waiting", "external"
+                payload["channelBlockedReason"] = "managed_text"
+        else:
+            payload.pop("managedTextStatus", None)
+            if ct["state"] == "queued":
+                blocked = self.channel.dispatch_blocker(ct["id"])
+                if blocked:
+                    state, reason = "waiting", "external"
+                    payload["channelBlockedReason"] = blocked
+            elif ct["state"] == "running":
+                hb = (existing or {}).get("heartbeat_at")
+                valid = (existing and existing["state"] == "active" and existing.get("lease_token")
+                         and existing.get("owner") == ct["owner"] and type(hb) in (int, float)
+                         and 0 <= self.machine._now() - hb <= self.machine.lease_sec
+                         and payload.get("channelClaimRevision") == ct["revision"])
+                blocked = self.channel.dispatch_blocker(ct["id"], claimed=True)
+                if not valid or blocked:
+                    state, reason = "waiting", "external"
+                    payload["channelBlockedReason"] = blocked or "channel_claim_unverified"
+            elif ct["state"] == "waiting" and not self.channel._unsettled_children(ct["id"]):
+                state, reason = "waiting", "external"
+                payload["channelBlockedReason"] = "external_wait"
+        if state != "active":
+            payload.pop("channelClaimRevision", None)
+        return state, reason, payload
+
+    @_serialized_bridge
     def import_channel_tasks(self):
-        """把频道任务镜像进状态机 (幂等: 重复导入只同步状态不新建,
-        不复活终态以外的本地调度字段 priority/steps)。"""
+        """Refresh both snapshots; commit only changed mirrors, retaining priority/steps."""
+        self._fresh()
+        m = self.machine
         created, synced = [], []
-        tasks = self.channel.list_tasks()
-        # 父在前, 保证 parent_id 引用已存在
-        tasks.sort(key=lambda t: (t["parent"] is not None, t["created_at"], t["id"]))
-        for ct in tasks:
-            state, reason = FROM_CHANNEL[ct["state"]]
-            existing = self.machine._data["tasks"].get(ct["id"])
-            if existing is None:
-                # 直接建镜像行, 不走 add_task 的父等子副作用 (状态以频道为准)
-                m = self.machine
-                with m._lock:
+        with self.channel._lock, m._lock:
+            tasks = self.channel.list_tasks()
+            tasks.sort(key=lambda t: (t["parent"] is not None, t["created_at"], t["id"]))
+            seen = {ct["id"] for ct in tasks}
+            for tid in seen:
+                existing = m._data["tasks"].get(tid)
+                if existing is not None and not m.is_channel_mirror(existing):
+                    raise ConflictError(f"channel task {tid} collides with standalone task")
+            for ct in tasks:
+                tid = ct["id"]
+                existing = m._data["tasks"].get(tid)
+                state, reason, payload = self._projection(ct, existing)
+                fields = {"title": ct["instruction"], "owner": ct["owner"],
+                          "parent_id": ct["parent"], "root_id": ct["root"], "state": state,
+                          "waiting_reason": reason, "payload": payload,
+                          "result": ct.get("result"), "error": ct.get("error")}
+                if state != "active":
+                    fields.update(worker=None, lease_token=None, heartbeat_at=None)
+                if existing is None:
                     m._data["seq"] += 1
                     now = m._now()
-                    m._data["tasks"][ct["id"]] = {
-                        "id": ct["id"], "title": ct["instruction"],
-                        "owner": ct["owner"], "parent_id": ct["parent"],
-                        "root_id": ct["root"], "state": state,
-                        "waiting_reason": reason, "priority": 0,
-                        "seq": m._data["seq"], "attempts": 0, "max_attempts": 1,
-                        "delay_until": None, "worker": None,
-                        "lease_token": None, "heartbeat_at": None,
-                        "idempotency_key": f"channel:{ct['id']}",
-                        "payload": {"channel_id": ct["channel_id"]},
-                        "result": ct.get("result"), "error": ct.get("error"),
-                        "steps": {}, "revision": 1,
+                    m._data["tasks"][tid] = {"id": tid, "priority": 0, "seq": m._data["seq"],
+                        "attempts": 0, "max_attempts": 1, "delay_until": None,
+                        "worker": None, "lease_token": None, "heartbeat_at": None,
+                        "idempotency_key": f"channel:{tid}", "steps": {}, "revision": 1,
                         "created_at": now, "updated_at": now,
-                        "history": [{"at": now, "kind": "imported",
-                                     "detail": ct["state"]}],
-                    }
-                created.append(ct["id"])
-            elif existing["state"] != state \
-                    or existing["waiting_reason"] != reason:
-                with self.machine._lock:
-                    existing["state"] = state
-                    existing["waiting_reason"] = reason
-                    existing["owner"] = ct["owner"]
-                    self.machine._event(existing, "synced", ct["state"])
-                synced.append(ct["id"])
-        self.machine.save()
-        return {"created": created, "synced": synced,
-                "total": len(tasks)}
+                        "history": [{"at": now, "kind": "imported", "detail": ct["state"]}], **fields}
+                    created.append(tid)
+                elif any(existing.get(k) != v for k, v in fields.items()):
+                    existing.update(fields)
+                    m._event(existing, "synced", ct["state"])
+                    synced.append(tid)
+            for tid, node in m._data["tasks"].items():
+                if tid in seen or not m.is_channel_mirror(node) or node["state"] in TERMINAL:
+                    continue
+                payload = dict(node["payload"])
+                payload.pop("channelClaimRevision", None)
+                payload["channelBlockedReason"] = "channel_task_missing"
+                fields = {"state": "waiting", "waiting_reason": "external", "payload": payload,
+                          "worker": None, "lease_token": None, "heartbeat_at": None}
+                if any(node.get(k) != v for k, v in fields.items()):
+                    node.update(fields)
+                    m._event(node, "synced", "channel task missing; not replayed")
+                    synced.append(tid)
+            if created or synced:
+                m.save()
+        return {"created": created, "synced": synced, "total": len(tasks)}
 
     def _mirror(self, task_id):
-        ct = self.channel.get_task(task_id)
-        state, reason = FROM_CHANNEL[ct["state"]]
-        m = self.machine
-        with m._lock:
-            node = m._ref(task_id)
-            node["state"], node["waiting_reason"] = state, reason
-            node["owner"] = ct["owner"]
-            node["result"], node["error"] = ct.get("result"), ct.get("error")
-            if state != "active":
-                node["lease_token"] = node["worker"] = None
-            m._event(node, "mirrored", ct["state"])
-            m.save()
-        return m.get(task_id)
+        self.import_channel_tasks()
+        return self.machine.get(task_id)
 
+    @_serialized_bridge
     def claim_next(self, worker, owner=None):
-        """按优先级领任务: 先在状态机挑, 再 channel.start, 成功才 active。
-        channel 拒绝 (如已被暂停) 则同步状态后挑下一个, 不硬领。"""
-        for _ in range(100):
-            ready = self.machine.ready_queue(owner=owner)
-            if not ready:
-                return None
-            task_id = ready[0]["id"]
+        """Channel start CAS first; publish an exact sidecar claim only afterwards."""
+        self.import_channel_tasks()
+        ready = [t for t in self.machine.ready_queue(owner=owner) if self.machine.is_channel_mirror(t)]
+        for candidate in ready:
+            tid = candidate["id"]
+            revision = candidate["payload"]["channelRevision"]
             try:
-                self.channel.start(task_id)
+                started = self.channel.start(tid, expected_revision=revision)
             except Exception:
-                self._mirror(task_id)  # 以频道为准修正镜像, 再挑下一个
-                if self.machine.get(task_id)["state"] == "waiting" \
-                        and self.machine.get(task_id)["waiting_reason"] == "queue":
-                    raise  # 镜像说可领但频道拒绝且状态没变: 真冲突, 抛出
-                continue
-            claimed = self.machine.claim_next(worker, owner=owner)
-            assert claimed is not None and claimed["id"] == task_id
-            return claimed
+                # Expected conflicts/blocks require a fresh scheduling decision, not replay.
+                self.import_channel_tasks()
+                raise
+            try:
+                claimed = self.machine.claim_next(worker, owner=owner, task_id=tid, channel_claim_revision=started["revision"])
+                if claimed is None:
+                    raise ConflictError("sidecar did not publish exact claim")
+                self.channel.reload()
+                current = self.channel.get_task(tid)
+                if (current["state"] != "running" or current["revision"] != started["revision"]
+                        or self.channel.dispatch_blocker(tid, claimed=True)):
+                    raise ConflictError("channel changed during claim")
+                return claimed
+            except Exception as exc:
+                # No worker receives permission from a partial commit. Never guess that
+                # a running channel task is safe to return to the ready queue.
+                self.import_channel_tasks()
+                raise ConflictError(f"channel {tid} claim needs reconciliation") from exc
         return None
 
+    def _check_current_claim(self, task_id, lease_token):
+        self.import_channel_tasks()
+        node = self.machine.get(task_id)
+        ct = self.channel.get_task(task_id)
+        if (not self.machine.is_channel_mirror(node) or not isinstance(lease_token, str) or not lease_token
+                or node["state"] != "active" or node.get("lease_token") != lease_token
+                or ct["state"] != "running" or ct.get("textExecution") is not None
+                or node["payload"].get("channelClaimRevision") != ct["revision"]):
+            raise ConflictError("no current channel claim for this lease")
+        return ct
+
+    @_serialized_bridge
+    def heartbeat(self, task_id, lease_token):
+        self._check_current_claim(task_id, lease_token)
+        return self.machine.heartbeat(task_id, lease_token)
+
+    @_serialized_bridge
     def complete(self, task_id, result=None, lease_token=None):
-        self.machine._check_lease(self.machine._ref(task_id), lease_token)
-        self.channel.complete(task_id, result=result)
-        out = self._mirror(task_id)
-        self._mirror_parent(task_id)
-        return out
+        ct = self._check_current_claim(task_id, lease_token)
+        self.channel.complete(task_id, result=result, expected_revision=ct["revision"])
+        return self._mirror(task_id)
 
+    @_serialized_bridge
     def fail(self, task_id, error, lease_token=None):
-        self.machine._check_lease(self.machine._ref(task_id), lease_token)
-        self.channel.fail(task_id, error)
-        out = self._mirror(task_id)
-        self._mirror_parent(task_id)
-        return out
+        ct = self._check_current_claim(task_id, lease_token)
+        self.channel.fail(task_id, error, expected_revision=ct["revision"])
+        return self._mirror(task_id)
 
+    @_serialized_bridge
     def pause(self, task_id):
+        self.channel.reload()
         self.channel.pause(task_id)
         return self._mirror(task_id)
 
+    @_serialized_bridge
     def resume(self, task_id):
+        self.channel.reload()
         resumed = self.channel.resume(task_id)
-        for node in self.channel.branch_of(task_id):
-            if node["id"] in self.machine._data["tasks"]:
-                self._mirror(node["id"])
+        self.import_channel_tasks()
         return resumed
 
+    @_serialized_bridge
     def cancel(self, task_id):
+        self.channel.reload()
         cancelled = self.channel.cancel(task_id)
-        for node in cancelled:
-            if node["id"] in self.machine._data["tasks"]:
-                self._mirror(node["id"])
-        self._mirror_parent(task_id)
+        self.import_channel_tasks()
         return cancelled
 
-    def _mirror_parent(self, task_id):
-        parent = self.channel.get_task(task_id).get("parent")
-        if parent and parent in self.machine._data["tasks"]:
-            self._mirror(parent)
-
+    @_serialized_bridge
     def expedite(self, task_id):
+        self.import_channel_tasks()
         return self.machine.expedite(task_id)
 
+    @_serialized_bridge
     def set_priority(self, task_id, priority):
+        self.import_channel_tasks()
         return self.machine.set_priority(task_id, priority)
 
 
