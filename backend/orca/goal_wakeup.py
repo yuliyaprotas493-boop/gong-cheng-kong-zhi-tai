@@ -29,7 +29,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -37,6 +37,9 @@ def read_config(path):
                 or not 0 <= row["repairLimit"] <= 3 or (row["repairLimit"] and not row["autoReview"])
                 or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
+        if "engineering" in row:
+            from goal_engineering import validate
+            validate(row["engineering"])
         seen.add(row["id"])
     return raw
 
@@ -59,6 +62,10 @@ def inspect_goal(config, row, *, store=None):
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
+    if "engineering" in row:
+        from goal_engineering import pending
+        if pending(store, root, goal, children, row["engineering"], gr.step_state) is not None:
+            return "ready"
     for task in children:
         state = gr.step_state(store, task)
         if state in ("ready", "ready_finalize", "ready_recover"):
@@ -85,11 +92,16 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0)]
+    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
 def advance_goal(config, row, *, config_path=None):
     import goal_runner as gr
+    if "engineering" in row and config_path is not None:
+        from goal_engineering import advance
+        result = advance(config, row, config_path, read_config, authorization_digest)
+        if result is not None:
+            return result
     if row.get("replanLimit", 0) and config_path is not None:
         import goal_planner
         from channel_tasks import ChannelTasks

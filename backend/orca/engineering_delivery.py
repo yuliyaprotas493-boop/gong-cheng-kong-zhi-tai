@@ -108,10 +108,12 @@ def record(db, task_id, revision, report, guard):
                 raise
 
 
-def deliver(db, data_dir, task_id, revision, digest, repo, destination, base, allowed):
+def deliver(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, *, authorization_guard=None):
     def operation(repo, destination, base, output, allowed, evidence, guard):
-        report = build(repo, destination, base, output, allowed, evidence, guard)
-        proof = record(db, task_id, revision, {**report, '_rootRevision': evidence['rootRevision']}, guard)
+        def authorized():
+            return (authorization_guard is None or authorization_guard(evidence) is True) and guard() is True
+        report = build(repo, destination, base, output, allowed, evidence, authorized)
+        proof = record(db, task_id, revision, {**report, '_rootRevision': evidence['rootRevision']}, authorized)
         return {**proof, 'ledgerRecorded': True}
     return ea.from_task(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, materializer=operation)
 
