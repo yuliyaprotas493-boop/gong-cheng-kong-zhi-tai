@@ -34,3 +34,5 @@ channel-tasks.json.*.tmp
 *.text-locks/
 # Local channel bridge lock
 *.bridge.lock
+# Private opt-in goal wakeup configuration and metadata
+*goal-autorun.json*
