@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Run a bounded, explicitly authorized text DAG in the existing channel ledger.
+
+This is a local host entry point, not a second task service. No automatic goal
+creation from chat, no tool writes, no paid model or implicit user acceptance.
+"""
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import model_resources as mr
+import task_text as tt
+from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
+from channels import goal_contract as gc
+
+
+def load_goal(store, goal_id):
+    root = store.get_task(goal_id)
+    goal = root.get("goalContract")
+    if not isinstance(goal, dict) or goal.get("version") != 1 or goal.get("digest") != gc.digest(goal.get("contract")):
+        raise BlockedError("goal contract not verified")
+    gc.validate(goal["contract"], mr.org.permits)
+    children = store.children_of(goal_id)
+    ids = goal.get("stepIds")
+    if (not isinstance(ids, dict) or set(ids) != {s["key"] for s in goal["contract"]["steps"]}
+            or set(ids.values()) != {t["id"] for t in children} or len(ids) != len(children)
+            or type(goal.get("dispatchCount")) is not int or goal["dispatchCount"] < 0):
+        raise BlockedError("goal task plan differs from its contract")
+    return root, goal, children
+
+
+def step_state(store, task):
+    run = task.get("textExecution") or {}
+    if task["state"] == "completed":
+        try:
+            if gc.accepted(task) and run["inputDigest"] == hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest():
+                return "accepted"
+        except (KeyError, TypeError, ValueError):
+            pass
+        return "reconciliation_required"
+    if task["state"] in ("failed", "paused", "cancelled"):
+        return task["state"]
+    try:
+        store._require_unblocked_ancestry(task)
+    except ChannelTaskError:
+        return "approval_or_ancestor"
+    if run.get("status") == "review_recorded":
+        return "ready_finalize"
+    if run.get("status") in ("review_required", "review_rejected", "reconciliation_required"):
+        return run["status"]
+    if run.get("status") == "claimed" and run.get("claimRevision") != task["revision"]:
+        return "reconciliation_required"
+    if run and run.get("status") not in ("claimed", "resource_waiting"):
+        return "reconciliation_required"
+    if task["state"] == "running" and not run:
+        return "reconciliation_required"
+    return gc.launch_blocker(store, task) or "ready"
+
+
+def status(db, goal_id):
+    store = ChannelTasks(db)
+    root, goal, children = load_goal(store, goal_id)
+    steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
+              "state": step_state(store, t), "revision": t["revision"]} for t in children]
+    states = {s["state"] for s in steps}
+    if root["state"] in ("completed", "cancelled", "failed", "paused"):
+        phase = "user_accepted" if root["state"] == "completed" and goal.get("acceptanceEvidence") else root["state"]
+    elif states == {"accepted"}:
+        phase = "waiting_user_acceptance"
+    elif states & {"ready", "ready_finalize"}:
+        phase = "ready"
+    elif time.time() >= goal["contract"]["expiresAt"]:
+        phase = "deadline_reached"
+    elif states & {"review_required", "resource_backoff", "approval_or_ancestor"}:
+        phase = "waiting"
+    else:
+        phase = "blocked"
+    return {"schema": "console-goal-status/v1", "goalId": goal_id, "goalVersion": goal["version"],
+            "revision": root["revision"], "phase": phase, "expiresAt": goal["contract"]["expiresAt"],
+            "dispatchCount": goal["dispatchCount"], "maxDispatches": goal["contract"]["maxDispatches"],
+            "steps": steps, "remoteStopVerified": False, "billingVerified": False}
+
+
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client):
+    """One bounded serial sweep; no duplicate attempt or blocked-head starvation."""
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("tick limit must be 1–20")
+    actions = []
+    with mr.lock(tt.task_lock(db, goal_id)):
+        view = status(db, goal_id)
+        if view["phase"] not in ("ready", "waiting"):
+            return {**view, "actions": actions}
+        # A task is considered at most once per sweep. Recheck live state
+        # before every action; newly released work can be picked next sweep.
+        for entry in view["steps"]:
+            if len(actions) >= limit:
+                break
+            store = ChannelTasks(db)
+            root, goal, _ = load_goal(store, goal_id)
+            if root["state"] not in ("queued", "waiting"):
+                break
+            task = store.get_task(entry["id"])
+            state = step_state(store, task)
+            if state not in ("ready", "ready_finalize"):
+                continue
+            try:
+                if state == "ready_finalize":
+                    row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"])
+                else:
+                    step = task["goalStep"]
+                    row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
+                        effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory)
+                actions.append({"taskId": task["id"], "action": state, "state": row["state"],
+                                "receiptStatus": row.get("textExecution", {}).get("status")})
+            except (ChannelTaskError, ValueError, OSError):
+                # Do not expose private paths or credentials in a status report.
+                actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
+        return {**status(db, goal_id), "actions": actions}
+
+
+def watch(db, root, goal_id, *, interval=30, limit=4):
+    if not 5 <= interval <= 300:
+        raise ValueError("watch interval must be 5–300 seconds")
+    while True:
+        report = tick(db, root, goal_id, limit=limit)
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        if report["phase"] not in ("ready", "waiting") or any(a["state"] == "requires_recheck" for a in report["actions"]):
+            return report
+        # A host can stop this process; this is not a promise of remote cancel.
+        time.sleep(interval)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--db", required=True)
+    p.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(mr.ROOT / "data")))
+    sub = p.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("create")
+    c.add_argument("--channel", required=True)
+    c.add_argument("--input", required=True)
+    for name in ("status", "tick", "watch", "accept"):
+        a = sub.add_parser(name)
+        a.add_argument("goal_id")
+        if name in ("tick", "watch"):
+            a.add_argument("--limit", type=int, default=4)
+        if name == "watch":
+            a.add_argument("--interval", type=int, default=30)
+        if name == "accept":
+            a.add_argument("--expected-revision", type=int, required=True)
+            a.add_argument("--user-evidence", required=True)
+    args = p.parse_args(argv)
+    try:
+        if args.command == "create":
+            row = ChannelTasks(args.db).create_goal(args.channel, json.loads(Path(args.input).read_text()))
+            result = status(args.db, row["id"])
+        elif args.command == "status":
+            result = status(args.db, args.goal_id)
+        elif args.command == "tick":
+            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit)
+        elif args.command == "watch":
+            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit)
+            return 0
+        else:
+            ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)
+            result = status(args.db, args.goal_id)
+    except (ChannelTaskError, ValueError, OSError) as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
