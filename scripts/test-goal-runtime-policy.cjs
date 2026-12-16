@@ -1,0 +1,18 @@
+const assert = require('node:assert/strict');
+const {normalizeGoalRuntime: normalize} = require(process.argv[2]);
+const now = Date.parse('2026-12-17T00:00:00Z');
+const at = new Date(now).toISOString();
+const goal = {id:'g',phase:'waiting_user_acceptance',dispatchCount:1,maxDispatches:2,steps:[{id:'t',key:'work',seat:'bing.1',state:'accepted',deliveryRecorded:true,secret:'x'}],secret:'y'};
+const valid = {state:'loaded',goals:[goal]};
+assert.equal(normalize(valid,at,now).goals[0].steps[0].deliveryRecorded,true);
+assert.equal(JSON.stringify(normalize(valid,at,now)).includes('secret'),false);
+assert.equal(normalize(valid,at,now+300001).state,'stale');
+assert.equal(normalize(valid,'bad',now).state,'stale');
+assert.equal(normalize(undefined,at,now).state,'unknown');
+assert.deepEqual(normalize({state:'missing',goals:[goal]},at,now),{state:'missing',goals:[]});
+assert.equal(normalize({state:'loaded',goals:[goal,goal]},at,now).state,'invalid');
+assert.equal(normalize({state:'loaded',goals:[{...goal,dispatchCount:3}]},at,now).state,'invalid');
+assert.equal(normalize({state:'loaded',goals:[{...goal,steps:[{...goal.steps[0],state:'ready_recover'}]}]},at,now).goals[0].steps[0].deliveryRecorded,false);
+assert.equal(normalize({state:'loaded',goals:[{...goal,phase:'authorization_changed',dispatchCount:null,maxDispatches:null,steps:[]}]},at,now).state,'loaded');
+assert.equal(normalize({state:'loaded',goals:[{...goal,phase:'authorization_changed'}]},at,now).state,'invalid');
+console.log('11 assertions passed');

@@ -1,3 +1,4 @@
+import { normalizeGoalRuntime } from "./goalRuntimePolicy";
 // Only normalize data read through the existing organization snapshot endpoint.
 // A missing file or invalid ledger is not evidence of zero work.
 export type LedgerStatus = "loaded" | "missing" | "invalid" | "unknown" | "legacy" | "demo";
@@ -35,10 +36,11 @@ export function normalizeOrganizationSnapshot(value: unknown) {
   const observed = ledgerHasEvidence(status);
   const stages = (value.stages as Record<string, unknown>[]).map(s => ({...s,count:observed && integer(s.count) ? s.count : null}));
   return {...value,ledgerStatus:status,stages,resources:resourceSummary(value.resources),
+          goalRuntime:normalizeGoalRuntime(value.demo ? undefined : value.goalRuntime,value.generatedAt),
           tasks:observed ? value.tasks : [],rejections:observed ? value.rejections : [],patrol:observed ? value.patrol : []};
 }
 
 export function unavailableOrganization(reason: string) {
   return {schema:"console-sansheng/v1",generatedAt:"",demo:false,wired:false,ledgerStatus:"unknown" as const,
-          roles:[],departments:[],stages:[],tasks:[],rejections:[],patrol:[],resources:unknownResources(),readError:reason};
+          roles:[],departments:[],stages:[],tasks:[],rejections:[],patrol:[],resources:unknownResources(),goalRuntime:normalizeGoalRuntime(undefined,undefined),readError:reason};
 }

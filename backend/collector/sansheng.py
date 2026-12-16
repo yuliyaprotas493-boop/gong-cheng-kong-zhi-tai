@@ -23,6 +23,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND / "orca"))
 import model_resources
 import resource_config
+from goal_projection import read_projection
 
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
 LEDGER = DATA / "sansheng-ledger.json"
@@ -188,6 +189,7 @@ def snapshot(data_dir=None):
         "generatedAt": _now(),
         "demo": False,
         "ledgerStatus": ledger_status,
+        "goalRuntime": read_projection(),
         "resources": resources,
         "roles": roles,
         "departments": departments,

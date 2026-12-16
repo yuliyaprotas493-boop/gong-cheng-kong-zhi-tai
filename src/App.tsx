@@ -16,6 +16,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS as PLACEHOLDER_FIELDS, type ApiResponse } from "./api";
 import { activeGroupRooms, historicalDepartmentRooms, isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
 import { ledgerHasEvidence, type LedgerStatus, type ResourceSummary } from "./sanshengPolicy";
+import type { GoalRuntime } from "./goalRuntimePolicy";
+import { GoalRuntimePanel } from "./ui/GoalRuntimePanel";
 // DS Bot's original avatar system, copied verbatim (Apache-2.0) — see
 // src/dsbot/README.md. Untyped upstream JS; the pieces used here are
 // wrapped with local types below. LiveMark is upstream's lazy proxy: flat
@@ -8686,7 +8688,7 @@ const rtChecked = (iso: string, now: number) => {
 type SanshengData = {
   schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
   readError?: string; stuckMin?: number;
-  ledgerStatus?: LedgerStatus; resources?: ResourceSummary;
+  ledgerStatus?: LedgerStatus; resources?: ResourceSummary; goalRuntime?: GoalRuntime;
   roles: { role: string; duty: string; who: string }[];
   departments: { dept: string; duty: string; who: string }[];
   stages: { key: string; label: string; count: number | null }[];
@@ -8730,6 +8732,7 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
           <p>{resources.catalogFresh?"模型目录近期已读回":"模型目录未核验或已过期"} · 未验证真实推理和扣费</p>
         </>}
       </div>
+      {!data.demo && <GoalRuntimePanel runtime={data.goalRuntime}/>}
       {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
       <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:observed?`封驳 ${data.rejections.length}`:"封驳 —"},{id:"patrol",label:observed?`巡检 ${data.patrol.length}`:"巡检 —"},{id:"roles",label:"职责"}]}/>
       {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count ?? "—"}</b></button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
