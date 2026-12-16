@@ -942,10 +942,10 @@ export const api: ApiClient = {
     return Promise.resolve({ dir, entries: tree[dir] ?? [], error: tree[dir] ? "" : "示例文件树里没有这个目录（未接真工作区）" });
   },
   readWorkFile: (a: Any) => Promise.resolve({
-    path: a.path, size: 256, truncated: false, error: "",
+    path: a.path, size: 256, truncated: false, error: "", demo: true, wired: false,
     text: `# 示例文件：${a.path}\n\n这是示例内容，演示文件浏览形状。未接真工作区，刷新清零。\n`,
   }),
-  getFileTransfers: () => Promise.resolve({ transfers: state.fileTransfers }),
+  getFileTransfers: () => Promise.resolve({ transfers: state.fileTransfers, demo: true, wired: false }),
   sendFileTransfer: (a: Any) => {
     const transfer = { id: a.id || nextId("file"), fromCn: a.fromCn, toCn: a.toCn, path: a.path, note: a.note || "", status: "sent", review: "", reviewer: "", createdAt: now() };
     state.fileTransfers = [transfer, ...state.fileTransfers];

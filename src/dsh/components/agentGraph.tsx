@@ -49,7 +49,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
     const [internalHover, setInternalHover] = useState<string | null>(null)
     const [showAll, setShowAll] = useState(false)
     const hoverId = props.hoverId !== undefined ? props.hoverId : internalHover
-    const focusId = hoverId ?? (props.focusId ?? null)
+    const focusId = hoverId ?? props.focusId ?? props.pinnedId ?? null
     const onHover = props.onHover ?? setInternalHover
 
     const stageRef = useRef<HTMLDivElement | null>(null)
@@ -84,6 +84,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
 
     const layout = useMemo(() => (forest !== null ? layoutForest(forest, stageWidth) : null), [forest, stageWidth])
 
+    const pointById = useMemo(() => new Map(layout?.points.map(p => [p.id, p]) ?? []), [layout])
     if (forest === null || layout === null) return null
     const tallFamily = layout.height > STAGE_H
     const overflowsStage = showAll || (tallFamily && layout.height > stageHeight)
@@ -100,6 +101,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
     for (const n of forest.nodes) totalTokens += n.head !== null ? n.head.tokens : 0
 
     const lit = lineageOf(forest, focusId)
+    const inspected = forest.nodes.find(node => node.id === pinnedId) ?? null
 
     const open = (id: string): void => {
       props.onOpen?.(id)
@@ -204,7 +206,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
                   })}
                 </svg>
                 {forest.nodes.map((node, index) => {
-                  const point = layout.points.find(p => p.id === node.id)
+                  const point = pointById.get(node.id)
                   /* v8 ignore next 2 */
                   if (point === undefined) return null
                   return (
@@ -232,6 +234,11 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
               </div>
             </div>
 
+            {inspected && <section className="lc-agents-selection" aria-label="协作成员详情">
+              <div className="lc-agents-selection-head"><span className="lc-agents-selection-mark" aria-hidden="true"/><div className="lc-agents-selection-name"><strong>{teammateNameOf(team, inspected) ?? inspected.label}</strong><span>{inspected.label}</span></div>{props.onOpen && <button type="button" onClick={()=>open(inspected.id)}>打开会话 ›</button>}</div>
+              <div className="lc-agents-selection-meta"><span>记录状态</span><b>{inspected.running?"运行记录":inspected.completed?"完成记录":"未记录运行或完成"}</b><span>相关记录</span><b>{fmt(inspected.requests)} 条</b><span>活跃跨度</span><b>{inspected.durationMs!==null?fmtDurationCompact(inspected.durationMs):"未知"}</b><span>上级关系</span><b>{inspected.parentId?forest.nodes.find(n=>n.id===inspected.parentId)?.label??"上级未读到":"未记录上级"}</b></div>
+              <p>只展示当前图的记录关系，不推断授权、真实在线或模型调用。</p>
+            </section>}
             {forest.solo ? <div className="lc-empty lc-agents-solo">{t('agents.solo')}</div> : null}
           </div>
 

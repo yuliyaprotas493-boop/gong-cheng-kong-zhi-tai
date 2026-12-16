@@ -39,6 +39,7 @@ import { plainApproval } from "./approvalPlain";
 import { plainTaskStory, plainQueueStory } from "./plainEvent";
 import { RecordSearch } from "./ui/RecordSearch";
 import { BottomSheet } from "./ui/BottomSheet";
+import { WorkspaceEvidence, ChangedFilesNavigator, ReplayEvidence, snapshotEvidenceLabel, ArtifactGlyph, KnowledgeOutline, ContextEvidence } from "./ui/EngineeringEvidence";
 import { OverviewHome } from "./ui/OverviewHome";
 import { WorkLens, WorkLensTabs, type LensMode } from "./ui/WorkLens";
 import { WorkTabs, DecisionFrontHeader, type WorkFilter } from "./ui/WorkTabs";
@@ -1112,13 +1113,7 @@ function FileCard({ file }: { file: FileMention }) {
   const [details,setDetails]=useState(false); const [feedback,setFeedback]=useState("");
   const inner = (
     <>
-      <span
-        aria-hidden="true"
-        className="grid h-12 w-10 shrink-0 place-items-center rounded-[10px] text-[11px] font-bold uppercase tracking-wide text-white"
-        style={{ background: FILE_TILE_COLOR[file.ext] ?? "#8a7a5c" }}
-      >
-        {file.ext}
-      </span>
+      <ArtifactGlyph extension={file.ext}/>
       <span className="min-w-0 flex-1">
         <span className="block break-all text-[16px] font-medium leading-6 text-[var(--text)]">
           {file.name}
@@ -3774,8 +3769,8 @@ const orcaStatusLabel = (s: string) =>
   ORCA_STATUS_LABEL[s] ??
   (s ? `状态没认出来（Orca 记的是 ${s}）` : "状态未记录");
 
-function OrcaTaskCard({ t }: { t: OrcaTask }) {
-  const [open, setOpen] = useState(false); const [tab,setTab]=useState("task"); const [filter,setFilter]=useState("");
+function OrcaTaskCard({ t, sourceLabel }: { t: OrcaTask; sourceLabel: string }) {
+  const [open, setOpen] = useState(false); const [tab,setTab]=useState("task");
   const done = t.status === "completed" || t.outcome === "succeeded";
   return (
     <div className="obs-item rounded-[24px] bg-[var(--surface)] px-4 py-3">
@@ -3819,43 +3814,9 @@ function OrcaTaskCard({ t }: { t: OrcaTask }) {
           <ExpandableText text={cleanRecordText(t.subject)} />
         </div>
       )}
-      {(t.branch || t.worktree) && (
-        <p className="mt-2 break-words text-sm leading-6 text-[var(--dim)]">
-          {t.branch && (
-            <>
-              分支 <span className="font-medium text-[var(--text)]">{t.branch}</span>
-            </>
-          )}
-          {t.branch && t.worktree ? " · " : ""}
-          {t.worktree && <>单独的工作间 {t.worktree}</>}
-        </p>
-      )}
-      </>}{tab==="files"&&<>
-      <input aria-label="筛选改动文件" placeholder="搜索文件名" value={filter} onChange={e=>setFilter(e.target.value)} className="w-full min-h-[44px] bg-[var(--surface-alt)] rounded-lg px-3"/>
-      <p className="wx3-meta">{t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).length} / {t.filesModified.length} 个文件</p>
-      {t.filesModified.length > 0 && (
-        <div className="mt-2.5">
-          <p className="text-sm font-medium text-[var(--dim)]">
-            改过的文件（{t.filesModified.length}）
-          </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).map((f) => (
-              <span
-                key={f}
-                className="max-w-full break-all rounded-lg bg-[var(--surface-alt)] px-2.5 py-1.5 text-[13px] leading-5 text-[var(--text)]"
-              >
-                {f}
-              </span>
-            ))}
-            {!open && t.filesModified.length > 6 && (
-              <span className="rounded-lg px-1 py-1.5 text-[13px] text-[var(--faint)]">
-                还有 {t.filesModified.length - 6} 个
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-              </>}{tab==="task"&&<>{t.spec && (
+      <WorkspaceEvidence branch={t.branch} worktree={t.worktree} sourceLabel={sourceLabel}/>
+      </>}{tab==="files"&&<ChangedFilesNavigator paths={t.filesModified} sourceLabel={sourceLabel}/>
+              }{tab==="task"&&<>{t.spec && (
                 <div>
                   <p className="text-sm font-medium text-[var(--faint)]">派给它的活</p>
                   <ExpandableText text={cleanRecordText(t.spec)} />
@@ -7684,7 +7645,7 @@ function ChatHome({
                 <OrcaGateCard key={g.id} gate={g} />
               ))}
             {snap.orca.tasks.slice(0, 5).map((t) => (
-              <OrcaTaskCard key={t.id} t={t} />
+              <OrcaTaskCard key={t.id} t={t} sourceLabel={snapshotEvidenceLabel(snap.notes)} />
             ))}
             {snap.orca.tasks.length > 5 && (
               <p className="px-1 text-sm text-[var(--dim)]">
@@ -9976,7 +9937,7 @@ function ReplayPanel({
     const events = [...snap.events].reverse().map((e, i) => ({
       key: `e-${i}`,
       time: e.time,
-      from: "总指挥",
+      from: "系统记录",
       text: e.text,
       kind: "广播",
     }));
@@ -9992,18 +9953,15 @@ function ReplayPanel({
 
   useEffect(() => {
     if (!playing) return;
-    const timer = setInterval(() => {
-      setIndex((v) => {
-        const next = (v === null ? 0 : v) + 1;
-        if (next >= stream.length) {
-          setPlaying(false);
-          return stream.length;
-        }
-        return next;
-      });
-    }, 1100);
-    return () => clearInterval(timer);
-  }, [playing, stream.length]);
+    if (current >= stream.length || document.hidden) { setPlaying(false); return; }
+    const timer = window.setTimeout(() => setIndex(Math.min(current + 1, stream.length)), 1100);
+    return () => window.clearTimeout(timer);
+  }, [playing, current, stream.length]);
+  useEffect(() => {
+    const stop = () => { if (document.hidden) setPlaying(false); };
+    document.addEventListener("visibilitychange", stop);
+    return () => document.removeEventListener("visibilitychange", stop);
+  }, []);
 
   const visible = stream.slice(Math.max(0, current - 30), current);
   const hist = [...history].sort((a,b)=>(parseTime(b.at) ?? 0)-(parseTime(a.at) ?? 0));
@@ -10141,6 +10099,7 @@ function ReplayPanel({
         }}
         className="mt-3 w-full accent-[var(--accent)]"
       />
+      <ReplayEvidence entries={stream} position={current} onSeek={n=>{setPlaying(false);setIndex(n)}} sourceLabel={snapshotEvidenceLabel(snap.notes)} formatTime={clockText}/>
       {stream.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--dim)]">还没有可回放的记录。</p>
       ) : current === 0 ? (
@@ -10151,9 +10110,7 @@ function ReplayPanel({
             <div key={s.key} className="obs-item flex gap-3 py-2">
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-x-1.5 text-[13px]">
-                  <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">
-                    {s.from}
-                  </button>
+                  {s.kind === "广播" ? <span className="font-semibold">{s.from}</span> : <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">{s.from}</button>}
                   {s.kind !== "广播" && <KindChip kind={s.kind} />}
                   <span className="tabular-nums text-[var(--faint)]">{clockText(s.time)}</span>
                 </p>
@@ -14047,7 +14004,7 @@ function MemoryPanel() {
   const [tab,setTab]=useState("current"); const [idx,setIdx]=useState(0); const e=ARCH_LOG_ENTRIES[Math.min(idx,ARCH_LOG_ENTRIES.length-1)];
   const currentQ=useQuery({queryKey:["work-file","agents/shared/CURRENT.md"],queryFn:()=>api.readWorkFile({path:"agents/shared/CURRENT.md"})});
   const file=currentQ.data;
-  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">现行快照</h3><p className="wx3-meta">来源：共享工作区 CURRENT.md · 不使用写死的版本号</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert">当前快照未能读取：{file?.error||"服务异常"}</p>:file?.text?<><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容</p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="现行快照 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">已登记的历史变更 · 内置归档，不代表当前服务器全量数据</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span>›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
+  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">现行快照</h3><p className="wx3-meta">来源：共享工作区 CURRENT.md · 不使用写死的版本号</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert">当前快照未能读取：{file?.error||"服务异常"}</p>:file?.text?<><KnowledgeOutline text={file.text} demo={file.demo===true||file.text.startsWith("# 示例文件：")} truncated={!!file.truncated}/><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容</p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="现行快照 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">已登记的历史变更 · 内置归档，不代表当前服务器全量数据</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span>›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
 
 }
 
@@ -14387,7 +14344,7 @@ function ContextWaterLine({
       <span style={{width:43,height:43,display:"grid",placeItems:"center",borderRadius:"50%",background:"var(--surface)",fontSize:12,fontWeight:600}}>{pct>=0?`${Math.round(pct)}%`:"未知"}</span>
     </span>
     <span style={{flex:"1 1 120px",minWidth:0,fontSize:13,lineHeight:1.6}}><span style={{display:"block",fontWeight:600}}>{s.contextTokens>=0?`${fmtTokens(s.contextTokens)}${s.windowTokens>0?` / ${fmtTokens(s.windowTokens)}`:""} token`:"当前上下文无读数"}</span><span style={{display:"block",color:"var(--dim)"}}>{reference?"同平台参考，非本人 · ":""}{s.contextEstimated?"占比反推估算":pct<0?"占比未知":"会话读数"}{actionText?` · ${actionText}`:""}</span><button type="button" onClick={()=>setShowSource(true)} style={{fontSize:12,minHeight:36,color:"var(--accent)"}}>用量与压缩详情 ›</button></span>
-    {showSource&&<BottomSheet open title="上下文用量与压缩记录" onClose={()=>setShowSource(false)}><div className="space-y-3 text-sm text-[var(--text)]"><p>当前上下文：{s.contextTokens>=0?`${fmtTokens(s.contextTokens)} token`:"无读数"}</p><p>窗口：{s.windowTokens>0?fmtTokens(s.windowTokens):"未知"} · 占比：{pct>=0?`${pct}%`:"未知"}</p><p>{reference?"同平台最近会话参考，不代表当前成员本人。":""}{s.contextEstimated?"占比反推估算，不是精确计数。":"会话数据，以所属会话口径为准。"}</p>{actionText&&<p>{actionText}</p>}{s.unknownReason&&<p>没读数原因：{s.unknownReason}</p>}{s.fallbackLowerBound>0&&<p>可见下限约 {fmtTokens(s.fallbackLowerBound)} token（不作占比）</p>}{last&&(last.beforeTokens>0||last.afterTokens>0)&&<p>上次压缩 {fmtTokens(last.beforeTokens)} → {fmtTokens(last.afterTokens)} token {last.at?clockText(last.at):""}</p>}{s.cumulativeTokens>0&&<p>累计用量 {fmtTokens(s.cumulativeTokens)} token</p>}{s.actionNote&&<p>{s.actionNote}</p>}</div></BottomSheet>}
+    {showSource&&<BottomSheet open title="上下文用量与压缩记录" onClose={()=>setShowSource(false)}><div className="space-y-3 text-sm text-[var(--text)]"><ContextEvidence used={s.contextTokens} capacity={s.windowTokens} estimated={!!s.contextEstimated} reference={reference} sourceLabel={String(s.sessionId||"").includes("demo")||String(s.title||"").startsWith("示例")?"示例会话 · 非生产数据":"会话快照 · 未核验实时性"}/><p>当前上下文：{s.contextTokens>=0?`${fmtTokens(s.contextTokens)} token`:"无读数"}</p><p>窗口：{s.windowTokens>0?fmtTokens(s.windowTokens):"未知"} · 占比：{pct>=0?`${pct}%`:"未知"}</p><p>{reference?"同平台最近会话参考，不代表当前成员本人。":""}{s.contextEstimated?"占比反推估算，不是精确计数。":"会话数据，以所属会话口径为准。"}</p>{actionText&&<p>{actionText}</p>}{s.unknownReason&&<p>没读数原因：{s.unknownReason}</p>}{s.fallbackLowerBound>0&&<p>可见下限约 {fmtTokens(s.fallbackLowerBound)} token（不作占比）</p>}{last&&(last.beforeTokens>0||last.afterTokens>0)&&<p>上次压缩 {fmtTokens(last.beforeTokens)} → {fmtTokens(last.afterTokens)} token {last.at?clockText(last.at):""}</p>}{s.cumulativeTokens>0&&<p>累计用量 {fmtTokens(s.cumulativeTokens)} token</p>}{s.actionNote&&<p>{s.actionNote}</p>}</div></BottomSheet>}
   </span>;
 }
 
@@ -15405,14 +15362,17 @@ function FileTransferSection({ bots, initialPath = "" }: { bots: Bot[]; initialP
       </div>
       {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
       {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
+      <div className="ee-head mt-3"><strong className="text-sm">成果交付册</strong><span className="ee-caption">{listQ.data?.demo===true?"示例记录 · 非生产":listQ.data?"登记记录 · 非传输证明":"未取得记录"}</span></div>
       <div className="grp-divide mt-2">
         {(listQ.data?.transfers ?? []).map((t) => (
           <div key={t.id} className="py-3">
-            <p className="text-[14px] leading-5 text-[var(--text)]">{t.fromCn} → {t.toCn}：{t.path}</p>
+            <div className="ee-artifact-row"><ArtifactGlyph extension={(String(t.path||"").split("/").pop()||"").includes(".")?String(t.path).split(".").pop()||"文件":"文件"}/><div className="ee-artifact-meta">
+            <p className="text-[14px] font-medium leading-5 text-[var(--text)]">{t.path}</p>
+            <p className="mt-0.5 text-[13px] text-[var(--dim)]">{t.fromCn} → {t.toCn}</p>
             <p className="mt-0.5 text-[13px] text-[var(--dim)]">
-              {clockText(t.createdAt)} · {t.status === "reviewed" ? `已评审（${t.reviewer}）` : "等评审"}
+              {clockText(t.createdAt)} · {t.status === "reviewed" ? `已评审（${t.reviewer}）` : t.status==="sent"?"等评审":"状态未核验"}
               {t.note ? ` · ${t.note}` : ""}
-            </p>
+            </p></div></div>
             {t.review && <p className="mt-1 text-[14px] leading-5 text-[var(--dim)]">评审：{cleanRecordText(t.review)}</p>}
             {t.status !== "reviewed" && (
               <div className="mt-2 flex gap-2">
