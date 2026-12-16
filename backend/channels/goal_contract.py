@@ -101,8 +101,41 @@ def plan_snapshot(store, root):
 
 def frozen_step(store, task):
     """Only untouched queued/cancelled steps can be replaced or retired."""
-    return (task.get("textExecution") is not None or task["state"] not in ("queued", "cancelled")
+    return (task.get("textExecution") is not None or bool(task.get("textAttemptHistory")) or task["state"] not in ("queued", "cancelled")
             or bool(store._open_attention_for(task["id"])))
+
+
+def repair_due(task, limit):
+    if type(limit) is not int or not 1 <= limit <= 3:
+        return False
+    run = task.get("textExecution") or {}
+    review = run.get("review") or {}
+    evidence = review.get("modelEvidence") or {}
+    marker = run.get("autoReview") or {}
+    return (task.get("goalStep") is not None and task["state"] == "paused"
+            and run.get("status") == "review_rejected" and run.get("repairRevision") == task["revision"]
+            and review.get("approved") is False and review.get("outputDigest") == run.get("outputDigest")
+            and evidence.get("decision") in ("conditional", "reject") and marker.get("status") == "recorded"
+            and marker.get("invocation") == evidence.get("invocation")
+            and len(task.get("textAttemptHistory", [])) < limit)
+
+
+def repair_blocker(store, task, limit):
+    if not repair_due(task, limit):
+        return "repair_not_authorized_or_exhausted"
+    blocker = launch_blocker(store, task)
+    if blocker:
+        return blocker
+    if store._open_attention_for(task["id"]) or store._decision_pending(task["root"]):
+        return "repair_attention_pending"
+    root = store._task_ref(task["root"])
+    goal = root["goalContract"]
+    needed = 1 + sum(1 for node in active_plan_children(store, root)
+                     if node["id"] != task["id"] and node["state"] not in ("completed", "cancelled")
+                     and (not node.get("textExecution") or node["textExecution"].get("status") == "resource_waiting"))
+    if goal["dispatchCount"] + needed > goal["contract"]["maxDispatches"]:
+        return "insufficient_remaining_dispatches"
+    return None
 
 
 def step_context(store, task):
