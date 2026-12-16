@@ -72,6 +72,72 @@ def accepted(task):
             and review.get("approved") is True and review.get("outputDigest") == run.get("outputDigest"))
 
 
+def active_plan_children(store, root):
+    """The active plan and explicitly retired unstarted history share one tree."""
+    goal = root["goalContract"]
+    ids, retired = goal.get("stepIds"), goal.get("retiredStepIds", [])
+    if (not isinstance(ids, dict) or set(ids) != {s["key"] for s in goal["contract"]["steps"]}
+            or not isinstance(retired, list) or len(set(retired)) != len(retired)
+            or len(set(ids.values())) != len(ids) or set(ids.values()) & set(retired)):
+        raise ValueError("invalid active/retired goal plan")
+    children = store.children_of(root["id"])
+    if set(ids.values()) | set(retired) != {t["id"] for t in children}:
+        raise ValueError("goal children differ from authorized plan")
+    by_id = {t["id"]: t for t in children}
+    for tid in retired:
+        row = by_id[tid]
+        if row["state"] != "cancelled" or row.get("textExecution") is not None or row.get("goalStep", {}).get("retired") is not True:
+            raise ValueError("retired step must have no execution and remain cancelled")
+    return [t for t in children if t["id"] in ids.values()]
+
+
+def plan_snapshot(store, root):
+    """Fence changes to any child or decision, not only the root revision."""
+    children = store.children_of(root["id"])
+    ids = {root["id"], *(t["id"] for t in children)}
+    decisions = [a for a in store._data["attention"].values() if a.get("task_id") in ids]
+    return digest([root, children, store.get_channel(root["channel_id"]), decisions])
+
+
+def frozen_step(store, task):
+    """Only untouched queued/cancelled steps can be replaced or retired."""
+    return (task.get("textExecution") is not None or bool(task.get("textAttemptHistory")) or task["state"] not in ("queued", "cancelled")
+            or bool(store._open_attention_for(task["id"])))
+
+
+def repair_due(task, limit):
+    if type(limit) is not int or not 1 <= limit <= 3:
+        return False
+    run = task.get("textExecution") or {}
+    review = run.get("review") or {}
+    evidence = review.get("modelEvidence") or {}
+    marker = run.get("autoReview") or {}
+    return (task.get("goalStep") is not None and task["state"] == "paused"
+            and run.get("status") == "review_rejected" and run.get("repairRevision") == task["revision"]
+            and review.get("approved") is False and review.get("outputDigest") == run.get("outputDigest")
+            and evidence.get("decision") in ("conditional", "reject") and marker.get("status") == "recorded"
+            and marker.get("invocation") == evidence.get("invocation")
+            and len(task.get("textAttemptHistory", [])) < limit)
+
+
+def repair_blocker(store, task, limit):
+    if not repair_due(task, limit):
+        return "repair_not_authorized_or_exhausted"
+    blocker = launch_blocker(store, task)
+    if blocker:
+        return blocker
+    if store._open_attention_for(task["id"]) or store._decision_pending(task["root"]):
+        return "repair_attention_pending"
+    root = store._task_ref(task["root"])
+    goal = root["goalContract"]
+    needed = 1 + sum(1 for node in active_plan_children(store, root)
+                     if node["id"] != task["id"] and node["state"] not in ("completed", "cancelled")
+                     and (not node.get("textExecution") or node["textExecution"].get("status") == "resource_waiting"))
+    if goal["dispatchCount"] + needed > goal["contract"]["maxDispatches"]:
+        return "insufficient_remaining_dispatches"
+    return None
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:
