@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 from task_snapshot import JsonSnapshot
@@ -14,8 +16,10 @@ from task_snapshot import JsonSnapshot
 
 def read_config(path):
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or set(raw) != {"version", "db", "dataDir", "goals"} or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or set(raw) not in ({"version", "db", "dataDir", "goals"}, {"version", "db", "dataDir", "goals", "maxConcurrent"}) or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
+    if type(raw.get("maxConcurrent", 1)) is not int or not 1 <= raw.get("maxConcurrent", 1) <= 4:
+        raise ValueError("maxConcurrent must be 1–4")
     for key in ("db", "dataDir"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError("explicit absolute host paths required")
@@ -68,60 +72,140 @@ def advance_goal(config, row):
                    auto_review=row["autoReview"], repair_limit=row["repairLimit"])
 
 
-def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
-    """One action across enrolled goals. Persist fairness before dispatch.
-
-    The scheduler state is only wakeup metadata; execution receipts and
-    authorization remain in the channel ledger. Never repair missing receipts.
-    """
-    path = Path(path).resolve()
-    fd = os.open(str(path) + ".worker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+@contextmanager
+def worker_lock(path, *, nonblocking=False):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        yield
+
+
+def load_state(store):
+    data, revision = store.read()
+    if revision is None:
+        data = {"version": 1, "last": {}}
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("last"), dict):
+        raise ValueError("invalid wakeup state")
+    return data, revision
+
+
+def take_slot(path, config, held):
+    # Count every active slot, including ones above a lowered limit.
+    available, busy = None, 0
+    for i in range(4):
+        probe = ExitStack()
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            probe.enter_context(worker_lock(str(path) + ".slot-" + str(i) + ".lock", nonblocking=True))
+        except BlockingIOError:
+            probe.close()
+            busy += 1
+            continue
+        if available is None:
+            available = probe
+            held.callback(probe.close)
+        else:
+            probe.close()
+    return available is not None and busy < config.get("maxConcurrent", 1)
+
+
+def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
+    """Claim one goal under a short scheduler lock, then execute independently."""
+    path = Path(path).resolve()
+    lock_path = str(path) + ".worker.lock"
+    store = JsonSnapshot(str(path) + ".state.json")
+    with ExitStack() as held:
+        try:
+            with worker_lock(lock_path, nonblocking=True):
+                config = read_config(path)
+                data, revision = load_state(store)
+                if not take_slot(path, config, held):
+                    return {"state": "busy"}
+                before = json.dumps(data, sort_keys=True)
+                last = data["last"]
+                now = clock()
+                rows = sorted(config["goals"], key=lambda r: (last.get(r["id"], {}).get("at", 0), r["id"]))
+                chosen = None
+                for row in rows:
+                    tid = row["id"]
+                    if last.get(tid, {}).get("retryAt", 0) > now:
+                        continue
+                    goal_lock = str(path) + ".goal-" + hashlib.sha256(tid.encode()).hexdigest() + ".lock"
+                    probe = ExitStack()
+                    try:
+                        probe.enter_context(worker_lock(goal_lock, nonblocking=True))
+                    except BlockingIOError:
+                        probe.close()
+                        continue
+                    try:
+                        try:
+                            state = inspect(config, row)
+                        except Exception:
+                            state = "inspection_error"
+                        if state != "ready":
+                            last[tid] = {"at": now, "retryAt": now + 30, "state": state}
+                            continue
+                        if read_config(path) != config:
+                            return {"state": "configuration_changed"}
+                        last[tid] = {"at": now, "retryAt": now + 60, "state": "dispatched"}
+                        store.commit(revision, data)
+                        chosen = row
+                        held.callback(probe.pop_all().close)
+                        break
+                    finally:
+                        probe.close()
+                if chosen is None:
+                    data["last"] = {r["id"]: last[r["id"]] for r in rows if r["id"] in last}
+                    if json.dumps(data, sort_keys=True) != before:
+                        store.commit(revision, data)
+                    return {"state": "idle"}
         except BlockingIOError:
             return {"state": "busy"}
-        config = read_config(path)
-        store = JsonSnapshot(str(path) + ".state.json")
-        data, revision = store.read()
-        if revision is None:
-            data = {"version": 1, "last": {}}
-        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("last"), dict):
-            raise ValueError("invalid wakeup state")
-        before = json.dumps(data, sort_keys=True)
-        last = data["last"]
-        now = clock()
-        rows = sorted(config["goals"], key=lambda r: (last.get(r["id"], {}).get("at", 0), r["id"]))
-        for row in rows:
-            tid = row["id"]
-            prior = last.get(tid, {})
-            if prior.get("retryAt", 0) > now:
-                continue
-            try:
-                state = inspect(config, row)
-            except Exception:
-                state = "inspection_error"
-            if state != "ready":
-                last[tid] = {"at": now, "retryAt": now + 30, "state": state}
-                continue
-            # Re-read explicit enrollment immediately before handing off.
-            if read_config(path) != config:
-                return {"state": "configuration_changed"}
-            last[tid] = {"at": now, "retryAt": now + 60, "state": "dispatched"}
-            revision = store.commit(revision, data)
-            try:
-                result = advance(config, row)
+        # Never hold the scheduler metadata lock during model calls.
+        try:
+            if read_config(path) != config or inspect(config, chosen) != "ready":
+                state = "recheck"
+            else:
+                result = advance(config, chosen)
                 state = "action_processed" if result.get("actions") and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in result["actions"]) else "recheck"
-            except Exception:
-                state = "execution_error"
-            last[tid] = {"at": now, "retryAt": clock() + (5 if state == "action_processed" else 60), "state": state}
+        except Exception:
+            state = "execution_error"
+        with worker_lock(lock_path):
+            data, revision = load_state(store)
+            # Merge latest metadata, not the pre-execution snapshot.
+            data["last"][chosen["id"]] = {"at": now, "retryAt": clock() + (0 if state == "action_processed" else 60), "state": state}
             store.commit(revision, data)
-            return {"state": state, "goalId": tid}
-        # Prune metadata for withdrawn enrollments, never task history.
-        data["last"] = {r["id"]: last[r["id"]] for r in rows if r["id"] in last}
-        if json.dumps(data, sort_keys=True) != before:
-            store.commit(revision, data)
-        return {"state": "idle"}
+        return {"state": state, "goalId": chosen["id"]}
+
+
+def serve(path, *, parent=None, max_cycles=32, cycle_fn=cycle):
+    """Refill independent lanes without waiting for the slowest goal.
+
+    A watchdog-owned worker stops scheduling if its parent exits. A one-shot
+    invocation runs a bounded burst and exits when no work is ready.
+    """
+    pending = set()
+    count = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        while parent is None or os.getppid() == parent:
+            config = read_config(path)
+            capacity = config.get("maxConcurrent", 1)
+            while len(pending) < capacity and (parent is not None or count < max_cycles):
+                pending.add(pool.submit(cycle_fn, path))
+                count += 1
+            if not pending:
+                return
+            done, pending = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+            if not done:
+                continue
+            results = [f.result() for f in done]
+            # Idle lanes are retried promptly while a different goal is slow.
+            idle = all(r["state"] in ("idle", "busy", "configuration_changed") for r in results)
+            if idle and parent is None and not pending:
+                return
+            if idle or any(r["state"] != "action_processed" for r in results):
+                time.sleep(1)
+            if parent is None and count >= max_cycles and not pending:
+                return
 
 
 _child = None
@@ -138,7 +222,10 @@ def wake_from_watchdog():
     if not Path(path).is_absolute() or not Path(path).is_file():
         return "configuration_unavailable"
     previous_exit = _child.poll() if _child is not None else None
-    _child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "cycle", path],
+    command = [sys.executable, str(Path(__file__).resolve()), "serve", path]
+    if "--watch" in sys.argv:
+        command.extend(["--parent", str(os.getpid())])
+    _child = subprocess.Popen(command,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return "worker_spawned" if previous_exit in (None, 0) else "worker_spawned_after_error"
 
@@ -148,6 +235,9 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("cycle")
     c.add_argument("config")
+    w = sub.add_parser("serve")
+    w.add_argument("config")
+    w.add_argument("--parent", type=int)
     d = sub.add_parser("digest")
     d.add_argument("db")
     d.add_argument("goal_id")
@@ -155,6 +245,8 @@ def main():
     if a.command == "digest":
         from channel_tasks import ChannelTasks
         print(authorization_digest(a.db, ChannelTasks(a.db).get_task(a.goal_id)))
+    elif a.command == "serve":
+        serve(a.config, parent=a.parent)
     else:
         print(json.dumps(cycle(a.config)))
 
