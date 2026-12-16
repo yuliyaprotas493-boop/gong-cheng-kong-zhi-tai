@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Local operator bridge: one channel task, one durable bounded-text invocation.
+
+Uses the existing channel ledger and resource receipts. No background runner,
+external tool permissions, authenticated remote API or claim of real review.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import model_resources as mr
+import resource_config as cfg
+from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
+
+
+def scope_of(root):
+    return hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()
+
+
+def task_lock(db, task_id):
+    db = Path(db).resolve()
+    return db.parent / (db.name + ".text-locks") / (hashlib.sha256(task_id.encode()).hexdigest() + ".lock")
+
+
+def read_output(root, task):
+    run = task.get("textExecution", {})
+    if run.get("scope") != scope_of(root) or not mr.identifier(run.get("invocation")):
+        raise BlockedError("resource receipt directory changed or invocation missing")
+    receipt = json.loads((Path(root) / "resource-receipts" / (run["invocation"] + ".json")).read_text())
+    if not isinstance(receipt, dict):
+        raise BlockedError("invalid receipt")
+    output = receipt.get("output")
+    if (receipt.get("invocation") != run["invocation"] or receipt.get("seat") != run["seat"]
+            or receipt.get("state") != "completed" or not isinstance(output, str)
+            or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")):
+        raise BlockedError("receipt output changed or is unverified")
+    return output
+
+
+def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client):
+    if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
+        raise BlockedError("seat action not authorized")
+    root = Path(root).resolve()
+    with mr.lock(task_lock(db, task_id)):
+        store = ChannelTasks(db)
+        _, registry, index, config_revision = cfg.snapshot(root, mr)
+        previous = store.get_task(task_id).get("textExecution")
+        task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
+            allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
+        run = task["textExecution"]
+        def authorized():
+            current = ChannelTasks(db)
+            return (current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
+                    and cfg.snapshot(root, mr)[3] == config_revision)
+        receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
+        if previous is not None and not receipt_path.exists():
+            # Absence after a prior claim does not prove that no prompt was sent.
+            receipt = {"invocation": run["invocation"], "seat": seat, "state": "missing_receipt"}
+        else:
+            receipt = mr.run_bound(root, index, registry["seats"][seat]["bindings"], run["invocation"], prompt,
+                seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
+                factory=factory, before_prompt=authorized)
+        try:
+            fresh = ChannelTasks(db)
+            return fresh.apply_text_receipt(task_id, receipt, expected_revision=task["revision"])
+        except ChannelTaskError:
+            # A later operator decision wins. Receipt is retained, never replayed under a new ID.
+            return {"id": task_id, "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
+
+
+def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision):
+    with mr.lock(task_lock(db, task_id)):
+        store = ChannelTasks(db)
+        task = store.get_task(task_id)
+        author = task.get("textExecution", {}).get("seat")
+        if not any(mr.org.permits(reviewer, a, author_seat=author) for a in ("review", "verify")):
+            raise BlockedError("reviewer is not an independent review seat")
+        read_output(root, task)
+        return store.record_text_review(task_id, reviewer=reviewer, output_digest=output_digest,
+            approved=approved, evidence=evidence, expected_revision=expected_revision)
+
+
+def finalize_task(db, root, task_id, *, expected_revision):
+    with mr.lock(task_lock(db, task_id)):
+        store = ChannelTasks(db)
+        output = read_output(root, store.get_task(task_id))
+        return store.finalize_text(task_id, output, expected_revision=expected_revision)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--db", required=True, help="authoritative existing channel task ledger")
+    p.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(mr.ROOT / "data")))
+    sub = p.add_subparsers(dest="command", required=True)
+    for name in ("run", "review", "finalize"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("task_id")
+        cmd.add_argument("--expected-revision", type=int, required=True)
+        if name == "run":
+            cmd.add_argument("--seat", required=True)
+            cmd.add_argument("--action", required=True)
+            cmd.add_argument("--effort", default="min")
+            cmd.add_argument("--allow-subscription", action="store_true")
+        elif name == "review":
+            cmd.add_argument("--reviewer", required=True)
+            cmd.add_argument("--output-digest", required=True)
+            cmd.add_argument("--decision", choices=("approve", "reject"), required=True)
+            cmd.add_argument("--evidence", required=True)
+    a = p.parse_args(argv)
+    args = (a.db, a.data_dir, a.task_id)
+    try:
+        if a.command == "run":
+            row = run_task(*args, seat=a.seat, action=a.action, expected_revision=a.expected_revision,
+                           effort=a.effort, allow_subscription=a.allow_subscription)
+        elif a.command == "review":
+            row = review_task(*args, reviewer=a.reviewer, output_digest=a.output_digest,
+                              approved=a.decision == "approve", evidence=a.evidence, expected_revision=a.expected_revision)
+        else:
+            row = finalize_task(*args, expected_revision=a.expected_revision)
+    except (ChannelTaskError, OSError, ValueError) as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(row, ensure_ascii=False))
+    return 1 if row["state"] == "stale_receipt" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

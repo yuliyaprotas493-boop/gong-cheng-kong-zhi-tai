@@ -66,6 +66,8 @@ console-attention.json for the console front end.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import uuid
 import json
 import os
 import re
@@ -79,6 +81,7 @@ from copy import deepcopy
 # Both historical entry points use the same snapshot writer and lock namespace.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from orca.task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
+from collector import organization as text_organization
 
 SCHEMA_VERSION = 1
 EXPORT_SCHEMA = "console-attention/v1"
@@ -459,12 +462,149 @@ class ChannelTasks:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
+            if task.get("textExecution") is not None:
+                raise BlockedError("managed text task requires task_text runner")
             if task["state"] not in ("queued", "waiting"):
                 raise InvalidTransitionError(f"task {task_id} is {task['state']}; cannot start again")
             self._require_unblocked_ancestry(task)
             if self._unsettled_children(task_id):
                 raise BlockedError(f"task {task_id} has unsettled children")
             self._transition(task, "running")
+            self.save()
+            return deepcopy(task)
+
+    def _check_text_revision(self, task, expected_revision):
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise RevisionConflictError("an explicit task revision is required")
+        self._check_revision(task, expected_revision)
+
+    def _text_guard(self, task, seat):
+        if task["owner"] != seat:
+            raise BlockedError("task owner changed or does not match the seat")
+        self._require_unblocked_ancestry(task)
+        if self._unsettled_children(task["id"]):
+            raise BlockedError("task has unsettled children")
+
+    def text_input(self, task_id):
+        """Use the actual persisted instruction and standing channel brief."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            channel = self._channel_ref(task["channel_id"])
+            return json.dumps({"channelBrief": channel["instructions"],
+                               "instruction": task["instruction"]}, ensure_ascii=False, sort_keys=True)
+
+    def begin_text(self, task_id, *, seat, action, effort, allow_subscription, scope, expected_revision):
+        """Bind one stable invocation to a task. Only the trusted local runner calls this."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_text_revision(task, expected_revision)
+            if not text_organization.permits(seat, action) or type(allow_subscription) is not bool or not isinstance(effort, str) or not effort.strip():
+                raise BlockedError("seat action or resource authorization is invalid")
+            self._text_guard(task, seat)
+            prompt = self.text_input(task_id)
+            identity = {"seat": seat, "action": action, "effort": effort,
+                        "allowSubscription": allow_subscription, "scope": scope,
+                        "inputDigest": hashlib.sha256(prompt.encode()).hexdigest()}
+            existing = task.get("textExecution")
+            if existing is not None:
+                if any(existing.get(k) != v for k, v in identity.items()):
+                    raise BlockedError("existing invocation has different input or authorization; reconcile first")
+                if existing["status"] == "claimed" and existing.get("claimRevision") != task["revision"]:
+                    raise BlockedError("task changed after claim; reconcile old invocation first")
+                if existing["status"] not in ("claimed", "resource_waiting"):
+                    raise BlockedError("existing invocation requires review or finalization")
+                if task["state"] not in ("queued", "waiting", "running"):
+                    raise BlockedError("task must be explicitly resumed before retry")
+            else:
+                if task["state"] not in ("queued", "waiting"):
+                    raise BlockedError("only an unclaimed queued/waiting task can start text execution")
+                existing = {**identity, "invocation": "task-" + uuid.uuid4().hex}
+                task["textExecution"] = existing
+            existing["status"] = "claimed"
+            if task["state"] == "running":
+                self._touch(task)
+            else:
+                self._transition(task, "running")
+            existing["claimRevision"] = task["revision"]
+            self.save()
+            return deepcopy(task), prompt
+
+    def text_authorized(self, task_id, seat, invocation, expected_revision, prompt):
+        """Recheck immediately before transmission; not remote cancellation or atomic network send."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_text_revision(task, expected_revision)
+            self._text_guard(task, seat)
+            run = task.get("textExecution", {})
+            return (task["state"] == "running" and run.get("status") == "claimed"
+                    and run.get("invocation") == invocation and self.text_input(task_id) == prompt)
+
+    def apply_text_receipt(self, task_id, receipt, *, expected_revision):
+        """Record model evidence, not project acceptance. No output is duplicated here."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_text_revision(task, expected_revision)
+            run = task.get("textExecution", {})
+            self._text_guard(task, run.get("seat"))
+            if task["state"] != "running" or run.get("status") != "claimed" or receipt.get("invocation") != run.get("invocation") or receipt.get("seat") != run.get("seat"):
+                raise RevisionConflictError("receipt no longer matches the active task")
+            if run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest():
+                raise RevisionConflictError("task input changed while model was running")
+            state = receipt.get("state")
+            if state == "completed" and isinstance(receipt.get("output"), str) and receipt["output"].strip():
+                run["status"] = "review_required"
+                run["outputDigest"] = hashlib.sha256(receipt["output"].encode()).hexdigest()
+            elif state == "resource_waiting":
+                run["status"] = "resource_waiting"
+            else:
+                run["status"] = "reconciliation_required"
+                run["reconciliationReason"] = "receipt_missing" if state == "missing_receipt" else "outcome_not_verified"
+            self._transition(task, "waiting")
+            self.save()
+            return deepcopy(task)
+
+    def record_text_review(self, task_id, *, reviewer, output_digest, approved, evidence, expected_revision):
+        """Record a trusted operator's review attestation for the exact output."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_text_revision(task, expected_revision)
+            run = task.get("textExecution", {})
+            self._text_guard(task, run.get("seat"))
+            if (task["state"] not in ("queued", "waiting") or run.get("status") != "review_required"
+                    or not any(text_organization.permits(reviewer, a, author_seat=run.get("seat")) for a in ("review", "verify"))
+                    or output_digest != run.get("outputDigest")
+                    or type(approved) is not bool or not isinstance(evidence, str) or not evidence.strip()
+                    or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
+                raise BlockedError("review must match the current output and independent reviewer")
+            run["review"] = {"reviewer": reviewer, "approved": approved, "evidence": evidence.strip(), "outputDigest": output_digest}
+            run["status"] = "review_recorded" if approved else "review_rejected"
+            if not approved:
+                self._transition(task, "paused")
+            else:
+                self._touch(task)
+            self.save()
+            return deepcopy(task)
+
+    def finalize_text(self, task_id, output, *, expected_revision):
+        """Explicit local acceptance of a bounded text task, not the root engineering goal."""
+        with self._lock:
+            task = self._task_ref(task_id)
+            self._check_text_revision(task, expected_revision)
+            run = task.get("textExecution", {})
+            self._text_guard(task, run.get("seat"))
+            if (task["state"] not in ("queued", "waiting") or run.get("status") != "review_recorded"
+                    or not isinstance(output, str) or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")
+                    or run.get("review", {}).get("approved") is not True
+                    or run.get("review", {}).get("outputDigest") != run.get("outputDigest")
+                    or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
+                raise BlockedError("finalization requires current reviewed text receipt")
+            run["status"] = "accepted"
+            task["result"] = output
+            task["error"] = None
+            # Both transitions are committed together; no intermediate claim is published.
+            self._transition(task, "running")
+            self._transition(task, "completed")
+            self._after_child_terminal(task)
             self.save()
             return deepcopy(task)
 
@@ -489,6 +629,8 @@ class ChannelTasks:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_revision(task, expected_revision)
+            if task.get("textExecution") is not None:
+                raise BlockedError("managed text task requires reviewed receipt finalization")
             if self._unsettled_children(task_id):
                 raise BlockedError(
                     f"task {task_id} still has unsettled subtasks; "
@@ -526,6 +668,8 @@ class ChannelTasks:
         """Create a subtask; the parent moves to `waiting`."""
         with self._lock:
             parent = self._task_ref(parent_id)
+            if parent.get("textExecution") is not None:
+                raise BlockedError("managed text task cannot delegate; use a separate authorized task")
             if parent["state"] not in ("running", "waiting"):
                 raise InvalidTransitionError(
                     f"task {parent_id} is {parent['state']}; only a "

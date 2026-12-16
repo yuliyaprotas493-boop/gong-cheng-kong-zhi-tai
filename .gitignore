@@ -30,3 +30,5 @@ backend/data/task-state.json.*.tmp
 channel-tasks.json
 channel-tasks.json.lock
 channel-tasks.json.*.tmp
+# Private local text task execution locks
+*.text-locks/

@@ -301,7 +301,7 @@ def agent_capacity(root, agent, limit):
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None):
+              temporary=None, capacity=None, before_prompt=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -392,6 +392,16 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             and confirm(options, effort_option, actual))
                                 client.config_guard = guard
                                 client.bound_session_id = session.sid
+                                if before_prompt is not None:
+                                    try:
+                                        authorized = before_prompt() is True
+                                    except Exception:
+                                        authorized = False
+                                    if not authorized:
+                                        attempt.update(state="preflight_failed", reason="authorization_changed")
+                                        rec["waitingReason"] = "authorization_changed"
+                                        atomic_json(receipt_path, rec)
+                                        return rec
                                 attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
                                 rec["state"] = "in_flight"
                                 atomic_json(receipt_path, rec)  # crash fence before prompt transmission
