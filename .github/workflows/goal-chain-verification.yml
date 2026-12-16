@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/goal-chain-verification.yml'
+      - 'scripts/verify-goal-chain.sh'
 permissions:
   contents: read
 jobs:

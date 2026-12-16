@@ -81,7 +81,9 @@ from copy import deepcopy
 # Both historical entry points use the same snapshot writer and lock namespace.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from orca.task_snapshot import JsonSnapshot, SnapshotConflict, SnapshotCorrupt
-from collector import organization as text_organization
+# Match the existing resource router import; collector.py is also a top-level module.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "collector"))
+import organization as text_organization
 from channels import goal_contract
 import time
 
