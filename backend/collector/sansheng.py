@@ -6,19 +6,21 @@
 驳回带理由退回中书）→ 尚书派发（调度管家：派活/催活/查落盘/额度）
 → 六部按专长执行 → 验收。绽定方向验收，Muse 中书不亲力亲为。
 
-逐人职能名册 2026-12-15 绽批准落位：6 个占位席位（太子/门下/尚书/户部/吏部/刑部）
-已换具体人，见 ROLES/DEPARTMENTS 的 who/backup。
+固定十四席与职责来自 organization.py；模型绑定由本地组织注册表提供。
+历史任务流转仅作兼容展示，不代表宿主已完成组织迁移。
 账本：backend/data/sansheng-ledger.json（tasks 列表）；没有账本时
 产出示例快照并明标 demo，不冒充真数据。
 """
 import json
 import os
 import sys
+import tempfile
+import organization
 from datetime import datetime, timezone
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
-DATA = BACKEND / "data"
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
 LEDGER = DATA / "sansheng-ledger.json"
 OUT = DATA / "sansheng-live.json"
 
@@ -37,21 +39,37 @@ TRANSITIONS = {
     "acceptance": {"done", "executing"},
     "done": set(),
 }
-ROLES = [
-    {"role": "绽", "duty": "定方向、验收", "who": "绽", "backup": "—"},
-    {"role": "太子", "duty": "分拣：小事自动办，大事建任务写清验收", "who": "程序规则 + Muse 判断", "backup": "—"},
-    {"role": "中书", "duty": "规划判断，不亲力亲为", "who": "Muse", "backup": "GPT-6.3（架构难题）"},
-    {"role": "门下", "duty": "独立审方案，封驳带理由；作者不自审", "who": "Claude Opus 5.5", "backup": "GPT-6.3 / Sonnet（非作者时）"},
-    {"role": "尚书", "duty": "调度管家：派活催活查落盘、卡住换人、额度分配、审批只提醒一次、更新记录入仓库", "who": "程序巡检 + GLM-5.3 处理异常", "backup": "DeepSeek Flash"},
-]
-DEPARTMENTS = [
-    {"dept": "工部", "duty": "前端、界面、动画、排版落地", "who": "MiniMax M4", "backup": "Qwen4 Max / Sonnet"},
-    {"dept": "兵部", "duty": "最难架构、核心研发，只许愿不定形", "who": "GPT-6.3 Astra", "backup": "Claude Opus 5.5"},
-    {"dept": "户部", "duty": "费用账、额度读数、每日查余额、超限立刻报", "who": "账本程序 + GLM-5.3 核对", "backup": "DeepSeek Flash"},
-    {"dept": "吏部", "duty": "名册、职能统计、奖惩榜、履历更新", "who": "SubQ Savant 1.4 Free 整理 + Muse 定稿", "backup": "DeepSeek Flash"},
-    {"dept": "礼部", "duty": "文档、文本、审计报告", "who": "Gemini", "backup": "Kimi K3.1 Pro"},
-    {"dept": "刑部", "duty": "审成品：密钥、权限、未真通明标、逐文件验", "who": "门下轮换（Opus 主、Sonnet 副）", "backup": "GPT-6.3"},
-]
+DUTIES = {
+    "Muse": "总指挥：战略、用人、监督",
+    "太子": "用户沟通、分拣与反馈",
+    "中书": "战略规划、任务拆解",
+    "门下": "独立审查、封驳，作者不自审",
+    "尚书": "执行调度、巡检与协调",
+    "工部": "工程建设、前端、构建与部署",
+    "兵部": "核心研发、架构攻坚",
+    "户部": "费用、预算、额度",
+    "吏部": "人才、名册、技能",
+    "礼部": "文档与沟通",
+    "刑部": "质量、验证与合规",
+}
+ROLES = ["Muse", "太子", "中书", "门下", "尚书"]
+DEPARTMENTS = ["工部", "兵部", "户部", "吏部", "礼部", "刑部"]
+
+
+def roster_rows(registry):
+    """Keep v1 frontend row shape; never infer occupants from model names."""
+    seats = organization.public_roster(registry)["seats"]
+
+    def row(label, key):
+        people = [s for s in seats if s["role"] == label]
+        names = "、".join(s["displayName"] + ("（待绑定）" if s["status"] == "unbound"
+                          else "（待核验）") for s in people)
+        return {key: label, "duty": DUTIES[label], "who": names}
+
+    return ([{"role": "用户", "duty": "定方向、验收", "who": "用户"}]
+            + [row(label, "role") for label in ROLES],
+            [row(label, "dept") for label in DEPARTMENTS])
+
 STUCK_MIN = 30  # 执行中超过 30 分钟无落盘活动，管家催活/建议换人
 
 
@@ -114,12 +132,16 @@ def demo_tasks():
     ]
 
 
-def snapshot():
+def snapshot(data_dir=None):
+    root = Path(data_dir) if data_dir is not None else DATA
+    registry = organization.load_or_initialize(root)
+    roles, departments = roster_rows(registry)
+    ledger = root / "sansheng-ledger.json"
     demo = True
     tasks = demo_tasks()
-    if LEDGER.exists():
+    if ledger.exists():
         try:
-            data = json.loads(LEDGER.read_text(encoding="utf-8"))
+            data = json.loads(ledger.read_text(encoding="utf-8"))
             if isinstance(data.get("tasks"), list):
                 tasks, demo = data["tasks"], False
         except Exception:
@@ -129,8 +151,9 @@ def snapshot():
         "schema": "console-sansheng/v1",
         "generatedAt": _now(),
         "demo": demo,
-        "roles": ROLES,
-        "departments": DEPARTMENTS,
+        "roles": roles,
+        "departments": departments,
+        "organization": organization.public_roster(registry),
         "stages": [{"key": s, "label": STAGE_LABEL[s], "count": counts[s]} for s in STAGES],
         "tasks": tasks,
         "rejections": [
@@ -145,9 +168,14 @@ def snapshot():
 def main():
     snap = snapshot()
     DATA.mkdir(parents=True, exist_ok=True)
-    tmp = OUT.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, OUT)
+    fd, tmp = tempfile.mkstemp(dir=DATA, prefix=".sansheng-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(snap, stream, ensure_ascii=False, indent=1)
+        os.replace(tmp, OUT)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     print(f"sansheng: demo={snap['demo']} tasks={len(snap['tasks'])} "
           f"patrol={len(snap['patrol'])} -> {OUT}")
     return 0
