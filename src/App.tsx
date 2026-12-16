@@ -39,6 +39,7 @@ import { plainApproval } from "./approvalPlain";
 import { plainTaskStory, plainQueueStory } from "./plainEvent";
 import { RecordSearch } from "./ui/RecordSearch";
 import { BottomSheet } from "./ui/BottomSheet";
+import { WorkspaceEvidence, ChangedFilesNavigator, ReplayEvidence, snapshotEvidenceLabel } from "./ui/EngineeringEvidence";
 import { OverviewHome } from "./ui/OverviewHome";
 import { WorkLens, WorkLensTabs, type LensMode } from "./ui/WorkLens";
 import { WorkTabs, DecisionFrontHeader, type WorkFilter } from "./ui/WorkTabs";
@@ -3774,8 +3775,8 @@ const orcaStatusLabel = (s: string) =>
   ORCA_STATUS_LABEL[s] ??
   (s ? `状态没认出来（Orca 记的是 ${s}）` : "状态未记录");
 
-function OrcaTaskCard({ t }: { t: OrcaTask }) {
-  const [open, setOpen] = useState(false); const [tab,setTab]=useState("task"); const [filter,setFilter]=useState("");
+function OrcaTaskCard({ t, sourceLabel }: { t: OrcaTask; sourceLabel: string }) {
+  const [open, setOpen] = useState(false); const [tab,setTab]=useState("task");
   const done = t.status === "completed" || t.outcome === "succeeded";
   return (
     <div className="obs-item rounded-[24px] bg-[var(--surface)] px-4 py-3">
@@ -3819,43 +3820,9 @@ function OrcaTaskCard({ t }: { t: OrcaTask }) {
           <ExpandableText text={cleanRecordText(t.subject)} />
         </div>
       )}
-      {(t.branch || t.worktree) && (
-        <p className="mt-2 break-words text-sm leading-6 text-[var(--dim)]">
-          {t.branch && (
-            <>
-              分支 <span className="font-medium text-[var(--text)]">{t.branch}</span>
-            </>
-          )}
-          {t.branch && t.worktree ? " · " : ""}
-          {t.worktree && <>单独的工作间 {t.worktree}</>}
-        </p>
-      )}
-      </>}{tab==="files"&&<>
-      <input aria-label="筛选改动文件" placeholder="搜索文件名" value={filter} onChange={e=>setFilter(e.target.value)} className="w-full min-h-[44px] bg-[var(--surface-alt)] rounded-lg px-3"/>
-      <p className="wx3-meta">{t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).length} / {t.filesModified.length} 个文件</p>
-      {t.filesModified.length > 0 && (
-        <div className="mt-2.5">
-          <p className="text-sm font-medium text-[var(--dim)]">
-            改过的文件（{t.filesModified.length}）
-          </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).map((f) => (
-              <span
-                key={f}
-                className="max-w-full break-all rounded-lg bg-[var(--surface-alt)] px-2.5 py-1.5 text-[13px] leading-5 text-[var(--text)]"
-              >
-                {f}
-              </span>
-            ))}
-            {!open && t.filesModified.length > 6 && (
-              <span className="rounded-lg px-1 py-1.5 text-[13px] text-[var(--faint)]">
-                还有 {t.filesModified.length - 6} 个
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-              </>}{tab==="task"&&<>{t.spec && (
+      <WorkspaceEvidence branch={t.branch} worktree={t.worktree} sourceLabel={sourceLabel}/>
+      </>}{tab==="files"&&<ChangedFilesNavigator paths={t.filesModified} sourceLabel={sourceLabel}/>
+              }{tab==="task"&&<>{t.spec && (
                 <div>
                   <p className="text-sm font-medium text-[var(--faint)]">派给它的活</p>
                   <ExpandableText text={cleanRecordText(t.spec)} />
@@ -7684,7 +7651,7 @@ function ChatHome({
                 <OrcaGateCard key={g.id} gate={g} />
               ))}
             {snap.orca.tasks.slice(0, 5).map((t) => (
-              <OrcaTaskCard key={t.id} t={t} />
+              <OrcaTaskCard key={t.id} t={t} sourceLabel={snapshotEvidenceLabel(snap.notes)} />
             ))}
             {snap.orca.tasks.length > 5 && (
               <p className="px-1 text-sm text-[var(--dim)]">
@@ -9976,7 +9943,7 @@ function ReplayPanel({
     const events = [...snap.events].reverse().map((e, i) => ({
       key: `e-${i}`,
       time: e.time,
-      from: "总指挥",
+      from: "系统记录",
       text: e.text,
       kind: "广播",
     }));
@@ -9992,18 +9959,15 @@ function ReplayPanel({
 
   useEffect(() => {
     if (!playing) return;
-    const timer = setInterval(() => {
-      setIndex((v) => {
-        const next = (v === null ? 0 : v) + 1;
-        if (next >= stream.length) {
-          setPlaying(false);
-          return stream.length;
-        }
-        return next;
-      });
-    }, 1100);
-    return () => clearInterval(timer);
-  }, [playing, stream.length]);
+    if (current >= stream.length || document.hidden) { setPlaying(false); return; }
+    const timer = window.setTimeout(() => setIndex(Math.min(current + 1, stream.length)), 1100);
+    return () => window.clearTimeout(timer);
+  }, [playing, current, stream.length]);
+  useEffect(() => {
+    const stop = () => { if (document.hidden) setPlaying(false); };
+    document.addEventListener("visibilitychange", stop);
+    return () => document.removeEventListener("visibilitychange", stop);
+  }, []);
 
   const visible = stream.slice(Math.max(0, current - 30), current);
   const hist = [...history].sort((a,b)=>(parseTime(b.at) ?? 0)-(parseTime(a.at) ?? 0));
@@ -10141,6 +10105,7 @@ function ReplayPanel({
         }}
         className="mt-3 w-full accent-[var(--accent)]"
       />
+      <ReplayEvidence entries={stream} position={current} onSeek={n=>{setPlaying(false);setIndex(n)}} sourceLabel={snapshotEvidenceLabel(snap.notes)} formatTime={clockText}/>
       {stream.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--dim)]">还没有可回放的记录。</p>
       ) : current === 0 ? (
@@ -10151,9 +10116,7 @@ function ReplayPanel({
             <div key={s.key} className="obs-item flex gap-3 py-2">
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-x-1.5 text-[13px]">
-                  <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">
-                    {s.from}
-                  </button>
+                  {s.kind === "广播" ? <span className="font-semibold">{s.from}</span> : <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">{s.from}</button>}
                   {s.kind !== "广播" && <KindChip kind={s.kind} />}
                   <span className="tabular-nums text-[var(--faint)]">{clockText(s.time)}</span>
                 </p>
