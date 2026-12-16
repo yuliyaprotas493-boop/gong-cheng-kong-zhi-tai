@@ -394,8 +394,8 @@ class PersistenceTest(unittest.TestCase):
             store.delegate(root["id"], "小红", "子任务")
             store.add_attention("reply", "回话", task_id=root["id"])
             # No temp files left behind; store is valid JSON.
-            self.assertEqual([p.name for p in Path(tmp).iterdir()],
-                             ["store.json"])
+            self.assertCountEqual([p.name for p in Path(tmp).iterdir()],
+                                  ["store.json", "store.json.lock"])
             json.loads(db.read_text(encoding="utf-8"))
             reloaded = ChannelTasks(db)
             self.assertEqual(reloaded.get_channel("dev")["lead"], "小明")

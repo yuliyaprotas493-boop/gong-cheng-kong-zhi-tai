@@ -26,3 +26,7 @@ backend/orca/task-state.json.*.tmp
 backend/data/task-state.json
 backend/data/task-state.json.lock
 backend/data/task-state.json.*.tmp
+# Local channel task ledgers and locks
+channel-tasks.json
+channel-tasks.json.lock
+channel-tasks.json.*.tmp
