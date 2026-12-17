@@ -1,0 +1,34 @@
+import assert from "node:assert/strict"
+import {readFile} from "node:fs/promises"
+import test from "node:test"
+
+const ui=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
+const backend=await readFile(new URL("../backend/orca/goal_web.py",import.meta.url),"utf8")
+const queue=await readFile(new URL("../backend/orca/github_issue_queue.py",import.meta.url),"utf8")
+
+test("新目标页读取统一 intake inbox 并支持手动刷新",()=>{
+  assert.match(ui,/api\("intake_inbox",\{id:undefined\}\)/)
+  assert.match(ui,/void refreshIntakeInbox\(\(\)=>active\)/)
+  assert.match(ui,/aria-label="刷新外部工单收件箱"/)
+  assert.match(backend,/if action == "intake_inbox"/)
+  assert.match(backend,/github_issue_queue\.recent\(queue_path, queue_name, source\)/)
+})
+
+test("收件箱只展示固定类型、有限标题和状态，不执行外部 HTML",()=>{
+  assert.match(ui,/intakeInbox\.items\.map\(item=>/)
+  assert.match(ui,/\{item\.title\|\|"（无标题）"\}/)
+  assert.match(ui,/webhook 正文或签名/)
+  assert.doesNotMatch(ui,/dangerouslySetInnerHTML/)
+  assert.match(queue,/def _display_text\(value, limit\)/)
+  assert.match(queue,/"title": _display_text\(title, 160\)/)
+  assert.match(queue,/"reference": _display_text\(reference, 128\)/)
+})
+
+test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{
+  assert.match(queue,/INBOX_MAX_ITEMS = 100/)
+  assert.match(queue,/def recent\(path, queue, source, \*, limit=INBOX_MAX_ITEMS\)/)
+  assert.match(queue,/return result\[:limit\]/)
+  assert.match(backend,/if set\(body\) != \{"action"\}:[\s\S]*invalid intake inbox request/)
+  for(const state of ["pending","processing","processed","failed"])
+    assert.match(queue,new RegExp(`"${state}"`))
+})

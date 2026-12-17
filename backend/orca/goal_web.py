@@ -277,6 +277,23 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if linear_issue_queue_path is None:
             return {"enabled": False}
         return {"enabled": True, "counts": github_issue_queue.status(linear_issue_queue_path)}
+    if action == "intake_inbox":
+        if set(body) != {"action"}:
+            raise ValueError("invalid intake inbox request")
+        sources = (("github_issues", "github", github_issue_queue_path),
+                   ("github_check_runs", "github", github_check_run_queue_path),
+                   ("github_pr_feedback", "github", github_review_queue_path),
+                   ("linear_issues", "linear", linear_issue_queue_path))
+        enabled = any(queue_path is not None for _, _, queue_path in sources)
+        if not enabled:
+            return {"enabled": False, "items": [], "limit": github_issue_queue.INBOX_MAX_ITEMS}
+        items = []
+        for queue_name, source, queue_path in sources:
+            if queue_path is not None:
+                items.extend(github_issue_queue.recent(queue_path, queue_name, source))
+        items.sort(key=lambda item: (item["receivedAt"] or 0, item["queue"], item["id"]), reverse=True)
+        return {"enabled": True, "items": items[:github_issue_queue.INBOX_MAX_ITEMS],
+                "limit": github_issue_queue.INBOX_MAX_ITEMS}
     if action == "schedule_list":
         if schedule_registry_path is None:
             return {"enabled": False, "schedules": []}

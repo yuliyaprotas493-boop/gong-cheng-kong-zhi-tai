@@ -61,8 +61,10 @@ class GitHubIssueQueueTests(unittest.TestCase):
         receipts = list((self.root / "processed").glob("*.json"))
         self.assertEqual(len(receipts), 1)
         receipt = receipts[0].read_text()
-        self.assertNotIn("Private issue", receipt)
+        self.assertNotIn("Private issue body", receipt)
+        self.assertNotIn(signature, receipt)
         self.assertEqual(json.loads(receipt)["status"], "processed")
+        self.assertEqual(json.loads(receipt)["inbox"]["title"], "Private issue title")
         self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues"), "duplicate")
         changed, changed_signature = self.signed(73, 12, "Changed content")
         with self.assertRaises(ValueError):
@@ -189,6 +191,56 @@ class GitHubIssueQueueTests(unittest.TestCase):
                 process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=100))
         self.assertEqual(queue.status(self.root)["failed"], 1)
 
+    def test_recent_inbox_returns_only_bounded_safe_summary_for_active_and_finished_events(self):
+        raw, signature = self.signed(93, 12, title="<b>Fix reports</b>\n" + "x" * 200)
+        self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature,
+                                       self.secret, "issues", now=123.5), "queued")
+        item, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(item["status"], "pending")
+        self.assertEqual(item["kind"], "issue")
+        self.assertEqual(item["reference"], "#12")
+        self.assertEqual(len(item["title"]), 160)
+        self.assertNotIn("Private issue body", json.dumps(item))
+        self.assertNotIn(signature, json.dumps(item))
+
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+            process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=124))
+        finished, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(finished["status"], "processed")
+        self.assertEqual(finished["title"], item["title"])
+        self.assertNotIn("Private issue body", (self.root / "processed" / (item["id"] + ".json")).read_text())
+
+    def test_recent_inbox_shows_processing_and_failed_states_without_payload(self):
+        raw, signature = self.signed(94, 14, title="Needs review")
+        queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues", now=125)
+        pending = next((self.root / "pending").glob("*.json"))
+        active = self.root / "processing" / pending.name
+        pending.replace(active)
+        processing, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(processing["status"], "processing")
+        active.replace(self.root / "pending" / active.name)
+
+        with patch.object(queue, "RETRY_DELAYS", ()):
+            self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+                process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private failure")), now=126))
+        failed, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["title"], "Needs review")
+        self.assertNotIn("Private issue body", json.dumps(failed))
+        self.assertNotIn(signature, json.dumps(failed))
+
+    def test_recent_inbox_skips_legacy_final_receipts_without_safe_metadata(self):
+        legacy = self.root / "processed" / ("f" * 64 + ".json")
+        legacy.write_text(json.dumps({"version": 1, "digest": "a" * 64, "status": "processed"}))
+        legacy.chmod(0o600)
+        self.assertEqual(queue.recent(self.root, "github_issues", "github"), [])
+
+    def test_recent_inbox_rejects_wrong_source_and_caps_limit(self):
+        with self.assertRaises(ValueError):
+            queue.recent(self.root, "linear_issues", "github")
+        with self.assertRaises(ValueError):
+            queue.recent(self.root, "github_issues", "github", limit=101)
+
     def test_status_fails_closed_on_symlinked_record(self):
         record = self.root / "failed" / ("a" * 64 + ".json")
         record.symlink_to(self.root / ".queue.lock")
@@ -226,7 +278,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
                 process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=12))
         failed = next((self.root / "failed").glob("*.json"))
         receipt = failed.read_text()
-        self.assertNotIn("Private issue", receipt)
+        self.assertNotIn("Private issue body", receipt)
         self.assertEqual(json.loads(receipt)["status"], "failed")
         self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues"), "queued")
         self.assertEqual(len(list((self.root / "pending").glob("*.json"))), 1)
