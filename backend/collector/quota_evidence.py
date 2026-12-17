@@ -61,6 +61,19 @@ def number(value, low=0, high=100):
         return None
 
 
+def reset_instant(value):
+    """Parse a timezone-qualified ISO 8601 reset instant; never guess a unit."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def provider_row(quota, provider):
     rows = quota.get("providers") if isinstance(quota, dict) else None
     matches = [p for p in rows if isinstance(p, dict) and p.get("provider") == provider] if isinstance(rows, list) else []
@@ -92,6 +105,8 @@ def route_evidence(quota, provider, model, now=None):
         lanes = [l for l in lanes if isinstance(l, dict) and l.get("model") == model]
         if len(lanes) != 1:
             return {**result, "status": "quota_unknown"}
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    current = current.astimezone(datetime.timezone.utc)
     known, invalid = [], False
     for lane in lanes:
         if not isinstance(lane, dict):
@@ -99,6 +114,13 @@ def route_evidence(quota, provider, model, now=None):
             continue
         w = lane.get("window")
         values = []
+        reset_field = ("next_reset_time" if provider == "glm" else
+                       "resets_at" if provider in ("opencode-go", "kimi") else None)
+        reset_at = None
+        if reset_field and lane.get(reset_field) is not None:
+            reset_at = reset_instant(lane[reset_field])
+            if reset_at is None or reset_at <= current:
+                invalid = True
         if provider == "minimax":
             values = [("5h", number(lane.get("remain_5h_pct"))),
                       ("weekly", number(lane.get("remain_week_pct")))]
@@ -133,7 +155,10 @@ def route_evidence(quota, provider, model, now=None):
             if remain is None:
                 invalid = True
             else:
-                known.append({"window": window, "remainPct": remain})
+                evidence = {"window": window, "remainPct": remain}
+                if reset_at is not None:
+                    evidence["resetAt"] = reset_at.isoformat()
+                known.append(evidence)
     result["windows"] = known
     all_values = [w["remainPct"] for w in known]
     weeks = [w["remainPct"] for w in known if w["window"] == "weekly"]
