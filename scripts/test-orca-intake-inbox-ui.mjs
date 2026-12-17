@@ -38,11 +38,19 @@ test("Issue 状态只展示已收到并验签的 webhook 事件，不轮询外�
   assert.match(ui,/issue_status:"GitHub Issue 状态更新"/)
   assert.match(ui,/ticketStatus:Record<string,string>=\{open:"开放",closed:"已关闭"\}/)
   assert.match(ui,/外部 Issue 状态：\{ticketStatus\[item\.ticketStatus\]/)
-  assert.match(ui,/状态仅反映已收到并验签的 GitHub 事件，不做外部轮询/)
+  assert.match(ui,/GitHub\/Linear 状态仅表示收到并验签的事件，不轮询外部状态，也不保证是当前状态；不会自动更改本机目标阶段/)
   assert.match(queue,/if source == "github" and kind == "issue_status"/)
   assert.match(queue,/event\.get\("action"\) == "closed" else "open"/)
   assert.match(backendTests,/status_item\["ticketStatus"\],"closed"/)
   assert.match(backendTests,/status must not plan/)
+})
+
+test("Linear Issue 状态只展示事件摘要与可选工作流状态",()=>{
+  assert.match(ui,/workflowStatus\?:string/)
+  assert.match(ui,/linear_issue_status:"Linear Issue 状态更新"/)
+  assert.match(ui,/item\.kind==="linear_issue_status"&&item\.workflowStatus&&<p>Linear 工作流状态：\{item\.workflowStatus\}<\/p>/)
+  assert.match(ui,/GitHub\/Linear 状态仅表示收到并验签的事件，不轮询外部状态，也不保证是当前状态；不会自动更改本机目标阶段/)
+  assert.doesNotMatch(ui,/dangerouslySetInnerHTML/)
 })
 
 test("Issue 状态通知仅关联同一 Issue 已生成的提案和当前获授权目标",()=>{
@@ -83,7 +91,7 @@ test("本机目标阶段只关联当前频道中仍登记且授权摘要匹配�
 
 test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{
   assert.match(queue,/INBOX_MAX_ITEMS = 100/)
-  assert.match(queue,/def recent\(path, queue, source, \*, limit=INBOX_MAX_ITEMS\)/)
+  assert.match(queue,/def recent\(path, queue, source, \*, limit=INBOX_MAX_ITEMS, policy=None\)/)
   assert.match(queue,/return result\[:limit\]/)
   assert.match(backend,/if set\(body\) != \{"action"\}:[\s\S]*invalid intake inbox request/)
   for(const state of ["pending","processing","processed","failed"])

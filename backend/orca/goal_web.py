@@ -137,8 +137,8 @@ def load_linear_issue_policy(path, config_path):
     policy = json.loads(path.read_text())
     required = {"version", "source", "eventKind", "acceptNewIssues", "organization",
                 "config", "channel", "authorization"}
-    allowed = required | {"proposalTtlSeconds", "acceptIssueUpdates", "acceptIssueComments",
-                          "issueCommenterIds"}
+    allowed = required | {"proposalTtlSeconds", "acceptIssueUpdates", "acceptIssueStatusUpdates",
+                          "acceptIssueComments", "issueCommenterIds"}
     commenters = policy.get("issueCommenterIds") if isinstance(policy, dict) else None
     accept_comments = policy.get("acceptIssueComments", False) if isinstance(policy, dict) else False
     uuid_pattern = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -147,6 +147,7 @@ def load_linear_issue_policy(path, config_path):
             or policy["source"] != "linear" or policy["eventKind"] != "issue"
             or policy["acceptNewIssues"] is not True or "eventObjectId" in policy or "deliveryCommit" in policy
             or type(policy.get("acceptIssueUpdates", False)) is not bool
+            or type(policy.get("acceptIssueStatusUpdates", False)) is not bool
             or "acceptIssueComments" in policy and type(accept_comments) is not bool
             or accept_comments is True and (not isinstance(commenters, list) or not 1 <= len(commenters) <= 500
             or any(not isinstance(value, str) or not re.fullmatch(uuid_pattern, value) for value in commenters)
@@ -286,7 +287,7 @@ def active_goal_status(store, db, registrations, channel, request_id):
 
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
              github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None,
-             schedule_registry_path=None):
+             linear_issue_policy=None, schedule_registry_path=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
     action = body["action"]
@@ -319,7 +320,11 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         items = []
         for queue_name, source, queue_path in sources:
             if queue_path is not None:
-                items.extend(github_issue_queue.recent(queue_path, queue_name, source))
+                if source == "linear" and linear_issue_policy is not None:
+                    items.extend(github_issue_queue.recent(queue_path, queue_name, source,
+                                                          policy=linear_issue_policy))
+                else:
+                    items.extend(github_issue_queue.recent(queue_path, queue_name, source))
         items.sort(key=lambda item: (item["receivedAt"] or 0, item["queue"], item["id"]), reverse=True)
         issue_proposals = {
             item["sourceIssueId"]: item["proposalRequest"]
@@ -700,7 +705,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != n:
                 raise ValueError
             signature = self.headers.get("Linear-Signature", "")
-            from issue_event import verify, linear_update_changes_content
+            import issue_event
+            verify = issue_event.verify
             verified = verify(policy, raw, secret=self.server.linear_event_secret,
                               signature=signature, check_timestamp=False, allow_ignored=True)
             event = json.loads(verified)
@@ -708,9 +714,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Linear event header mismatch")
             import issue_event
             is_create = event.get("type") == "Issue" and event.get("action") == "create"
-            is_update = (event.get("type") == "Issue" and event.get("action") == "update"
-                         and policy.get("acceptIssueUpdates") is True
-                         and linear_update_changes_content(event))
+            issue_update = event.get("type") == "Issue" and event.get("action") == "update"
+            is_content_update = (issue_update and policy.get("acceptIssueUpdates") is True
+                                 and issue_event.linear_update_changes_content(event))
+            is_status_update = (issue_update and policy.get("acceptIssueStatusUpdates") is True
+                                and issue_event.linear_issue_status_change(event) is not None)
+            is_update = is_content_update or is_status_update
             is_comment = issue_event.linear_comment_author_allowed(policy, event)
             if not (is_create or is_update or is_comment):
                 return self.reply(200, b'{"accepted":false,"ignored":true}')
@@ -767,6 +776,7 @@ class Handler(BaseHTTPRequestHandler):
                               github_check_run_queue_path=check_run_queue_path,
                               github_review_queue_path=review_queue_path,
                               linear_issue_queue_path=linear_queue_path,
+                              linear_issue_policy=getattr(self.server, "linear_issue_policy", None),
                               schedule_registry_path=schedule_path)
             payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception as exc:
@@ -784,7 +794,7 @@ def main():
     parser.add_argument("--github-issues",type=Path,help="private policy for signed issues.opened proposals")
     parser.add_argument("--github-check-runs",type=Path,help="private policy for failures on one reviewed delivery")
     parser.add_argument("--github-reviews",type=Path,help="private policy for reviews on one reviewed delivery")
-    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create, optional title/description updates, and allowlisted comments")
+    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create, optional title/description and status updates, and allowlisted comments")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()

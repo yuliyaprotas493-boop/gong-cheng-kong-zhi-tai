@@ -19,6 +19,31 @@ def linear_update_changes_content(event):
                for key in ("title", "description"))
 
 
+def linear_issue_status_change(event):
+    """Return a validated Linear workflow transition, or None for other edits."""
+    if not isinstance(event, dict):
+        return None
+    previous = event.get("updatedFrom")
+    if not isinstance(previous, dict) or "stateId" not in previous:
+        return None
+    old_id = previous["stateId"]
+    data = event.get("data")
+    state = data.get("state") if isinstance(data, dict) else None
+    token = r"[A-Za-z0-9._:-]{1,128}"
+    state_type = state.get("type") if isinstance(state, dict) else None
+    if (old_id is not None and (not isinstance(old_id, str) or not re.fullmatch(token, old_id))
+            or not isinstance(state, dict)
+            or not isinstance(state.get("id"), str) or not re.fullmatch(token, state["id"])
+            or not isinstance(state.get("name"), str) or not state["name"].strip()
+            or len(state["name"]) > 128 or "\x00" in state["name"]
+            or state_type is not None and (not isinstance(state_type, str)
+                                           or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", state_type))):
+        raise ValueError("invalid Linear issue workflow state")
+    if old_id == state["id"]:
+        return None
+    return {"previousId": old_id, "id": state["id"], "name": state["name"], "type": state_type}
+
+
 def linear_comment_author_allowed(policy, event):
     if (policy.get("acceptIssueComments") is not True or not isinstance(event, dict)
             or event.get("type") != "Comment" or event.get("action") != "create"):
@@ -283,11 +308,13 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 or event.get("organizationId") != policy.get("organization")):
             raise ValueError
         accept_updates = policy.get("acceptIssueUpdates", False)
+        accept_status_updates = policy.get("acceptIssueStatusUpdates", False)
         accept_comments = policy.get("acceptIssueComments", False)
         if ("acceptIssueUpdates" in policy and type(accept_updates) is not bool
+                or "acceptIssueStatusUpdates" in policy and type(accept_status_updates) is not bool
                 or "acceptIssueComments" in policy and type(accept_comments) is not bool):
             raise ValueError("invalid Linear Issue event policy")
-        if (accept_updates is True or accept_comments is True) and (
+        if (accept_updates is True or accept_status_updates is True or accept_comments is True) and (
                 policy.get("eventKind") != "issue" or policy.get("acceptNewIssues") is not True
                 or "eventObjectId" in policy or "deliveryCommit" in policy):
             raise ValueError("invalid Linear Issue event policy")
@@ -302,8 +329,10 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
         elif "issueCommenterIds" in policy:
             raise ValueError("Linear issue-comment author allowlist requires opt-in")
         is_create = event.get("type") == "Issue" and event.get("action") == "create"
-        is_update = (event.get("type") == "Issue" and event.get("action") == "update"
-                     and accept_updates is True)
+        issue_update = event.get("type") == "Issue" and event.get("action") == "update"
+        status_change = linear_issue_status_change(event) if issue_update and accept_status_updates else None
+        content_change = linear_update_changes_content(event) if issue_update and accept_updates else False
+        is_update = issue_update and (content_change or status_change is not None)
         is_comment = (event.get("type") == "Comment" and event.get("action") == "create"
                       and accept_comments is True)
         if not (is_create or is_update or is_comment):
@@ -334,14 +363,15 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
             updated_from = event.get("updatedFrom")
             if not isinstance(updated_from, dict):
                 raise ValueError("invalid Linear issue-update fields")
-            for field in ("title", "description"):
-                if field in updated_from and (updated_from[field] is not None
-                        and (not isinstance(updated_from[field], str) or "\x00" in updated_from[field])):
-                    raise ValueError("invalid prior Linear issue text")
-            if not linear_update_changes_content(event):
+            if content_change:
+                for field in ("title", "description"):
+                    if field in updated_from and (updated_from[field] is not None
+                            and (not isinstance(updated_from[field], str) or "\x00" in updated_from[field])):
+                        raise ValueError("invalid prior Linear issue text")
+            if accept_status_updates is True and "stateId" in updated_from and status_change is None:
                 if allow_ignored:
                     return raw.decode("utf-8")
-                raise ValueError("Linear issue update did not change title or description")
+                raise ValueError("Linear issue workflow state did not change")
         if is_update or is_create and policy.get("acceptNewIssues") is True:
             if policy.get("eventKind") != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy:
                 raise ValueError("invalid Linear issue trigger policy")

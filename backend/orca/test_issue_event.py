@@ -165,6 +165,49 @@ class SignedEvents(unittest.TestCase):
             issue_event.verify(enabled, bad_raw, secret=secret,
                                signature=bad_signature, now=now)
 
+    def test_linear_issue_status_updates_require_opt_in_and_state_change(self):
+        now = 1_800_000_000.0
+        policy = dict(source="linear", organization="dc844923-f9a4-40a3-825c-dea7747e57d6",
+                      eventKind="issue", acceptNewIssues=True)
+        event = dict(organizationId=policy["organization"], type="Issue", action="update",
+                     webhookTimestamp=int(now * 1000), updatedFrom={"stateId": "s-review"},
+                     data=dict(id="2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9", identifier="TEAM-17",
+                               title="Fix reports", description="Keep output readable.",
+                               state={"id": "s-done", "name": "Done", "type": "completed"}))
+        secret = "linear-status-secret"
+
+        def signed(value):
+            raw = json.dumps(value, separators=(",", ":")).encode()
+            signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return raw, signature
+
+        raw, signature = signed(event)
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature=signature, now=now)
+        self.assertEqual(issue_event.verify(policy, raw, secret=secret, signature=signature,
+                         now=now, allow_ignored=True), raw.decode())
+
+        enabled = dict(policy, acceptIssueStatusUpdates=True)
+        self.assertEqual(json.loads(issue_event.verify(enabled, raw, secret=secret,
+                         signature=signature, now=now)), event)
+        for unchanged in (dict(event, updatedFrom={"stateId": "s-done"}),
+                          dict(event, updatedFrom={"priority": 2})):
+            unchanged_raw, unchanged_signature = signed(unchanged)
+            self.assertEqual(issue_event.verify(enabled, unchanged_raw, secret=secret,
+                             signature=unchanged_signature, now=now, allow_ignored=True),
+                             unchanged_raw.decode())
+
+        invalid_policy = dict(enabled, acceptIssueStatusUpdates=1)
+        with self.assertRaises(ValueError):
+            issue_event.verify(invalid_policy, raw, secret=secret, signature=signature, now=now)
+        for invalid in (dict(event, updatedFrom={"stateId": 17}),
+                        dict(event, data=dict(event["data"], state={"id": "s-done", "name": ""})),
+                        dict(event, data=dict(event["data"], state={"id": "bad id", "name": "Done"}))):
+            invalid_raw, invalid_signature = signed(invalid)
+            with self.assertRaises(ValueError):
+                issue_event.verify(enabled, invalid_raw, secret=secret,
+                                   signature=invalid_signature, now=now)
+
     def test_linear_issue_comments_require_opt_in_and_allowlisted_author(self):
         now = 1_800_000_000.0
         organization = "dc844923-f9a4-40a3-825c-dea7747e57d6"
