@@ -169,8 +169,6 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     raise ValueError("timezone required for check-run completion time")
         else:
             obj = event["issue"]
-            if event["action"] != "opened":
-                raise ValueError
             if policy.get("acceptNewIssues") is True:
                 if (policy["eventKind"] != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy
                         or type(obj.get("id")) is not int or obj["id"] < 1
@@ -178,6 +176,26 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                         or not isinstance(obj.get("title"), str) or not obj["title"].strip()
                         or len(obj["title"]) > 256 or obj.get("body") is not None and not isinstance(obj["body"], str)):
                     raise ValueError("invalid issue trigger policy or object")
+                action = event.get("action")
+                if action == "opened":
+                    pass
+                elif action in ("closed", "reopened"):
+                    expected_state = "closed" if action == "closed" else "open"
+                    updated_at = obj.get("updated_at")
+                    if ("pull_request" in obj or obj.get("state") != expected_state
+                            or not isinstance(updated_at, str)):
+                        raise ValueError("invalid issue status event")
+                    try:
+                        parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                    except ValueError as exc:
+                        raise ValueError("invalid issue status timestamp") from exc
+                    current = time.time() if now is None else now
+                    if parsed.tzinfo is None or parsed.timestamp() > current + 300:
+                        raise ValueError("invalid issue status timestamp")
+                else:
+                    raise ValueError("unsupported issue action")
+            elif event.get("action") != "opened":
+                raise ValueError
         if "deliveryCommit" in policy:
             expected = policy["deliveryCommit"]
             if not re.fullmatch(r"[0-9a-f]{40}", expected):

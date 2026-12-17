@@ -287,8 +287,8 @@ class Plans(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-        def signed(issue):
-            event=dict(repository=dict(full_name="org/repo"),issue=issue,action="opened")
+        def signed(issue,action="opened"):
+            event=dict(repository=dict(full_name="org/repo"),issue=issue,action=action)
             raw=json.dumps(event).encode()
             signature="sha256="+hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
             return raw,signature
@@ -329,6 +329,20 @@ class Plans(unittest.TestCase):
         self.assertEqual(inbox["items"][0]["title"],issue["title"])
         self.assertNotIn(issue["body"],json.dumps(inbox))
         self.assertNotIn(signature,json.dumps(inbox))
+        closed_issue=dict(issue,state="closed",updated_at=datetime.now(timezone.utc).isoformat(),
+                          html_url="https://github.com/org/repo/issues/12")
+        closed_raw,closed_signature=signed(closed_issue,"closed")
+        self.assertEqual(send(closed_raw,closed_signature),(202,{"accepted":True}))
+        with patch.object(web.goal_intake,"process",side_effect=AssertionError("status must not plan")) as planner_call:
+            self.assertTrue(web.github_issue_queue.process_one(server.github_issue_queue,checked,secret))
+            planner_call.assert_not_called()
+        status_inbox=web.dispatch(config,None,{"action":"intake_inbox"},
+                                  github_issue_queue_path=server.github_issue_queue)
+        status_item=next(item for item in status_inbox["items"] if item["kind"]=="issue_status")
+        self.assertEqual(status_item["ticketStatus"],"closed")
+        self.assertEqual(status_item["reference"],"#12")
+        self.assertNotIn("proposalRequest",status_item)
+        self.assertNotIn(closed_issue.get("body",""),json.dumps(status_item))
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["source"],"GitHub issue #12")
@@ -342,7 +356,8 @@ class Plans(unittest.TestCase):
         ledger_before=self.db.read_bytes()
         linked=web.dispatch(config,mobile_policy,{"action":"intake_inbox"},
                             github_issue_queue_path=server.github_issue_queue)
-        self.assertEqual(linked["items"][0]["activeGoal"],{"id":enrolled["goalId"],"phase":"ready"})
+        linked_issue=next(item for item in linked["items"] if item["kind"]=="issue")
+        self.assertEqual(linked_issue["activeGoal"],{"id":enrolled["goalId"],"phase":"ready"})
         self.assertEqual(self.db.read_bytes(),ledger_before)
         store=planner.ChannelTasks(self.db)
         store.create_channel("research","muse.1",instructions="other channel",members=["bing.1"],
@@ -352,13 +367,15 @@ class Plans(unittest.TestCase):
             channel="research",authorization=authorization)))
         isolated=web.dispatch(config,other_policy,{"action":"intake_inbox"},
                               github_issue_queue_path=server.github_issue_queue)
-        self.assertNotIn("activeGoal",isolated["items"][0])
+        isolated_issue=next(item for item in isolated["items"] if item["kind"]=="issue")
+        self.assertNotIn("activeGoal",isolated_issue)
         changed_config=json.loads(config.read_text())
         changed_config["goals"][0]["authorizationDigest"]="0"*64
         config.write_text(json.dumps(changed_config))
         revoked=web.dispatch(config,mobile_policy,{"action":"intake_inbox"},
                              github_issue_queue_path=server.github_issue_queue)
-        self.assertNotIn("activeGoal",revoked["items"][0])
+        revoked_issue=next(item for item in revoked["items"] if item["kind"]=="issue")
+        self.assertNotIn("activeGoal",revoked_issue)
 
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):
         config=self.root/"issue-comment-web.json"

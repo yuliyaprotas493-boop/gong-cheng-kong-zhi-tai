@@ -27,6 +27,17 @@ test("收件箱只展示固定类型、有限标题和状态，不执行外部 H
   assert.match(ui,/<a href=\{item\.url\} target="_blank" rel="noopener noreferrer">打开来源<\/a>/)
 })
 
+test("Issue 状态只展示已收到并验签的 webhook 事件，不轮询外部状态",()=>{
+  assert.match(ui,/issue_status:"GitHub Issue 状态更新"/)
+  assert.match(ui,/ticketStatus:Record<string,string>=\{open:"开放",closed:"已关闭"\}/)
+  assert.match(ui,/外部 Issue 状态：\{ticketStatus\[item\.ticketStatus\]/)
+  assert.match(ui,/状态仅反映已收到并验签的 GitHub 事件，不做外部轮询/)
+  assert.match(queue,/if source == "github" and kind == "issue_status"/)
+  assert.match(queue,/event\.get\("action"\) == "closed" else "open"/)
+  assert.match(backendTests,/status_item\["ticketStatus"\],"closed"/)
+  assert.match(backendTests,/status must not plan/)
+})
+
 test("处理后的工单只链接到当前可审查的提案",()=>{
   assert.match(queue,/def _valid_proposal_request\(value\)/)
   assert.match(queue,/item\["proposalRequest"\] = payload\["proposalRequest"\]/)

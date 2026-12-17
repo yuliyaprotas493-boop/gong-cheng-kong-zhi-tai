@@ -4,6 +4,7 @@ import json
 import os
 import time
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import issue_event
@@ -28,6 +29,28 @@ class SignedEvents(unittest.TestCase):
                 self.signed({**policy, **change}, event)
         with self.assertRaises(ValueError):
             self.signed(policy, event, True)
+
+    def test_github_issue_close_and_reopen_are_scoped_status_events(self):
+        policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
+        updated_at = datetime.now(timezone.utc).isoformat()
+        issue = dict(id=42, number=17, title="Fix reports", body="Keep output readable.",
+                     state="closed", updated_at=updated_at)
+        event = dict(repository=dict(full_name="org/repo"), action="closed", issue=issue)
+        self.assertEqual(json.loads(self.signed(policy, event)), event)
+
+        reopened = dict(event, action="reopened", issue=dict(issue, state="open"))
+        self.assertEqual(json.loads(self.signed(policy, reopened)), reopened)
+        future = dict(event, issue=dict(issue, updated_at="2099-01-01T00:00:00+00:00"))
+        for bad_event in (
+                dict(event, action="edited"),
+                dict(event, issue=dict(issue, state="open")),
+                dict(reopened, issue=dict(issue, state="closed")),
+                dict(event, issue=dict(issue, updated_at="not-a-time")),
+                dict(event, issue=dict(issue, updated_at="2026-12-18T03:53:07")),
+                dict(event, issue=dict(issue, pull_request={"url": "https://example.invalid"})),
+                dict(event, repository=dict(full_name="other/repo")), future):
+            with self.assertRaises(ValueError):
+                self.signed(policy, bad_event)
 
     def test_linear_expiry(self):
         policy = dict(source="linear", organization="team", eventObjectId="a")

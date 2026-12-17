@@ -36,6 +36,17 @@ class GitHubIssueQueueTests(unittest.TestCase):
         signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
         return raw, signature
 
+    def signed_status(self, issue_id, action):
+        updated_at = datetime.fromtimestamp(time.time() - 1, timezone.utc).isoformat()
+        state = "closed" if action == "closed" else "open"
+        event = {"repository": {"full_name": "org/repo"}, "action": action,
+                 "issue": {"id": issue_id, "number": 12, "title": "Private issue title",
+                           "state": state, "updated_at": updated_at,
+                           "html_url": f"https://github.com/org/repo/issues/{issue_id}"}}
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
+        return raw, signature
+
     def signed_check(self, check_id=91, *, summary="Private check summary", app_id=7):
         commit = "c" * 40
         event = {"repository": {"full_name": "org/repo"}, "action": "completed",
@@ -75,6 +86,30 @@ class GitHubIssueQueueTests(unittest.TestCase):
         changed, changed_signature = self.signed(73, 12, "Changed content")
         with self.assertRaises(ValueError):
             queue.enqueue(self.root, self.policy, changed, changed_signature, self.secret, "issues")
+
+    def test_issue_status_events_are_deduplicated_visible_and_never_planned(self):
+        seen = []
+        closed, closed_signature = self.signed_status(73, "closed")
+        self.assertEqual(queue.enqueue(self.root, self.policy, closed, closed_signature,
+                                       self.secret, "issues"), "queued")
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+                                          process=lambda *args, **kwargs: seen.append(args), now=time.time()))
+        self.assertEqual(seen, [])
+        closed_item = queue.recent(self.root, "github_issues", "github")[0]
+        self.assertEqual((closed_item["kind"], closed_item["ticketStatus"]), ("issue_status", "closed"))
+        self.assertNotIn("proposalRequest", closed_item)
+        self.assertEqual(queue.enqueue(self.root, self.policy, closed, closed_signature,
+                                       self.secret, "issues"), "duplicate")
+
+        reopened, reopened_signature = self.signed_status(73, "reopened")
+        self.assertEqual(queue.enqueue(self.root, self.policy, reopened, reopened_signature,
+                                       self.secret, "issues"), "queued")
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+                                          process=lambda *args, **kwargs: seen.append(args), now=time.time()))
+        self.assertEqual(seen, [])
+        items = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual({item["ticketStatus"] for item in items}, {"open", "closed"})
+        self.assertEqual(queue.status(self.root)["processed"], 2)
 
     def test_failed_check_run_queue_recovers_and_deduplicates_by_check_id(self):
         policy = {"source": "github", "eventKind": "check_run", "acceptFailedCheckRuns": True,
