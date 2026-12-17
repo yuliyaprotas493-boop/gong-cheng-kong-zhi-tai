@@ -474,7 +474,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <section className="gc-issue-queue" aria-labelledby="gc-linear-issue-queue-title">
           <div className="gc-row"><h3 id="gc-linear-issue-queue-title">Linear Issue 队列</h3><button type="button" onClick={()=>void refreshLinearIssueQueue()} disabled={linearIssueQueueLoading} aria-label="刷新 Linear Issue 队列状态">{linearIssueQueueLoading?"正在刷新…":"刷新"}</button></div>
           <p>来源：Linear。</p>
-          <p>默认只接收新建 Issue；只有策略明确启用更新时，才接收标题或描述变更，不接收其他字段变化或评论。事件只生成待审提案，需人工确认后才能继续。</p>
+          <p>默认接收新建 Issue；标题或描述更新只有策略显式启用才接收。评论默认忽略，只有策略显式启用且评论作者的 Linear user ID 命中配置的 allowlist 才接收。其余字段变化忽略。所有事件只生成待审提案，仍需人工确认。</p>
           {linearIssueQueueError&&<p role="alert">{linearIssueQueueError}</p>}
           {!linearIssueQueueError&&linearIssueQueueLoading&&!linearIssueQueue&&<p role="status">正在读取队列状态…</p>}
           {linearIssueQueue?.enabled===false&&<p>本机 Linear Issue 队列未启用。</p>}

@@ -395,24 +395,36 @@ class Plans(unittest.TestCase):
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
         now=time.time()
         organization="dc844923-f9a4-40a3-825c-dea7747e57d6"
+        commenter_id="aacdca22-6266-4c0a-ab3c-8fa70a26765c"
         authorization=dict(self.envelope)
         authorization.pop("originalInput")
         authorization["expiresAt"]=now+3600
         policy=dict(version=1,source="linear",eventKind="issue",acceptNewIssues=True,
                     organization=organization,config=str(config.resolve()),channel="work",
-                    authorization=authorization,proposalTtlSeconds=900,acceptIssueUpdates=True)
+                    authorization=authorization,proposalTtlSeconds=900,acceptIssueUpdates=True,
+                    acceptIssueComments=True,issueCommenterIds=[commenter_id])
         policy_path=self.root/"linear-issues.json"
         policy_path.write_text(json.dumps(policy))
         policy_path.chmod(0o600)
         checked=web.load_linear_issue_policy(policy_path,config)
         legacy_policy=dict(policy)
         legacy_policy.pop("acceptIssueUpdates")
+        legacy_policy.pop("acceptIssueComments")
+        legacy_policy.pop("issueCommenterIds")
         policy_path.write_text(json.dumps(legacy_policy))
-        self.assertFalse(web.load_linear_issue_policy(policy_path,config).get("acceptIssueUpdates",False))
+        legacy_checked=web.load_linear_issue_policy(policy_path,config)
+        self.assertFalse(legacy_checked.get("acceptIssueUpdates",False))
+        self.assertFalse(legacy_checked.get("acceptIssueComments",False))
         policy_path.write_text(json.dumps(policy))
+        no_commenters=dict(policy)
+        no_commenters.pop("issueCommenterIds")
         for invalid in (dict(policy,version=True), dict(policy,organization="other"),
                         dict(policy,eventObjectId="fixed"), dict(policy,acceptNewIssues=False),
-                        dict(policy,acceptIssueUpdates="yes")):
+                        dict(policy,acceptIssueUpdates="yes"),dict(policy,acceptIssueComments="yes"),
+                        no_commenters,dict(policy,issueCommenterIds=[]),
+                        dict(policy,issueCommenterIds=[commenter_id,commenter_id.upper()]),
+                        dict(policy,issueCommenterIds=["bad-id"]),
+                        dict(policy,acceptIssueComments=False)):
             policy_path.write_text(json.dumps(invalid))
             with self.assertRaises(ValueError):
                 web.load_linear_issue_policy(policy_path,config)
@@ -454,10 +466,34 @@ class Plans(unittest.TestCase):
         self.assertEqual(send(raw,"0"*64)[0],403)
         self.assertEqual(send(raw,signature,"Comment")[0],403)
         comment=dict(organizationId=organization,type="Comment",action="create",
-                     webhookTimestamp=int(now*1000),data=dict(id="comment-1"))
+                     webhookTimestamp=int(now*1000),
+                     data=dict(id="77217de3-fb52-4dad-bb9a-b356beb93de8",
+                               issueId="539068e2-ae88-4d09-bd75-22eb4a59612f",
+                               body="Please clarify the report output.",userId=commenter_id))
         comment_raw,comment_signature=signed(comment)
+        comment_id=comment["data"]["id"]
+        comment_body=comment["data"]["body"]
+        self.assertEqual(send(comment_raw,comment_signature,"Comment"),
+                         (200,{"accepted":True}))
+        self.assertEqual(send(comment_raw,comment_signature,"Comment"),
+                         (200,{"accepted":True}))
+        unlisted_comment=dict(comment,data=dict(comment["data"],
+                            id="d481d1b4-7610-495e-aac6-a19c4fad020a",
+                            userId="b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba"))
+        unlisted_raw,unlisted_signature=signed(unlisted_comment)
+        self.assertEqual(send(unlisted_raw,unlisted_signature,"Comment"),
+                         (200,{"accepted":False,"ignored":True}))
+        no_comments=dict(checked)
+        no_comments.pop("acceptIssueComments")
+        no_comments.pop("issueCommenterIds")
+        server.linear_issue_policy=no_comments
         self.assertEqual(send(comment_raw,comment_signature,"Comment"),
                          (200,{"accepted":False,"ignored":True}))
+        server.linear_issue_policy=checked
+        bad_comment=dict(comment,data=dict(comment["data"],body=""))
+        bad_comment_raw,bad_comment_signature=signed(bad_comment)
+        self.assertEqual(send(bad_comment_raw,bad_comment_signature,"Comment")[0],403)
+        self.assertEqual(send(comment_raw,comment_signature,"Issue")[0],403)
         update=dict(event,action="update",webhookTimestamp=int((now+1)*1000),
                     updatedFrom={"description":event["data"]["description"]},
                     data=dict(event["data"],description="Make output easier to read."))
@@ -486,6 +522,10 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(self.clients),1)
         self.assertEqual(web.github_issue_queue.enqueue(queue_path,checked,raw,signature,secret,None,
                          now=now+61),"duplicate")
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
+            self.assertEqual(send(comment_raw,comment_signature,"Comment"),(200,{"accepted":True}))
+        self.assertEqual(len(self.clients),2)
         self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
         self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
 
@@ -498,20 +538,22 @@ class Plans(unittest.TestCase):
             self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
             self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
             self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
-        self.assertEqual(len(self.clients),3)
+        self.assertEqual(len(self.clients),4)
         changed=dict(event,data=dict(event["data"],description="Changed after creation."))
         changed_raw,changed_signature=signed(changed)
         self.assertEqual(send(changed_raw,changed_signature)[0],409)
         queue_status=web.dispatch(config,None,{"action":"linear_issue_queue_status"},
                                   linear_issue_queue_path=queue_path)
         self.assertEqual(queue_status,{"enabled":True,"counts":{
-            "pending":0,"processing":0,"processed":3,"failed":0}})
+            "pending":0,"processing":0,"processed":4,"failed":0}})
         self.assertNotIn(event["data"]["description"],json.dumps(queue_status))
-        receipt=next((queue_path/"processed").glob("*.json")).read_text()
-        self.assertNotIn(event["data"]["description"],receipt)
+        receipts=[path.read_text() for path in (queue_path/"processed").glob("*.json")]
+        self.assertTrue(all(event["data"]["description"] not in receipt and comment_body not in receipt
+                            for receipt in receipts))
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
-        self.assertEqual(len(items),3)
+        self.assertEqual(len(items),4)
         self.assertIn("Linear issue TEAM-17",{item["source"] for item in items})
+        self.assertIn("Linear issue comment " + comment_id,{item["source"] for item in items})
         updates=[item for item in items if item["source"].startswith("Linear issue update TEAM-17-")]
         self.assertEqual(len(updates),2)
         self.assertTrue(all(item["title"]=="Review Linear issue update TEAM-17" for item in updates))
@@ -526,6 +568,10 @@ class Plans(unittest.TestCase):
                             and "Current description:\nMake output easier to read." in text
                             for text in update_inputs))
         self.assertTrue(any("Improve report rendering" in text for text in update_inputs))
+        comment_inputs=[prompt["authorization"]["originalInput"] for prompt in prompts
+                        if "Linear issue comment" in prompt.get("authorization",{}).get("originalInput","")]
+        self.assertTrue(any("untrusted external data" in text and "Issue ID: " in text
+                            and comment_body in text for text in comment_inputs))
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_github_check_run_webhook_is_delivery_bound_and_reviewable(self):

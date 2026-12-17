@@ -34,10 +34,11 @@ test("新目标页独立读取并展示 GitHub Check Run 队列状态",()=>{
 test("新目标页自动读取并展示 Linear Issue 队列状态",()=>{
   const linearSection=source.match(/<section className="gc-issue-queue" aria-labelledby="gc-linear-issue-queue-title">([\s\S]*?)<\/section>/)?.[1]
   assert.ok(linearSection,"应存在独立的 Linear Issue 队列区")
-  assert.match(linearSection,/默认只接收新建 Issue/)
-  assert.match(linearSection,/只有策略明确启用更新时，才接收标题或描述变更/)
-  assert.match(linearSection,/不接收其他字段变化或评论/)
-  assert.match(linearSection,/事件只生成待审提案，需人工确认后才能继续/)
+  assert.match(linearSection,/默认接收新建 Issue/)
+  assert.match(linearSection,/标题或描述更新只有策略显式启用才接收/)
+  assert.match(linearSection,/评论默认忽略，只有策略显式启用且评论作者的 Linear user ID 命中配置的 allowlist 才接收/)
+  assert.match(linearSection,/其余字段变化忽略/)
+  assert.match(linearSection,/所有事件只生成待审提案，仍需人工确认/)
   assert.match(source,/api\("linear_issue_queue_status"/)
   assert.match(source,/void refreshReviewQueue\(\(\)=>active\)[\s\S]*void refreshLinearIssueQueue\(\(\)=>active\)/)
   assert.match(source,/Linear Issue 队列/)
