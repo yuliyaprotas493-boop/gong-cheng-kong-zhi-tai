@@ -82,6 +82,75 @@ class GoalReviewTests(unittest.TestCase):
         self.assertEqual(gr.status(self.db,self.id)["dispatchCount"],2)
         self.assertNotEqual(ChannelTasks(self.db).get_task(self.id)["state"], "completed")
 
+    def test_parallel_results_are_independently_reviewed_before_dependent_summary(self):
+        store = ChannelTasks(self.db)
+        store.update_channel("work", add_members=["bing.2"])
+        revision = cfg.snapshot(self.root, mr)[3]
+        cfg.change(self.root, mr, revision, seat="bing.2",
+                   bindings=[binding("cx", "codex", "cx-model")])
+        contract = {
+            **self.contract,
+            "requestId": "parallel-reviewed-summary",
+            "maxDispatches": 3,
+            "steps": [
+                {"key": "a", "seat": "bing.1", "action": "research", "instruction": "Research aspect A", "effort": "min", "dependsOn": []},
+                {"key": "b", "seat": "bing.2", "action": "research", "instruction": "Research aspect B", "effort": "min", "dependsOn": []},
+                {"key": "summary", "seat": "bing.1", "action": "research", "instruction": "Synthesize approved evidence", "effort": "min", "dependsOn": ["a", "b"]},
+            ],
+        }
+        root = store.create_goal("work", contract)
+        self.id, self.ids = root["id"], root["goalContract"]["stepIds"]
+
+        def sweep():
+            return gr.tick(self.db, self.root, self.id, limit=2, parallelism=2,
+                           factory=self.factory, auto_review=True)
+
+        def summary_prompts():
+            return [payload for _, payload in self.prompts()
+                    if payload.get("instruction") == "Synthesize approved evidence"]
+
+        first = sweep()
+        self.assertEqual({action["taskId"] for action in first["actions"]},
+                         {self.ids["a"], self.ids["b"]})
+        for key in ("a", "b"):
+            self.assertEqual(self.task(key)["textExecution"]["status"], "review_required")
+        self.assertEqual(self.task("summary")["state"], "queued")
+        self.assertEqual(summary_prompts(), [])
+
+        reviewed = sweep()
+        self.assertEqual({action["action"] for action in reviewed["actions"]}, {"auto_review"})
+        for key in ("a", "b"):
+            run = self.task(key)["textExecution"]
+            self.assertEqual(run["status"], "review_recorded")
+            self.assertTrue(run["review"]["approved"])
+            self.assertNotEqual(run["review"]["reviewer"], run["seat"])
+            self.assertNotEqual(run["review"]["modelEvidence"]["actualModel"]["model"],
+                                run["review"]["modelEvidence"]["authorModel"]["model"])
+        self.assertEqual(self.task("summary")["state"], "queued")
+        self.assertEqual(summary_prompts(), [])
+
+        finalized = sweep()
+        self.assertEqual({action["action"] for action in finalized["actions"]}, {"ready_finalize"})
+        self.assertEqual({item["state"] for item in gr.status(self.db, self.id)["steps"][:2]}, {"accepted"})
+        self.assertEqual(self.task("summary")["state"], "queued")
+        self.assertEqual(summary_prompts(), [])
+
+        summary = sweep()
+        self.assertEqual(len(summary["actions"]), 1)
+        self.assertEqual(self.task("summary")["textExecution"]["status"], "review_required")
+        payload, = summary_prompts()
+        dependencies = payload["goal"]["dependencies"]
+        self.assertEqual([item["instruction"] for item in dependencies],
+                         ["Research aspect A", "Research aspect B"])
+        self.assertEqual([item["output"] for item in dependencies],
+                         [self.task("a")["result"], self.task("b")["result"]])
+
+        sweep()
+        self.assertTrue(self.task("summary")["textExecution"]["review"]["approved"])
+        completed = sweep()
+        self.assertEqual(completed["phase"], "waiting_user_acceptance")
+        self.assertNotEqual(ChannelTasks(self.db).get_task(self.id)["state"], "completed")
+
     def test_conditional_review_is_not_approval(self):
         self.tick()
         self.verdict = json.dumps({"decision":"conditional", "evidence":"missing evidence", "conditions":["supply proof"]})
