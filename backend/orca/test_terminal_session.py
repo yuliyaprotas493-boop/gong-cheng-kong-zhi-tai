@@ -1,0 +1,90 @@
+import json
+import subprocess
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+import terminal_session as session
+import test_mobile_goal as fixture
+
+
+class Terminal(unittest.TestCase):
+    setUp = fixture.MobileTests.setUp
+    owner = fixture.MobileTests.owner
+    call = fixture.MobileTests.call
+
+    def launch(self):
+        actions = self.root / "actions.json"
+        actions.write_text(json.dumps({"next": "step", "check": "progress"}))
+        child = subprocess.Popen([sys.executable, "-I", "-B", session.__file__, str(self.file),
+            self.id, str(actions), sys.executable, "-u", "-c",
+            'import sys; print("ready"); exec("for i,s in enumerate(sys.stdin): print(i,s.strip())")'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        def cleanup():
+            child.stdin.close()
+            child.wait(timeout=4)
+        self.addCleanup(cleanup)
+        return child
+
+    def wait_for(self, text):
+        for _ in range(100):
+            try:
+                view = self.owner("terminal")
+                if text in view["text"]:
+                    return view
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
+            time.sleep(.025)
+        self.fail("terminal did not produce expected output")
+
+    def test_cross_device_and_revocation(self):
+        child = self.launch()
+        view = self.wait_for("ready")
+        self.call("terminal", False)
+        with self.assertRaises(ValueError):
+            self.owner("terminal-send " + view["token"] + " unknown")
+        child.stdin.write(b"local\n")
+        child.stdin.flush()
+        next_view = self.wait_for("0 local")
+        with self.assertRaises(ValueError):
+            self.owner("terminal-send " + view["token"] + " next")
+        command = "terminal-send " + next_view["token"] + " next"
+        def send(_):
+            try:
+                return self.owner(command)
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(send, range(2)))
+        self.assertCountEqual(replies,[{"inputWritten":"next"},None])
+        self.wait_for("1 step")
+        cfg = json.loads(self.file.read_text())
+        cfg["goals"] = []
+        self.file.write_text(json.dumps(cfg))
+        self.assertEqual(child.wait(timeout=4),0)
+        self.assertFalse(session.endpoint(cfg,self.digest).exists())
+
+    def test_bounded_screen_and_control_chars(self):
+        screen = session.Screen({"check":"progress"})
+        screen.append(b"x"*9000+b"\x1b[31mred\r\n")
+        result = screen.handle("terminal",None)
+        self.assertTrue(result["truncated"])
+        self.assertNotIn("\x1b", result["text"])
+        with self.assertRaises(ValueError):
+            session.Screen({"bad":"one\ntwo"})
+
+    def test_client_does_not_resend_on_disconnect(self):
+        import mobile_terminal
+        import contextlib
+        import io
+        calls = []
+        def remote(profile, cmd):
+            calls.append(cmd)
+            if cmd == "terminal":
+                return dict(token="a"*32, actions=["check"], text="ok", truncated=False)
+            raise subprocess.TimeoutExpired("ssh", 20)
+        keys = iter(["1","q"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            mobile_terminal.interact("phone",remote,lambda _:next(keys))
+        self.assertEqual(calls,["terminal","terminal-send "+"a"*32+" check","terminal"])
