@@ -7,7 +7,8 @@ type Plan={state:string;title:string;digest:string;revision:number;steps:{label:
 type Attachment={name:string;sha256:string;step:string}
 type Result={step:string;output:string;sha256:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
-type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[]}}
+type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
+type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
@@ -46,6 +47,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [following,follow]=useState(false)
   const [original,setOriginal]=useState("")
   const [uploads,upload]=useState<Record<string,File>>({})
+  const [memorySelection,setMemorySelection]=useState<Record<string,string>>({})
   const [preview,setPreview]=useState<ArtifactPreview>()
   const key=useRef("")
   const pending=useRef(false)
@@ -85,6 +87,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
+    setMemorySelection(list.intake?.selectedMemories||{})
     setIndex(list);select(goal?.id||"")
     await refresh(tab,goal?.id||"")
   }
@@ -99,6 +102,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   function act(cmd:string,question:string){
     if(!window.confirm(question))return
     run(async()=>{await command(cmd);write("");await refresh();say("已记录，状态已刷新。")})
+  }
+  function chooseMemory(seat:string,digest:string){
+    setMemorySelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
+    setPlan(undefined)
   }
   function configure(action:string,args:Record<string,unknown>,message:string){
     if(confirm(message))run(async()=>{await api(action,{revision:pool.revision,...args});await refresh();say("资源配置已更新。")})
@@ -250,15 +257,30 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <h3>交给 Muse 规划</h3>
         {!intake?<p>宿主未设置新目标入口。请在启动控制服务时指定手机派活策略。</p>:<>
           <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
+          <details><summary>席位记忆 · 已选 {Object.keys(memorySelection).length}</summary>
+            <p>仅显示当前频道的已保存记忆。选中后才会作为本次目标上下文；不选则不注入。</p>
+            {!intake.memoryChoices.length&&<p>此频道暂无可选记忆。完成目标最终验收后，可在成果中保存步骤为席位记忆。</p>}
+            {Array.from(new Set(intake.memoryChoices.map(memory=>memory.seat))).map(seat=>{
+              const choices=intake.memoryChoices.filter(memory=>memory.seat===seat)
+              return <details key={seat}><summary>{seatName(seat)} · {memorySelection[seat]?"已选择":"未选择"}</summary>
+                <label className="gc-memory-choice"><input type="radio" name={"memory-"+seat} checked={!memorySelection[seat]} onChange={()=>chooseMemory(seat,"")}/><span>本次不复用</span></label>
+                {choices.map(choice=><label className="gc-memory-choice" key={choice.sha256}>
+                  <input type="radio" name={"memory-"+seat} checked={memorySelection[seat]===choice.sha256} onChange={()=>chooseMemory(seat,choice.sha256)}/>
+                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
+                </label>)}
+              </details>
+            })}
+            {intake.memoriesTruncated&&<p role="status">记忆列表已截断，只能选择当前列出的内容；当前策略已选记忆仍保留。</p>}
+          </details>
           <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
           {intake.slots?.map(slot=><label key={slot}>{slot}<input type="file" accept=".md,.txt" onChange={e=>{setPlan(undefined);upload({...uploads,[slot]:e.target.files?.[0]})}}/></label>)}
           <button className="primary" disabled={!original.trim()} onClick={()=>run(async()=>{
             const texts:Record<string,string>={}
             for(const slot of intake.slots||[]){const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。");texts[slot]=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())}
             packet.current=intake.slots?JSON.stringify({originalInput:original,files:texts}):original
-            setPlan(await api("plan",{text:packet.current}))
+            setPlan(await api("plan",{text:packet.current,memories:memorySelection}))
           })}>生成计划提案</button>
-          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
+          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
         </>}</section>}
     </fieldset>}
     {busy&&<p role="status">正在核对主机回执…</p>}

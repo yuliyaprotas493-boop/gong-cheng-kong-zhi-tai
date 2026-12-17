@@ -57,6 +57,7 @@ class Intake(unittest.TestCase):
         sha = hashlib.sha256(memory).hexdigest()
         path = seat_files.memory_path(cfg,"work","bing.1",sha)
         path.write_bytes(memory)
+        path.chmod(0o600)
         policy = dict(source="mobile", config=str(config), channel="work",
                       authorization=self.envelope, memories={"bing.1":sha})
         source = self.root / "request.json"

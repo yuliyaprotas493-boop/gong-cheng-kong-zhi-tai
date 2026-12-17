@@ -147,6 +147,29 @@ class MobileTests(unittest.TestCase):
         policy = dict(channel="work",memories={"bing.1":sha})
         recalled = seat_files.recall(cfg,policy)
         self.assertEqual(recalled,{"bing.1/MEMORY.md":"reply"})
+        listed = seat_files.list_memories(cfg,"work",policy["memories"])
+        self.assertEqual(len(listed["items"]),1)
+        self.assertEqual(listed["items"][0]["seat"],"bing.1")
+        self.assertEqual(listed["items"][0]["sha256"],sha)
+        self.assertEqual(listed["items"][0]["preview"],"reply")
+        self.assertFalse(seat_files.list_memories(cfg,"elsewhere")["items"])
+        for index in range(13):
+            content = f"memory {index}".encode()
+            memory_digest = hashlib.sha256(content).hexdigest()
+            path = seat_files.memory_path(cfg,"work","bing.1",memory_digest)
+            path.write_bytes(content)
+            path.chmod(0o600)
+        unsafe_content = b"insecure permissions"
+        unsafe_digest = hashlib.sha256(unsafe_content).hexdigest()
+        unsafe_path = seat_files.memory_path(cfg,"work","bing.2",unsafe_digest)
+        unsafe_path.write_bytes(unsafe_content)
+        unsafe_path.chmod(0o644)
+        limited = seat_files.list_memories(cfg,"work")
+        self.assertEqual(len(limited["items"]),12)
+        self.assertTrue(limited["truncated"])
+        self.assertNotIn(unsafe_digest,{item["sha256"] for item in limited["items"]})
+        with self.assertRaises(ValueError):
+            seat_files.list_memories(cfg,"work",{"bing.2":unsafe_digest})
         for change in (dict(channel="elsewhere"),dict(memories={"bing.2":sha})):
             with self.assertRaises(FileNotFoundError):
                 seat_files.recall(cfg,dict(policy,**change))
