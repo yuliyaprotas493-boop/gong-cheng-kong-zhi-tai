@@ -1,6 +1,9 @@
 import http.client
+import hashlib
+import hmac
 import json
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -101,6 +104,70 @@ class Plans(unittest.TestCase):
         self.assertEqual(context["bing.1/MEMORY.md"],selected.decode())
         self.assertNotIn(configured.decode(),json.dumps(context))
         self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
+
+    def test_github_issue_webhook_is_signed_idempotent_and_reviewable(self):
+        config=self.root/"web.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        now=time.time()
+        authorization=dict(self.envelope)
+        authorization.pop("originalInput")
+        authorization["expiresAt"]=now+3600
+        policy=dict(version=1,source="github",eventKind="issue",acceptNewIssues=True,
+                    repository="org/repo",config=str(config.resolve()),channel="work",
+                    authorization=authorization,proposalTtlSeconds=900)
+        policy_path=self.root/"github-issues.json"
+        policy_path.write_text(json.dumps(policy))
+        policy_path.chmod(0o600)
+        checked=web.load_github_issue_policy(policy_path,config)
+        for invalid_version in (True,1.0,"1"):
+            policy_path.write_text(json.dumps(dict(policy,version=invalid_version)))
+            with self.assertRaises(ValueError):
+                web.load_github_issue_policy(policy_path,config)
+        policy_path.write_text(json.dumps(policy))
+        checked=web.load_github_issue_policy(policy_path,config)
+        secret="g"*64
+        server=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        server.github_issue_policy=checked
+        server.github_event_secret=secret
+        server.github_issue_queue=web.github_issue_queue.initialize(self.root/"github-queue")
+        server.config=config
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def signed(issue):
+            event=dict(repository=dict(full_name="org/repo"),issue=issue,action="opened")
+            raw=json.dumps(event).encode()
+            signature="sha256="+hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
+            return raw,signature
+
+        def send(raw,signature,event_name="issues"):
+            conn=http.client.HTTPConnection(*server.server_address,timeout=10)
+            try:
+                conn.request("POST","/hooks/github/issues",raw,{"Content-Type":"application/json",
+                    "X-Hub-Signature-256":signature,"X-GitHub-Event":event_name})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,now=now,**kwargs)
+        issue=dict(id=73,number=12,title="Fix reports",body="Keep the output readable.")
+        raw,signature=signed(issue)
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertEqual(send(raw,signature),(202,{"accepted":True}))
+            self.assertEqual(send(raw,signature),(202,{"accepted":True}))
+            self.assertEqual(send(raw,"sha256="+"0"*64)[0],403)
+            self.assertEqual(send(raw,signature,"issue_comment")[0],403)
+            self.assertTrue(web.github_issue_queue.process_one(server.github_issue_queue,checked,secret,now=now))
+            self.assertEqual(send(raw,signature),(202,{"accepted":True}))
+            self.assertEqual(len(self.clients),1)
+        items=web.dispatch(config,None,{"action":"proposals"})["items"]
+        self.assertEqual(len(items),1)
+        self.assertEqual(items[0]["source"],"GitHub issue #12")
+        self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_verified_pending_plan(self):
         config=self.root/"goals.json"
