@@ -9,6 +9,7 @@ type Result={step:string;output:string;sha256:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
 type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
 type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
+type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
@@ -55,6 +56,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [issueQueueError,setIssueQueueError]=useState("")
   const [issueQueueLoading,setIssueQueueLoading]=useState(false)
   const [preview,setPreview]=useState<ArtifactPreview>()
+  const [worktree,setWorktree]=useState<Worktree>()
   const key=useRef("")
   const pending=useRef(false)
   const packet=useRef("")
@@ -76,7 +78,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -85,7 +87,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const d:Detail=await api("detail",{},goal)
     show(d)
     if(tab==="成果"){
-      setResult(await command("results",goal))
+      const delivered=await command("results",goal)
+      setResult(delivered)
+      setWorktree(delivered.deliveryId?await api("worktree",{delivery:delivered.deliveryId,operation:"list"},goal):undefined)
       setFiles((await command("files",goal)).files)
     }
     if(tab==="终端")display(await command("terminal",goal))
@@ -122,6 +126,30 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   function act(cmd:string,question:string){
     if(!window.confirm(question))return
     run(async()=>{await command(cmd);write("");await refresh();say("已记录，状态已刷新。")})
+  }
+  function worktreeAction(operation:"create"|"remove"){
+    if(!result?.deliveryId)return
+    const question=operation==="create"
+      ?"为当前已独审交付创建独立 Git 工作树？只应用已审核补丁，不会运行项目代码、测试或发布。"
+      :worktree?.canRemove&&!worktree.candidateIntact
+        ?"工作树已安全移除，服务已核验私有仓库状态。确认回收剩余隔离记录？"
+        :"请先关闭正在写入该路径的编辑器或工具。确认回收此隔离工作树？服务会重新核验；检测到额外改动时将保留目录并拒绝回收。"
+    if(!confirm(question))return
+    run(async()=>{
+      try{
+        const updated:Worktree=await api("worktree",{delivery:result.deliveryId,operation})
+        setWorktree(updated)
+        say(operation==="create"?"隔离工作树已创建。":"隔离工作树已安全回收。")
+      }catch(e){
+        try{
+          const latest:Worktree=await api("worktree",{delivery:result.deliveryId,operation:"list"})
+          setWorktree(latest)
+          if(!latest.exists){say("工作树已不存在，状态已重新核对。");return}
+          if(!latest.candidateIntact&&!latest.canRemove){fail("状态不完整或发现额外改动；工作树已保留并禁用回收，请在可信主机人工核对。");return}
+        }catch{/* Preserve the original operation error when status cannot be refreshed. */}
+        throw e
+      }
+    })
   }
   function chooseMemory(seat:string,digest:string){
     setMemorySelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
@@ -246,6 +274,18 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             <button className="primary" disabled={!reason.trim()} onClick={()=>act("accept "+result.token+" "+reason.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
           </>}
         </section>
+        {d.engineering&&result.deliveryId&&<section aria-labelledby="gc-worktree-title">
+          <h3 id="gc-worktree-title">隔离 Git 工作树</h3>
+          <p>按任务和已独审交付建立独立工作树，只应用已核验补丁；不会自动运行项目代码或测试，也不会提交、推送或发布。</p>
+          {worktree?.exists?<>
+            <p role="status">{worktree.state||"工作树状态待核对"}</p>
+            <p>分支 <code>{worktree.branch}</code></p>
+            <p>路径 <code>{worktree.path}</code></p>
+            {worktree.candidateIntact||worktree.canRemove
+              ?<button onClick={()=>worktreeAction("remove")}>{worktree.candidateIntact?"安全回收工作树":"完成安全回收"}</button>
+              :<p>状态不完整或检测到额外内容；为保留数据，已禁用回收。</p>}
+          </>:<><p>此交付尚无隔离工作树。</p><button className="primary" onClick={()=>worktreeAction("create")}>为此交付创建工作树</button></>}
+        </section>}
         <section><h3>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
           {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button onClick={()=>run(()=>download(f))}>校验并下载</button>
             {/\.(png|jpe?g|pdf|md|txt)$/i.test(f.name)&&<button onClick={()=>run(()=>download(f,true))}>校验并预览</button>}</article>)}
