@@ -1,5 +1,7 @@
 import hashlib
+import hmac
 import json
+import time
 import unittest
 import goal_intake as intake
 import goal_runner as runner
@@ -110,3 +112,45 @@ class Intake(unittest.TestCase):
                          for method,params in client.calls if method=="session/prompt"]
         self.assertEqual(agent_prompts[-1]["goal"]["contextFiles"][slot],"private")
         self.assertNotIn("private",json.dumps(store.export_console()))
+
+    def test_signed_new_github_issues_make_bounded_idempotent_proposals(self):
+        config = self.root / "web.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        now = time.time()
+        authorization = dict(self.envelope)
+        authorization.pop("originalInput")
+        authorization["expiresAt"] = now + 3600
+        policy = dict(source="github",eventKind="issue",acceptNewIssues=True,repository="org/repo",
+                      config=str(config),channel="work",authorization=authorization,proposalTtlSeconds=900)
+        path = self.root / "github-issues.json"
+        path.write_text(json.dumps(policy))
+        secret = "test-webhook-secret"
+
+        def send(issue):
+            event = dict(repository=dict(full_name="org/repo"),issue=issue,action="opened")
+            raw = json.dumps(event).encode()
+            signature = "sha256=" + hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
+            return intake.process(path,"plan",raw.decode(),factory=self.factory,now=now,
+                                  event_secret=secret,event_signature=signature,event_name="issues")
+
+        issue = dict(id=73,number=12,title="Fix reports",body="Keep the output readable.")
+        proposal = send(issue)
+        self.assertEqual(proposal["state"],"proposal_ready")
+        self.assertEqual(send(issue),proposal)
+        self.assertEqual(len(self.clients),1)
+        self.assertEqual(fixture.ChannelTasks(self.db).list_tasks(),[])
+        prompt = [json.loads(params["prompt"][0]["text"]) for client in self.clients
+                  for method,params in client.calls if method=="session/prompt"][0]
+        envelope = prompt["authorization"]
+        self.assertEqual(envelope["objective"],"Review GitHub issue #12")
+        self.assertEqual(envelope["authorizationRef"],"github-issue-12")
+        self.assertEqual(envelope["expiresAt"],now+900)
+        self.assertIn("untrusted external request text",envelope["originalInput"])
+        self.assertIn("Keep the output readable.",envelope["originalInput"])
+        self.assertEqual(envelope["boundaries"],authorization["boundaries"])
+
+        with self.assertRaises(fixture.BlockedError):
+            send(dict(issue,body="changed after first delivery"))
+        other = send(dict(id=74,number=13,title="Add report export",body="Use a safe text format."))
+        self.assertEqual(other["state"],"proposal_ready")
+        self.assertEqual(len(self.clients),2)

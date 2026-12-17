@@ -3,7 +3,7 @@ import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import "./goalControls.css"
 
-type Plan={state:string;title:string;digest:string;revision:number;steps:{label:string;text:string;dependencies:number}[]}
+type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
 type Attachment={name:string;sha256:string;step:string}
 type Result={step:string;output:string;sha256:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
@@ -23,7 +23,7 @@ const intakeFileAccept="text/*,"+intakeFileExtensions.map(ext=>"."+ext).join(","
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
 function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
   if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
-  return <section><h3>{plan.title}</h3>{plan.steps.map((s,i)=><p key={i}>{i+1}. {s.label} · {s.dependencies} 项依赖<br/>{s.text}</p>)}
+  return <section><h3>{plan.title}</h3>{plan.source&&<p>{plan.source}</p>}{plan.steps.map((s,i)=><p key={i}>{i+1}. {s.label} · {s.dependencies} 项依赖<br/>{s.text}</p>)}
     <button className="primary" onClick={apply}>确认并启用此计划</button></section>
 }
 
