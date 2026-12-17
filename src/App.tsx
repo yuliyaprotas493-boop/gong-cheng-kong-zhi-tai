@@ -8084,7 +8084,7 @@ function EvolutionSection({ snap }: { snap: Snapshot }) {
   const rules = snap.infra.rules;
   if (evo.scores.length === 0 && evo.recent.length === 0 && rules.length === 0)
     return null;
-  const kinds=[...new Set(evo.recent.map(r=>r.kind))];const sums=kinds.map(k=>({k,total:evo.recent.filter(r=>r.kind===k).reduce((a,r)=>a+r.points,0)}));const max=Math.max(1,...sums.map(x=>Math.abs(x.total)));
+  const kinds=[...new Set<string>(evo.recent.map(r=>r.kind))];const sums=kinds.map(k=>({k,total:evo.recent.filter(r=>r.kind===k).reduce((a,r)=>a+r.points,0)}));const max=Math.max(1,...sums.map(x=>Math.abs(x.total)));
   return (
     <section aria-label="进化账本" className="grp compact-ledger">
       <h3 className="sec-title">进化账本</h3>
@@ -10608,7 +10608,7 @@ function SearchPanel({ onJump }: { onJump: (hit: SearchHitItem) => void }) {
           {(searchQ.data?.total ?? 0) > hits.length ? `，先看最近 ${hits.length} 条` : ""}
         </p>
       )}
-      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
+      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set<SearchHitItem["kind"]>(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
       {!submitted && <p className="wx3-empty">搜索聊天、任务、人员记录和文件名</p>}
       <div className="grp grp-divide px-3">
         {hits.filter(h=>kind==="all"||h.kind===kind).map((hit, i) => (
@@ -13842,7 +13842,7 @@ function TaskDag({
     for (const d of t.dependsOn) if (byId.has(d)) keep.add(d);
   const nodes = snap.tasks.filter((t) => keep.has(t.id));
   const depths=new Map<string,number>(); const incoming=new Map<string,number>(); const downstream=new Map<string,string[]>();
-  for(const t of nodes){const deps=Array.from(new Set(t.dependsOn.filter(d=>keep.has(d))));incoming.set(t.id,deps.length);depths.set(t.id,0);for(const d of deps)downstream.set(d,[...(downstream.get(d)||[]),t.id]);}
+  for(const t of nodes){const deps=Array.from(new Set<string>(t.dependsOn.filter(d=>keep.has(d))));incoming.set(t.id,deps.length);depths.set(t.id,0);for(const d of deps)downstream.set(d,[...(downstream.get(d)||[]),t.id]);}
   const ready=nodes.filter(t=>incoming.get(t.id)===0).map(t=>t.id);
   for(let i=0;i<ready.length;i++){const id=ready[i];for(const child of downstream.get(id)||[]){depths.set(child,Math.max(depths.get(child)||0,(depths.get(id)||0)+1));const left=(incoming.get(child)||0)-1;incoming.set(child,left);if(left===0)ready.push(child);}}
   const unplaced=nodes.filter(t=>(incoming.get(t.id)||0)>0);const lastDepth=Math.max(0,...ready.map(id=>depths.get(id)||0))+1;
@@ -16145,7 +16145,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
           </ul>
         </div>
       )}
-      <BottomSheet open={!!pending} title="核对审批决定" onClose={()=>{if(!decide.isPending)setPending(null)}}>{pending&&<div className="space-y-3"><DetailLine label="审批人" value={pending.approver}/><DetailLine label="操作" value={pending.kind}/><p className="whitespace-pre-wrap break-words">{hookCards.find(c=>c.id===pending.cardId)?.summary||"原申请已变化"}</p>{hookCards.find(c=>c.id===pending.cardId)?.detail&&<pre className="whitespace-pre-wrap break-all text-sm">{hookCards.find(c=>c.id===pending.cardId)?.detail}</pre>}{hookCards.find(c=>c.id===pending.cardId)?.plan&&<MarkdownText text={hookCards.find(c=>c.id===pending.cardId)!.plan}/>} {pending.message&&<p>{pending.message}</p>}{Object.entries(pending.answers||{}).map(([q,v])=><div key={q}><p>{q}</p><p className="text-sm">{v.selected.join("、")} {v.custom}</p></div>)}<button type="button" className={primaryBtn} disabled={decide.isPending||!hookCards.some(c=>c.id===pending.cardId&&(!c.partial||!["allow","approve_plan","answer"].includes(pending.kind)))} onClick={()=>{const args=pending;setPending(null);decide.mutate(args)}}>确认审批</button></div>}</BottomSheet>
+      <BottomSheet open={!!pending} title="核对审批决定" onClose={()=>{if(!decide.isPending)setPending(null)}}>{pending&&<div className="space-y-3"><DetailLine label="审批人" value={pending.approver}/><DetailLine label="操作" value={pending.kind}/><p className="whitespace-pre-wrap break-words">{hookCards.find(c=>c.id===pending.cardId)?.summary||"原申请已变化"}</p>{hookCards.find(c=>c.id===pending.cardId)?.detail&&<pre className="whitespace-pre-wrap break-all text-sm">{hookCards.find(c=>c.id===pending.cardId)?.detail}</pre>}{hookCards.find(c=>c.id===pending.cardId)?.plan&&<MarkdownText text={hookCards.find(c=>c.id===pending.cardId)!.plan}/>} {pending.message&&<p>{pending.message}</p>}{Object.entries<{selected:string[];custom:string}>(pending.answers||{}).map(([q,v])=><div key={q}><p>{q}</p><p className="text-sm">{v.selected.join("、")} {v.custom}</p></div>)}<button type="button" className={primaryBtn} disabled={decide.isPending||!hookCards.some(c=>c.id===pending.cardId&&(!c.partial||!["allow","approve_plan","answer"].includes(pending.kind)))} onClick={()=>{const args=pending;setPending(null);decide.mutate(args)}}>确认审批</button></div>}</BottomSheet>
     </section>
   );
 }
@@ -17398,7 +17398,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
   const [dayFilter,setDayFilter]=useState(initialDay);
   const rowDay=(ts:string)=>{const d=new Date(ts);return ts&&Number.isFinite(d.getTime())?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`:"未知日期"};
   const baseRows=live.rows.map((r,i)=>({r,i})).filter(({r})=>(channel==="all"||r.channel===channel)&&(whoFilter==="all"||(r.who||"unknown")===whoFilter));
-  const days=Array.from(new Set(baseRows.map(({r})=>rowDay(r.ts)))).sort().map(day=>({day,sum:baseRows.filter(({r})=>rowDay(r.ts)===day).reduce((v,{r})=>v+r.usd,0)}));
+  const days=Array.from(new Set<string>(baseRows.map(({r})=>rowDay(r.ts)))).sort().map(day=>({day,sum:baseRows.filter(({r})=>rowDay(r.ts)===day).reduce((v,{r})=>v+r.usd,0)}));
   const filteredRows=baseRows.filter(({r})=>!dayFilter||rowDay(r.ts)===dayFilter);
   const aa = live.amountAccount;
   return (
@@ -17441,7 +17441,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
         账本在 work/cost-ledger.jsonl，每行一笔真账（时间/队员/模型/渠道/金额/任务）。今后队列和适配器每次调用都 append 一行；订阅和免费记额度消耗，不硬折成钱；分不清归属进 unknown，不摊派。记错了记一笔负数冲正，不改历史。
       </p>
-      <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
+      <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set<string>(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set<string>(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
       {days.length>0&&<div className="mt-3 space-y-2"><div className="flex justify-between gap-2 text-sm"><b>按日净额</b><button onClick={()=>setDayFilter("")} className="text-[var(--accent)] min-h-[44px]">{dayFilter?"清除日期筛选":"全部日期"}</button></div><div className="flex overflow-x-auto gap-2 pb-2">{days.map(d=><button key={d.day} aria-pressed={dayFilter===d.day} onClick={()=>setDayFilter(dayFilter===d.day?"":d.day)} className="flex min-w-[66px] flex-col items-center justify-end gap-1 rounded-lg border p-1" style={{borderColor:dayFilter===d.day?"var(--accent)":"var(--border)"}}><span className="text-xs tabular-nums">${d.sum.toFixed(2)}</span><span className="flex h-16 w-5 items-end rounded-sm bg-[var(--surface-alt)]"><span className="block w-full rounded-sm" style={{height:`${Math.abs(d.sum)/Math.max(.01,...days.map(x=>Math.abs(x.sum)))*100}%`,background:d.sum<0?"var(--red)":"var(--accent)"}}/></span><span className="text-xs">{d.day==="未知日期"?d.day:d.day.slice(5)}</span></button>)}</div><p className="text-xs text-[var(--dim)]">仅显示有记录的日期，负数为净冲正，未记录日期不补零。</p></div>}
       {dayFilter&&<p className="wx3-meta">日期：{dayFilter} <button type="button" className="min-h-[44px] underline" onClick={()=>setDayFilter("")}>清除日期</button></p>}<p className="mt-3 text-sm text-[var(--dim)]">当前筛选的账本金额（不含未折算的额度）</p><div className="text-2xl font-semibold tabular-nums">{filteredRows.length?`$${filteredRows.reduce((v,{r})=>v+r.usd,0).toFixed(2)}`:"暂无匹配记录"}</div>
       <div className="grp-divide mt-2">{[...filteredRows].reverse().map(({r,i})=><button key={i} onClick={()=>setSelectedRow(r)} className="flex min-h-[52px] w-full items-center gap-2 py-2 text-left"><span className="min-w-0 flex-1"><b className="block break-words">{r.who||"归属不明"}</b><span className="text-sm text-[var(--dim)]">{r.model||"未记录模型"} · {r.channel||"未记录渠道"} · {r.ts?listTimeLabel(r.ts):"未知时间"}</span></span><span className="tabular-nums">${r.usd.toFixed(2)} ›</span></button>)}</div>

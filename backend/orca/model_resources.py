@@ -350,7 +350,7 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None, before_prompt=None):
+              temporary=None, capacity=None, before_prompt=None, worker_id=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -393,6 +393,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
         rec["state"] = "resource_waiting"
         if temporary is not None:
             rec["temporary"] = temporary
+        if worker_id:
+            rec["departmentWorker"] = worker_id
+            rec["department"] = org.SEATS[seat][0]
         rec.pop("waitingReason", None)
         atomic_json(receipt_path, rec)
         slot = agent_capacity(root, temporary["agent"], capacity) if temporary is not None else contextlib.nullcontext(True)
@@ -442,7 +445,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         prompt_started = False
                         try:
                             key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
-                                            effort=effort, enabled=factory is open_client and source["adapter"] != "codex", temporary=temporary)
+                                            effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
                             with connect(source, factory, key=key) as (client, cwd):
                                 session = BoundSession(client, cwd).open()
                                 level = session.bind(binding, policy, effort)

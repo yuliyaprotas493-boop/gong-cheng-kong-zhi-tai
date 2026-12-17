@@ -27,8 +27,7 @@ def build_channels(quota, stale_reason=None):
     channels = []
     for c in bots_map.CHANNEL_LEDGER:
         # Static descriptions are historical metadata, never a current login test.
-        action = {k: str(v).replace("席位换绑由 bot_quota 自动", "备用来源需核对执行回执")
-                  for k, v in c.get("action", {}).items()}
+        action = dict(c.get("action", {}))
         channels.append({"provider": c["provider"], "label": c["label"],
                          "channelType": c["channelType"], "connector": c.get("connector"),
                          "channelTypeLabel": bots_map.CHANNEL_TYPE_LABELS.get(c["channelType"]),
