@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/goal-chain-verification.yml'
       - 'scripts/verify-goal-chain.sh'
+      - 'scripts/check-institution.mjs'
+      - 'scripts/test-check-institution.mjs'
       - 'src/**'
       - 'backend/**'
       - 'package.json'
@@ -27,5 +29,7 @@ jobs:
           node-version: '22'
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
+      - name: Test isolated institution checker
+        run: npm run test:institution-check
       - name: Verify actual repository chain
         run: bash scripts/verify-goal-chain.sh

@@ -22,7 +22,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "vite --host",
     "preview": "vite preview --host",
-    "check:arch": "node scripts/check-arch.mjs"
+    "check:arch": "node scripts/check-arch.mjs",
+    "check:institution": "node scripts/check-institution.mjs",
+    "test:institution-check": "node --test scripts/test-check-institution.mjs"
   },
   "type": "module",
   "version": "1.0.0"
