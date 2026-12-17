@@ -370,6 +370,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 or record.get("scope") != goal_planner.tt.scope_of(data)
                 or goal_planner.existing_goal(store, request_id)
                 or not goal_planner.current(store, record)
+                or record.get("reviewDisposition", "pending") not in ("pending", "dismissed")
                 or not isinstance(record.get("envelope"), dict)
                 or type(record["envelope"].get("expiresAt")) not in (int, float)
                 or record["envelope"]["expiresAt"] <= now):
@@ -386,21 +387,57 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         limit = 16384
         return {"text": raw[:limit].decode("utf-8", "ignore"),
                 "bytes": len(raw), "truncated": len(raw) > limit}
+    if action in ("proposal_dismiss", "proposal_restore"):
+        if set(body) != {"action", "request", "digest"}:
+            raise ValueError("invalid proposal review request")
+        request_id, expected_digest = body["request"], body["digest"]
+        if (not isinstance(request_id, str) or not request_id or len(request_id) > 128
+                or not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)):
+            raise ValueError("invalid proposal review identity")
+        with goal_planner.mr.lock(goal_planner.tt.task_lock(db, "planning:" + request_id)):
+            store = mobile.ChannelTasks(db)
+            record = store._data.get("goalPlanning", {}).get(request_id)
+            now = mobile.time.time()
+            if (not isinstance(record, dict)
+                    or record.get("scope") != goal_planner.tt.scope_of(data)
+                    or goal_planner.existing_goal(store, request_id)
+                    or not goal_planner.current(store, record)
+                    or not isinstance(record.get("envelope"), dict)
+                    or type(record["envelope"].get("expiresAt")) not in (int, float)
+                    or record["envelope"]["expiresAt"] <= now):
+                raise ValueError("proposal is unavailable for review")
+            result = goal_planner.proposal(data, record)
+            if result.get("state") != "proposal_ready" or result.get("proposalDigest") != expected_digest:
+                raise ValueError("proposal changed; refresh before review")
+            disposition = record.get("reviewDisposition", "pending")
+            expected_state, next_state = (("pending", "dismissed") if action == "proposal_dismiss"
+                                          else ("dismissed", "pending"))
+            if disposition != expected_state:
+                raise ValueError("proposal review state changed")
+            record["reviewDisposition"] = next_state
+            store.save()
+        return {"state": next_state}
     if action == "proposals":
         store = mobile.ChannelTasks(db)
         items = []
+        dismissed = []
         for rid, record in store._data.get("goalPlanning", {}).items():
             if (record["scope"] != goal_planner.tt.scope_of(data)
                     or goal_planner.existing_goal(store, rid)
                     or not goal_planner.current(store, record)
                     or record["envelope"]["expiresAt"] <= mobile.time.time()):
                 continue
+            disposition = record.get("reviewDisposition", "pending")
+            if disposition not in ("pending", "dismissed"):
+                continue
             proposal = goal_planner.proposal(data,record)
             if proposal["state"] == "proposal_ready":
                 contract = proposal["contract"]
-                items.append(dict(**plan_view(proposal),request=rid,subscription=contract.get("allowSubscription",False),
-                                  limit=contract["maxDispatches"],bounds=contract["boundaries"],acceptance=contract["acceptance"]))
-        return {"items":items}
+                item = dict(**plan_view(proposal),request=rid,reviewDisposition=disposition,
+                            subscription=contract.get("allowSubscription",False),
+                            limit=contract["maxDispatches"],bounds=contract["boundaries"],acceptance=contract["acceptance"])
+                (items if disposition == "pending" else dismissed).append(item)
+        return {"items":items,"dismissed":dismissed}
     if action == "enroll":
         if not any(p["request"]==body["request"] and p["digest"]==body["digest"]
                    for p in dispatch(path,policy,{"action":"proposals"})["items"]):

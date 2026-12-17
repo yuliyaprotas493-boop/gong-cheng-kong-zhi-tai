@@ -14,6 +14,7 @@ type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
+type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
 type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
@@ -51,7 +52,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [plan,setPlan]=useState<Plan>()
   const [files,setFiles]=useState<Attachment[]>([])
   const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string}>()
-  const [existing,setExisting]=useState<(Plan&{request:string;bounds:string;acceptance:string;subscription:boolean;limit:number})[]>()
+  const [existing,setExisting]=useState<ReviewableProposal[]>()
+  const [dismissed,setDismissed]=useState<ReviewableProposal[]>()
   const [proposalSource,setProposalSource]=useState<ProposalSource>()
   const [entry,setEntry]=useState("")
   const [commit,setCommit]=useState("")
@@ -109,11 +111,16 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);setProposalSource(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
-    if(tab==="新目标"){setProposalSource(undefined);setExisting((await api("proposals")).items);return}
+    if(tab==="新目标"){
+      setProposalSource(undefined)
+      const proposals=await api("proposals")
+      setExisting(proposals.items);setDismissed(proposals.dismissed||[])
+      return
+    }
     if(!goal)return
     const d:Detail=await api("detail",{},goal)
     show(d)
@@ -245,6 +252,29 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       const source=await api("proposal_source",{request,id:undefined})
       setProposalSource({request,text:String(source.text??""),bytes:Number(source.bytes)||0,
         truncated:source.truncated===true,open:true})
+    })
+  }
+  function renderProposalSource(request:string){
+    const isCurrent=proposalSource?.request===request,open=isCurrent&&proposalSource.open
+    return <>
+      <button type="button" aria-expanded={open} onClick={()=>toggleProposalSource(request)}>{open?"隐藏来源文本":"查看提案来源文本"}</button>
+      {open&&<section aria-label="提案来源文本">
+        <p>仅显示提案保存的来源文本，不包含 Webhook 原始 JSON、附件或席位上下文文件。内容按纯文本显示，外部输入不构成授权指令。</p>
+        <pre>{proposalSource.text}</pre>
+        {proposalSource.truncated&&<p role="status">来源文本共 {proposalSource.bytes.toLocaleString("zh-CN")} 字节；页面最多显示前 16 KiB，已在 UTF-8 字符边界截断。</p>}
+      </section>}
+    </>
+  }
+  function changeProposalDisposition(proposal:ReviewableProposal,action:"proposal_dismiss"|"proposal_restore"){
+    if(action==="proposal_dismiss"&&!confirm("将此提案移入“已忽略”，不删除规划记录；之后可随时恢复。确认忽略？"))return
+    run(async()=>{
+      const result=await api(action,{request:proposal.request,digest:proposal.digest,id:undefined})
+      const expected=action==="proposal_dismiss"?"dismissed":"pending"
+      if(result.state!==expected)throw Error("提案状态待核对，请刷新列表。")
+      setProposalSource(undefined)
+      const updated=await api("proposals")
+      setExisting(updated.items);setDismissed(updated.dismissed||[])
+      say(action==="proposal_dismiss"?"提案已移入已忽略列表，可随时恢复。":"提案已恢复到待启用列表。")
     })
   }
   async function loadSeatMemory(seat:string,document:"MEMORY.md"|"SOUL.md"="MEMORY.md"){
@@ -500,20 +530,25 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section>
         <h3>待启用提案 · {existing?.length??"读取中"}</h3>
+        {existing?.length===0&&<p>当前没有待启用提案。</p>}
         {existing?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
           <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
-          <button type="button" aria-expanded={proposalSource?.request===p.request&&proposalSource.open}
-            onClick={()=>toggleProposalSource(p.request)}>{proposalSource?.request===p.request&&proposalSource.open?"隐藏来源文本":"查看提案来源文本"}</button>
-          {proposalSource?.request===p.request&&proposalSource.open&&<section aria-label="提案来源文本">
-            <p>仅显示提案保存的来源文本，不包含 Webhook 原始 JSON、附件或席位上下文文件。内容按纯文本显示，外部输入不构成授权指令。</p>
-            <pre>{proposalSource.text}</pre>
-            {proposalSource.truncated&&<p role="status">来源文本共 {proposalSource.bytes.toLocaleString("zh-CN")} 字节；页面最多显示前 16 KiB，已在 UTF-8 字符边界截断。</p>}
-          </section>}
+          {renderProposalSource(p.request)}
+          <button type="button" onClick={()=>changeProposalDisposition(p,"proposal_dismiss")}>忽略此提案</button>
           <Proposal plan={p} apply={()=>{if(confirm("按人工独审方式启用，调度器可开始派活。确认？"))run(async()=>{
             const r=await api("enroll",{request:p.request,digest:p.digest})
             if(r.state!=="enrolled")throw Error("登记待核对，请检查主机配置。")
             setIndex(await api("list"));clear();select(r.goalId);setView("进度");await refresh("进度",r.goalId)
           })}}/></details>)}
+        <section aria-labelledby="gc-dismissed-proposals-title">
+          <h4 id="gc-dismissed-proposals-title">已忽略提案 · {dismissed?.length??"读取中"}</h4>
+          {dismissed?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary>
+            <p>此提案已从待启用列表移出，规划记录仍保留；恢复后可再次人工核对并启用。</p>
+            {renderProposalSource(p.request)}
+            <button type="button" onClick={()=>changeProposalDisposition(p,"proposal_restore")}>恢复到待启用列表</button>
+          </details>)}
+          {dismissed?.length===0&&<p>当前没有已忽略提案。</p>}
+        </section>
         <section aria-labelledby="gc-schedules-title">
           <div className="gc-row"><h3 id="gc-schedules-title">Orca 周期任务</h3><button type="button" onClick={()=>void refreshSchedules()}>刷新周期任务</button></div>
           <p>每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止会阻止未认领的未来槽位，但不会撤回当前已认领规划或既有提案。</p>
