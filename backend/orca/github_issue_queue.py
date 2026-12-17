@@ -186,6 +186,11 @@ def _identity(policy, raw):
         if type(object_id) is not int or object_id < 1:
             raise ValueError("invalid check-run identity")
         identity = policy["repository"] + "\0check_run\0" + str(object_id)
+    elif "comment" in event and "issue" in event and "pull_request" not in event:
+        object_id = event["comment"].get("id")
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid issue-comment identity")
+        identity = policy["repository"] + "\0issue_comment\0" + str(object_id)
     elif "review" in event or "comment" in event:
         kind = "pull_request_review" if "review" in event else "pull_request_review_comment"
         obj = event["review"] if "review" in event else event["comment"]

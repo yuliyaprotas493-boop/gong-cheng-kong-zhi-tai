@@ -188,6 +188,54 @@ class SignedEvents(unittest.TestCase):
                 (policy, "issues", dict(event, issue=dict(issue, id=True)))):
             bad_raw = json.dumps(bad_event).encode()
             bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+        with self.assertRaises(ValueError):
+            issue_event.verify(bad_policy, bad_raw, secret=secret,
+                               signature=bad_signature, event_name=bad_name)
+
+    def test_github_issue_comments_require_opt_in_and_allowlisted_issue_author(self):
+        now = 1_800_000_000.0
+        policy = dict(source="github", repository="org/repo", eventKind="issue",
+                      acceptNewIssues=True, acceptIssueComments=True, issueCommenterIds=[19, 27])
+        issue = dict(id=73, number=12, title="Fix reports", body="Keep output readable.")
+        comment = dict(id=81, body="Please improve the report table.", user=dict(id=19),
+                       created_at="2027-01-15T08:00:00Z")
+        event = dict(repository=dict(full_name="org/repo"), action="created", issue=issue, comment=comment)
+        raw = json.dumps(event).encode()
+        secret = "issue-comment-webhook-secret"
+        signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret,
+                         signature=signature, event_name="issue_comment", now=now)), event)
+
+        for changed_policy in (
+                dict(policy, acceptIssueComments=False),
+                dict(policy, issueCommenterIds=[]),
+                dict(policy, issueCommenterIds=[19, 19]),
+                dict(policy, issueCommenterIds=[True]),
+                dict(policy, issueCommenterIds=[0]),
+                dict(policy, eventObjectId="73")):
             with self.assertRaises(ValueError):
-                issue_event.verify(bad_policy, bad_raw, secret=secret,
-                                   signature=bad_signature, event_name=bad_name)
+                issue_event.verify(changed_policy, raw, secret=secret, signature=signature,
+                                   event_name="issue_comment", now=now)
+
+        for changed in (
+                dict(event, action="edited"),
+                dict(event, issue=dict(issue, pull_request=dict(url="https://api.github.com/repos/org/repo/pulls/12"))),
+                dict(event, issue=dict(issue, title="bad\x00title")),
+                dict(event, comment=dict(comment, user=dict(id=88))),
+                dict(event, comment=dict(comment, created_at="2027-01-15T08:06:00Z")),
+                dict(event, comment=dict(comment, created_at="2027-01-15T08:00:00")),
+                dict(event, comment=dict(comment, id=True))):
+            bad_raw = json.dumps(changed).encode()
+            bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, bad_raw, secret=secret, signature=bad_signature,
+                                   event_name="issue_comment", now=now)
+
+        for ignored in (dict(event, action="edited"),
+                        dict(event, issue=dict(issue, pull_request={}), comment=dict(comment, user=dict(id=88))),
+                        dict(event, comment=dict(comment, user=dict(id=88)))):
+            ignored_raw = json.dumps(ignored).encode()
+            ignored_signature = "sha256=" + hmac.new(secret.encode(), ignored_raw, hashlib.sha256).hexdigest()
+            self.assertEqual(issue_event.verify(policy, ignored_raw, secret=secret,
+                             signature=ignored_signature, event_name="issue_comment", now=now,
+                             allow_ignored=True), ignored_raw.decode())

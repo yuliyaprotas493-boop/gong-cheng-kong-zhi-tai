@@ -26,7 +26,9 @@ mr = mobile.runner.mr
 def plan_view(result):
     contract = result.get("contract", {})
     reference = contract.get("authorizationRef", "")
-    if reference.startswith("github-issue-"):
+    if reference.startswith("github-issue-comment-"):
+        source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
+    elif reference.startswith("github-issue-"):
         source = "GitHub issue #" + reference.removeprefix("github-issue-")
     elif reference.startswith("linear-issue-"):
         source = "Linear issue " + reference.removeprefix("linear-issue-")
@@ -88,7 +90,10 @@ def load_github_issue_policy(path, config_path):
         raise ValueError("private regular webhook policy required")
     policy = json.loads(path.read_text())
     required = {"version", "source", "eventKind", "acceptNewIssues", "repository", "config", "channel", "authorization"}
-    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds"}
+    allowed = required | {"proposalTtlSeconds", "acceptIssueComments", "issueCommenterIds"}
+    commenters = policy.get("issueCommenterIds") if isinstance(policy, dict) else None
+    accept_comments = policy.get("acceptIssueComments", False) if isinstance(policy, dict) else False
+    if (not isinstance(policy, dict) or not required <= set(policy) <= allowed
             or type(policy["version"]) is not int or policy["version"] != 1
             or policy["source"] != "github" or policy["eventKind"] != "issue"
             or policy["acceptNewIssues"] is not True or "eventObjectId" in policy or "deliveryCommit" in policy
@@ -97,7 +102,12 @@ def load_github_issue_policy(path, config_path):
             or policy["config"] != str(Path(config_path).resolve())
             or not isinstance(policy["channel"], str) or not policy["channel"]
             or type(policy.get("proposalTtlSeconds", 3600)) is not int
-            or not 60 <= policy.get("proposalTtlSeconds", 3600) <= 604800):
+            or not 60 <= policy.get("proposalTtlSeconds", 3600) <= 604800
+            or "acceptIssueComments" in policy and type(accept_comments) is not bool
+            or accept_comments is True and (not isinstance(commenters, list) or not commenters
+            or any(type(value) is not int or value < 1 for value in commenters)
+            or len(set(commenters)) != len(commenters))
+            or accept_comments is not True and "issueCommenterIds" in policy):
         raise ValueError("invalid GitHub issue policy")
     config = mobile.wake.read_config(config_path)
     mobile.ChannelTasks(config["db"]).get_channel(policy["channel"])
@@ -424,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "issue":
             policy = getattr(self.server, "github_issue_policy", None)
             queue_path = getattr(self.server, "github_issue_queue", None)
-            event_header, route = "issues", "/hooks/github/issues"
+            event_headers, route = ("issues", "issue_comment"), "/hooks/github/issues"
         elif kind == "check_run":
             policy = getattr(self.server, "github_check_run_policy", None)
             queue_path = getattr(self.server, "github_check_run_queue", None)
@@ -432,7 +442,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             policy = getattr(self.server, "github_review_policy", None)
             queue_path = getattr(self.server, "github_review_queue", None)
-            event_header, route = None, "/hooks/github/reviews"
+            event_headers, route = ("pull_request_review", "pull_request_review_comment"), "/hooks/github/reviews"
+        if kind == "issue":
+            event_headers = ("issues", "issue_comment") if policy and policy.get("acceptIssueComments") is True else ("issues",)
+        elif kind == "check_run":
+            event_headers = ("check_run",)
         if policy is None:
             return self.reply(404, b'{"error":"not_found"}')
         if self.path != route or queue_path is None:
@@ -454,10 +468,20 @@ class Handler(BaseHTTPRequestHandler):
             secret = self.server.github_event_secret
             signature = self.headers.get("X-Hub-Signature-256", "")
             event_name = self.headers.get("X-GitHub-Event", "")
-            if (event_name != event_header if event_header is not None else
-                    event_name not in ("pull_request_review", "pull_request_review_comment")):
+            if event_name not in event_headers:
                 raise ValueError
-            verify(policy, raw, secret=secret, signature=signature, event_name=event_name)
+            verified = verify(policy, raw, secret=secret, signature=signature, event_name=event_name,
+                              allow_ignored=event_name == "issue_comment")
+            if event_name == "issue_comment":
+                event = json.loads(verified)
+                issue = event.get("issue")
+                comment = event.get("comment")
+                user = comment.get("user") if isinstance(comment, dict) else None
+                commenter_ids = policy.get("issueCommenterIds", [])
+                if (event.get("action") != "created" or not isinstance(issue, dict)
+                        or "pull_request" in issue or not isinstance(user, dict)
+                        or type(user.get("id")) is not int or user["id"] not in commenter_ids):
+                    return self.reply(200, b'{"accepted":false,"ignored":true}')
         except Exception:
             return self.reply(403, b'{"error":"event_not_accepted"}')
         try:

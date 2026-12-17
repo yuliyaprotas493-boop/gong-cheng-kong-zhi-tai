@@ -24,6 +24,20 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
     if source == "github":
         accept_checks = policy.get("acceptFailedCheckRuns") is True
         accept_feedback = policy.get("acceptDeliveryFeedback") is True
+        accept_issue_comments = policy.get("acceptIssueComments") is True
+        if ("acceptIssueComments" in policy and type(policy["acceptIssueComments"]) is not bool
+                or accept_issue_comments and (policy.get("eventKind") != "issue"
+                or policy.get("acceptNewIssues") is not True or "eventObjectId" in policy
+                or "deliveryCommit" in policy)):
+            raise ValueError("invalid issue-comment policy")
+        commenter_ids = policy.get("issueCommenterIds")
+        if accept_issue_comments:
+            if (not isinstance(commenter_ids, list) or not commenter_ids
+                    or any(type(value) is not int or value < 1 for value in commenter_ids)
+                    or len(set(commenter_ids)) != len(commenter_ids)):
+                raise ValueError("invalid issue-comment author allowlist")
+        elif "issueCommenterIds" in policy:
+            raise ValueError("issue-comment author allowlist requires opt-in")
         if accept_checks and (policy.get("eventKind") != "check_run"
                               or "eventObjectId" in policy or "deliveryCommit" not in policy):
             raise ValueError("invalid failed-check policy")
@@ -37,10 +51,50 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 if event_name not in ("pull_request_review", "pull_request_review_comment"):
                     raise ValueError
             elif not ((policy.get("eventKind") == "issue" and event_name == "issues")
+                      or (accept_issue_comments and event_name == "issue_comment")
                       or (policy.get("eventKind") == "check_run" and event_name == "check_run")):
                 raise ValueError
         if event["repository"]["full_name"] != policy["repository"]:
             raise ValueError
+        if event_name == "issue_comment":
+            if not accept_issue_comments:
+                raise ValueError("issue comments are not enabled")
+            if event.get("action") != "created":
+                if allow_ignored:
+                    return raw.decode("utf-8")
+                raise ValueError("only created issue comments are accepted")
+            issue = event.get("issue")
+            comment = event.get("comment")
+            if not isinstance(issue, dict) or not isinstance(comment, dict):
+                raise ValueError("invalid issue-comment event")
+            if "pull_request" in issue:
+                if allow_ignored:
+                    return raw.decode("utf-8")
+                raise ValueError("pull-request issue comments are not accepted")
+            author_id = comment.get("user", {}).get("id") if isinstance(comment.get("user"), dict) else None
+            if (type(issue.get("id")) is not int or issue["id"] < 1
+                    or type(issue.get("number")) is not int or issue["number"] < 1
+                    or not isinstance(issue.get("title"), str) or not issue["title"].strip()
+                    or len(issue["title"]) > 256 or "\x00" in issue["title"]
+                    or type(comment.get("id")) is not int or comment["id"] < 1
+                    or not isinstance(comment.get("body"), str) or not comment["body"].strip()
+                    or "\x00" in comment["body"] or type(author_id) is not int or author_id < 1
+                    or not isinstance(comment.get("created_at"), str)):
+                raise ValueError("invalid issue-comment object")
+            try:
+                created = datetime.fromisoformat(comment["created_at"].replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("invalid issue-comment timestamp") from exc
+            if created.tzinfo is None:
+                raise ValueError("timezone required for issue-comment timestamp")
+            current = time.time() if now is None else now
+            if created.timestamp() > current + 300:
+                raise ValueError("issue-comment timestamp is in the future")
+            if author_id not in commenter_ids:
+                if allow_ignored:
+                    return raw.decode("utf-8")
+                raise ValueError("issue-comment author is not allowed")
+            return raw.decode("utf-8")
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
         if len(kinds) > 1:
             raise ValueError
