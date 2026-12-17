@@ -790,8 +790,23 @@ class Plans(unittest.TestCase):
         status_item=next(item for item in status_inbox["items"] if item["kind"]=="linear_issue_status")
         self.assertEqual((status_item["reference"],status_item["workflowStatus"]),("TEAM-17","Done"))
         self.assertEqual(status_item["status"],"processed")
+        issue_item=next(item for item in status_inbox["items"] if item["kind"]=="linear_issue")
+        self.assertEqual(status_item["relatedProposalRequest"],issue_item["proposalRequest"])
+        self.assertNotIn("sourceLinearIssueId",status_item)
         self.assertNotIn(event["data"]["description"],json.dumps(status_inbox))
         self.assertEqual(len(web.dispatch(config,None,{"action":"proposals"})["items"]),4)
+
+        other_status=dict(status_update,webhookTimestamp=int((now+4)*1000),
+                          data=dict(status_update["data"],id="f011a82e-cc6e-41fe-9f14-149ca614b786",
+                                    identifier="TEAM-18"))
+        other_raw,other_signature=signed(other_status)
+        self.assertEqual(send(other_raw,other_signature),(200,{"accepted":True}))
+        self.assertTrue(web.github_issue_queue.process_one(queue_path,status_checked,secret,now=now+61))
+        other_inbox=web.dispatch(config,None,{"action":"intake_inbox"},
+                                  linear_issue_queue_path=queue_path,linear_issue_policy=status_checked)
+        other_item=next(item for item in other_inbox["items"]
+                        if item["kind"]=="linear_issue_status" and item["reference"]=="TEAM-18")
+        self.assertNotIn("relatedProposalRequest",other_item)
 
         combined_update=dict(status_update,webhookTimestamp=int((now+4)*1000),
                              updatedFrom={"stateId":"s-review",
