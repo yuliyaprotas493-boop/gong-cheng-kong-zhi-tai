@@ -24,4 +24,7 @@
 .goal-controls .gc-artifact-preview a{display:inline-block;min-height:44px;padding:10px;color:var(--accent);font-weight:600}
 .goal-controls .gc-terminal{background:#14251f;color:#def5e6}
 .goal-controls input[type=checkbox]{display:inline-block;width:20px;height:20px;vertical-align:middle;margin-right:8px}
+.goal-controls .gc-memory-choice{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--border);border-radius:10px;padding:10px;margin:8px 0}
+.goal-controls .gc-memory-choice input[type=radio]{display:inline-block;flex:0 0 20px;width:20px;height:20px;padding:0;margin:3px 0}
+.goal-controls .gc-memory-choice small{display:block;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim)}
 .goal-controls h3:not(:first-child){margin-top:18px}
