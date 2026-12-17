@@ -5,7 +5,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import artifact_policy
 import seat_files
+
+
+class ArtifactExtensionPolicy(unittest.TestCase):
+    def test_shared_preview_extensions_are_valid_attachments_and_unknown_types_fail_closed(self):
+        self.assertTrue({"pdf", "png", "jpg", "jpeg", "md", "txt"} <= artifact_policy.ATTACHMENT_EXTENSIONS)
+        self.assertTrue({"md", "txt", "json", "py", "patch"} <= artifact_policy.TEXT_PREVIEW_EXTENSIONS)
+        self.assertTrue(artifact_policy.valid_attachment_name("summary.JSON"))
+        self.assertTrue(artifact_policy.valid_attachment_name("report.PDF"))
+        self.assertFalse(artifact_policy.valid_attachment_name("payload.zip"))
+        self.assertFalse(artifact_policy.valid_attachment_name("../summary.json"))
+        spec = {"step": "step-a", "path": "/tmp/artifact", "sha256": "a" * 64,
+                "outputDigest": "b" * 64}
+        seat_files.validate({"summary.json": spec})
+        seat_files.validate({"summary.JSON": spec})
+        with self.assertRaisesRegex(ValueError, "invalid attachment"):
+            seat_files.validate({"payload.zip": spec})
 
 
 class CuratedMemory(unittest.TestCase):

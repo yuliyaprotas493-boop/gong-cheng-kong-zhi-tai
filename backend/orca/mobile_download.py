@@ -9,9 +9,11 @@ import re
 import stat
 import subprocess
 
+import artifact_policy
+
 
 def fetch(call, name, digest, destination):
-    if not re.fullmatch(r"[\w-]{1,80}\.(pdf|png|jpg|jpeg|md|txt)", name) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+    if not artifact_policy.valid_attachment_name(name) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid file selection")
     target = Path(destination)
     if target.exists() or target.is_symlink():

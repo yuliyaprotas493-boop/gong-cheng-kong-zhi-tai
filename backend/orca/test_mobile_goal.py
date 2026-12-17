@@ -222,6 +222,7 @@ class MobileTests(unittest.TestCase):
         self.assertTrue(self.owner(f"events {expired['latest'] + 1}")["resetRequired"])
 
     def test_scoped_memory_and_resumable_download(self):
+        import base64
         import hashlib
         import seat_files
         import mobile_download
@@ -229,7 +230,14 @@ class MobileTests(unittest.TestCase):
         source = self.root / "report.pdf"
         source.write_bytes(b"%PDF-" + os.urandom(70000))
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        cfg["goals"][0]["attachments"] = {"report.pdf": dict(step="a", path=str(source), sha256=digest, outputDigest=hashlib.sha256(b"reply").hexdigest())}
+        text_source = self.root / "summary.json"
+        text_content = b'{"ok":true}\n'
+        text_source.write_bytes(text_content)
+        text_digest = hashlib.sha256(text_content).hexdigest()
+        cfg["goals"][0]["attachments"] = {
+            "report.pdf": dict(step="a", path=str(source), sha256=digest, outputDigest=hashlib.sha256(b"reply").hexdigest()),
+            "summary.json": dict(step="a", path=str(text_source), sha256=text_digest, outputDigest=hashlib.sha256(b"reply").hexdigest()),
+        }
         self.file.write_text(json.dumps(cfg))
         self.call("files", False)
         self.assertFalse(self.owner("files")["files"])
@@ -248,6 +256,13 @@ class MobileTests(unittest.TestCase):
         self.owner("accept " + result["token"] + " approved")
         self.call(cmd,False)
         self.assertEqual(self.owner(cmd), self.owner(cmd))
+        visible = self.owner("files")["files"]
+        self.assertEqual({row["name"] for row in visible}, {"report.pdf", "summary.json"})
+        chunk = self.owner("file summary.json " + text_digest + " 0")
+        self.assertEqual(base64.b64decode(chunk["base64"], validate=True), text_content)
+        phone_json = self.root / "phone-summary.json"
+        mobile_download.fetch(lambda request: self.owner(request), "summary.json", text_digest, phone_json)
+        self.assertEqual(phone_json.read_bytes(), text_content)
         policy = dict(channel="work",memories={"bing.1":sha})
         recalled = seat_files.recall(cfg,policy)
         self.assertEqual(recalled,{"bing.1/MEMORY.md":"reply"})
