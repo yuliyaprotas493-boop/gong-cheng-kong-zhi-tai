@@ -7,10 +7,10 @@ import re
 import time
 
 
-def verify(policy, raw):
+def verify(policy, raw, *, secret=None, signature=None, event_name=None):
     source = policy["source"]
-    secret = os.environ["CONSOLE_EVENT_SECRET"]
-    signature = os.environ["CONSOLE_EVENT_SIGNATURE"]
+    secret = os.environ.get("CONSOLE_EVENT_SECRET", "") if secret is None else secret
+    signature = os.environ.get("CONSOLE_EVENT_SIGNATURE", "") if signature is None else signature
     if not secret or not raw or len(raw) > 65536:
         raise ValueError
     expected = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
@@ -20,6 +20,8 @@ def verify(policy, raw):
         raise ValueError
     event = json.loads(raw)
     if source == "github":
+        if event_name is not None and (policy.get("eventKind") != "issue" or event_name != "issues"):
+            raise ValueError
         if event["repository"]["full_name"] != policy["repository"]:
             raise ValueError
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
@@ -37,6 +39,13 @@ def verify(policy, raw):
             obj = event["issue"]
             if event["action"] != "opened":
                 raise ValueError
+            if policy.get("acceptNewIssues") is True:
+                if (policy["eventKind"] != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy
+                        or type(obj.get("id")) is not int or obj["id"] < 1
+                        or type(obj.get("number")) is not int or obj["number"] < 1
+                        or not isinstance(obj.get("title"), str) or not obj["title"].strip()
+                        or len(obj["title"]) > 256 or obj.get("body") is not None and not isinstance(obj["body"], str)):
+                    raise ValueError("invalid issue trigger policy or object")
         if "deliveryCommit" in policy:
             expected = policy["deliveryCommit"]
             if not re.fullmatch(r"[0-9a-f]{40}", expected):
@@ -61,6 +70,7 @@ def verify(policy, raw):
         obj = event["data"]
     else:
         raise ValueError
-    if str(obj["id"]) != policy["eventObjectId"]:
-        raise ValueError
+    if not (source == "github" and policy.get("acceptNewIssues") is True):
+        if str(obj["id"]) != policy["eventObjectId"]:
+            raise ValueError
     return raw.decode("utf-8")
