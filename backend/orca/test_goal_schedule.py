@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -415,14 +416,49 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule.load_policy(symlink, config)
 
+    def test_workspace_source_startup_argument_requires_and_validates_repository(self):
+        source = self.root / "workspace-source"
+        source.mkdir()
+        for args in (("init", "-b", "main"), ("config", "user.name", "Workspace Fixture"),
+                     ("config", "user.email", "workspace@example.invalid"),
+                     ("remote", "add", "origin", "https://github.com/acme/ledger.git")):
+            subprocess.run(["git", "-C", str(source), *args], check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        (source / "README.md").write_text("workspace source\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "base"], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        self.assertIsNone(web.configured_repository_workspace_source(None, None))
+        with self.assertRaisesRegex(ValueError, "requires --repository"):
+            web.configured_repository_workspace_source(source, None)
+        with self.assertRaisesRegex(ValueError, "origin does not match"):
+            web.configured_repository_workspace_source(source, "acme/other")
+        self.assertEqual(web.configured_repository_workspace_source(source, "acme/ledger"),
+                         source.resolve())
+
     def test_owner_api_exposes_create_pause_resume_disable_and_keeps_disable_available_without_intake(self):
         config, policy_path, policy = self.setup_policy()
         registry = schedule.registry_path(self.root)
+        source = self.root / "repository-source"
+        source.mkdir()
+        for args in (("init", "-b", "main"), ("config", "user.name", "Schedule Fixture"),
+                     ("config", "user.email", "schedule@example.invalid"),
+                     ("remote", "add", "origin", "https://github.com/acme/ledger.git")):
+            subprocess.run(["git", "-C", str(source), *args], check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        (source / "README.md").write_text("schedule workspace fixture\n")
+        subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "base"], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
         server.auth = b"Bearer schedule-fixture"
         server.config = config
         server.policy = policy_path
-        server.repository = None
+        server.repository = "acme/ledger"
+        server.repository_workspace_source = source
         server.schedule_registry = registry
         server.github_issue_policy = None
         server.github_issue_queue = None
@@ -458,6 +494,24 @@ class ScheduleTests(unittest.TestCase):
         self.assertTrue(created["created"])
         self.assertEqual(created["schedule"]["repository"], "acme/ledger")
         self.assertEqual(send(dict(body, extra="rejected"))[0], 409)
+        workspace_status = send({"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
+                                 "operation": "list"})
+        self.assertEqual(workspace_status[0], 200)
+        self.assertFalse(workspace_status[1]["exists"])
+        workspace_created = send({"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
+                                  "operation": "create"})
+        self.assertEqual(workspace_created[0], 200)
+        self.assertTrue(workspace_created[1]["exists"])
+        self.assertTrue(Path(workspace_created[1]["path"], "README.md").is_file())
+        repeated_workspace = send({"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
+                                   "operation": "create"})
+        self.assertEqual(repeated_workspace[1]["path"], workspace_created[1]["path"])
+        server.repository = "acme/other"
+        mismatched_workspace = send({"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
+                                     "operation": "create"})
+        self.assertEqual(mismatched_workspace[0], 200)
+        self.assertFalse(mismatched_workspace[1]["enabled"])
+        server.repository = "acme/ledger"
         policy_path.chmod(0o644)
         self.assertFalse(send({"action": "schedule_list"})[1]["enabled"])
         self.assertEqual(send(dict(body, prompt="Another schedule"))[0], 409)

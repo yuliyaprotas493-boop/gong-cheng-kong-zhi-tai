@@ -50,6 +50,19 @@ test("暂停恢复入口区分状态、保护处理中槽位并依赖有效授�
   assert.match(source,/task\.state==="paused"\?"已暂停":"已停止"/)
 })
 
+test("仓库工作区仅对绑定仓库提供显式查看/创建入口",()=>{
+  assert.match(source,/查看\/创建本机仓库工作区/)
+  assert.match(source,/api\("schedule_workspace",\{id:undefined,scheduleId:task\.id,operation:"list"\}\)/)
+  assert.match(source,/api\("schedule_workspace",\{id:undefined,scheduleId:task\.id,operation:"create"\}\)/)
+  for(const text of ["只复制已提交版本","不联网","不执行项目代码/测试","不提交","不发布","不会自动覆盖"]){assert.ok(source.includes(text),`missing ${text}`)}
+  assert.match(source,/task\.repository&&<>[\s\S]*查看\/创建本机仓库工作区/)
+  assert.match(source,/scheduleWorkspaces\[task\.id\]\.path/)
+  for(const field of ["本机仓库工作区状态","绑定仓库：","阶段：","本机路径：","分支：","基线提交：","当前提交："]){assert.ok(source.includes(field),`missing visible workspace field ${field}`)}
+  assert.match(source,/scheduleWorkspaces\[task\.id\]\.phase/)
+  assert.match(source,/scheduleWorkspaces\[task\.id\]\.currentBranch/)
+  assert.match(source,/scheduleWorkspaces\[task\.id\]\.baseCommit/)
+})
+
 test("创建在确认后发请求，停止也经过确认并刷新状态",()=>{
   assert.match(source,/const question=`将创建周期任务：[\s\S]*目标仓库规划范围：[\s\S]*if\(!window\.confirm\(question\)\)return[\s\S]*api\("schedule_create"/)
   assert.match(source,/if\(!window\.confirm\("停止此周期任务？[\s\S]*api\("schedule_disable"/)
