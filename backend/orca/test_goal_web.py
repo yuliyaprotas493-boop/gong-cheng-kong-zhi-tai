@@ -11,6 +11,7 @@ from unittest.mock import patch
 import goal_web as web
 import test_mobile_goal as mobile
 import test_goal_planner as planner
+import test_goal_review as review_fixture
 
 
 class OwnerApi(unittest.TestCase):
@@ -1178,3 +1179,100 @@ class Plans(unittest.TestCase):
         self.assertEqual(result["state"],"enrolled")
         self.assertEqual(run("proposals")["items"],[])
         self.assertEqual(len(run("list")["goals"]),1)
+
+
+class ManualReviewControls(unittest.TestCase):
+    setUp = review_fixture.GoalReviewTests.setUp
+    factory = review_fixture.GoalReviewTests.factory
+    task = review_fixture.GoalReviewTests.task
+    tick = review_fixture.GoalReviewTests.tick
+
+    def owner_config(self):
+        import goal_wakeup
+        root = planner.ChannelTasks(self.db).get_task(self.id)
+        config = self.root / "review-owner.json"
+        config.write_text(json.dumps({"version": 1, "db": str(self.db), "dataDir": str(self.root),
+            "goals": [{"id": self.id, "authorizationDigest": goal_wakeup.authorization_digest(self.db, root),
+                       "autoReview": False, "repairLimit": 0}]}))
+        return config
+
+    def pending(self):
+        self.tick(auto_review=False)
+        task = self.task()
+        self.assertEqual(task["textExecution"]["status"], "review_required")
+        return self.owner_config(), task
+
+    def test_pending_output_is_only_returned_on_digest_bound_review_request(self):
+        config, task = self.pending()
+        detail = web.dispatch(config, None, {"action": "detail", "id": self.id})
+        step = next(row for row in detail["steps"] if row["key"] == "a")
+        self.assertTrue(step["reviewPending"])
+        self.assertEqual(step["reviewRevision"], task["revision"])
+        self.assertEqual(step["reviewDigest"], task["textExecution"]["outputDigest"])
+        self.assertNotIn("output", step)
+
+        request = {"action": "review_artifact", "id": self.id, "step": "a",
+                   "revision": task["revision"], "digest": task["textExecution"]["outputDigest"]}
+        artifact = web.dispatch(config, None, request)
+        self.assertEqual(artifact["goalId"], self.id)
+        self.assertEqual(artifact["output"], "reply")
+        self.assertEqual(artifact["digest"], task["textExecution"]["outputDigest"])
+        self.assertEqual({row["id"] for row in artifact["reviewers"]}, {"menxia.1", "xing.1"})
+        for bad in (dict(request, digest="0" * 64), dict(request, revision=task["revision"] + 1),
+                    dict(request, step="b"), dict(request, unexpected=True)):
+            with self.assertRaises(ValueError):
+                web.dispatch(config, None, bad)
+
+    def test_manual_approval_records_operator_receipt_without_advancing_work(self):
+        config, task = self.pending()
+        request = {"action": "review_step", "id": self.id, "step": "a",
+                   "revision": task["revision"], "digest": task["textExecution"]["outputDigest"],
+                   "reviewer": "menxia.1", "decision": "approve", "evidence": "核对了完整输出并符合步骤验收要求。"}
+        result = web.dispatch(config, None, request)
+        self.assertEqual(result["state"], "review_recorded")
+        reviewed = self.task()
+        self.assertEqual(reviewed["textExecution"]["review"]["reviewer"], "menxia.1")
+        self.assertNotIn("modelEvidence", reviewed["textExecution"]["review"])
+        self.assertEqual(self.task("b")["state"], "queued")
+        detail = web.dispatch(config, None, {"action": "detail", "id": self.id})
+        receipt = next(row for row in detail["steps"] if row["key"] == "a")["reviewReceipt"]
+        self.assertEqual(receipt["method"], "operator")
+        self.assertTrue(receipt["approved"])
+        with self.assertRaises(ValueError):
+            web.dispatch(config, None, request)
+
+    def test_manual_rejection_requires_independent_seat_and_bounded_evidence(self):
+        config, task = self.pending()
+        base = {"action": "review_step", "id": self.id, "step": "a",
+                "revision": task["revision"], "digest": task["textExecution"]["outputDigest"],
+                "decision": "reject", "evidence": "缺少要求中的来源依据。"}
+        for bad in (dict(base, reviewer="bing.1"), dict(base, reviewer="menxia.1", decision="conditional"),
+                    dict(base, reviewer="menxia.1", evidence="界" * 6000),
+                    dict(base, reviewer=["menxia.1"])):
+            with self.assertRaises(ValueError):
+                web.dispatch(config, None, bad)
+        request = dict(base, reviewer="xing.1")
+        self.assertEqual(web.dispatch(config, None, request)["state"], "review_rejected")
+        self.assertEqual(self.task()["state"], "paused")
+
+    def test_review_reads_recheck_enrollment_before_returning_or_recording(self):
+        import task_text
+        for action in ("review_artifact", "review_step"):
+            config, task = self.pending()
+            request = {"action": action, "id": self.id, "step": "a",
+                       "revision": task["revision"], "digest": task["textExecution"]["outputDigest"]}
+            if action == "review_step":
+                request.update(reviewer="menxia.1", decision="approve", evidence="符合验收要求。")
+
+            def revoke_enrollment(_root, _task):
+                current = json.loads(config.read_text())
+                current["goals"][0]["authorizationDigest"] = "0" * 64
+                config.write_text(json.dumps(current))
+                return "reply"
+
+            with patch.object(task_text, "read_output", side_effect=revoke_enrollment):
+                with self.assertRaises((ValueError, task_text.BlockedError)):
+                    web.dispatch(config, None, request)
+            reviewed = self.task()
+            self.assertEqual(reviewed["textExecution"]["status"], "review_required")
+            self.assertNotIn("review", reviewed["textExecution"])
