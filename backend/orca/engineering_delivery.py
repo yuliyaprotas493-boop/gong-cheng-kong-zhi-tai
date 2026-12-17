@@ -21,7 +21,7 @@ def write_report(path, value):
         os.fsync(stream.fileno())
 
 
-def build(repo, destination, base, output, allowed, evidence, guard):
+def build(repo, destination, base, output, allowed, evidence, guard, *, workspace=None):
     files = ea.parse(output, base, allowed)
     repo = Path(ea.git(Path(repo).resolve(), 'rev-parse', '--show-toplevel').decode().strip()).resolve()
     common = Path(ea.git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip()).resolve()
@@ -39,12 +39,12 @@ def build(repo, destination, base, output, allowed, evidence, guard):
         scratch = Path(tmp)
         ea.materialize(repo, scratch / 'candidate', base, output, allowed, evidence, guard)
         verified = ep.verify_patch(repo, scratch / 'candidate', scratch / 'patch', base, output, allowed, evidence, guard)
-        if os.getenv("CONSOLE_VERIFY_WORKTREE") == "1":
+        if workspace is not None or os.getenv("CONSOLE_VERIFY_WORKTREE") == "1":
             from isolated_workspace import verify
             patch = ep.read_regular(scratch / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
             if ea.sha(patch) != verified["patchSha256"]:
                 raise ValueError("patch changed")
-            verify(repo, base, files, patch, guard)
+            verify(repo, base, files, patch, guard, workspace)
         identity = {k: v for k, v in evidence.items() if k != 'rootRevision'}
         report = {'schema': 'console-engineering-delivery/v1', 'baseCommit': base,
                   'outputDigest': ea.sha(output.encode()), 'patchSha256': verified['patchSha256'],
@@ -118,7 +118,14 @@ def deliver(db, data_dir, task_id, revision, digest, repo, destination, base, al
     def operation(repo, destination, base, output, allowed, evidence, guard):
         def authorized():
             return (authorization_guard is None or authorization_guard(evidence) is True) and guard() is True
-        report = build(repo, destination, base, output, allowed, evidence, authorized)
+        import bot_continuity
+        import model_resources as mr
+        from channel_tasks import ChannelTasks
+        seat = ChannelTasks(db).get_task(task_id)["owner"]
+        if seat not in mr.org.SEATS:
+            raise ValueError("unknown delivery seat")
+        workspace = bot_continuity.workspace(data_dir, seat)
+        report = build(repo, destination, base, output, allowed, evidence, authorized, workspace=workspace)
         proof = record(db, task_id, revision, {**report, '_rootRevision': evidence['rootRevision']}, authorized)
         return {**proof, 'ledgerRecorded': True}
     return ea.from_task(db, data_dir, task_id, revision, digest, repo, destination, base, allowed, materializer=operation)

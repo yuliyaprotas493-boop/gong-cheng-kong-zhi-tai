@@ -10,6 +10,7 @@ agents' tool/approval runtime. A sent prompt is never replayed automatically.
 """
 from __future__ import annotations
 
+import bot_continuity as continuity
 import argparse
 import contextlib
 import fcntl
@@ -337,7 +338,7 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
     """
     eligible = goal_bindings(bindings, index, allow_subscription)
     mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
-    if not eligible and allow_subscription:
+    if not eligible:
         return "no_authorized_route"
     if not mapped:
         return None  # legacy unassociated free routes keep their old behavior
@@ -442,11 +443,17 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         rec.pop("waitingReason", None)
                         rec["attempts"].append(attempt)
                         atomic_json(receipt_path, rec)
+                        def observe(ok):
+                            if temporary is None and not worker_id:
+                                try:
+                                    continuity.observe(sys.modules[__name__], root, seat, binding, source, ok)
+                                except OSError:
+                                    pass  # Never replay a prompt after a health write fails.
                         prompt_started = False
                         try:
                             key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
                                             effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
-                            with connect(source, factory, key=key) as (client, cwd):
+                            with connect(source, factory, key=key, directory_root=continuity.workspace(root, seat)) as (client, cwd):
                                 session = BoundSession(client, cwd).open()
                                 level = session.bind(binding, policy, effort)
                                 def guard(options):
@@ -492,10 +499,12 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 if isinstance(result, dict):
                                     attempt["stopReason"] = result.get("stopReason")
                                 atomic_json(receipt_path, rec)
+                                observe(rec["state"] == "completed")
                                 if key is not None and rec["state"] == "completed":
                                     client.mark_reusable()
                                 return rec
                         except PreflightError as exc:
+                            observe(False)
                             if prompt_started:
                                 rec["state"] = "needs_review"
                                 attempt["state"] = "uncertain"
@@ -507,6 +516,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                             atomic_json(receipt_path, rec)
                         except Exception:
+                            observe(False)
                             # Unknown transport failure after the crash fence must
                             # not become another potentially charged execution.
                             if prompt_started or rec["state"] in ("in_flight", "completed", "needs_review"):
@@ -529,6 +539,11 @@ def main():
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("discover")
     sub.add_parser("config-show")
+    sub.add_parser("init-workspaces")
+    checkout = sub.add_parser("checkout")
+    checkout.add_argument("--seat", required=True, choices=org.SEATS)
+    checkout.add_argument("--repo", required=True)
+    checkout.add_argument("--base", required=True)
     sub.add_parser("status")
     for command in ("set-sources", "set-bindings", "set-agent-pool"):
         edit = sub.add_parser(command)
@@ -536,6 +551,7 @@ def main():
         edit.add_argument("--input", required=True)
         if command == "set-bindings":
             edit.add_argument("--seat", required=True)
+            edit.add_argument("--emergency-revoke", action="store_true")
     p = sub.add_parser("run-text")
     p.add_argument("--seat", required=True)
     p.add_argument("--action", required=True)
@@ -559,9 +575,20 @@ def main():
         value = json.loads(Path(args.input).read_text())
         kw = ({"sources": value} if args.command == "set-sources" else
               {"agent_pool": value} if args.command == "set-agent-pool" else
-              {"seat": args.seat, "bindings": value})
+              {"seat": args.seat, "bindings": value, "emergency_revoke": args.emergency_revoke})
         rev = config_admin.change(root, runtime, args.expected_revision, **kw)
         print(json.dumps({"revision": rev, "saved": True}))
+        return 0
+    if args.command == "checkout":
+        root.mkdir(parents=True, exist_ok=True)
+        tree = continuity.checkout(root, runtime, args.seat, args.repo, args.base)
+        print(json.dumps({"workspace": str(tree), "base": args.base}))
+        return 0
+    if args.command == "init-workspaces":
+        root.mkdir(parents=True, exist_ok=True)
+        for seat in org.SEATS:
+            continuity.workspace(root, seat)
+        print(json.dumps({"workspaces": len(org.SEATS)}))
         return 0
     if args.command == "status":
         report = config_admin.status(root, runtime)

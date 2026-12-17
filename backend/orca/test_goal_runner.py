@@ -221,7 +221,7 @@ class GoalRunnerTests(unittest.TestCase):
 
     def test_cli_create_status_tick_real_local_entry_no_model(self):
         for seat in ("bing.1","li_ritual.1"):
-            cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat=seat,bindings=[])
+            cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat=seat,bindings=[], emergency_revoke=True)
         input_file = self.root/"goal.json"
         input_file.write_text(json.dumps(self.contract))
         def cli(*args):
@@ -230,8 +230,10 @@ class GoalRunnerTests(unittest.TestCase):
             return json.loads(p.stdout)
         row=cli("create","--channel","work","--input",str(input_file))
         row=cli("tick",row["goalId"])
-        self.assertEqual(row["dispatchCount"],1)
-        self.assertEqual(cli("status",row["goalId"])["phase"],"waiting")
+        self.assertEqual(row["dispatchCount"],0)
+        self.assertFalse(row["actions"][0]["claimIssued"])
+        self.assertEqual(row["actions"][0]["reason"],"no_authorized_route")
+        self.assertEqual(cli("status",row["goalId"])["phase"],"ready")
 
 
 if __name__ == "__main__":
