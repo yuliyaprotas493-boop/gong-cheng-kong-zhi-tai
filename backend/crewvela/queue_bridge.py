@@ -12,6 +12,7 @@
   queue_bridge.py [--queue 路径] [--limit N] [--dry-run] [--allow-paid]
 落盘日志: 数据目录 bridge-log.jsonl
 """
+import contextlib
 import argparse, fcntl, json, os, sys, uuid
 from pathlib import Path
 from datetime import datetime, timezone
@@ -21,11 +22,36 @@ sys.path.insert(0, BASE)
 import crewvela_adapter as adapter
 sys.path.insert(0, os.path.join(os.path.dirname(BASE), "orca"))
 import send_outbox as sendq
+import dispatch_routes as routes
 
 DATA = os.environ.get("CONSOLE_DATA_DIR", os.path.join(os.path.dirname(BASE), "data"))
 DEFAULT_QUEUE = os.environ.get("CONSOLE_MESSAGES", os.path.join(DATA, "messages.jsonl"))
 LOG = os.environ.get("QUEUE_BRIDGE_LOG", os.path.join(DATA, "bridge-log.jsonl"))
-FREE_MEMBERS = {"opencode-free", "gemini"}  # gemini 成员即 gemini-3.5-flash-lite 免费 Key
+FREE_MEMBERS = set(routes.FREE)
+
+
+def free_routes():
+    return {member for member in FREE_MEMBERS if routes.candidates(Path(DATA), member)}
+
+
+def dispatch_member(member, question, extra):
+    def ask(**kwargs):
+        return adapter.ask(member, question, kind="queue-bridge", extra=extra, **kwargs)
+    if member not in FREE_MEMBERS:
+        return ask()
+    for choice in routes.candidates(Path(DATA), member):
+        model, pool, source = choice
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(routes.resources.lock(pool.with_suffix(".lock"), nonblocking=True))
+            except BlockingIOError:
+                continue
+            if choice not in routes.candidates(Path(DATA), member):
+                continue
+            extra = {**extra, "sourceId": source, "model": model}
+            return ask(free_model=model)
+    raise sendq.SendFailed("no verified free route")
+
 
 # 成员名 -> adapter key: key / 别名 / 中文名 全认
 NAME2KEY = {}
@@ -135,7 +161,8 @@ def main():
     custom = os.path.abspath(args.queue) != os.path.abspath(DEFAULT_QUEUE)
     db_path = args.queue + ".outbox.db" if custom and not os.getenv("OUTBOX_DB") else None
     live_path = args.queue + ".outbox-live.json" if custom and not os.getenv("OUTBOX_LIVE") else None
-    allowed = set(adapter.MEMBERS) if args.allow_paid else FREE_MEMBERS
+    allowed = set(adapter.MEMBERS) if args.allow_paid else set()
+    allowed = (allowed - FREE_MEMBERS) | free_routes()
     eligible = []
     for msg in pending:
         mid = msg.get("id")
@@ -154,7 +181,7 @@ def main():
         eligible.append((msg, member, q))
     if args.dry_run:
         for msg, member, q in (eligible[:args.limit] if args.limit > 0 else eligible):
-            log_event({"event": "dry-run-would-ask", "id": msg["id"], "member": member, "question": q[:120]})
+            log_event({"event": "dry-run-would-ask", "id": msg["id"], "member": member, "questionLength": len(q)})
         return 0
 
     def handler(payload):
@@ -172,8 +199,7 @@ def main():
         current_member, current_question = route(original)
         if current_member != member or current_question != payload.get("question"):
             raise sendq.SendFailed("queued message changed after enqueue; manual review required")
-        rec = adapter.ask(member, current_question, kind="queue-bridge",
-                          extra={"queue_id": mid, "queue_from": original.get("from")})
+        rec = dispatch_member(member, current_question, {"queue_id": mid, "queue_from": original.get("from")})
         if not rec.get("ok") or not rec.get("reply"):
             err = str(rec.get("error") or "empty reply")[:300]
             if rec.get("dispatchStarted") is False:
@@ -182,7 +208,7 @@ def main():
         reply = {"id": "bridge-" + uuid.uuid4().hex[:12], "to": original.get("from"),
                  "from": adapter.MEMBERS[member][0], "text": rec["reply"], "reply_to": mid,
                  "ts": now_iso(), "delivered": True, "member": member,
-                 "adapter_id": rec["id"], "ok": True, "duration_s": rec["duration_s"]}
+                 "model": rec.get("model"), "adapter_id": rec["id"], "ok": True, "duration_s": rec["duration_s"]}
         return commit(args.queue, mid, reply)
 
     ob = sendq.open_outbox(db_path)
@@ -191,7 +217,7 @@ def main():
             ob.enqueue({"queue_id": msg["id"], "member": member, "question": q, "orig": msg},
                        topic=f"crewvela:{member}", idempotency_key=sendq.idempotency_key(msg["id"]))
         topics = [f"crewvela:{m}" for m in sorted(allowed)]
-        while not args.limit or processed < args.limit:
+        while topics and (not args.limit or processed < args.limit):
             result = sendq.dispatch_one(ob, handler, live_path=live_path, topics=topics)
             if result is None:
                 break
