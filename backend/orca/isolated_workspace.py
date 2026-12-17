@@ -7,7 +7,7 @@ import tempfile
 import engineering_artifact as ea
 
 
-def verify(repo, base, files, patch, guard, parent=None):
+def verify(repo, base, files, patch, guard, parent=None, finish=None):
     """Apply a reviewed patch in a fresh Git index. Never run project commands."""
     if guard() is not True:
         raise ValueError("authorization changed")
@@ -39,4 +39,7 @@ def verify(repo, base, files, patch, guard, parent=None):
                 raise ValueError("workspace content mismatch")
         if guard() is not True:
             raise ValueError("authorization changed")
-        return git(tree, "write-tree").decode().strip()
+        tree_id = git(tree, "write-tree").decode().strip()
+        if finish is not None:
+            return finish(tree, tree_id, git, env)
+        return tree_id

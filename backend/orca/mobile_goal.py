@@ -40,13 +40,32 @@ def execute(path, goal_id, digest, command, *, owner=False):
             command = "status"
         if command == "inbox":
             return {"token": snapshot, "items": inbox}
+        engineering = row.get("engineering")
+        delivery = None
+        if engineering and engineering["planDigest"] == goal["digest"]:
+            target = next((t for t in children if t["id"] == engineering["taskId"]), None)
+            if target and runner.step_state(store, target) == "accepted":
+                delivery = target.get("engineeringDelivery")
+        if command == "diff":
+            import engineering_artifact as ea
+            import engineering_patch as ep
+            if not delivery or not delivery.get("patchApplyVerified"):
+                raise ValueError
+            patch = ep.read_regular(Path(engineering["destination"]) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
+            if ea.sha(patch) != delivery["patchSha256"]:
+                raise ValueError
+            return {"deliveryId": delivery["deliveryId"], "base": delivery["baseCommit"],
+                    "patchSha256": delivery["patchSha256"], "diff": patch.decode()}
         if command == "results":
             results = []
             for task in children:
                 if runner.step_state(store, task) == "accepted":
                     results.append({"step": task["goalStep"]["key"],
                                     "output": runner.tt.read_output(Path(config["dataDir"]), task)})
-            return {"token": token([snapshot, results]), "results": results}
+            view = {"results": results}
+            if engineering:
+                view["deliveryId"] = delivery["deliveryId"] if delivery else None
+            return {"token": token([snapshot, view]), **view}
         action, _, args = command.partition(" ")
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
@@ -56,6 +75,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 results = execute(path, goal_id, digest, "results", owner=True)
                 if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
                     raise ValueError
+                if engineering and not results.get("deliveryId"):
+                    raise ValueError("engineering delivery pending")
                 store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload)
             else:
                 if proof != snapshot or time.time() >= goal["contract"]["expiresAt"]:

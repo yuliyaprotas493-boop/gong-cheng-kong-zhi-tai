@@ -116,10 +116,57 @@ class RealChainTests(unittest.TestCase):
             "autoReview": False, "repairLimit": 0, "engineering": policy}]}
         path = self.root / "autorun.json"
         path.write_text(json.dumps(config))
+        import mobile_goal
+        def phone(cmd, owner=True):
+            return mobile_goal.execute(path, self.id, config["goals"][0]["authorizationDigest"], cmd, owner=owner)
+        old_token = phone("results")["token"]
+        with self.assertRaises(ValueError):
+            phone("accept " + old_token + " checked")
         self.assertFalse(gp.read_projection(path)["goals"][0]["steps"][0]["deliveryRecorded"])
         self.assertEqual(gw.cycle(path)["state"], "action_processed")
         proof = self.task("a")["engineeringDelivery"]
         self.assertTrue(proof["patchApplyVerified"])
+        with self.assertRaises(ValueError):
+            phone("diff", False)
+        self.assertIn("+new",phone("diff")["diff"])
+        self.assertNotEqual(old_token,phone("results")["token"])
+        import reviewed_git
+        result = reviewed_git.export(path, self.id, proof["deliveryId"])
+        self.assertEqual(result, reviewed_git.export(path, self.id, proof["deliveryId"]))
+        git("bundle", "verify", result["bundle"])
+        self.assertEqual(git("rev-parse", "HEAD").strip(), commit)
+        clone = self.root / "verify-commit"
+        git("clone", "-q", str(repo), str(clone))
+        git("-C", str(clone), "fetch", "-q", result["bundle"], "refs/heads/" + result["branch"])
+        self.assertEqual(git("-C", str(clone), "show", result["commit"] + ":a.txt"), "new\n")
+        self.assertEqual(git("-C", str(clone), "rev-parse", result["commit"] + "^").strip(), commit)
+        with self.assertRaises(ValueError):
+            reviewed_git.export(path, self.id, proof["deliveryId"], repository="org/repo", expected_commit=commit)
+        # Exercise the actual git push against a disposable offline remote.
+        from unittest.mock import patch
+        import test_reviewed_git
+        remote = self.root / "remote.git"
+        git("clone", "-q", "--bare", str(repo), str(remote))
+        service = test_reviewed_git.DraftTests()
+        service.setUp()
+        service.base = service.main = commit
+        service.branch, service.commit, service.remote = result["branch"], result["commit"], None
+        run = subprocess.run
+        original_draft = reviewed_git.draft
+        def offline(args, **kwargs):
+            if "push" in args:
+                self.assertIn("https://github.com/org/repo.git", args)
+                args = [str(remote) if a == "https://github.com/org/repo.git" else a for a in args]
+                kwargs["env"]["GIT_ALLOW_PROTOCOL"] = "file"
+                response = run(args, **kwargs)
+                service.remote = git("-C", str(remote), "rev-parse", service.branch).strip()
+                return response
+            return run(args, **kwargs)
+        with patch.object(reviewed_git, "draft", lambda *a, **kw: original_draft(*a, api=service.api, **kw)), patch("subprocess.run", offline):
+            published = reviewed_git.export(path, self.id, proof["deliveryId"], repository="org/repo",
+                                            expected_commit=result["commit"])
+            self.assertEqual(published["draft"], "draft")
+            self.assertEqual(service.remote, result["commit"])
         self.assertFalse(proof["projectTestsVerified"])
         self.assertEqual((destination / "candidate/files/a.txt").read_text(), "new\n")
         self.assertEqual(git("status", "--porcelain"), "")

@@ -59,6 +59,14 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None):
     if source in ("github", "linear"):
         from issue_event import verify
         text = verify(policy, text.encode())
+        if "deliveryCommit" in policy:
+            from reviewed_git import export
+            result = export(config_path, policy["goalId"], policy["deliveryId"])
+            if result["commit"] != policy["deliveryCommit"]:
+                raise ValueError("stale delivery")
+            # Pin the identity to the original delivery, event kind and signed object.
+            identity = [policy["repository"], result["commit"], policy["eventKind"], policy["eventObjectId"]]
+            policy["authorization"]["requestId"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     if source == "schedule":
         text = policy["prompt"]
     envelope = request(policy, source, text, time.time() if now is None else now)
