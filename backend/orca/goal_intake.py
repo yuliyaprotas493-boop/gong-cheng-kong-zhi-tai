@@ -100,7 +100,7 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
         policy = dict(policy)
         policy["souls"] = {}
     if source in ("github", "linear"):
-        from issue_event import verify, github_issue_update_changes
+        from issue_event import verify, github_issue_update_changes, github_pull_request_feedback_time
         text = verify(policy, text.encode(), secret=event_secret,
                       signature=event_signature, event_name=event_name,
                       now=event_received_at if event_received_at is not None else now)
@@ -388,16 +388,8 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
                     raise ValueError("pull-request feedback authorization expired or invalid")
                 is_review = "review" in event
                 feedback = event["review"] if is_review else event["comment"]
-                timestamp_key = "submitted_at" if is_review else "created_at"
-                try:
-                    submitted = datetime.fromisoformat(feedback[timestamp_key].replace("Z", "+00:00"))
-                    if submitted.tzinfo is None:
-                        raise ValueError("timezone required")
-                    received_at = submitted.timestamp()
-                except (OverflowError, OSError, ValueError, TypeError) as exc:
-                    raise ValueError("invalid pull-request feedback time") from exc
-                if received_at > current + 300:
-                    raise ValueError("pull-request feedback time is in the future")
+                received_at = github_pull_request_feedback_time(
+                    policy, event, now=event_received_at if event_received_at is not None else now)
                 expires = min(auth["expiresAt"], min(received_at, current) + ttl)
                 if expires <= current:
                     raise ValueError("pull-request feedback proposal authorization expired")

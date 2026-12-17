@@ -11,6 +11,7 @@ import secrets
 import stat
 import sys
 import threading
+import time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -857,12 +858,14 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != n:
                 raise ValueError
             from issue_event import verify
+            received_at = time.time()
             secret = self.server.github_event_secret
             signature = self.headers.get("X-Hub-Signature-256", "")
             event_name = self.headers.get("X-GitHub-Event", "")
             if event_name not in event_headers:
                 raise ValueError
             verified = verify(policy, raw, secret=secret, signature=signature, event_name=event_name,
+                              now=received_at,
                               allow_ignored=(event_name == "issue_comment"
                                              or event_name == "issues"
                                              and policy.get("acceptIssueUpdates") is not True))
@@ -884,7 +887,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, b'{"error":"event_not_accepted"}')
         try:
             state = github_issue_queue.enqueue(queue_path, policy, raw,
-                                               signature, secret, event_name)
+                                               signature, secret, event_name, now=received_at)
         except OverflowError:
             return self.reply(503, b'{"error":"event_queue_full"}')
         except ValueError:
