@@ -400,6 +400,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       {view==="新目标"&&<>
         <section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">
           <div className="gc-row"><h3 id="gc-issue-queue-title">GitHub Issue 队列</h3><button type="button" onClick={()=>void refreshIssueQueue()} disabled={issueQueueLoading} aria-label="刷新 GitHub Issue 队列状态">{issueQueueLoading?"正在刷新…":"刷新"}</button></div>
+          <p>队列接收新建 Issue；普通 Issue 评论仅在策略显式启用并配置数字用户 ID allowlist 后接收，不接收 PR 评论。评论正文作为不可信候选输入，只生成待人工审核提案，不自动登记或派工。</p>
           {issueQueueError&&<p role="alert">{issueQueueError}</p>}
           {!issueQueueError&&issueQueueLoading&&!issueQueue&&<p role="status">正在读取队列状态…</p>}
           {issueQueue?.enabled===false&&<p>本机 Issue 队列未启用。</p>}

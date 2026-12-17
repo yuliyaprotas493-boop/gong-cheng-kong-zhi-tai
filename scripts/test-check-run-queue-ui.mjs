@@ -4,6 +4,16 @@ import {readFile} from "node:fs/promises"
 
 const source=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
 
+test("新目标页 GitHub Issue 队列明确事件范围与提案审核边界",()=>{
+  assert.match(source,/队列接收新建 Issue/)
+  assert.match(source,/普通 Issue 评论仅在策略显式启用并配置数字用户 ID allowlist 后接收/)
+  assert.match(source,/不接收 PR 评论/)
+  assert.match(source,/评论正文作为不可信候选输入/)
+  assert.match(source,/只生成待人工审核提案，不自动登记或派工/)
+  assert.match(source,/className="gc-issue-queue-counts"/)
+  assert.doesNotMatch(source,/issueQueue[^\n]*(?:signature|webhookBody|token|userId)/i)
+})
+
 test("新目标页独立读取并展示 GitHub Check Run 队列状态",()=>{
   assert.match(source,/api\("check_run_queue_status"/)
   assert.match(source,/void refreshIssueQueue\(\(\)=>active\)[\s\S]*void refreshCheckRunQueue\(\(\)=>active\)/)
