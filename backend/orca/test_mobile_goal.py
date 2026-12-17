@@ -116,3 +116,66 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(after["inbox"], self.owner("inbox"))
         self.owner(f'answer {after["inbox"]["token"]} {item["id"]} yes')
         self.assertFalse(self.owner("sync")["inbox"]["items"])
+
+    def test_scoped_memory_and_resumable_download(self):
+        import hashlib
+        import seat_files
+        import mobile_download
+        cfg = json.loads(self.file.read_text())
+        source = self.root / "report.pdf"
+        source.write_bytes(b"%PDF-" + os.urandom(70000))
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        cfg["goals"][0]["attachments"] = {"report.pdf": dict(step="a", path=str(source), sha256=digest, outputDigest=hashlib.sha256(b"reply").hexdigest())}
+        self.file.write_text(json.dumps(cfg))
+        self.call("files", False)
+        self.assertFalse(self.owner("files")["files"])
+        f = fixture.GoalRunnerTests
+        self.factory = f.factory.__get__(self)
+        self.task = f.task.__get__(self)
+        for key in ("a","b"):
+            f.tick(self)
+            f.approve(self, key)
+        f.tick(self)
+        result = self.owner("results")
+        sha = result["results"][0]["sha256"]
+        cmd = "remember a " + sha
+        with self.assertRaises(ValueError):
+            self.owner(cmd)
+        self.owner("accept " + result["token"] + " approved")
+        self.call(cmd,False)
+        self.assertEqual(self.owner(cmd), self.owner(cmd))
+        policy = dict(channel="work",memories={"bing.1":sha})
+        recalled = seat_files.recall(cfg,policy)
+        self.assertEqual(recalled,{"bing.1/MEMORY.md":"reply"})
+        for change in (dict(channel="elsewhere"),dict(memories={"bing.2":sha})):
+            with self.assertRaises(FileNotFoundError):
+                seat_files.recall(cfg,dict(policy,**change))
+        self.assertNotIn(str(self.root),json.dumps(self.owner("files")))
+        target = self.root/"phone.pdf"
+        def interrupt(cmd):
+            if not cmd.endswith(" 0"):
+                raise ConnectionError
+            return self.owner(cmd)
+        with self.assertRaises(ConnectionError):
+            mobile_download.fetch(interrupt,"report.pdf",digest,target)
+        self.assertFalse(target.exists())
+        def resume(cmd):
+            self.assertTrue(cmd.endswith(" 49152"))
+            return self.owner(cmd)
+        mobile_download.fetch(resume,"report.pdf",digest,target)
+        self.assertEqual(target.read_bytes(),source.read_bytes())
+        source.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.owner("file report.pdf " + digest + " 0")
+
+    def test_private_notification_dedup_and_recovery(self):
+        import mobile_notify
+        sent = []
+        previous = mobile_notify.update(self.owner("sync"), "", sent.append)
+        store = mobile.ChannelTasks(self.db)
+        store.add_attention("question", "sensitive", task_id=self.ids["a"])
+        snap = self.owner("sync")
+        previous = mobile_notify.update(snap, previous, sent.append)
+        mobile_notify.update(self.owner("sync"),previous,sent.append)
+        self.assertEqual(sent, ["有 1 项待处理"])
+        self.assertNotIn("sensitive",previous)
