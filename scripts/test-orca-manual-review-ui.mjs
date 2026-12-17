@@ -32,10 +32,22 @@ test("两种结论均需说明仅写回执且不推进，并刷新而不调用 a
   assert.match(ui,/确认记录「\$\{verdict\}」？这会写入人工审查回执；不会派发、推进或启动后续工作。/)
   assert.match(ui,/submitManualReview\(s,"approve"\)/)
   assert.match(ui,/submitManualReview\(s,"reject"\)/)
-  assert.match(ui,/await refresh\("进度"\)[\s\S]*say\(decision===\"approve\"\?"已记录人工通过回执/)
+  assert.match(ui,/await refresh\("进度"\)[\s\S]*say\(decision==="approve"\?"已记录人工通过回执/)
   assert.match(ui,/state!=="review_recorded"&&result\.state!=="review_rejected"/)
   const submit=ui.slice(ui.indexOf("function submitManualReview"),ui.indexOf("async function refreshSchedules"))
   assert.doesNotMatch(submit,/api\("advance"/)
+})
+
+test("人工拒绝后的返工仅重新排队，并在负责人明确推进时派发",()=>{
+  const request=ui.slice(ui.indexOf("function requestManualRepair"),ui.indexOf("async function refreshSchedules"))
+  assert.match(request,/receipt\.method!=="operator"\|\|receipt\.decision!=="reject"\|\|step\.manualRepairEligible!==true\|\|step\.manualRepairRevision==null/)
+  assert.match(request,/api\("request_repair",\{step:step\.key,revision:step\.manualRepairRevision,digest:receipt\.outputDigest\}\)/)
+  assert.match(request,/已拒绝的输出与审查依据会保留[\s\S]*此操作不会调用模型[\s\S]*之后单独选择“推进一轮”/)
+  assert.match(request,/result\.state!=="queued"/)
+  assert.doesNotMatch(request,/api\("advance"/)
+  assert.match(ui,/s\.manualRepairPending&&<p role="status">返工已排队，但不会派发；需由负责人点击“推进一轮”后才会启动。<\/p>/)
+  assert.match(ui,/s\.reviewReceipt\?\.method==="operator"&&s\.reviewReceipt\.decision==="reject"&&s\.manualRepairEligible===true&&s\.manualRepairRevision!=null/)
+  assert.match(ui,/按当前授权推进一轮[\s\S]*api\("advance",\{revision:d\.status\.revision,plan:d\.planRevision\}\)/)
 })
 
 test("审查需要可选席位和非空、最多 16 KiB UTF-8 的依据",()=>{

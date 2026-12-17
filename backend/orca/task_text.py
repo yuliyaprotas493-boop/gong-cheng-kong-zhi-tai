@@ -58,15 +58,22 @@ def apply_receipt(db, task, receipt):
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
-def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None):
+def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None, manual_repair_dispatch=False):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
+    if type(manual_repair_dispatch) is not bool:
+        raise BlockedError("explicit manual repair dispatch decision required")
     root = Path(root).resolve()
     with mr.lock(task_lock(db, task_id)):
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
         store = ChannelTasks(db)
         current = store.get_task(task_id)
+        manual_pending = current.get("manualRepairAwaitingDispatch", False)
+        if type(manual_pending) is not bool:
+            raise BlockedError("invalid manual repair dispatch state")
+        if manual_pending and not manual_repair_dispatch:
+            raise BlockedError("manual repair awaits an explicit owner advance")
         previous = current.get("textExecution")
         if previous and previous.get("status") == "claimed":
             store._check_text_revision(current, expected_revision)
@@ -111,7 +118,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError("automatic enrollment changed")
             try:
                 task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
-                    allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision)
+                    allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
+                    manual_repair_dispatch=manual_repair_dispatch)
                 break
             except RevisionConflictError:
                 if attempt == 2:

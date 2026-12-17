@@ -220,3 +220,30 @@ def prepare_repair(db, root, task_id, *, expected_revision, limit):
                 or verdict["evidence"].strip() != review["evidence"]):
             raise BlockedError("review evidence changed; reconcile before repair")
         return store.prepare_text_repair(task_id, output=output, limit=limit, expected_revision=expected_revision)
+
+
+def request_manual_repair(db, root, task_id, *, expected_revision, output_digest, limit,
+                          authorization_guard=None):
+    """Queue one bounded repair only after a fresh, explicit owner request."""
+    root = Path(root).resolve()
+    with mr.lock(tt.task_lock(db, task_id)):
+        store = ChannelTasks(db)
+        task = store.get_task(task_id)
+        store._check_text_revision(task, expected_revision)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("goal authorization changed")
+        if (not isinstance(output_digest, str) or output_digest != (task.get("textExecution") or {}).get("outputDigest")):
+            raise BlockedError("rejected artifact changed; refresh before requesting repair")
+        blocker = gc.manual_repair_blocker(store, task, limit)
+        if blocker:
+            raise BlockedError(blocker)
+        run = task["textExecution"]
+        output = tt.read_output(root, task)
+        if hashlib.sha256(output.encode()).hexdigest() != output_digest:
+            raise BlockedError("rejected artifact digest changed")
+        if run["inputDigest"] != hashlib.sha256(store.text_input(task_id).encode()).hexdigest():
+            raise BlockedError("task input changed; refresh before requesting repair")
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("goal authorization changed")
+        return store.prepare_manual_text_repair(task_id, output=output, limit=limit,
+                                                expected_revision=expected_revision)

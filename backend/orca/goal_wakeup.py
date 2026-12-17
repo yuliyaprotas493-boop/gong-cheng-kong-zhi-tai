@@ -34,7 +34,7 @@ def read_config(path):
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
                 or type(row["autoReview"]) is not bool or type(row["repairLimit"]) is not int
-                or not 0 <= row["repairLimit"] <= 3 or (row["repairLimit"] and not row["autoReview"])
+                or not 0 <= row["repairLimit"] <= 3
                 or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
         if "engineering" in row:
@@ -85,12 +85,17 @@ def inspect_goal(config, row, *, store=None):
         if pending(store, root, goal, children, row["engineering"], gr.step_state) is not None:
             return "ready"
     for task in children:
+        manual_pending = task.get("manualRepairAwaitingDispatch", False)
+        if type(manual_pending) is not bool:
+            return "inspection_error"
+        if manual_pending:
+            continue
         state = gr.step_state(store, task)
         if state in ("ready", "ready_finalize", "ready_recover"):
             return "ready"
         if row["autoReview"] and state == "review_required" and time.time() < goal["contract"]["expiresAt"] and goal_review.due(task):
             return "ready"
-        if row["repairLimit"] and state == "paused" and gr.gc.repair_blocker(store, task, row["repairLimit"]) is None:
+        if row["autoReview"] and row["repairLimit"] and state == "paused" and gr.gc.repair_blocker(store, task, row["repairLimit"]) is None:
             return "ready"
     if row.get("replanLimit", 0):
         from goal_replan_policy import due
@@ -114,7 +119,7 @@ def inspection_stamp(config, row):
     return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
-def advance_goal(config, row, *, config_path=None):
+def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False):
     import goal_runner as gr
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
@@ -147,6 +152,7 @@ def advance_goal(config, row, *, config_path=None):
         return authorization_digest(config["db"], root) == row["authorizationDigest"]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
                    auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes,
+                   manual_repair_dispatch=manual_repair_dispatch,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
 
 
@@ -341,7 +347,7 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             or not isinstance(proposal_digest, str) or len(proposal_digest) != 64
             or any(c not in "0123456789abcdef" for c in proposal_digest)
             or type(auto_review) is not bool or type(repair_limit) is not int
-            or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review)
+            or not 0 <= repair_limit <= 3
             or type(replan_limit) is not int or not 0 <= replan_limit <= 3):
         raise ValueError("explicit proposal and valid review policy required")
     path = Path(path).resolve()

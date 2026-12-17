@@ -594,6 +594,36 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action == "request_repair":
+        required = {"action", "id", "step", "revision", "digest"}
+        if (set(body) != required or not isinstance(body["step"], str)
+                or not 1 <= len(body["step"]) <= 64 or type(body["revision"]) is not int
+                or not isinstance(body["digest"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", body["digest"])):
+            raise ValueError("invalid manual repair request")
+        store = mobile.ChannelTasks(db)
+        root, goal, children = mobile.runner.load_goal(store, gid)
+        if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+            raise ValueError("goal authorization changed")
+        task = next((t for t in children if t["goalStep"]["key"] == body["step"]), None)
+        if (task is None or task["revision"] != body["revision"] or task["state"] != "paused"
+                or (task.get("textExecution") or {}).get("status") != "review_rejected"
+                or (task.get("textExecution") or {}).get("outputDigest") != body["digest"]):
+            raise ValueError("rejected step or artifact is stale or unavailable")
+
+        def repair_guard():
+            current_config = mobile.wake.read_config(path)
+            if not mobile.wake.enrollment_matches(current_config, cfg, row):
+                return False
+            current_root = mobile.ChannelTasks(db).get_task(gid)
+            return mobile.wake.authorization_digest(db, current_root) == row["authorizationDigest"]
+
+        import goal_review
+        repaired = goal_review.request_manual_repair(db, data, task["id"],
+            expected_revision=body["revision"], output_digest=body["digest"],
+            limit=row["repairLimit"], authorization_guard=repair_guard)
+        return {"state": repaired["state"], "revision": repaired["revision"],
+                "repairCount": len(repaired.get("textAttemptHistory", []))}
     if action in ("review_artifact", "review_step"):
         required = {"action", "id", "step", "revision", "digest"}
         expected = required if action == "review_artifact" else required | {"reviewer", "decision", "evidence"}
@@ -660,7 +690,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
     if action == "advance":
         if sync["status"]["revision"] != body["revision"] or sync["planRevision"] != body["plan"]:
             raise ValueError("stale goal")
-        report = mobile.wake.advance_goal(cfg,row,config_path=path)
+        report = mobile.wake.advance_goal(cfg,row,config_path=path,manual_repair_dispatch=True)
         return {"states":[a["state"] for a in report.get("actions",[])]}
     if action == "detail":
         store = mobile.ChannelTasks(db)
@@ -671,9 +701,13 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         steps = []
         for t in children:
             execution = t.get("textExecution") or {}
+            manual_repair_eligible = mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
             steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
                               text=t["instruction"], state=mobile.runner.step_state(store,t),
                               repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
+                              manualRepairEligible=manual_repair_eligible,
+                              manualRepairRevision=t["revision"] if manual_repair_eligible else None,
+                              manualRepairPending=t.get("manualRepairAwaitingDispatch") is True,
                               reviewPending=execution.get("status") == "review_required",
                               reviewRevision=t["revision"] if execution.get("status") == "review_required" else None,
                               reviewDigest=execution.get("outputDigest") if execution.get("status") == "review_required" else None,

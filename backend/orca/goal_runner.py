@@ -101,16 +101,20 @@ def snapshot_status(store, goal_id, loaded):
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
 
-def next_action(store, task, goal, auto_review, repair_limit):
+def next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch=False):
+    manual_pending = task.get("manualRepairAwaitingDispatch", False)
+    if type(manual_pending) is not bool or (manual_pending and not manual_repair_dispatch):
+        return None
     state = step_state(store, task)
     if auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]:
         return "auto_review"
-    if repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None:
+    if auto_review and repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None:
         return "prepare_repair"
     return state if state in ("ready", "ready_finalize", "ready_recover") else None
 
 
-def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit, pooled=False):
+def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit, pooled=False,
+                          manual_repair_dispatch=False):
     """Select only independent ready work, shared workers may serve one seat concurrently."""
     root, goal, children = loaded
     if parallelism == 1 or root["state"] not in ("queued", "waiting"):
@@ -120,7 +124,7 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
         return []
     chosen, seats = [], set()
     for task in children:
-        action = next_action(store, task, goal, auto_review, repair_limit)
+        action = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
         # Prioritize recovery, review and finalization; these change the DAG.
         if action is not None and action != "ready":
             return []
@@ -130,9 +134,10 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
     return chosen if len(chosen) > 1 else []
 
 
-def department_worker(revision, db, data_dir, task, factory, guard, subscription):
+def department_worker(revision, db, data_dir, task, factory, guard, subscription, manual_repair_dispatch=False):
     if revision is None:
-        return run_construction(db, data_dir, task, factory, guard, subscription)
+        return run_construction(db, data_dir, task, factory, guard, subscription,
+                                manual_repair_dispatch=manual_repair_dispatch)
     _, registry, _, current = tt.cfg.snapshot(data_dir, mr)
     waiting = {"taskId": task["id"], "state": "resource_waiting", "action": "ready", "claimIssued": False}
     if revision != current:
@@ -144,14 +149,16 @@ def department_worker(revision, db, data_dir, task, factory, guard, subscription
         if not acquired:
             return {**waiting, "reason": "agent_capacity"}
         return run_construction(db, data_dir, task, factory, guard, subscription,
-                                worker=(worker, revision))
+                                worker=(worker, revision), manual_repair_dispatch=manual_repair_dispatch)
 
 
-def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False, worker=None):
+def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False, worker=None,
+                     manual_repair_dispatch=False):
     try:
         step = task["goalStep"]
         row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
                           effort=step["effort"], allow_subscription=allow_subscription, expected_revision=task["revision"], factory=factory,
+                          manual_repair_dispatch=manual_repair_dispatch,
                           **({"worker": worker} if worker else {}),
                           **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
         if row.get("dispatchPreflight"):
@@ -163,14 +170,17 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0, parallelism=1, authorization_guard=None):
+def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if type(parallelism) is not int or not 1 <= parallelism <= 4:
         raise ValueError("parallelism must be 1–4")
     if type(auto_review) is not bool:
         raise ValueError("explicit review authorization required")
-    if type(repair_limit) is not int or not 0 <= repair_limit <= 3 or (repair_limit and not auto_review):
-        raise ValueError("repair limit 0–3 requires explicit auto-review authorization")
+    if type(repair_limit) is not int or not 0 <= repair_limit <= 3:
+        raise ValueError("repair limit must be 0–3")
+    if type(manual_repair_dispatch) is not bool:
+        raise ValueError("explicit manual repair dispatch decision required")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("tick limit must be 1–20")
     actions = []
@@ -188,14 +198,15 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             if not registry["agentPool"]["maxConcurrent"]:
                 pool_revision = None
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
-                                      auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision))
+                                      auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision),
+                                      manual_repair_dispatch=manual_repair_dispatch)
         if batch:
             # The original goal lock excludes another tick/replan. Each call
             # still independently checks task revision, dependencies, budget,
             # resource pool and current authorization before sending a prompt.
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
                 futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, authorization_guard,
-                                           gc.allows_subscription(loaded[1]["contract"])) for task in batch]
+                                           gc.allows_subscription(loaded[1]["contract"]), manual_repair_dispatch) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
@@ -212,7 +223,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             if entry["id"] not in goal["stepIds"].values():
                 continue
             task = store.get_task(entry["id"])
-            if next_action(store, task, goal, auto_review, repair_limit) is None:
+            if next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch) is None:
                 continue
             store = ChannelTasks(db)
             loaded = load_goal(store, goal_id)
@@ -222,7 +233,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             if entry["id"] not in goal["stepIds"].values():
                 continue
             task = store.get_task(entry["id"])
-            state = next_action(store, task, goal, auto_review, repair_limit)
+            state = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
             if state is None:
                 continue
             store = None
@@ -246,6 +257,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
                         effort=step["effort"], allow_subscription=gc.allows_subscription(goal["contract"]), expected_revision=task["revision"], factory=factory,
+                        manual_repair_dispatch=manual_repair_dispatch,
                         **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
                 if row.get("dispatchPreflight"):
                     actions.append({"taskId":task["id"], "action":state, "state":"resource_waiting",
@@ -263,13 +275,16 @@ def repair_available(report, limit):
     return bool(limit and report["phase"] == "blocked" and any(s.get("repairEligible") and s["repairCount"] < limit for s in report["steps"]))
 
 
-def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_limit=0, parallelism=1):
+def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_limit=0, parallelism=1,
+          manual_repair_dispatch=False):
     if not 5 <= interval <= 300:
         raise ValueError("watch interval must be 5–300 seconds")
     while True:
-        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review, repair_limit=repair_limit, parallelism=parallelism)
+        report = tick(db, root, goal_id, limit=limit, auto_review=auto_review, repair_limit=repair_limit,
+                      parallelism=parallelism, manual_repair_dispatch=manual_repair_dispatch)
         print(json.dumps(report, ensure_ascii=False), flush=True)
-        if (report["phase"] not in ("ready", "waiting") and not repair_available(report, repair_limit)) or any(a["state"] == "requires_recheck" for a in report["actions"]):
+        if (report["phase"] not in ("ready", "waiting")
+                and not (auto_review and repair_available(report, repair_limit))) or any(a["state"] == "requires_recheck" for a in report["actions"]):
             return report
         # Do not impose the idle polling delay between proven local transitions.
         # Resource waits, stale receipts and empty sweeps still sleep normally.
@@ -297,6 +312,7 @@ def main(argv=None):
             a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
             a.add_argument("--auto-review", action="store_true", help="explicitly authorize independent text review within the goal funding policy")
             a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
+            a.add_argument("--manual-repair-dispatch", action="store_true", help="explicitly dispatch owner-requested repairs in this sweep")
         if name == "watch":
             a.add_argument("--interval", type=int, default=30)
         if name == "accept":
@@ -310,9 +326,13 @@ def main(argv=None):
         elif args.command == "status":
             result = status(args.db, args.goal_id)
         elif args.command == "tick":
-            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit, parallelism=args.parallelism)
+            result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review,
+                          repair_limit=args.repair_limit, parallelism=args.parallelism,
+                          manual_repair_dispatch=args.manual_repair_dispatch)
         elif args.command == "watch":
-            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit, auto_review=args.auto_review, repair_limit=args.repair_limit, parallelism=args.parallelism)
+            watch(args.db, args.data_dir, args.goal_id, interval=args.interval, limit=args.limit,
+                  auto_review=args.auto_review, repair_limit=args.repair_limit, parallelism=args.parallelism,
+                  manual_repair_dispatch=args.manual_repair_dispatch)
             return 0
         else:
             ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)

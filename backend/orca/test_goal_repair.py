@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import goal_runner as gr
 import goal_review as review
+import goal_wakeup as gw
 import model_resources as mr
 import task_text as tt
 from channel_tasks import ChannelTasks, BlockedError
@@ -18,9 +19,9 @@ class GoalRepairTests(unittest.TestCase):
     task = base.GoalReviewTests.task
     prompts = base.GoalReviewTests.prompts
 
-    def tick(self, limit=1, repair=1, auto=True):
+    def tick(self, limit=1, repair=1, auto=True, manual_dispatch=False):
         return gr.tick(self.db, self.root, self.id, limit=limit, factory=self.factory,
-                       auto_review=auto, repair_limit=repair)
+                       auto_review=auto, repair_limit=repair, manual_repair_dispatch=manual_dispatch)
 
     def reject(self, conditional=False):
         self.tick()
@@ -61,8 +62,8 @@ class GoalRepairTests(unittest.TestCase):
         self.reject()
         self.assertEqual(self.tick(repair=0)["actions"], [])
         self.assertEqual(len(self.prompts()),2)
-        with self.assertRaises(ValueError):
-            self.tick(auto=False)
+        self.assertEqual(self.tick(auto=False, repair=1)["actions"], [])
+        self.assertEqual(len(self.prompts()), 2)
 
     def test_repair_cap_not_reset_after_restart(self):
         self.reject()
@@ -95,6 +96,63 @@ class GoalRepairTests(unittest.TestCase):
         tt.review_task(self.db,self.root,task["id"],reviewer="menxia.1",output_digest=task["textExecution"]["outputDigest"],approved=False,evidence="manual reject",expected_revision=task["revision"])
         self.assertEqual(self.tick()["actions"],[])
         self.assertEqual(len(self.prompts()),1)
+
+    def test_operator_rejection_needs_explicit_request_then_separate_dispatch(self):
+        self.tick(auto=False)
+        task = self.task()
+        digest = task["textExecution"]["outputDigest"]
+        tt.review_task(self.db, self.root, task["id"], reviewer="menxia.1", output_digest=digest,
+                       approved=False, evidence="manual reject: provide the missing proof",
+                       expected_revision=task["revision"])
+        self.assertEqual(self.tick(auto=False, repair=1)["actions"], [])
+        self.assertEqual(len(self.prompts()), 1)
+        self.assertIsNone(gc.manual_repair_blocker(ChannelTasks(self.db), self.task(), 1))
+
+        queued = review.request_manual_repair(self.db, self.root, task["id"],
+            expected_revision=self.task()["revision"], output_digest=digest, limit=1)
+        self.assertEqual(queued["state"], "queued")
+        self.assertTrue(queued["manualRepairAwaitingDispatch"])
+        self.assertEqual(len(queued["textAttemptHistory"]), 1)
+        self.assertEqual(queued["textAttemptHistory"][0]["execution"]["review"]["method"], "operator")
+        repair = json.loads(ChannelTasks(self.db).text_input(task["id"]))["repair"]
+        self.assertEqual(repair["review"], {"method": "operator", "reviewer": "menxia.1",
+            "decision": "reject", "evidence": "manual reject: provide the missing proof", "conditions": []})
+        self.assertEqual(len(self.prompts()), 1)
+
+        root = ChannelTasks(self.db).get_task(self.id)
+        enrollment = {"id": self.id, "authorizationDigest": gw.authorization_digest(self.db, root),
+                      "autoReview": False, "repairLimit": 1}
+        self.assertEqual(gw.inspect_goal({"db": str(self.db)}, enrollment, store=ChannelTasks(self.db)), "waiting")
+        self.assertEqual(self.tick(auto=False, repair=1)["actions"], [])
+        self.assertEqual(len(self.prompts()), 1)
+
+        self.tick(auto=False, repair=1, manual_dispatch=True)
+        retried = self.task()
+        self.assertFalse(retried["manualRepairAwaitingDispatch"])
+        self.assertEqual(retried["textExecution"]["status"], "review_required")
+        tt.review_task(self.db, self.root, retried["id"], reviewer="menxia.1",
+            output_digest=retried["textExecution"]["outputDigest"], approved=False,
+            evidence="still missing proof", expected_revision=retried["revision"])
+        self.assertIsNotNone(gc.manual_repair_blocker(ChannelTasks(self.db), self.task(), 1))
+        with self.assertRaises(BlockedError):
+            review.request_manual_repair(self.db, self.root, retried["id"],
+                expected_revision=self.task()["revision"],
+                output_digest=self.task()["textExecution"]["outputDigest"], limit=1)
+
+    def test_manual_repair_rejects_stale_digest_and_model_review(self):
+        self.tick(auto=False)
+        task = self.task()
+        tt.review_task(self.db, self.root, task["id"], reviewer="menxia.1",
+            output_digest=task["textExecution"]["outputDigest"], approved=False,
+            evidence="manual reject", expected_revision=task["revision"])
+        with self.assertRaises(BlockedError):
+            review.request_manual_repair(self.db, self.root, task["id"],
+                expected_revision=self.task()["revision"], output_digest="0" * 64, limit=1)
+
+    def test_model_review_rejection_is_not_operator_manual_repair(self):
+        modeled = self.reject()
+        self.assertFalse(gc.manual_repair_due(modeled, 1))
+        self.assertIsNotNone(gc.manual_repair_blocker(ChannelTasks(self.db), modeled, 1))
 
     def test_changed_review_receipt_blocks_repair(self):
         row=self.reject()

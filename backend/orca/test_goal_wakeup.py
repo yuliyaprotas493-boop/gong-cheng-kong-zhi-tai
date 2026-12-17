@@ -67,10 +67,15 @@ class WakeupTests(unittest.TestCase):
         self.assertEqual(self.calls,[])
 
     def test_invalid_policy_never_dispatches(self):
-        self.config['goals'][0]['repairLimit']=1
+        self.config['goals'][0]['repairLimit']=4
         self.write()
         with self.assertRaises(ValueError): self.cycle()
         self.assertEqual(self.calls,[])
+
+    def test_manual_repair_limit_is_valid_when_auto_review_is_off(self):
+        self.config['goals'][0]['repairLimit']=1
+        self.write()
+        self.assertEqual(gw.read_config(self.path)['goals'][0]['repairLimit'], 1)
 
     def test_busy_worker_fenced_by_os_lock(self):
         with open(str(self.path)+'.worker.lock','a+') as lock:
