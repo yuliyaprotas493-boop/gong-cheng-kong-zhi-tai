@@ -11,6 +11,7 @@ agents' tool/approval runtime. A sent prompt is never replayed automatically.
 from __future__ import annotations
 
 import bot_continuity as continuity
+import acp_conversation_store as conversation_store
 import argparse
 import contextlib
 import fcntl
@@ -155,17 +156,39 @@ class BoundSession:
     def __init__(self, client, cwd, timeout=30):
         self.client, self.cwd, self.timeout = client, cwd, timeout
         self.sid, self.options, self.allowed_efforts = None, [], []
+        self.resume_supported = False
 
-    def open(self):
+    def open(self, *, session_id=None, require_resume=False):
         init = result_of(self.client.call("initialize", {"protocolVersion": 1,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
             "clientInfo": {"name": "console-model-resources", "version": "1.0"}}, self.timeout), "initialize")
         if init.get("protocolVersion") != 1:
             raise PreflightError("protocol_version")
-        res = result_of(self.client.call("session/new", {"cwd": self.cwd, "mcpServers": []}, self.timeout), "session/new")
-        self.sid, self.options = res.get("sessionId"), res.get("configOptions")
+        agent_capabilities = init.get("agentCapabilities")
+        session_capabilities = agent_capabilities.get("sessionCapabilities") if isinstance(agent_capabilities, dict) else None
+        self.resume_supported = isinstance(session_capabilities, dict) and isinstance(session_capabilities.get("resume"), dict)
+        if session_id is not None:
+            if not self.resume_supported:
+                raise PreflightError("session_resume_unsupported")
+            self.sid = conversation_store._safe_session_id(session_id)
+            self.client.bound_session_id = self.sid
+            if hasattr(self.client, "text_parts"):
+                self.client.text_parts.clear()
+            if hasattr(self.client, "updates"):
+                self.client.updates.clear()
+            res = result_of(self.client.call("session/resume", {"sessionId": self.sid,
+                "cwd": self.cwd, "mcpServers": []}, self.timeout), "session/resume")
+            if res.get("sessionId", self.sid) != self.sid:
+                raise PreflightError("session_id_mismatch")
+            self.options = res.get("configOptions")
+        else:
+            if require_resume and not self.resume_supported:
+                raise PreflightError("session_resume_unsupported")
+            res = result_of(self.client.call("session/new", {"cwd": self.cwd, "mcpServers": []}, self.timeout), "session/new")
+            self.sid, self.options = res.get("sessionId"), res.get("configOptions")
         if not string(self.sid):
             raise PreflightError("session_id_missing")
+        self.client.bound_session_id = self.sid
         return self
 
     def set(self, get_option, target):
@@ -351,7 +374,7 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None, before_prompt=None, worker_id=None):
+              temporary=None, capacity=None, before_prompt=None, worker_id=None, conversation_id=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -368,6 +391,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             raise ValueError("invalid temporary Agent delegation")
     elif capacity is not None:
         raise ValueError("capacity is only for temporary Agents")
+    if conversation_id is not None and (not identifier(conversation_id) or temporary is not None or len(bindings) != 1):
+        raise ValueError("ACP conversation requires one explicitly selected source and no temporary Agent")
     if not set(required) <= {"text"}:
         raise ValueError("run-text does not authorize tool execution")
     org.validate_bindings(bindings)
@@ -376,6 +401,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
     inputs = [seat, action, author, prompt, list(required), effort, allow_subscription]
     if temporary is not None:
         inputs.append(temporary)
+    if conversation_id is not None:
+        inputs.append({"conversationId": conversation_id, "sourceId": bindings[0]["sourceId"],
+                       "binding": bindings[0]})
     fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     with lock(receipt_path.with_suffix(".lock")):
         if receipt_path.exists():
@@ -451,57 +479,80 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     pass  # Never replay a prompt after a health write fails.
                         prompt_started = False
                         try:
-                            key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
-                                            effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
-                            with connect(source, factory, key=key, directory_root=continuity.workspace(root, seat)) as (client, cwd):
-                                session = BoundSession(client, cwd).open()
-                                level = session.bind(binding, policy, effort)
-                                def guard(options):
-                                    opt = effort_option(options)
-                                    actual = opt.get("currentValue") if opt else None
-                                    return (confirm(options, model_option, binding["model"])
-                                            and actual in session.allowed_efforts
-                                            and confirm(options, effort_option, actual))
-                                client.config_guard = guard
-                                client.bound_session_id = session.sid
-                                if before_prompt is not None:
-                                    try:
-                                        authorized = before_prompt() is True
-                                    except Exception:
-                                        authorized = False
-                                    if not authorized:
-                                        attempt.update(state="preflight_failed", reason="authorization_changed")
-                                        rec["waitingReason"] = "authorization_changed"
+                            session_context = (conversation_store.Conversation(
+                                root, conversation_id, seat, action, author, source["id"], binding)
+                                if conversation_id is not None else None)
+                            with (session_context if session_context is not None else contextlib.nullcontext(None)) as conversation:
+                                key = None if conversation is not None else reuse_key(
+                                    root, source, binding, seat=seat, action=action, author=author,
+                                    effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
+                                directory_root = continuity.workspace(root, seat) if conversation is None else None
+                                with connect(source, factory, key=key, directory_root=directory_root,
+                                             working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
+                                    session = BoundSession(client, cwd).open(
+                                        session_id=conversation.session_id if conversation is not None else None,
+                                        require_resume=conversation is not None)
+                                    if conversation is not None:
+                                        conversation.persist(session.sid)
+                                    level = session.bind(binding, policy, effort)
+                                    def guard(options):
+                                        opt = effort_option(options)
+                                        actual = opt.get("currentValue") if opt else None
+                                        return (confirm(options, model_option, binding["model"])
+                                                and actual in session.allowed_efforts
+                                                and confirm(options, effort_option, actual))
+                                    client.config_guard = guard
+                                    client.bound_session_id = session.sid
+                                    if before_prompt is not None:
+                                        try:
+                                            authorized = before_prompt() is True
+                                        except Exception:
+                                            authorized = False
+                                        if not authorized:
+                                            attempt.update(state="preflight_failed", reason="authorization_changed")
+                                            rec["waitingReason"] = "authorization_changed"
+                                            atomic_json(receipt_path, rec)
+                                            return rec
+                                    if source.get("quotaProvider") and qe.route_evidence(
+                                            qe.read_json(root / "quota-live.json"), source["quotaProvider"],
+                                            binding["model"])["status"] != "quota_ok":
+                                        attempt.update(state="preflight_failed", reason="quota_evidence_changed")
+                                        rec["waitingReason"] = "quota_evidence_changed"
                                         atomic_json(receipt_path, rec)
-                                        return rec
-                                if source.get("quotaProvider") and qe.route_evidence(
-                                        qe.read_json(root / "quota-live.json"), source["quotaProvider"],
-                                        binding["model"])["status"] != "quota_ok":
-                                    attempt.update(state="preflight_failed", reason="quota_evidence_changed")
-                                    rec["waitingReason"] = "quota_evidence_changed"
+                                        continue
+                                    attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
+                                    rec["state"] = "in_flight"
+                                    atomic_json(receipt_path, rec)  # crash fence before prompt transmission
+                                    prompt_started = True
+                                    reply = client.call("session/prompt", {"sessionId": session.sid,
+                                        "prompt": [{"type": "text", "text": prompt}]}, 180)
+                                    attempt["state"] = "response_received"
+                                    text = "".join(client.text_parts)
+                                    error = reply.get("error") if isinstance(reply, dict) else None
+                                    delay = quota_delay(error)
+                                    if delay is not None:
+                                        atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                                    result = reply.get("result") if isinstance(reply, dict) else None
+                                    rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
+                                    rec["output"] = text
+                                    if isinstance(result, dict):
+                                        attempt["stopReason"] = result.get("stopReason")
                                     atomic_json(receipt_path, rec)
-                                    continue
-                                attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
-                                rec["state"] = "in_flight"
-                                atomic_json(receipt_path, rec)  # crash fence before prompt transmission
-                                prompt_started = True
-                                reply = client.call("session/prompt", {"sessionId": session.sid,
-                                    "prompt": [{"type": "text", "text": prompt}]}, 180)
-                                attempt["state"] = "response_received"
-                                text = "".join(client.text_parts)
-                                error = reply.get("error") if isinstance(reply, dict) else None
-                                delay = quota_delay(error)
-                                if delay is not None:
-                                    atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
-                                result = reply.get("result") if isinstance(reply, dict) else None
-                                rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
-                                rec["output"] = text
-                                if isinstance(result, dict):
-                                    attempt["stopReason"] = result.get("stopReason")
+                                    observe(rec["state"] == "completed")
+                                    if key is not None and rec["state"] == "completed":
+                                        client.mark_reusable()
+                                    return rec
+                        except conversation_store.StoreError as exc:
+                            observe(False)
+                            if prompt_started:
+                                rec["state"] = "needs_review"
+                                attempt["state"] = "uncertain"
                                 atomic_json(receipt_path, rec)
-                                observe(rec["state"] == "completed")
-                                if key is not None and rec["state"] == "completed":
-                                    client.mark_reusable()
+                                return rec
+                            attempt.update(state="preflight_failed", reason=exc.stage)
+                            rec["waitingReason"] = exc.stage
+                            atomic_json(receipt_path, rec)
+                            if conversation_id is not None:
                                 return rec
                         except PreflightError as exc:
                             observe(False)
@@ -511,6 +562,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 atomic_json(receipt_path, rec)
                                 return rec
                             attempt.update(state="preflight_failed", reason=exc.stage)
+                            if conversation_id is not None:
+                                rec["waitingReason"] = exc.stage
                             delay = quota_delay(exc.error)
                             if delay is not None:
                                 atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
@@ -525,6 +578,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 atomic_json(receipt_path, rec)
                                 return rec
                             attempt.update(state="preflight_failed", reason="adapter_error")
+                            if conversation_id is not None:
+                                rec["waitingReason"] = "adapter_error"
                             atomic_json(receipt_path, rec)
                 except BlockingIOError:
                     continue
@@ -560,6 +615,8 @@ def main():
     p.add_argument("--input", required=True, help="original text/checkpoint input file")
     p.add_argument("--effort", default="min", help="min, max, or exact native level within every selected model's bounds")
     p.add_argument("--allow-subscription", action="store_true")
+    p.add_argument("--conversation-id", help="explicit local alias for provider-native ACP session/resume")
+    p.add_argument("--source-id", help="required with --conversation-id; pins the conversation to one configured source")
     a = sub.add_parser("run-agent-text")
     a.add_argument("--seat", required=True, choices=("muse.1", "shangshu.1"))
     a.add_argument("--agent", required=True)
@@ -616,9 +673,18 @@ def main():
         seat = registry["seats"].get(args.seat)
         if not seat:
             raise ValueError("unknown seat")
-        rec = run_bound(root, index, seat["bindings"], args.invocation, Path(args.input).read_text(),
+        bindings = seat["bindings"]
+        if args.conversation_id is not None:
+            if not identifier(args.source_id):
+                raise ValueError("--conversation-id requires a valid --source-id")
+            bindings = [b for b in bindings if b["sourceId"] == args.source_id]
+            if len(bindings) != 1:
+                raise ValueError("--source-id must select exactly one binding for this seat")
+        elif args.source_id is not None:
+            raise ValueError("--source-id is only valid with --conversation-id")
+        rec = run_bound(root, index, bindings, args.invocation, Path(args.input).read_text(),
                         seat=args.seat, action=args.action, author=args.author_seat, effort=args.effort,
-                        allow_subscription=args.allow_subscription)
+                        allow_subscription=args.allow_subscription, conversation_id=args.conversation_id)
     print(json.dumps({"state": rec["state"], "invocation": args.invocation, "receipt": str(root / "resource-receipts" / (args.invocation + ".json"))}, ensure_ascii=False))
     return 0 if rec["state"] == "completed" else 1
 
