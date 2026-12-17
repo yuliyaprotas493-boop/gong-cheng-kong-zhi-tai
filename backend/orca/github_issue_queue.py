@@ -1,4 +1,4 @@
-"""Private durable queue for signed GitHub proposal events; never enrolls goals."""
+"""Private durable queue for signed proposal events; never enrolls goals."""
 import base64
 import fcntl
 import hashlib
@@ -17,6 +17,14 @@ from channel_tasks import BlockedError
 
 RETRY_DELAYS = (5, 30, 120, 600, 1800)
 MAX_PENDING = 100
+
+
+class EventConflict(ValueError):
+    """A signed object identity was already accepted with different content."""
+
+
+class EventRejected(ValueError):
+    """A correctly signed event is outside the configured freshness window."""
 
 
 def _layout(path):
@@ -125,8 +133,11 @@ def _valid_pending_metadata(payload):
             or not 0 <= payload["attempts"] <= len(RETRY_DELAYS)):
         return False
     next_attempt = payload.get("nextAttemptAt", 0)
+    received_at = payload.get("receivedAt")
     return (type(next_attempt) in (int, float) and next_attempt >= 0
-            and (type(next_attempt) is not float or math.isfinite(next_attempt)))
+            and (type(next_attempt) is not float or math.isfinite(next_attempt))
+            and (received_at is None or type(received_at) in (int, float) and received_at >= 0
+                 and (type(received_at) is not float or math.isfinite(received_at))))
 
 
 def _quarantine_pending(dirs, path, payload):
@@ -165,7 +176,12 @@ def _atomic_json(path, value):
 
 def _identity(policy, raw):
     event = json.loads(raw)
-    if "check_run" in event:
+    if policy.get("source") == "linear":
+        object_id = event["data"].get("id")
+        if not isinstance(object_id, str) or not object_id:
+            raise ValueError("invalid Linear issue identity")
+        identity = policy["organization"] + "\0linear_issue\0" + object_id
+    elif "check_run" in event:
         object_id = event["check_run"]["id"]
         if type(object_id) is not int or object_id < 1:
             raise ValueError("invalid check-run identity")
@@ -186,9 +202,12 @@ def _identity(policy, raw):
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
-def enqueue(path, policy, raw, signature, secret, event_name):
+def enqueue(path, policy, raw, signature, secret, event_name, *, now=None):
     """Verify the event, persist the signed body privately, and return without model calls."""
-    issue_event.verify(policy, raw, secret=secret, signature=signature, event_name=event_name)
+    current = time.time() if now is None else now
+    linear = policy.get("source") == "linear"
+    issue_event.verify(policy, raw, secret=secret, signature=signature, event_name=event_name,
+                       now=current, check_timestamp=not linear)
     key = _identity(policy, raw)
     digest = hashlib.sha256(raw).hexdigest()
     root, dirs = _layout(path)
@@ -199,12 +218,13 @@ def enqueue(path, policy, raw, signature, secret, event_name):
             if record_path.exists() or record_path.is_symlink():
                 record = _read(record_path)
                 if type(record.get("version")) is not int or record.get("version") != 1 or record.get("digest") != digest:
-                    raise ValueError("issue identity already has different content")
+                    raise EventConflict("issue identity already has different content")
                 if name == "failed":
                     if len(list(dirs["pending"].glob("*.json"))) + len(list(dirs["processing"].glob("*.json"))) >= MAX_PENDING:
                         raise OverflowError("issue inbox is full")
                     payload = {"version": 1, "digest": digest, "body": base64.b64encode(raw).decode("ascii"),
-                               "signature": signature, "eventName": event_name, "attempts": 0, "nextAttemptAt": 0}
+                               "signature": signature, "eventName": event_name, "attempts": 0,
+                               "nextAttemptAt": 0, "receivedAt": current}
                     _atomic_json(dirs["pending"] / (key + ".json"), payload)
                     try:
                         record_path.unlink()
@@ -214,10 +234,17 @@ def enqueue(path, policy, raw, signature, secret, event_name):
                         pass
                     return "queued"
                 return "duplicate" if name == "processed" else "queued"
+        if linear:
+            try:
+                issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                   event_name=event_name, now=current)
+            except ValueError as exc:
+                raise EventRejected("Linear webhook is outside the freshness window") from exc
         if len(list(dirs["pending"].glob("*.json"))) + len(list(dirs["processing"].glob("*.json"))) >= MAX_PENDING:
             raise OverflowError("issue inbox is full")
         payload = {"version": 1, "digest": digest, "body": base64.b64encode(raw).decode("ascii"),
-                   "signature": signature, "eventName": event_name, "attempts": 0, "nextAttemptAt": 0}
+                   "signature": signature, "eventName": event_name, "attempts": 0,
+                   "nextAttemptAt": 0, "receivedAt": current}
         _atomic_json(dirs["pending"] / (key + ".json"), payload)
     return "queued"
 
@@ -310,11 +337,16 @@ def process_one(path, policy, secret, *, process=None, now=None):
                     digest = hashlib.sha256(raw).hexdigest()
                     if digest != payload["digest"]:
                         raise ValueError("queue body digest mismatch")
+                    received_at = payload.get("receivedAt")
+                    if policy.get("source") == "linear" and (type(received_at) not in (int, float)
+                            or received_at < 0 or type(received_at) is float and not math.isfinite(received_at)):
+                        raise ValueError("Linear queue record has no valid receive time")
                     issue_event.verify(policy, raw, secret=secret, signature=payload["signature"],
-                                       event_name=payload["eventName"])
+                                       event_name=payload["eventName"], now=received_at)
                     runner = process or goal_intake.process
                     result = runner(policy, "plan", raw.decode("utf-8"), event_secret=secret,
-                                    event_signature=payload["signature"], event_name=payload["eventName"])
+                                    event_signature=payload["signature"], event_name=payload["eventName"],
+                                    event_received_at=received_at)
                     if result.get("state") != "proposal_ready":
                         raise RuntimeError("proposal is not ready")
                     _atomic_json(dirs["processed"] / active.name,

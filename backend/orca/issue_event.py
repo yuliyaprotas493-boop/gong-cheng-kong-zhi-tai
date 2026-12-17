@@ -8,7 +8,8 @@ import time
 from datetime import datetime
 
 
-def verify(policy, raw, *, secret=None, signature=None, event_name=None):
+def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
+           check_timestamp=True, allow_ignored=False):
     source = policy["source"]
     secret = os.environ.get("CONSOLE_EVENT_SECRET", "") if secret is None else secret
     signature = os.environ.get("CONSOLE_EVENT_SIGNATURE", "") if signature is None else signature
@@ -123,15 +124,37 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
             else:
                 raise ValueError("delivery feedback required")
     elif source == "linear":
-        if (type(event["webhookTimestamp"]) is not int or event["organizationId"] != policy["organization"] or event["type"] != "Issue"
-                or event["action"] != "create" or abs(event["webhookTimestamp"]/1000-time.time()) > 60):
+        if (not isinstance(event, dict) or type(event.get("webhookTimestamp")) is not int
+                or event.get("organizationId") != policy.get("organization")):
             raise ValueError
-        obj = event["data"]
+        if event.get("type") != "Issue" or event.get("action") != "create":
+            if not allow_ignored:
+                raise ValueError
+            return raw.decode("utf-8")
+        current = time.time() if now is None else now
+        if check_timestamp and abs(event["webhookTimestamp"] / 1000 - current) > 60:
+            raise ValueError("stale Linear webhook")
+        obj = event.get("data")
+        if not isinstance(obj, dict):
+            raise ValueError("invalid Linear issue data")
+        if policy.get("acceptNewIssues") is True:
+            if (policy.get("eventKind") != "issue" or "eventObjectId" in policy
+                    or "deliveryCommit" in policy or not isinstance(obj.get("id"), str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", obj["id"])
+                    or not isinstance(obj.get("title"), str) or not obj["title"].strip()
+                    or len(obj["title"]) > 256 or "\x00" in obj["title"]
+                    or obj.get("description") is not None and not isinstance(obj["description"], str)
+                    or isinstance(obj.get("description"), str) and "\x00" in obj["description"]):
+                raise ValueError("invalid Linear issue trigger policy or object")
+            identifier = obj.get("identifier")
+            if (identifier is not None and (not isinstance(identifier, str)
+                    or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier))):
+                raise ValueError("invalid Linear issue identifier")
     else:
         raise ValueError
-    if not (source == "github" and (policy.get("acceptNewIssues") is True
-                                     or policy.get("acceptFailedCheckRuns") is True
-                                     or policy.get("acceptDeliveryFeedback") is True)):
+    dynamic_issues = policy.get("acceptNewIssues") is True and source in ("github", "linear")
+    if not (dynamic_issues or source == "github" and (policy.get("acceptFailedCheckRuns") is True
+                                                        or policy.get("acceptDeliveryFeedback") is True)):
         if str(obj["id"]) != policy["eventObjectId"]:
             raise ValueError
     return raw.decode("utf-8")
