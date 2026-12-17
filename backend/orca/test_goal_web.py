@@ -140,6 +140,10 @@ class OwnerApi(unittest.TestCase):
         action = dict(query,action="command",command="pause "+str(data["status"]["revision"]))
         self.assertEqual(request(action)[1]["phase"],"paused")
         self.assertEqual(request(action)[0],409)
+        current = request(query)[1]["status"]["revision"]
+        cancel = dict(query,action="command",command="cancel "+str(current))
+        self.assertEqual(request(cancel)[1]["phase"],"cancelled")
+        self.assertEqual(request(cancel)[0],409)
         self.assertEqual(request(dict(action,command="shell"))[0],409)
         self.assertEqual(request(dict(query,id="other"))[0],409)
 
