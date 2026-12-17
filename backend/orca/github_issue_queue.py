@@ -220,7 +220,7 @@ def _event_summary(source, raw, event_name, received_at, policy=None):
             url = data.get("url", "")
         elif event.get("type") == "Comment":
             kind, title = "linear_issue_comment", "Issue comment"
-            reference = data.get("issueId") or data.get("id", "")
+            reference = ""
     if not kind:
         return None
     if type(reference) is int and reference > 0:
@@ -234,10 +234,13 @@ def _event_summary(source, raw, event_name, received_at, policy=None):
               "url": _safe_source_url(source, url)}
     if source == "linear" and kind == "linear_issue_status":
         result["workflowStatus"] = _display_text(status_change["name"], 128)
-    if (source == "linear" and kind in ("linear_issue", "linear_issue_update", "linear_issue_status")
-            and isinstance(data.get("id"), str) and re.fullmatch(LINEAR_UUID_PATTERN, data["id"])):
-        result["sourceLinearIssueId"] = data["id"].lower()
-    if (source == "github" and kind in ("issue", "issue_update", "issue_status")
+    if source == "linear":
+        linear_issue_id = data.get("issueId") if kind == "linear_issue_comment" else data.get("id")
+        if (kind in ("linear_issue", "linear_issue_update", "linear_issue_status", "linear_issue_comment")
+                and isinstance(linear_issue_id, str)
+                and re.fullmatch(LINEAR_UUID_PATTERN, linear_issue_id)):
+            result["sourceLinearIssueId"] = linear_issue_id.lower()
+    if (source == "github" and kind in ("issue", "issue_update", "issue_status", "issue_comment")
             and type(issue.get("id")) is int and issue["id"] > 0):
         result["sourceIssueId"] = issue["id"]
     if source == "github" and kind == "issue_status":
@@ -266,13 +269,14 @@ def _valid_inbox_summary(value, source):
     source_id = value.get("sourceIssueId")
     if value.get("kind") in ("issue_update", "issue_status"):
         source_id_valid = source == "github" and type(source_id) is int and source_id > 0
-    elif value.get("kind") == "issue":
+    elif value.get("kind") in ("issue", "issue_comment"):
         source_id_valid = (source == "github" and ("sourceIssueId" not in value
                            or type(source_id) is int and source_id > 0))
     else:
         source_id_valid = "sourceIssueId" not in value
     linear_source_id = value.get("sourceLinearIssueId")
-    if value.get("kind") in ("linear_issue", "linear_issue_update", "linear_issue_status"):
+    if value.get("kind") in ("linear_issue", "linear_issue_update", "linear_issue_status",
+                              "linear_issue_comment"):
         linear_source_id_valid = ("sourceLinearIssueId" not in value or source == "linear"
                                   and isinstance(linear_source_id, str)
                                   and re.fullmatch(LINEAR_UUID_PATTERN, linear_source_id) is not None)
@@ -344,6 +348,56 @@ def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS, policy=None):
                 rows[key] = item
         result = sorted(rows.values(), key=lambda item: (item["receivedAt"] or 0, item["id"]), reverse=True)
         return result[:limit]
+
+
+def ticket_history(path, queue, source, item_id, *, policy=None):
+    """Return bounded safe receipt metadata for one issue visible in the inbox."""
+    if queue not in ("github_issues", "linear_issues"):
+        raise ValueError("unsupported ticket history queue")
+    expected_source = "linear" if queue == "linear_issues" else "github"
+    if source != expected_source or not isinstance(item_id, str) or not _valid_digest(item_id):
+        raise ValueError("invalid ticket history identity")
+    items = recent(path, queue, source, limit=INBOX_MAX_ITEMS, policy=policy)
+    anchor = next((item for item in items if item["id"] == item_id), None)
+    if anchor is None:
+        raise ValueError("ticket history is unavailable")
+    kinds = (("issue", "issue_update", "issue_status", "issue_comment") if source == "github" else
+             ("linear_issue", "linear_issue_update", "linear_issue_status", "linear_issue_comment"))
+    if anchor["kind"] not in kinds:
+        raise ValueError("ticket history is unavailable")
+    identity_key = "sourceIssueId" if source == "github" else "sourceLinearIssueId"
+    identity = anchor.get(identity_key)
+    if (source == "linear" and identity is None and anchor["kind"] == "linear_issue_comment"
+            and re.fullmatch(LINEAR_UUID_PATTERN, anchor["reference"])):
+        identity = anchor["reference"].lower()
+    matches = [item for item in items if item["kind"] in kinds and (
+        item["id"] == anchor["id"]
+        or (identity is not None and item.get(identity_key) == identity))]
+    matches.sort(key=lambda item: (item["receivedAt"] or 0, item["id"]))
+    ticket_reference = anchor["reference"]
+    if source == "linear":
+        ticket_reference = next((item["reference"] for item in reversed(matches)
+                                 if item["kind"] in ("linear_issue", "linear_issue_update", "linear_issue_status")
+                                 and not re.fullmatch(LINEAR_UUID_PATTERN, item["reference"])), "")
+    events = []
+    related_proposal = None
+    for item in matches:
+        event = {key: item[key] for key in (
+            "kind", "title", "reference", "status", "receivedAt", "url", "ticketStatus",
+            "workflowStatus", "proposalRequest") if key in item}
+        if source == "linear":
+            event["reference"] = ticket_reference
+        if (item["status"] == "processed"
+                and item["kind"] in ("issue", "issue_update", "linear_issue", "linear_issue_update")
+                and _valid_proposal_request(item.get("proposalRequest"))):
+            related_proposal = item["proposalRequest"]
+        if item["kind"] in ("issue_status", "linear_issue_status") and related_proposal is not None:
+            event["relatedProposalRequest"] = related_proposal
+        events.append(event)
+    if source == "linear" and re.fullmatch(LINEAR_UUID_PATTERN, ticket_reference):
+        ticket_reference = ""
+    return {"source": source, "reference": ticket_reference, "title": anchor["title"],
+            "events": events, "limit": INBOX_MAX_ITEMS}
 
 
 def _quarantine_pending(dirs, path, payload):

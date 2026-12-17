@@ -350,6 +350,100 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertEqual(item["url"], "")
         self.assertNotIn("proposalRequest", item)
 
+    def test_ticket_history_isolated_by_issue_id_and_exposes_only_safe_receipts(self):
+        def receipt(key, kind, source_id, when, *, title="Safe title", proposal=None, extra=None):
+            summary = {"kind": kind, "title": title, "reference": "#12", "receivedAt": when,
+                       "url": "https://github.com/org/repo/issues/12", "sourceIssueId": source_id}
+            if kind == "issue_status":
+                summary["ticketStatus"] = "closed"
+            if extra:
+                summary.update(extra)
+            value = {"version": 1, "digest": key, "status": "processed", "inbox": summary}
+            if proposal:
+                value["proposalRequest"] = proposal
+            queue._atomic_json(self.root / "processed" / (key + ".json"), value)
+
+        keys = {name: char * 64 for name, char in (
+            ("issue", "1"), ("comment", "2"), ("update", "3"), ("status", "4"), ("other", "5"))}
+        receipt(keys["issue"], "issue", 73, 10, proposal="a" * 64)
+        receipt(keys["comment"], "issue_comment", 73, 13, title="Issue comment")
+        receipt(keys["update"], "issue_update", 73, 12, title="Updated issue", proposal="b" * 64)
+        receipt(keys["status"], "issue_status", 73, 14, extra={"ticketStatus": "closed"})
+        receipt(keys["other"], "issue", 74, 11, title="Other repository issue",
+                extra={"url": "https://github.com/other/repo/issues/12"})
+
+        history = queue.ticket_history(self.root, "github_issues", "github", keys["issue"])
+        self.assertEqual(history["limit"], 100)
+        self.assertEqual([event["kind"] for event in history["events"]],
+                         ["issue", "issue_update", "issue_comment", "issue_status"])
+        self.assertEqual(history["events"][-1]["relatedProposalRequest"], "b" * 64)
+        self.assertNotIn(keys["other"], json.dumps(history))
+        self.assertNotIn("sourceIssueId", json.dumps(history))
+        self.assertNotIn("Private issue body", json.dumps(history))
+        self.assertNotIn("signature", json.dumps(history).lower())
+        self.assertNotIn("queue record id", json.dumps(history).lower())
+
+    def test_comment_summaries_keep_internal_issue_match_key_but_not_comment_body(self):
+        github_body = "private GitHub comment body"
+        github_event = json.dumps({"action": "created", "issue": {
+            "id": 73, "number": 12, "title": "Issue title",
+            "html_url": "https://github.com/org/repo/issues/12"},
+            "comment": {"body": github_body}})
+        github_summary = queue._event_summary("github", github_event, "issue_comment", 10)
+        self.assertEqual(github_summary["sourceIssueId"], 73)
+        self.assertTrue(queue._valid_inbox_summary(github_summary, "github"))
+        self.assertNotIn(github_body, json.dumps(github_summary))
+
+        issue_id = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9"
+        linear_body = "private Linear comment body"
+        linear_event = json.dumps({"type": "Comment", "action": "create", "data": {
+            "id": "44ae9392-24f8-4635-9d6b-ccf3be888fab", "issueId": issue_id,
+            "body": linear_body}})
+        linear_summary = queue._event_summary("linear", linear_event, None, 11)
+        self.assertEqual(linear_summary["sourceLinearIssueId"], issue_id)
+        self.assertEqual(linear_summary["reference"], "")
+        self.assertTrue(queue._valid_inbox_summary(linear_summary, "linear"))
+        self.assertNotIn(linear_body, json.dumps(linear_summary))
+
+        linear_root = self.root / "linear"
+        queue.initialize(linear_root)
+        issue_key, comment_key = "8" * 64, "9" * 64
+        queue._atomic_json(linear_root / "processed" / (issue_key + ".json"), {
+            "version": 1, "digest": issue_key, "status": "processed",
+            "inbox": {"kind": "linear_issue", "title": "Public issue title", "reference": "TEAM-17",
+                      "receivedAt": 9, "url": "https://linear.app/acme/issue/TEAM-17",
+                      "sourceLinearIssueId": issue_id}})
+        queue._atomic_json(linear_root / "processed" / (comment_key + ".json"), {
+            "version": 1, "digest": comment_key, "status": "processed",
+            "inbox": dict(linear_summary, receivedAt=11)})
+        history = queue.ticket_history(linear_root, "linear_issues", "linear", comment_key)
+        self.assertEqual(history["reference"], "TEAM-17")
+        self.assertTrue(all(event["reference"] == "TEAM-17" for event in history["events"]))
+        self.assertNotIn(issue_id, json.dumps(history))
+
+    def test_ticket_history_accepts_legacy_issue_receipt_and_rejects_corrupt_summary(self):
+        legacy_id = "6" * 64
+        legacy = self.root / "processed" / (legacy_id + ".json")
+        queue._atomic_json(legacy, {"version": 1, "digest": legacy_id, "status": "processed",
+            "inbox": {"kind": "issue", "title": "Legacy safe title", "reference": "#3",
+                      "receivedAt": 12}})
+        history = queue.ticket_history(self.root, "github_issues", "github", legacy_id)
+        self.assertEqual(history["events"][0]["title"], "Legacy safe title")
+        self.assertEqual(history["events"][0]["url"], "")
+
+        corrupt_id = "7" * 64
+        queue._atomic_json(self.root / "processed" / (corrupt_id + ".json"), {
+            "version": 1, "digest": corrupt_id, "status": "processed",
+            "inbox": {"kind": "issue", "title": "Bad", "reference": "#4", "receivedAt": 13,
+                      "body": "private webhook body"}})
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            queue.ticket_history(self.root, "github_issues", "github", corrupt_id)
+        for args in (("github_check_runs", "github", legacy_id),
+                     ("github_issues", "linear", legacy_id),
+                     ("github_issues", "github", "invalid")):
+            with self.assertRaises(ValueError):
+                queue.ticket_history(self.root, *args)
+
     def test_recent_inbox_rejects_wrong_source_and_caps_limit(self):
         with self.assertRaises(ValueError):
             queue.recent(self.root, "linear_issues", "github")

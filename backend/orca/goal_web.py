@@ -307,6 +307,31 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if linear_issue_queue_path is None:
             return {"enabled": False}
         return {"enabled": True, "counts": github_issue_queue.status(linear_issue_queue_path)}
+    if action == "intake_ticket_history":
+        if set(body) != {"action", "queue", "source", "itemId"}:
+            raise ValueError("invalid ticket history request")
+        queue_paths = {"github_issues": github_issue_queue_path,
+                       "linear_issues": linear_issue_queue_path}
+        queue_name = body["queue"]
+        queue_path = queue_paths.get(queue_name)
+        source = "linear" if queue_name == "linear_issues" else "github"
+        if queue_path is None or body["source"] != source:
+            raise ValueError("ticket history queue unavailable")
+        inbox = dispatch(path, policy, {"action": "intake_inbox"}, repository,
+                         github_issue_queue_path=github_issue_queue_path,
+                         github_check_run_queue_path=github_check_run_queue_path,
+                         github_review_queue_path=github_review_queue_path,
+                         linear_issue_queue_path=linear_issue_queue_path,
+                         linear_issue_policy=linear_issue_policy,
+                         schedule_registry_path=schedule_registry_path)
+        item_id = body["itemId"]
+        if not isinstance(item_id, str) or not any(
+                item.get("queue") == queue_name and item.get("id") == item_id
+                for item in inbox.get("items", [])):
+            raise ValueError("ticket history item unavailable")
+        return github_issue_queue.ticket_history(
+            queue_path, queue_name, source, item_id,
+            policy=linear_issue_policy if source == "linear" else None)
     if action == "intake_inbox":
         if set(body) != {"action"}:
             raise ValueError("invalid intake inbox request")
@@ -343,6 +368,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         for item in items:
             source_issue_id = item.pop("sourceIssueId", None)
             source_linear_issue_id = item.pop("sourceLinearIssueId", None)
+            if (item.get("source") == "linear"
+                    and re.fullmatch(github_issue_queue.LINEAR_UUID_PATTERN, item.get("reference", ""))):
+                item["reference"] = ""
             if item.get("kind") == "issue_status":
                 related = issue_proposals.get(source_issue_id)
                 if related is not None:

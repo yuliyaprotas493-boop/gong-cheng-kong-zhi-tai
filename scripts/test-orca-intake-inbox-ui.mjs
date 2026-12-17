@@ -15,6 +15,25 @@ test("新目标页读取统一 intake inbox 并支持手动刷新",()=>{
   assert.match(backend,/github_issue_queue\.recent\(queue_path, queue_name, source\)/)
 })
 
+test("GitHub 与 Linear 工单按需展开本机回执时间线",()=>{
+  assert.match(ui,/api\("intake_ticket_history",\{queue:item\.queue,source:item\.source,itemId:item\.id,id:undefined\}\)/)
+  assert.match(ui,/function loadTicketHistory\(item:IntakeEvent\)/)
+  assert.match(ui,/\["issue","issue_update","issue_status","issue_comment"\]/)
+  assert.match(ui,/\["linear_issue","linear_issue_update","linear_issue_status","linear_issue_comment"\]/)
+  assert.match(ui,/查看本机回执时间线/)
+  assert.match(ui,/收起本机回执时间线/)
+  assert.match(ui,/aria-expanded=\{Boolean\(history\)\}/)
+  assert.match(ui,/aria-label="本机工单回执时间线"/)
+  assert.match(ui,/history\.events\.map\(/)
+  assert.match(ui,/const eventProposalRequest=event\.proposalRequest\|\|event\.relatedProposalRequest/)
+  assert.match(ui,/const linkedEventProposal=eventProposalRequest&&\/\^\[0-9a-f\]\{64\}\$\/\.test\(eventProposalRequest\)/)
+  assert.match(ui,/\[\.\.\.\(existing\|\|\[\]\),\.\.\.\(dismissed\|\|\[\]\)\]\.some\(p=>p\.request===eventProposalRequest\)/)
+  assert.match(ui,/href=\{`#proposal-\$\{linkedEventProposal\}`\}/)
+  assert.match(ui,/>查看关联提案<\/a>/)
+  assert.match(ui,/仅显示最近 \{history\.limit\} 条本机回执/)
+  assert.doesNotMatch(ui,/dangerouslySetInnerHTML/)
+})
+
 test("收件箱只展示固定类型、有限标题和状态，不执行外部 HTML",()=>{
   assert.match(ui,/intakeInbox\.items\.map\(item=>/)
   assert.match(ui,/\{item\.title\|\|"（无标题）"\}/)
