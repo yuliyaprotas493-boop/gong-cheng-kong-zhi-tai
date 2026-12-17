@@ -38,6 +38,40 @@ class SignedEvents(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.signed(policy, event)
 
+    def test_linear_new_issue_scope_integrity_and_received_time(self):
+        now = 1_800_000_000.0
+        policy = dict(source="linear", organization="dc844923-f9a4-40a3-825c-dea7747e57d6",
+                      eventKind="issue", acceptNewIssues=True)
+        event = dict(organizationId=policy["organization"], type="Issue", action="create",
+                     webhookTimestamp=int(now * 1000),
+                     data=dict(id="2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9", identifier="TEAM-17",
+                               title="Fix reports", description="Keep output readable."))
+        secret = "linear-webhook-secret"
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret,
+                         signature=signature, now=now)), event)
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature="0" * 64, now=now)
+        for change in (
+                dict(organizationId="other"), dict(type="Comment"), dict(action="update"),
+                dict(webhookTimestamp=int((now - 61) * 1000)),
+                dict(data=dict(event["data"], title="")),
+                dict(data=dict(event["data"], identifier="TEAM/17")),
+                dict(data=dict(event["data"], description=17))):
+            bad_event = dict(event, **change)
+            bad_raw = json.dumps(bad_event, separators=(",", ":")).encode()
+            bad_signature = hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, bad_raw, secret=secret, signature=bad_signature, now=now)
+        self.assertEqual(issue_event.verify(policy, raw, secret=secret, signature=signature,
+                         now=now + 61, check_timestamp=False), raw.decode())
+        ignored = dict(event, type="Comment", action="update")
+        ignored_raw = json.dumps(ignored, separators=(",", ":")).encode()
+        ignored_signature = hmac.new(secret.encode(), ignored_raw, hashlib.sha256).hexdigest()
+        self.assertEqual(issue_event.verify(policy, ignored_raw, secret=secret,
+                         signature=ignored_signature, allow_ignored=True), ignored_raw.decode())
+
     def test_delivery_feedback_is_revision_scoped(self):
         commit = "a" * 40
         policy = dict(source="github", repository="org/repo", eventKind="check_run",

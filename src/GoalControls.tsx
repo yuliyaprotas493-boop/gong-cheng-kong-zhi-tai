@@ -11,6 +11,7 @@ type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview
 type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
+type LinearIssueQueueStatus=IssueQueueStatus
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
@@ -67,6 +68,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [reviewQueue,setReviewQueue]=useState<ReviewQueueStatus>()
   const [reviewQueueError,setReviewQueueError]=useState("")
   const [reviewQueueLoading,setReviewQueueLoading]=useState(false)
+  const [linearIssueQueue,setLinearIssueQueue]=useState<LinearIssueQueueStatus>()
+  const [linearIssueQueueError,setLinearIssueQueueError]=useState("")
+  const [linearIssueQueueLoading,setLinearIssueQueueLoading]=useState(false)
   const [preview,setPreview]=useState<ArtifactPreview>()
   const [worktree,setWorktree]=useState<Worktree>()
   const key=useRef("")
@@ -134,6 +138,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     }catch(e){if(isCurrent())setReviewQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
     finally{if(isCurrent())setReviewQueueLoading(false)}
   }
+  async function refreshLinearIssueQueue(isCurrent:()=>boolean=()=>true){
+    setLinearIssueQueueLoading(true);setLinearIssueQueueError("")
+    try{
+      const status:LinearIssueQueueStatus=await api("linear_issue_queue_status",{id:undefined})
+      if(isCurrent())setLinearIssueQueue(status)
+    }catch(e){if(isCurrent())setLinearIssueQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+    finally{if(isCurrent())setLinearIssueQueueLoading(false)}
+  }
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
@@ -155,6 +167,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     void refreshIssueQueue(()=>active)
     void refreshCheckRunQueue(()=>active)
     void refreshReviewQueue(()=>active)
+    void refreshLinearIssueQueue(()=>active)
     return ()=>{active=false}
   },[view,index])
   function change(tab:View,goal=id){
@@ -428,6 +441,22 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               <div><dt>失败</dt><dd>{reviewQueue.counts.failed}</dd></div>
             </dl>
             {reviewQueue.counts.failed>0&&<p>如需维护，维护者可在 GitHub Webhook Recent Deliveries 中对原始投递执行 Redeliver；处理仍会遵循验签与去重。</p>}
+          </>}
+        </section>
+        <section className="gc-issue-queue" aria-labelledby="gc-linear-issue-queue-title">
+          <div className="gc-row"><h3 id="gc-linear-issue-queue-title">Linear Issue 队列</h3><button type="button" onClick={()=>void refreshLinearIssueQueue()} disabled={linearIssueQueueLoading} aria-label="刷新 Linear Issue 队列状态">{linearIssueQueueLoading?"正在刷新…":"刷新"}</button></div>
+          <p>来源：Linear。</p>
+          {linearIssueQueueError&&<p role="alert">{linearIssueQueueError}</p>}
+          {!linearIssueQueueError&&linearIssueQueueLoading&&!linearIssueQueue&&<p role="status">正在读取队列状态…</p>}
+          {linearIssueQueue?.enabled===false&&<p>本机 Linear Issue 队列未启用。</p>}
+          {linearIssueQueue?.enabled===true&&<>
+            <dl className="gc-issue-queue-counts" aria-label="队列状态计数">
+              <div><dt>待处理</dt><dd>{linearIssueQueue.counts.pending}</dd></div>
+              <div><dt>处理中</dt><dd>{linearIssueQueue.counts.processing}</dd></div>
+              <div><dt>已处理</dt><dd>{linearIssueQueue.counts.processed}</dd></div>
+              <div><dt>失败</dt><dd>{linearIssueQueue.counts.failed}</dd></div>
+            </dl>
+            {linearIssueQueue.counts.failed>0&&<p>失败投递请在 Linear Webhook delivery 页面检查详情并重试。</p>}
           </>}
         </section>
         <section>

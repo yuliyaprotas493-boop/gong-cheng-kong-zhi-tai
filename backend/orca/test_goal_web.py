@@ -44,12 +44,15 @@ class OwnerApi(unittest.TestCase):
         status_query = {"id":self.id,"action":"issue_queue_status"}
         check_status_query = {"id":self.id,"action":"check_run_queue_status"}
         review_status_query = {"id":self.id,"action":"review_queue_status"}
+        linear_status_query = {"id":self.id,"action":"linear_issue_queue_status"}
         self.assertEqual(request(status_query,auth="")[0],403)
         self.assertEqual(request(status_query),(200,{"enabled":False}))
         self.assertEqual(request(check_status_query,auth="")[0],403)
         self.assertEqual(request(check_status_query),(200,{"enabled":False}))
         self.assertEqual(request(review_status_query,auth="")[0],403)
         self.assertEqual(request(review_status_query),(200,{"enabled":False}))
+        self.assertEqual(request(linear_status_query,auth="")[0],403)
+        self.assertEqual(request(linear_status_query),(200,{"enabled":False}))
         server.github_issue_policy = object()
         server.github_issue_queue = web.github_issue_queue.initialize(self.root/"api-queue")
         self.assertEqual(request(status_query),(200,{"enabled":True,"counts":{
@@ -294,6 +297,99 @@ class Plans(unittest.TestCase):
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["source"],"GitHub issue #12")
+        self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
+
+    def test_linear_issue_webhook_is_signed_idempotent_and_reviewable(self):
+        config=self.root/"linear-web.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        now=time.time()
+        organization="dc844923-f9a4-40a3-825c-dea7747e57d6"
+        authorization=dict(self.envelope)
+        authorization.pop("originalInput")
+        authorization["expiresAt"]=now+3600
+        policy=dict(version=1,source="linear",eventKind="issue",acceptNewIssues=True,
+                    organization=organization,config=str(config.resolve()),channel="work",
+                    authorization=authorization,proposalTtlSeconds=900)
+        policy_path=self.root/"linear-issues.json"
+        policy_path.write_text(json.dumps(policy))
+        policy_path.chmod(0o600)
+        checked=web.load_linear_issue_policy(policy_path,config)
+        for invalid in (dict(policy,version=True), dict(policy,organization="other"),
+                        dict(policy,eventObjectId="fixed"), dict(policy,acceptNewIssues=False)):
+            policy_path.write_text(json.dumps(invalid))
+            with self.assertRaises(ValueError):
+                web.load_linear_issue_policy(policy_path,config)
+        policy_path.write_text(json.dumps(policy))
+        secret="linear-event-secret-0123456789abcdef"
+        queue_path=web.github_issue_queue.initialize(self.root/"linear-queue")
+        server=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        server.linear_issue_policy=checked
+        server.linear_event_secret=secret
+        server.linear_issue_queue=queue_path
+        server.config=config
+        server.policy=None
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def signed(event):
+            raw=json.dumps(event,separators=(",",":")).encode()
+            signature=hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
+            return raw,signature
+
+        def send(raw,signature,event_name="Issue"):
+            conn=http.client.HTTPConnection(*server.server_address,timeout=6)
+            try:
+                conn.request("POST","/hooks/linear/issues",raw,{"Content-Type":"application/json",
+                    "Linear-Signature":signature,"Linear-Event":event_name})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+
+        event=dict(organizationId=organization,type="Issue",action="create",
+                   webhookTimestamp=int(now*1000),
+                   data=dict(id="2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",identifier="TEAM-17",
+                             title="Fix reports",description="Keep output readable."))
+        raw,signature=signed(event)
+        self.assertEqual(send(raw,signature),(200,{"accepted":True}))
+        self.assertEqual(send(raw,signature),(200,{"accepted":True}))
+        self.assertEqual(send(raw,"0"*64)[0],403)
+        self.assertEqual(send(raw,signature,"Comment")[0],403)
+        update=dict(event,action="update")
+        update_raw,update_signature=signed(update)
+        self.assertEqual(send(update_raw,update_signature),(200,{"accepted":False,"ignored":True}))
+        wrong_org=dict(event,organizationId="other")
+        wrong_raw,wrong_signature=signed(wrong_org)
+        self.assertEqual(send(wrong_raw,wrong_signature)[0],403)
+        stale=dict(event,webhookTimestamp=int((now-61)*1000),
+                   data=dict(event["data"],id="stale-issue-id"))
+        stale_raw,stale_signature=signed(stale)
+        self.assertEqual(send(stale_raw,stale_signature)[0],403)
+
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,now=now+61,**kwargs)
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
+            self.assertEqual(send(raw,signature),(200,{"accepted":True}))
+            self.assertEqual(len(self.clients),1)
+        self.assertEqual(web.github_issue_queue.enqueue(queue_path,checked,raw,signature,secret,None,
+                         now=now+61),"duplicate")
+        changed=dict(event,data=dict(event["data"],description="Changed after creation."))
+        changed_raw,changed_signature=signed(changed)
+        self.assertEqual(send(changed_raw,changed_signature)[0],409)
+        queue_status=web.dispatch(config,None,{"action":"linear_issue_queue_status"},
+                                  linear_issue_queue_path=queue_path)
+        self.assertEqual(queue_status,{"enabled":True,"counts":{
+            "pending":0,"processing":0,"processed":1,"failed":0}})
+        self.assertNotIn(event["data"]["description"],json.dumps(queue_status))
+        receipt=next((queue_path/"processed").glob("*.json")).read_text()
+        self.assertNotIn(event["data"]["description"],receipt)
+        items=web.dispatch(config,None,{"action":"proposals"})["items"]
+        self.assertEqual(len(items),1)
+        self.assertEqual(items[0]["source"],"Linear issue TEAM-17")
+        self.assertEqual(items[0]["title"],"Review Linear issue TEAM-17")
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_github_check_run_webhook_is_delivery_bound_and_reviewable(self):
