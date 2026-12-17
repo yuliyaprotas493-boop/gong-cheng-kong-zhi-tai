@@ -19,7 +19,7 @@ type TicketHistoryEvent={kind:string;title:string;reference:string;status:"pendi
 type TicketHistory={source:"github"|"linear";reference:string;title:string;events:TicketHistoryEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
-type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
+type Schedule={id:string;prompt:string;repository?:string|null;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
@@ -91,6 +91,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [scheduleList,setScheduleList]=useState<ScheduleList>()
   const [scheduleError,setScheduleError]=useState("")
   const [schedulePrompt,setSchedulePrompt]=useState("")
+  const [scheduleRepository,setScheduleRepository]=useState("")
   const [scheduleStart,setScheduleStart]=useState(()=>{const date=new Date(Date.now()+5*60*1000);date.setSeconds(0,0);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)})
   const [scheduleInterval,setScheduleInterval]=useState("3600")
   const [scheduleCount,setScheduleCount]=useState("1")
@@ -151,10 +152,12 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   async function createSchedule(){
     const intervalSeconds=Number(scheduleInterval),count=Number(scheduleCount),startAt=Math.floor(new Date(scheduleStart).getTime()/1000)
     if(!schedulePrompt.trim()||!Number.isInteger(startAt)||startAt<Math.ceil(Date.now()/1000)+60||!Number.isInteger(intervalSeconds)||intervalSeconds<60||intervalSeconds>30*86400||!Number.isInteger(count)||count<1||count>100){fail("请检查固定 prompt、至少提前 1 分钟的起始时间、间隔（1 分钟至 30 天）和次数（1–100）。");return}
+    const repository=scheduleRepository.trim()
+    if(repository&&!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository)){fail("仓库范围请填写 OWNER/REPO 格式，或留空。");return}
     const endsAt=startAt+(count-1)*intervalSeconds
-    const question=`将创建周期任务：\n固定 prompt：${schedulePrompt.trim()}\n间隔：${intervalSeconds} 秒；次数：${count}；最后一个时槽：${scheduleDate(endsAt)}。\n风险说明：每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止只能阻止未认领的未来槽位，当前已认领规划和既有提案不会撤回。确认授权创建？`
+    const question=`将创建周期任务：\n固定 prompt：${schedulePrompt.trim()}\n目标仓库规划范围：${repository||"未指定"}。OWNER/REPO 仅是候选规划范围，不会连接、克隆、读取或写入仓库。\n间隔：${intervalSeconds} 秒；次数：${count}；最后一个时槽：${scheduleDate(endsAt)}。\n风险说明：每个时槽只创建待审规划提案，需人工审阅，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止只能阻止未认领的未来槽位，当前已认领规划和既有提案不会撤回。确认授权创建？`
     if(!window.confirm(question))return
-    await run(async()=>{await api("schedule_create",{id:undefined,prompt:schedulePrompt.trim(),startAt,intervalSeconds,count});await refreshSchedules();say("周期任务已创建。")})
+    await run(async()=>{await api("schedule_create",{id:undefined,prompt:schedulePrompt.trim(),repository:repository||null,startAt,intervalSeconds,count});await refreshSchedules();say("周期任务已创建。")})
   }
   function disableSchedule(scheduleId:string){
     if(!window.confirm("停止此周期任务？这会阻止未认领的未来槽位，但当前已认领规划和既有提案不会被撤回。"))return
@@ -647,6 +650,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {!scheduleList&&<p role="status">正在读取周期任务…</p>}
           {scheduleList?.schedules.map(task=><article key={task.id}>
             <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"活跃":task.state==="paused"?"已暂停":"已停止"}{task.inProgress?" · 正在规划":""}</p>
+            <p>仓库规划范围：{task.repository||"未指定"}（仅作候选范围，不连接仓库）</p>
             <p>下次槽位：{task.nextSlot<task.count?`${task.nextSlot+1} / ${task.count}`:"已无后续槽位"} · 下次尝试：{scheduleDate(task.nextAt)} · 错过槽位：{task.skippedSlots}</p>
             <p>间隔 {task.intervalSeconds} 秒 · 共 {task.count} 次 · 起始 {scheduleDate(task.startAt)}{task.retryAt?" · 重试 "+scheduleDate(task.retryAt):""}</p>
             {task.enabled&&<>
@@ -661,6 +665,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           </article>)}
           <h4>创建周期任务</h4>
           <label>固定 prompt<textarea aria-label="固定 prompt" value={schedulePrompt} onChange={e=>setSchedulePrompt(e.target.value)} required rows={3}/></label>
+          <label>目标仓库规划范围（可选，OWNER/REPO）<input aria-label="目标仓库规划范围" type="text" value={scheduleRepository} onChange={e=>setScheduleRepository(e.target.value)} placeholder="例如 owner/repo" pattern="[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*"/></label>
+          <p>仅用于限定候选规划范围，不会连接、克隆、读取或写入仓库；周期任务只生成待人工审阅的规划提案，不自动登记或派工。留空表示未指定仓库。</p>
           <label>未来起始时间<input aria-label="起始时间" type="datetime-local" value={scheduleStart} onChange={e=>setScheduleStart(e.target.value)} required/></label>
           <label>固定间隔（秒，60–2,592,000）<input aria-label="间隔秒数" type="number" min={60} max={2592000} step={1} value={scheduleInterval} onChange={e=>setScheduleInterval(e.target.value)} required/></label>
           <label>有限次数（1–100）<input aria-label="执行次数" type="number" min={1} max={100} step={1} value={scheduleCount} onChange={e=>setScheduleCount(e.target.value)} required/></label>

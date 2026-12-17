@@ -15,11 +15,30 @@ test("新目标页周期任务展示授权边界、状态及停止按钮",()=>{
 
 test("周期任务 API 三动作严格匹配契约并不附带目标 id",()=>{
   assert.match(source,/api\("schedule_list",\{id:undefined\}\)/)
-  assert.match(source,/api\("schedule_create",\{id:undefined,prompt:schedulePrompt\.trim\(\),startAt,intervalSeconds,count\}\)/)
+  assert.match(source,/api\("schedule_create",\{id:undefined,prompt:schedulePrompt\.trim\(\),repository:repository\|\|null,startAt,intervalSeconds,count\}\)/)
   assert.match(source,/api\("schedule_disable",\{id:undefined,scheduleId\}\)/)
   assert.match(source,/api\("schedule_pause",\{id:undefined,scheduleId\}\)/)
   assert.match(source,/api\("schedule_resume",\{id:undefined,scheduleId\}\)/)
   assert.match(source,/const intervalSeconds=Number\(scheduleInterval\),count=Number\(scheduleCount\),startAt=Math\.floor\(new Date\(scheduleStart\)\.getTime\(\)\/1000\)/)
+})
+
+test("仓库规划范围可选、校验 OWNER/REPO 且明确不是仓库连接",()=>{
+  assert.match(source,/repository\?:string\|null/)
+  assert.match(source,/目标仓库规划范围（可选，OWNER\/REPO）/)
+  assert.ok(source.includes('pattern="[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*"'))
+  assert.ok(source.includes("if(repository&&!/^[A-Za-z0-9][A-Za-z0-9-]*\\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository))"))
+  for(const text of ["目标仓库规划范围：","repository||\"未指定\"","仅是候选规划范围，不会连接、克隆、读取或写入仓库","需人工审阅"]){assert.ok(source.includes(text),`missing ${text}`)}
+  assert.match(source,/task\.repository\|\|"未指定"/)
+  assert.match(source,/仓库规划范围：\{task\.repository\|\|"未指定"\}/)
+  assert.match(source,/repository:\s*repository\|\|null/)
+})
+
+test("旧计划缺少 repository 时仍按未指定展示",()=>{
+  assert.match(source,/repository\?:string\|null/)
+  assert.match(source,/task\.repository\|\|"未指定"/)
+  const legacySchedule={id:"legacy",prompt:"旧计划",startAt:0,intervalSeconds:3600,count:1,enabled:true,state:"active",nextSlot:0,skippedSlots:0,inProgress:false,nextAt:null,retryAt:null,createdAt:0,lastProposalAt:null}
+  assert.equal(legacySchedule.repository,undefined)
+  assert.equal(legacySchedule.repository||"未指定","未指定")
 })
 
 test("暂停恢复入口区分状态、保护处理中槽位并依赖有效授权",()=>{
@@ -32,7 +51,7 @@ test("暂停恢复入口区分状态、保护处理中槽位并依赖有效授�
 })
 
 test("创建在确认后发请求，停止也经过确认并刷新状态",()=>{
-  assert.match(source,/const question=`将创建周期任务：[\s\S]*if\(!window\.confirm\(question\)\)return[\s\S]*api\("schedule_create"/)
+  assert.match(source,/const question=`将创建周期任务：[\s\S]*目标仓库规划范围：[\s\S]*if\(!window\.confirm\(question\)\)return[\s\S]*api\("schedule_create"/)
   assert.match(source,/if\(!window\.confirm\("停止此周期任务？[\s\S]*api\("schedule_disable"/)
   assert.match(source,/new Date\(Date\.now\(\)\+5\*60\*1000\)/)
 })
