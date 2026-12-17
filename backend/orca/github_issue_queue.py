@@ -3,6 +3,7 @@ import base64
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -59,6 +60,46 @@ def _read(path):
     if path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_mode & 0o077:
         raise ValueError("private queue record required")
     return json.loads(path.read_text())
+
+
+def _valid_digest(value):
+    return (isinstance(value, str) and len(value) == 64
+            and all(char in "0123456789abcdef" for char in value))
+
+
+def _decoded_body(payload):
+    body = payload.get("body") if isinstance(payload, dict) else None
+    if not isinstance(body, str):
+        return None
+    try:
+        return base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+
+
+def _valid_pending_metadata(payload):
+    if not isinstance(payload, dict) or not _valid_digest(payload.get("digest")):
+        return False
+    raw = _decoded_body(payload)
+    if raw is None or hashlib.sha256(raw).hexdigest() != payload["digest"]:
+        return False
+    if (type(payload.get("version")) is not int or payload.get("version") != 1
+            or type(payload.get("attempts")) is not int
+            or not 0 <= payload["attempts"] <= len(RETRY_DELAYS)):
+        return False
+    next_attempt = payload.get("nextAttemptAt", 0)
+    return (type(next_attempt) in (int, float) and next_attempt >= 0
+            and (type(next_attempt) is not float or math.isfinite(next_attempt)))
+
+
+def _quarantine_pending(dirs, path, payload):
+    raw = _decoded_body(payload)
+    digest = hashlib.sha256(raw if raw is not None else path.read_bytes()).hexdigest()
+    failed = dirs["failed"] / path.name
+    if failed.exists() or failed.is_symlink():
+        raise ValueError("conflicting failed queue receipt")
+    _atomic_json(path, {"version": 1, "digest": digest, "status": "failed"})
+    os.replace(path, failed)
 
 
 def _atomic_json(path, value):
@@ -160,10 +201,14 @@ def process_one(path, policy, secret, *, process=None, now=None):
         with _lock(root, ".worker.lock", nonblocking=True):
             _recover_processing(dirs)
             for pending in sorted(dirs["pending"].glob("*.json")):
-                payload = _read(pending)
-                if (type(payload.get("version")) is not int or payload.get("version") != 1
-                        or type(payload.get("attempts")) is not int):
-                    raise ValueError("invalid pending event")
+                try:
+                    payload = _read(pending)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    _quarantine_pending(dirs, pending, None)
+                    continue
+                if not _valid_pending_metadata(payload):
+                    _quarantine_pending(dirs, pending, payload)
+                    continue
                 if payload.get("nextAttemptAt", 0) > current:
                     continue
                 active = dirs["processing"] / pending.name
