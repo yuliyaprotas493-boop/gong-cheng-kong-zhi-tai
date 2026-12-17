@@ -295,7 +295,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section>
         <h3>待启用提案 · {existing?.length??"读取中"}</h3>
-        {existing?.map(p=><details key={p.request}><summary>{p.title}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
+        {existing?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
           <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
           <Proposal plan={p} apply={()=>{if(confirm("按人工独审方式启用，调度器可开始派活。确认？"))run(async()=>{
             const r=await api("enroll",{request:p.request,digest:p.digest})
