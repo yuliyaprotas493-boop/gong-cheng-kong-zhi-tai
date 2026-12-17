@@ -5,7 +5,7 @@
  "archiveIdleHours": 72,
  "claudeAutoMaxUsd": 0.5,
  "claudeHardCapUsd": 1.0,
- "claudeDailyCapUsd": 3.0,
+ "claudeDailyCapUsd": 20.0,
  "claudeEstUsdPerMTok": 4.5,
  "compactCooldownHours": 6,
  "maxAutoPerCycle": 3

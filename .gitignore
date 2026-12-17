@@ -1,38 +1,25 @@
+# 依赖与构建产物
 node_modules/
+dist/
 backend/core-rust/target/
-# Local organization configuration and lock
-backend/data/organization.json
-backend/data/.organization.lock
-backend/data/.organization-*.tmp
-backend/data/.sansheng-*.tmp
-# Local free dispatch state and execution receipts
-backend/dispatch/.dispatch.lock
-backend/dispatch/state.json
-backend/dispatch/status.json
-backend/dispatch/ledger.jsonl
-backend/dispatch/.*.tmp
-# Local model resource config, pool state and private receipts
-backend/data/model-sources.json
-backend/data/model-resources-live.json
-backend/data/resource-pools/
-backend/data/resource-receipts/
-backend/data/.resource-*.tmp
-backend/data/resource-status-live.json
-backend/data/agent-capacity/
-# Task state local snapshot and cross-process lock (default paths)
-backend/orca/task-state.json
-backend/orca/task-state.json.lock
-backend/orca/task-state.json.*.tmp
-backend/data/task-state.json
-backend/data/task-state.json.lock
-backend/data/task-state.json.*.tmp
-# Local channel task ledgers and locks
-channel-tasks.json
-channel-tasks.json.lock
-channel-tasks.json.*.tmp
-# Private local text task execution locks
-*.text-locks/
-# Local channel bridge lock
-*.bridge.lock
-# Private opt-in goal wakeup configuration and metadata
-*goal-autorun.json*
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 真实运行数据：含本机路径、会话标题、账号额度等个人信息，严禁进公开仓。
+# 样例数据在 backend/examples/；发布到页面同源根走 backend/hud/publish_web.py。
+backend/data/*
+!backend/data/.gitkeep
+!backend/data/sansheng-live.json
+backend/hud/quota.json
+backend/orca/quota.json
+backend/hud/messages.jsonl
+
+# 同源发布位（publish_web.py 的拷贝，本文件说明除外）
+public/*
+!public/.gitkeep
+
+# 验收截图与运行证据不入仓（更新记录 2026-12-16 起的守则，机械兜底）
+docs/**/*.png
+docs/**/*.jpg

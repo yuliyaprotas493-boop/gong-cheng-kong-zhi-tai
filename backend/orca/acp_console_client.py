@@ -12,7 +12,7 @@ from pathlib import Path
 HOME = Path.home()
 INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", Path(os.environ.get("CONSOLE_DATA_DIR", Path(__file__).resolve().parent.parent / "data")) / "hook-inbox"))
 AUTHORIZED = {"用户", "小总", "chief", "频道负责人"}
-FREE_MODEL = "opencode/subq-savant-1.4-free"
+FREE_MODEL = os.environ.get("OPENCODE_FREE_MODEL", "opencode/example-free-model")
 
 def find_opencode():
     cand = HOME / ".opencode/bin/opencode"
