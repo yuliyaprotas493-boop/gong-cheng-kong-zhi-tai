@@ -10,14 +10,14 @@ import issue_event
 
 
 class SignedEvents(unittest.TestCase):
-    def signed(self, policy, event, tamper=False):
+    def signed(self, policy, event, tamper=False, event_name=None):
         raw = json.dumps(event).encode()
         secret = os.urandom(20).hex()
         signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
         if policy["source"] == "github":
             signature = "sha256=" + signature
         with patch.dict(os.environ, CONSOLE_EVENT_SECRET=secret, CONSOLE_EVENT_SIGNATURE=signature):
-            return issue_event.verify(policy, raw + (b" " if tamper else b""))
+            return issue_event.verify(policy, raw + (b" " if tamper else b""), event_name=event_name)
 
     def test_github_scope_and_integrity(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", eventObjectId="42")
@@ -45,6 +45,7 @@ class SignedEvents(unittest.TestCase):
         check = dict(id=42, conclusion="failure", head_sha=commit, app=dict(id=7))
         event = dict(repository=dict(full_name="org/repo"), check_run=check, action="completed")
         self.assertEqual(json.loads(self.signed(policy, event)), event)
+        self.assertEqual(json.loads(self.signed(policy, event, event_name="check_run")), event)
         for delta in (dict(head_sha="b"*40), dict(app=dict(id=8)), dict(conclusion="success")):
             with self.assertRaises(ValueError):
                 self.signed(policy, dict(event, check_run=dict(check, **delta)))
@@ -88,6 +89,54 @@ class SignedEvents(unittest.TestCase):
                                signature=signature, event_name="check_run")
         with self.assertRaises(ValueError):
             issue_event.verify(policy, raw, secret=secret, signature=signature, event_name="issues")
+
+    def test_delivery_pull_request_feedback_is_event_and_revision_scoped(self):
+        commit = "e" * 40
+        policy = dict(source="github", repository="org/repo", eventKind="pull_request_feedback",
+                      acceptDeliveryFeedback=True, deliveryCommit=commit, pullNumber=3,
+                      reviewerIds=[19], allowedPaths=["src/app.py"])
+        review = dict(id=61, state="changes_requested", body="Please fix the parsing edge case.",
+                      commit_id=commit, submitted_at="2026-12-17T17:00:00Z", user=dict(id=19))
+        event = dict(repository=dict(full_name="org/repo"), action="submitted", review=review,
+                     pull_request=dict(number=3, head=dict(sha=commit)))
+        raw = json.dumps(event).encode()
+        secret = "review-webhook-secret"
+        signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret, signature=signature,
+                         event_name="pull_request_review")), event)
+        for changed in (
+                dict(repository=dict(full_name="other/repo")),
+                dict(pull_request=dict(number=4, head=dict(sha=commit))),
+                dict(pull_request=dict(number=3, head=dict(sha="f" * 40))),
+                dict(review=dict(review, commit_id="f" * 40)),
+                dict(review=dict(review, user=dict(id=20))),
+                dict(review=dict(review, state="approved")),
+                dict(action="edited")):
+            bad = dict(event, **changed)
+            bad_raw = json.dumps(bad).encode()
+            bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, bad_raw, secret=secret, signature=bad_signature,
+                                   event_name="pull_request_review")
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature=signature, event_name="issues")
+
+        comment = dict(id=62, body="This branch needs a guard.", user=dict(id=19), commit_id=commit,
+                      path="src/app.py", line=4, side="RIGHT", created_at="2026-12-17T17:00:00Z")
+        inline = dict(repository=dict(full_name="org/repo"), action="created", comment=comment,
+                      pull_request=dict(number=3, head=dict(sha=commit)))
+        inline_raw = json.dumps(inline).encode()
+        inline_sig = "sha256=" + hmac.new(secret.encode(), inline_raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, inline_raw, secret=secret,
+                         signature=inline_sig, event_name="pull_request_review_comment")), inline)
+        for delta in (dict(path="other.py"), dict(line=None), dict(side="LEFT"),
+                      dict(commit_id="f" * 40), dict(user=dict(id=20))):
+            bad = dict(inline, comment=dict(comment, **delta))
+            bad_raw = json.dumps(bad).encode()
+            bad_sig = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, bad_raw, secret=secret, signature=bad_sig,
+                                   event_name="pull_request_review_comment")
 
     def test_new_issue_trigger_is_repo_scoped_and_header_checked(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
