@@ -383,6 +383,16 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return goal_schedule.create(schedule_registry_path, intake, prompt=body["prompt"],
                                     start_at=body["startAt"], interval_seconds=body["intervalSeconds"],
                                     count=body["count"])
+    if action == "schedule_pause":
+        if schedule_registry_path is None or set(body) != {"action", "scheduleId"}:
+            raise ValueError("invalid schedule pause request")
+        return goal_schedule.pause(schedule_registry_path, body["scheduleId"])
+    if action == "schedule_resume":
+        if (schedule_registry_path is None or policy is None
+                or set(body) != {"action", "scheduleId"}):
+            raise ValueError("schedule resume unavailable")
+        intake = goal_schedule.load_policy(policy, path)
+        return goal_schedule.resume(schedule_registry_path, body["scheduleId"], intake)
     if action == "schedule_disable":
         if schedule_registry_path is None or set(body) != {"action", "scheduleId"}:
             raise ValueError("invalid schedule disable request")

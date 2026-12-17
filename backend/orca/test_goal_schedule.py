@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import goal_schedule as schedule
 import goal_web as web
@@ -147,6 +148,77 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(schedule.process_due(path, policy, now=first + 60,
                                               process=lambda *args, **kwargs: self.fail("disabled schedule ran")))
 
+    def test_pause_blocks_future_slots_and_resume_skips_missed_slots(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=4, now=now)
+        paused = schedule.pause(path, created["schedule"]["id"], now=now + 1)
+        self.assertTrue(paused["paused"])
+        self.assertEqual((paused["schedule"]["state"], paused["schedule"]["enabled"],
+                          paused["schedule"]["nextAt"]), ("paused", False, None))
+        self.assertFalse(schedule.process_due(path, policy, now=first + 1,
+                                              process=lambda *args, **kwargs: self.fail("paused schedule ran")))
+        self.assertFalse(schedule.pause(path, created["schedule"]["id"], now=first + 2)["paused"])
+
+        resumed_at = first + 2 * 60 + 5
+        resumed = schedule.resume(path, created["schedule"]["id"], policy, now=resumed_at)
+        self.assertTrue(resumed["resumed"])
+        self.assertEqual((resumed["schedule"]["nextSlot"], resumed["schedule"]["skippedSlots"],
+                          resumed["schedule"]["nextAt"]), (2, 2, first + 2 * 60))
+        calls = []
+        self.assertTrue(schedule.process_due(
+            path, policy, now=resumed_at,
+            process=lambda _policy, _command, _prompt, *, now=None: calls.append(now) or {"state": "proposal_ready"}))
+        self.assertEqual(calls, [first + 2 * 60])
+        current = schedule.list_schedules(path, now=resumed_at)["schedules"][0]
+        self.assertEqual((current["state"], current["nextSlot"], current["skippedSlots"]), ("active", 3, 2))
+        self.assertFalse(schedule.process_due(path, policy, now=resumed_at,
+                                              process=lambda *args, **kwargs: self.fail("missed slots replayed")))
+        self.assertTrue(schedule.process_due(
+            path, policy, now=first + 3 * 60,
+            process=lambda *args, **kwargs: {"state": "proposal_ready"}))
+        self.assertEqual(schedule.list_schedules(path)["schedules"][0]["state"], "completed")
+
+    def test_pause_rejects_claimed_slots_and_resume_rechecks_authorization_and_capacity(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+        self.assertTrue(schedule.process_due(path, policy, now=first,
+                                             process=lambda *args, **kwargs: (_ for _ in ()).throw(OSError("retry"))))
+        with self.assertRaisesRegex(ValueError, "claimed slot"):
+            schedule.pause(path, created["schedule"]["id"], now=first + 1)
+        self.assertTrue(schedule.process_due(path, policy, now=first + 5,
+                                             process=lambda *args, **kwargs: {"state": "proposal_ready"}))
+        self.assertTrue(schedule.pause(path, created["schedule"]["id"], now=first + 6)["paused"])
+        changed = dict(policy, authorization=dict(policy["authorization"], boundaries="different scope"))
+        with self.assertRaisesRegex(ValueError, "authorization changed"):
+            schedule.resume(path, created["schedule"]["id"], changed, now=first + 7)
+
+        self.create(path, policy, now=first + 7, start=int(first + 7) + 61,
+                    prompt="Another schedule", count=1)
+        with patch.object(schedule, "MAX_ACTIVE", 1):
+            with self.assertRaisesRegex(ValueError, "capacity reached"):
+                schedule.resume(path, created["schedule"]["id"], policy, now=first + 8)
+
+    def test_resume_after_all_remaining_slots_expire_marks_them_skipped(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+        schedule.pause(path, created["schedule"]["id"], now=now + 1)
+        result = schedule.resume(path, created["schedule"]["id"], policy, now=first + 2 * 60)
+        self.assertFalse(result["resumed"])
+        self.assertEqual((result["schedule"]["state"], result["schedule"]["nextSlot"],
+                          result["schedule"]["skippedSlots"]), ("completed", 2, 2))
+
     def test_disabling_preserves_claimed_slot_retry_but_blocks_future_slots(self):
         _, _, policy = self.setup_policy()
         path = schedule.registry_path(self.root)
@@ -248,6 +320,15 @@ class ScheduleTests(unittest.TestCase):
         _, _, policy = self.setup_policy()
         path = schedule.registry_path(self.root)
         created = self.create(path, policy)
+        original = path.read_bytes()
+        invalid = json.loads(original)
+        invalid["schedules"][0]["state"] = "paused"
+        path.write_text(json.dumps(invalid))
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            schedule.list_schedules(path)
+        path.write_bytes(original)
+        path.chmod(0o600)
         path.chmod(0o644)
         with self.assertRaises(ValueError):
             schedule.list_schedules(path)
@@ -278,7 +359,7 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule.load_policy(symlink, config)
 
-    def test_owner_api_exposes_create_list_disable_and_keeps_disable_available_without_intake(self):
+    def test_owner_api_exposes_create_pause_resume_disable_and_keeps_disable_available_without_intake(self):
         config, policy_path, policy = self.setup_policy()
         registry = schedule.registry_path(self.root)
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
@@ -323,7 +404,14 @@ class ScheduleTests(unittest.TestCase):
         policy_path.chmod(0o644)
         self.assertFalse(send({"action": "schedule_list"})[1]["enabled"])
         self.assertEqual(send(dict(body, prompt="Another schedule"))[0], 409)
+        paused = send({"action": "schedule_pause", "scheduleId": created["schedule"]["id"]})
+        self.assertEqual((paused[0], paused[1]["schedule"]["state"]), (200, "paused"))
+        self.assertEqual(send({"action": "schedule_pause", "scheduleId": created["schedule"]["id"],
+                               "extra": True})[0], 409)
+        self.assertEqual(send({"action": "schedule_resume", "scheduleId": created["schedule"]["id"]})[0], 409)
         policy_path.chmod(0o600)
+        resumed = send({"action": "schedule_resume", "scheduleId": created["schedule"]["id"]})
+        self.assertEqual((resumed[0], resumed[1]["schedule"]["state"]), (200, "active"))
         stopped = send({"action": "schedule_disable", "scheduleId": created["schedule"]["id"]})
         self.assertEqual(stopped[0], 200)
         self.assertEqual(stopped[1]["schedule"]["state"], "disabled")

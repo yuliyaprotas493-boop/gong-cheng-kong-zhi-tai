@@ -23,7 +23,7 @@ MAX_TOTAL_REMAINING = 100
 MAX_REGISTRY_BYTES = 2 * 1024 * 1024
 MAX_POLICY_BYTES = 256 * 1024
 RETRY_DELAYS = (5, 30, 120, 600, 1800)
-STATES = {"active", "processing", "resource_waiting", "disabled", "completed",
+STATES = {"active", "processing", "resource_waiting", "paused", "disabled", "completed",
           "failed", "authorization_changed", "authorization_expired"}
 
 
@@ -65,6 +65,7 @@ def _validate_row(row):
             or type(row["attempts"]) is not int or not 0 <= row["attempts"] <= len(RETRY_DELAYS)
             or not _safe_number(row["retryAt"]) or row["retryAt"] < 0
             or row["state"] not in STATES
+            or (row["state"] == "paused" and (row["enabled"] or row["inFlight"] is not None))
             or type(row["skippedSlots"]) is not int or row["skippedSlots"] < 0
             or (row["lastProposalAt"] is not None and
                 (not _safe_number(row["lastProposalAt"]) or row["lastProposalAt"] < 0))):
@@ -312,6 +313,67 @@ def disable(path, schedule_id, *, now=None):
             row["state"] = "disabled"
             _write(path, registry)
     return {"disabled": True, "schedule": _public(row, current)}
+
+
+def pause(path, schedule_id, *, now=None):
+    current = time.time() if now is None else now
+    if not isinstance(schedule_id, str) or len(schedule_id) != 64 or any(ch not in "0123456789abcdef" for ch in schedule_id):
+        raise ScheduleError("invalid schedule id")
+    path = Path(path)
+    with _lock(path):
+        registry = _read(path)
+        row = next((item for item in registry["schedules"] if item["id"] == schedule_id), None)
+        if row is None:
+            raise ScheduleError("schedule not found")
+        if row["state"] == "paused":
+            return {"paused": False, "schedule": _public(row, current)}
+        if not row["enabled"]:
+            raise ScheduleError("only an active schedule can be paused")
+        if row["inFlight"] is not None:
+            raise ScheduleError("wait for the claimed slot to finish before pausing")
+        row["enabled"] = False
+        row["state"] = "paused"
+        row["retryAt"] = 0
+        _write(path, registry)
+    return {"paused": True, "schedule": _public(row, current)}
+
+
+def resume(path, schedule_id, policy, *, now=None):
+    current = time.time() if now is None else now
+    policy_digest = _validate_intake(policy, current)
+    if not isinstance(schedule_id, str) or len(schedule_id) != 64 or any(ch not in "0123456789abcdef" for ch in schedule_id):
+        raise ScheduleError("invalid schedule id")
+    path = Path(path)
+    with _lock(path):
+        registry = _read(path)
+        row = next((item for item in registry["schedules"] if item["id"] == schedule_id), None)
+        if row is None:
+            raise ScheduleError("schedule not found")
+        if row["state"] != "paused":
+            raise ScheduleError("only a paused schedule can be resumed")
+        if row["policyDigest"] != policy_digest:
+            raise ScheduleError("schedule authorization changed")
+        if row["inFlight"] is not None:
+            raise ScheduleError("schedule has a claimed slot")
+        if current >= row["startAt"] + row["count"] * row["intervalSeconds"]:
+            row["skippedSlots"] += row["count"] - row["nextSlot"]
+            row["nextSlot"] = row["count"]
+            row["state"] = "completed"
+            _write(path, registry)
+            return {"resumed": False, "schedule": _public(row, current)}
+        if current >= row["startAt"]:
+            current_slot = int((current - row["startAt"]) // row["intervalSeconds"])
+            row["skippedSlots"] += max(0, current_slot - row["nextSlot"])
+            row["nextSlot"] = max(row["nextSlot"], current_slot)
+        active = [item for item in registry["schedules"] if item["enabled"]]
+        if (len(active) >= MAX_ACTIVE
+                or sum(item["count"] - item["nextSlot"] for item in active)
+                + row["count"] - row["nextSlot"] > MAX_TOTAL_REMAINING):
+            raise ScheduleError("active schedule capacity reached")
+        row["enabled"] = True
+        row["state"] = "active"
+        _write(path, registry)
+    return {"resumed": True, "schedule": _public(row, current)}
 
 
 def _update(path, schedule_id, slot, *, success=None, retry_at=None, terminal=None, now):

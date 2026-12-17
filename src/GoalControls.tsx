@@ -155,6 +155,12 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(!window.confirm("停止此周期任务？这会阻止未认领的未来槽位，但当前已认领规划和既有提案不会被撤回。"))return
     run(async()=>{await api("schedule_disable",{id:undefined,scheduleId});await refreshSchedules();say("周期任务已停止。")})
   }
+  function pauseSchedule(scheduleId:string){
+    run(async()=>{await api("schedule_pause",{id:undefined,scheduleId});await refreshSchedules();say("周期任务已暂停。暂停不会取消进行中的任务。")})
+  }
+  function resumeSchedule(scheduleId:string){
+    run(async()=>{const result=await api("schedule_resume",{id:undefined,scheduleId});await refreshSchedules();say(result.resumed?"周期任务已恢复。暂停期间错过的时槽不会补跑。":"周期任务未恢复：暂停期间所有时槽均已过，任务已完成。")})
+  }
   async function refreshIssueQueue(isCurrent:()=>boolean=()=>true){
     setIssueQueueLoading(true);setIssueQueueError("")
     try{
@@ -596,15 +602,23 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section aria-labelledby="gc-schedules-title">
           <div className="gc-row"><h3 id="gc-schedules-title">Orca 周期任务</h3><button type="button" onClick={()=>void refreshSchedules()}>刷新周期任务</button></div>
-          <p>每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止会阻止未认领的未来槽位，但不会撤回当前已认领规划或既有提案。</p>
+          <p>每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。暂停只阻止未来未认领时槽，不会取消进行中的任务；恢复沿用原时间表，暂停期间错过的时槽不补跑。停止会阻止未认领的未来槽位，但不会撤回当前已认领规划或既有提案。</p>
           {scheduleError&&<p role="alert">{scheduleError}</p>}
           {scheduleList?.enabled===false&&<p>周期任务入口未启用；已有任务仍会显示，创建不可用。</p>}
           {!scheduleList&&<p role="status">正在读取周期任务…</p>}
           {scheduleList?.schedules.map(task=><article key={task.id}>
-            <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"已启用":"已停止"}{task.inProgress?" · 正在规划":""}</p>
+            <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"活跃":task.state==="paused"?"已暂停":"已停止"}{task.inProgress?" · 正在规划":""}</p>
             <p>下次槽位：{task.nextSlot<task.count?`${task.nextSlot+1} / ${task.count}`:"已无后续槽位"} · 下次尝试：{scheduleDate(task.nextAt)} · 错过槽位：{task.skippedSlots}</p>
             <p>间隔 {task.intervalSeconds} 秒 · 共 {task.count} 次 · 起始 {scheduleDate(task.startAt)}{task.retryAt?" · 重试 "+scheduleDate(task.retryAt):""}</p>
-            {task.enabled&&<button type="button" onClick={()=>disableSchedule(task.id)}>停止周期任务</button>}
+            {task.enabled&&<>
+              <button type="button" disabled={task.inProgress} title={task.inProgress?"有已认领或重试槽位时不能暂停":""} onClick={()=>pauseSchedule(task.id)}>暂停周期任务</button>
+              {task.inProgress&&<p>有已认领或重试槽位时不能暂停；暂停不会取消进行中的任务。</p>}
+              <button type="button" onClick={()=>disableSchedule(task.id)}>停止周期任务</button>
+            </>}
+            {!task.enabled&&task.state==="paused"&&<>
+              <button type="button" disabled={!scheduleList?.enabled} title={!scheduleList?.enabled?"需要有效的原手机 intake 授权才能恢复":""} onClick={()=>resumeSchedule(task.id)}>恢复周期任务</button>
+              {!scheduleList?.enabled&&<p>需要有效的原手机 intake 授权才能恢复周期任务。</p>}
+            </>}
           </article>)}
           <h4>创建周期任务</h4>
           <label>固定 prompt<textarea aria-label="固定 prompt" value={schedulePrompt} onChange={e=>setSchedulePrompt(e.target.value)} required rows={3}/></label>
