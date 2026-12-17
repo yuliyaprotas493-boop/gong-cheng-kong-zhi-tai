@@ -13,7 +13,7 @@ type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
-type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
+type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
@@ -56,6 +56,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [uploads,upload]=useState<Record<string,File>>({})
   const [memorySelection,setMemorySelection]=useState<Record<string,string>>({})
   const [memoryEditors,setMemoryEditors]=useState<Record<string,{content:string;digest:string;scope:string;loaded:boolean}>>({})
+  const [soulSelection,setSoulSelection]=useState<Record<string,string>>({})
+  const [soulEditors,setSoulEditors]=useState<Record<string,{content:string;digest:string;scope:string;loaded:boolean}>>({})
   const [issueQueue,setIssueQueue]=useState<IssueQueueStatus>()
   const [issueQueueError,setIssueQueueError]=useState("")
   const [issueQueueLoading,setIssueQueueLoading]=useState(false)
@@ -78,7 +80,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       if(response.status===403)throw Error("连接密钥不匹配，请重新连接。")
       if(response.status===409&&action==="memory_save"){
         const failure=await response.clone().json().catch(()=>({}))
-        if(failure?.error==="memory_conflict")throw Error("当前记忆版本已变化，未保存你的修改。请重新加载当前记忆后核对，再决定是否重做编辑并保存。")
+        if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
       }
       throw Error(response.status===409?"未确认操作。请刷新核对最新状态、权限和服务登记。":"控制服务未接入，请核对访问入口。")
     }
@@ -136,7 +138,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
     setMemorySelection(list.intake?.selectedMemories||{})
+    setSoulSelection({})
     setMemoryEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.memoryScopes?.[seat]===editor.scope)))
+    setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
     setIndex(list);select(goal?.id||"")
     await refresh(tab,goal?.id||"")
   }
@@ -188,18 +192,25 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     setMemorySelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
     setPlan(undefined)
   }
-  async function loadSeatMemory(seat:string){
-    const loaded=await api("memory_read",{seat})
-    setMemoryEditors(current=>({...current,[seat]:{content:String(loaded.content??""),digest:String(loaded.digest??""),scope:String(loaded.scope??""),loaded:true}}))
+  function chooseSoul(seat:string,digest:string){
+    setSoulSelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
+    setPlan(undefined)
   }
-  async function saveSeatMemory(seat:string){
-    const editor=memoryEditors[seat]
-    if(!editor?.loaded)throw Error("请先读取此席位的当前记忆，再编辑保存。")
-    await api("memory_save",{seat,content:editor.content,expectedDigest:editor.digest,expectedScope:editor.scope})
-    setMemoryEditors(current=>{const next={...current};delete next[seat];return next})
+  async function loadSeatMemory(seat:string,document:"MEMORY.md"|"SOUL.md"="MEMORY.md"){
+    const loaded=await api("memory_read",{seat,document})
+    const editor={content:String(loaded.content??""),digest:String(loaded.digest??""),scope:String(loaded.scope??""),loaded:true}
+    if(document==="SOUL.md")setSoulEditors(current=>({...current,[seat]:editor}))
+    else setMemoryEditors(current=>({...current,[seat]:editor}))
+  }
+  async function saveSeatMemory(seat:string,document:"MEMORY.md"|"SOUL.md"="MEMORY.md"){
+    const isSoul=document==="SOUL.md", editor=(isSoul?soulEditors:memoryEditors)[seat]
+    if(!editor?.loaded)throw Error("请先读取此席位的当前文档，再编辑保存。")
+    await api("memory_save",{seat,document,content:editor.content,expectedDigest:editor.digest,expectedScope:editor.scope})
+    if(isSoul)setSoulEditors(current=>{const next={...current};delete next[seat];return next})
+    else setMemoryEditors(current=>{const next={...current};delete next[seat];return next})
     const latest:Index=await api("list")
     setIndex(latest)
-    say("席位记忆已保存，记忆选项已刷新。已保存的快照不会自动选择；如需本次复用，请手动选中对应快照。")
+    say((isSoul?"SOUL.md":"MEMORY.md")+" 已保存，快照选项已刷新。快照不会自动选择；如需本次使用，请手动选择。")
   }
   function addIntakeFile(slot:string,selected:FileList|null){
     if(!selected?.length)return
@@ -431,13 +442,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <h3>交给 Muse 规划</h3>
         {!intake?<p>宿主未设置新目标入口。请在启动控制服务时指定手机派活策略。</p>:<>
           <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
-          <details><summary>席位记忆 · 已选 {Object.keys(memorySelection).length}</summary>
+          <details><summary>席位记忆与 SOUL.md · MEMORY 已选 {Object.keys(memorySelection).length}，SOUL 已选 {Object.keys(soulSelection).length}</summary>
             <p>仅显示当前频道的已保存记忆。选中后才会作为本次目标上下文；不选则不注入。</p>
             {!intake.memoryChoices.length&&<p>此频道暂无可选记忆。完成目标最终验收后，可在成果中保存步骤为席位记忆。</p>}
-            {Array.from(new Set([...(intake.memorySeats||[]),...intake.memoryChoices.map(memory=>memory.seat)])).map(seat=>{
+            {Array.from(new Set([...(intake.memorySeats||[]),...intake.memoryChoices.map(memory=>memory.seat),...(intake.soulChoices||[]).map(choice=>choice.seat)])).map(seat=>{
               const choices=intake.memoryChoices.filter(memory=>memory.seat===seat)
               const memoryBytes=memoryEditors[seat]?.loaded?new TextEncoder().encode(memoryEditors[seat].content).byteLength:0
-              return <details key={seat}><summary>{seatName(seat)} · {memorySelection[seat]?"已选择":"未选择"}</summary>
+              return <details key={seat}><summary>{seatName(seat)} · MEMORY {memorySelection[seat]?"已选择":"未选择"} · SOUL {soulSelection[seat]?"已选择":"未选择"}</summary>
                 <section className="gc-memory-editor" aria-label={seatName(seat)+"当前记忆编辑器"}>
                   <h4>编辑当前席位记忆</h4>
                   <p>读取当前 MEMORY.md 后可编辑并保存。保存只生成可选快照，不会自动选择或注入到新目标。</p>
@@ -455,9 +466,27 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                   <input type="radio" name={"memory-"+seat} checked={memorySelection[seat]===choice.sha256} onChange={()=>chooseMemory(seat,choice.sha256)}/>
                   <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
                 </label>)}
+                <section className="gc-memory-editor gc-soul-editor" aria-label={seatName(seat)+"当前 SOUL.md 编辑器"}>
+                  <h4>编辑用户管理的席位 SOUL.md</h4>
+                  <p>这是你管理的普通席位文本，不是授权或系统身份配置。只有明确选择 SOUL 快照才会注入；不选择时不注入，选择仅限本次目标。</p>
+                  {!soulEditors[seat]?.loaded
+                    ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>读取当前 SOUL.md</button>
+                    :<>
+                      <textarea aria-label={seatName(seat)+" SOUL.md 内容"} rows={8} value={soulEditors[seat].content} onChange={e=>setSoulEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
+                      <p>{new TextEncoder().encode(soulEditors[seat].content).byteLength.toLocaleString("zh-CN")} / 65,536 字节{new TextEncoder().encode(soulEditors[seat].content).byteLength>65536?"，超过上限，无法保存。":""}</p>
+                      <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>重新加载当前 SOUL.md</button>
+                      <button type="button" disabled={busy||new TextEncoder().encode(soulEditors[seat].content).byteLength>65536} onClick={()=>run(()=>saveSeatMemory(seat,"SOUL.md"))}>保存 SOUL.md 快照</button>
+                    </>}
+                </section>
+                <label className="gc-memory-choice"><input type="radio" name={"soul-"+seat} checked={!soulSelection[seat]} onChange={()=>chooseSoul(seat,"")}/><span>本次不注入 SOUL.md</span></label>
+                {(intake.soulChoices||[]).filter(choice=>choice.seat===seat).map(choice=><label className="gc-memory-choice" key={choice.sha256}>
+                  <input type="radio" name={"soul-"+seat} checked={soulSelection[seat]===choice.sha256} onChange={()=>chooseSoul(seat,choice.sha256)}/>
+                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
+                </label>)}
               </details>
             })}
             {intake.memoriesTruncated&&<p role="status">记忆列表已截断，只能选择当前列出的内容；当前策略已选记忆仍保留。</p>}
+            {intake.soulsTruncated&&<p role="status">SOUL 快照列表已截断，只能选择当前列出的内容；请核对后再选择。</p>}
           </details>
           <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
           {intake.slots?.map(slot=><div key={slot} className="gc-file-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addIntakeFile(slot,e.dataTransfer.files)}}>
@@ -473,9 +502,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               catch{upload(current=>{const next={...current};delete next[slot];return next});setPlan(undefined);throw Error("资料位置「"+slot+"」不是有效 UTF-8 文本，请重新选择。")}
             }
             packet.current=intake.slots?JSON.stringify({originalInput:original,files:texts}):original
-            setPlan(await api("plan",{text:packet.current,memories:memorySelection}))
+            setPlan(await api("plan",{text:packet.current,memories:memorySelection,souls:soulSelection}))
           })}>生成计划提案</button>
-          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
+          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
         </>}</section></>}
     </fieldset>}
     {busy&&<p role="status">正在核对主机回执…</p>}
