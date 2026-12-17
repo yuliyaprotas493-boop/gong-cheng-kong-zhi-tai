@@ -22,6 +22,8 @@ test("收件箱只展示固定类型、有限标题和状态，不执行外部 H
   assert.match(queue,/def _display_text\(value, limit\)/)
   assert.match(queue,/"title": _display_text\(title, 160\)/)
   assert.match(queue,/"reference": _display_text\(reference, 128\)/)
+  assert.match(queue,/def _safe_source_url\(source, value\)/)
+  assert.match(ui,/<a href=\{item\.url\} target="_blank" rel="noopener noreferrer">打开来源<\/a>/)
 })
 
 test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{
