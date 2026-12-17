@@ -4,6 +4,7 @@ import test from "node:test"
 
 const ui=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
 const backend=await readFile(new URL("../backend/orca/goal_web.py",import.meta.url),"utf8")
+const backendTests=await readFile(new URL("../backend/orca/test_goal_web.py",import.meta.url),"utf8")
 const queue=await readFile(new URL("../backend/orca/github_issue_queue.py",import.meta.url),"utf8")
 
 test("新目标页读取统一 intake inbox 并支持手动刷新",()=>{
@@ -33,6 +34,20 @@ test("处理后的工单只链接到当前可审查的提案",()=>{
   assert.match(ui,/\.some\(p=>p\.request===item\.proposalRequest\)/)
   assert.match(ui,/href=\{`#proposal-\$\{linkedProposal\}`\}/)
   assert.match(ui,/id=\{"proposal-"\+p\.request\}/)
+})
+
+test("本机目标阶段只关联当前频道中仍登记且授权摘要匹配的目标",()=>{
+  assert.match(backend,/def active_goal_status\(store, db, registrations, channel, request_id\)/)
+  assert.match(backend,/goal\.get\("channel_id"\) != channel/)
+  assert.match(backend,/authorization_digest\(db, goal\) != row\.get\("authorizationDigest"\)/)
+  assert.match(backend,/status = mobile\.runner\.snapshot_status\(store, goal\["id"\]/)
+  assert.match(backend,/load_mobile_intake_policy\(path, policy\)\["channel"\]/)
+  assert.match(ui,/item\.activeGoal/)
+  assert.match(ui,/index\?\.goals\.some\(g=>g\.id===localGoal\.id&&!g\.disabled\)/)
+  assert.match(ui,/change\("进度",linkedGoal\.id\)/)
+  assert.match(backendTests,/linked\["items"\]\[0\]\["activeGoal"\]/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",isolated\["items"\]\[0\]\)/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",revoked\["items"\]\[0\]\)/)
 })
 
 test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{

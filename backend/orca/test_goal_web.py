@@ -334,6 +334,31 @@ class Plans(unittest.TestCase):
         self.assertEqual(items[0]["source"],"GitHub issue #12")
         self.assertEqual(inbox["items"][0]["proposalRequest"],items[0]["request"])
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
+        enrolled=web.dispatch(config,None,{"action":"enroll","request":items[0]["request"],
+                                           "digest":items[0]["digest"]})
+        mobile_policy=self.root/"mobile-intake.json"
+        mobile_policy.write_text(json.dumps(dict(source="mobile",config=str(config.resolve()),
+            channel="work",authorization=authorization)))
+        ledger_before=self.db.read_bytes()
+        linked=web.dispatch(config,mobile_policy,{"action":"intake_inbox"},
+                            github_issue_queue_path=server.github_issue_queue)
+        self.assertEqual(linked["items"][0]["activeGoal"],{"id":enrolled["goalId"],"phase":"ready"})
+        self.assertEqual(self.db.read_bytes(),ledger_before)
+        store=planner.ChannelTasks(self.db)
+        store.create_channel("research","muse.1",instructions="other channel",members=["bing.1"],
+                             channel_id="research")
+        other_policy=self.root/"other-mobile-intake.json"
+        other_policy.write_text(json.dumps(dict(source="mobile",config=str(config.resolve()),
+            channel="research",authorization=authorization)))
+        isolated=web.dispatch(config,other_policy,{"action":"intake_inbox"},
+                              github_issue_queue_path=server.github_issue_queue)
+        self.assertNotIn("activeGoal",isolated["items"][0])
+        changed_config=json.loads(config.read_text())
+        changed_config["goals"][0]["authorizationDigest"]="0"*64
+        config.write_text(json.dumps(changed_config))
+        revoked=web.dispatch(config,mobile_policy,{"action":"intake_inbox"},
+                             github_issue_queue_path=server.github_issue_queue)
+        self.assertNotIn("activeGoal",revoked["items"][0])
 
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):
         config=self.root/"issue-comment-web.json"
