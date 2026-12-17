@@ -13,7 +13,7 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
-type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string}
+type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;proposalRequest?:string}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
@@ -491,10 +491,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {intakeInbox.items.map(item=>{
               const date=item.receivedAt===null?undefined:new Date(item.receivedAt*1000)
               const timestamp=date&&Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{hour12:false}):"时间未知"
+              const linkedProposal=item.proposalRequest&&/^[0-9a-f]{64}$/.test(item.proposalRequest)
+                &&[...(existing||[]),...(dismissed||[])].some(p=>p.request===item.proposalRequest)?item.proposalRequest:""
               const kind:Record<string,string>={issue:"GitHub Issue",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}
               const status:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
               return <li key={item.queue+":"+item.id}><strong>{item.source==="github"?"GitHub":"Linear"} · {kind[item.kind]||"外部事件"}{item.reference?" · "+item.reference:""}</strong>
                 <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small>
+                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>查看关联提案</a></p>}
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}
           </ol>}
@@ -566,7 +569,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <section>
         <h3>待启用提案 · {existing?.length??"读取中"}</h3>
         {existing?.length===0&&<p>当前没有待启用提案。</p>}
-        {existing?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
+        {existing?.map(p=><details id={"proposal-"+p.request} key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
           <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
           {renderProposalSource(p.request)}
           <button type="button" onClick={()=>changeProposalDisposition(p,"proposal_dismiss")}>忽略此提案</button>
@@ -577,7 +580,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           })}}/></details>)}
         <section aria-labelledby="gc-dismissed-proposals-title">
           <h4 id="gc-dismissed-proposals-title">已忽略提案 · {dismissed?.length??"读取中"}</h4>
-          {dismissed?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary>
+          {dismissed?.map(p=><details id={"proposal-"+p.request} key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary>
             <p>此提案已从待启用列表移出，规划记录仍保留；恢复后可再次人工核对并启用。</p>
             {renderProposalSource(p.request)}
             <button type="button" onClick={()=>changeProposalDisposition(p,"proposal_restore")}>恢复到待启用列表</button>
