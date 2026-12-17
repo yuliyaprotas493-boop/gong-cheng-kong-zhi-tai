@@ -69,7 +69,33 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None):
             policy["authorization"]["requestId"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     if source == "schedule":
         text = policy["prompt"]
+    attachments = {}
+    if source == "mobile" and "mobileFiles" in policy:
+        from engineering_artifact import unique
+        packet = json.loads(text, object_pairs_hook=unique)
+        if not isinstance(packet, dict) or set(packet) != {"originalInput", "files"}:
+            raise ValueError("expected mobile file packet")
+        text, attachments = packet["originalInput"], packet["files"]
+        slots = policy["mobileFiles"]
+        if (not isinstance(slots, list) or not isinstance(attachments, dict)
+                or set(attachments) != set(slots) or not all(
+                    isinstance(v, str) and v.strip() and "\x00" not in v for v in attachments.values())):
+            raise ValueError("invalid mobile file slots")
     envelope = request(policy, source, text, time.time() if now is None else now)
+    if attachments:
+        files = envelope.setdefault("contextFiles", {})
+        if files.keys() & attachments.keys():
+            raise ValueError("duplicate attachment")
+        files.update(attachments)
+        planner.validate_request(envelope)
+    if "memories" in policy:
+        from seat_files import recall
+        memory = recall(config, policy)
+        files = envelope.setdefault("contextFiles", {})
+        if files.keys() & memory.keys():
+            raise ValueError("duplicate memory source")
+        files.update(memory)
+        planner.validate_request(envelope)
     if command == "plan":
         result = planner.plan(config["db"], config["dataDir"], policy["channel"], envelope, factory=factory)
         if "contract" in result:
@@ -95,7 +121,9 @@ if __name__ == "__main__":
         command = os.environ.get("SSH_ORIGINAL_COMMAND","plan")
         if "SSH_ORIGINAL_COMMAND" in os.environ and source != "mobile":
             raise ValueError
-        text = "" if source == "schedule" else sys.stdin.buffer.read(65537).decode()
+        text = "" if source == "schedule" else sys.stdin.buffer.read(262145 if source == "mobile" else 65537).decode()
+        if len(text.encode()) > 262144:
+            raise ValueError("packet too large")
         result = process(path,command,text)
         print(json.dumps(result,ensure_ascii=False))
     except Exception:
