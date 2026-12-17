@@ -61,7 +61,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
     event_view = None
     if owner and command != "status":
         action, _, args = command.partition(" ")
-        if command == "terminal" or command.startswith("terminal-send "):
+        if (command == "terminal" or command.startswith(("terminal-send ",
+                                                            "terminal-context "))):
             import terminal_session
             return terminal_session.request(config, digest, command)
         if action in ("sync", "events"):

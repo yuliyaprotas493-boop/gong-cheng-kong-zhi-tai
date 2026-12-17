@@ -15,6 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import terminal_context
 from mobile_goal import ChannelTasks, runner, wake
 
 
@@ -29,7 +30,16 @@ def endpoint(config, digest):
 
 
 def request(config, digest, command):
-    if len(command.encode()) > 256:
+    if not isinstance(command, str):
+        raise ValueError("invalid terminal action")
+    if command.startswith("terminal-context "):
+        try:
+            _, _, text = command.split(" ", 2)
+        except ValueError:
+            raise ValueError("invalid context handoff") from None
+        terminal_context.validate_text(text)
+    limit = terminal_context.MAX_TEXT_BYTES + 128 if command.startswith("terminal-context ") else 256
+    if len(command.encode("utf-8")) > limit:
         raise ValueError("oversized action")
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
         client.settimeout(3)
@@ -52,13 +62,18 @@ def active(path, config, row, plan):
 
 
 class Screen:
-    def __init__(self, actions):
+    def __init__(self, actions, context_inbox=None, context_outbox=None,
+                 context_session=None):
         if (not isinstance(actions, dict) or not 1 <= len(actions) <= 32
                 or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", k)
                        or not isinstance(v, str) or not v.isprintable() or len(v.encode()) > 512
                        for k,v in actions.items())):
             raise ValueError("expected named single-line actions")
         self.actions = actions
+        self.context_inbox = Path(context_inbox) if context_inbox else None
+        self.context_outbox = Path(context_outbox) if context_outbox else None
+        self.context_session = context_session
+        self.context_sequence = 0
         self.tail = b""
         self.count = 0
         self.token = secrets.token_hex(16)
@@ -71,9 +86,31 @@ class Screen:
     def handle(self, command, master):
         if command == "terminal":
             text = self.tail.decode("utf-8", "replace")
-            return dict(token=self.token, actions=list(self.actions), bytes=self.count,
-                        truncated=self.count > len(self.tail),
-                        text="".join(c for c in text if c.isprintable() or c in "\n\t"))
+            result = dict(token=self.token, actions=list(self.actions), bytes=self.count,
+                          truncated=self.count > len(self.tail),
+                          text="".join(c for c in text if c.isprintable() or c in "\n\t"))
+            if self.context_inbox and self.context_outbox and self.context_sequence:
+                reply = terminal_context.read_reply(
+                    self.context_inbox, self.context_outbox,
+                    self.context_session, self.context_sequence)
+                if reply is not None:
+                    result["contextReply"] = reply
+            return result
+        if command.startswith("terminal-context "):
+            if not self.context_inbox or not self.context_session:
+                raise ValueError("context handoff is unavailable")
+            try:
+                _, proof, text = command.split(" ", 2)
+            except ValueError:
+                raise ValueError("invalid context handoff") from None
+            if proof != self.token:
+                raise ValueError("refresh terminal")
+            sequence = self.context_sequence + 1
+            size = terminal_context.write_request(
+                self.context_inbox, self.context_session, sequence, text)
+            self.context_sequence = sequence
+            self.token = secrets.token_hex(16)
+            return {"contextSent": True, "sequence": sequence, "bytes": size}
         verb, proof, key = command.split(" ")
         if verb != "terminal-send" or proof != self.token or key not in self.actions:
             raise ValueError("refresh terminal")
@@ -88,12 +125,17 @@ def serve(path, goal_id, actions, argv, *, local=True):
     config = wake.read_config(path)
     row = next(r for r in config["goals"] if r["id"] == goal_id)
     plan = ChannelTasks(config["db"]).get_task(goal_id)["goalContract"]["digest"]
-    screen = Screen(actions)
     address = endpoint(config, row["authorizationDigest"])
+    context_inbox = address.with_name(address.name + ".context-in.json")
+    context_outbox = address.with_name(address.name + ".context-out.json")
     with runner.mr.lock(address.with_suffix(".lock"), nonblocking=True), socket.socket(
             socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
         if not active(path, config, row, plan):
             raise ValueError("inactive enrollment")
+        context_inbox.unlink(missing_ok=True)
+        context_outbox.unlink(missing_ok=True)
+        context_session = secrets.token_hex(16)
+        screen = Screen(actions, context_inbox, context_outbox, context_session)
         if address.is_socket():
             address.unlink()
         server.bind(str(address))
@@ -101,7 +143,14 @@ def serve(path, goal_id, actions, argv, *, local=True):
         master, slave = pty.openpty()
         child = None
         try:
-            child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+            child_env = dict(os.environ)
+            child_env.update({
+                "ORCA_TERMINAL_CONTEXT_SESSION": context_session,
+                "ORCA_TERMINAL_CONTEXT_INBOX": str(context_inbox),
+                "ORCA_TERMINAL_CONTEXT_OUTBOX": str(context_outbox),
+            })
+            child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave,
+                                     start_new_session=True, env=child_env)
             os.close(slave)
             slave = None
             os.set_blocking(master, False)
@@ -138,22 +187,26 @@ def serve(path, goal_id, actions, argv, *, local=True):
                     with conn:
                         conn.settimeout(0.5)
                         try:
-                            raw = conn.recv(257)
+                            raw, _, message_flags, _ = conn.recvmsg(
+                                terminal_context.MAX_TEXT_BYTES + 128)
                             if not active(path, config, row, plan):
                                 break
                             try:
-                                if len(raw) > 256:
+                                if (message_flags & socket.MSG_TRUNC
+                                        or len(raw) > terminal_context.MAX_TEXT_BYTES + 128):
                                     raise ValueError("oversized action")
-                                if raw.startswith(b"terminal-send ") and select.select([master], [], [], 0)[0]:
+                                if raw.startswith((b"terminal-send ", b"terminal-context ")) and select.select([master], [], [], 0)[0]:
                                     raise ValueError("unread output")
                                 result = screen.handle(raw.decode(), master)
-                            except (ValueError, BlockingIOError):
+                            except (ValueError, UnicodeError, BlockingIOError):
                                 result = {"error": "refresh_terminal"}
                             conn.sendall(json.dumps(result).encode())
                         except (TimeoutError, ConnectionError):
                             pass
         finally:
             address.unlink(missing_ok=True)
+            context_inbox.unlink(missing_ok=True)
+            context_outbox.unlink(missing_ok=True)
             if slave is not None:
                 os.close(slave)
             os.close(master)
