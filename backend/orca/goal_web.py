@@ -255,6 +255,29 @@ def load_mobile_intake_policy(path, policy):
     return p
 
 
+def active_goal_status(store, db, registrations, channel, request_id):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{64}", request_id):
+        return None
+    goal = goal_planner.existing_goal(store, request_id)
+    if goal is None or goal.get("channel_id") != channel:
+        return None
+    row = next((item for item in registrations if item.get("id") == goal.get("id")), None)
+    if row is None:
+        return None
+    try:
+        if mobile.wake.authorization_digest(db, goal) != row.get("authorizationDigest"):
+            return None
+        status = mobile.runner.snapshot_status(store, goal["id"],
+                                              mobile.runner.load_goal(store, goal["id"]))
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+    phase = status.get("phase")
+    if phase not in {"ready", "waiting", "blocked", "deadline_reached", "waiting_user_acceptance",
+                     "user_accepted", "completed", "cancelled", "failed", "paused"}:
+        return None
+    return {"id": goal["id"], "phase": phase}
+
+
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
              github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None,
              schedule_registry_path=None):
@@ -292,7 +315,20 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             if queue_path is not None:
                 items.extend(github_issue_queue.recent(queue_path, queue_name, source))
         items.sort(key=lambda item: (item["receivedAt"] or 0, item["queue"], item["id"]), reverse=True)
-        return {"enabled": True, "items": items[:github_issue_queue.INBOX_MAX_ITEMS],
+        visible = items[:github_issue_queue.INBOX_MAX_ITEMS]
+        if policy is not None:
+            try:
+                channel = load_mobile_intake_policy(path, policy)["channel"]
+            except (OSError, ValueError):
+                channel = None
+            if channel is not None:
+                store = mobile.ChannelTasks(db)
+                for item in visible:
+                    linked = active_goal_status(store, db, cfg.get("goals", []), channel,
+                                                item.get("proposalRequest"))
+                    if linked is not None:
+                        item["activeGoal"] = linked
+        return {"enabled": True, "items": visible,
                 "limit": github_issue_queue.INBOX_MAX_ITEMS}
     if action == "schedule_list":
         if schedule_registry_path is None:
