@@ -39,6 +39,12 @@ def build(repo, destination, base, output, allowed, evidence, guard):
         scratch = Path(tmp)
         ea.materialize(repo, scratch / 'candidate', base, output, allowed, evidence, guard)
         verified = ep.verify_patch(repo, scratch / 'candidate', scratch / 'patch', base, output, allowed, evidence, guard)
+        if os.getenv("CONSOLE_VERIFY_WORKTREE") == "1":
+            from isolated_workspace import verify
+            patch = ep.read_regular(scratch / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
+            if ea.sha(patch) != verified["patchSha256"]:
+                raise ValueError("patch changed")
+            verify(repo, base, files, patch, guard)
         identity = {k: v for k, v in evidence.items() if k != 'rootRevision'}
         report = {'schema': 'console-engineering-delivery/v1', 'baseCommit': base,
                   'outputDigest': ea.sha(output.encode()), 'patchSha256': verified['patchSha256'],

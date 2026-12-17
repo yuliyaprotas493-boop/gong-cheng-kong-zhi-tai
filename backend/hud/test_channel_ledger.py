@@ -112,7 +112,8 @@ class TestSwitchHintLedger(unittest.TestCase):
         bq = {"stale": False,
               "seats": [{"seat": "太子", "boundProvider": "glm", "status": "auto_replaced"}]}
         h = bots_map.switch_hint(bq, "太子")
-        self.assertEqual(h["to"], "glm")
+        self.assertIsNone(h["to"])
+        self.assertEqual(h["channelStatus"], "unchecked")
         self.assertIn("glm", h["text"])
         self.assertIn("尚未核实", h["text"])
         self.assertIn("API密钥壳", h["text"])

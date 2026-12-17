@@ -1270,6 +1270,10 @@ class ChannelTasks:
             tasks = []
             for task in self._data["tasks"].values():
                 row = deepcopy(task)
+                if isinstance(row.get("goalContract"), dict):
+                    goal = row["goalContract"]
+                    row["goalContract"] = {key: goal[key] for key in
+                        ("version", "planRevision", "dispatchCount") if key in goal}
                 # Rejected draft bodies and previous execution details remain private.
                 if "textAttemptHistory" in row:
                     row["repairCount"] = len(row.pop("textAttemptHistory"))
