@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -110,6 +111,61 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt)["status"], "failed")
         self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues"), "queued")
         self.assertEqual(len(list((self.root / "pending").glob("*.json"))), 1)
+
+    def test_corrupt_pending_records_are_quarantined_without_blocking_valid_issues(self):
+        for issue_id in (81, 82, 83, 84, 85, 86, 87, 88, 89, 90):
+            raw, signature = self.signed(issue_id, title="Private issue " + str(issue_id))
+            queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues")
+        pending = sorted((self.root / "pending").glob("*.json"))
+        pending[0].write_text("{not-json")
+        payload = json.loads(pending[1].read_text())
+        payload["nextAttemptAt"] = "not-a-time"
+        pending[1].write_text(json.dumps(payload))
+        payload = json.loads(pending[2].read_text())
+        payload["attempts"] = -1
+        pending[2].write_text(json.dumps(payload))
+        payload = json.loads(pending[3].read_text())
+        payload["version"] = True
+        pending[3].write_text(json.dumps(payload))
+        payload = json.loads(pending[4].read_text())
+        payload["nextAttemptAt"] = float("nan")
+        pending[4].write_text(json.dumps(payload))
+        payload = json.loads(pending[5].read_text())
+        payload.pop("digest")
+        pending[5].write_text(json.dumps(payload))
+        payload = json.loads(pending[6].read_text())
+        payload["digest"] = {"private": "Private issue body"}
+        pending[6].write_text(json.dumps(payload))
+        payload = json.loads(pending[7].read_text())
+        payload["digest"] = "Private issue title and body"
+        pending[7].write_text(json.dumps(payload))
+        payload = json.loads(pending[8].read_text())
+        expected_digest = hashlib.sha256(base64.b64decode(payload["body"], validate=True)).hexdigest()
+        payload["digest"] = "0" * 64 if expected_digest != "0" * 64 else "1" * 64
+        pending[8].write_text(json.dumps(payload))
+        redelivery = (base64.b64decode(payload["body"], validate=True), payload["signature"])
+        processed = []
+
+        def process(policy, command, text, **kwargs):
+            processed.append(text)
+            return {"state": "proposal_ready"}
+
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret, process=process, now=100))
+        self.assertEqual(len(processed), 1)
+        self.assertEqual(len(list((self.root / "processed").glob("*.json"))), 1)
+        failed = list((self.root / "failed").glob("*.json"))
+        self.assertEqual(len(failed), 9)
+        receipts = {receipt.name: json.loads(receipt.read_text()) for receipt in failed}
+        self.assertEqual(receipts[pending[8].name]["digest"], expected_digest)
+        for receipt in failed:
+            value = json.loads(receipt.read_text())
+            self.assertEqual(set(value), {"version", "digest", "status"})
+            self.assertEqual(value["status"], "failed")
+            self.assertEqual(len(value["digest"]), 64)
+            self.assertTrue(all(char in "0123456789abcdef" for char in value["digest"]))
+            self.assertNotIn("Private issue", receipt.read_text())
+        self.assertEqual(queue.enqueue(self.root, self.policy, redelivery[0], redelivery[1],
+                                       self.secret, "issues"), "queued")
 
     def test_pending_queue_limit(self):
         first, first_signature = self.signed(76)
