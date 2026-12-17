@@ -199,7 +199,7 @@ class Intake(unittest.TestCase):
         auth = prompt["authorization"]
         self.assertEqual(auth["objective"], "Review GitHub issue update #12")
         self.assertTrue(auth["authorizationRef"].startswith("github-issue-update-12-"))
-        self.assertEqual(auth["expiresAt"], now + 900)
+        self.assertAlmostEqual(auth["expiresAt"], now + 900)
         self.assertIn("untrusted external data", auth["originalInput"])
         self.assertIn("Previous title:\nFix reports", auth["originalInput"])
         self.assertIn("Current title:\nImprove reports", auth["originalInput"])

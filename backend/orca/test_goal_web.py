@@ -589,6 +589,7 @@ class Plans(unittest.TestCase):
         policy_path.write_text(json.dumps(policy))
         policy_path.chmod(0o600)
         checked=web.load_linear_issue_policy(policy_path,config)
+        self.assertFalse(checked.get("acceptIssueStatusUpdates",False))
         legacy_policy=dict(policy)
         legacy_policy.pop("acceptIssueUpdates")
         legacy_policy.pop("acceptIssueComments")
@@ -602,7 +603,8 @@ class Plans(unittest.TestCase):
         no_commenters.pop("issueCommenterIds")
         for invalid in (dict(policy,version=True), dict(policy,organization="other"),
                         dict(policy,eventObjectId="fixed"), dict(policy,acceptNewIssues=False),
-                        dict(policy,acceptIssueUpdates="yes"),dict(policy,acceptIssueComments="yes"),
+                        dict(policy,acceptIssueUpdates="yes"),dict(policy,acceptIssueStatusUpdates="yes"),
+                        dict(policy,acceptIssueComments="yes"),
                         no_commenters,dict(policy,issueCommenterIds=[]),
                         dict(policy,issueCommenterIds=[commenter_id,commenter_id.upper()]),
                         dict(policy,issueCommenterIds=["bad-id"]),
@@ -767,6 +769,45 @@ class Plans(unittest.TestCase):
         self.assertTrue(any("untrusted external data" in text and "Issue ID: " in text
                             and comment_body in text for text in comment_inputs))
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
+
+        status_update=dict(event,action="update",webhookTimestamp=int((now+3)*1000),
+                           updatedFrom={"stateId":"s-review"},
+                           data=dict(event["data"],state={"id":"s-done","name":"Done","type":"completed"}))
+        status_raw,status_signature=signed(status_update)
+        self.assertEqual(send(status_raw,status_signature),(200,{"accepted":False,"ignored":True}))
+        status_policy=dict(policy,acceptIssueStatusUpdates=True)
+        policy_path.write_text(json.dumps(status_policy))
+        policy_path.chmod(0o600)
+        status_checked=web.load_linear_issue_policy(policy_path,config)
+        server.linear_issue_policy=status_checked
+        self.assertEqual(send(status_raw,status_signature),(200,{"accepted":True}))
+        self.assertEqual(send(status_raw,status_signature),(200,{"accepted":True}))
+        clients_before=len(self.clients)
+        self.assertTrue(web.github_issue_queue.process_one(queue_path,status_checked,secret,now=now+61))
+        self.assertEqual(len(self.clients),clients_before)
+        status_inbox=web.dispatch(config,None,{"action":"intake_inbox"},
+                                  linear_issue_queue_path=queue_path,linear_issue_policy=status_checked)
+        status_item=next(item for item in status_inbox["items"] if item["kind"]=="linear_issue_status")
+        self.assertEqual((status_item["reference"],status_item["workflowStatus"]),("TEAM-17","Done"))
+        self.assertEqual(status_item["status"],"processed")
+        self.assertNotIn(event["data"]["description"],json.dumps(status_inbox))
+        self.assertEqual(len(web.dispatch(config,None,{"action":"proposals"})["items"]),4)
+
+        combined_update=dict(status_update,webhookTimestamp=int((now+4)*1000),
+                             updatedFrom={"stateId":"s-review",
+                                          "description":event["data"]["description"]},
+                             data=dict(status_update["data"],description="Add examples to the report."))
+        combined_raw,combined_signature=signed(combined_update)
+        self.assertEqual(send(combined_raw,combined_signature),(200,{"accepted":True}))
+        clients_before=len(self.clients)
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertTrue(web.github_issue_queue.process_one(queue_path,status_checked,secret,now=now+61))
+        self.assertEqual(len(self.clients),clients_before+1)
+        combined_inbox=web.dispatch(config,None,{"action":"intake_inbox"},
+                                    linear_issue_queue_path=queue_path,linear_issue_policy=status_checked)
+        self.assertTrue(any(item["kind"]=="linear_issue_status" and item.get("proposalRequest")
+                            and item["workflowStatus"]=="Done" for item in combined_inbox["items"]))
+        self.assertEqual(len(web.dispatch(config,None,{"action":"proposals"})["items"]),5)
 
     def test_github_check_run_webhook_is_delivery_bound_and_reviewable(self):
         config = self.root / "check-web.json"

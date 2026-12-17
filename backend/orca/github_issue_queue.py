@@ -174,7 +174,7 @@ def _safe_source_url(source, value):
     return ""
 
 
-def _event_summary(source, raw, event_name, received_at):
+def _event_summary(source, raw, event_name, received_at, policy=None):
     try:
         event = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -207,7 +207,14 @@ def _event_summary(source, raw, event_name, received_at):
     elif source == "linear":
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         if event.get("type") == "Issue":
-            kind = "linear_issue_update" if event.get("action") == "update" else "linear_issue"
+            status_change = None
+            if event.get("action") == "update" and isinstance(policy, dict) and policy.get("acceptIssueStatusUpdates") is True:
+                try:
+                    status_change = issue_event.linear_issue_status_change(event)
+                except ValueError:
+                    status_change = None
+            kind = ("linear_issue_status" if status_change is not None else
+                    "linear_issue_update" if event.get("action") == "update" else "linear_issue")
             title, reference = data.get("title", ""), data.get("identifier") or data.get("id", "")
             url = data.get("url", "")
         elif event.get("type") == "Comment":
@@ -224,6 +231,8 @@ def _event_summary(source, raw, event_name, received_at):
     result = {"kind": kind, "title": _display_text(title, 160),
               "reference": _display_text(reference, 128), "receivedAt": received,
               "url": _safe_source_url(source, url)}
+    if source == "linear" and kind == "linear_issue_status":
+        result["workflowStatus"] = _display_text(status_change["name"], 128)
     if (source == "github" and kind in ("issue", "issue_update", "issue_status")
             and type(issue.get("id")) is int and issue["id"] > 0):
         result["sourceIssueId"] = issue["id"]
@@ -235,15 +244,21 @@ def _event_summary(source, raw, event_name, received_at):
 def _valid_inbox_summary(value, source):
     kinds = {"issue", "issue_update", "issue_comment", "check_run", "pull_request_review",
              "pull_request_review_comment", "issue_status", "linear_issue", "linear_issue_update",
-             "linear_issue_comment"}
+             "linear_issue_status", "linear_issue_comment"}
     required = {"kind", "title", "reference", "receivedAt"}
-    optional = {"url", "ticketStatus", "sourceIssueId"}
+    optional = {"url", "ticketStatus", "sourceIssueId", "workflowStatus"}
     if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - optional:
         return False
     received = value["receivedAt"]
     url = value.get("url", "")
     status_valid = ((source == "github" and value.get("ticketStatus") in ("open", "closed"))
                     if value.get("kind") == "issue_status" else "ticketStatus" not in value)
+    workflow_status = value.get("workflowStatus")
+    workflow_status_valid = ((source == "linear" and isinstance(workflow_status, str)
+                              and bool(workflow_status.strip()) and len(workflow_status) <= 128
+                              and "\x00" not in workflow_status)
+                             if value.get("kind") == "linear_issue_status"
+                             else "workflowStatus" not in value)
     source_id = value.get("sourceIssueId")
     if value.get("kind") in ("issue_update", "issue_status"):
         source_id_valid = source == "github" and type(source_id) is int and source_id > 0
@@ -253,6 +268,7 @@ def _valid_inbox_summary(value, source):
     else:
         source_id_valid = "sourceIssueId" not in value
     return (isinstance(value["kind"], str) and value["kind"] in kinds and status_valid
+            and workflow_status_valid
             and source_id_valid
             and isinstance(value["title"], str) and len(value["title"]) <= 160
             and isinstance(value["reference"], str) and len(value["reference"]) <= 128
@@ -261,7 +277,7 @@ def _valid_inbox_summary(value, source):
                  and (type(received) is not float or math.isfinite(received))))
 
 
-def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS):
+def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS, policy=None):
     """Return bounded event metadata only; never expose webhook bodies or signatures."""
     queues = {"github_issues", "github_check_runs", "github_pr_feedback", "linear_issues"}
     expected_source = "linear" if queue == "linear_issues" else "github"
@@ -295,7 +311,8 @@ def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS):
                 if not _valid_pending_metadata(payload):
                     continue
                 raw = _decoded_body(payload)
-                summary = _event_summary(source, raw, payload.get("eventName"), payload.get("receivedAt"))
+                summary = _event_summary(source, raw, payload.get("eventName"), payload.get("receivedAt"),
+                                         policy=policy)
             else:
                 if (not isinstance(payload, dict) or type(payload.get("version")) is not int
                         or payload.get("version") != 1 or payload.get("status") != state
@@ -547,14 +564,23 @@ def process_one(path, policy, secret, *, process=None, now=None):
                             or received_at < 0 or type(received_at) is float and not math.isfinite(received_at)):
                         raise ValueError("Linear queue record has no valid receive time")
                     inbox_summary = _event_summary(policy.get("source"), raw,
-                                                   payload.get("eventName"), received_at)
+                                                   payload.get("eventName"), received_at, policy=policy)
                     issue_event.verify(policy, raw, secret=secret, signature=payload["signature"],
                                        event_name=payload["eventName"], now=received_at)
                     event = json.loads(raw)
                     status_only = (policy.get("source") == "github" and payload.get("eventName") == "issues"
                                    and event.get("action") in ("closed", "reopened"))
-                    if status_only:
-                        if not isinstance(inbox_summary, dict) or inbox_summary.get("kind") != "issue_status":
+                    linear_status_change = (issue_event.linear_issue_status_change(event)
+                                            if policy.get("source") == "linear"
+                                            and event.get("type") == "Issue"
+                                            and event.get("action") == "update"
+                                            and policy.get("acceptIssueStatusUpdates") is True else None)
+                    linear_status_only = (linear_status_change is not None
+                                          and not (policy.get("acceptIssueUpdates") is True
+                                                   and issue_event.linear_update_changes_content(event)))
+                    if status_only or linear_status_only:
+                        expected_kind = "issue_status" if status_only else "linear_issue_status"
+                        if not isinstance(inbox_summary, dict) or inbox_summary.get("kind") != expected_kind:
                             raise ValueError("issue status summary unavailable")
                         receipt = {"version": 1, "digest": digest, "status": "processed"}
                     else:
