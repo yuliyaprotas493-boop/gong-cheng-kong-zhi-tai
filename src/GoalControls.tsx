@@ -9,6 +9,7 @@ type Result={step:string;output:string;sha256:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
 type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
 type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
+type CheckRunQueueStatus=IssueQueueStatus
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
@@ -57,6 +58,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [issueQueue,setIssueQueue]=useState<IssueQueueStatus>()
   const [issueQueueError,setIssueQueueError]=useState("")
   const [issueQueueLoading,setIssueQueueLoading]=useState(false)
+  const [checkRunQueue,setCheckRunQueue]=useState<CheckRunQueueStatus>()
+  const [checkRunQueueError,setCheckRunQueueError]=useState("")
+  const [checkRunQueueLoading,setCheckRunQueueLoading]=useState(false)
   const [preview,setPreview]=useState<ArtifactPreview>()
   const [worktree,setWorktree]=useState<Worktree>()
   const key=useRef("")
@@ -108,6 +112,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     }catch(e){if(isCurrent())setIssueQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
     finally{if(isCurrent())setIssueQueueLoading(false)}
   }
+  async function refreshCheckRunQueue(isCurrent:()=>boolean=()=>true){
+    setCheckRunQueueLoading(true);setCheckRunQueueError("")
+    try{
+      const status:CheckRunQueueStatus=await api("check_run_queue_status",{id:undefined})
+      if(isCurrent())setCheckRunQueue(status)
+    }catch(e){if(isCurrent())setCheckRunQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+    finally{if(isCurrent())setCheckRunQueueLoading(false)}
+  }
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
@@ -125,6 +137,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(view!=="新目标"||!index)return
     let active=true
     void refreshIssueQueue(()=>active)
+    void refreshCheckRunQueue(()=>active)
     return ()=>{active=false}
   },[view,index])
   function change(tab:View,goal=id){
@@ -361,6 +374,21 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               <div><dt>失败</dt><dd>{issueQueue.counts.failed}</dd></div>
             </dl>
             {issueQueue.counts.failed>0&&<p>如需维护，维护者可在 GitHub Webhook Recent Deliveries 中对原始投递执行 Redeliver；处理仍会遵循验签与去重。</p>}
+          </>}
+        </section>
+        <section className="gc-issue-queue" aria-labelledby="gc-check-run-queue-title">
+          <div className="gc-row"><h3 id="gc-check-run-queue-title">GitHub Check Run 队列</h3><button type="button" onClick={()=>void refreshCheckRunQueue()} disabled={checkRunQueueLoading} aria-label="刷新 GitHub Check Run 队列状态">{checkRunQueueLoading?"正在刷新…":"刷新"}</button></div>
+          {checkRunQueueError&&<p role="alert">{checkRunQueueError}</p>}
+          {!checkRunQueueError&&checkRunQueueLoading&&!checkRunQueue&&<p role="status">正在读取队列状态…</p>}
+          {checkRunQueue?.enabled===false&&<p>本机 Check Run 队列未启用。</p>}
+          {checkRunQueue?.enabled===true&&<>
+            <dl className="gc-issue-queue-counts" aria-label="队列状态计数">
+              <div><dt>待处理</dt><dd>{checkRunQueue.counts.pending}</dd></div>
+              <div><dt>处理中</dt><dd>{checkRunQueue.counts.processing}</dd></div>
+              <div><dt>已处理</dt><dd>{checkRunQueue.counts.processed}</dd></div>
+              <div><dt>失败</dt><dd>{checkRunQueue.counts.failed}</dd></div>
+            </dl>
+            {checkRunQueue.counts.failed>0&&<p>如需维护，维护者可在 GitHub Webhook Recent Deliveries 中对原始投递执行 Redeliver；处理仍会遵循验签与去重。</p>}
           </>}
         </section>
         <section>

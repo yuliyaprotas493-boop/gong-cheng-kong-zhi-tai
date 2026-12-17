@@ -151,7 +151,8 @@ def load_mobile_intake_policy(path, policy):
     return p
 
 
-def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None):
+def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
+             github_check_run_queue_path=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
     action = body["action"]
@@ -159,6 +160,10 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if github_issue_queue_path is None:
             return {"enabled": False}
         return {"enabled": True, "counts": github_issue_queue.status(github_issue_queue_path)}
+    if action == "check_run_queue_status":
+        if github_check_run_queue_path is None:
+            return {"enabled": False}
+        return {"enabled": True, "counts": github_issue_queue.status(github_check_run_queue_path)}
     if action in ("memory_read", "memory_save"):
         fields = {"action", "id", "seat"} if action == "memory_read" else {
             "action", "id", "seat", "content", "expectedDigest", "expectedScope"}
@@ -390,8 +395,11 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(12)
             github_queue_path = (getattr(self.server, "github_issue_queue", None)
                                  if getattr(self.server, "github_issue_policy", None) is not None else None)
+            check_run_queue_path = (getattr(self.server, "github_check_run_queue", None)
+                                    if getattr(self.server, "github_check_run_policy", None) is not None else None)
             result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)),
-                              self.server.repository, github_issue_queue_path=github_queue_path)
+                              self.server.repository, github_issue_queue_path=github_queue_path,
+                              github_check_run_queue_path=check_run_queue_path)
             payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception as exc:
             import seat_files

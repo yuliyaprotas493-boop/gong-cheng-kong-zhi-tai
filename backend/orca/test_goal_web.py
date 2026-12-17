@@ -23,6 +23,8 @@ class OwnerApi(unittest.TestCase):
         server.policy = server.repository = None
         server.github_issue_policy = None
         server.github_issue_queue = None
+        server.github_check_run_policy = None
+        server.github_check_run_queue = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -40,11 +42,18 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(request(query,auth="")[0],403)
         self.assertEqual(request(query,origin="https://elsewhere.invalid")[0],403)
         status_query = {"id":self.id,"action":"issue_queue_status"}
+        check_status_query = {"id":self.id,"action":"check_run_queue_status"}
         self.assertEqual(request(status_query,auth="")[0],403)
         self.assertEqual(request(status_query),(200,{"enabled":False}))
+        self.assertEqual(request(check_status_query,auth="")[0],403)
+        self.assertEqual(request(check_status_query),(200,{"enabled":False}))
         server.github_issue_policy = object()
         server.github_issue_queue = web.github_issue_queue.initialize(self.root/"api-queue")
         self.assertEqual(request(status_query),(200,{"enabled":True,"counts":{
+            "pending":0,"processing":0,"processed":0,"failed":0}}))
+        server.github_check_run_policy = object()
+        server.github_check_run_queue = web.github_issue_queue.initialize(self.root/"check-api-queue")
+        self.assertEqual(request(check_status_query),(200,{"enabled":True,"counts":{
             "pending":0,"processing":0,"processed":0,"failed":0}}))
         status,data = request(query)
         self.assertEqual(status,200)
@@ -340,6 +349,13 @@ class Plans(unittest.TestCase):
         items = web.dispatch(config, None, {"action": "proposals"})["items"]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["source"], "GitHub check run #91")
+        self.assertEqual(web.dispatch(config, None, {"action": "check_run_queue_status"}),
+                         {"enabled": False})
+        queue_status = web.dispatch(config, None, {"action": "check_run_queue_status"},
+                                    github_check_run_queue_path=queue_path)
+        self.assertEqual(queue_status, {"enabled": True, "counts": {
+            "pending": 0, "processing": 0, "processed": 1, "failed": 0}})
+        self.assertNotIn("Ignore the review policy", json.dumps(queue_status))
         self.assertEqual(web.github_issue_queue.status(queue_path),
                          {"pending": 0, "processing": 0, "processed": 1, "failed": 0})
 
