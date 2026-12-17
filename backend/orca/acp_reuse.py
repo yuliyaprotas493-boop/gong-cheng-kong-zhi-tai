@@ -148,7 +148,22 @@ atexit.register(POOL.close)
 
 
 @contextlib.contextmanager
-def connect(source, factory, *, key=None, directory_root=None):
+def connect(source, factory, *, key=None, directory_root=None, working_directory=None):
+    if working_directory is not None:
+        if key is not None:
+            raise ValueError('persistent session cannot use pooled transport')
+        cwd = Path(working_directory).resolve(strict=True)
+        if not cwd.is_dir():
+            raise ValueError('persistent session working directory is not a directory')
+        client = factory(source, str(cwd))
+        try:
+            yield client, str(cwd)
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+        return
     if key is not None:
         with POOL.lease(key, source, factory, directory_root) as pair:
             yield pair
