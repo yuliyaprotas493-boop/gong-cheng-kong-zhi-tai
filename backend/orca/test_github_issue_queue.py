@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+from datetime import datetime, timezone
 
 import github_issue_queue as queue
 
@@ -26,6 +27,17 @@ class GitHubIssueQueueTests(unittest.TestCase):
         event = {"repository": {"full_name": "org/repo"}, "action": "opened",
                  "issue": {"id": issue_id, "number": number or issue_id,
                            "title": title, "body": "Private issue body"}}
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
+        return raw, signature
+
+    def signed_check(self, check_id=91, *, summary="Private check summary", app_id=7):
+        commit = "c" * 40
+        event = {"repository": {"full_name": "org/repo"}, "action": "completed",
+                 "check_run": {"id": check_id, "head_sha": commit, "conclusion": "failure",
+                               "app": {"id": app_id}, "name": "unit tests",
+                               "completed_at": datetime.now(timezone.utc).isoformat(),
+                               "output": {"title": "Failed", "summary": summary}}}
         raw = json.dumps(event, separators=(",", ":")).encode()
         signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
         return raw, signature
@@ -55,6 +67,87 @@ class GitHubIssueQueueTests(unittest.TestCase):
         changed, changed_signature = self.signed(73, 12, "Changed content")
         with self.assertRaises(ValueError):
             queue.enqueue(self.root, self.policy, changed, changed_signature, self.secret, "issues")
+
+    def test_failed_check_run_queue_recovers_and_deduplicates_by_check_id(self):
+        policy = {"source": "github", "eventKind": "check_run", "acceptFailedCheckRuns": True,
+                  "repository": "org/repo", "deliveryCommit": "c" * 40, "checkAppId": 7}
+        raw, signature = self.signed_check()
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret, "check_run"), "queued")
+        pending = next((self.root / "pending").glob("*.json"))
+        processing = self.root / "processing" / pending.name
+        pending.replace(processing)
+        seen = []
+
+        def process(received_policy, command, text, **kwargs):
+            seen.append((received_policy, command, text, kwargs))
+            return {"state": "proposal_ready"}
+
+        self.assertTrue(queue.process_one(self.root, policy, self.secret, process=process, now=100))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][1], "plan")
+        self.assertEqual(seen[0][3]["event_name"], "check_run")
+        receipt = next((self.root / "processed").glob("*.json"))
+        self.assertNotIn("Private check summary", receipt.read_text())
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret, "check_run"), "duplicate")
+        changed, changed_signature = self.signed_check(summary="Changed check summary")
+        with self.assertRaises(ValueError):
+            queue.enqueue(self.root, policy, changed, changed_signature, self.secret, "check_run")
+        wrong_app, wrong_signature = self.signed_check(check_id=92, app_id=8)
+        with self.assertRaises(ValueError):
+            queue.enqueue(self.root, policy, wrong_app, wrong_signature, self.secret, "check_run")
+
+    def test_failed_redelivery_crash_windows_reconcile_without_queue_deadlock(self):
+        policy = {"source": "github", "eventKind": "check_run", "acceptFailedCheckRuns": True,
+                  "repository": "org/repo", "deliveryCommit": "c" * 40, "checkAppId": 7}
+
+        def fail_first(check_id):
+            raw, signature = self.signed_check(check_id)
+            self.assertEqual(queue.enqueue(self.root, policy, raw, signature,
+                                           self.secret, "check_run"), "queued")
+            with patch.object(queue, "RETRY_DELAYS", ()):
+                self.assertTrue(queue.process_one(self.root, policy, self.secret,
+                    process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("failed")), now=10))
+            key = queue._identity(policy, raw) + ".json"
+            self.assertTrue((self.root / "failed" / key).exists())
+            return raw, signature, key
+
+        raw, signature, key = fail_first(101)
+        pending_payload = {"version": 1, "digest": hashlib.sha256(raw).hexdigest(),
+                           "body": base64.b64encode(raw).decode("ascii"), "signature": signature,
+                           "eventName": "check_run", "attempts": 0, "nextAttemptAt": 0}
+        # Simulate a crash after durable pending creation but before unlinking failed.
+        queue._atomic_json(self.root / "pending" / key, pending_payload)
+        self.assertTrue(queue.process_one(self.root, policy, self.secret,
+            process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=100))
+        self.assertFalse((self.root / "failed" / key).exists())
+        self.assertTrue((self.root / "processed" / key).exists())
+
+        raw, signature, key = fail_first(102)
+        pending_payload = {"version": 1, "digest": hashlib.sha256(raw).hexdigest(),
+                           "body": base64.b64encode(raw).decode("ascii"), "signature": signature,
+                           "eventName": "check_run", "attempts": 0, "nextAttemptAt": 0}
+        pending = self.root / "pending" / key
+        queue._atomic_json(pending, pending_payload)
+        processing = self.root / "processing" / key
+        pending.replace(processing)
+        queue._atomic_json(self.root / "processed" / key,
+                           {"version": 1, "digest": pending_payload["digest"], "status": "processed"})
+        # Simulate a crash after processed receipt creation but before processing cleanup.
+        self.assertFalse(queue.process_one(self.root, policy, self.secret, now=100))
+        self.assertFalse((self.root / "failed" / key).exists())
+        self.assertFalse(processing.exists())
+        self.assertEqual(queue.status(self.root)["processed"], 2)
+        self.assertEqual(queue.status(self.root)["failed"], 0)
+
+        raw, signature, key = fail_first(103)
+        conflicting = {"version": 1, "digest": "0" * 64,
+                       "body": base64.b64encode(raw).decode("ascii"), "signature": signature,
+                       "eventName": "check_run", "attempts": 0, "nextAttemptAt": 0}
+        queue._atomic_json(self.root / "pending" / key, conflicting)
+        with self.assertRaisesRegex(ValueError, "conflicting failed redelivery records"):
+            queue.process_one(self.root, policy, self.secret, now=100)
+        self.assertTrue((self.root / "failed" / key).exists())
+        self.assertTrue((self.root / "pending" / key).exists())
 
     def test_background_worker_consumes_queue_and_stops(self):
         raw, signature = self.signed(74)

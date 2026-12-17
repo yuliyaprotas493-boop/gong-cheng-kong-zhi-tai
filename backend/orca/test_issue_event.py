@@ -58,6 +58,37 @@ class SignedEvents(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.signed(policy, dict(event, comment=dict(comment, **delta)))
 
+    def test_failed_check_run_policy_pins_delivery_and_accepts_per_run_ids(self):
+        commit = "c" * 40
+        policy = dict(source="github", repository="org/repo", eventKind="check_run",
+                      acceptFailedCheckRuns=True, deliveryCommit=commit, checkAppId=7)
+        check = dict(id=91, conclusion="failure", head_sha=commit, app=dict(id=7),
+                     name="unit tests", completed_at="2026-12-17T17:00:00Z",
+                     output=dict(title="Failed", summary="See test output."))
+        event = dict(repository=dict(full_name="org/repo"), check_run=check, action="completed")
+        raw = json.dumps(event).encode()
+        secret = "check-run-secret"
+        signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret,
+                         signature=signature, event_name="check_run")), event)
+        for changed in (
+                dict(repository=dict(full_name="other/repo")),
+                dict(check_run=dict(check, head_sha="d" * 40)),
+                dict(check_run=dict(check, app=dict(id=8))),
+                dict(check_run=dict(check, conclusion="success")),
+                dict(check_run=dict(check, id=True)),
+                dict(action="requested")):
+            bad_raw = json.dumps(dict(event, **changed)).encode()
+            bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, bad_raw, secret=secret,
+                                   signature=bad_signature, event_name="check_run")
+        with self.assertRaises(ValueError):
+            issue_event.verify(dict(policy, eventObjectId="91"), raw, secret=secret,
+                               signature=signature, event_name="check_run")
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature=signature, event_name="issues")
+
     def test_new_issue_trigger_is_repo_scoped_and_header_checked(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
         issue = dict(id=73, number=12, title="Fix reports", body="Details")
