@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import bot_continuity as continuity
 import acp_conversation_store as conversation_store
+import acp_images
 import argparse
 import contextlib
 import fcntl
@@ -157,8 +158,9 @@ class BoundSession:
         self.client, self.cwd, self.timeout = client, cwd, timeout
         self.sid, self.options, self.allowed_efforts = None, [], []
         self.resume_supported = False
+        self.image_supported = False
 
-    def open(self, *, session_id=None, require_resume=False):
+    def open(self, *, session_id=None, require_resume=False, require_image=False):
         init = result_of(self.client.call("initialize", {"protocolVersion": 1,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
             "clientInfo": {"name": "console-model-resources", "version": "1.0"}}, self.timeout), "initialize")
@@ -167,6 +169,10 @@ class BoundSession:
         agent_capabilities = init.get("agentCapabilities")
         session_capabilities = agent_capabilities.get("sessionCapabilities") if isinstance(agent_capabilities, dict) else None
         self.resume_supported = isinstance(session_capabilities, dict) and isinstance(session_capabilities.get("resume"), dict)
+        prompt_capabilities = agent_capabilities.get("promptCapabilities") if isinstance(agent_capabilities, dict) else None
+        self.image_supported = isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True
+        if require_image and not self.image_supported:
+            raise PreflightError("image_prompt_unsupported")
         if session_id is not None:
             if not self.resume_supported:
                 raise PreflightError("session_resume_unsupported")
@@ -374,7 +380,8 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None, before_prompt=None, worker_id=None, conversation_id=None):
+              temporary=None, capacity=None, before_prompt=None, worker_id=None, conversation_id=None,
+              images=()):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -393,12 +400,21 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
         raise ValueError("capacity is only for temporary Agents")
     if conversation_id is not None and (not identifier(conversation_id) or temporary is not None or len(bindings) != 1):
         raise ValueError("ACP conversation requires one explicitly selected source and no temporary Agent")
-    if not set(required) <= {"text"}:
-        raise ValueError("run-text does not authorize tool execution")
+    try:
+        images = acp_images.validate_images(images)
+    except acp_images.ImageInputError as exc:
+        raise ValueError("invalid image input") from exc
+    required_values = tuple(required) if isinstance(required, (tuple, list, set, frozenset)) else ()
+    requirements = set(required_values)
+    if (len(requirements) != len(required_values) or not requirements <= {"text", "image"}
+            or "text" not in requirements or bool(images) != ("image" in requirements)):
+        raise ValueError("run-text only supports explicitly authorized text and image input")
     org.validate_bindings(bindings)
     root = Path(root)
     receipt_path = root / "resource-receipts" / (invocation + ".json")
-    inputs = [seat, action, author, prompt, list(required), effort, allow_subscription]
+    inputs = [seat, action, author, prompt, sorted(requirements), effort, allow_subscription]
+    if images:
+        inputs.append({"images": [image.fingerprint() for image in images]})
     if temporary is not None:
         inputs.append(temporary)
     if conversation_id is not None:
@@ -442,7 +458,11 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                     rec["waitingReason"] = "quota_unmapped"
                     continue
                 policy = source["models"].get(binding["model"])
-                if not policy or not set(required) <= set(policy["capabilities"]):
+                if not policy:
+                    continue
+                if not requirements <= set(policy["capabilities"]):
+                    if "image" in requirements:
+                        rec["waitingReason"] = "image_model_capability_not_authorized"
                     continue
                 if source["funding"] == "metered" or (source["funding"] == "subscription" and not allow_subscription):
                     continue
@@ -491,7 +511,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                              working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
                                     session = BoundSession(client, cwd).open(
                                         session_id=conversation.session_id if conversation is not None else None,
-                                        require_resume=conversation is not None)
+                                        require_resume=conversation is not None, require_image=bool(images))
                                     if conversation is not None:
                                         conversation.persist(session.sid)
                                     level = session.bind(binding, policy, effort)
@@ -524,8 +544,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     rec["state"] = "in_flight"
                                     atomic_json(receipt_path, rec)  # crash fence before prompt transmission
                                     prompt_started = True
+                                    prompt_blocks = [{"type": "text", "text": prompt}]
+                                    prompt_blocks.extend(image.prompt_block() for image in images)
                                     reply = client.call("session/prompt", {"sessionId": session.sid,
-                                        "prompt": [{"type": "text", "text": prompt}]}, 180)
+                                        "prompt": prompt_blocks}, 180)
                                     attempt["state"] = "response_received"
                                     text = "".join(client.text_parts)
                                     error = reply.get("error") if isinstance(reply, dict) else None
@@ -562,8 +584,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 atomic_json(receipt_path, rec)
                                 return rec
                             attempt.update(state="preflight_failed", reason=exc.stage)
-                            if conversation_id is not None:
-                                rec["waitingReason"] = exc.stage
+                            rec["waitingReason"] = exc.stage
                             delay = quota_delay(exc.error)
                             if delay is not None:
                                 atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
@@ -617,6 +638,7 @@ def main():
     p.add_argument("--allow-subscription", action="store_true")
     p.add_argument("--conversation-id", help="explicit local alias for provider-native ACP session/resume")
     p.add_argument("--source-id", help="required with --conversation-id; pins the conversation to one configured source")
+    p.add_argument("--image", action="append", default=[], help="explicit local PNG/JPEG input; may be repeated up to four times")
     a = sub.add_parser("run-agent-text")
     a.add_argument("--seat", required=True, choices=("muse.1", "shangshu.1"))
     a.add_argument("--agent", required=True)
@@ -684,8 +706,14 @@ def main():
             raise ValueError("--source-id is only valid with --conversation-id")
         rec = run_bound(root, index, bindings, args.invocation, Path(args.input).read_text(),
                         seat=args.seat, action=args.action, author=args.author_seat, effort=args.effort,
-                        allow_subscription=args.allow_subscription, conversation_id=args.conversation_id)
-    print(json.dumps({"state": rec["state"], "invocation": args.invocation, "receipt": str(root / "resource-receipts" / (args.invocation + ".json"))}, ensure_ascii=False))
+                        allow_subscription=args.allow_subscription, conversation_id=args.conversation_id,
+                        images=acp_images.load_images(args.image),
+                        required=("text", "image") if args.image else ("text",))
+    result = {"state": rec["state"], "invocation": args.invocation,
+              "receipt": str(root / "resource-receipts" / (args.invocation + ".json"))}
+    if rec.get("waitingReason"):
+        result["waitingReason"] = rec["waitingReason"]
+    print(json.dumps(result, ensure_ascii=False))
     return 0 if rec["state"] == "completed" else 1
 
 
