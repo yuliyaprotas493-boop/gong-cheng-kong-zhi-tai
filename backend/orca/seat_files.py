@@ -20,6 +20,7 @@ MEMORY_FILE = re.compile(r"([0-9a-f]{64})-([0-9a-f]{64})\.md")
 MEMORY_PREVIEW = 240
 MEMORY_CHOICES_PER_SEAT = 12
 MEMORY_SCAN_LIMIT = 10000
+CURATED_DOCUMENTS = ("MEMORY.md", "SOUL.md")
 
 
 class MemoryConflict(ValueError):
@@ -44,16 +45,34 @@ def memory_key(config, channel):
     return hashlib.sha256(scope.encode()).hexdigest()
 
 
-def curated_scope(config, channel, seat):
+def _document(document):
+    if document not in CURATED_DOCUMENTS:
+        raise ValueError("unknown curated document")
+    return document
+
+
+def curated_scope(config, channel, seat, document="MEMORY.md"):
     if not isinstance(seat, str) or seat not in mr.org.SEATS:
         raise ValueError("unknown memory seat")
-    return hashlib.sha256((memory_key(config, channel) + "\x00" + seat).encode()).hexdigest()
+    document = _document(document)
+    scope = memory_key(config, channel) + "\x00" + seat
+    if document == "SOUL.md":
+        scope += "\x00" + document
+    return hashlib.sha256(scope.encode()).hexdigest()
 
 
-def memory_path(config, channel, seat, digest):
+def _snapshot_key(config, channel, seat, document):
+    document = _document(document)
+    key = memory_key(config, channel)
+    if document == "SOUL.md":
+        key = hashlib.sha256((key + "\x00" + seat + "\x00" + document).encode()).hexdigest()
+    return key
+
+
+def memory_path(config, channel, seat, digest, document="MEMORY.md"):
     if not HEX.fullmatch(digest):
         raise ValueError("invalid memory digest")
-    key = memory_key(config, channel)
+    key = _snapshot_key(config, channel, seat, document)
     return bot_continuity.workspace(config["dataDir"], seat) / (key + "-" + digest + ".md")
 
 
@@ -65,13 +84,14 @@ def _private_directory(path):
         raise ValueError("private memory directory required")
 
 
-def _curated_paths(config, channel, seat):
+def _curated_paths(config, channel, seat, document="MEMORY.md"):
+    document = _document(document)
     base = bot_continuity.workspace(config["dataDir"], seat)
     channels = base / "channels"
     _private_directory(channels)
     directory = channels / memory_key(config, channel)
     _private_directory(directory)
-    return directory, directory / "MEMORY.md"
+    return directory, directory / document
 
 
 @contextmanager
@@ -105,11 +125,11 @@ def _read_private_memory(path):
     return content, hashlib.sha256(content).hexdigest()
 
 
-def _store_snapshot(config, channel, seat, content):
+def _store_snapshot(config, channel, seat, content, document="MEMORY.md"):
     if len(content) > 65536:
         raise ValueError("memory exceeds size limit")
     digest = hashlib.sha256(content).hexdigest()
-    path = memory_path(config, channel, seat, digest)
+    path = memory_path(config, channel, seat, digest, document)
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
         tmp.write(content)
         tmp.flush()
@@ -117,13 +137,14 @@ def _store_snapshot(config, channel, seat, content):
         try:
             os.link(tmp.name, path)
         except FileExistsError:
-            if read_memory(config, channel, seat, digest) != content:
+            if read_memory(config, channel, seat, digest, document) != content:
                 raise ValueError("memory conflict")
     return digest
 
 
-def read_curated_memory(config, channel, seat):
-    directory, path = _curated_paths(config, channel, seat)
+def read_curated_memory(config, channel, seat, document="MEMORY.md"):
+    document = _document(document)
+    directory, path = _curated_paths(config, channel, seat, document)
     with _curated_lock(directory, exclusive=False):
         content, digest = _read_private_memory(path)
     try:
@@ -131,11 +152,13 @@ def read_curated_memory(config, channel, seat):
     except UnicodeDecodeError as exc:
         raise ValueError("curated memory must be UTF-8") from exc
     return {"seat": seat, "content": text, "digest": digest,
-            "scope": curated_scope(config, channel, seat)}
+            "document": document, "scope": curated_scope(config, channel, seat, document)}
 
 
-def save_curated_memory(config, channel, seat, content, expected_digest, expected_scope):
-    scope = curated_scope(config, channel, seat)
+def save_curated_memory(config, channel, seat, content, expected_digest, expected_scope,
+                        document="MEMORY.md"):
+    document = _document(document)
+    scope = curated_scope(config, channel, seat, document)
     if not isinstance(expected_scope, str) or not HEX.fullmatch(expected_scope):
         raise ValueError("invalid curated memory scope")
     if expected_scope != scope:
@@ -148,20 +171,21 @@ def save_curated_memory(config, channel, seat, content, expected_digest, expecte
         raise ValueError("curated memory must be UTF-8") from exc
     if len(encoded) > 65536 or not isinstance(expected_digest, str) or (expected_digest and not HEX.fullmatch(expected_digest)):
         raise ValueError("invalid curated memory revision or size")
-    directory, path = _curated_paths(config, channel, seat)
+    directory, path = _curated_paths(config, channel, seat, document)
     with _curated_lock(directory, exclusive=True):
         previous, current_digest = _read_private_memory(path)
         if current_digest != expected_digest:
             raise MemoryConflict("curated memory changed; reload before saving")
         if previous == encoded:
-            return {"seat": seat, "digest": current_digest, "bytes": len(encoded), "changed": False}
+            return {"seat": seat, "document": document, "digest": current_digest,
+                    "bytes": len(encoded), "changed": False}
         if previous:
-            _store_snapshot(config, channel, seat, previous)
+            _store_snapshot(config, channel, seat, previous, document)
         if encoded:
-            digest = _store_snapshot(config, channel, seat, encoded)
+            digest = _store_snapshot(config, channel, seat, encoded, document)
         else:
             digest = hashlib.sha256(encoded).hexdigest()
-        fd, temporary = tempfile.mkstemp(prefix=".MEMORY.md-", dir=directory)
+        fd, temporary = tempfile.mkstemp(prefix="." + document + "-", dir=directory)
         try:
             with os.fdopen(fd, "wb") as stream:
                 os.fchmod(stream.fileno(), 0o600)
@@ -181,7 +205,8 @@ def save_curated_memory(config, channel, seat, content, expected_digest, expecte
                     os.unlink(temporary)
                 except FileNotFoundError:
                     pass
-    return {"seat": seat, "digest": digest, "bytes": len(encoded), "changed": True}
+    return {"seat": seat, "document": document, "digest": digest,
+            "bytes": len(encoded), "changed": True}
 
 
 def remember(config, root, task, expected):
@@ -207,11 +232,19 @@ def recall(config, policy):
             raise ValueError("unknown seat")
         content = read_memory(config, policy["channel"], seat, digest)
         result[seat + "/MEMORY.md"] = content.decode()
+    souls = policy.get("souls", {})
+    if not isinstance(souls, dict) or len(souls) > 16:
+        raise ValueError("invalid seat soul list")
+    for seat, digest in souls.items():
+        if not isinstance(seat, str) or seat not in mr.org.SEATS:
+            raise ValueError("unknown soul seat")
+        content = read_memory(config, policy["channel"], seat, digest, "SOUL.md")
+        result[seat + "/SOUL.md"] = content.decode()
     return result
 
 
-def read_memory(config, channel, seat, digest):
-    path = memory_path(config, channel, seat, digest)
+def read_memory(config, channel, seat, digest, document="MEMORY.md"):
+    path = memory_path(config, channel, seat, digest, document)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & 0o077):
@@ -222,8 +255,9 @@ def read_memory(config, channel, seat, digest):
     return content
 
 
-def list_memories(config, channel, selected=None):
-    """List recent same-channel memories without exposing host paths."""
+def list_curated(config, channel, selected=None, document="MEMORY.md"):
+    """List recent same-channel curated snapshots without exposing host paths."""
+    document = _document(document)
     if selected is None:
         selected = {}
     if not isinstance(selected, dict) or len(selected) > 16:
@@ -232,7 +266,7 @@ def list_memories(config, channel, selected=None):
     for seat, digest in selected.items():
         if seat not in mr.org.SEATS:
             raise ValueError("unknown seat")
-        selected_content[(seat, digest)] = read_memory(config, channel, seat, digest)
+        selected_content[(seat, digest)] = read_memory(config, channel, seat, digest, document)
 
     root = Path(config["dataDir"]).resolve() / "bot-workspaces"
     try:
@@ -243,7 +277,6 @@ def list_memories(config, channel, selected=None):
                                   or root_info.st_uid != os.getuid() or root_info.st_mode & 0o077):
         raise ValueError("unsafe seat workspace")
 
-    scope = memory_key(config, channel)
     candidates = {seat: [] for seat in mr.org.SEATS}
     scanned = 0
     truncated = False
@@ -264,7 +297,7 @@ def list_memories(config, channel, selected=None):
                         truncated = True
                         break
                     match = MEMORY_FILE.fullmatch(entry.name)
-                    if not match or match.group(1) != scope:
+                    if not match or match.group(1) != _snapshot_key(config, channel, seat, document):
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
@@ -293,7 +326,7 @@ def list_memories(config, channel, selected=None):
                 continue
     for (seat, digest), content in selected_content.items():
         if (seat, digest) not in choices:
-            path = memory_path(config, channel, seat, digest)
+            path = memory_path(config, channel, seat, digest, document)
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077):
@@ -303,6 +336,11 @@ def list_memories(config, channel, selected=None):
                 preview=" ".join(content.decode().split())[:MEMORY_PREVIEW])
     return dict(items=sorted(choices.values(), key=lambda row: (row["savedAt"], row["seat"]), reverse=True),
                 truncated=truncated)
+
+
+def list_memories(config, channel, selected=None):
+    """Compatibility wrapper for existing MEMORY.md callers."""
+    return list_curated(config, channel, selected, "MEMORY.md")
 
 
 def validate(files):

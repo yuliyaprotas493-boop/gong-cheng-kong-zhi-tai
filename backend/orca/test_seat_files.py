@@ -101,6 +101,59 @@ class CuratedMemory(unittest.TestCase):
         with self.assertRaises(OSError):
             seat_files.read_curated_memory(self.config, "alpha", "bing.1")
 
+    def test_soul_is_separate_scoped_and_explicitly_listed(self):
+        memory = seat_files.read_curated_memory(self.config, "alpha", "bing.1")
+        soul = seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        self.assertNotEqual(memory["scope"], soul["scope"])
+        memory_saved = seat_files.save_curated_memory(self.config, "alpha", "bing.1", "memory text",
+                                                       memory["digest"], memory["scope"])
+        soul_saved = seat_files.save_curated_memory(self.config, "alpha", "bing.1", "soul text",
+                                                     soul["digest"], soul["scope"], "SOUL.md")
+        self.assertEqual(seat_files.read_curated_memory(self.config, "alpha", "bing.1")["content"], "memory text")
+        self.assertEqual(seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")["content"], "soul text")
+        self.assertEqual({row["sha256"] for row in seat_files.list_memories(self.config, "alpha")["items"]},
+                         {memory_saved["digest"]})
+        self.assertEqual({row["sha256"] for row in seat_files.list_curated(self.config, "alpha", document="SOUL.md")["items"]},
+                         {soul_saved["digest"]})
+        self.assertEqual(seat_files.read_curated_memory(self.config, "beta", "bing.1", "SOUL.md")["content"], "")
+        self.assertEqual(seat_files.read_curated_memory(self.config, "alpha", "bing.2", "SOUL.md")["content"], "")
+        with self.assertRaisesRegex(seat_files.MemoryConflict, "scope changed"):
+            seat_files.save_curated_memory(self.config, "alpha", "bing.1", "wrong type",
+                                            memory_saved["digest"], memory["scope"], "SOUL.md")
+
+        blank = seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        deleted = seat_files.save_curated_memory(self.config, "alpha", "bing.1", "", blank["digest"], blank["scope"], "SOUL.md")
+        self.assertEqual(seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")["content"], "")
+        self.assertIn(soul_saved["digest"], {row["sha256"] for row in
+            seat_files.list_curated(self.config, "alpha", {"bing.1": soul_saved["digest"]}, "SOUL.md")["items"]})
+        self.assertEqual(len(deleted["digest"]), 64)
+
+    def test_soul_enforces_document_allowlist_size_permissions_and_symlink_safety(self):
+        with self.assertRaisesRegex(ValueError, "unknown curated document"):
+            seat_files.read_curated_memory(self.config, "alpha", "bing.1", "../outside.md")
+        current = seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        with self.assertRaisesRegex(ValueError, "size"):
+            seat_files.save_curated_memory(self.config, "alpha", "bing.1", "界" * 21846,
+                                            current["digest"], current["scope"], "SOUL.md")
+        directory, path = seat_files._curated_paths(self.config, "alpha", "bing.1", "SOUL.md")
+        outside = self.root / "outside-soul.md"
+        outside.write_text("do not read")
+        path.symlink_to(outside)
+        with self.assertRaises(OSError):
+            seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        path.unlink()
+        current = seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        saved = seat_files.save_curated_memory(self.config, "alpha", "bing.1", "private soul",
+                                               current["digest"], current["scope"], "SOUL.md")
+        _, path = seat_files._curated_paths(self.config, "alpha", "bing.1", "SOUL.md")
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            seat_files.read_curated_memory(self.config, "alpha", "bing.1", "SOUL.md")
+        path.chmod(0o600)
+        self.assertEqual(seat_files.read_memory(self.config, "alpha", "bing.1", saved["digest"], "SOUL.md"),
+                         b"private soul")
+        self.assertTrue(directory.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

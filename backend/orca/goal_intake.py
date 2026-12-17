@@ -64,7 +64,7 @@ def _bounded_text(value, limit):
     return data[:limit - len(marker_bytes)].decode("utf-8", "ignore") + marker
 
 
-def process(path, command, text, *, factory=runner.mr.open_client, now=None, memories=None,
+def process(path, command, text, *, factory=runner.mr.open_client, now=None, memories=None, souls=None,
             event_secret=None, event_signature=None, event_name=None):
     if isinstance(path, dict):
         policy = path
@@ -77,11 +77,19 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
         raise ValueError
     config = wake.read_config(config_path)
     source = policy["source"]
-    if memories is not None:
+    if memories is not None or souls is not None:
         if source != "mobile":
-            raise ValueError("memory selection is only available for mobile intake")
+            raise ValueError("curated document selection is only available for mobile intake")
         policy = dict(policy)
-        policy["memories"] = memories
+        if memories is not None:
+            policy["memories"] = memories
+        if souls is not None:
+            policy["souls"] = souls
+    if source == "mobile" and souls is None:
+        # SOUL snapshots are never inherited from intake policy; each plan must
+        # carry the explicit UI selection for this goal.
+        policy = dict(policy)
+        policy["souls"] = {}
     if source in ("github", "linear"):
         from issue_event import verify
         text = verify(policy, text.encode(), secret=event_secret,
@@ -225,7 +233,7 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
             raise ValueError("duplicate attachment")
         files.update(attachments)
         planner.validate_request(envelope)
-    if "memories" in policy:
+    if "memories" in policy or "souls" in policy:
         from seat_files import recall
         memory = recall(config, policy)
         files = envelope.setdefault("contextFiles", {})

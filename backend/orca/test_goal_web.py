@@ -95,15 +95,20 @@ class Plans(unittest.TestCase):
         original=authorization.pop("originalInput")
         configured=b"configured memory"
         selected=b"selected private memory"
+        unselected_soul=b"never automatically injected soul"
         configured_sha=hashlib.sha256(configured).hexdigest()
         selected_sha=hashlib.sha256(selected).hexdigest()
         for data,digest in ((configured,configured_sha),(selected,selected_sha)):
             path=seat_files.memory_path(dict(db=str(self.db),dataDir=str(self.root)),"work","bing.1",digest)
             path.write_bytes(data)
             path.chmod(0o600)
+        soul_sha=hashlib.sha256(unselected_soul).hexdigest()
+        soul_path=seat_files.memory_path(dict(db=str(self.db),dataDir=str(self.root)),"work","bing.1",soul_sha,"SOUL.md")
+        soul_path.write_bytes(unselected_soul)
+        soul_path.chmod(0o600)
         policy=config.with_name("intake.json")
         policy.write_text(json.dumps(dict(source="mobile",config=str(config),channel="work",
-            authorization=authorization,memories={"bing.1":configured_sha})))
+            authorization=authorization,memories={"bing.1":configured_sha},souls={"bing.1":soul_sha})))
 
         listing=web.dispatch(config,policy,{"action":"list"})["intake"]
         self.assertEqual(listing["selectedMemories"],{"bing.1":configured_sha})
@@ -128,7 +133,9 @@ class Plans(unittest.TestCase):
         ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
         context=json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]
         self.assertEqual(context["bing.1/MEMORY.md"],selected.decode())
+        self.assertNotIn("bing.1/SOUL.md",context)
         self.assertNotIn(configured.decode(),json.dumps(context))
+        self.assertNotIn(unselected_soul.decode(),json.dumps(context))
         self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
 
     def test_editable_memory_is_scoped_and_requires_explicit_selection(self):
@@ -151,6 +158,16 @@ class Plans(unittest.TestCase):
         self.assertTrue(saved["changed"])
         self.assertEqual(web.dispatch(config,policy,request)["content"],"Remember the approved project context.")
         self.assertEqual(web.dispatch(config,policy,dict(request,seat="bing.2"))["content"],"")
+        soul_request={"action":"memory_read","id":"","seat":"bing.1","document":"SOUL.md"}
+        soul_empty=web.dispatch(config,policy,soul_request)
+        self.assertEqual((soul_empty["content"],soul_empty["digest"],soul_empty["document"]),("","","SOUL.md"))
+        soul_saved=web.dispatch(config,policy,{"action":"memory_save","id":"","seat":"bing.1",
+            "document":"SOUL.md","content":"Use concise, careful explanations.",
+            "expectedDigest":soul_empty["digest"],"expectedScope":soul_empty["scope"]})
+        self.assertEqual(web.dispatch(config,policy,soul_request)["content"],"Use concise, careful explanations.")
+        self.assertEqual(web.dispatch(config,policy,request)["content"],"Remember the approved project context.")
+        with self.assertRaises(ValueError):
+            web.dispatch(config,policy,dict(soul_request,document="../../MEMORY.md"))
         with self.assertRaises(ValueError):
             web.dispatch(config,policy,{"action":"memory_save","id":"","seat":"bing.1",
                 "content":"stale overwrite","expectedDigest":"","expectedScope":empty["scope"]})
@@ -179,25 +196,36 @@ class Plans(unittest.TestCase):
             "expectedDigest":"","expectedScope":empty["scope"]}
         self.assertEqual(send(stale,auth="")[0],403)
         self.assertEqual(send(stale),(409,{"error":"memory_conflict"}))
+        stale_soul={"action":"memory_save","id":"","seat":"bing.1","document":"SOUL.md",
+            "content":"stale soul","expectedDigest":"","expectedScope":soul_empty["scope"]}
+        self.assertEqual(send(stale_soul),(409,{"error":"memory_conflict"}))
 
         listing=web.dispatch(config,policy,{"action":"list"})["intake"]
         self.assertEqual(listing["selectedMemories"],{})
+        self.assertEqual(listing["selectedSouls"],{})
         self.assertIn("bing.1",listing["memorySeats"])
         self.assertEqual(listing["memoryScopes"]["bing.1"],empty["scope"])
         self.assertIn(saved["digest"],{item["sha256"] for item in listing["memoryChoices"]})
+        self.assertEqual(listing["soulScopes"]["bing.1"],soul_empty["scope"])
+        self.assertIn(soul_saved["digest"],{item["sha256"] for item in listing["soulChoices"]})
 
         process=web.goal_intake.process
         def fake_process(path,command,text,**kwargs):
             return process(path,command,text,factory=self.factory,**kwargs)
         chosen={"bing.1":saved["digest"]}
+        chosen_soul={"bing.1":soul_saved["digest"]}
         with patch.object(web.goal_intake,"process",side_effect=fake_process):
-            proposal=web.dispatch(config,policy,{"action":"plan","text":original,"memories":chosen})
+            proposal=web.dispatch(config,policy,{"action":"plan","text":original,"memories":chosen,"souls":chosen_soul})
+            with self.assertRaises(ValueError):
+                web.dispatch(config,policy,{"action":"activate","text":original,
+                    "digest":proposal["digest"],"memories":chosen,"souls":{}})
             enrolled=web.dispatch(config,policy,{"action":"activate","text":original,
-                "digest":proposal["digest"],"memories":chosen})
+                "digest":proposal["digest"],"memories":chosen,"souls":chosen_soul})
         store=web.mobile.ChannelTasks(self.db)
         ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
         context=json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]
         self.assertEqual(context["bing.1/MEMORY.md"],"Remember the approved project context.")
+        self.assertEqual(context["bing.1/SOUL.md"],"Use concise, careful explanations.")
 
     def test_github_issue_webhook_is_signed_idempotent_and_reviewable(self):
         config=self.root/"web.json"

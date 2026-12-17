@@ -218,16 +218,18 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
     if action in ("memory_read", "memory_save"):
         fields = {"action", "id", "seat"} if action == "memory_read" else {
             "action", "id", "seat", "content", "expectedDigest", "expectedScope"}
-        if set(body) != fields:
+        if set(body) not in (fields, fields | {"document"}):
             raise ValueError("invalid memory request")
         intake = load_mobile_intake_policy(path, policy)
         if not isinstance(body["seat"], str) or body["seat"] not in mr.org.SEATS:
             raise ValueError("unknown memory seat")
         import seat_files
+        document = body.get("document", "MEMORY.md")
         if action == "memory_read":
-            return seat_files.read_curated_memory(cfg, intake["channel"], body["seat"])
+            return seat_files.read_curated_memory(cfg, intake["channel"], body["seat"], document)
         return seat_files.save_curated_memory(cfg, intake["channel"], body["seat"],
-                                               body["content"], body["expectedDigest"], body["expectedScope"])
+                                               body["content"], body["expectedDigest"], body["expectedScope"],
+                                               document)
     if action == "list":
         store = mobile.ChannelTasks(db)
         goals = []
@@ -244,14 +246,18 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             p = load_mobile_intake_policy(path, policy)
             import seat_files
             memory_list = seat_files.list_memories(cfg, p["channel"], p.get("memories", {}))
+            soul_list = seat_files.list_curated(cfg, p["channel"], p.get("souls", {}), "SOUL.md")
             intake = dict(slots=p.get("mobileFiles"), objective=p["authorization"]["objective"],
                           bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
                           subscription=p["authorization"].get("allowSubscription", False),
                           memoryChoices=memory_list["items"], memoriesTruncated=memory_list["truncated"],
+                          soulChoices=soul_list["items"], soulsTruncated=soul_list["truncated"],
                           memorySeats=sorted(mr.org.SEATS),
                           memoryScopes={seat: seat_files.curated_scope(cfg, p["channel"], seat)
                                         for seat in mr.org.SEATS},
-                          selectedMemories=p.get("memories", {}))
+                          soulScopes={seat: seat_files.curated_scope(cfg, p["channel"], seat, "SOUL.md")
+                                      for seat in mr.org.SEATS},
+                          selectedMemories=p.get("memories", {}), selectedSouls=p.get("souls", {}))
         return dict(goals=goals, intake=intake)
     if action in ("capacity", "promote", "workspace"):
         _, registry, _, revision = resource_config.snapshot(data, mr)
@@ -299,7 +305,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if p["config"] != str(path) or p["source"] != "mobile":
             raise ValueError
         command = "plan" if action == "plan" else "activate " + body["digest"]
-        result = goal_intake.process(policy, command, body["text"], memories=body.get("memories"))
+        result = goal_intake.process(policy, command, body["text"], memories=body.get("memories"),
+                                     souls=body.get("souls"))
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]

@@ -29,6 +29,7 @@
 .goal-controls .gc-memory-choice small{display:block;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim)}
 .goal-controls .gc-memory-editor{background:var(--surface-alt);padding:12px;border-radius:12px;margin:8px 0}
 .goal-controls .gc-memory-editor h4{margin:0;color:var(--text)}
+.goal-controls .gc-soul-editor{border-left:3px solid var(--accent)}
 .goal-controls .gc-file-drop{border:1px dashed var(--border);border-radius:12px;padding:8px 12px;margin:10px 0;background:var(--surface-alt)}
 .goal-controls .gc-file-drop p{margin:4px 0;font-size:13px}
 .goal-controls .gc-file-drop small{display:block;overflow-wrap:anywhere;color:var(--accent)}
