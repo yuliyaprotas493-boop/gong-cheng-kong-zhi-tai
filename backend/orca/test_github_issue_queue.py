@@ -298,6 +298,14 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertTrue(queue._valid_inbox_summary(summary, "linear"))
         self.assertFalse(queue._valid_inbox_summary(dict(summary, sourceLinearIssueId="not-a-uuid"), "linear"))
         self.assertFalse(queue._valid_inbox_summary(summary, "github"))
+        linear_update = json.dumps({"type": "Issue", "action": "update", "data": {
+            "id": linear_id, "title": "Updated title"}}, separators=(",", ":"))
+        update_summary = queue._event_summary("linear", linear_update, "Issue", 124)
+        self.assertEqual(update_summary["kind"], "linear_issue_update")
+        self.assertEqual(update_summary["sourceLinearIssueId"], linear_id)
+        self.assertTrue(queue._valid_inbox_summary(update_summary, "linear"))
+        self.assertFalse(queue._valid_inbox_summary(
+            dict(update_summary, sourceLinearIssueId="not-a-uuid"), "linear"))
         malicious = linear.replace("https://linear.app", "https://linear.app.evil.invalid")
         self.assertEqual(queue._event_summary("linear", malicious, "Issue", 123)["url"], "")
         self.assertEqual(queue._safe_source_url("github", "https://github.com/org/repo/pull/19"),

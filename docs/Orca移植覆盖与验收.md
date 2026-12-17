@@ -42,7 +42,7 @@
 |7|Git 集成|部分|`backend/orca/reviewed_git.py` 从已审交付生成本地候选提交/包，并可按授权发布草稿 PR；本机签名接收器可将绑定交付的失败 `check_run`、指定 PR 的 `changes_requested` review 和当前 RIGHT-side 行评论转为待审返工提案。仍缺真实 GitHub/宿主联调和端到端返工复核|
 |8|并行工作树|部分|`backend/orca/engineering_worktree.py` 与本机「成果」页可按已独审交付创建、幂等检查并回收私有 Git worktree；真实 Git/账本隔离测试覆盖 durable 创建/清理阶段、两处清理中断恢复、非强制移除边界的新文件保留，以及额外文件、对象/引用布局、索引/HEAD/config 篡改与授权撤回。仍缺真实宿主验收、多工人并行及独立提交/返工流程|
 |9|设计模式|未证实|缺浏览器点选元素并送出样式、HTML 和选择器|
-|10|GitHub 与 Linear|未证实|新增本机 GitHub `issues.opened`、显式 opt-in 的普通 Issue `issues.edited` 标题/正文更新、可按数字作者 allowlist 显式开启的普通 `issue_comment.created`，以及 Linear `Issue/create`、显式 opt-in 的标题/描述 `Issue/update`、作者 UUID allowlist 控制的 `Comment/create` 到待审提案的签名接收与队列；提案可按需查看有大小上限的来源文本，并可在不删除记录的前提下忽略/恢复；新增最近 100 条跨队列只读安全摘要，并可跳转到通过主机与路径校验的 GitHub/Linear 来源页（不返回正文/签名），收件箱可跳转到对应待审/已忽略提案；仍缺真实工单详情/状态同步、按工单创建工作区及真实宿主/GitHub/Linear 联调|
+|10|GitHub 与 Linear|未证实|新增本机 GitHub `issues.opened`、显式 opt-in 的普通 Issue `issues.edited` 标题/正文更新、可按数字作者 allowlist 显式开启的普通 `issue_comment.created`，以及 Linear `Issue/create`、显式 opt-in 的标题/描述 `Issue/update`、作者 UUID allowlist 控制的 `Comment/create` 到待审提案的签名接收与队列；提案可按需查看有大小上限的来源文本，并可在不删除记录的前提下忽略/恢复；新增最近 100 条跨队列只读安全摘要，并可跳转到通过主机与路径校验的 GitHub/Linear 来源页（不返回正文/签名），收件箱可跳转到对应待审/已忽略提案；Linear 状态回执可只读关联同一 Issue 最近已处理的创建或内容更新提案；仍缺真实工单详情/状态同步、按工单创建工作区及真实宿主/GitHub/Linear 联调|
 |11|Orca CLI|部分|B/goal_runner.py、goal_wakeup.py 有命令入口。缺工作树、浏览器、桌面等统一控制|
 |12|插件|未证实|缺安装和管理扩展生命周期|
 |13|分屏|未证实|F/App.tsx 页签不能证明可同时操作多个窗格|
@@ -86,4 +86,4 @@ GitHub 普通 Issue 的 `issues.edited` 现在可由策略 `acceptIssueUpdates: 
 
 ## 本轮 Linear Issue 状态变更增量
 
-Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签名 `Issue/update` 的 `updatedFrom.stateId` 与当前 `data.state.id` 不同且当前状态名称有效时接收；策略关闭、同状态变更和其他字段编辑仍忽略。队列以组织、Issue ID 与签名原文摘要去重，状态事件只形成限长当前状态名的安全收件摘要，不调用规划器、不生成提案、不自动修改本机目标阶段；若同一 UUID 的 Issue/create 已处理提案仍在最近记录窗口内，则提供只读关联链接，匹配用 UUID 不返回客户端。内容更新与状态更新分别受各自 opt-in 控制；若同一事件同时有已授权内容变化，则内容变化仍按原有流程生成待审提案。详见 [Linear 官方 Webhooks 文档](https://linear.app/developers/webhooks)。覆盖项仍为 10/23 部分；真实 Linear 投递、可信 HTTPS 反代、生产宿主及手机验收仍待现场条件；工单详情、状态轮询/双向同步、将外部状态自动映射或回写本机目标阶段和按工单创建工作区仍未实现。Cloudflare Worker/Queue 继续未实现、未接通。
+Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签名 `Issue/update` 的 `updatedFrom.stateId` 与当前 `data.state.id` 不同且当前状态名称有效时接收；策略关闭、同状态变更和其他字段编辑仍忽略。队列以组织、Issue ID 与签名原文摘要去重，状态事件只形成限长当前状态名的安全收件摘要，不调用规划器、不生成提案、不自动修改本机目标阶段；若同一 UUID 的最近已处理 Issue/create 或标题/描述 Issue/update 提案仍在最近记录窗口内，则提供指向最新提案的只读关联链接，匹配用 UUID 不返回客户端。内容更新与状态更新分别受各自 opt-in 控制；若同一事件同时有已授权内容变化，则内容变化仍按原有流程生成待审提案。详见 [Linear 官方 Webhooks 文档](https://linear.app/developers/webhooks)。覆盖项仍为 10/23 部分；真实 Linear 投递、可信 HTTPS 反代、生产宿主及手机验收仍待现场条件；工单详情、状态轮询/双向同步、将外部状态自动映射或回写本机目标阶段和按工单创建工作区仍未实现。Cloudflare Worker/Queue 继续未实现、未接通。

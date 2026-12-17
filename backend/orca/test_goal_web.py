@@ -791,7 +791,11 @@ class Plans(unittest.TestCase):
         self.assertEqual((status_item["reference"],status_item["workflowStatus"]),("TEAM-17","Done"))
         self.assertEqual(status_item["status"],"processed")
         issue_item=next(item for item in status_inbox["items"] if item["kind"]=="linear_issue")
-        self.assertEqual(status_item["relatedProposalRequest"],issue_item["proposalRequest"])
+        update_items=[item for item in status_inbox["items"] if item["kind"]=="linear_issue_update"
+                      and item.get("proposalRequest")]
+        latest_update_item=max(update_items,key=lambda item:item["receivedAt"])
+        self.assertNotEqual(latest_update_item["proposalRequest"],issue_item["proposalRequest"])
+        self.assertEqual(status_item["relatedProposalRequest"],latest_update_item["proposalRequest"])
         self.assertNotIn("sourceLinearIssueId",status_item)
         self.assertNotIn(event["data"]["description"],json.dumps(status_inbox))
         self.assertEqual(len(web.dispatch(config,None,{"action":"proposals"})["items"]),4)
