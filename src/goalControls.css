@@ -35,4 +35,5 @@
 .goal-controls .gc-issue-queue-counts div{min-width:0;padding:10px 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-alt);text-align:center}
 .goal-controls .gc-issue-queue-counts dt{color:var(--dim);font-size:13px}
 .goal-controls .gc-issue-queue-counts dd{margin:2px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
+.goal-controls .gc-proposal-source{display:block;color:var(--accent);font-size:13px;font-weight:500;line-height:1.4}
 .goal-controls h3:not(:first-child){margin-top:18px}
