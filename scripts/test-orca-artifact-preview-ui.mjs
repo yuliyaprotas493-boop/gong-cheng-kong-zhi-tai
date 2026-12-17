@@ -4,12 +4,15 @@ import {readFile} from "node:fs/promises"
 import React from "react"
 import {renderToStaticMarkup} from "react-dom/server"
 import {TEXT_PREVIEW_EXTENSIONS,canPreviewText,textPreview} from "../src/artifactPreview.mjs"
+import artifactPolicy from "../shared/orca-artifact-policy.json" with { type: "json" }
 
 const source=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
 const required=["log","json","csv","yaml","yml","toml","xml","html","css","js","jsx","ts","tsx","py","go","rs","sh","sql","java","kt","swift","rb","php","vue","svelte","cs","scala","pl","r","m","env","conf","properties","gradle","diff","patch"]
 
 test("仅明确 allowlist 和原有 Markdown/TXT 可请求在线预览",()=>{
   for(const ext of required)assert.ok(TEXT_PREVIEW_EXTENSIONS.has(ext),`missing .${ext}`)
+  assert.deepEqual([...TEXT_PREVIEW_EXTENSIONS].sort(),[...required,"md","txt"].sort())
+  assert.deepEqual([...TEXT_PREVIEW_EXTENSIONS].sort(),[...artifactPolicy.textPreviewExtensions].sort())
   assert.equal(canPreviewText("change.PATCH"),true)
   assert.equal(canPreviewText("notes.md"),true)
   assert.equal(canPreviewText("notes.txt"),true)

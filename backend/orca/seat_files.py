@@ -10,6 +10,7 @@ import stat
 import tempfile
 from contextlib import contextmanager
 
+import artifact_policy
 import bot_continuity
 import model_resources as mr
 
@@ -347,7 +348,7 @@ def validate(files):
     if not isinstance(files, dict) or len(files) > 16:
         raise ValueError("invalid attachment list")
     for name, spec in files.items():
-        if (not re.fullmatch(r"[\w-]{1,80}\.(pdf|png|jpg|jpeg|md|txt)", name)
+        if (not artifact_policy.valid_attachment_name(name)
                 or not isinstance(spec, dict) or set(spec) != {"step", "path", "sha256", "outputDigest"}
                 or not isinstance(spec["step"], str) or not Path(spec["path"]).is_absolute()
                 or not HEX.fullmatch(spec["outputDigest"]) or not HEX.fullmatch(spec["sha256"])):

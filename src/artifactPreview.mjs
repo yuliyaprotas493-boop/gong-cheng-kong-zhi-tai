@@ -1,6 +1,6 @@
-export const TEXT_PREVIEW_EXTENSIONS = new Set([
-  "log", "json", "csv", "yaml", "yml", "toml", "xml", "html", "css", "js", "jsx", "ts", "tsx", "py", "go", "rs", "sh", "sql", "java", "kt", "swift", "rb", "php", "vue", "svelte", "cs", "scala", "pl", "r", "m", "env", "conf", "properties", "gradle", "diff", "patch",
-])
+import artifactPolicy from "../shared/orca-artifact-policy.json" with { type: "json" }
+
+export const TEXT_PREVIEW_EXTENSIONS = new Set(artifactPolicy.textPreviewExtensions)
 
 export function previewExtension(name) {
   return name.split(".").pop()?.toLowerCase() || ""
@@ -8,7 +8,7 @@ export function previewExtension(name) {
 
 export function canPreviewText(name) {
   const ext = previewExtension(name)
-  return ext === "md" || ext === "txt" || TEXT_PREVIEW_EXTENSIONS.has(ext)
+  return TEXT_PREVIEW_EXTENSIONS.has(ext)
 }
 
 export function textPreview(bytes, limit = 65536) {
