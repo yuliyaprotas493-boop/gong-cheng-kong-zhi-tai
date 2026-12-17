@@ -174,13 +174,19 @@ class TaskStateMachine:
 
     def branch_of(self, task_id):
         """任务 + 全部后代 (父在前), 内部引用。"""
-        branch, queue = [], [self._ref(task_id)]
+        from collections import deque
+        root = self._ref(task_id)
+        children = {}
+        for task in sorted(self._data["tasks"].values(), key=lambda x: x["seq"]):
+            children.setdefault(task.get("parent_id"), []).append(task)
+        branch, queue, seen = [], deque([root]), set()
         while queue:
-            node = queue.pop(0)
+            node = queue.popleft()
+            if node["id"] in seen:
+                raise StoreCorruptError("cycle in task tree")
+            seen.add(node["id"])
             branch.append(node)
-            queue.extend(t for t in sorted(self._data["tasks"].values(),
-                                           key=lambda x: x["seq"])
-                         if t.get("parent_id") == node["id"])
+            queue.extend(children.get(node["id"], ()))
         return branch
 
     def _event(self, task, kind, detail=""):
