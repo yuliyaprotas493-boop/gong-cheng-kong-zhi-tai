@@ -186,7 +186,12 @@ def _event_summary(source, raw, event_name, received_at):
         issue = event.get("issue") if isinstance(event.get("issue"), dict) else {}
         pull = event.get("pull_request") if isinstance(event.get("pull_request"), dict) else {}
         if event_name == "issues":
-            kind, title, reference, url = "issue", issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
+            action = event.get("action")
+            if action == "opened":
+                kind = "issue"
+            elif action in ("closed", "reopened"):
+                kind = "issue_status"
+            title, reference, url = issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
         elif event_name == "issue_comment":
             kind, title, reference, url = "issue_comment", issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
         elif event_name == "check_run":
@@ -214,20 +219,26 @@ def _event_summary(source, raw, event_name, received_at):
         reference = ""
     received = received_at if (type(received_at) in (int, float) and received_at >= 0
                                and (type(received_at) is not float or math.isfinite(received_at))) else None
-    return {"kind": kind, "title": _display_text(title, 160),
-            "reference": _display_text(reference, 128), "receivedAt": received,
-            "url": _safe_source_url(source, url)}
+    result = {"kind": kind, "title": _display_text(title, 160),
+              "reference": _display_text(reference, 128), "receivedAt": received,
+              "url": _safe_source_url(source, url)}
+    if source == "github" and kind == "issue_status":
+        result["ticketStatus"] = "closed" if event.get("action") == "closed" else "open"
+    return result
 
 
 def _valid_inbox_summary(value, source):
     kinds = {"issue", "issue_comment", "check_run", "pull_request_review",
-             "pull_request_review_comment", "linear_issue", "linear_issue_update", "linear_issue_comment"}
+             "pull_request_review_comment", "issue_status", "linear_issue", "linear_issue_update",
+             "linear_issue_comment"}
     required = {"kind", "title", "reference", "receivedAt"}
-    if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - {"url"}:
+    if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - {"url", "ticketStatus"}:
         return False
     received = value["receivedAt"]
     url = value.get("url", "")
-    return (isinstance(value["kind"], str) and value["kind"] in kinds
+    status_valid = ((source == "github" and value.get("ticketStatus") in ("open", "closed"))
+                    if value.get("kind") == "issue_status" else "ticketStatus" not in value)
+    return (isinstance(value["kind"], str) and value["kind"] in kinds and status_valid
             and isinstance(value["title"], str) and len(value["title"]) <= 160
             and isinstance(value["reference"], str) and len(value["reference"]) <= 128
             and isinstance(url, str) and (not url or _safe_source_url(source, url) == url)
@@ -359,6 +370,12 @@ def _identity(policy, raw):
         if type(object_id) is not int or object_id < 1:
             raise ValueError("invalid pull-request feedback identity")
         identity = policy["repository"] + "\0" + kind + "\0" + str(object_id)
+    elif event.get("action") in ("closed", "reopened") and isinstance(event.get("issue"), dict):
+        object_id = event["issue"].get("id")
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid issue status identity")
+        identity = (policy["repository"] + "\0issue_status\0" + str(object_id) + "\0"
+                    + event["action"] + "\0" + hashlib.sha256(raw).hexdigest())
     else:
         object_id = event["issue"]["id"]
         if type(object_id) is not int or object_id < 1:
@@ -512,16 +529,24 @@ def process_one(path, policy, secret, *, process=None, now=None):
                                                    payload.get("eventName"), received_at)
                     issue_event.verify(policy, raw, secret=secret, signature=payload["signature"],
                                        event_name=payload["eventName"], now=received_at)
-                    runner = process or goal_intake.process
-                    result = runner(policy, "plan", raw.decode("utf-8"), event_secret=secret,
-                                    event_signature=payload["signature"], event_name=payload["eventName"],
-                                    event_received_at=received_at)
-                    proposal_request = result.get("requestId") if isinstance(result, dict) else None
-                    if (not isinstance(result, dict) or result.get("state") != "proposal_ready"
-                            or not _valid_proposal_request(proposal_request)):
-                        raise ValueError("proposal is not ready")
-                    receipt = {"version": 1, "digest": digest, "status": "processed",
-                               "proposalRequest": proposal_request}
+                    event = json.loads(raw)
+                    status_only = (policy.get("source") == "github" and payload.get("eventName") == "issues"
+                                   and event.get("action") in ("closed", "reopened"))
+                    if status_only:
+                        if not isinstance(inbox_summary, dict) or inbox_summary.get("kind") != "issue_status":
+                            raise ValueError("issue status summary unavailable")
+                        receipt = {"version": 1, "digest": digest, "status": "processed"}
+                    else:
+                        runner = process or goal_intake.process
+                        result = runner(policy, "plan", raw.decode("utf-8"), event_secret=secret,
+                                        event_signature=payload["signature"], event_name=payload["eventName"],
+                                        event_received_at=received_at)
+                        proposal_request = result.get("requestId") if isinstance(result, dict) else None
+                        if (not isinstance(result, dict) or result.get("state") != "proposal_ready"
+                                or not _valid_proposal_request(proposal_request)):
+                            raise ValueError("proposal is not ready")
+                        receipt = {"version": 1, "digest": digest, "status": "processed",
+                                   "proposalRequest": proposal_request}
                     if inbox_summary is not None:
                         receipt["inbox"] = inbox_summary
                     _atomic_json(dirs["processed"] / active.name, receipt)
