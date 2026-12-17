@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 
 
@@ -36,6 +37,23 @@ def verify(policy, raw):
             obj = event["issue"]
             if event["action"] != "opened":
                 raise ValueError
+        if "deliveryCommit" in policy:
+            expected = policy["deliveryCommit"]
+            if not re.fullmatch(r"[0-9a-f]{40}", expected):
+                raise ValueError("invalid delivery commit")
+            if "check_run" in event:
+                if obj["head_sha"] != expected or obj["app"]["id"] != policy["checkAppId"]:
+                    raise ValueError("check does not match delivery")
+            elif "pull_request" in event and ("review" in event or "comment" in event):
+                pr = event["pull_request"]
+                if (pr["number"] != policy["pullNumber"] or pr["head"]["sha"] != expected
+                        or obj.get("commit_id") != expected or obj["user"]["id"] not in policy["reviewerIds"]):
+                    raise ValueError("review does not match delivery")
+                if "comment" in event and (obj["path"] not in policy["allowedPaths"]
+                        or type(obj.get("line")) is not int or obj["line"] < 1 or obj["side"] != "RIGHT"):
+                    raise ValueError("invalid line comment")
+            else:
+                raise ValueError("delivery feedback required")
     elif source == "linear":
         if (type(event["webhookTimestamp"]) is not int or event["organizationId"] != policy["organization"] or event["type"] != "Issue"
                 or event["action"] != "create" or abs(event["webhookTimestamp"]/1000-time.time()) > 60):
