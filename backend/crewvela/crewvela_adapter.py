@@ -13,15 +13,13 @@
   crewvela_adapter.py search --keyword CREWVELA
 落盘: CREWVELA_DATA_DIR(默认同目录 data/) 下 messages.jsonl (每条真回复一行) + results/<id>.json
 """
-import argparse, concurrent.futures, json, os, re, subprocess, sys, time, uuid
+import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys, time, uuid
 from datetime import datetime, timezone, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 EVID = os.environ.get("CREWVELA_DATA_DIR", os.path.join(BASE, "data"))
 SANDBOX = os.path.join(EVID, "sandbox")
 LOG = os.path.join(EVID, "messages.jsonl")
-os.makedirs(SANDBOX, exist_ok=True)
-os.makedirs(os.path.join(EVID, "results"), exist_ok=True)
 CST = timezone(timedelta(hours=8))
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 PATH = os.path.expanduser("~/.npm-global/bin") + ":" + os.path.expanduser("~/.local/bin") + ":" + os.path.expanduser("~/.opencode/bin") + ":" + os.environ.get("PATH", "")
@@ -52,7 +50,7 @@ MEMBERS = {
  "zcode": ("ZCode", "ZCode 订阅/试用 (zcode -p, GLM 系)",
    lambda m: ["zcode", "--json", "--mode", "plan", "--no-color", "--prompt", m], None, 240),
  "codex": ("Codex", "Codex 订阅 (CODEX_CMD/CODEX_MODEL 指定)",
-   lambda m: [os.environ.get("CODEX_CMD", "codex"), "exec", "-m", os.environ.get("CODEX_MODEL", "example-codex-model"), m], None, 240),
+   lambda m: [os.environ.get("CODEX_CMD", "codex"), "exec", "-m", os.environ.get("CODEX_MODEL", "example-codex-model"), m], None, 180),
  "claude-code": ("ClaudeCode", "Claude 订阅(未登录则拒绝; 付费中转禁用) 单次上限$0.50",
    lambda m: ["claude", "-p", m, "--output-format", "json", "--max-budget-usd", "0.50"], None, 180),
 }
@@ -94,9 +92,8 @@ def extract(member, stdout):
             if ev.get("type") == "text" and part.get("text"):
                 texts.append(part["text"])
             elif ev.get("type") == "error":
-                texts.append("[error] " + json.dumps(ev, ensure_ascii=False)[:300])
-        if texts:
-            return "\n".join(texts).strip()
+                return "[error] provider error"
+        return "\n".join(texts).strip()
     try:
         return _deep_text(json.loads(s)).strip() or s
     except Exception:
@@ -112,13 +109,16 @@ def extract(member, stdout):
                 pass
     return s
 
-def ask(member, message, kind="ask", extra=None):
+def ask(member, message, kind="ask", extra=None, *, free_model=None):
+    os.makedirs(SANDBOX, exist_ok=True)
+    os.makedirs(os.path.join(EVID, "results"), exist_ok=True)
     member = canon(member)
     zh, funding, build, envfn, timeout = MEMBERS[member]
     rid = datetime.now(CST).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     rec = {"id": rid, "ts": datetime.now(CST).isoformat(timespec="seconds"), "kind": kind,
            "member": member, "member_zh": zh, "funding": funding, "message": message,
-           "ok": False, "reply": "", "exit": None, "duration_s": None, "error": ""}
+           "ok": False, "reply": "", "exit": None, "duration_s": None, "error": "",
+           "dispatchStarted": False}
     if extra:
         rec.update(extra)
     if member == "claude-code":
@@ -133,19 +133,43 @@ def ask(member, message, kind="ask", extra=None):
             rec["duration_s"] = 0
             return _persist(rec)
     argv = build(message)
-    rec["command"] = " ".join(argv[:-1]) + " <message>"
+    if free_model is not None:
+        if member not in ("gemini", "opencode-free"):
+            raise ValueError("incorrect free adapter")
+        argv[4 if member == "gemini" else 5] = free_model
+        rec["model"] = free_model
+    if member == "codex":
+        sys.path.insert(0, os.path.join(os.path.dirname(BASE), "orca"))
+        from dispatch_routes import codex_route
+        route = codex_route()
+        model = os.getenv("CODEX_MODEL", "").strip()
+        if not route or not model or model == "example-codex-model" or model.startswith("-"):
+            rec.update(error="Codex 网关或模型未核实，未发送", duration_s=0)
+            return _persist(rec)
+        name, url = route
+        argv = [argv[0], "exec", "-c", "model_provider=" + json.dumps(name),
+                "-c", "model_providers." + name + ".base_url=" + json.dumps(url),
+                "-m", model, "--", message]
+    rec["command"] = member + " <private arguments>"
     env = {**os.environ, "PATH": PATH}
     if envfn:
         env = envfn(env)
+    if free_model is not None and member == "gemini" and not env.get("GEMINI_API_KEY", "").strip():
+        rec.update(error="Gemini 凭据缺失，未发送", duration_s=0)
+        return _persist(rec)
     t0 = time.time()
     try:
+        rec["dispatchStarted"] = True
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=SANDBOX, env=env, stdin=subprocess.DEVNULL)
         rec["exit"] = p.returncode
         rec["reply"] = extract(member, p.stdout)
-        rec["stderr_tail"] = ANSI.sub("", p.stderr or "").strip()[-500:]
+        rec["stderr_tail"] = "" if member == "codex" else ANSI.sub("", p.stderr or "").strip()[-500:]
         rec["ok"] = p.returncode == 0 and bool(rec["reply"]) and not rec["reply"].startswith("[error]")
         if not rec["ok"] and not rec["error"]:
             rec["error"] = (rec["stderr_tail"] or rec["reply"] or "空回复")[-300:]
+    except FileNotFoundError as e:
+        rec["dispatchStarted"] = False
+        rec["error"] = "CLI or working directory missing"
     except subprocess.TimeoutExpired as e:
         rec["error"] = f"超时 {timeout}s"
         raw = e.stdout or ""
@@ -240,13 +264,12 @@ def main():
     s = sub.add_parser("search"); s.add_argument("--keyword", required=True)
     args = ap.parse_args()
     if args.cmd == "members":
-        for k, (zh, funding, *_) in MEMBERS.items():
-            print(f"{k:16s} {zh:12s} {funding}")
-        print("kimi             Kimi         不可用: 本机无 Kimi CLI/登录态, Today网页无API")
-        print("dsh              DSH          不可用: 本机只有未构建源码, 需先构建或接家庭服务器")
-        print("zcode状态: --prompt已修, 但账号provider未进注册表(疑登录失效), 需用户重新登录 zcode login zai")
-        print("qoder-intl状态: 403套餐/额度, CN版可用")
-        print("claude-code状态: 订阅未登录; 付费中转按禁用口径未接, 待总控裁决")
+        for k, (zh, funding, build, _envfn, _timeout) in MEMBERS.items():
+            executable = build("")[0]
+            present = bool(shutil.which(executable, path=PATH))
+            state = "找到 CLI" if present else "未找到 CLI"
+            print(f"{k:16s} {zh:12s} 配置说明：{funding} · {state}；登录、模型、额度和调用均未验证")
+        print("其他未登记成员：未接入；本清单只检查本地命令，不发起模型调用。")
     elif args.cmd == "ask":
         print(json.dumps(ask(args.member, args.message), ensure_ascii=False, indent=2))
     elif args.cmd == "group":

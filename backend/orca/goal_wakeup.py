@@ -44,6 +44,21 @@ def read_config(path):
     return raw
 
 
+def enrollment_matches(current, expected, row):
+    """Fence the selected goal and shared scheduler policy, not unrelated goals.
+
+    Adding/removing another independent goal must not cancel an already
+    authorized preflight. The selected enrollment, host paths and concurrency
+    policy must still match exactly.
+    """
+    if not isinstance(current, dict):
+        return False
+    if {k: v for k, v in current.items() if k != "goals"} != {
+            k: v for k, v in expected.items() if k != "goals"}:
+        return False
+    return next((r for r in current.get("goals", []) if r.get("id") == row["id"]), None) == row
+
+
 def authorization_digest(db, root):
     contract = root["goalContract"]["contract"]
     data = [str(Path(db).resolve()), root["id"], root["channel_id"], root["goalContract"]["version"],
@@ -84,7 +99,8 @@ def inspect_goal(config, row, *, store=None):
 def inspection_stamp(config, row):
     """Cheap change hint; never used as authorization or receipt evidence."""
     root = Path(config["dataDir"])
-    files = (Path(config["db"]), root / "organization.json", root / "model-sources.json")
+    files = (Path(config["db"]), root / "organization.json", root / "model-sources.json",
+             root / "quota-live.json")
     stamp = []
     for path in files:
         try:
@@ -107,7 +123,7 @@ def advance_goal(config, row, *, config_path=None):
         from channel_tasks import ChannelTasks
         from goal_replan_policy import due, REASON
         def guard(store, root, goal, children, pending):
-            return (read_config(config_path) == config
+            return (enrollment_matches(read_config(config_path), config, row)
                     and authorization_digest(config["db"], root) == row["authorizationDigest"]
                     and due(store, root, goal, children, row["replanLimit"], gr.gc, pending=pending))
         store = ChannelTasks(config["db"])
@@ -115,14 +131,14 @@ def advance_goal(config, row, *, config_path=None):
         if guard(store, *loaded, False):
             result = goal_planner.replan(config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
             return {"actions": [{"action": "replan_proposal", "state": result["state"] if result["state"] == "proposal_ready" else "requires_recheck"}]}
-        if read_config(config_path) != config:
+        if not enrollment_matches(read_config(config_path), config, row):
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
     lanes = config.get("stepParallelism", 1)
     def enrolled():
         from channel_tasks import ChannelTasks
         current = read_config(config_path)
-        if current != config:
+        if not enrollment_matches(current, config, row):
             return False
         root = ChannelTasks(config["db"]).get_task(row["id"])
         return authorization_digest(config["db"], root) == row["authorizationDigest"]
@@ -192,7 +208,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                     if prior.get("retryAt", 0) > now:
                         # A decision, resume or resource configuration change can
                         # wake a waiting goal early. Never bypass failure backoff.
-                        if prior.get("state") not in ("waiting", "paused", "authorization_changed") or prior.get("stamp") == stamp:
+                        if prior.get("state") not in ("waiting", "paused", "authorization_changed", "resource_waiting") or prior.get("stamp") == stamp:
                             continue
                     goal_lock = str(path) + ".goal-" + hashlib.sha256(tid.encode()).hexdigest() + ".lock"
                     probe = ExitStack()
@@ -215,7 +231,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                         if state != "ready":
                             last[tid] = {"at": now, "retryAt": now + 30, "state": state, "stamp": stamp}
                             continue
-                        if read_config(path) != config:
+                        if not enrollment_matches(read_config(path), config, row):
                             return {"state": "configuration_changed"}
                         last[tid] = {"at": now, "retryAt": now + 60, "state": "dispatched"}
                         store.commit(revision, data)
@@ -233,17 +249,24 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
             return {"state": "busy"}
         # Never hold the scheduler metadata lock during model calls.
         try:
-            if read_config(path) != config or inspect(config, chosen) != "ready":
+            if not enrollment_matches(read_config(path), config, chosen) or inspect(config, chosen) != "ready":
                 state = "recheck"
             else:
                 result = advance(config, chosen, config_path=path) if advance is advance_goal else advance(config, chosen)
-                state = "action_processed" if result.get("actions") and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in result["actions"]) else "recheck"
+                actions = result.get("actions") or []
+                if actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
+                    state = "resource_waiting"
+                else:
+                    state = "action_processed" if actions and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in actions) else "recheck"
         except Exception:
             state = "execution_error"
         with worker_lock(lock_path):
             data, revision = load_state(store)
             # Merge latest metadata, not the pre-execution snapshot.
-            data["last"][chosen["id"]] = {"at": now, "retryAt": clock() + (0 if state == "action_processed" else 60), "state": state}
+            entry = {"at": now, "retryAt": clock() + (0 if state == "action_processed" else 60), "state": state}
+            if state == "resource_waiting":
+                entry["stamp"] = stamp  # detect a refresh even if it occurred during preflight
+            data["last"][chosen["id"]] = entry
             store.commit(revision, data)
         return {"state": state, "goalId": chosen["id"]}
 

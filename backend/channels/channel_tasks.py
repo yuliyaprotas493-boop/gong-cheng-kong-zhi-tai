@@ -677,8 +677,11 @@ class ChannelTasks:
             if blocker:
                 raise BlockedError(blocker)
             step = task.get("goalStep")
-            if step is not None and (step["action"] != action or step["effort"] != effort or allow_subscription):
-                raise BlockedError("goal permits only the authorized free text step")
+            if step is not None:
+                contract = self._task_ref(task["root"])["goalContract"]["contract"]
+                if (step["action"] != action or step["effort"] != effort
+                        or allow_subscription != goal_contract.allows_subscription(contract)):
+                    raise BlockedError("goal permits only the authorized text step and funding policy")
             prompt = self.text_input(task_id)
             identity = {"seat": seat, "action": action, "effort": effort,
                         "allowSubscription": allow_subscription, "scope": scope,
@@ -718,6 +721,10 @@ class ChannelTasks:
             self._check_text_revision(task, expected_revision)
             self._text_guard(task, seat)
             run = task.get("textExecution", {})
+            if task.get("goalStep") is not None:
+                contract = self._task_ref(task["root"])["goalContract"]["contract"]
+                if run.get("allowSubscription") != goal_contract.allows_subscription(contract):
+                    return False
             return (not goal_contract.launch_blocker(self, task, claiming=False)
                     and task["state"] == "running" and run.get("status") == "claimed"
                     and run.get("invocation") == invocation and self.text_input(task_id) == prompt)
@@ -1263,6 +1270,10 @@ class ChannelTasks:
             tasks = []
             for task in self._data["tasks"].values():
                 row = deepcopy(task)
+                if isinstance(row.get("goalContract"), dict):
+                    goal = row["goalContract"]
+                    row["goalContract"] = {key: goal[key] for key in
+                        ("version", "planRevision", "dispatchCount") if key in goal}
                 # Rejected draft bodies and previous execution details remain private.
                 if "textAttemptHistory" in row:
                     row["repairCount"] = len(row.pop("textAttemptHistory"))

@@ -19,6 +19,7 @@ class DeliveryTests(unittest.TestCase):
         return ed.build(self.repo, self.dest, self.base, output, self.allowed,
                         {'taskId': 't', 'rootRevision': 1, 'planDigest': 'p'}, guard)
 
+    @patch.dict("os.environ", CONSOLE_VERIFY_WORKTREE="1")
     def test_real_delivery_and_idempotent_recovery(self):
         report = self.build()
         self.assertEqual(report, self.build())

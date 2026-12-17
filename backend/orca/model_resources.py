@@ -26,6 +26,7 @@ from acp_reuse import connect, reuse_key
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "collector"))
 import organization as org
+import quota_evidence as qe
 
 ADAPTERS = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
             "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode"}
@@ -51,14 +52,22 @@ def source_index(raw):
     if not isinstance(raw, dict) or raw.get("version") != 1 or set(raw) != {"version", "sources"} or not isinstance(raw["sources"], list):
         raise ValueError("invalid model-sources schema")
     index, adapter_models = {}, set()
+    provider_pools, pool_providers = {}, {}
     for s in raw["sources"]:
         keys = {"id", "adapter", "platform", "quotaPool", "funding", "models"}
-        if not isinstance(s, dict) or set(s) != keys or not identifier(s["id"]) or not identifier(s["quotaPool"]):
+        if not isinstance(s, dict) or not keys <= set(s) <= keys | {"quotaProvider"} or not identifier(s["id"]) or not identifier(s["quotaPool"]):
             raise ValueError("invalid model source")
         if s["id"] in index or not string(s["adapter"]) or s["adapter"] not in ADAPTERS or ADAPTERS[s["adapter"]] != s["platform"]:
             raise ValueError("duplicate source or unsupported platform/adapter")
         if s["funding"] not in ("free", "subscription", "metered") or not isinstance(s["models"], list):
             raise ValueError("invalid funding or model list")
+        # Optional trusted account association; provider label alone is not proof.
+        if "quotaProvider" in s:
+            provider, pool = s["quotaProvider"], s["quotaPool"]
+            if not identifier(provider):
+                raise ValueError("invalid quota provider association")
+            if provider_pools.setdefault(provider, pool) != pool or pool_providers.setdefault(pool, provider) != provider:
+                raise ValueError("ambiguous quota provider/pool association")
         models = {}
         for m in s["models"]:
             if not isinstance(m, dict) or set(m) != {"id", "effortOrder", "capabilities"} or not string(m["id"]):
@@ -71,6 +80,11 @@ def source_index(raw):
             adapter_models.add(identity)
             models[m["id"]] = m
         index[s["id"]] = {**s, "models": models}
+    for source in index.values():
+        # All aliases of a declared pool must share the same quota gate.
+        provider = pool_providers.get(source["quotaPool"])
+        if provider:
+            source["quotaProvider"] = provider
     return index
 
 
@@ -216,6 +230,10 @@ def lock(path, nonblocking=False):
 def open_client(source, cwd):
     # Existing host ACP adapters supply their own authenticated process.
     # No arbitrary command, URL, credentials, or auto-login in source config.
+    if source["adapter"] == "codex":
+        from dispatch_routes import codex_route
+        if not codex_route():
+            raise PreflightError("codex_gateway_unverified")
     import acp_client
     provider = next((p for p in acp_client.providers() if p.name == source["adapter"]), None)
     if provider is None or not provider.argv or not provider.argv[0]:
@@ -300,9 +318,39 @@ def agent_capacity(root, agent, limit):
         yield allowed
 
 
+def goal_funding_allowed(source, allow_subscription):
+    """A new autonomous goal may only use an existing mapped subscription.
+    Legacy direct calls retain their separate explicit funding policy.
+    """
+    return (source.get("funding") == "free" or
+            (allow_subscription is True and source.get("funding") == "subscription"
+             and bool(source.get("quotaProvider"))))
+
+
+def goal_bindings(bindings, index, allow_subscription):
+    return [b for b in bindings if goal_funding_allowed(index.get(b["sourceId"], {}), allow_subscription)]
+
+
+def goal_quota_wait(root, index, bindings, allow_subscription):
+    """Conclusive no-send preflight: don't claim a goal solely to wait on quota.
+    This is a hint only; run_bound independently rechecks before sending.
+    """
+    eligible = goal_bindings(bindings, index, allow_subscription)
+    mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
+    if not eligible and allow_subscription:
+        return "no_authorized_route"
+    if not mapped:
+        return None  # legacy unassociated free routes keep their old behavior
+    quota = qe.read_json(Path(root) / "quota-live.json")
+    if all(qe.route_evidence(quota, index[b["sourceId"]]["quotaProvider"], b["model"])["status"] != "quota_ok"
+           for b in mapped):
+        return "no_verified_quota_route"
+    return None
+
+
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None, before_prompt=None):
+              temporary=None, capacity=None, before_prompt=None, worker_id=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -345,6 +393,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
         rec["state"] = "resource_waiting"
         if temporary is not None:
             rec["temporary"] = temporary
+        if worker_id:
+            rec["departmentWorker"] = worker_id
+            rec["department"] = org.SEATS[seat][0]
         rec.pop("waitingReason", None)
         atomic_json(receipt_path, rec)
         slot = agent_capacity(root, temporary["agent"], capacity) if temporary is not None else contextlib.nullcontext(True)
@@ -353,9 +404,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 rec["waitingReason"] = "agent_capacity"
                 atomic_json(receipt_path, rec)
                 return rec
+            quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
             for binding in bindings:
                 source = index.get(binding["sourceId"])
                 if not source or source["platform"] != binding["platform"]:
+                    continue
+                if quota_gated and not source.get("quotaProvider"):
+                    rec["waitingReason"] = "quota_unmapped"
                     continue
                 policy = source["models"].get(binding["model"])
                 if not policy or not set(required) <= set(policy["capabilities"]):
@@ -375,13 +430,22 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                             continue
                         if until > now():
                             continue
+                        # Opt-in only: an explicitly associated account must have
+                        # fresh, sufficient observed quota before starting a prompt.
+                        if source.get("quotaProvider"):
+                            observed = qe.route_evidence(qe.read_json(root / "quota-live.json"),
+                                                         source["quotaProvider"], binding["model"])
+                            if observed["status"] != "quota_ok":
+                                rec["waitingReason"] = observed["status"]
+                                continue
                         attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
+                        rec.pop("waitingReason", None)
                         rec["attempts"].append(attempt)
                         atomic_json(receipt_path, rec)
                         prompt_started = False
                         try:
                             key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
-                                            effort=effort, enabled=factory is open_client, temporary=temporary)
+                                            effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
                             with connect(source, factory, key=key) as (client, cwd):
                                 session = BoundSession(client, cwd).open()
                                 level = session.bind(binding, policy, effort)
@@ -403,6 +467,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         rec["waitingReason"] = "authorization_changed"
                                         atomic_json(receipt_path, rec)
                                         return rec
+                                if source.get("quotaProvider") and qe.route_evidence(
+                                        qe.read_json(root / "quota-live.json"), source["quotaProvider"],
+                                        binding["model"])["status"] != "quota_ok":
+                                    attempt.update(state="preflight_failed", reason="quota_evidence_changed")
+                                    rec["waitingReason"] = "quota_evidence_changed"
+                                    atomic_json(receipt_path, rec)
+                                    continue
                                 attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
                                 rec["state"] = "in_flight"
                                 atomic_json(receipt_path, rec)  # crash fence before prompt transmission
@@ -447,6 +518,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                             atomic_json(receipt_path, rec)
                 except BlockingIOError:
                     continue
+        atomic_json(receipt_path, rec)
         return rec
 
 

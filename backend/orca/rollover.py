@@ -443,6 +443,8 @@ def cycle(dry=False):
         for a in botquota.get("alerts") or []:
             if not a.get("seat") or not a.get("from"):
                 continue
+            if a.get("status") != "fallback_candidate":
+                continue
             for s in rows:
                 seat, sdir = seat_of(s, seat_map)
                 if seat != a["seat"]:
@@ -452,11 +454,11 @@ def cycle(dry=False):
                 # 否则人驳回后该 ref 从没入过账, 下轮会被当"新证据"重开。
                 fields = make_fields(s["agent"], s["sessionId"], seat, sdir,
                                      a.get("from"), a.get("to"), session_facts(s["agent"], s["sessionId"]))
-                fields["kind"] = "replaced"
+                fields["kind"] = "fallback_candidate"
                 # ref 用 席位+换绑对 (稳定): checkedAt 每轮刷新都变, 若入 ref,
                 # 同一次换绑会在人处置后又被扫成"新证据"连刷提案。
                 p, new = upsert(st, pid, fields,
-                                {"type": "replaced",
+                                {"type": "fallback_candidate",
                                  "ref": f"seat:{a['seat']}:{a.get('from')}->{a.get('to')}",
                                  "at": botquota.get("checkedAt") or now_iso(),
                                  "evidence": str(a.get("reason") or "")[:200]})

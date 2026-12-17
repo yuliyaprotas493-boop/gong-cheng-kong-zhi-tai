@@ -70,7 +70,7 @@ CHANNEL_LEDGER = [
         "action": {
             "login": "—（密钥壳，无需客户端登录）",
             "fillKey": "platform.minimaxi.com 登录 → Coding Plan API key → 安全入口注册 custom.minimax",
-            "rotateKey": "key 失效在同人后台重发覆盖；周额度耗尽等周一重置或升级套餐，席位换绑由 bot_quota 自动",
+            "rotateKey": "key 失效在同人后台重发覆盖；周额度耗尽等周一重置或升级套餐，备用来源需核对执行回执",
         },
         "note": "2026-12-17 真读周剩2%（低于一成，席位侧已自动替换）",
     },
@@ -248,7 +248,13 @@ def switch_hint(botquota, seat):
     if not row:
         return _hint("该席位不在 BOT 席位额度表内，换道需人工定夺", None)
     status = row.get("status")
-    if status == "auto_replaced":
+    if status == "fallback_candidate":
+        candidate = row.get("recommendedProvider")
+        return _hint(f"备用候选 {candidate or '未知'}，尚未证明换绑或迁移", candidate, candidate)
+    if status == "auto_replaced" and botquota.get("bindingVerified") is not True:
+        candidate = row.get("boundProvider")
+        return _hint(f"历史记录提及 {candidate or '未知'}，实际换绑尚未核实", None, candidate)
+    if status == "auto_replaced" and botquota.get("bindingVerified") is True:
         return _hint(f"席位已自动换绑到 {row.get('boundProvider')}",
                      row.get("boundProvider"), row.get("boundProvider"))
     if status in ("low_no_fallback", "provider_missing", "read_failed", "pending_registration"):
@@ -267,11 +273,11 @@ def _hint(text, to, provider=None):
     c = channel_index().get(provider) if provider else None
     if c:
         tl = CHANNEL_TYPE_LABELS.get(c["channelType"], c["channelType"])
-        sl = CHANNEL_STATUS_LABELS.get(c["status"], c["status"])
+        sl = "未核验"
         out["text"] = f"{text}（通道类型：{tl}，台账状态：{sl}）"
         out["channelType"] = c["channelType"]
         out["channelTypeLabel"] = tl
-        out["channelStatus"] = c["status"]
+        out["channelStatus"] = "unchecked"
         out["channelStatusLabel"] = sl
         out["action"] = dict(c["action"])
     return out

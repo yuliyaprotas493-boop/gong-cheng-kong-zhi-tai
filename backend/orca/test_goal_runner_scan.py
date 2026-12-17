@@ -43,6 +43,7 @@ class RunnerScanTests(unittest.TestCase):
                 return "original"
 
         gc = SimpleNamespace(digest=lambda _: "digest", validate=lambda *_: None,
+            allows_subscription=lambda contract: contract.get("allowSubscription") is True,
             active_plan_children=lambda store, root: list(store.tasks.values()),
             plan_snapshot=lambda *_: "snapshot", repair_blocker=lambda *_: "not eligible",
             accepted=lambda task: task["state"] == "completed",

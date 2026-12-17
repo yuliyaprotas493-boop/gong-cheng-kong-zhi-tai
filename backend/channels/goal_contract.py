@@ -9,7 +9,7 @@ import math
 import re
 import time
 
-# Text output only: no tool execution, publication or extra paid authorization.
+# Text output only: no tool execution, publication or metered authorization.
 TEXT_ACTIONS = frozenset({"strategy", "plan", "decompose", "research", "document", "communicate"})
 KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
@@ -22,8 +22,16 @@ def digest(value):
 def validate(contract, permits):
     fields = {"requestId", "authorizationRef", "originalInput", "objective", "boundaries",
               "acceptance", "expiresAt", "maxDispatches", "retryDelaySec", "steps"}
-    if not isinstance(contract, dict) or set(contract) != fields:
+    if not isinstance(contract, dict) or not fields <= set(contract) <= fields | {"allowSubscription", "contextFiles"}:
         raise ValueError("invalid goal contract fields")
+    files = contract.get("contextFiles", {})
+    if (not isinstance(files, dict) or len(files) > 16 or
+            any(not isinstance(k, str) or not re.fullmatch(r"[a-z_]+/[A-Za-z0-9_-]+[.](md|txt)", k)
+                or not isinstance(v, str) for k,v in files.items())
+            or sum(len(v.encode()) for v in files.values()) > 65536):
+        raise ValueError("invalid scoped text context")
+    if "allowSubscription" in contract and type(contract["allowSubscription"]) is not bool:
+        raise ValueError("explicit boolean subscription authorization required")
     if not isinstance(contract["requestId"], str) or not KEY.fullmatch(contract["requestId"]):
         raise ValueError("invalid request ID")
     for k in ("authorizationRef", "originalInput", "objective", "boundaries", "acceptance"):
@@ -60,6 +68,11 @@ def validate(contract, permits):
         remaining -= ready
     if contract["maxDispatches"] < len(steps):
         raise ValueError("dispatch cap below minimum step count")
+
+
+def allows_subscription(contract):
+    """Legacy contracts are free-only; no implicit authority from route config."""
+    return contract.get("allowSubscription") is True
 
 
 def accepted(task):
@@ -160,7 +173,11 @@ def step_context(store, task):
         if dep["root"] != root["id"] or not accepted(dep):
             raise ValueError("dependency not accepted: " + tid)
         dependencies.append({"taskId": tid, "instruction": dep["instruction"], "output": dep["result"]})
-    return root, goal, {"version": goal["version"], "originalInput": contract["originalInput"],
+    department = task["owner"].split(".")[0]
+    files = {k:v for k,v in contract.get("contextFiles", {}).items()
+             if k.split("/")[0] in (department, "shared")}
+    return root, goal, {**({"contextFiles": files} if files else {}),
+                         "version": goal["version"], "originalInput": contract["originalInput"],
                          "objective": contract["objective"], "boundaries": contract["boundaries"],
                          "acceptance": contract["acceptance"], "dependencies": dependencies}
 
