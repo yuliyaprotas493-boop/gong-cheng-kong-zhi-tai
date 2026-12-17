@@ -2,6 +2,7 @@ import hashlib
 import json
 import unittest
 import goal_intake as intake
+import goal_runner as runner
 import test_goal_planner as fixture
 
 
@@ -98,4 +99,14 @@ class Intake(unittest.TestCase):
         command = "activate " + plan["proposalDigest"]
         with self.assertRaises(ValueError):
             send(command,slot,"different")
-        self.assertEqual(send(command,slot,"private")["state"],"enrolled")
+        enrolled = send(command,slot,"private")
+        self.assertEqual(enrolled["state"],"enrolled")
+        store = intake.ChannelTasks(self.db)
+        step_ids = store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
+        task_input = json.loads(store.text_input(step_ids["a"]))
+        self.assertEqual(task_input["goal"]["contextFiles"][slot],"private")
+        runner.tick(self.db,self.root,enrolled["goalId"],factory=self.factory)
+        agent_prompts = [json.loads(params["prompt"][0]["text"]) for client in self.clients
+                         for method,params in client.calls if method=="session/prompt"]
+        self.assertEqual(agent_prompts[-1]["goal"]["contextFiles"][slot],"private")
+        self.assertNotIn("private",json.dumps(store.export_console()))
