@@ -819,6 +819,37 @@ class Plans(unittest.TestCase):
         with self.assertRaises(ValueError):
             web.dispatch(config,None,{"action":"proposal_source","request":"request1"})
 
+    def test_pending_proposal_can_be_dismissed_restored_and_enrolled(self):
+        config=self.root/"goals.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        self.plan()
+        def run(action,**kw):
+            return web.dispatch(config,None,dict(action=action,**kw))
+        proposal,=run("proposals")["items"]
+        with self.assertRaises(ValueError):
+            run("proposal_dismiss",request=proposal["request"],digest="0"*64)
+        self.assertEqual(len(run("proposals")["items"]),1)
+
+        self.assertEqual(run("proposal_dismiss",request=proposal["request"],digest=proposal["digest"]),
+                         {"state":"dismissed"})
+        pending=run("proposals")
+        self.assertEqual(pending["items"],[])
+        self.assertEqual([p["request"] for p in pending["dismissed"]],[proposal["request"]])
+        with self.assertRaises(ValueError):
+            run("enroll",request=proposal["request"],digest=proposal["digest"])
+        with self.assertRaises(web.goal_planner.BlockedError):
+            web.goal_planner.apply(self.db,self.root,proposal["request"],proposal["digest"])
+        self.assertEqual(run("proposal_source",request=proposal["request"])["text"],self.envelope["originalInput"])
+        with self.assertRaises(ValueError):
+            run("proposal_restore",request=proposal["request"],digest="0"*64)
+
+        self.assertEqual(run("proposal_restore",request=proposal["request"],digest=proposal["digest"]),
+                         {"state":"pending"})
+        restored=run("proposals")
+        self.assertEqual([p["request"] for p in restored["items"]],[proposal["request"]])
+        self.assertEqual(restored["dismissed"],[])
+        self.assertEqual(run("enroll",request=proposal["request"],digest=proposal["digest"])["state"],"enrolled")
+
     def test_verified_pending_plan(self):
         config=self.root/"goals.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

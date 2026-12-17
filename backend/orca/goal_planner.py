@@ -195,6 +195,8 @@ def apply(db, root, request_id, expected_digest):
         record = read_record(store, request_id)
         if record["scope"] != tt.scope_of(root) or not current(store, record):
             raise BlockedError("planning authorization context changed")
+        if record.get("reviewDisposition", "pending") != "pending":
+            raise BlockedError("proposal is no longer pending review")
         result = proposal(root, record)
         if result["state"] != "proposal_ready" or result["proposalDigest"] != expected_digest:
             raise BlockedError("exact verified proposal required")
