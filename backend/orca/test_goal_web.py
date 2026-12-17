@@ -42,6 +42,9 @@ class OwnerApi(unittest.TestCase):
         query = {"id":self.id,"action":"detail"}
         self.assertEqual(request(query,auth="")[0],403)
         self.assertEqual(request(query,origin="https://elsewhere.invalid")[0],403)
+        handoff = {"id":self.id,"action":"handoff_step","step":"a","targetSeat":"bing.2",
+                   "planRevision":1,"taskRevision":1,"expectedSnapshot":"0"*64,"evidence":"owner handoff"}
+        self.assertEqual(request(handoff,auth="")[0],403)
         status_query = {"id":self.id,"action":"issue_queue_status"}
         check_status_query = {"id":self.id,"action":"check_run_queue_status"}
         review_status_query = {"id":self.id,"action":"review_queue_status"}
@@ -69,14 +72,54 @@ class OwnerApi(unittest.TestCase):
         server.github_review_queue = web.github_issue_queue.initialize(self.root/"review-api-queue")
         self.assertEqual(request(review_status_query),(200,{"enabled":True,"counts":{
             "pending":0,"processing":0,"processed":0,"failed":0}}))
+        web.mobile.ChannelTasks(self.db).update_channel("work",add_members=["bing.2"])
         status,data = request(query)
         self.assertEqual(status,200)
         self.assertEqual(data["steps"][1]["deps"], [1])
+        first = data["steps"][0]
+        self.assertTrue(first["handoffEligible"])
+        self.assertEqual([seat["id"] for seat in first["handoffSeats"]],["bing.2"])
+        handoff = {"id":self.id,"action":"handoff_step","step":"a","targetSeat":"bing.2",
+                   "planRevision":data["planRevision"],"taskRevision":first["handoffTaskRevision"],
+                   "expectedSnapshot":data["handoffSnapshot"],"evidence":"HTTP owner handoff test"}
+        handoff_status,handoff_result = request(handoff)
+        self.assertEqual(handoff_status,200)
+        self.assertEqual(handoff_result,{"step":"a","seat":"bing.2","planRevision":2})
+        self.assertEqual(request(handoff)[0],409)
+        status,data = request(query)
+        self.assertEqual(status,200)
+        self.assertEqual([seat["id"] for seat in data["steps"][0]["handoffSeats"]],["bing.1"])
         action = dict(query,action="command",command="pause "+str(data["status"]["revision"]))
         self.assertEqual(request(action)[1]["phase"],"paused")
         self.assertEqual(request(action)[0],409)
         self.assertEqual(request(dict(action,command="shell"))[0],409)
         self.assertEqual(request(dict(query,id="other"))[0],409)
+
+    def test_owner_api_handoff_exposes_only_eligible_seats_and_preserves_authorization(self):
+        store = web.mobile.ChannelTasks(self.db)
+        store.update_channel("work", add_members=["bing.2"])
+        root = store.get_task(self.id)
+        authorization = web.mobile.wake.authorization_digest(self.db, root)
+        detail = web.dispatch(self.file, None, {"action":"detail","id":self.id})
+        first, second = detail["steps"]
+        self.assertTrue(first["handoffEligible"])
+        self.assertEqual([seat["id"] for seat in first["handoffSeats"]], ["bing.2"])
+        self.assertEqual(first["handoffTaskRevision"], 1)
+        self.assertFalse(second["handoffEligible"])
+        self.assertEqual(second["handoffSeats"], [])
+
+        result = web.dispatch(self.file, None, {"action":"handoff_step","id":self.id,"step":"a",
+            "targetSeat":"bing.2","planRevision":detail["planRevision"],
+            "taskRevision":first["handoffTaskRevision"],"expectedSnapshot":detail["handoffSnapshot"],
+            "evidence":"负责人要求同部门席位接手"})
+        self.assertEqual(result, {"step":"a","seat":"bing.2","planRevision":2})
+        updated = web.mobile.ChannelTasks(self.db)
+        self.assertEqual(updated.get_task(self.ids["a"])["owner"], "bing.2")
+        current_root = updated.get_task(self.id)
+        self.assertEqual(web.mobile.wake.authorization_digest(self.db, current_root), authorization)
+        self.assertEqual(current_root["goalContract"]["dispatchCount"], 0)
+        self.assertEqual(current_root["goalContract"]["planHistory"][0]["steps"],
+                         root["goalContract"]["contract"]["steps"])
 
     def test_intake_inbox_merges_all_configured_queues_with_fixed_limit(self):
         paths = [self.root / name for name in ("issues", "checks", "reviews", "linear")]

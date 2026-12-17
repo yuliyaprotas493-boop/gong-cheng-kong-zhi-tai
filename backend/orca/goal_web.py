@@ -690,6 +690,35 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             output_digest=body["digest"], approved=body["decision"] == "approve",
             evidence=evidence, expected_revision=body["revision"], authorization_guard=review_guard)
         return {"state": reviewed["textExecution"]["status"], "revision": reviewed["revision"]}
+    if action == "handoff_step":
+        required = {"action", "id", "step", "targetSeat", "planRevision", "taskRevision",
+                    "expectedSnapshot", "evidence"}
+        if (set(body) != required or not isinstance(body["step"], str)
+                or not 1 <= len(body["step"]) <= 64
+                or not isinstance(body["targetSeat"], str) or body["targetSeat"] not in mr.org.SEATS
+                or type(body["planRevision"]) is not int or type(body["taskRevision"]) is not int
+                or not isinstance(body["expectedSnapshot"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", body["expectedSnapshot"])
+                or not isinstance(body["evidence"], str)):
+            raise ValueError("invalid goal step handoff request")
+
+        def handoff_guard():
+            current_config = mobile.wake.read_config(path)
+            return mobile.wake.enrollment_matches(current_config, cfg, row)
+
+        with goal_planner.mr.lock(goal_planner.tt.task_lock(db, gid)):
+            if not handoff_guard():
+                raise ValueError("goal authorization changed")
+            store = mobile.ChannelTasks(db)
+            root, goal, _ = mobile.runner.load_goal(store, gid)
+            if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+                raise ValueError("goal authorization changed")
+            updated = store.handoff_goal_step(gid, step_key=body["step"],
+                target_seat=body["targetSeat"], expected_snapshot=body["expectedSnapshot"],
+                expected_plan_revision=body["planRevision"],
+                expected_step_revision=body["taskRevision"], evidence=body["evidence"])
+        return {"step": body["step"], "seat": body["targetSeat"],
+                "planRevision": updated["goalContract"].get("planRevision", 1)}
     if action == "worktree":
         if set(body) != {"action", "id", "delivery", "operation"}:
             raise ValueError("invalid worktree request")
@@ -711,13 +740,31 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
             raise ValueError
         contract = goal["contract"]
+        plan_by_key = {step["key"]: step for step in contract["steps"]}
+        channel = store.get_channel(root["channel_id"])
+        handoff_active = (root["state"] in ("queued", "waiting")
+                          and contract["expiresAt"] > mobile.time.time()
+                          and goal.get("digest") == goal_planner.gc.digest(contract)
+                          and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
+        handoff_snapshot = goal_planner.gc.plan_snapshot(store, root)
         steps = []
         for t in children:
             execution = t.get("textExecution") or {}
             manual_repair_eligible = mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
+            step_plan = plan_by_key.get(t["goalStep"]["key"])
+            handoff_seats = []
+            if (handoff_active and step_plan is not None and t["state"] == "queued"
+                    and not goal_planner.gc.frozen_step(store, t)):
+                department = t["owner"].split(".", 1)[0]
+                handoff_seats = [dict(id=seat, label=f"{mr.org.SEATS[seat][0]} · {seat}")
+                    for seat in mr.org.SEATS
+                    if seat != t["owner"] and seat.split(".", 1)[0] == department
+                    and seat in channel["members"] and mr.org.permits(seat, step_plan["action"])]
             steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
                               text=t["instruction"], state=mobile.runner.step_state(store,t),
                               repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
+                              handoffEligible=bool(handoff_seats), handoffTaskRevision=t["revision"] if handoff_seats else None,
+                              handoffSeats=handoff_seats,
                               manualRepairEligible=manual_repair_eligible,
                               manualRepairRevision=t["revision"] if manual_repair_eligible else None,
                               manualRepairPending=t.get("manualRepairAwaitingDispatch") is True,
@@ -726,7 +773,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                               reviewDigest=execution.get("outputDigest") if execution.get("status") == "review_required" else None,
                               reviewReceipt=review_receipt_view(execution),
                               delivery=bool(t.get("engineeringDelivery")), deps=[i+1 for i,other in enumerate(children) if other["id"] in t["goalStep"]["dependencyIds"]]))
-        return dict(**sync, steps=steps, title=contract["objective"], bounds=contract["boundaries"],
+        return dict(**sync, steps=steps, handoffSnapshot=handoff_snapshot,
+                    title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
                     replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),
                     repository=repository, engineering="engineering" in row, subscription=contract.get("allowSubscription", False))

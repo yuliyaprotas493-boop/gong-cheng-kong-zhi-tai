@@ -10,7 +10,7 @@ import goal_runner as gr
 import model_resources as mr
 import resource_config as cfg
 import task_text as tt
-from channel_tasks import ChannelTasks, BlockedError, RevisionConflictError
+from channel_tasks import ChannelTasks, BlockedError, RevisionConflictError, ValidationError
 from channels import goal_contract as gc
 from test_model_resources import Fake, policy, binding
 
@@ -83,6 +83,71 @@ class ReplanTests(unittest.TestCase):
 
     def replacement(self):
         return [copy.deepcopy(self.contract["steps"][0]), {**self.contract["steps"][1], "key": "c", "instruction": "C"}]
+
+    def test_step_handoff_changes_only_unstarted_same_department_owner(self):
+        store = ChannelTasks(self.db)
+        store.update_channel("work", add_members=["bing.2"])
+        root = store.get_task(self.id)
+        before_task = store.get_task(self.ids["a"])
+        before_contract = copy.deepcopy(root["goalContract"]["contract"])
+        snapshot = gc.plan_snapshot(store, root)
+
+        updated = store.handoff_goal_step(self.id, step_key="a", target_seat="bing.2",
+            expected_snapshot=snapshot, expected_plan_revision=1,
+            expected_step_revision=before_task["revision"], evidence="同部门责任人完成交接")
+        after_task = ChannelTasks(self.db).get_task(self.ids["a"])
+        contract = updated["goalContract"]["contract"]
+        self.assertEqual(after_task["owner"], "bing.2")
+        self.assertEqual(after_task["instruction"], before_task["instruction"])
+        self.assertIsNone(after_task.get("textExecution"))
+        self.assertEqual(contract["steps"][0], {**before_contract["steps"][0], "seat": "bing.2"})
+        self.assertEqual(contract["steps"][1:], before_contract["steps"][1:])
+        self.assertEqual({k: v for k, v in contract.items() if k != "steps"},
+                         {k: v for k, v in before_contract.items() if k != "steps"})
+        self.assertEqual(updated["goalContract"]["planRevision"], 2)
+        self.assertEqual(updated["goalContract"]["dispatchCount"], 0)
+        history = updated["goalContract"]["planHistory"][-1]
+        self.assertEqual(history["steps"], before_contract["steps"])
+        self.assertIn("bing.1 -> bing.2", history["evidence"])
+        self.assertIn("同部门责任人完成交接", history["evidence"])
+
+        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="bing.2",
+                   bindings=[binding("oc", "opencode", "oc/model")])
+        self.assertEqual(self.current()["goalContract"]["dispatchCount"], 0)
+        self.tick()
+        claimed = self.task("a")
+        self.assertEqual(claimed["textExecution"]["seat"], "bing.2")
+        self.assertEqual(self.current()["goalContract"]["dispatchCount"], 1)
+
+    def test_step_handoff_rejects_other_department_missing_member_and_pending_attention(self):
+        store = ChannelTasks(self.db)
+        root = store.get_task(self.id)
+        task = store.get_task(self.ids["a"])
+        snapshot = gc.plan_snapshot(store, root)
+        args = dict(step_key="a", expected_snapshot=snapshot, expected_plan_revision=1,
+                    expected_step_revision=task["revision"], evidence="manual transfer")
+        with self.assertRaises(BlockedError):
+            store.handoff_goal_step(self.id, target_seat="gong.1", **args)
+        with self.assertRaises(ValidationError):
+            store.handoff_goal_step(self.id, target_seat="bing.2", **args)
+
+        store.update_channel("work", add_members=["bing.2"])
+        store = ChannelTasks(self.db)
+        root = store.get_task(self.id)
+        task = store.get_task(self.ids["a"])
+        snapshot = gc.plan_snapshot(store, root)
+        args = dict(step_key="a", expected_snapshot=snapshot, expected_plan_revision=1,
+                    expected_step_revision=task["revision"], evidence="manual transfer")
+        store.add_attention("question", "resolve before handoff", task_id=self.ids["a"])
+        refreshed = ChannelTasks(self.db)
+        with self.assertRaises(RevisionConflictError):
+            refreshed.handoff_goal_step(self.id, target_seat="bing.2", **args)
+        current_root = refreshed.get_task(self.id)
+        current_task = refreshed.get_task(self.ids["a"])
+        with self.assertRaises(BlockedError):
+            refreshed.handoff_goal_step(self.id, target_seat="bing.2", step_key="a",
+                expected_snapshot=gc.plan_snapshot(refreshed, current_root), expected_plan_revision=1,
+                expected_step_revision=current_task["revision"], evidence="manual transfer")
 
     def replan(self, reason="new evidence"):
         return gp.replan(self.db, self.root, self.id, reason, factory=self.factory)

@@ -17,6 +17,7 @@ for suite in channels orca collector; do
   run env HOME="$scratch/home" CONSOLE_DATA_DIR="$scratch/data" CONSOLE_HOOK_INBOX="$scratch/data/hook-inbox" python3 -m unittest discover -s "backend/$suite" -p 'test_*.py'
 done
 run npm run typecheck
+run npm run test:orca-step-handoff-ui
 run npm run check:arch
 run npm run build
 exit "$status"

@@ -695,6 +695,69 @@ class ChannelTasks:
             self.save()
             return deepcopy(root)
 
+    def handoff_goal_step(self, goal_id, *, step_key, target_seat, expected_snapshot,
+                          expected_plan_revision, expected_step_revision, evidence):
+        """Transfer one untouched goal step within its department; never dispatch it."""
+        with self._lock:
+            root = self._task_ref(goal_id)
+            goal = root.get("goalContract")
+            if (not goal or root["state"] not in ("queued", "waiting")
+                    or goal.get("digest") != goal_contract.digest(goal.get("contract"))):
+                raise BlockedError("active authorized goal required")
+            if (type(expected_plan_revision) is not int or expected_plan_revision < 1
+                    or goal.get("planRevision", 1) != expected_plan_revision):
+                raise RevisionConflictError("goal plan revision changed")
+            if (not isinstance(expected_snapshot, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", expected_snapshot)
+                    or goal_contract.plan_snapshot(self, root) != expected_snapshot):
+                raise RevisionConflictError("goal plan snapshot changed; refresh before handoff")
+            if not isinstance(step_key, str) or not goal_contract.KEY.fullmatch(step_key):
+                raise ValidationError("invalid goal step key")
+            if not isinstance(target_seat, str) or target_seat not in text_organization.SEATS:
+                raise ValidationError("unknown target seat")
+            if type(expected_step_revision) is not int or expected_step_revision < 1:
+                raise RevisionConflictError("an explicit step revision is required")
+            if not isinstance(evidence, str) or not evidence.strip():
+                raise ValidationError("handoff evidence is required")
+            try:
+                evidence_bytes = evidence.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValidationError("handoff evidence must be valid UTF-8") from exc
+            if len(evidence_bytes) > 16384:
+                raise ValidationError("handoff evidence exceeds 16 KiB")
+
+            children = goal_contract.active_plan_children(self, root)
+            task_id = goal.get("stepIds", {}).get(step_key)
+            task = next((child for child in children if child["id"] == task_id), None)
+            plan_step = next((step for step in goal["contract"]["steps"]
+                              if step["key"] == step_key), None)
+            if task is None or plan_step is None:
+                raise ValidationError("unknown active goal step")
+            if task["revision"] != expected_step_revision:
+                raise RevisionConflictError("goal step revision changed")
+            if task["state"] != "queued" or goal_contract.frozen_step(self, task):
+                raise BlockedError("only an untouched queued step can be handed off")
+            step = task.get("goalStep") or {}
+            expected_dependencies = [goal["stepIds"][key] for key in plan_step["dependsOn"]]
+            if (task["root"] != root["id"] or task["parent"] != root["id"]
+                    or task["owner"] != plan_step["seat"] or task["instruction"] != plan_step["instruction"]
+                    or step.get("key") != step_key or step.get("action") != plan_step["action"]
+                    or step.get("effort") != plan_step["effort"]
+                    or step.get("dependencyIds") != expected_dependencies):
+                raise BlockedError("goal step authorization is inconsistent")
+            old_seat = task["owner"]
+            if target_seat == old_seat or target_seat.split(".", 1)[0] != old_seat.split(".", 1)[0]:
+                raise BlockedError("handoff must stay within the same department and change seats")
+            if not text_organization.permits(target_seat, plan_step["action"]):
+                raise BlockedError("target seat lacks the step action permission")
+            self._require_member(root["channel_id"], target_seat)
+
+            steps = deepcopy(goal["contract"]["steps"])
+            next(step for step in steps if step["key"] == step_key)["seat"] = target_seat
+            audit = f"Owner handoff {step_key}: {old_seat} -> {target_seat}; {evidence.strip()}"
+            return self.revise_goal_plan(goal_id, steps=steps,
+                                         expected_snapshot=expected_snapshot, evidence=audit)
+
     def revise_goal_plan(self, goal_id, *, steps, expected_snapshot, evidence):
         """Change an authorized plan, never the user authorization or an attempted step."""
         with self._lock:
