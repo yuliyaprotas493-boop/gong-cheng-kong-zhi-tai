@@ -96,6 +96,22 @@ def load_github_issue_policy(path, config_path):
     return policy
 
 
+def load_mobile_intake_policy(path, policy):
+    if policy is None:
+        raise ValueError("mobile intake policy required")
+    if isinstance(policy, dict):
+        p = policy
+    else:
+        p = json.loads(Path(policy).read_text())
+    if (not isinstance(p, dict) or p.get("config") != str(Path(path).resolve())
+            or p.get("source") != "mobile" or not isinstance(p.get("channel"), str)
+            or not p["channel"] or not isinstance(p.get("authorization"), dict)):
+        raise ValueError("current mobile intake policy required")
+    cfg = mobile.wake.read_config(path)
+    mobile.ChannelTasks(cfg["db"]).get_channel(p["channel"])
+    return p
+
+
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
@@ -104,6 +120,19 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if github_issue_queue_path is None:
             return {"enabled": False}
         return {"enabled": True, "counts": github_issue_queue.status(github_issue_queue_path)}
+    if action in ("memory_read", "memory_save"):
+        fields = {"action", "id", "seat"} if action == "memory_read" else {
+            "action", "id", "seat", "content", "expectedDigest", "expectedScope"}
+        if set(body) != fields:
+            raise ValueError("invalid memory request")
+        intake = load_mobile_intake_policy(path, policy)
+        if not isinstance(body["seat"], str) or body["seat"] not in mr.org.SEATS:
+            raise ValueError("unknown memory seat")
+        import seat_files
+        if action == "memory_read":
+            return seat_files.read_curated_memory(cfg, intake["channel"], body["seat"])
+        return seat_files.save_curated_memory(cfg, intake["channel"], body["seat"],
+                                               body["content"], body["expectedDigest"], body["expectedScope"])
     if action == "list":
         store = mobile.ChannelTasks(db)
         goals = []
@@ -117,15 +146,16 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 goals.append(dict(id=row["id"], title="登记已变化，请核对", disabled=True))
         intake = None
         if policy:
-            p = json.loads(policy.read_text())
-            if p["config"] != str(path) or p["source"] != "mobile":
-                raise ValueError
+            p = load_mobile_intake_policy(path, policy)
             import seat_files
             memory_list = seat_files.list_memories(cfg, p["channel"], p.get("memories", {}))
             intake = dict(slots=p.get("mobileFiles"), objective=p["authorization"]["objective"],
                           bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
                           subscription=p["authorization"].get("allowSubscription", False),
                           memoryChoices=memory_list["items"], memoriesTruncated=memory_list["truncated"],
+                          memorySeats=sorted(mr.org.SEATS),
+                          memoryScopes={seat: seat_files.curated_scope(cfg, p["channel"], seat)
+                                        for seat in mr.org.SEATS},
                           selectedMemories=p.get("memories", {}))
         return dict(goals=goals, intake=intake)
     if action in ("capacity", "promote", "workspace"):
@@ -311,7 +341,10 @@ class Handler(BaseHTTPRequestHandler):
             result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)),
                               self.server.repository, github_issue_queue_path=github_queue_path)
             payload = json.dumps(result, ensure_ascii=False).encode()
-        except Exception:
+        except Exception as exc:
+            import seat_files
+            if isinstance(exc, seat_files.MemoryConflict):
+                return self.reply(409,b'{"error":"memory_conflict"}')
             return self.reply(409,b'{"error":"refresh_required"}')
         self.reply(200,payload)
 

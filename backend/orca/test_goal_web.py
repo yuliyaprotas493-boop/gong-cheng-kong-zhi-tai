@@ -114,6 +114,74 @@ class Plans(unittest.TestCase):
         self.assertNotIn(configured.decode(),json.dumps(context))
         self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
 
+    def test_editable_memory_is_scoped_and_requires_explicit_selection(self):
+        config=self.root/"goals.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        authorization=dict(self.envelope)
+        original=authorization.pop("originalInput")
+        policy=config.with_name("intake.json")
+        policy.write_text(json.dumps(dict(source="mobile",config=str(config.resolve()),channel="work",
+            authorization=authorization,memories={})))
+
+        with self.assertRaises(ValueError):
+            web.dispatch(config,None,{"action":"memory_read","id":"","seat":"bing.1"})
+        request={"action":"memory_read","id":"","seat":"bing.1"}
+        empty=web.dispatch(config,policy,request)
+        self.assertEqual((empty["content"],empty["digest"]),("",""))
+        saved=web.dispatch(config,policy,{"action":"memory_save","id":"","seat":"bing.1",
+            "content":"Remember the approved project context.","expectedDigest":empty["digest"],
+            "expectedScope":empty["scope"]})
+        self.assertTrue(saved["changed"])
+        self.assertEqual(web.dispatch(config,policy,request)["content"],"Remember the approved project context.")
+        self.assertEqual(web.dispatch(config,policy,dict(request,seat="bing.2"))["content"],"")
+        with self.assertRaises(ValueError):
+            web.dispatch(config,policy,{"action":"memory_save","id":"","seat":"bing.1",
+                "content":"stale overwrite","expectedDigest":"","expectedScope":empty["scope"]})
+
+        server=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        server.auth=b"Bearer fixture"
+        server.config=config
+        server.policy=policy
+        server.repository=None
+        server.github_issue_policy=None
+        server.github_issue_queue=None
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def send(body,auth="Bearer fixture"):
+            conn=http.client.HTTPConnection(*server.server_address,timeout=4)
+            try:
+                origin="http://127.0.0.1:"+str(server.server_port)
+                conn.request("POST","/api/goal-control",json.dumps(body),{
+                    "Content-Type":"application/json","Authorization":auth,"Origin":origin})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+        stale={"action":"memory_save","id":"","seat":"bing.1","content":"stale overwrite",
+            "expectedDigest":"","expectedScope":empty["scope"]}
+        self.assertEqual(send(stale,auth="")[0],403)
+        self.assertEqual(send(stale),(409,{"error":"memory_conflict"}))
+
+        listing=web.dispatch(config,policy,{"action":"list"})["intake"]
+        self.assertEqual(listing["selectedMemories"],{})
+        self.assertIn("bing.1",listing["memorySeats"])
+        self.assertEqual(listing["memoryScopes"]["bing.1"],empty["scope"])
+        self.assertIn(saved["digest"],{item["sha256"] for item in listing["memoryChoices"]})
+
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,**kwargs)
+        chosen={"bing.1":saved["digest"]}
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            proposal=web.dispatch(config,policy,{"action":"plan","text":original,"memories":chosen})
+            enrolled=web.dispatch(config,policy,{"action":"activate","text":original,
+                "digest":proposal["digest"],"memories":chosen})
+        store=web.mobile.ChannelTasks(self.db)
+        ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
+        context=json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]
+        self.assertEqual(context["bing.1/MEMORY.md"],"Remember the approved project context.")
+
     def test_github_issue_webhook_is_signed_idempotent_and_reviewable(self):
         config=self.root/"web.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
