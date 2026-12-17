@@ -30,6 +30,9 @@ def execute(path, goal_id, digest, command, *, owner=False):
         raise ValueError
     inbox_view = None
     if owner and command != "status":
+        if command == "terminal" or command.startswith("terminal-send "):
+            import terminal_session
+            return terminal_session.request(config, digest, command)
         ids = {goal_id, *(t["id"] for t in children)}
         inbox = [item for item in store.attention_queue() if item["task_id"] in ids
                  and item["type"] in ("approval", "question")]
@@ -135,7 +138,7 @@ if __name__ == "__main__":
         if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--owner"):
             raise ValueError
         command = os.environ["SSH_ORIGINAL_COMMAND"]
-        if command == "watch" or (command in ("watch-inbox", "watch-sync") and len(sys.argv) == 5):
+        if command == "watch" or (command in ("watch-inbox", "watch-sync", "watch-terminal") and len(sys.argv) == 5):
             previous = None
             for _ in range(60):
                 result = execute(*sys.argv[1:4], command.removeprefix("watch-") if command != "watch" else "status", owner=len(sys.argv) == 5)
