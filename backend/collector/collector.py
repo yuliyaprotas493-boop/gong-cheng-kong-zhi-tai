@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """统一审批/提问/会话实时态收集器 (HUD 移植 E/E2, Apache-2.0 设计参考 jazzenchen/agent-hud-open, 代码自写).
 只读本机各 Agent 日志/DB/注册表 + hook-inbox, 产出控制台可读 JSON. 不读任何凭据文件.
-用法: collector.py [--out sessions-live.json] [--watch 秒] [--max-age-hours 168]
+2026-12-17 工部加实时溢出侦听 (机制借鉴 scherff, 不搬代码不引依赖): 逐家解析时识别
+额度耗尽错误形态, 命中即去重落 quota-hit-live.json + waitingForYou 出换通道告警卡,
+不等 300s 额度轮询; --watch 期间另以 --listen 步长快侦听转写本指纹, 一落盘提前全扫.
+用法: collector.py [--out sessions-live.json] [--watch 秒] [--listen 秒] [--max-age-hours 168]
 """
-import argparse, json, os, re, sqlite3, sys, time, stat
+import argparse, hashlib, json, os, re, sqlite3, sys, time, stat
 from datetime import datetime
 from collections import Counter
 from pathlib import Path
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "hud"))
+try:
+    import bots_map  # 席位↔BOT档案↔cwd 映射 (同仓模块, 只读)
+except Exception:
+    bots_map = None
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 DATA.mkdir(parents=True, exist_ok=True)
 INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", DATA / "hook-inbox"))
@@ -99,6 +107,67 @@ def jump(agent, sid, cwd):
     return {"kind": "none", "command": None, "cwd": cwd, "verified": False,
             "note": "zcode --help 本机无输出, 跳回命令未核实, 只给 sessionId"}
 
+# ---------- 实时溢出侦听 (机制借鉴 scherff transcript tail→usage_limit_reached 即出卡;
+# 只借机制, 逐家形态实测为准; 认不出的形状宁可不判, 瞬时限速≠额度耗尽不误报掉席) ----------
+USAGE_LIMIT_RES = [
+    ("usage_limit_reached", re.compile(r"usage[\s_-]?limit[\s_-]?(reached|exceeded)", re.I)),
+    ("limit_reached_usage", re.compile(r"limit[\s_-]?(reached|exceeded)[\s_-]*.{0,40}usage", re.I)),
+    ("billing_window_limit", re.compile(r"reached\s+(your\s+)?(weekly|monthly|five[\s-]?hour|5[\s-]?hour|session|usage|billing)[\s_-]{0,12}(usage)?\s*limit", re.I)),
+    ("quota_exhausted", re.compile(r"quota[\s_-]?(exceeded|exhausted|depleted)", re.I)),
+    ("current_quota_exceeded", re.compile(r"exceeded\s+your\s+current\s+quota", re.I)),
+    ("insufficient_balance", re.compile(r"insufficient\s+(quota|balance|credits)", re.I)),
+    ("window_quota", re.compile(r"(weekly|5h|five[\s-]?hour|monthly)\s+(window\s+)?(quota|limit)", re.I)),
+    ("quota_cn", re.compile(r"(额度|配额)(已|)(耗尽|用完|超限|不足)")),
+    ("limit_reached_cn", re.compile(r"已(达到|触达|超出).{0,8}(使用|额度|配额)(上限|限额)")),
+]
+# 只有这些弱匹配且没有强形态时不判 (瞬时 429/限速稍后自愈, 不该触发换席)
+USAGE_WEAK_RES = [re.compile(r"\b429\b"), re.compile(r"rate[\s_-]?limit", re.I)]
+
+def usage_limit_kind(blob):
+    """错误形态归因: 命中返回口径标签, 未命中返回 None (调用方不判不误报)。"""
+    if not blob:
+        return None
+    t = str(blob)
+    for label, rx in USAGE_LIMIT_RES:
+        if rx.search(t):
+            return label
+    return None
+
+def _claude_like_api_hit(o):
+    """claude 同构 transcript 的溢出行: isApiErrorMessage + error/displayErrorCode/errorDetails."""
+    if not isinstance(o, dict) or not o.get("isApiErrorMessage"):
+        return None
+    blob = " ".join(str(o.get(k) or "") for k in ("error", "displayErrorCode", "errorDetails"))
+    kind = usage_limit_kind(blob) or usage_limit_kind(str(o.get("apiError") or ""))
+    if not kind:
+        return None
+    return {"uuid": o.get("uuid") or f"ts-{o.get('timestamp')}", "ts": o.get("timestamp"),
+            "kind": kind, "text": " ".join(blob.split())[:200]}
+
+def _codex_event_hit(pl):
+    """codex rollout: task_complete 带 error / error 事件的 usage limit 消息."""
+    t = (pl or {}).get("type")
+    err = (pl or {}).get("error")
+    msg = str((err or {}).get("message") if isinstance(err, dict) else err or pl.get("message") or "")
+    if t not in ("task_complete", "error") or not msg:
+        return None
+    kind = usage_limit_kind(msg)
+    if not kind:
+        return None
+    return {"uuid": pl.get("id") or f"ts-{t}-{abs(hash(msg))%10**8}", "ts": None,
+            "kind": kind, "text": " ".join(msg.split())[:200]}
+
+def _db_error_hit(blob, uuid):
+    kind = usage_limit_kind(blob)
+    if not kind:
+        return None
+    return {"uuid": uuid, "ts": None, "kind": kind, "text": " ".join(str(blob).split())[:200]}
+
+def _err_hash(s):
+    """DB 行没有稳定 id 时用内容哈希做去重键 (同文错误合并, 不逐轮虚增告警)。"""
+    return "h" + hashlib.sha1(str(s).encode("utf-8", "replace")).hexdigest()[:12]
+
+
 # ---------- Claude / Qoder 同构 transcript ----------
 def parse_claude_like(agent, p):
     rows = read_jsonl(p)
@@ -106,6 +175,7 @@ def parse_claude_like(agent, p):
     last_ms = 0; tokens = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
     credits = 0.0; cost = None; changed = {}; plan = None
     calls = {}; results = set(); completed = False; last_tool = None
+    quota_hits = []
     for o in rows:
         if not isinstance(o, dict): continue
         sid = o.get("sessionId") or sid; cwd = o.get("cwd") or cwd
@@ -113,6 +183,9 @@ def parse_claude_like(agent, p):
         if isinstance(ts, (int, float)): last_ms = max(last_ms, int(ts))
         elif isinstance(ts, str):
             last_ms = max(last_ms, timestamp_ms(ts))
+        hit = _claude_like_api_hit(o)
+        if hit:
+            quota_hits.append({**hit, "ts": ts}); quota_hits = quota_hits[-5:]
         if o.get("type") == "last-prompt" and o.get("lastPrompt"): title = trunc(o["lastPrompt"], 120)
         if o.get("type") == "cost-state": cost = o.get("totalCostUSD")
         if o.get("type") == "runtime-config" and o.get("model"): model = o["model"]
@@ -166,7 +239,7 @@ def parse_claude_like(agent, p):
             "tokens": {**tokens, "total": tokens["input"] + tokens["output"], "costUsd": cost,
                        "credits": round(credits, 4) if credits else None},
             "lastTool": last_tool, "pending": pending, "jump": jump(agent, sid, cwd),
-            "sourceFile": str(p)}
+            "quotaHits": quota_hits, "sourceFile": str(p)}
 
 def claude_registry():
     """sessions/<pid>.json: status waiting/busy/idle + pid 存活 (HUD 同法). 不读 .key."""
@@ -189,7 +262,7 @@ def parse_codex(p):
     sid = cwd = model = title = None; last_ms = 0
     tokens = {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "total": 0}
     rate_limits = None; changed = {}; plan = None; completed = False; last_tool = None
-    calls = {}; outputs = set()
+    calls = {}; outputs = set(); quota_hits = []
     for o in rows:
         ts = o.get("timestamp")
         if isinstance(ts, str):
@@ -204,6 +277,9 @@ def parse_codex(p):
             if t == "user_message" and not title: title = trunc(pl.get("message"), 120)
             if t in ("task_complete", "turn_aborted"): completed = True
             if t == "task_started": completed = False
+            hit = _codex_event_hit(pl)
+            if hit:
+                hit["ts"] = ts; quota_hits.append(hit); quota_hits = quota_hits[-5:]
             if t == "token_count":
                 info = pl.get("info") or {}
                 tot = info.get("total_token_usage") or {}
@@ -245,7 +321,7 @@ def parse_codex(p):
          "ageSec": max(0, (NOW() - last_ms) // 1000), "plan": plan,
          "changedFiles": [{"path": k, "op": v} for k, v in list(changed.items())[-30:]],
          "tokens": tokens, "lastTool": last_tool, "pending": pending,
-         "jump": jump("codex", sid, cwd), "sourceFile": str(p)}
+         "quotaHits": quota_hits, "jump": jump("codex", sid, cwd), "sourceFile": str(p)}
     return s, rate_limits
 
 # ---------- OpenCode / ZCode DB ----------
@@ -306,6 +382,34 @@ def db_sessions(agent, db_path, v2):
                         "select content,status from todo where session_id=? order by position", (sid,))]
                     plan = plan_norm(todos) or plan
                 except Exception: pass
+            # 溢出侦听 (逐家形态实测口径): opencode assistant error / zcode model_usage error;
+            # 表结构不认识就整段跳过不判, 绝不影响采集主链。
+            quota_hits = []
+            if v2:
+                try:
+                    for (mdata,) in con.execute(
+                            "select data from session_message where session_id=? and type='assistant' "
+                            "order by seq desc limit 3", (sid,)).fetchall():
+                        try: md = json.loads(mdata)
+                        except Exception: continue
+                        err = md.get("error")
+                        if not err: continue
+                        blob = json.dumps(err, ensure_ascii=False)[:1500]
+                        hit = _db_error_hit(blob, md.get("id") or _err_hash(blob))
+                        if hit: quota_hits.append(hit)
+                except Exception:
+                    pass
+            else:
+                try:
+                    for er in con.execute(
+                            "select error_type, error_message from model_usage where session_id=? "
+                            "order by started_at desc limit 3").fetchall():
+                        blob = f"{er[0] or ''} {er[1] or ''}".strip()
+                        if not blob: continue
+                        hit = _db_error_hit(blob, _err_hash(blob))
+                        if hit: quota_hits.append(hit)
+                except Exception:
+                    pass
             if pending:
                 state, ev = "waiting", "pending question tool part"
             elif d.get("time_busy") and not d.get("time_idle"):
@@ -329,7 +433,7 @@ def db_sessions(agent, db_path, v2):
                                         "cacheWrite": d.get("tokens_cache_write") or 0,
                                         "total": (d.get("tokens_input") or 0) + (d.get("tokens_output") or 0),
                                         "costUsd": d.get("cost")},
-                             "lastTool": last_tool, "pending": pending,
+                             "lastTool": last_tool, "pending": pending, "quotaHits": quota_hits[-5:],
                              "jump": jump(agent, sid, d.get("directory")), "sourceFile": str(db_path)})
         return sessions, f"{table} rows={len(sessions)}"
     except Exception as e:
@@ -364,7 +468,121 @@ CAPABILITIES = {
     "zcode": {"permission": True, "question": True, "plan": False, "writeback": "hook PermissionRequest(嵌套 hooks.events 布局); ExitPlanMode unanswerable", "installed": "未装(现有 hook 是 Orca 的 zcode-hook.sh)"},
 }
 
-def quota_block(rate):
+# ---------- 额度溢出实时台账 (2026-12-17 工部, 机制借鉴 scherff transcript tail→即时出卡;
+# 不搬代码不引依赖): collector 本轮扫到的命中与既有台账按 id 去重合并, 新命中才告警;
+# 落 quota-hit-live.json (控制台/rollover 消费) + usage-limit-hits.jsonl (追加账). ----------
+HITS_OUT = DATA / "quota-hit-live.json"
+HITS_LEDGER = DATA / "usage-limit-hits.jsonl"
+HITS_CAP = 200
+CARD_TTL_MS = 48 * 3600_000  # 告警卡出屏 48h, 之后只留台账不刷屏 waitingForYou
+LISTEN_STATS = {"polledFiles": 0, "earlyScans": 0}  # 快侦听计数, main 循环维护
+
+def gather_detections(sessions):
+    """把 session 行的 quotaHits 摊平成检测列表 (id=agent:sid:错误uuid, 跨轮去重键)。"""
+    det = []
+    for s in sessions:
+        for h in s.get("quotaHits") or []:
+            det.append({**h, "id": f'{s["agent"]}:{s["sessionId"]}:{h["uuid"]}',
+                        "agent": s["agent"], "sessionId": s["sessionId"],
+                        "title": s.get("title"), "cwd": s.get("cwd"),
+                        "model": s.get("model"), "sourceFile": s.get("sourceFile")})
+    return det
+
+def _err_ts_ms(ts):
+    if isinstance(ts, (int, float)): return int(ts)
+    if isinstance(ts, str): return timestamp_ms(ts)
+    return 0
+
+def update_hits(prior, detections, now_ms, botquota=None):
+    """与既有台账合并: 同 id 只更新 lastSeen/seenCount (不重复告警), 新 id 进台账。
+    席位按 cwd 解析 (bots_map); 认不出明标 unmatched, 额度数据缺失明标需人工, 不编。"""
+    hits = {}
+    for h in (prior or {}).get("hits") or []:
+        if isinstance(h, dict) and h.get("id"):
+            hits[h["id"]] = h
+    new = []
+    seat_map = bots_map.load_seat_map() if bots_map else {}
+    for d in detections:
+        seat, seat_dir = (None, None)
+        if bots_map and d.get("cwd"):
+            seat, seat_dir = bots_map.seat_for_cwd(d["cwd"], seat_map)
+        cur = hits.get(d["id"])
+        if cur:
+            cur["lastSeenAtMs"] = now_ms
+            cur["lastSeenAt"] = iso(now_ms)
+            cur["seenCount"] = (cur.get("seenCount") or 1) + 1
+            continue
+        row = {"id": d["id"], "agent": d["agent"], "sessionId": d["sessionId"],
+               "title": d.get("title"), "cwd": d.get("cwd"), "model": d.get("model"),
+               "errorKind": d["kind"], "errorText": d["text"],
+               "errorAt": (iso(_err_ts_ms(d.get("ts"))) if d.get("ts") else None),
+               "firstSeenAtMs": now_ms, "firstSeenAt": iso(now_ms),
+               "lastSeenAtMs": now_ms, "lastSeenAt": iso(now_ms), "seenCount": 1,
+               "sourceFile": d.get("sourceFile"),
+               "seat": seat, "seatSource": "cwd" if seat else "unmatched"}
+        if seat and bots_map:
+            row["switchHint"] = bots_map.switch_hint(botquota, seat)
+        hits[d["id"]] = row
+        new.append(row)
+    ordered = sorted(hits.values(), key=lambda h: -(h.get("lastSeenAtMs") or 0))[:HITS_CAP]
+    doc = {"schema": "console-quota-hit/v1", "generatedAt": iso(now_ms), "generatedAtMs": now_ms,
+           "counts": {"hits": len(ordered), "newThisScan": len(new),
+                      "byAgent": dict(Counter(h["agent"] for h in ordered))},
+           "watch": dict(LISTEN_STATS), "hits": ordered,
+           "note": "额度溢出实时台账: 转写本/DB 出现已知 usage-limit 错误形态即写, 不等 300s "
+                   "额度轮询; 认不出的形状宁可不判, 瞬时429限速不算耗尽; 同 id 跨轮去重不重复告警; "
+                   "换道与迁移由人定, 本文件只提示不执行。"}
+    return doc, new
+
+def hit_cards(doc, now_ms):
+    """溢出告警卡进 waitingForYou: 一条命中一张卡 (id 稳定, 控制台可折叠/隐藏)。"""
+    cards = []
+    for h in doc.get("hits") or []:
+        if now_ms - (h.get("lastSeenAtMs") or 0) > CARD_TTL_MS:
+            continue
+        hint = (h.get("switchHint") or {}).get("text") if h.get("switchHint") else None
+        seat = f"席位{h['seat']}" if h.get("seat") else "席位未定位(cwd不在BOT档案目录下)"
+        summary = (f"额度溢出(实时侦听): {h['agent']} 会话「{trunc(h.get('title'), 60)}」报 "
+                   f"{h.get('errorKind')}: {str(h.get('errorText') or '')[:80]}; {seat}; "
+                   + (hint or "换通道由 bot_quota 席位判定, 迁移用 rollover 提案"))
+        cards.append({
+            "id": f"quota-hit:{h['id']}", "kind": "usage-limit",
+            "agent": h["agent"], "sessionId": h["sessionId"],
+            "title": h.get("title"), "cwd": h.get("cwd"),
+            "summary": summary,
+            # 兼容前端消费形状: snapshot 卡带 text/questions/plan, rust translate 拼
+            # summary+title+text; 缺 questions 键会让渲染 .map 直接崩, 必须给空数组。
+            "text": summary, "questions": [], "plan": None, "partial": False,
+            "jumpCommand": "", "toolName": None, "detail": str(h.get("sourceFile") or ""),
+            "createdAt": h.get("firstSeenAt"), "answerable": False,
+            "answerHow": ("席位换绑已由 bot_quota 判定; 活会话迁移跑 backend/orca/rollover.py --cycle "
+                          "生成提案 → 人 approve → execute 注入目标BOT档案; 切换动作始终由人执行"),
+            "evidence": "transcript/DB 额度溢出错误形态命中(非额度轮询推测)"})
+    return cards
+
+def load_json_file(p, default=None):
+    try:
+        d = json.loads(Path(p).read_text(encoding="utf-8"))
+        return d if isinstance(d, (dict, list)) else default
+    except Exception:
+        return default
+
+def publish_hits(doc, new_hits):
+    tmp = HITS_OUT.with_name(HITS_OUT.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, HITS_OUT)
+    if new_hits:
+        try:
+            with open(HITS_LEDGER, "a", encoding="utf-8") as f:
+                for h in new_hits:
+                    f.write(json.dumps({"event": "usage-limit-hit", **h}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass  # 台账落不下不影响实时态主链, 下轮仍会重报新命中
+
+def load_botquota():
+    return load_json_file(Path(os.environ.get("BOT_QUOTA_LIVE", DATA / "bot-quota-live.json")), {})
+
+def quota_block(rate, hits_doc=None):
     """sessions-live quota 节: codex 速率 + hud 额度摘要 + BOT 席位额度接线.
     bot-quota-live.json 由 ../hud/bot_quota.py 产出; 本收集器只引用嵌入(控制台经
     SSE sessions 通道即可读到席位替换与告警), 不重跑不重判. 读不到/坏件就不嵌, 不编数."""
@@ -383,6 +601,20 @@ def quota_block(rate):
             quota["botQuota"] = {"checkedAt": b.get("checkedAt"), "stale": b.get("stale"),
                                  "seats": b.get("seats"), "alerts": b.get("alerts"),
                                  "note": "BOT席位额度接线源(bot_quota.py 产出), 本收集器只引用不重判"}
+        except Exception: pass
+    if hits_doc:
+        quota["usageLimitHits"] = {"generatedAt": hits_doc.get("generatedAt"),
+                                   "counts": hits_doc.get("counts"),
+                                   "recent": (hits_doc.get("hits") or [])[:20],
+                                   "watch": hits_doc.get("watch"),
+                                   "note": "溢出实时台账(本收集器产出), 换道由人定"}
+    rf = Path(os.environ.get("ROLLOVER_LIVE", DATA / "rollover-live.json"))
+    if rf.exists():
+        try:
+            r = json.loads(rf.read_text())
+            quota["rollover"] = {"updatedAt": r.get("updatedAt"), "counts": r.get("counts"),
+                                 "proposals": (r.get("proposals") or [])[:20],
+                                 "note": "会话迁移提案账(rollover.py 产出), 提案自动、批准与执行由人"}
         except Exception: pass
     return quota
 
@@ -441,7 +673,12 @@ def collect(max_age_h=168):
         s = by_key.get((c.get("agent"), c.get("sessionId")))
         waiting.append({**c, "title": s["title"] if s else None, "jump": s["jump"] if s else jump(c.get("agent"), c.get("sessionId"), c.get("cwd"))})
         if s: s["state"], s["stateEvidence"] = "waiting", "hook pending request"
-    quota = quota_block(rate)
+    # 溢出实时侦听: 命中→去重台账→告警卡(不等 300s 额度轮询)
+    hits_doc, new_hits = update_hits(load_json_file(HITS_OUT, {}),
+                                     gather_detections(sessions), NOW(), botquota=load_botquota())
+    publish_hits(hits_doc, new_hits)
+    waiting += hit_cards(hits_doc, NOW())
+    quota = quota_block(rate, hits_doc)
     by_agent = Counter(s["agent"] for s in sessions)
     return {"schema": "console-sessions-live/v1", "generatedAt": iso(NOW()), "generatedAtMs": NOW(),
             "sources": sources, "capabilities": CAPABILITIES,
@@ -449,12 +686,40 @@ def collect(max_age_h=168):
             "hookEventsRecent": events[-20:],
             "counts": {"sessions": len(sessions), "waiting": len(waiting),
                        "running": sum(1 for s in sessions if s["state"] == "running"),
+                       "quotaHits": (hits_doc.get("counts") or {}).get("hits", 0),
                        "byAgent": {a: by_agent[a] for a in sources}}}
+
+def tails_snapshot(data):
+    """本轮读过的会话转写本指纹 (path, mtime_ns, size), 供快侦听比对。"""
+    out = []
+    for s in data.get("sessions") or []:
+        p = s.get("sourceFile") or ""
+        if not p.endswith(".jsonl"):
+            continue
+        try:
+            st = os.stat(p)
+            out.append((p, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue  # 轮转/删掉的下一轮重扫自然剔除
+    return out
+
+def tails_changed(snaps):
+    """任一被盯转写本变了即 True (文件消失不算, 下轮全扫兜底)。"""
+    for p, mt, sz in snaps:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if st.st_mtime_ns != mt or st.st_size != sz:
+            return True
+    return False
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(DATA / "sessions-live.json"))
     ap.add_argument("--watch", type=float, default=0, help="轮询间隔秒, 0=单次")
+    ap.add_argument("--listen", type=float, default=float(os.environ.get("CONSOLE_LISTEN_SEC", 2)),
+                    help="常驻期转写本快侦听步长秒")
     ap.add_argument("--max-age-hours", type=float, default=168)
     a = ap.parse_args()
     while True:
@@ -463,11 +728,26 @@ def main():
         tmp = a.out + ".tmp"
         Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1))
         os.replace(tmp, a.out)
+        qh = data["quota"].get("usageLimitHits") or {}
         print(f"{data['generatedAt']} sessions={data['counts']['sessions']} waiting={data['counts']['waiting']} "
               f"running={data['counts']['running']} byAgent={data['counts']['byAgent']} "
+              f"quotaHits={data['counts']['quotaHits']}(+{qh.get('newThisScan', 0) if qh else 0}新) "
               f"collectSec={round(time.time()-t0,2)} out={a.out}", flush=True)
+        if qh.get("newThisScan"):
+            for h in (qh.get("recent") or [])[:qh.get("newThisScan")]:
+                print(f"QUOTA-HIT {h['id']} {h['errorKind']} seat={h.get('seat') or '未定位'} "
+                      f"{h['errorText'][:80]}", flush=True)
         if not a.watch: break
-        time.sleep(a.watch)
+        # 快侦听: watch 间隔内盯已见转写本, 一落盘立即提前全扫, 溢出不等下一轮
+        snaps = tails_snapshot(data)
+        LISTEN_STATS["polledFiles"] = len(snaps)
+        deadline = time.monotonic() + a.watch
+        while time.monotonic() < deadline:
+            time.sleep(min(max(a.listen, 0.2), max(0.2, deadline - time.monotonic())))
+            if tails_changed(snaps):
+                LISTEN_STATS["earlyScans"] += 1
+                print(f"{iso(NOW())} 转写本变化提前扫描 (earlyScans={LISTEN_STATS['earlyScans']})", flush=True)
+                break
 
 if __name__ == "__main__":
     main()
