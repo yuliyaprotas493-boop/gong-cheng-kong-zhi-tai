@@ -141,6 +141,11 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action == "worktree":
+        if set(body) != {"action", "id", "delivery", "operation"}:
+            raise ValueError("invalid worktree request")
+        import engineering_worktree
+        return engineering_worktree.manage(path, gid, body["delivery"], body["operation"])
     def invoke(command):
         return mobile.execute(path, gid, row["authorizationDigest"], command, owner=True)
     if action == "command":

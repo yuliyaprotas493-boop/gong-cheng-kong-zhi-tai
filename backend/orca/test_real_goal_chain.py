@@ -126,6 +126,117 @@ class RealChainTests(unittest.TestCase):
         self.assertEqual(gw.cycle(path)["state"], "action_processed")
         proof = self.task("a")["engineeringDelivery"]
         self.assertTrue(proof["patchApplyVerified"])
+        import engineering_worktree as ewt
+        import goal_web
+        request = {"action": "worktree", "id": self.id,
+                   "delivery": proof["deliveryId"], "operation": "create"}
+        isolated = goal_web.dispatch(path, None, request)
+        self.assertTrue(isolated["candidateIntact"])
+        self.assertEqual(ewt.manage(path, self.id, proof["deliveryId"], "create"), isolated)
+        self.assertTrue(goal_web.dispatch(path, None, {**request, "operation": "list"})["candidateIntact"])
+        with self.assertRaises(ValueError):
+            goal_web.dispatch(path, None, {**request, "unexpected": True})
+        extra = Path(isolated["path"]) / "unexpected.txt"
+        extra.write_text("preserve me")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        self.assertEqual(extra.read_text(), "preserve me")
+        extra.unlink()
+        empty_dir = Path(isolated["path"]) / "unexpected-empty"
+        empty_dir.mkdir()
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        empty_dir.rmdir()
+        from unittest.mock import patch
+        original_bare = ewt._bare
+        def interrupt_ref_update(cwd, git_dir, objects, *args, **kwargs):
+            if args[:1] == ("update-ref",):
+                raise RuntimeError("simulated interruption after durable cleanup phase")
+            return original_bare(cwd, git_dir, objects, *args, **kwargs)
+        with patch.object(ewt, "_bare", side_effect=interrupt_ref_update):
+            with self.assertRaises(RuntimeError):
+                ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        interrupted = ewt.manage(path, self.id, proof["deliveryId"], "list")
+        self.assertEqual(interrupted["phase"], "cleanup")
+        self.assertTrue(interrupted["candidateIntact"])
+        def interrupt_after_git_remove(cwd, git_dir, objects, *args, **kwargs):
+            result = original_bare(cwd, git_dir, objects, *args, **kwargs)
+            if args[:2] == ("worktree", "remove"):
+                raise RuntimeError("simulated interruption after safe Git removal")
+            return result
+        with patch.object(ewt, "_bare", side_effect=interrupt_after_git_remove):
+            with self.assertRaises(RuntimeError):
+                ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        removed_state = ewt.manage(path, self.id, proof["deliveryId"], "list")
+        self.assertIn("待完成私有记录回收", removed_state["state"])
+        self.assertTrue(removed_state["canRemove"])
+        record_path = Path(removed_state["path"]).parent / "record.json"
+        record_bytes = record_path.read_bytes()
+        record_path.write_bytes(record_bytes + b" ")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["canRemove"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        record_path.write_bytes(record_bytes)
+        removed = ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        self.assertTrue(removed["removed"])
+        self.assertFalse(Path(isolated["path"]).exists())
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["exists"])
+        isolated = ewt.manage(path, self.id, proof["deliveryId"], "create")
+        container = Path(isolated["path"]).parent
+        bare = container / "repo.git"
+        for filename in ("config", "HEAD", "refs/heads/" + isolated["branch"].replace("/", "/")):
+            target = bare / filename
+            original = target.read_bytes()
+            target.write_bytes(b"tampered\n")
+            self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"], filename)
+            with self.assertRaises(ValueError):
+                ewt.manage(path, self.id, proof["deliveryId"], "remove")
+            target.write_bytes(original)
+        unexpected_ref = bare / "refs" / "unexpected-entry"
+        unexpected_ref.write_text("preserve")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        unexpected_ref.unlink()
+        unexpected_object = bare / "objects" / "zz" / "unexpected-entry"
+        unexpected_object.parent.mkdir(exist_ok=True)
+        unexpected_object.write_text("preserve")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        unexpected_object.unlink()
+        unexpected_object.parent.rmdir()
+        registration = next((bare / "worktrees").iterdir())
+        moved = registration.with_name(registration.name + ".held")
+        registration.rename(moved)
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        moved.rename(registration)
+        subprocess.run(["git", "-C", isolated["path"], "update-index", "--assume-unchanged", "a.txt"], check=True)
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        subprocess.run(["git", "-C", isolated["path"], "update-index", "--no-assume-unchanged", "a.txt"], check=True)
+        candidate = Path(isolated["path"]) / "a.txt"
+        original = candidate.read_bytes()
+        candidate.write_bytes(b"unreviewed\n")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        candidate.write_bytes(original)
+        self.assertTrue(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        original_config = path.read_bytes()
+        changed_config = json.loads(original_config)
+        changed_config["goals"][0]["authorizationDigest"] = "0" * 64
+        path.write_text(json.dumps(changed_config))
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        self.assertTrue(Path(isolated["path"]).exists())
+        path.write_bytes(original_config)
+        self.assertTrue(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        self.assertTrue(ewt.manage(path, self.id, proof["deliveryId"], "remove")["removed"])
         with self.assertRaises(ValueError):
             phone("diff", False)
         self.assertIn("+new",phone("diff")["diff"])
@@ -173,6 +284,43 @@ class RealChainTests(unittest.TestCase):
         self.assertEqual(gw.cycle(path)["state"], "idle")
         self.assertTrue(gp.read_projection(path)["goals"][0]["steps"][0]["deliveryRecorded"])
         self.assertEqual(len(self.prompts()), 1)
+
+        # Git must reject even a file created after all pre-removal checks;
+        # no reset --hard or force-removal may discard it.
+        isolated = ewt.manage(path, self.id, proof["deliveryId"], "create")
+        raced_file = Path(isolated["path"]) / "arrived-at-removal.txt"
+        def write_at_remove(cwd, git_dir, objects, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                raced_file.write_text("keep this concurrent file")
+            return original_bare(cwd, git_dir, objects, *args, **kwargs)
+        with patch.object(ewt, "_bare", side_effect=write_at_remove):
+            with self.assertRaises(subprocess.CalledProcessError):
+                ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        self.assertEqual(raced_file.read_text(), "keep this concurrent file")
+        self.assertFalse(ewt.manage(path, self.id, proof["deliveryId"], "list")["candidateIntact"])
+        raced_file.unlink()
+        self.assertTrue(ewt.manage(path, self.id, proof["deliveryId"], "remove")["removed"])
+
+        # An interrupted creation is visible and never silently recreated or removed.
+        def interrupt_after_marker(cwd, *args, **kwargs):
+            container = Path(cwd)
+            self.assertTrue((container / "record.json").is_file())
+            self.assertFalse((container / "repo.git").exists())
+            raise RuntimeError("simulated process interruption after creating marker")
+        with patch.object(ewt, "_run", side_effect=interrupt_after_marker):
+            with self.assertRaises(RuntimeError):
+                ewt.manage(path, self.id, proof["deliveryId"], "create")
+        creating = ewt.manage(path, self.id, proof["deliveryId"], "list")
+        self.assertEqual(creating["phase"], "creating")
+        self.assertFalse(creating["candidateIntact"])
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
+        self.assertEqual(ewt.manage(path, self.id, proof["deliveryId"], "create")["phase"], "creating")
+        (Path(creating["path"]).parent / "record.json").unlink()
+        unknown = ewt.manage(path, self.id, proof["deliveryId"], "list")
+        self.assertEqual(unknown["phase"], "unknown")
+        with self.assertRaises(ValueError):
+            ewt.manage(path, self.id, proof["deliveryId"], "remove")
 
 
 if __name__ == "__main__":
