@@ -57,3 +57,23 @@ class SignedEvents(unittest.TestCase):
         for delta in (dict(commit_id="b"*40), dict(user=dict(id=20)), dict(path="other"), dict(line=None)):
             with self.assertRaises(ValueError):
                 self.signed(policy, dict(event, comment=dict(comment, **delta)))
+
+    def test_new_issue_trigger_is_repo_scoped_and_header_checked(self):
+        policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
+        issue = dict(id=73, number=12, title="Fix reports", body="Details")
+        event = dict(repository=dict(full_name="org/repo"), issue=issue, action="opened")
+        raw = json.dumps(event).encode()
+        secret = "test-webhook-secret"
+        signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret,
+                         signature=signature, event_name="issues")), event)
+        for bad_policy, bad_name, bad_event in (
+                (dict(policy, repository="other/repo"), "issues", event),
+                (policy, "issue_comment", event),
+                (policy, "issues", dict(event, action="edited")),
+                (policy, "issues", dict(event, issue=dict(issue, id=True)))):
+            bad_raw = json.dumps(bad_event).encode()
+            bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(bad_policy, bad_raw, secret=secret,
+                                   signature=bad_signature, event_name=bad_name)

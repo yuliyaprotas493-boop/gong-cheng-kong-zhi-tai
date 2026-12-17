@@ -6,8 +6,11 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 import secrets
+import stat
 import sys
+import threading
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,16 +18,45 @@ import mobile_goal as mobile
 import goal_planner
 import resource_config
 import goal_intake
+import github_issue_queue
 
 mr = mobile.runner.mr
 
 
 def plan_view(result):
     contract = result.get("contract", {})
+    reference = contract.get("authorizationRef", "")
+    source = "GitHub issue #" + reference.removeprefix("github-issue-") if reference.startswith("github-issue-") else None
     return dict(state=result["state"], digest=result.get("proposalDigest"),
                 revision=result.get("planRevision"), title=contract.get("objective"),
+                source=source,
                 steps=[dict(label=mr.org.SEATS[s["seat"]][0], text=s["instruction"],
                             dependencies=len(s["dependsOn"])) for s in contract.get("steps", [])])
+
+
+def load_github_issue_policy(path, config_path):
+    path = Path(path)
+    if not path.is_absolute() or path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_mode & 0o077:
+        raise ValueError("private regular webhook policy required")
+    policy = json.loads(path.read_text())
+    required = {"version", "source", "eventKind", "acceptNewIssues", "repository", "config", "channel", "authorization"}
+    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds"}
+            or type(policy["version"]) is not int or policy["version"] != 1
+            or policy["source"] != "github" or policy["eventKind"] != "issue"
+            or policy["acceptNewIssues"] is not True or "eventObjectId" in policy or "deliveryCommit" in policy
+            or not isinstance(policy["repository"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", policy["repository"])
+            or policy["config"] != str(Path(config_path).resolve())
+            or not isinstance(policy["channel"], str) or not policy["channel"]
+            or type(policy.get("proposalTtlSeconds", 3600)) is not int
+            or not 60 <= policy.get("proposalTtlSeconds", 3600) <= 604800):
+        raise ValueError("invalid GitHub issue policy")
+    config = mobile.wake.read_config(config_path)
+    mobile.ChannelTasks(config["db"]).get_channel(policy["channel"])
+    goal_intake.request(policy, "github", "policy validation", mobile.time.time())
+    if policy["authorization"]["expiresAt"] <= mobile.time.time():
+        raise ValueError("expired GitHub issue policy")
+    return policy
 
 
 def dispatch(path, policy, body, repository=None):
@@ -176,7 +208,46 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404,b"{}")
         self.reply(200,file.read_bytes(),mimetypes.guess_type(file)[0] or "application/octet-stream")
 
+    def github_issue(self):
+        policy = getattr(self.server, "github_issue_policy", None)
+        if policy is None:
+            return self.reply(404, b'{"error":"not_found"}')
+        if self.headers.get_content_type() != "application/json":
+            return self.reply(415, b'{"error":"event_not_accepted"}')
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.reply(400, b'{"error":"event_not_accepted"}')
+        if not 0 < n <= 65536:
+            return self.reply(413, b'{"error":"event_not_accepted"}')
+        try:
+            self.connection.settimeout(12)
+            raw = self.rfile.read(n)
+            if len(raw) != n:
+                raise ValueError
+            from issue_event import verify
+            secret = self.server.github_event_secret
+            signature = self.headers.get("X-Hub-Signature-256", "")
+            event_name = self.headers.get("X-GitHub-Event", "")
+            verify(policy, raw, secret=secret, signature=signature, event_name=event_name)
+        except Exception:
+            return self.reply(403, b'{"error":"event_not_accepted"}')
+        try:
+            state = github_issue_queue.enqueue(self.server.github_issue_queue, policy, raw,
+                                               signature, secret, event_name)
+        except OverflowError:
+            return self.reply(503, b'{"error":"event_queue_full"}')
+        except ValueError:
+            return self.reply(409, b'{"error":"event_conflict"}')
+        except Exception:
+            return self.reply(503, b'{"error":"event_unavailable"}')
+        if state == "failed":
+            return self.reply(503, b'{"error":"proposal_failed"}')
+        self.reply(202, b'{"accepted":true}')
+
     def do_POST(self):
+        if self.path == "/hooks/github/issues":
+            return self.github_issue()
         host = self.headers.get("Host","")
         if (self.path != "/api/goal-control" or host.split(":")[0] not in ("localhost","127.0.0.1")
                 or self.headers.get("Origin") != "http://" + host
@@ -199,10 +270,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("--intake",type=Path)
+    parser.add_argument("--github-issues",type=Path,help="private policy for signed issues.opened proposals")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()
     cfg = mobile.wake.read_config(args.config)
+    github_policy = load_github_issue_policy(args.github_issues, args.config.resolve()) if args.github_issues else None
+    event_secret = os.environ.get("CONSOLE_EVENT_SECRET", "")
+    if github_policy is not None and len(event_secret) < 32:
+        raise ValueError("CONSOLE_EVENT_SECRET must contain at least 32 characters")
     key = Path(cfg["dataDir"]) / ".goal-web-key"
     if not key.exists():
         with os.fdopen(os.open(key,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:
@@ -214,9 +290,22 @@ def main():
         server.repository = args.repository
         server.config = args.config.resolve()
         server.policy = args.intake.resolve() if args.intake else None
+        server.github_issue_policy = github_policy
+        server.github_event_secret = event_secret
+        server.github_issue_queue = Path(cfg["dataDir"]) / ".github-issue-inbox"
         server.dist = Path(__file__).resolve().parents[2]/"dist"
+        worker_stop = None
+        if github_policy is not None:
+            server.github_issue_queue = github_issue_queue.initialize(server.github_issue_queue)
+            worker_stop = threading.Event()
+            threading.Thread(target=github_issue_queue.serve,
+                args=(server.github_issue_queue, github_policy, event_secret, worker_stop), daemon=True).start()
         print(f"http://127.0.0.1:{server.server_port}  控制密钥文件 {key}",flush=True)
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        finally:
+            if worker_stop is not None:
+                worker_stop.set()
 
 
 if __name__ == "__main__":
