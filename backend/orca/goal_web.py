@@ -59,10 +59,14 @@ def load_github_issue_policy(path, config_path):
     return policy
 
 
-def dispatch(path, policy, body, repository=None):
+def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
     action = body["action"]
+    if action == "issue_queue_status":
+        if github_issue_queue_path is None:
+            return {"enabled": False}
+        return {"enabled": True, "counts": github_issue_queue.status(github_issue_queue_path)}
     if action == "list":
         store = mobile.ChannelTasks(db)
         goals = []
@@ -259,7 +263,10 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 300000:
                 raise ValueError
             self.connection.settimeout(12)
-            result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)), self.server.repository)
+            github_queue_path = (getattr(self.server, "github_issue_queue", None)
+                                 if getattr(self.server, "github_issue_policy", None) is not None else None)
+            result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)),
+                              self.server.repository, github_issue_queue_path=github_queue_path)
             payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception:
             return self.reply(409,b'{"error":"refresh_required"}')

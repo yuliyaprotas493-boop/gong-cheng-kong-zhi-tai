@@ -8,6 +8,7 @@ type Attachment={name:string;sha256:string;step:string}
 type Result={step:string;output:string;sha256:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
 type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
+type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
@@ -50,6 +51,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [original,setOriginal]=useState("")
   const [uploads,upload]=useState<Record<string,File>>({})
   const [memorySelection,setMemorySelection]=useState<Record<string,string>>({})
+  const [issueQueue,setIssueQueue]=useState<IssueQueueStatus>()
+  const [issueQueueError,setIssueQueueError]=useState("")
+  const [issueQueueLoading,setIssueQueueLoading]=useState(false)
   const [preview,setPreview]=useState<ArtifactPreview>()
   const key=useRef("")
   const pending=useRef(false)
@@ -86,6 +90,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     }
     if(tab==="终端")display(await command("terminal",goal))
   }
+  async function refreshIssueQueue(isCurrent:()=>boolean=()=>true){
+    setIssueQueueLoading(true);setIssueQueueError("")
+    try{
+      const status:IssueQueueStatus=await api("issue_queue_status",{id:undefined})
+      if(isCurrent())setIssueQueue(status)
+    }catch(e){if(isCurrent())setIssueQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+    finally{if(isCurrent())setIssueQueueLoading(false)}
+  }
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
@@ -98,6 +110,12 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const timer=setInterval(()=>{if(!document.hidden&&!pending.current)run(async()=>display(await command("terminal")))},3000)
     return ()=>clearInterval(timer)
   },[following,id])
+  useEffect(()=>{
+    if(view!=="新目标"||!index)return
+    let active=true
+    void refreshIssueQueue(()=>active)
+    return ()=>{active=false}
+  },[view,index])
   function change(tab:View,goal=id){
     clear();setView(tab);select(goal);run(()=>refresh(tab,goal))
   }
@@ -259,7 +277,23 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
               {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
         </section><p>近期成功不保证持续在线。固定席位负责交付，临时执行者不计入保底。</p></>}
-      {view==="新目标"&&<section>
+      {view==="新目标"&&<>
+        <section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">
+          <div className="gc-row"><h3 id="gc-issue-queue-title">GitHub Issue 队列</h3><button type="button" onClick={()=>void refreshIssueQueue()} disabled={issueQueueLoading} aria-label="刷新 GitHub Issue 队列状态">{issueQueueLoading?"正在刷新…":"刷新"}</button></div>
+          {issueQueueError&&<p role="alert">{issueQueueError}</p>}
+          {!issueQueueError&&issueQueueLoading&&!issueQueue&&<p role="status">正在读取队列状态…</p>}
+          {issueQueue?.enabled===false&&<p>本机 Issue 队列未启用。</p>}
+          {issueQueue?.enabled===true&&<>
+            <dl className="gc-issue-queue-counts" aria-label="队列状态计数">
+              <div><dt>待处理</dt><dd>{issueQueue.counts.pending}</dd></div>
+              <div><dt>处理中</dt><dd>{issueQueue.counts.processing}</dd></div>
+              <div><dt>已处理</dt><dd>{issueQueue.counts.processed}</dd></div>
+              <div><dt>失败</dt><dd>{issueQueue.counts.failed}</dd></div>
+            </dl>
+            {issueQueue.counts.failed>0&&<p>如需维护，维护者可在 GitHub Webhook Recent Deliveries 中对原始投递执行 Redeliver；处理仍会遵循验签与去重。</p>}
+          </>}
+        </section>
+        <section>
         <h3>待启用提案 · {existing?.length??"读取中"}</h3>
         {existing?.map(p=><details key={p.request}><summary>{p.title}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
           <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
@@ -303,7 +337,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             setPlan(await api("plan",{text:packet.current,memories:memorySelection}))
           })}>生成计划提案</button>
           {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
-        </>}</section>}
+        </>}</section></>}
     </fieldset>}
     {busy&&<p role="status">正在核对主机回执…</p>}
   </div>

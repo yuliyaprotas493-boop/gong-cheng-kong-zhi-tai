@@ -30,4 +30,9 @@
 .goal-controls .gc-file-drop{border:1px dashed var(--border);border-radius:12px;padding:8px 12px;margin:10px 0;background:var(--surface-alt)}
 .goal-controls .gc-file-drop p{margin:4px 0;font-size:13px}
 .goal-controls .gc-file-drop small{display:block;overflow-wrap:anywhere;color:var(--accent)}
+.goal-controls .gc-issue-queue h3{margin:0}
+.goal-controls .gc-issue-queue-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 4px}
+.goal-controls .gc-issue-queue-counts div{min-width:0;padding:10px 8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-alt);text-align:center}
+.goal-controls .gc-issue-queue-counts dt{color:var(--dim);font-size:13px}
+.goal-controls .gc-issue-queue-counts dd{margin:2px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
 .goal-controls h3:not(:first-child){margin-top:18px}

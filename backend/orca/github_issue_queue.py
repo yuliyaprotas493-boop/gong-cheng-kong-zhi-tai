@@ -40,6 +40,43 @@ def initialize(path):
     return _layout(path)[0]
 
 
+def status(path):
+    """Return only safe per-state counts; never read or expose event contents."""
+    root = Path(path)
+    if not root.is_absolute():
+        raise ValueError("absolute queue path required")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    root_fd = os.open(root, flags)
+    try:
+        if not stat.S_ISDIR(os.fstat(root_fd).st_mode) or os.fstat(root_fd).st_mode & 0o077:
+            raise ValueError("private queue directory required")
+        counts = {}
+        for name in ("pending", "processing", "processed", "failed"):
+            folder_fd = os.open(name, flags, dir_fd=root_fd)
+            try:
+                mode = os.fstat(folder_fd).st_mode
+                if not stat.S_ISDIR(mode) or mode & 0o077:
+                    raise ValueError("private queue subdirectory required")
+                count = 0
+                with os.scandir(folder_fd) as entries:
+                    for entry in entries:
+                        item = os.stat(entry.name, dir_fd=folder_fd, follow_symlinks=False)
+                        if not stat.S_ISREG(item.st_mode) or item.st_mode & 0o077:
+                            raise ValueError("private queue record required")
+                        if entry.name.startswith(".pending-"):
+                            continue
+                        key = entry.name[:-5] if entry.name.endswith(".json") else ""
+                        if (len(key) != 64 or any(c not in "0123456789abcdef" for c in key)):
+                            raise ValueError("invalid queue record name")
+                        count += 1
+                counts[name] = count
+            finally:
+                os.close(folder_fd)
+        return counts
+    finally:
+        os.close(root_fd)
+
+
 @contextmanager
 def _lock(root, name, nonblocking=False):
     path = root / name
