@@ -10,9 +10,10 @@ type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:stri
 type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
 type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
+type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
-  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
+  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
 type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
@@ -230,7 +231,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           }}>推进一轮</button>}
           {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
         </section>
-        <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p></details>)}</section>
+        <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
+          {s.reviewReceipt&&<div className="gc-review-receipt" aria-label="独立审查回执">
+            <p><strong>独立审查：{s.reviewReceipt.decision==="conditional"?"待满足条件":s.reviewReceipt.approved?"已通过":"未通过"}</strong> · {s.reviewReceipt.decision==="conditional"?"有条件结论":s.reviewReceipt.decision==="reject"?"拒绝":"通过"}</p>
+            <p>审查者：{seatName(s.reviewReceipt.reviewer)} · {s.reviewReceipt.method==="model"?"模型审查":"操作员审查"}</p>
+            <p><strong>审查依据</strong></p><p className="gc-review-text">{s.reviewReceipt.evidence||"（未提供文字依据）"}</p>
+            {s.reviewReceipt.evidenceTruncated&&<p role="status">显示的审查依据已截断。</p>}
+            <p><strong>条件与要求</strong></p>
+            {s.reviewReceipt.conditions.length?<ul>{s.reviewReceipt.conditions.map((condition,j)=><li key={j}>{condition}</li>)}</ul>:<p>未列出附加条件。</p>}
+            {s.reviewReceipt.conditionsTruncated&&<p role="status">显示的条件列表已截断，可能还有未显示要求。</p>}
+          </div>}
+        </details>)}</section>
         <section><details><summary>配对手机与通知</summary>
           <p>仅提交设备公钥。普通设备可查询、暂停和恢复。用户设备还可审批、查看成果、操作共享程序和验收。</p>
           <form onChange={()=>setEntry("")} onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);run(async()=>setEntry((await api("pair",{publicKey:form.get("pub"),owner:form.has("owner")})).entry))}}>

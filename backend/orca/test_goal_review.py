@@ -100,6 +100,73 @@ class GoalReviewTests(unittest.TestCase):
         self.assertEqual(self.task()["textExecution"]["status"],"review_rejected")
         self.assertEqual(self.task("b")["state"], "queued")
 
+    def test_owner_detail_exposes_current_approved_review_receipt(self):
+        self.tick(); self.tick()
+        import goal_web
+        import goal_wakeup
+        root = ChannelTasks(self.db).get_task(self.id)
+        config = self.root / "owner.json"
+        row = {"id": self.id, "authorizationDigest": goal_wakeup.authorization_digest(self.db, root),
+               "autoReview": True, "repairLimit": 0}
+        config.write_text(json.dumps({"version": 1, "db": str(self.db), "dataDir": str(self.root), "goals": [row]}))
+        detail = goal_web.dispatch(config, None, {"action": "detail", "id": self.id})
+        step = next(item for item in detail["steps"] if item["key"] == "a")
+        receipt = self.task()["textExecution"]["review"]
+        self.assertEqual(step["reviewReceipt"], {
+            "reviewer": "menxia.1", "approved": True, "decision": "approve", "method": "model",
+            "evidence": receipt["evidence"], "evidenceTruncated": False,
+            "conditions": [], "conditionsTruncated": False,
+            "outputDigest": receipt["outputDigest"]})
+
+    def test_owner_detail_exposes_conditional_review_conditions(self):
+        self.tick()
+        self.verdict = json.dumps({"decision":"conditional", "evidence":"proof is missing", "conditions":["supply proof"]})
+        self.tick()
+        import goal_web
+        import goal_wakeup
+        root = ChannelTasks(self.db).get_task(self.id)
+        config = self.root / "owner.json"
+        row = {"id": self.id, "authorizationDigest": goal_wakeup.authorization_digest(self.db, root),
+               "autoReview": True, "repairLimit": 0}
+        config.write_text(json.dumps({"version": 1, "db": str(self.db), "dataDir": str(self.root), "goals": [row]}))
+        detail = goal_web.dispatch(config, None, {"action": "detail", "id": self.id})
+        step = next(item for item in detail["steps"] if item["key"] == "a")
+        self.assertEqual(step["reviewReceipt"]["decision"], "conditional")
+        self.assertFalse(step["reviewReceipt"]["approved"])
+        self.assertEqual(step["reviewReceipt"]["evidence"], "proof is missing")
+        self.assertEqual(step["reviewReceipt"]["conditions"], ["supply proof"])
+
+    def test_operator_review_receipt_is_distinguished_from_model_review(self):
+        self.tick(auto_review=False)
+        task = self.task()
+        tt.review_task(self.db, self.root, task["id"], reviewer="menxia.1",
+                       output_digest=task["textExecution"]["outputDigest"], approved=True,
+                       evidence="Operator checked the required evidence.", expected_revision=task["revision"])
+        import goal_web
+        view = goal_web.review_receipt_view(self.task()["textExecution"])
+        self.assertEqual(view["method"], "operator")
+        self.assertEqual(view["reviewer"], "menxia.1")
+        self.assertEqual(view["evidence"], "Operator checked the required evidence.")
+
+    def test_review_receipt_projection_is_bounded_and_rejects_stale_digest(self):
+        import goal_web
+        execution = {"outputDigest": "a" * 64, "review": {
+            "reviewer": "menxia.1", "approved": False, "evidence": "x" * 5000,
+            "outputDigest": "a" * 64, "modelEvidence": {
+                "decision": "conditional", "conditions": ["condition"] * 25}}}
+        view = goal_web.review_receipt_view(execution)
+        self.assertEqual(len(view["evidence"]), 4000)
+        self.assertTrue(view["evidenceTruncated"])
+        self.assertEqual(len(view["conditions"]), 20)
+        self.assertTrue(view["conditionsTruncated"])
+        execution["review"]["reviewer"] = []
+        with self.assertRaises(ValueError):
+            goal_web.review_receipt_view(execution)
+        execution["review"]["reviewer"] = "menxia.1"
+        execution["outputDigest"] = "b" * 64
+        with self.assertRaises(ValueError):
+            goal_web.review_receipt_view(execution)
+
     def test_invalid_review_never_replays_and_manual_review_still_available(self):
         self.tick()
         self.verdict = '{"decision":"approve","decision":"reject","evidence":"x","conditions":[]}'
