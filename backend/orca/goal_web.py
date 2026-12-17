@@ -93,6 +93,13 @@ def review_receipt_view(execution):
             "outputDigest": record["outputDigest"]}
 
 
+def review_candidates(author_seat):
+    return [{"id": sid, "label": mr.org.SEATS[sid][0]}
+            for sid in mr.org.SEATS
+            if mr.org.permits(sid, "review", author_seat=author_seat)
+            or mr.org.permits(sid, "verify", author_seat=author_seat)]
+
+
 def load_github_issue_policy(path, config_path):
     path = Path(path)
     if not path.is_absolute() or path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_mode & 0o077:
@@ -587,6 +594,59 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action in ("review_artifact", "review_step"):
+        required = {"action", "id", "step", "revision", "digest"}
+        expected = required if action == "review_artifact" else required | {"reviewer", "decision", "evidence"}
+        if (set(body) != expected or not isinstance(body["step"], str)
+                or not 1 <= len(body["step"]) <= 64 or type(body["revision"]) is not int
+                or not isinstance(body["digest"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", body["digest"])):
+            raise ValueError("invalid step review request")
+        store = mobile.ChannelTasks(db)
+        root, goal, children = mobile.runner.load_goal(store, gid)
+        if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+            raise ValueError("goal authorization changed")
+        task = next((t for t in children if t["goalStep"]["key"] == body["step"]), None)
+        if task is None:
+            raise ValueError("unknown goal step")
+        run = task.get("textExecution") or {}
+        if (task["revision"] != body["revision"] or task["state"] not in ("queued", "waiting")
+                or run.get("status") != "review_required" or run.get("outputDigest") != body["digest"]):
+            raise ValueError("step review is stale or unavailable")
+
+        def review_guard():
+            current_config = mobile.wake.read_config(path)
+            if not mobile.wake.enrollment_matches(current_config, cfg, row):
+                return False
+            current_root = mobile.ChannelTasks(db).get_task(gid)
+            return mobile.wake.authorization_digest(db, current_root) == row["authorizationDigest"]
+
+        import task_text
+        if action == "review_artifact":
+            with mr.lock(task_text.task_lock(db, task["id"])):
+                if not review_guard():
+                    raise ValueError("goal authorization changed")
+                current = mobile.ChannelTasks(db).get_task(task["id"])
+                if (current["revision"] != body["revision"]
+                        or current.get("textExecution", {}).get("status") != "review_required"
+                        or current["textExecution"].get("outputDigest") != body["digest"]):
+                    raise ValueError("step review is stale or unavailable")
+                output = task_text.read_output(data, current)
+                if not review_guard():
+                    raise ValueError("goal authorization changed")
+            return {"goalId": gid, "step": body["step"], "revision": body["revision"],
+                    "digest": body["digest"], "output": output,
+                    "reviewers": review_candidates(current["owner"])}
+        evidence = body["evidence"]
+        if (body["decision"] not in ("approve", "reject") or not isinstance(body["reviewer"], str)
+                or not isinstance(evidence, str)
+                or not evidence.strip() or len(evidence.encode("utf-8")) > 16384
+                or body["reviewer"] not in {candidate["id"] for candidate in review_candidates(task["owner"])}):
+            raise ValueError("invalid manual review decision")
+        reviewed = task_text.review_task(db, data, task["id"], reviewer=body["reviewer"],
+            output_digest=body["digest"], approved=body["decision"] == "approve",
+            evidence=evidence, expected_revision=body["revision"], authorization_guard=review_guard)
+        return {"state": reviewed["textExecution"]["status"], "revision": reviewed["revision"]}
     if action == "worktree":
         if set(body) != {"action", "id", "delivery", "operation"}:
             raise ValueError("invalid worktree request")
@@ -614,6 +674,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
                               text=t["instruction"], state=mobile.runner.step_state(store,t),
                               repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
+                              reviewPending=execution.get("status") == "review_required",
+                              reviewRevision=t["revision"] if execution.get("status") == "review_required" else None,
+                              reviewDigest=execution.get("outputDigest") if execution.get("status") == "review_required" else None,
                               reviewReceipt=review_receipt_view(execution),
                               delivery=bool(t.get("engineeringDelivery")), deps=[i+1 for i,other in enumerate(children) if other["id"] in t["goalStep"]["dependencyIds"]]))
         return dict(**sync, steps=steps, title=contract["objective"], bounds=contract["boundaries"],

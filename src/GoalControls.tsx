@@ -25,8 +25,9 @@ type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;bran
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
-  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt}[]
+  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
+type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
 type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
   seats:{id:string;role:string;workspace:boolean;routes:{platform:string;model:string;status:string;minEffort:string;maxEffort:string}[]}[]}
@@ -96,6 +97,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [scheduleInterval,setScheduleInterval]=useState("3600")
   const [scheduleCount,setScheduleCount]=useState("1")
   const [preview,setPreview]=useState<ArtifactPreview>()
+  const [reviewArtifact,setReviewArtifact]=useState<ManualReviewArtifact>()
+  const [reviewerChoice,setReviewerChoice]=useState<Record<string,string>>({})
+  const [reviewEvidence,setReviewEvidence]=useState<Record<string,string>>({})
   const [worktree,setWorktree]=useState<Worktree>()
   const key=useRef("")
   const pending=useRef(false)
@@ -122,7 +126,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -135,6 +139,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(!goal)return
     const d:Detail=await api("detail",{},goal)
     show(d)
+    setReviewArtifact(current=>current&&current.goalId===goal&&d.steps.some(step=>step.key===current.step&&step.reviewPending&&step.reviewRevision===current.revision&&step.reviewDigest===current.digest)?current:undefined)
     if(tab==="成果"){
       const delivered=await command("results",goal)
       setResult(delivered)
@@ -142,6 +147,48 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       setFiles((await command("files",goal)).files)
     }
     if(tab==="终端")display(await command("terminal",goal))
+  }
+  function reviewArtifactFor(step:Detail["steps"][number]){
+    if(step.reviewRevision==null||!step.reviewDigest)return
+    const sameArtifact=reviewArtifact?.goalId===id&&reviewArtifact.step===step.key&&reviewArtifact.revision===step.reviewRevision&&reviewArtifact.digest===step.reviewDigest
+    setReviewArtifact(undefined)
+    if(!sameArtifact)setReviewEvidence(current=>({...current,[step.key]:""}))
+    run(async()=>{
+      try{
+        const artifact:ManualReviewArtifact=await api("review_artifact",{step:step.key,revision:step.reviewRevision,digest:step.reviewDigest})
+        if(artifact.goalId!==id||artifact.step!==step.key||artifact.revision!==step.reviewRevision||artifact.digest!==step.reviewDigest)throw Error("待审输出版本已变化；当前进度正在刷新，请重新查看。")
+        setReviewArtifact(artifact)
+        if(artifact.reviewers.length&&!artifact.reviewers.some(seat=>seat.id===reviewerChoice[step.key]))setReviewerChoice(current=>({...current,[step.key]:artifact.reviewers[0].id}))
+      }catch(e){
+        setReviewArtifact(undefined)
+        try{await refresh("进度")}catch{/* Preserve the refresh button if the current detail cannot reload. */}
+        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。")throw Error("待审步骤或授权可能已变化；当前输出已作废，进度已刷新，请重新查看。")
+        throw e
+      }
+    })
+  }
+  function submitManualReview(step:Detail["steps"][number],decision:"approve"|"reject"){
+    const artifact=reviewArtifact?.goalId===id&&reviewArtifact.step===step.key?reviewArtifact:undefined
+    const reviewer=reviewerChoice[step.key],evidence=reviewEvidence[step.key]||""
+    if(!artifact||!step.reviewPending||step.reviewRevision!==artifact.revision||step.reviewDigest!==artifact.digest){setReviewArtifact(undefined);fail("待审输出版本已变化，请重新查看当前输出。");return}
+    if(!reviewer||!artifact.reviewers.some(seat=>seat.id===reviewer)){fail("请选择可用的独立审查席位。");return}
+    if(!evidence.trim()||new TextEncoder().encode(evidence).length>16384){fail("审查依据不能为空，且不得超过 16 KiB UTF-8。");return}
+    const verdict=decision==="approve"?"通过":"拒绝"
+    if(!window.confirm(`确认记录「${verdict}」？这会写入人工审查回执；不会派发、推进或启动后续工作。`))return
+    run(async()=>{
+      try{
+        const result=await api("review_step",{step:step.key,revision:artifact.revision,digest:artifact.digest,reviewer,decision,evidence})
+        if(result.state!=="review_recorded"&&result.state!=="review_rejected")throw Error("审查结果待核对，请刷新当前进度。")
+        setReviewArtifact(undefined)
+        await refresh("进度")
+        say(decision==="approve"?"已记录人工通过回执，当前进度已刷新。":"已记录人工拒绝回执，当前进度已刷新。")
+      }catch(e){
+        setReviewArtifact(undefined)
+        try{await refresh("进度")}catch{/* Preserve a manual refresh path if the detail cannot reload. */}
+        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。"){fail("待审输出版本或授权可能已变化；当前输出已作废，请刷新进度后重新查看。");return}
+        throw e
+      }
+    })
   }
   async function refreshSchedules(){
     setScheduleError("")
@@ -405,6 +452,22 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
         </section>
         <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
+          {s.reviewPending&&<section className="gc-manual-review" aria-label={`待独立审查：${s.label}`}>
+            <h4>待人工独立审查</h4><p>仅在你请求时读取绑定当前版本的待审输出；记录回执不会派发或推进后续工作。</p>
+            <button type="button" onClick={()=>reviewArtifactFor(s)}>查看待审输出</button>
+          {reviewArtifact?.goalId===id&&reviewArtifact.step===s.key&&reviewArtifact.revision===s.reviewRevision&&reviewArtifact.digest===s.reviewDigest&&<>
+              <p>以下为当前绑定版本的完整输出，按纯文本显示。</p><pre>{reviewArtifact.output}</pre>
+              {!reviewArtifact.reviewers.length?<p role="status">当前没有可用的独立审查席位，请稍后刷新进度再查看。</p>:<>
+                <label>独立审查席位<select aria-label="选择独立审查席位" value={reviewerChoice[s.key]||""} onChange={e=>setReviewerChoice(current=>({...current,[s.key]:e.target.value}))}>
+                  {reviewArtifact.reviewers.map(seat=><option key={seat.id} value={seat.id}>{seat.label}</option>)}
+                </select></label>
+                <label>审查依据（必填，最多 16 KiB UTF-8）<textarea aria-label="审查依据" value={reviewEvidence[s.key]||""} onChange={e=>{const next=e.target.value;if(new TextEncoder().encode(next).length<=16384)setReviewEvidence(current=>({...current,[s.key]:next}))}} placeholder="说明核对依据"/></label>
+                <p>{new TextEncoder().encode(reviewEvidence[s.key]||"").length.toLocaleString("zh-CN")} / 16,384 字节</p>
+                <button className="primary" disabled={!reviewEvidence[s.key]?.trim()} onClick={()=>submitManualReview(s,"approve")}>记录通过</button>
+                <button disabled={!reviewEvidence[s.key]?.trim()} onClick={()=>submitManualReview(s,"reject")}>记录拒绝</button>
+              </>}
+            </>}
+          </section>}
           {s.reviewReceipt&&<div className="gc-review-receipt" aria-label="独立审查回执">
             <p><strong>独立审查：{s.reviewReceipt.decision==="conditional"?"待满足条件":s.reviewReceipt.approved?"已通过":"未通过"}</strong> · {s.reviewReceipt.decision==="conditional"?"有条件结论":s.reviewReceipt.decision==="reject"?"拒绝":"通过"}</p>
             <p>审查者：{seatName(s.reviewReceipt.reviewer)} · {s.reviewReceipt.method==="model"?"模型审查":"操作员审查"}</p>

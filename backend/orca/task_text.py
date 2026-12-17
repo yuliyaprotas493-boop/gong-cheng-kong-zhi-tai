@@ -139,14 +139,19 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         return apply_receipt(db, task, receipt)
 
 
-def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision):
+def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision,
+                authorization_guard=None):
     with mr.lock(task_lock(db, task_id)):
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("goal enrollment changed")
         store = ChannelTasks(db)
         task = store.get_task(task_id)
         author = task.get("textExecution", {}).get("seat")
         if not any(mr.org.permits(reviewer, a, author_seat=author) for a in ("review", "verify")):
             raise BlockedError("reviewer is not an independent review seat")
         read_output(root, task)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("goal enrollment changed")
         return store.record_text_review(task_id, reviewer=reviewer, output_digest=output_digest,
             approved=approved, evidence=evidence, expected_revision=expected_revision)
 

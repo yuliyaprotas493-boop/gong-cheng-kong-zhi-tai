@@ -42,5 +42,8 @@
 .goal-controls .gc-review-receipt{min-width:0;border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:10px 0;overflow-wrap:anywhere}
 .goal-controls .gc-review-receipt ul{padding-left:22px;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere}
 .goal-controls .gc-review-receipt li{margin:6px 0}
+.goal-controls .gc-manual-review{min-width:0;border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:10px 0;overflow-wrap:anywhere}
+.goal-controls .gc-manual-review h4{margin:8px 0;color:var(--text)}
+.goal-controls .gc-manual-review textarea{min-height:100px;resize:vertical}
 .goal-controls .gc-review-receipt .gc-review-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .goal-controls h3:not(:first-child){margin-top:18px}
