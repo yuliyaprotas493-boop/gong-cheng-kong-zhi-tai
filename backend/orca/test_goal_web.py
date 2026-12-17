@@ -479,6 +479,37 @@ class Plans(unittest.TestCase):
                             and "Current body:\nNew details." in text for text in update_texts))
         self.assertTrue(any("Previous body:\nNew details." in text
                             and "Current body:\nLatest details." in text for text in update_texts))
+        status_issue=dict(second,state="closed",
+                          updated_at=datetime.fromtimestamp(now+2,timezone.utc).isoformat(),
+                          html_url="https://github.com/org/repo/issues/12")
+        status_event=dict(repository=dict(full_name="org/repo"),action="closed",issue=status_issue)
+        status_raw=json.dumps(status_event,separators=(",",":")).encode()
+        status_signature="sha256="+hmac.new(secret.encode(),status_raw,hashlib.sha256).hexdigest()
+        self.assertEqual(send(status_raw,status_signature),(202,{"accepted":True}))
+        clients_before=len(self.clients)
+        with patch.object(web.goal_intake,"process",side_effect=AssertionError("status must not plan")) as planner_call:
+            self.assertTrue(web.github_issue_queue.process_one(queue,checked,secret,now=now+3))
+            planner_call.assert_not_called()
+        self.assertEqual(len(self.clients),clients_before)
+        status_inbox=web.dispatch(config,None,{"action":"intake_inbox"},github_issue_queue_path=queue)
+        status_item=next(item for item in status_inbox["items"] if item["kind"]=="issue_status")
+        latest_update_item=max(inbox["items"],key=lambda item:item["receivedAt"])
+        self.assertEqual(status_item["relatedProposalRequest"],latest_update_item["proposalRequest"])
+        self.assertNotIn("sourceIssueId",status_item)
+        other_issue=dict(status_issue,id=74,number=13,
+                         updated_at=datetime.fromtimestamp(now+3,timezone.utc).isoformat(),
+                         html_url="https://github.com/org/repo/issues/13")
+        other_event=dict(repository=dict(full_name="org/repo"),action="closed",issue=other_issue)
+        other_raw=json.dumps(other_event,separators=(",",":")).encode()
+        other_signature="sha256="+hmac.new(secret.encode(),other_raw,hashlib.sha256).hexdigest()
+        self.assertEqual(send(other_raw,other_signature),(202,{"accepted":True}))
+        with patch.object(web.goal_intake,"process",side_effect=AssertionError("status must not plan")) as planner_call:
+            self.assertTrue(web.github_issue_queue.process_one(queue,checked,secret,now=now+4))
+            planner_call.assert_not_called()
+        other_inbox=web.dispatch(config,None,{"action":"intake_inbox"},github_issue_queue_path=queue)
+        other_status_item=next(item for item in other_inbox["items"]
+                                if item["kind"]=="issue_status" and item["reference"]=="#13")
+        self.assertNotIn("relatedProposalRequest",other_status_item)
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):

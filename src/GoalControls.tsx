@@ -482,7 +482,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
           <div className="gc-row"><h3 id="gc-intake-inbox-title">外部工单收件箱 · {intakeInbox?.items.length??"读取中"}</h3>
             <button type="button" onClick={()=>void refreshIntakeInbox()} disabled={intakeInboxLoading} aria-label="刷新外部工单收件箱">{intakeInboxLoading?"正在刷新…":"刷新"}</button></div>
-          <p>汇总本机 GitHub Issue、Issue 状态变更、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，来源链接须通过固定 HTTPS 主机与路径校验，不返回 webhook 正文或签名。GitHub/Linear 状态仅表示收到并验签的事件，不轮询外部状态，也不保证是当前状态；不会自动更改本机目标阶段。队列处理只生成待审提案，不自动启用或派工；已手动启用且授权匹配的本机目标可显示阶段并跳转查看。</p>
+          <p>汇总本机 GitHub Issue、Issue 状态变更、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，来源链接须通过固定 HTTPS 主机与路径校验，不返回 webhook 正文或签名。GitHub/Linear 状态仅表示收到并验签的事件，不轮询外部状态，也不保证是当前状态；关联提案仅为只读查看，不代表外部状态同步，也不会自动更改本机目标阶段。队列处理只生成待审提案，不自动启用或派工；已手动启用且授权匹配的本机目标可显示阶段并跳转查看。</p>
           {intakeInboxError&&<p role="alert">{intakeInboxError}</p>}
           {!intakeInboxError&&intakeInboxLoading&&!intakeInbox&&<p role="status">正在读取外部工单…</p>}
           {intakeInbox?.enabled===false&&<p>本机尚未启用外部工单队列。</p>}
@@ -503,7 +503,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small>
                 {item.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[item.ticketStatus]||"未知"}</p>}
                 {item.kind==="linear_issue_status"&&item.workflowStatus&&<p>Linear 工作流状态：{item.workflowStatus}</p>}
-                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
+                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看同一 GitHub Issue 最近已处理的提案（若仍在记录窗口内；只读关联，不代表外部状态同步或自动更改本机阶段）":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
                 {linkedGoal&&<p>本机目标阶段：{phaseLabel[linkedGoal.phase]} · <button type="button" onClick={()=>change("进度",linkedGoal.id)}>查看目标进度</button></p>}
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}

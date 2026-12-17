@@ -326,12 +326,13 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 else:
                     items.extend(github_issue_queue.recent(queue_path, queue_name, source))
         items.sort(key=lambda item: (item["receivedAt"] or 0, item["queue"], item["id"]), reverse=True)
-        issue_proposals = {
-            item["sourceIssueId"]: item["proposalRequest"]
-            for item in items if item.get("kind") == "issue"
-            and type(item.get("sourceIssueId")) is int
-            and isinstance(item.get("proposalRequest"), str)
-        }
+        issue_proposals = {}
+        for item in items:
+            if (item.get("kind") in ("issue", "issue_update")
+                    and type(item.get("sourceIssueId")) is int
+                    and isinstance(item.get("proposalRequest"), str)):
+                # Items are newest-first, so retain the latest processed proposal per GitHub Issue.
+                issue_proposals.setdefault(item["sourceIssueId"], item["proposalRequest"])
         linear_issue_proposals = {}
         for item in items:
             if (item.get("kind") in ("linear_issue", "linear_issue_update")
