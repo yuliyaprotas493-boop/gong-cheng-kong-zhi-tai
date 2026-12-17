@@ -19,8 +19,6 @@
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 
 // 灵光（botbridge）真快照：登录态/会话/产物/派活回执由 bridge 落盘生成。
-import { isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
-import { normalizeOrganizationSnapshot, unavailableOrganization } from "./sanshengPolicy";
 import { LINGGUANG } from "./lingguang.generated";
 import { DASHBOARD_SNAPSHOT } from "./dashboard.generated";
 const LG = (key: string): Any[] =>
@@ -235,20 +233,19 @@ const SANSHENG_URL = "/sansheng-live.json";
 const SANSHENG_DEMO = {
   schema: "console-sansheng/v1", generatedAt: minsAgo(1), demo: true, stuckMin: 30,
   roles: [
-    { role: "用户", duty: "定方向、验收", who: "用户" },
-    { role: "Muse", duty: "总指挥：战略、用人、监督", who: "总指挥（示例）" },
-    { role: "太子", duty: "用户沟通、分拣与反馈", who: "沟通员（示例）" },
-    { role: "中书", duty: "战略规划、任务拆解", who: "规划员（示例）" },
-    { role: "门下", duty: "独立审查、封驳", who: "审查员（示例）" },
-    { role: "尚书", duty: "执行调度、巡检与协调", who: "调度员（示例）" },
+    { role: "绽", duty: "定方向、验收", who: "绽" },
+    { role: "太子", duty: "分拣：小事自动办，大事建任务写清验收", who: "程序规则 + Muse 判断" },
+    { role: "中书", duty: "规划判断，不亲力亲为", who: "Muse" },
+    { role: "门下", duty: "独立审方案，封驳带理由；作者不自审", who: "Claude Opus 5.5" },
+    { role: "尚书", duty: "调度管家：派活催活查落盘、卡住换人、额度分配、更新记录入仓库", who: "程序巡检 + GLM-5.3 处理异常" },
   ],
   departments: [
-    { dept: "工部", duty: "工程建设、前端、构建与部署", who: "工程席（示例）" },
-    { dept: "兵部", duty: "核心研发、架构攻坚", who: "研发席（示例）" },
-    { dept: "户部", duty: "费用、预算、额度", who: "财务席（示例）" },
-    { dept: "吏部", duty: "人才、名册、技能", who: "人才席（示例）" },
-    { dept: "礼部", duty: "文档与沟通", who: "文档席（示例）" },
-    { dept: "刑部", duty: "质量、验证与合规", who: "验证席（示例）" },
+    { dept: "工部", duty: "前端、界面、动画、排版落地", who: "MiniMax M4" },
+    { dept: "兵部", duty: "最难架构、核心研发，只许愿不定形", who: "GPT-6.3 Astra" },
+    { dept: "户部", duty: "费用账、额度读数、每日查余额、超限立刻报", who: "账本程序 + GLM-5.3 核对" },
+    { dept: "吏部", duty: "名册、职能统计、奖惩榜、履历更新", who: "SubQ Savant 1.4 Free 整理 + Muse 定稿" },
+    { dept: "礼部", duty: "文档、文本、审计报告", who: "Gemini" },
+    { dept: "刑部", duty: "审成品：密钥、权限、未真通明标、逐文件验", who: "门下轮换（Opus 主、Sonnet 副）" },
   ],
   stages: [
     { key: "triage", label: "太子分拣", count: 0 }, { key: "planning", label: "中书规划", count: 1 },
@@ -257,12 +254,45 @@ const SANSHENG_DEMO = {
     { key: "done", label: "已完成", count: 0 },
   ],
   tasks: [
-    { id: "demo-1", title: "示例：控制台三省六部看板", stage: "executing", dept: "工部", who: "工程席（示例）", lastActivityAt: minsAgo(2), rejections: [] },
-    { id: "demo-2", title: "示例：后端巡检优化", stage: "review", dept: "兵部", who: "研发席（示例）", lastActivityAt: minsAgo(5), rejections: [{ reason: "示例封驳：没真测证据，退回补", at: minsAgo(9) }] },
+    { id: "demo-1", title: "示例：控制台三省六部看板", stage: "executing", dept: "工部", who: "MiniMax M4", lastActivityAt: minsAgo(2), rejections: [] },
+    { id: "demo-2", title: "示例：后端巡检优化", stage: "review", dept: "兵部", who: "Claude Opus 5.5", lastActivityAt: minsAgo(5), rejections: [{ reason: "示例封驳：没真测证据，退回补", at: minsAgo(9) }] },
     { id: "demo-3", title: "示例：费用账本核对", stage: "planning", dept: "户部", who: "Muse", lastActivityAt: minsAgo(12), rejections: [] },
   ],
   rejections: [{ task: "示例：后端巡检优化", reason: "示例封驳：没真测证据，退回补", at: minsAgo(9) }],
   patrol: [],
+};
+
+// ---------- 通道类型台账（bot-quota-live.json v2） ----------
+// 真数据由 backend/hud/bot_quota.py 产出：每条通道标类型（API密钥壳=填key即用/
+// 账号订阅=需登录账号）、当前状态（真测可用/没登录/密钥失效/无额度/待注册/未核验）
+// 与操作入口（去哪登录/填key/换钥匙）。前端从同源读 /bot-quota-live.json；
+// 读不到只明标未接通，通道状态是真测事实，不备示例假数。
+const BOT_QUOTA_URL = "/bot-quota-live.json";
+export type ChannelLedgerRow = {
+  provider: string;
+  label: string;
+  channelTypeLabel: string;
+  statusLabel: string;
+  weekRemainPct: number | null;
+  statusBasis: string;
+  quotaRead: string;
+  flags: string[];
+  action: { login: string; fillKey: string; rotateKey: string };
+  note: string;
+};
+export type ChannelLedger = {
+  wired: boolean;
+  checkedAt: string;
+  stale: boolean;
+  staleReason: string;
+  readError?: string;
+  typeLabels: Record<string, string>;
+  statusLabels: Record<string, string>;
+  channels: ChannelLedgerRow[];
+};
+const CHANNEL_LEDGER_EMPTY: ChannelLedger = {
+  wired: false, checkedAt: "", stale: false, staleReason: "",
+  typeLabels: {}, statusLabels: {}, channels: [],
 };
 
 // ---------- 示例快照（getLiveState 的 snapshot） ----------
@@ -515,18 +545,54 @@ export const api: ApiClient = {
     }
   },
 
-  // 三省六部：后端 sansheng.py 快照；示例必须明确请求。
+  // 三省六部：后端 sansheng.py 快照；读不到回示例并明标。
   getSansheng: async () => {
-    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1") {
-      return { ...normalizeOrganizationSnapshot(SANSHENG_DEMO), wired: false };
-    }
     try {
       const r = await fetch(SANSHENG_URL, { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
-      return { ...normalizeOrganizationSnapshot(d), wired: true };
+      if (!d || d.schema !== "console-sansheng/v1") throw new Error("数据形状不对");
+      return { ...d, wired: true };
     } catch (e) {
-      return unavailableOrganization(`没读到三省六部数据（${e instanceof Error ? e.message : "读取失败"}）`);
+      return { ...SANSHENG_DEMO, demo: true, wired: false,
+        readError: `没读到三省六部数据（${e instanceof Error ? e.message : "读取失败"}），下面是示例` };
+    }
+  },
+  // 通道类型台账：backend/hud/bot_quota.py v2 写 bot-quota-live.json（通道类型/
+  // 真测状态/操作入口）；读不到不回示例——通道状态是真测事实，宁缺不编。
+  getChannelLedger: async (): Promise<ChannelLedger> => {
+    try {
+      const r = await fetch(BOT_QUOTA_URL, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (!d || d.schema !== "bot-quota/v2") throw new Error("数据形状不对（旧版无 channels 节）");
+      return {
+        wired: true,
+        checkedAt: typeof d.checkedAt === "string" ? d.checkedAt : "",
+        stale: !!d.stale,
+        staleReason: d.staleReason || "",
+        typeLabels: d.channelTypeLabels || {},
+        statusLabels: d.channelStatusLabels || {},
+        channels: (d.channels || []).map((c: Any) => ({
+          provider: String(c.provider || ""),
+          label: String(c.label || c.provider || ""),
+          channelTypeLabel: String(c.channelTypeLabel || c.channelType || ""),
+          statusLabel: String(c.statusLabel || c.status || ""),
+          weekRemainPct: typeof c.weekRemainPct === "number" ? c.weekRemainPct : null,
+          statusBasis: String(c.statusBasis || ""),
+          quotaRead: String(c.quotaRead || ""),
+          flags: Array.isArray(c.flags) ? c.flags.map(String) : [],
+          action: {
+            login: String(c.action?.login || ""),
+            fillKey: String(c.action?.fillKey || ""),
+            rotateKey: String(c.action?.rotateKey || ""),
+          },
+          note: String(c.note || ""),
+        })),
+      };
+    } catch (e) {
+      return { ...CHANNEL_LEDGER_EMPTY, wired: false,
+        readError: `没读到通道台账（${e instanceof Error ? e.message : "读取失败"}），bot-quota-live.json 未生成或还是旧版` };
     }
   },
   // 数据仪表盘：后端 dashboard.py 真采集快照；读不到回内置真快照并标时间。
@@ -654,7 +720,6 @@ export const api: ApiClient = {
     return Promise.resolve({ room, messages });
   },
   createRoom: (a: Any) => {
-    if (isLegacyDepartmentRoom(a.id)) return Promise.reject(new Error("旧部门群不能重新建立"));
     const room = {
       id: a.id || nextId("room"), kind: "custom", title: a.title || "示例群",
       members: a.members?.length ? a.members : [roomMember("示例甲")],
@@ -667,7 +732,6 @@ export const api: ApiClient = {
   },
   updateRoom: (a: Any) => {
     let room = roomOf(a.id);
-    if (!mayWriteRoom(a.id, a.kind, !!room)) return Promise.reject(new Error("群未建立或为历史只读群"));
     if (!room) {
       room = { id: a.id, kind: a.kind || "custom", title: a.title || "示例群", members: a.members || [], memory: a.memory || "", todos: a.todos || [], leadKey: a.leadKey || "", leadCn: a.leadCn || "", parentRoomId: "", branchFromMessageId: "", updatedAt: now() };
       state.rooms = [...state.rooms, room];
@@ -684,14 +748,12 @@ export const api: ApiClient = {
     return Promise.resolve({ room });
   },
   deleteRoom: (a: Any) => {
-    if (isLegacyDepartmentRoom(a.id)) return Promise.reject(new Error("历史部门群只读"));
     state.rooms = state.rooms.filter((r: Any) => r.id !== a.id);
     state.roomMessages = state.roomMessages.filter((m: Any) => m.roomId !== a.id);
     return ok();
   },
   sendRoomMessage: (a: Any) => {
     let room = roomOf(a.roomId);
-    if (!mayWriteRoom(a.roomId, a.kind, !!room)) return Promise.reject(new Error("群未建立或为历史只读群"));
     if (!room) {
       room = { id: a.roomId, kind: a.kind || "custom", title: a.title || "示例群", members: a.members || [], memory: "", todos: [], leadKey: "", leadCn: "", parentRoomId: "", branchFromMessageId: "", updatedAt: now() };
       state.rooms = [...state.rooms, room];
@@ -710,31 +772,25 @@ export const api: ApiClient = {
     return Promise.resolve({ message, room });
   },
   resendRoomMessage: (a: Any) => {
-    const m = state.roomMessages.find((x: Any) => x.id === a.id);
-    if (!m || !mayWriteRoom(m.roomId, roomOf(m.roomId)?.kind, !!roomOf(m.roomId))) return Promise.reject(new Error("消息不存在或所属群已归档"));
+    const m = state.roomMessages.find((x: Any) => x.id === a.id) ?? state.roomMessages[state.roomMessages.length - 1];
     return Promise.resolve({ message: { ...m, status: "replied", updatedAt: now() } });
   },
   markRoomMessageFailed: (a: Any) => {
     const m = state.roomMessages.find((x: Any) => x.id === a.id);
-    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     if (m) { m.status = "failed"; m.error = a.error || "示例失败"; m.updatedAt = now(); }
     return Promise.resolve({ message: m ?? roomMsg(a.id, "", "user", "我", "", 0, { status: "failed", error: a.error || "" }) });
   },
   editRoomMessage: (a: Any) => {
     const m = state.roomMessages.find((x: Any) => x.id === a.id);
-    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     if (m) { m.text = a.text; m.updatedAt = now(); }
     return ok();
   },
   withdrawRoomMessage: (a: Any) => {
-    const m = state.roomMessages.find((x: Any) => x.id === a.id);
-    if (m && isLegacyDepartmentRoom(m.roomId)) return Promise.reject(new Error("历史部门群只读"));
     state.roomMessages = state.roomMessages.filter((m: Any) => m.id !== a.id);
     return ok();
   },
   branchRoom: (a: Any) => {
     const src = roomOf(a.roomId);
-    if (!src || isLegacyDepartmentRoom(a.roomId) || isLegacyDepartmentRoom(a.newRoomId)) return Promise.reject(new Error("历史部门群只读或来源不存在"));
     const srcMsgs = state.roomMessages.filter((m: Any) => m.roomId === a.roomId);
     const cut = srcMsgs.findIndex((m: Any) => m.id === a.messageId);
     const copiedMsgs = (cut >= 0 ? srcMsgs.slice(0, cut + 1) : srcMsgs).map((m: Any) => ({

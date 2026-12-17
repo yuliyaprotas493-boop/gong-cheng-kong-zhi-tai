@@ -5,6 +5,10 @@ quota.py 统一读各厂家额度（注册了跟随读取，没注册明标 pend
 已注册但本轮读取失败明标 read_failed）。本模块把 quota.json 对照常驻 BOT 席位
 绑定：主通道周剩低于一成、未注册、读取失败或不在本轮读取清单，自动替换到下一个
 本轮已核实有额度的备用通道并告警；产出 bot-quota-live.json。
+2026-12-17 v2 通道类型区分: channels 节逐通道输出 channelType (API密钥壳/账号
+订阅)、status (真测可用/没登录/密钥失效/无额度/待注册/未核验) 与 action 操作入口
+(去哪登录/填key/换钥匙)。台账单一事实源在 bots_map.CHANNEL_LEDGER，本轮真读 ok
+的通道由 quota_auto 刷状态与周剩，真读不通保留最近真测口径并明标 basis。
 消费方（真实接线，2026-12-17 工部）：collector 把本文件嵌进 sessions-live.json
 quota 节，控制台经 SSE sessions 通道读取；refresh.py 接线清单校验其新鲜度；
 core-rust 快照经 *-live.json 通配捎带。
@@ -19,6 +23,10 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+if str(HERE) not in sys.path:  # bot_quota 单独被调用时保证同目录导入可用
+    sys.path.insert(0, str(HERE))
+import bots_map  # noqa: E402  通道类型台账 (CHANNEL_LEDGER) 单一事实源
+
 QUOTA = pathlib.Path(os.environ.get("QUOTA_SRC", HERE / "quota.json"))
 DATA = pathlib.Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 OUT = DATA / "bot-quota-live.json"
@@ -123,6 +131,65 @@ def quota_age_seconds(quota, now=None):
     return (now or datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()
 
 
+def build_channels(quota, providers, stale_reason=None):
+    """通道类型台账行：静态口径 (bots_map.CHANNEL_LEDGER: channelType/操作入口/
+    最近真测状态) + 本轮 quota.json 真读刷新。规则：
+    - 本轮真读 ok 且新鲜 → status=usable、周剩取真读数、basis 改 quota_auto；
+    - 真读 ok 但周数解析不到 → 通道可用明标 week_unknown，不编百分比；
+    - 真读不通/没接线 → 保留台账真测口径与 basis，quotaRead 明标失败形态；
+      额度接口没接上 ≠ 通道不可用 (opencode 教训)，台账不因此降级；
+    - quota 整体陈旧 → 只用台账口径，上轮数字放 lastAutoRead 标 asOf，
+      不冒充本轮核实 (与席位判定的 stale 铁律同口径)。"""
+    fetched = quota.get("fetched_at")
+    rows = []
+    for c in bots_map.CHANNEL_LEDGER:
+        p = providers.get(c["provider"])
+        read = ("not_tracked" if p is None else
+                ("ok" if p.get("ok") else (p.get("status") or "read_failed")))
+        row = {
+            "provider": c["provider"],
+            "label": c["label"],
+            "channelType": c["channelType"],
+            "channelTypeLabel": bots_map.CHANNEL_TYPE_LABELS.get(
+                c["channelType"], c["channelType"]),
+            "status": c["status"],
+            "statusLabel": bots_map.CHANNEL_STATUS_LABELS.get(c["status"], c["status"]),
+            "statusBasis": f"real_test:{c['verifiedAt']}",
+            "verifiedAt": c["verifiedAt"],
+            "weekRemainPct": None,
+            "quotaRead": read,
+            "connector": c.get("connector"),
+            "action": dict(c["action"]),
+            "flags": [],
+            "note": c.get("note", ""),
+        }
+        if p is not None and not p.get("ok"):
+            row["quotaReadDetail"] = str(p.get("detail") or p.get("needs") or "")[:200]
+        if p is not None and p.get("ok"):
+            remain = week_remain(p)
+            if remain is not None:
+                row["lastAutoRead"] = {"weekRemainPct": remain, "asOf": fetched}
+            if stale_reason:
+                row["flags"].append("auto_read_stale")
+                row["note"] = ((row["note"] + "；") if row["note"] else "") + \
+                    "quota 本轮无法核实新鲜，上次真读数字只作参考，状态沿用台账真测口径"
+            else:
+                row["status"] = "usable"
+                row["statusLabel"] = bots_map.CHANNEL_STATUS_LABELS["usable"]
+                row["statusBasis"] = f"quota_auto:{fetched}"
+                row["verifiedAt"] = (fetched or "")[:10] or row["verifiedAt"]
+                if remain is None:
+                    row["flags"].append("week_unknown")
+                else:
+                    row["weekRemainPct"] = remain
+                    if remain < LOW_WEEK_PCT:
+                        row["flags"].append("low_quota")
+                        row["note"] = ((row["note"] + "；") if row["note"] else "") + \
+                            f"周剩{remain}%低于一成"
+        rows.append(row)
+    return rows
+
+
 def evaluate(quota, stale_reason=None):
     providers = {p["provider"]: p for p in quota.get("providers", [])
                  if isinstance(p, dict) and p.get("provider")}
@@ -169,12 +236,16 @@ def evaluate(quota, stale_reason=None):
         if status == "auto_replaced":
             seat_row["boundWeekRemainPct"] = week_remain(providers.get(bound))
         seats.append(seat_row)
-    return {"schema": "bot-quota/v1",
+    return {"schema": "bot-quota/v2",
             "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "quotaFetchedAt": quota.get("fetched_at"),
             "lowWeekPct": LOW_WEEK_PCT,
             "stale": bool(stale_reason), "staleReason": stale_reason,
-            "seats": seats, "alerts": alerts}
+            "seats": seats, "alerts": alerts,
+            "channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
+            "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
+            "channelStatusLabels": dict(bots_map.CHANNEL_STATUS_LABELS),
+            "channels": build_channels(quota, providers, stale_reason)}
 
 
 def main():
@@ -200,10 +271,11 @@ def main():
     tmp = OUT.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(OUT)
-    try:  # 落盘自检（刑部B6）：写到哪、可解析、席位齐，缺一即 rc=1
+    try:  # 落盘自检（刑部B6）：写到哪、可解析、席位齐、通道台账齐，缺一即 rc=1
         back = json.loads(OUT.read_text(encoding="utf-8"))
         assert back.get("schema") == result["schema"]
         assert len(back.get("seats") or []) == len(result["seats"])
+        assert len(back.get("channels") or []) == len(result["channels"])
         assert back.get("checkedAt") == result["checkedAt"]
     except Exception as e:
         print(f"ERROR {OUT} 落盘校验失败: {type(e).__name__}: {e}", file=sys.stderr)
@@ -213,7 +285,7 @@ def main():
     for a in result["alerts"]:
         print(f"ALERT {a['seat']}: {a['reason']}")
     print(f"wrote {OUT} seats={len(result['seats'])} alerts={len(result['alerts'])} "
-          f"stale={bool(stale_reason)}")
+          f"channels={len(result['channels'])} stale={bool(stale_reason)}")
     return 0
 
 

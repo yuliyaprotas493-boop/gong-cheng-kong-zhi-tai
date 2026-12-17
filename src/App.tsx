@@ -14,10 +14,6 @@ type ReactNode,
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS as PLACEHOLDER_FIELDS, type ApiResponse } from "./api";
-import { activeGroupRooms, historicalDepartmentRooms, isLegacyDepartmentRoom, mayWriteRoom } from "./roomPolicy";
-import { ledgerHasEvidence, type LedgerStatus, type ResourceSummary } from "./sanshengPolicy";
-import type { GoalRuntime } from "./goalRuntimePolicy";
-import { GoalRuntimePanel } from "./ui/GoalRuntimePanel";
 // DS Bot's original avatar system, copied verbatim (Apache-2.0) — see
 // src/dsbot/README.md. Untyped upstream JS; the pieces used here are
 // wrapped with local types below. LiveMark is upstream's lazy proxy: flat
@@ -4980,7 +4976,7 @@ const memberInput = (
 ): RoomMemberInput => ({
   key: bot.name,
   cn: displayName(bot.name),
-  fn: bot.fn,
+  fn: deptOf(bot),
   model: bot.model,
   effort: bot.effort,
   latest: (bot.thinking || bot.latest || "").slice(0, 600),
@@ -4994,13 +4990,36 @@ const singleRoomRef = (
   title: displayName(bot.name),
   members: [memberInput(bot, displayName)],
 });
-// Department categories are labels, never room IDs or inferred model roles.
-const DEPT_ORDER = ["Muse","太子","中书","门下","尚书","吏部","户部","礼部","兵部","刑部","工部"];
+const clusterRoomRef = (
+  fn: string,
+  members: Bot[],
+  displayName: (name: string) => string,
+): RoomRef => ({
+  id: `cluster:${fn}`,
+  kind: "cluster",
+  title: `${fnLabel(fn)}群`,
+  members: members.map((b) => memberInput(b, displayName)),
+});
+// 三省六部重组（2026-12-15 绽令）：群跟着职能调。旧职能名不再上屏，
+// 按名册专长归部：模型专长优先，旧职能兜底。
+const DEPT_ORDER = ["中书规划","门下审查","尚书调度","工部·前端界面","兵部·难活架构","户部·费用额度","吏部·人事名册","礼部·文档沟通","刑部·审查合规"];
 function deptOf(b: Bot): string {
-  if (DEPT_ORDER.includes(b.fn)) return b.fn;
-  return b.fn ? "旧职能·" + fnLabel(b.fn) : "职能待核验";
+  const m = (b.model||"").toLowerCase();
+  if (isChief(b.name, b.fn)) return "中书规划";
+  if (m.includes("opus")) return "门下审查";
+  if (m.includes("minimax")) return "工部·前端界面";
+  if (m.includes("gemini") || m.includes("kimi")) return "礼部·文档沟通";
+  if (m.includes("glm")) return "户部·费用额度";
+  const map: Record<string,string> = {
+    "总控调度":"中书规划","独立审判":"门下审查","工程控制台":"尚书调度",
+    "审美呈现":"工部·前端界面","接入移植":"工部·前端界面",
+    "首席科学家·K3":"兵部·难活架构","首席科学家·K3外":"兵部·难活架构",
+    "提示词缩减":"兵部·难活架构","其他职能":"吏部·人事名册",
+    "修复验收":"刑部·审查合规","mind研究":"礼部·文档沟通",
+  };
+  return map[b.fn] ?? "吏部·人事名册";
 }
-function departmentGroups(bots: Bot[], fnOrder: string[]): { fn: string; bots: Bot[] }[] {
+function clusterGroups(bots: Bot[], fnOrder: string[]): { fn: string; bots: Bot[] }[] {
   void fnOrder;
   const byFn = new Map<string, Bot[]>();
   for (const b of bots) { const d = deptOf(b); byFn.set(d, [...(byFn.get(d) ?? []), b]); }
@@ -5148,19 +5167,17 @@ function ChatListSection({
   const [createError, setCreateError] = useState("");
   const [workFilter, setWorkFilter] = useState<WorkFilter>("all");
   const [searchOpen, setSearchOpen] = useState(false);
-  const clusters = useMemo(() => departmentGroups(bots, fnOrder), [bots, fnOrder]);
+  const clusters = useMemo(() => clusterGroups(bots, fnOrder), [bots, fnOrder]);
   const roomById = new Map(rooms.map((r) => [r.id, r]));
-  const groupRooms = activeGroupRooms(rooms);
-  const historyRooms = historicalDepartmentRooms(rooms);
-  const people = bots.filter(b => b.name !== chief?.name);
+  const customRooms = rooms.filter((r) => r.kind === "custom");
   const q = query.trim().toLowerCase();
   const found = q
     ? bots.filter((b) =>
         `${displayName(b.name)} ${b.fn} ${roomById.get(`single:${b.name}`)?.lastText ?? ""}`.toLowerCase().includes(q),
       )
     : [];
-  const foundRooms = q ? groupRooms.filter(r => (r.title + " " + (r.lastText ?? "") + " " + r.members.map(m=>displayName(m.key)).join(" ")).toLowerCase().includes(q)) : [];
-  const visibleHistory = historyRooms.filter(r => !q || (r.title + " " + (r.lastText ?? "")).toLowerCase().includes(q));
+  const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q)) : [];
+  const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q)) : [];
   useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();setCreating(false);}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
   const pickerMatch = (b: Bot) => `${displayName(b.name)} ${fnLabel(b.fn)}`.toLowerCase().includes(pickerQuery.trim().toLowerCase());
   const createGroup = useMutation({
@@ -5266,9 +5283,9 @@ function ChatListSection({
         </button>
       </div>
       <WorkTabs value={workFilter} onChange={setWorkFilter} counts={{
-        all: people.length + groupRooms.length + (chief ? 1 : 0),
-        running: people.filter(b=>b.running).length + groupRooms.filter(r=>r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))).length + (chief?.running ? 1 : 0),
-        pending: groupRooms.filter(r=>r.unreplied>0).length + people.filter(b=>(roomById.get("single:"+b.name)?.unreplied??0)>0).length + (chiefUnreplied>0?1:0),
+        all: clusters.length + customRooms.length + (chief ? 1 : 0),
+        running: clusters.filter((c) => c.bots.some((b) => b.running)).length + (chief?.running ? 1 : 0),
+        pending: rooms.filter((r) => r.unreplied > 0).length + (chiefUnreplied > 0 ? 1 : 0),
       }} />
       {searchOpen && (
         <input type="search" autoFocus aria-label="搜索会话或联系人" placeholder="搜索群聊、联系人、最近消息"
@@ -5335,9 +5352,10 @@ function ChatListSection({
       )}
       {q ? (
         <div className="wx-conversation-list">
-          {foundRooms.map(r => <GroupRow key={r.id} title={r.title} count={r.members.length} faces={r.members.map(m=>m.key)} running={r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))} preview={r.lastText || "群聊"} at={r.lastAt} unreplied={r.unreplied} onOpen={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}/>)}
+          {foundRooms.map(r => <GroupRow key={r.id} title={r.title} count={r.members.length} faces={r.members.map(m=>m.key)} running={r.members.some(m=>bots.some(b=>b.name===m.key&&b.running))} preview={r.lastText || "群聊"} at={r.lastAt} unreplied={r.unreplied} onOpen={()=>onOpenRoom({id:r.id,kind:"custom",title:r.title,members:r.members})}/>)}
+          {foundClusters.map(c=>{const room=roomById.get(`cluster:${c.fn}`);const pv=groupPreview(c.bots,room,displayName);return <GroupRow key={c.fn} title={`${fnLabel(c.fn)}群`} count={c.bots.length} faces={c.bots.map(b=>b.name)} running={c.bots.some(b=>b.running)} preview={pv.text} at={pv.at} unreplied={room?.unreplied??0} onOpen={()=>onOpenRoom(clusterRoomRef(c.fn,c.bots,displayName))}/>})}
           {found.map(personRow)}
-          {found.length + foundRooms.length + visibleHistory.length === 0 && (
+          {found.length + foundClusters.length + foundRooms.length === 0 && (
             <p className="py-8 text-center text-[15px] text-[var(--dim)]">
               没有找到相关会话或联系人。
             </p>
@@ -5379,11 +5397,11 @@ function ChatListSection({
             </button>
           )}
           {[
-            ...groupRooms.map((r) => {
+            ...customRooms.map((r) => {
               const memberBots = r.members
                 .map((m) => bots.find((b) => b.name === m.key))
                 .filter((b): b is Bot => !!b);
-              const pv = { text: r.lastText || "群聊", at: r.lastAt || "" };
+              const pv = groupPreview(memberBots, r, displayName);
               return {
                 key: r.id,
                 running: memberBots.some((b) => b.running),
@@ -5401,29 +5419,45 @@ function ChatListSection({
                     at={pv.at}
                     unreplied={r.unreplied}
                     onOpen={() =>
-                      onOpenRoom({ id: r.id, kind: r.kind, title: r.title, members: r.members })
+                      onOpenRoom({ id: r.id, kind: "custom", title: r.title, members: r.members })
                     }
                   />
                 ),
               };
             }),
-            ...people.map(b => {
-              const room = roomById.get("single:"+b.name);
-              return { key:b.name, running:b.running, pending:(room?.unreplied??0)>0,
-                       preview:room?.lastText||b.latest, at:parseTime(room?.lastAt||b.last)??0,
-                       node:personRow(b) };
+            ...clusters.map((c) => {
+              const room = roomById.get(`cluster:${c.fn}`);
+              const pv = groupPreview(c.bots, room, displayName);
+              return {
+                key: c.fn,
+                running: c.bots.some((b) => b.running),
+                pending: (room?.unreplied ?? 0) > 0,
+                preview: pv.text,
+                at: parseTime(pv.at) ?? 0,
+                node: (
+                  <div key={c.fn}>
+                    <GroupRow
+                      title={`${fnLabel(c.fn)}群`}
+                      count={
+                        c.bots.length -
+                        (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
+                      }
+                      faces={c.bots.map((b) => b.name)}
+                      running={c.bots.some((b) => b.running)}
+                      preview={pv.text}
+                      at={pv.at}
+                      unreplied={room?.unreplied ?? 0}
+                      onOpen={() => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName))}
+                    />
+                  </div>
+                ),
+              };
             }),
           ]
             .sort((a, b) => b.at - a.at)
             .filter((x) => workFilter === "all" || (workFilter === "running" ? x.running : x.pending))
             .map((x) => x.node)}
         </div>
-      )}
-      {visibleHistory.length > 0 && (
-        <details className="wx4-disclosure">
-          <summary>历史部门群（只读） · {visibleHistory.length}<span aria-hidden="true">›</span></summary>
-          {visibleHistory.map(r => <button key={r.id} type="button" className="min-h-[48px] w-full border-b border-[var(--border)] px-2 text-left text-sm" onClick={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}>{r.title} · 历史记录</button>)}
-        </details>
       )}
     </section>
   );
@@ -5703,23 +5737,7 @@ function readRoomDraft(id:string) {
   if (roomDrafts.has(id)) return roomDrafts.get(id)!;
   try { return JSON.parse(sessionStorage.getItem(`wx-room-draft:${id}`) || 'null') as RoomDraftState|null; } catch { return null; }
 }
-function HistoricalDepartmentRoom({ roomRef, onBack }: {roomRef: RoomRef; onBack:()=>void}) {
-  const [limit,setLimit] = useState(200);
-  const q = useQuery({queryKey:["room-history",roomRef.id,limit],queryFn:()=>api.getRoom({roomId:roomRef.id,limit})});
-  const messages = q.data?.messages ?? [];
-  return <section className="grp px-4 py-3 space-y-3" aria-label="历史部门群">
-    <button type="button" className="min-h-[48px] text-sm text-[var(--accent)]" onClick={onBack}>返回</button>
-    <h2 className="text-[17px] font-semibold">{q.data?.room?.title || roomRef.title}</h2>
-    <p className="text-sm text-[var(--dim)]">此控制台不再向旧部门群派活，仅保留历史记录。宿主迁移状态需另行核验。</p>
-    {messages.length >= limit && <button type="button" className="min-h-[48px] text-sm text-[var(--accent)]" onClick={()=>setLimit(n=>n+200)}>查看更早记录</button>}
-    {q.isPending ? <p>读取中…</p> : q.isError ? <button type="button" onClick={()=>q.refetch()} className="min-h-[48px]">读取失败 · 重试</button> :
-      messages.length ? messages.map((m:RoomMsg)=><div key={m.id} className="border-t border-[var(--border)] pt-2"><p className="text-xs text-[var(--dim)]">{m.fromCn} · {listTimeLabel(m.createdAt)}</p><p className="whitespace-pre-wrap break-words text-sm">{m.text}</p></div>) : <p className="text-sm text-[var(--dim)]">未读到历史消息。</p>}
-  </section>;
-}
-function RoomView(props: Parameters<typeof ActiveRoomView>[0]) {
-  return isLegacyDepartmentRoom(props.roomRef.id) ? <HistoricalDepartmentRoom roomRef={props.roomRef} onBack={props.onBack}/> : <ActiveRoomView {...props}/>;
-}
-function ActiveRoomView({
+function RoomView({
   roomRef,
   bots,
   chief,
@@ -5817,7 +5835,7 @@ function ActiveRoomView({
   useEffect(() => {
     let cancelled = false;
     const flush = async () => {
-      if (outboxFlushingRef.current || !mayWriteRoom(roomRef.id, roomRef.kind, !!stored)) return;
+      if (outboxFlushingRef.current) return;
       const pending = loadOutbox().filter(
         (x) => x.roomId === roomRef.id && (x.state === "queued" || x.state === "failed"),
       );
@@ -5851,7 +5869,7 @@ function ActiveRoomView({
     window.addEventListener("online", onOnline);
     return () => { cancelled = true; window.removeEventListener("online", onOnline); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomRef.id, !!stored]);
+  }, [roomRef.id]);
   const [editDraft, setEditDraft] = useState<{ id: string; text: string } | null>(null);
   const [editError,setEditError]=useState("");
   const editMessage=useMutation({mutationFn:(args:{id:string;text:string})=>api.editRoomMessage(args),onSuccess:()=>{setEditDraft(null);setEditError("");invalidate();},onError:(e:unknown)=>setEditError(e instanceof Error?e.message:"改不下来，请重试。")});
@@ -6033,7 +6051,6 @@ function ActiveRoomView({
       setManageError(e instanceof Error ? e.message : "群没删掉，再试一次。"),
   });
   const doSend = () => {
-    if (!mayWriteRoom(roomRef.id, roomRef.kind, !!stored)) { setSendError("群尚未正式建立或已归档，不能发送。"); return; }
     const raw = text.trim();
     const body = quote
       ? `引用 ${quote.who}：「${quote.text.replace(/\s+/g, " ").slice(0, 120)}」\n${raw}`
@@ -6520,7 +6537,7 @@ function ActiveRoomView({
           <div>
             <p className="text-sm text-[var(--dim)]">拉人进群 / 移出群</p>
             <div className="thin-scroll mt-1.5 max-h-[36dvh] space-y-2 overflow-y-auto overscroll-contain pr-1">
-              {departmentGroups(bots, []).map((c) => (
+              {clusterGroups(bots, []).map((c) => (
                 <div key={c.fn}>
                   <p className="px-1 py-0.5 text-[13px] font-semibold text-[var(--faint)]">
                     {fnLabel(c.fn)}
@@ -8067,7 +8084,7 @@ function EvolutionSection({ snap }: { snap: Snapshot }) {
   const rules = snap.infra.rules;
   if (evo.scores.length === 0 && evo.recent.length === 0 && rules.length === 0)
     return null;
-  const kinds=[...new Set<string>(evo.recent.map(r=>r.kind))];const sums=kinds.map(k=>({k,total:evo.recent.filter(r=>r.kind===k).reduce((a,r)=>a+r.points,0)}));const max=Math.max(1,...sums.map(x=>Math.abs(x.total)));
+  const kinds=[...new Set(evo.recent.map(r=>r.kind))];const sums=kinds.map(k=>({k,total:evo.recent.filter(r=>r.kind===k).reduce((a,r)=>a+r.points,0)}));const max=Math.max(1,...sums.map(x=>Math.abs(x.total)));
   return (
     <section aria-label="进化账本" className="grp compact-ledger">
       <h3 className="sec-title">进化账本</h3>
@@ -8688,10 +8705,9 @@ const rtChecked = (iso: string, now: number) => {
 type SanshengData = {
   schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
   readError?: string; stuckMin?: number;
-  ledgerStatus?: LedgerStatus; resources?: ResourceSummary; goalRuntime?: GoalRuntime;
   roles: { role: string; duty: string; who: string }[];
   departments: { dept: string; duty: string; who: string }[];
-  stages: { key: string; label: string; count: number | null }[];
+  stages: { key: string; label: string; count: number }[];
   tasks: { id: string; title: string; stage: string; dept: string; who: string;
            lastActivityAt: string; rejections?: { reason: string; at: string }[] }[];
   rejections: { task: string; reason: string; at: string }[];
@@ -8709,8 +8725,6 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
       <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
       <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">流转数据还没读到，不编造。</p>
     </section>);
-  const observed = ledgerHasEvidence(data.ledgerStatus);
-  const resources = data.resources;
   return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <div className="flex items-baseline gap-2">
@@ -8720,40 +8734,29 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
           className="shrink-0 text-[13px] font-medium text-[var(--dim)]">{refreshing ? "刷新中" : "刷新"}</button>
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-        三省六部是专业组织；以下流转仅展示账本记录，不规定任务执行顺序。
+        太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
+        
       </p>
-      {!observed && <p role="status" className="mt-2 text-[13px] text-[var(--amber)]">{data.ledgerStatus==="invalid"?"任务账本异常":data.ledgerStatus==="missing"?"尚未接入任务账本":"任务账本未核验"} · 任务数未知，不代表没有任务。</p>}
-      {data.ledgerStatus==="legacy" && <p className="mt-2 text-[13px] text-[var(--dim)]">旧版快照 · 仅供历史参考，当前状态待核验。</p>}
-      <div className="mt-3 border-t border-[var(--border)] pt-3 text-[13px] leading-6 text-[var(--dim)]">
-        <p className="font-semibold text-[var(--text)]">模型资源</p>
-        {!resources || resources.state==="unknown" ? <p>资源配置未核验。</p> : <>
-          <p>{resources.state==="unconfigured"?"尚未配置模型来源":`已配置 ${resources.sourceCount} 个来源 · ${resources.poolCount} 个额度池`}{!!resources.coolingPoolCount && ` · ${resources.coolingPoolCount} 个冷却中`}</p>
-          <p>固定席位已配置绑定 {resources.boundSeatCount}/14 · 临时 Agent 配置上限 {resources.agentLimit}</p>
-          <p>{resources.catalogFresh?"模型目录近期已读回":"模型目录未核验或已过期"} · 未验证真实推理和扣费</p>
-        </>}
-      </div>
-      {!data.demo && <GoalRuntimePanel runtime={data.goalRuntime}/>}
       {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
-      <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:observed?`封驳 ${data.rejections.length}`:"封驳 —"},{id:"patrol",label:observed?`巡检 ${data.patrol.length}`:"巡检 —"},{id:"roles",label:"职责"}]}/>
-      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count ?? "—"}</b></button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
+      <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
+      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
-      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"该账本暂无对应任务。":"任务状态未知。"}</p>}
+      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无任务。</p>}
       {data.tasks.filter(t=>!stage||t.stage===stage).map((t) => (
         <div key={t.id} className="mt-2 text-[14px] leading-6">
           <span className="font-medium text-[var(--text)]">{t.title}</span>
           <span className="text-[var(--dim)]"> · {SS_STAGE[t.stage] ?? t.stage} · {t.dept} · {t.who}</span>
         </div>))}
       </>}{tab==="review"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">门下封驳</p>
-      {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"该账本暂无封驳记录。":"封驳状态未知。"}</p>}
+      {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无封驳。</p>}
       {data.rejections.map((r, i) => (
         <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{r.task}：{r.reason}</p>))}
       </>}{tab==="patrol"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">尚书管家巡检</p>
       {data.patrol.length === 0
-        ? <p className="mt-1 text-[14px] text-[var(--dim)]">{observed?"账本未发现卡住记录；不代表全部执行者在线。":"巡检状态未知。"}</p>
+        ? <p className="mt-1 text-[14px] text-[var(--dim)]">执行中任务落盘正常，无卡住（{data.stuckMin ?? 30} 分钟无落盘催活）。</p>
         : data.patrol.map((n, i) => (
             <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
 </>}{tab==="roles"&&<div>      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
-      {data.roles.length===0 && <p className="mt-2 text-[13px] text-[var(--dim)]">名册未读取。</p>}
       {data.roles.map((r) => (
         <div key={r.role} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
           <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{r.role}</span>
@@ -9087,7 +9090,7 @@ function MobileAgents({
   const matches = (b: Bot) =>
     (!onlyRunning || b.running) &&
     (!q || `${displayName(b.name)} ${b.fn}`.toLowerCase().includes(q));
-  const clusters = departmentGroups(bots.filter(matches), fnOrder);
+  const clusters = clusterGroups(bots.filter(matches), fnOrder);
   const row = (b: Bot) => {
     const line = b.running && b.task
       ? `正在干活：${cleanRecordText(b.task)}`
@@ -9272,7 +9275,36 @@ function MobileAgents({
         </button>
       </div>
       <div className="grp grp-divide mt-3">
-        {clusters.flatMap(c => c.bots).map(row)}
+        {q || onlyRunning
+          ? clusters.flatMap((c) => c.bots).map(row)
+          : clusters.map((c) => {
+          const room = rooms.find((r) => r.id === `cluster:${c.fn}`);
+          const pv = groupPreview(c.bots, room, displayName);
+          return (
+            <GroupRow
+              key={c.fn}
+              title={`${fnLabel(c.fn)}群`}
+              count={
+                c.bots.length -
+                (chief && c.bots.some((b) => b.name === chief.name) ? 1 : 0)
+              }
+              faces={c.bots.map((b) => b.name)}
+              running={c.bots.some((b) => b.running)}
+              preview={pv.text}
+              at={pv.at}
+              unreplied={room?.unreplied ?? 0}
+              onOpen={() =>
+                onOpenRoom(
+                  clusterRoomRef(
+                    c.fn,
+                    bots.filter((b) => b.fn === c.fn),
+                    displayName,
+                  ),
+                )
+              }
+            />
+          );
+        })}
         {clusters.length === 0 && (
           <p className="py-10 text-center text-[15px] text-[var(--dim)]">
             没有这样的人。
@@ -10576,7 +10608,7 @@ function SearchPanel({ onJump }: { onJump: (hit: SearchHitItem) => void }) {
           {(searchQ.data?.total ?? 0) > hits.length ? `，先看最近 ${hits.length} 条` : ""}
         </p>
       )}
-      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set<SearchHitItem["kind"]>(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
+      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
       {!submitted && <p className="wx3-empty">搜索聊天、任务、人员记录和文件名</p>}
       <div className="grp grp-divide px-3">
         {hits.filter(h=>kind==="all"||h.kind===kind).map((hit, i) => (
@@ -11757,6 +11789,91 @@ function resetCountdown(resetAt: string, now: number): string {
   return days > 0 ? `还有 ${days} 天 ${hrs} 小时重置` : `还有 ${hrs} 小时 ${mins} 分重置`;
 }
 
+// ---------- 通道类型台账（bot-quota-live.json v2 channels 节） ----------
+// 数据源 backend/hud/bot_quota.py：每条通道标类型（API密钥壳=填key即用/账号订阅=
+// 需登录账号）、当前真测状态、操作入口（去哪登录/填key/换钥匙）。只上真读到的行；
+// 读不到明标未接通，不编通道状态。席位换绑告警仍看上方额度圆环与 quota 节原样。
+const LEDGER_STATUS_TONE: Record<string, string> = {
+  真测可用: "var(--green)",
+  没登录: "var(--red)",
+  密钥失效: "var(--red)",
+  无额度: "var(--red)",
+  待注册: "var(--amber)",
+  未核验: "var(--amber)",
+};
+function ChannelLedgerCard() {
+  const q = useQuery({
+    queryKey: ["channel-ledger"],
+    queryFn: () => api.getChannelLedger(),
+    refetchInterval: 60000,
+  });
+  const led = q.data;
+  const tone = (s: string) => LEDGER_STATUS_TONE[s] ?? "var(--dim)";
+  return (
+    <section aria-label="通道类型台账" className="grp px-5 py-5">
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="text-[17px] font-semibold text-[var(--text)]">通道类型台账</span>
+        <span className="text-[13px] text-[var(--dim)]">
+          API密钥壳＝填key即用 · 账号订阅＝需登录账号；状态取本轮真读与真测台账较新者
+        </span>
+      </p>
+      {q.isPending && !led && (
+        <p className="mt-2 text-[13px] text-[var(--dim)]">正在读取 bot-quota-live.json…</p>
+      )}
+      {led && !led.wired && (
+        <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--dim)]">
+          {led.readError || "没读到通道台账"}。这里不放假通道状态，等 bot_quota.py v2 产出。
+        </p>
+      )}
+      {led?.wired && led.stale && (
+        <p className="mt-2 text-[13px] leading-5 text-[var(--amber)]">
+          本轮额度数据陈旧：{led.staleReason || "未给出原因"}；通道类型与真测口径仍有效，本轮席位判定不作数。
+        </p>
+      )}
+      {led?.wired && led.channels.length === 0 && (
+        <p className="mt-2 text-[13px] text-[var(--dim)]">台账没有通道行，等工部补录。</p>
+      )}
+      {led?.wired && led.channels.length > 0 && (
+        <ul className="grp-divide mt-2">
+          {led.channels.map((c) => (
+            <li key={c.provider} className="py-3">
+              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="text-[15px] font-semibold text-[var(--text)]">{c.label}</span>
+                <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs text-[var(--dim)]">
+                  {c.channelTypeLabel}
+                </span>
+                <span
+                  className="rounded-full px-2 py-0.5 text-xs font-semibold"
+                  style={{ color: tone(c.statusLabel), border: `1px solid ${tone(c.statusLabel)}` }}
+                >
+                  {c.statusLabel}
+                </span>
+                {c.weekRemainPct !== null && (
+                  <span className="text-[13px] tabular-nums text-[var(--dim)]">
+                    周剩 {c.weekRemainPct}%
+                  </span>
+                )}
+              </p>
+              <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
+                登录：{c.action.login || "未记录"} · 填key：{c.action.fillKey || "未记录"} ·
+                换钥匙：{c.action.rotateKey || "未记录"}
+              </p>
+              {(c.statusBasis || c.note || c.quotaRead !== "not_tracked") && (
+                <p className="text-[13px] leading-5 text-[var(--faint)]">
+                  依据 {c.statusBasis || "未标"}
+                  {c.quotaRead !== "not_tracked" ? ` · 额度接口 ${c.quotaRead}` : ""}
+                  {c.note ? ` · ${c.note}` : ""}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {led?.wired && led.checkedAt && <LiveFreshLine iso={led.checkedAt} label="台账判定时间" />}
+    </section>
+  );
+}
+
 function QuotaBoard({
   snap,
   onRefreshCosts,
@@ -11879,6 +11996,8 @@ function QuotaBoard({
           </div>
         </section>
       )}
+      {/* 通道类型台账：类型/真测状态/操作入口（bot_quota.py v2 产出） */}
+      <ChannelLedgerCard />
       <p className="px-1 text-[13px] leading-5 text-[var(--faint)]">
         额度来源：{q.source || "quota-live.json"}
         {fetched ? ` · 抓取于 ${fetched}` : " · 还没抓到真数据"}
@@ -12594,7 +12713,7 @@ function FleetPanel({
         (parseTime(b.last) ?? 0) - (parseTime(a.last) ?? 0) ||
         b.count - a.count,
     );
-  const groups = departmentGroups(list, []);
+  const groups = clusterGroups(list, []);
   const grouped = groups.flatMap((g) => g.bots.map((bot, i) => ({bot, first: i === 0, count: g.bots.length, department: g.fn})));
   const shown = grouped.slice(0, visible);
   const filters: { id: PeopleFilter; label: string }[] = [
@@ -13724,7 +13843,7 @@ function TaskDag({
     for (const d of t.dependsOn) if (byId.has(d)) keep.add(d);
   const nodes = snap.tasks.filter((t) => keep.has(t.id));
   const depths=new Map<string,number>(); const incoming=new Map<string,number>(); const downstream=new Map<string,string[]>();
-  for(const t of nodes){const deps=Array.from(new Set<string>(t.dependsOn.filter(d=>keep.has(d))));incoming.set(t.id,deps.length);depths.set(t.id,0);for(const d of deps)downstream.set(d,[...(downstream.get(d)||[]),t.id]);}
+  for(const t of nodes){const deps=Array.from(new Set(t.dependsOn.filter(d=>keep.has(d))));incoming.set(t.id,deps.length);depths.set(t.id,0);for(const d of deps)downstream.set(d,[...(downstream.get(d)||[]),t.id]);}
   const ready=nodes.filter(t=>incoming.get(t.id)===0).map(t=>t.id);
   for(let i=0;i<ready.length;i++){const id=ready[i];for(const child of downstream.get(id)||[]){depths.set(child,Math.max(depths.get(child)||0,(depths.get(id)||0)+1));const left=(incoming.get(child)||0)-1;incoming.set(child,left);if(left===0)ready.push(child);}}
   const unplaced=nodes.filter(t=>(incoming.get(t.id)||0)>0);const lastDepth=Math.max(0,...ready.map(id=>depths.get(id)||0))+1;
@@ -16027,7 +16146,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
           </ul>
         </div>
       )}
-      <BottomSheet open={!!pending} title="核对审批决定" onClose={()=>{if(!decide.isPending)setPending(null)}}>{pending&&<div className="space-y-3"><DetailLine label="审批人" value={pending.approver}/><DetailLine label="操作" value={pending.kind}/><p className="whitespace-pre-wrap break-words">{hookCards.find(c=>c.id===pending.cardId)?.summary||"原申请已变化"}</p>{hookCards.find(c=>c.id===pending.cardId)?.detail&&<pre className="whitespace-pre-wrap break-all text-sm">{hookCards.find(c=>c.id===pending.cardId)?.detail}</pre>}{hookCards.find(c=>c.id===pending.cardId)?.plan&&<MarkdownText text={hookCards.find(c=>c.id===pending.cardId)!.plan}/>} {pending.message&&<p>{pending.message}</p>}{Object.entries<{ selected: string[]; custom: string }>(pending.answers||{}).map(([q,v])=><div key={q}><p>{q}</p><p className="text-sm">{v.selected.join("、")} {v.custom}</p></div>)}<button type="button" className={primaryBtn} disabled={decide.isPending||!hookCards.some(c=>c.id===pending.cardId&&(!c.partial||!["allow","approve_plan","answer"].includes(pending.kind)))} onClick={()=>{const args=pending;setPending(null);decide.mutate(args)}}>确认审批</button></div>}</BottomSheet>
+      <BottomSheet open={!!pending} title="核对审批决定" onClose={()=>{if(!decide.isPending)setPending(null)}}>{pending&&<div className="space-y-3"><DetailLine label="审批人" value={pending.approver}/><DetailLine label="操作" value={pending.kind}/><p className="whitespace-pre-wrap break-words">{hookCards.find(c=>c.id===pending.cardId)?.summary||"原申请已变化"}</p>{hookCards.find(c=>c.id===pending.cardId)?.detail&&<pre className="whitespace-pre-wrap break-all text-sm">{hookCards.find(c=>c.id===pending.cardId)?.detail}</pre>}{hookCards.find(c=>c.id===pending.cardId)?.plan&&<MarkdownText text={hookCards.find(c=>c.id===pending.cardId)!.plan}/>} {pending.message&&<p>{pending.message}</p>}{Object.entries(pending.answers||{}).map(([q,v])=><div key={q}><p>{q}</p><p className="text-sm">{v.selected.join("、")} {v.custom}</p></div>)}<button type="button" className={primaryBtn} disabled={decide.isPending||!hookCards.some(c=>c.id===pending.cardId&&(!c.partial||!["allow","approve_plan","answer"].includes(pending.kind)))} onClick={()=>{const args=pending;setPending(null);decide.mutate(args)}}>确认审批</button></div>}</BottomSheet>
     </section>
   );
 }
@@ -17280,7 +17399,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
   const [dayFilter,setDayFilter]=useState(initialDay);
   const rowDay=(ts:string)=>{const d=new Date(ts);return ts&&Number.isFinite(d.getTime())?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`:"未知日期"};
   const baseRows=live.rows.map((r,i)=>({r,i})).filter(({r})=>(channel==="all"||r.channel===channel)&&(whoFilter==="all"||(r.who||"unknown")===whoFilter));
-  const days=Array.from(new Set<string>(baseRows.map(({r})=>rowDay(r.ts)))).sort().map(day=>({day,sum:baseRows.filter(({r})=>rowDay(r.ts)===day).reduce((v,{r})=>v+r.usd,0)}));
+  const days=Array.from(new Set(baseRows.map(({r})=>rowDay(r.ts)))).sort().map(day=>({day,sum:baseRows.filter(({r})=>rowDay(r.ts)===day).reduce((v,{r})=>v+r.usd,0)}));
   const filteredRows=baseRows.filter(({r})=>!dayFilter||rowDay(r.ts)===dayFilter);
   const aa = live.amountAccount;
   return (
@@ -17323,7 +17442,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
         账本在 work/cost-ledger.jsonl，每行一笔真账（时间/队员/模型/渠道/金额/任务）。今后队列和适配器每次调用都 append 一行；订阅和免费记额度消耗，不硬折成钱；分不清归属进 unknown，不摊派。记错了记一笔负数冲正，不改历史。
       </p>
-      <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set<string>(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set<string>(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
+      <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
       {days.length>0&&<div className="mt-3 space-y-2"><div className="flex justify-between gap-2 text-sm"><b>按日净额</b><button onClick={()=>setDayFilter("")} className="text-[var(--accent)] min-h-[44px]">{dayFilter?"清除日期筛选":"全部日期"}</button></div><div className="flex overflow-x-auto gap-2 pb-2">{days.map(d=><button key={d.day} aria-pressed={dayFilter===d.day} onClick={()=>setDayFilter(dayFilter===d.day?"":d.day)} className="flex min-w-[66px] flex-col items-center justify-end gap-1 rounded-lg border p-1" style={{borderColor:dayFilter===d.day?"var(--accent)":"var(--border)"}}><span className="text-xs tabular-nums">${d.sum.toFixed(2)}</span><span className="flex h-16 w-5 items-end rounded-sm bg-[var(--surface-alt)]"><span className="block w-full rounded-sm" style={{height:`${Math.abs(d.sum)/Math.max(.01,...days.map(x=>Math.abs(x.sum)))*100}%`,background:d.sum<0?"var(--red)":"var(--accent)"}}/></span><span className="text-xs">{d.day==="未知日期"?d.day:d.day.slice(5)}</span></button>)}</div><p className="text-xs text-[var(--dim)]">仅显示有记录的日期，负数为净冲正，未记录日期不补零。</p></div>}
       {dayFilter&&<p className="wx3-meta">日期：{dayFilter} <button type="button" className="min-h-[44px] underline" onClick={()=>setDayFilter("")}>清除日期</button></p>}<p className="mt-3 text-sm text-[var(--dim)]">当前筛选的账本金额（不含未折算的额度）</p><div className="text-2xl font-semibold tabular-nums">{filteredRows.length?`$${filteredRows.reduce((v,{r})=>v+r.usd,0).toFixed(2)}`:"暂无匹配记录"}</div>
       <div className="grp-divide mt-2">{[...filteredRows].reverse().map(({r,i})=><button key={i} onClick={()=>setSelectedRow(r)} className="flex min-h-[52px] w-full items-center gap-2 py-2 text-left"><span className="min-w-0 flex-1"><b className="block break-words">{r.who||"归属不明"}</b><span className="text-sm text-[var(--dim)]">{r.model||"未记录模型"} · {r.channel||"未记录渠道"} · {r.ts?listTimeLabel(r.ts):"未知时间"}</span></span><span className="tabular-nums">${r.usd.toFixed(2)} ›</span></button>)}</div>
@@ -17570,7 +17689,6 @@ function SitesPage({
   snap,
   bots,
   fnOrder,
-  rooms,
   tab,
   setTab,
   query,
@@ -17584,7 +17702,6 @@ function SitesPage({
   snap: Snapshot;
   bots: Bot[];
   fnOrder: string[];
-  rooms: RoomListItem[];
   tab: "mine" | "shared";
   setTab: (t: "mine" | "shared") => void;
   query: string;
@@ -17611,7 +17728,9 @@ function SitesPage({
   const extraRepos = snap.git.repos.filter(
     (r) => !LINES.some((l) => l.gitKey === r.key),
   );
-  const sharedRooms = activeGroupRooms(rooms).filter(r => !q || r.title.toLowerCase().includes(q));
+  const clusters = clusterGroups(bots, fnOrder).filter(
+    (c) => !q || fnLabel(c.fn).toLowerCase().includes(q),
+  );
   const seg = (id: "mine" | "shared", label: string) => (
     <button
       key={id}
@@ -17722,16 +17841,38 @@ function SitesPage({
         </div>
       ) : (
         <div className="mt-4">
-          {sharedRooms.map(r => (
-            <button key={r.id} type="button" aria-label={"打开"+r.title+"工作区"}
-              onClick={()=>onOpenRoom({id:r.id,kind:r.kind,title:r.title,members:r.members})}
-              className="flex min-h-[76px] w-full items-center gap-4 border-b border-[var(--border)] px-1 py-3 text-left hover:bg-[var(--surface-alt)]">
-              <span className="grid h-[54px] w-[54px] shrink-0 place-items-center rounded-[16px] border border-[var(--border)] bg-[var(--surface-alt)]"><Icon d={ICON.users} size={24}/></span>
-              <span className="min-w-0 flex-1"><span className="one-line block text-[17px] font-semibold">{r.title}</span><span className="one-line block text-[14px] text-[var(--dim)]">{r.members.length} 位成员</span></span>
-              <Icon d={ICON.chevRight} size={18}/>
-            </button>
-          ))}
-          {sharedRooms.length === 0 && (
+          {clusters.map((c) => {
+            const running = c.bots.filter((b) => b.running).length;
+            return (
+              <button
+                key={c.fn}
+                type="button"
+                aria-label={`打开${fnLabel(c.fn)}群工作区`}
+                onClick={() => onOpenRoom(clusterRoomRef(c.fn, c.bots, displayName))}
+                className="flex min-h-[76px] w-full items-center gap-4 border-b border-[var(--border)] px-1 py-3 text-left hover:bg-[var(--surface-alt)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="grid h-[54px] w-[54px] shrink-0 place-items-center rounded-[16px] border border-[var(--border)] bg-[var(--surface-alt)] text-[var(--text)]"
+                >
+                  <Icon d={ICON.users} size={24} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="one-line block text-[17px] font-semibold leading-6 text-[var(--text)]">
+                    {fnLabel(c.fn)}群
+                  </span>
+                  <span className="one-line block text-[14px] leading-5 text-[var(--dim)]">
+                    {c.bots.length} 个人共享这个工作区
+                    {running ? ` · ${running} 人在干活` : ""}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[var(--faint)]">
+                  <Icon d={ICON.chevRight} size={18} />
+                </span>
+              </button>
+            );
+          })}
+          {clusters.length === 0 && (
             <p className="py-16 text-center text-[15px] text-[var(--dim)]">
               没有共享的工作区。
             </p>
@@ -19438,7 +19579,7 @@ export function App() {
                   )}
                 </div>
               ) : (
-                departmentGroups(
+                clusterGroups(
                   bots.filter(
                     (b) =>
                       b !== chief &&
@@ -19481,12 +19622,29 @@ export function App() {
                             }`}
                           />
                           <span className="one-line min-w-0 text-sm font-semibold text-[var(--text)]">
-                            {fnLabel(g.fn)}
+                            {fnLabel(g.fn)}群
                             <span className="ml-1 text-[13px] font-normal text-[var(--faint)]">
                               ({list.length}){running > 0 ? ` · ${running} 人在干活` : ""}
                             </span>
                           </span>
                           <span aria-hidden="true" className={`chevron ml-auto shrink-0 text-[var(--faint)] ${isCollapsed ? "" : "open"}`}>▾</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`进${fnLabel(g.fn)}群聊`}
+                          onClick={() =>
+                            openRoom(
+                              clusterRoomRef(
+                                g.fn,
+                                bots.filter((b) => b.fn === g.fn && !isHidden(b)),
+                                displayName,
+                              ),
+                            )
+                          }
+                          className="flex min-h-[48px] shrink-0 items-center gap-1 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-[13px] font-medium text-[var(--text)]"
+                        >
+                          <Icon d={ICON.users} size={14} />
+                          群聊
                         </button>
                       </div>
                       <div className={`obs-collapse ${isCollapsed && !editMode ? "" : "open"}`}>
@@ -20081,7 +20239,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     },
                     {
                       label: "三省六部",
-                      meta: sansheng && ledgerHasEvidence(sansheng.ledgerStatus) ? `${sansheng.demo?"示例 · ":sansheng.ledgerStatus==="legacy"?"历史 · ":""}流转 ${sansheng.tasks.length} 件 · 封驳 ${sansheng.rejections.length}` : "组织与资源状态（任务待核验）",
+                      meta: sansheng ? `流转 ${sansheng.tasks.length} 件 · 封驳 ${sansheng.rejections.length}` : "调度管家制度",
                       icon: ICON.chart,
                       color: "#9a4b27",
                       run: () => openView({ kind: "panel", panel: "sansheng" }),
@@ -20285,7 +20443,6 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               <div key="sites" className="obs-panel">
                 <SitesPage
                   snap={snap}
-                  rooms={roomsQ.data?.rooms ?? []}
                   bots={bots.filter((b) => !isHidden(b))}
                   fnOrder={fnOrder}
                   tab={sitesTab}

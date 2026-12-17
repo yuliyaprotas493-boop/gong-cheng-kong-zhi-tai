@@ -600,6 +600,12 @@ def quota_block(rate, hits_doc=None):
             b = json.loads(bf.read_text())
             quota["botQuota"] = {"checkedAt": b.get("checkedAt"), "stale": b.get("stale"),
                                  "seats": b.get("seats"), "alerts": b.get("alerts"),
+                                 # 通道类型台账(v2): 每条通道的类型/真测状态/操作入口,
+                                 # 控制台经本节点直读, 不再只有席位换绑视角.
+                                 "channelTypeLabels": b.get("channelTypeLabels"),
+                                 "channelTypeNotes": b.get("channelTypeNotes"),
+                                 "channelStatusLabels": b.get("channelStatusLabels"),
+                                 "channels": b.get("channels"),
                                  "note": "BOT席位额度接线源(bot_quota.py 产出), 本收集器只引用不重判"}
         except Exception: pass
     if hits_doc:
