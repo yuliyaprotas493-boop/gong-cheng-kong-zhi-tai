@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import time
@@ -22,6 +23,7 @@ MAX_ACTIVE = 20
 MAX_TOTAL_REMAINING = 100
 MAX_REGISTRY_BYTES = 2 * 1024 * 1024
 MAX_POLICY_BYTES = 256 * 1024
+REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 RETRY_DELAYS = (5, 30, 120, 600, 1800)
 STATES = {"active", "processing", "resource_waiting", "paused", "disabled", "completed",
           "failed", "authorization_changed", "authorization_expired"}
@@ -42,10 +44,12 @@ def _safe_number(value):
     return type(value) in (int, float) and (type(value) is not float or math.isfinite(value))
 
 
-def _validate_row(row):
+def _validate_row(row, *, version=2):
     expected = {"id", "policyDigest", "prompt", "startAt", "intervalSeconds", "count", "createdAt",
                 "enabled", "nextSlot", "inFlight", "attempts", "retryAt", "state", "skippedSlots",
                 "lastProposalAt"}
+    if version == 2:
+        expected.add("repository")
     if not isinstance(row, dict) or set(row) != expected:
         raise ScheduleError("invalid schedule record")
     if (not isinstance(row["id"], str) or len(row["id"]) != 64
@@ -67,6 +71,9 @@ def _validate_row(row):
             or row["state"] not in STATES
             or (row["state"] == "paused" and (row["enabled"] or row["inFlight"] is not None))
             or type(row["skippedSlots"]) is not int or row["skippedSlots"] < 0
+            or (version == 2 and row["repository"] is not None and
+                (not isinstance(row["repository"], str)
+                 or not REPOSITORY_PATTERN.fullmatch(row["repository"])))
             or (row["lastProposalAt"] is not None and
                 (not _safe_number(row["lastProposalAt"]) or row["lastProposalAt"] < 0))):
         raise ScheduleError("invalid schedule record")
@@ -75,11 +82,11 @@ def _validate_row(row):
 def _validate_registry(value):
     if not isinstance(value, dict) or set(value) != {"version", "schedules"}:
         raise ScheduleError("invalid schedule registry")
-    if type(value["version"]) is not int or value["version"] != 1 or not isinstance(value["schedules"], list):
+    if type(value["version"]) is not int or value["version"] not in (1, 2) or not isinstance(value["schedules"], list):
         raise ScheduleError("invalid schedule registry")
     seen = set()
     for row in value["schedules"]:
-        _validate_row(row)
+        _validate_row(row, version=value["version"])
         if row["id"] in seen:
             raise ScheduleError("duplicate schedule identity")
         seen.add(row["id"])
@@ -90,7 +97,7 @@ def _read(path):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return {"version": 1, "schedules": []}
+        return {"version": 2, "schedules": []}
     except OSError as exc:
         raise ScheduleError("schedule registry cannot be opened safely") from exc
     try:
@@ -115,6 +122,8 @@ def _read(path):
     finally:
         os.close(fd)
     _validate_registry(value)
+    if value["version"] == 1:
+        return {"version": 2, "schedules": [dict(row, repository=None) for row in value["schedules"]]}
     return value
 
 
@@ -139,6 +148,8 @@ def _lock(path, *, nonblocking=False):
 
 def _write(path, value):
     _validate_registry(value)
+    if value["version"] != 2:
+        raise ScheduleError("schedule registry must be migrated before writing")
     path = Path(path)
     data = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8") + b"\n"
     if len(data) > MAX_REGISTRY_BYTES:
@@ -245,7 +256,7 @@ def policy_available(policy_source, config_path, *, now=None):
 
 def _public(row, now):
     next_at = row["startAt"] + row["nextSlot"] * row["intervalSeconds"]
-    return {"id": row["id"], "prompt": row["prompt"], "startAt": row["startAt"],
+    return {"id": row["id"], "prompt": row["prompt"], "repository": row["repository"], "startAt": row["startAt"],
             "intervalSeconds": row["intervalSeconds"], "count": row["count"],
             "enabled": row["enabled"], "state": row["state"], "nextSlot": row["nextSlot"],
             "skippedSlots": row["skippedSlots"], "inProgress": row["inFlight"] is not None,
@@ -261,19 +272,21 @@ def list_schedules(path, *, now=None):
     return {"enabled": True, "schedules": [_public(row, current) for row in rows]}
 
 
-def create(path, policy, *, prompt, start_at, interval_seconds, count, now=None):
+def create(path, policy, *, prompt, start_at, interval_seconds, count, repository=None, now=None):
     current = time.time() if now is None else now
     policy_digest = _validate_intake(policy, current)
     auth = policy["authorization"]
     expires = auth.get("expiresAt")
     if (not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt
             or len(prompt.encode("utf-8")) > 65536
+            or (repository is not None and (not isinstance(repository, str)
+                                             or not REPOSITORY_PATTERN.fullmatch(repository)))
             or type(start_at) is not int
             or type(interval_seconds) is not int or not 60 <= interval_seconds <= MAX_INTERVAL
             or type(count) is not int or not 1 <= count <= MAX_COUNT
             or not _safe_number(expires) or start_at + (count - 1) * interval_seconds >= expires):
         raise ScheduleError("invalid or out-of-authorization schedule")
-    identity = {"policyDigest": policy_digest, "prompt": prompt, "startAt": start_at,
+    identity = {"policyDigest": policy_digest, "prompt": prompt, "repository": repository, "startAt": start_at,
                 "intervalSeconds": interval_seconds, "count": count}
     schedule_id = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
                                              separators=(",", ":"), allow_nan=False).encode()).hexdigest()
@@ -288,7 +301,7 @@ def create(path, policy, *, prompt, start_at, interval_seconds, count, now=None)
         active = [row for row in registry["schedules"] if row["enabled"]]
         if len(active) >= MAX_ACTIVE or sum(row["count"] - row["nextSlot"] for row in active) + count > MAX_TOTAL_REMAINING:
             raise ScheduleError("active schedule capacity reached")
-        row = {"id": schedule_id, "policyDigest": policy_digest, "prompt": prompt,
+        row = {"id": schedule_id, "policyDigest": policy_digest, "prompt": prompt, "repository": repository,
                "startAt": start_at, "intervalSeconds": interval_seconds, "count": count,
                "createdAt": current, "enabled": True, "nextSlot": 0, "inFlight": None,
                "attempts": 0, "retryAt": 0, "state": "active", "skippedSlots": 0,
@@ -499,6 +512,8 @@ def process_due(path, policy, *, now=None, process=None):
                                 "authorization": dict(policy["authorization"]), "prompt": claimed["prompt"],
                                 "start": claimed["startAt"], "intervalSeconds": claimed["intervalSeconds"],
                                 "count": claimed["count"]}
+            if claimed["repository"] is not None:
+                scheduled_policy["repository"] = claimed["repository"]
             if "context" in policy:
                 scheduled_policy["context"] = policy["context"]
             auth = scheduled_policy["authorization"]

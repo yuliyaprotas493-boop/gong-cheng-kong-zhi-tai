@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from datetime import datetime
@@ -32,6 +33,14 @@ def request(policy, source, text, now):
         if not 0 <= slot < count:
             raise ValueError
         envelope["requestId"] += "-" + str(slot)
+        repository = policy.get("repository")
+        if repository is not None:
+            if (not isinstance(repository, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", repository)):
+                raise ValueError("invalid scheduled repository")
+            text = "Repository scope: " + repository + "\n\nScheduled task request:\n" + text
+            if len(text.encode("utf-8")) > 65536:
+                raise ValueError("repository-scoped schedule input exceeds limit")
     files = {}
     for key, spec in policy.get("context", {}).items():
         path = Path(spec["path"])

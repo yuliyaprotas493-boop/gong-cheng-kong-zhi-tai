@@ -53,7 +53,63 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(created["schedule"]["id"], duplicate["schedule"]["id"])
         self.assertEqual(schedule.list_schedules(path)["schedules"], [created["schedule"]])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_text())["version"], 2)
+
+    def test_repository_scope_is_validated_deduplicated_and_carried_to_proposal(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, repository="acme/ledger", now=now)
+        duplicate = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                    interval_seconds=60, count=2, repository="acme/ledger", now=now + 1)
+        other_repo = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                     interval_seconds=60, count=2, repository="acme/console", now=now)
+        self.assertTrue(created["created"])
+        self.assertFalse(duplicate["created"])
+        self.assertTrue(other_repo["created"])
+        self.assertNotEqual(created["schedule"]["id"], other_repo["schedule"]["id"])
+        self.assertEqual(created["schedule"]["repository"], "acme/ledger")
+
+        calls = []
+        self.assertTrue(schedule.process_due(
+            path, policy, now=first,
+            process=lambda current_policy, command, text, *, now=None:
+                calls.append((current_policy, command, text, now)) or {"state": "proposal_ready"}))
+        scheduled_policy, command, text, scheduled_at = calls[0]
+        self.assertEqual((command, text, scheduled_at), ("plan", "Review the weekly report", first))
+        envelope = goal_intake.request(scheduled_policy, "schedule", text, scheduled_at)
+        self.assertIn("Repository scope: acme/ledger", envelope["originalInput"])
+        self.assertIn("Scheduled task request:\nReview the weekly report", envelope["originalInput"])
+        self.assertEqual(envelope["requestId"], "sched_" + created["schedule"]["id"][:50] + "-0")
+
+        for repository in ("", "acme", "../console", "acme/../console", True):
+            with self.subTest(repository=repository), self.assertRaises(ValueError):
+                schedule.create(path, policy, prompt="another task", start_at=first,
+                                interval_seconds=60, count=1, repository=repository, now=now)
+
+    def test_version_one_registry_is_read_and_migrated_on_next_write(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = self.create(path, policy, now=now, start=first, count=1)
+        legacy = json.loads(path.read_text())
+        legacy["version"] = 1
+        for row in legacy["schedules"]:
+            row.pop("repository")
+        path.write_text(json.dumps(legacy))
+        path.chmod(0o600)
+
+        listed = schedule.list_schedules(path)["schedules"]
+        self.assertEqual(listed[0]["id"], created["schedule"]["id"])
+        self.assertIsNone(listed[0]["repository"])
         self.assertEqual(json.loads(path.read_text())["version"], 1)
+        schedule.disable(path, created["schedule"]["id"], now=now)
+        migrated = json.loads(path.read_text())
+        self.assertEqual(migrated["version"], 2)
+        self.assertIsNone(migrated["schedules"][0]["repository"])
 
     def test_bounds_and_authorization_expiry_are_enforced(self):
         _, _, policy = self.setup_policy()
@@ -395,11 +451,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(send({"action": "schedule_list"}, auth="")[0], 403)
         self.assertEqual(send({"action": "schedule_list"})[1], {"enabled": True, "schedules": []})
         now = time.time()
-        body = {"action": "schedule_create", "prompt": "Review the weekly report",
+        body = {"action": "schedule_create", "prompt": "Review the weekly report", "repository": "acme/ledger",
                 "startAt": int(now) + 61, "intervalSeconds": 60, "count": 2}
         status, created = send(body)
         self.assertEqual(status, 200)
         self.assertTrue(created["created"])
+        self.assertEqual(created["schedule"]["repository"], "acme/ledger")
         self.assertEqual(send(dict(body, extra="rejected"))[0], 409)
         policy_path.chmod(0o644)
         self.assertFalse(send({"action": "schedule_list"})[1]["enabled"])

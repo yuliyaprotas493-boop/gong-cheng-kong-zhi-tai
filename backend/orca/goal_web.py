@@ -405,12 +405,13 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
     if action == "schedule_create":
         if schedule_registry_path is None or policy is None:
             raise ValueError("schedule intake unavailable")
-        if set(body) != {"action", "prompt", "startAt", "intervalSeconds", "count"}:
+        required = {"action", "prompt", "startAt", "intervalSeconds", "count"}
+        if set(body) not in (required, required | {"repository"}):
             raise ValueError("invalid schedule request")
         intake = goal_schedule.load_policy(policy, path)
         return goal_schedule.create(schedule_registry_path, intake, prompt=body["prompt"],
                                     start_at=body["startAt"], interval_seconds=body["intervalSeconds"],
-                                    count=body["count"])
+                                    count=body["count"], repository=body.get("repository"))
     if action == "schedule_pause":
         if schedule_registry_path is None or set(body) != {"action", "scheduleId"}:
             raise ValueError("invalid schedule pause request")
