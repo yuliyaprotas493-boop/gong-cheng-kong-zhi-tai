@@ -27,6 +27,13 @@ test("收件箱只展示固定类型、有限标题和状态，不执行外部 H
   assert.match(ui,/<a href=\{item\.url\} target="_blank" rel="noopener noreferrer">打开来源<\/a>/)
 })
 
+test("GitHub Issue 编辑以显式策略生成内容更新摘要",()=>{
+  assert.match(ui,/issue_update:"GitHub Issue 内容更新"/)
+  assert.match(queue,/elif action == "edited":[\s\S]*kind = "issue_update"/)
+  assert.match(queue,/"issue_update", "issue_status"/)
+  assert.match(backendTests,/test_github_issue_update_webhook_is_opt_in_and_reviewable/)
+})
+
 test("Issue 状态只展示已收到并验签的 webhook 事件，不轮询外部状态",()=>{
   assert.match(ui,/issue_status:"GitHub Issue 状态更新"/)
   assert.match(ui,/ticketStatus:Record<string,string>=\{open:"开放",closed:"已关闭"\}/)

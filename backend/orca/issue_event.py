@@ -30,6 +30,38 @@ def linear_comment_author_allowed(policy, event):
             and any(isinstance(item, str) and item.casefold() == user_id.casefold() for item in allowed))
 
 
+def github_issue_update_changes(event):
+    if not isinstance(event, dict) or event.get("action") != "edited":
+        return []
+    issue = event.get("issue")
+    changes = event.get("changes")
+    if (not isinstance(issue, dict) or "pull_request" in issue
+            or not isinstance(changes, dict) or not changes
+            or set(changes) - {"title", "body"}):
+        raise ValueError("invalid GitHub issue-update fields")
+    changed = []
+    for field in ("title", "body"):
+        if field not in changes:
+            continue
+        delta = changes[field]
+        current = issue.get(field)
+        if not isinstance(delta, dict) or "from" not in delta:
+            raise ValueError("invalid prior GitHub issue text")
+        previous = delta["from"]
+        if field == "title":
+            if (not isinstance(previous, str) or not previous.strip() or len(previous) > 256
+                    or "\x00" in previous or previous == current):
+                raise ValueError("invalid prior GitHub issue title")
+        elif (previous is not None and (not isinstance(previous, str) or "\x00" in previous)
+              or current is not None and (not isinstance(current, str) or "\x00" in current)
+              or previous == current):
+            raise ValueError("invalid prior GitHub issue body")
+        changed.append(field)
+    if not changed:
+        raise ValueError("GitHub issue update did not change title or body")
+    return changed
+
+
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
            check_timestamp=True, allow_ignored=False):
     source = policy["source"]
@@ -46,7 +78,13 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
     if source == "github":
         accept_checks = policy.get("acceptFailedCheckRuns") is True
         accept_feedback = policy.get("acceptDeliveryFeedback") is True
+        accept_issue_updates = policy.get("acceptIssueUpdates", False)
         accept_issue_comments = policy.get("acceptIssueComments") is True
+        if ("acceptIssueUpdates" in policy and type(accept_issue_updates) is not bool
+                or accept_issue_updates and (policy.get("eventKind") != "issue"
+                or policy.get("acceptNewIssues") is not True or "eventObjectId" in policy
+                or "deliveryCommit" in policy)):
+            raise ValueError("invalid issue-update policy")
         if ("acceptIssueComments" in policy and type(policy["acceptIssueComments"]) is not bool
                 or accept_issue_comments and (policy.get("eventKind") != "issue"
                 or policy.get("acceptNewIssues") is not True or "eventObjectId" in policy
@@ -179,6 +217,29 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 action = event.get("action")
                 if action == "opened":
                     pass
+                elif action == "edited":
+                    if not accept_issue_updates:
+                        if allow_ignored:
+                            return raw.decode("utf-8")
+                        raise ValueError("issue updates are not enabled")
+                    if (type(obj.get("id")) is not int or obj["id"] < 1
+                            or type(obj.get("number")) is not int or obj["number"] < 1
+                            or not isinstance(obj.get("title"), str) or not obj["title"].strip()
+                            or len(obj["title"]) > 256 or "\x00" in obj["title"]
+                            or obj.get("body") is not None and not isinstance(obj["body"], str)
+                            or isinstance(obj.get("body"), str) and "\x00" in obj["body"]):
+                        raise ValueError("invalid edited GitHub issue")
+                    github_issue_update_changes(event)
+                    updated_at = obj.get("updated_at")
+                    if not isinstance(updated_at, str):
+                        raise ValueError("GitHub issue-update timestamp required")
+                    try:
+                        parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                    except ValueError as exc:
+                        raise ValueError("invalid GitHub issue-update timestamp") from exc
+                    current = time.time() if now is None else now
+                    if parsed.tzinfo is None or parsed.timestamp() > current + 300:
+                        raise ValueError("invalid GitHub issue-update timestamp")
                 elif action in ("closed", "reopened"):
                     expected_state = "closed" if action == "closed" else "open"
                     updated_at = obj.get("updated_at")
