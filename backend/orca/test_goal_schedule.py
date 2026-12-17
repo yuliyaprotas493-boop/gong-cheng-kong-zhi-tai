@@ -1,0 +1,340 @@
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+import goal_schedule as schedule
+import goal_web as web
+import goal_intake
+import test_goal_planner as fixture
+
+
+class ScheduleTests(unittest.TestCase):
+    setUp = fixture.GoalPlannerTests.setUp
+    factory = fixture.GoalPlannerTests.factory
+
+    def setup_policy(self, *, expires=None, private=True):
+        config = self.root / "schedule-config.json"
+        config.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.root), goals=[])))
+        authorization = dict(self.envelope)
+        authorization.pop("originalInput")
+        if expires is not None:
+            authorization["expiresAt"] = expires
+        policy = dict(source="mobile", config=str(config.resolve()), channel="work",
+                      authorization=authorization)
+        policy_path = self.root / "schedule-policy.json"
+        policy_path.write_text(json.dumps(policy))
+        if private:
+            policy_path.chmod(0o600)
+        return config, policy_path, policy
+
+    def create(self, path, policy, *, now=None, start=None, interval=60, count=2, prompt="Review the weekly report"):
+        current = time.time() if now is None else now
+        first = int(current) + 61 if start is None else start
+        return schedule.create(path, policy, prompt=prompt, start_at=first,
+                               interval_seconds=interval, count=count, now=current)
+
+    def test_create_is_bounded_private_and_idempotent(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=3, now=now)
+        duplicate = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                    interval_seconds=60, count=3, now=now + 10)
+        self.assertTrue(created["created"])
+        self.assertFalse(duplicate["created"])
+        self.assertEqual(created["schedule"]["id"], duplicate["schedule"]["id"])
+        self.assertEqual(schedule.list_schedules(path)["schedules"], [created["schedule"]])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_text())["version"], 1)
+
+    def test_bounds_and_authorization_expiry_are_enforced(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        attempts = [
+            dict(prompt=" ", start_at=first, interval_seconds=60, count=1),
+            dict(prompt="task", start_at=int(now) + 59, interval_seconds=60, count=1),
+            dict(prompt="task", start_at=first, interval_seconds=59, count=1),
+            dict(prompt="task", start_at=first, interval_seconds=schedule.MAX_INTERVAL + 1, count=1),
+            dict(prompt="task", start_at=first, interval_seconds=60, count=101),
+            dict(prompt="task", start_at=first, interval_seconds=60, count=True),
+            dict(prompt="task", start_at=first, interval_seconds=60, count=2,
+                 expires_at=first + 60),
+        ]
+        for item in attempts:
+            expires = item.pop("expires_at", None)
+            authorization = dict(policy["authorization"])
+            if expires is not None:
+                authorization["expiresAt"] = expires
+            current_policy = dict(policy, authorization=authorization)
+            with self.subTest(item=item, expires=expires), self.assertRaises(ValueError):
+                schedule.create(path, current_policy, **item, now=now)
+        self.assertFalse(path.exists())
+
+    def test_worker_skips_missed_slots_and_creates_one_review_only_proposal(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=3, now=now)
+        calls = []
+
+        def run(current_policy, command, text, *, now=None):
+            calls.append((current_policy, command, text, now))
+            return goal_intake.process(current_policy, command, text, factory=self.factory, now=now)
+
+        late = first + 2 * 60
+        self.assertTrue(schedule.process_due(path, policy, now=late, process=run))
+        self.assertFalse(schedule.process_due(path, policy, now=late, process=run))
+        self.assertEqual(len(calls), 1)
+        passed_policy, command, prompt, scheduled_at = calls[0]
+        self.assertEqual((command, prompt, scheduled_at), ("plan", "Review the weekly report", late))
+        self.assertEqual(passed_policy["source"], "schedule")
+        self.assertEqual(passed_policy["authorization"]["requestId"], "sched_" + created["schedule"]["id"][:50])
+        self.assertEqual(len(self.clients), 1)
+        self.assertEqual(fixture.ChannelTasks(self.db).list_tasks(), [])
+        plans = web.dispatch(self.root / "schedule-config.json", None, {"action": "proposals"})["items"]
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["source"], "本机周期任务 " + created["schedule"]["id"][:16])
+        current = schedule.list_schedules(path)["schedules"][0]
+        self.assertEqual((current["state"], current["nextSlot"], current["skippedSlots"]), ("completed", 3, 2))
+
+        missed_path = self.root / "fully-missed-schedule.json"
+        missed_start = first + 10
+        schedule.create(missed_path, policy, prompt="Review missed work", start_at=missed_start,
+                        interval_seconds=60, count=2, now=now)
+        self.assertFalse(schedule.process_due(
+            missed_path, policy, now=missed_start + 120,
+            process=lambda *args, **kwargs: self.fail("fully missed schedule ran")))
+        missed = schedule.list_schedules(missed_path)["schedules"][0]
+        self.assertEqual((missed["state"], missed["enabled"], missed["nextSlot"], missed["skippedSlots"]),
+                         ("completed", False, 2, 2))
+
+    def test_inflight_slot_recovers_with_same_id_and_disable_blocks_future_work(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+        calls = []
+
+        def fail_once(current_policy, command, prompt, *, now=None):
+            calls.append((current_policy, now))
+            raise OSError("simulated restart boundary")
+
+        self.assertTrue(schedule.process_due(path, policy, now=first, process=fail_once))
+        recovering = schedule.list_schedules(path, now=first + 1)["schedules"][0]
+        self.assertTrue(recovering["inProgress"])
+        self.assertEqual(recovering["state"], "resource_waiting")
+        self.assertFalse(schedule.process_due(path, policy, now=first + 2, process=fail_once))
+        self.assertTrue(schedule.process_due(path, policy, now=first + 6,
+                                             process=lambda p, c, t, *, now=None: {"state": "proposal_ready"}))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(schedule.list_schedules(path)["schedules"][0]["nextSlot"], 1)
+        stopped = schedule.disable(path, created["schedule"]["id"], now=first + 7)
+        self.assertTrue(stopped["disabled"])
+        self.assertEqual(stopped["schedule"]["state"], "disabled")
+        self.assertFalse(schedule.process_due(path, policy, now=first + 60,
+                                              process=lambda *args, **kwargs: self.fail("disabled schedule ran")))
+
+    def test_disabling_preserves_claimed_slot_retry_but_blocks_future_slots(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+
+        def fail_once(*args, **kwargs):
+            raise OSError("temporary planning interruption")
+
+        self.assertTrue(schedule.process_due(path, policy, now=first, process=fail_once))
+        stopped = schedule.disable(path, created["schedule"]["id"], now=first + 1)
+        self.assertFalse(stopped["schedule"]["enabled"])
+        self.assertTrue(stopped["schedule"]["inProgress"])
+        self.assertTrue(schedule.process_due(
+            path, policy, now=first + 5,
+            process=lambda *args, **kwargs: {"state": "proposal_ready"}))
+        current = schedule.list_schedules(path)["schedules"][0]
+        self.assertEqual((current["state"], current["enabled"], current["nextSlot"], current["inProgress"]),
+                         ("disabled", False, 1, False))
+        self.assertFalse(schedule.process_due(
+            path, policy, now=first + 60,
+            process=lambda *args, **kwargs: self.fail("future slot ran after disable")))
+
+    def test_retry_reuses_per_slot_request_id_and_distinguishes_next_slot(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+        request_ids = []
+
+        def run(current_policy, command, text, *, now=None):
+            request_ids.append(goal_intake.request(current_policy, current_policy["source"], text, now)["requestId"])
+            if len(request_ids) == 1:
+                raise OSError("retry this slot")
+            return {"state": "proposal_ready"}
+
+        self.assertTrue(schedule.process_due(path, policy, now=first, process=run))
+        self.assertFalse(schedule.process_due(path, policy, now=first + 4, process=run))
+        self.assertTrue(schedule.process_due(path, policy, now=first + 5, process=run))
+        self.assertTrue(schedule.process_due(path, policy, now=first + 60, process=run))
+        base = "sched_" + created["schedule"]["id"][:50]
+        self.assertEqual(request_ids, [base + "-0", base + "-0", base + "-1"])
+
+    def test_retry_backoff_is_bounded_and_exhaustion_disables_schedule(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                        interval_seconds=60, count=1, now=now)
+        offsets = [0]
+        for delay in schedule.RETRY_DELAYS:
+            offsets.append(offsets[-1] + delay)
+
+        def fail(*args, **kwargs):
+            raise OSError("temporary failure")
+
+        for index, offset in enumerate(offsets):
+            self.assertTrue(schedule.process_due(path, policy, now=first + offset, process=fail))
+            state = schedule.list_schedules(path)["schedules"][0]
+            if index < len(schedule.RETRY_DELAYS):
+                self.assertEqual(state["state"], "resource_waiting")
+                self.assertEqual(state["retryAt"], first + offset + schedule.RETRY_DELAYS[index])
+                self.assertFalse(schedule.process_due(path, policy, now=state["retryAt"] - 1, process=fail))
+        final = schedule.list_schedules(path)["schedules"][0]
+        self.assertEqual((final["state"], final["enabled"], final["inProgress"]), ("failed", False, False))
+
+    def test_policy_change_and_expiry_stop_future_slots(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        now = time.time()
+        first = int(now) + 61
+        created = schedule.create(path, policy, prompt="Review the weekly report", start_at=first,
+                                  interval_seconds=60, count=2, now=now)
+        changed = dict(policy, authorization=dict(policy["authorization"], boundaries="different scope"))
+        self.assertFalse(schedule.process_due(path, changed, now=now + 1,
+                                              process=lambda *args, **kwargs: self.fail("changed policy ran")))
+        record = schedule.list_schedules(path)["schedules"][0]
+        self.assertFalse(record["enabled"])
+        self.assertEqual(record["state"], "authorization_changed")
+
+        path2 = self.root / "expired-schedule.json"
+        policy2 = dict(policy, authorization=dict(policy["authorization"]))
+        another = schedule.create(path2, policy2, prompt="Review a report", start_at=first,
+                                  interval_seconds=60, count=1, now=now)
+        expired = dict(policy2, authorization=dict(policy2["authorization"], expiresAt=first - 1))
+        self.assertTrue(schedule.process_due(path2, expired, now=first,
+                                             process=lambda *args, **kwargs: self.fail("expired policy ran")))
+        record2 = schedule.list_schedules(path2)["schedules"][0]
+        self.assertEqual(record2["state"], "authorization_expired")
+        self.assertFalse(record2["enabled"])
+        self.assertEqual(another["schedule"]["id"], schedule.list_schedules(path2)["schedules"][0]["id"])
+
+    def test_registry_fails_closed_on_permissions_corruption_and_symlink(self):
+        _, _, policy = self.setup_policy()
+        path = schedule.registry_path(self.root)
+        created = self.create(path, policy)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            schedule.list_schedules(path)
+        path.chmod(0o600)
+        path.write_text("not json")
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            schedule.list_schedules(path)
+        path.unlink()
+        target = self.root / "outside.json"
+        target.write_text(json.dumps({"version": 1, "schedules": []}))
+        path.symlink_to(target)
+        with self.assertRaises(ValueError):
+            schedule.disable(path, created["schedule"]["id"])
+
+    def test_policy_loader_requires_private_regular_file_and_valid_authorization(self):
+        config, policy_path, policy = self.setup_policy(private=False)
+        with self.assertRaises(ValueError):
+            schedule.load_policy(policy_path, config)
+        policy_path.chmod(0o600)
+        self.assertTrue(schedule.policy_available(policy_path, config))
+        missing_channel = dict(policy, channel="not-configured")
+        self.assertFalse(schedule.policy_available(missing_channel, config))
+        expired = dict(policy, authorization=dict(policy["authorization"], expiresAt=time.time() - 1))
+        self.assertFalse(schedule.policy_available(expired, config))
+        symlink = self.root / "policy-link.json"
+        symlink.symlink_to(policy_path)
+        with self.assertRaises(ValueError):
+            schedule.load_policy(symlink, config)
+
+    def test_owner_api_exposes_create_list_disable_and_keeps_disable_available_without_intake(self):
+        config, policy_path, policy = self.setup_policy()
+        registry = schedule.registry_path(self.root)
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        server.auth = b"Bearer schedule-fixture"
+        server.config = config
+        server.policy = policy_path
+        server.repository = None
+        server.schedule_registry = registry
+        server.github_issue_policy = None
+        server.github_issue_queue = None
+        server.github_check_run_policy = None
+        server.github_check_run_queue = None
+        server.github_review_policy = None
+        server.github_review_queue = None
+        server.linear_issue_policy = None
+        server.linear_issue_queue = None
+        server.linear_event_secret = ""
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def send(body, auth="Bearer schedule-fixture"):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                origin = "http://127.0.0.1:" + str(server.server_port)
+                conn.request("POST", "/api/goal-control", json.dumps(body), {
+                    "Content-Type": "application/json", "Authorization": auth, "Origin": origin})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        self.assertEqual(send({"action": "schedule_list"}, auth="")[0], 403)
+        self.assertEqual(send({"action": "schedule_list"})[1], {"enabled": True, "schedules": []})
+        now = time.time()
+        body = {"action": "schedule_create", "prompt": "Review the weekly report",
+                "startAt": int(now) + 61, "intervalSeconds": 60, "count": 2}
+        status, created = send(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(created["created"])
+        self.assertEqual(send(dict(body, extra="rejected"))[0], 409)
+        policy_path.chmod(0o644)
+        self.assertFalse(send({"action": "schedule_list"})[1]["enabled"])
+        self.assertEqual(send(dict(body, prompt="Another schedule"))[0], 409)
+        policy_path.chmod(0o600)
+        stopped = send({"action": "schedule_disable", "scheduleId": created["schedule"]["id"]})
+        self.assertEqual(stopped[0], 200)
+        self.assertEqual(stopped[1]["schedule"]["state"], "disabled")
+
+        server.policy = None
+        status, listing = send({"action": "schedule_list"})
+        self.assertEqual(status, 200)
+        self.assertFalse(listing["enabled"])
+        self.assertEqual(len(listing["schedules"]), 1)
+        self.assertEqual(send({"action": "schedule_disable", "scheduleId": created["schedule"]["id"]})[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
