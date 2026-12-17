@@ -1,7 +1,7 @@
 import asyncio,json,sys
 from pathlib import Path
 from playwright.async_api import async_playwright
-root=Path('/mnt/data/wechat_round4/docs/第四轮验收'); html=Path('/mnt/data/wechat_round4_preview.html').read_text();out=root/'截图';out.mkdir(exist_ok=True)
+root=Path(__file__).resolve().parent; html=Path(sys.argv[1] if len(sys.argv)>1 else root/'preview.html').read_text();out=root/'截图';out.mkdir(exist_ok=True)
 entries=[('站点',''),('大家的记录',''),('所有人全景',''),('谁等谁',''),('实时搜查',''),('三省六部',''),('数据仪表盘',''),('奖惩榜','看板'),('愿景导图','看板'),('平台','看板'),('验收与争议','看板'),('以前的情况','看板'),('费用','看板'),('任务模板','产出'),('日报','产出'),('历史搜索','产出'),('日志','产出'),('记忆时间线','记忆与技能'),('技能','记忆与技能'),('评测榜','记忆与技能'),('记忆审计','记忆与技能'),('飞书提问','接入与文件'),('浏览器','接入与文件'),('ACP 接入','接入与文件'),('文件','接入与文件'),('事件流','接入与文件'),('远程直连','接入与文件'),('设置',''),('首页','nav'),('沟通','nav'),('任务','nav'),('动态','nav'),('更多','nav')]
 async def main():
  async with async_playwright() as p:
