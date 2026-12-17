@@ -8700,9 +8700,25 @@ const rtChecked = (iso: string, now: number) => {
 };
 
 
+import { GoalRuntimePanel } from "./ui/GoalRuntimePanel";
+import { normalizeGoalRuntime } from "./goalRuntimePolicy";
+import { resourceSummary } from "./sanshengPolicy";
+const GoalControls=lazy(()=>import("./GoalControls"));
+function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:SanshengData|null}){
+  const [open,setOpen]=useState(false);
+  const title=resources?"职能保底与资源":"目标指挥台";
+  return <div className="grp mb-3 overflow-hidden">
+    <HomePageRow title={title} value={resources?"席位 · 线路 · 并发":"计划 · 待办 · 成果 · 终端"} onClick={()=>setOpen(true)}/>
+    {open&&<HomeSubpage title={title} onClose={()=>setOpen(false)}>
+      <Suspense fallback={<p>正在打开…</p>}><GoalControls resources={resources}/></Suspense>
+      {snapshot&&!snapshot.demo&&<div className="grp p-4"><GoalRuntimePanel runtime={normalizeGoalRuntime(snapshot.goalRuntime,snapshot.generatedAt)}/></div>}
+    </HomeSubpage>}
+  </div>
+}
 // ---------- 三省六部（调度管家制度看板） ----------
 // 数据来自后端 sansheng.py 快照；「更多 → 三省六部」看角色/流转/封驳/管家巡检。
 type SanshengData = {
+  goalRuntime?:unknown; resources?:unknown;
   schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
   readError?: string; stuckMin?: number;
   roles: { role: string; duty: string; who: string }[];
@@ -8720,6 +8736,7 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
   data: SanshengData | null; onRefresh: () => void; refreshing: boolean;
 }) {
   const [stage,setStage]=useState(""); const [tab,setTab]=useState("flow");
+  const resources=resourceSummary(data?.resources);
   if (!data) return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
@@ -8737,6 +8754,7 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
         太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
         
       </p>
+      {!data.demo&&resources.state==="configured"&&<p className="wx3-meta">已绑定 {resources.boundSeatCount} 席 · 来源 {resources.sourceCount} 个 · 冷却池 {resources.coolingPoolCount} 个 · 临时并发上限 {resources.agentLimit}</p>}
       {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
       <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
       {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
@@ -20018,6 +20036,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               </div>
             ) : view.kind === "tasks" ? (
               <div key="tasks" className="obs-panel">
+                <GoalEntry snapshot={sansheng}/>
                 <div className="md:hidden">
                   <MobileTasks
                     snap={snap}
@@ -20507,9 +20526,9 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   />
                 )}
                 {view.panel === "sansheng" && (
-                  <SanshengPanel data={sansheng}
+                  <><GoalEntry resources snapshot={sansheng}/><SanshengPanel data={sansheng}
                     onRefresh={() => sanshengQ.refetch()}
-                    refreshing={sanshengQ.isFetching} />
+                    refreshing={sanshengQ.isFetching} /></>
                 )}
                 {view.panel === "dashboard" && (
                   <Suspense fallback={<p className="grp px-5 py-4 text-[14px] text-[var(--dim)]">正在打开数据仪表盘…</p>}>

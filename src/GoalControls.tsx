@@ -1,0 +1,243 @@
+import {useState,useEffect,useRef} from "react"
+import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
+import "./goalControls.css"
+
+type Plan={state:string;title:string;digest:string;revision:number;steps:{label:string;text:string;dependencies:number}[]}
+type Attachment={name:string;sha256:string;step:string}
+type Result={step:string;output:string;sha256:string}
+type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[]}}
+type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
+  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
+  inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
+type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
+  coverage:{department:string;configured:string[];recent:string[]}[]
+  seats:{id:string;role:string;workspace:boolean;routes:{platform:string;model:string;status:string;minEffort:string;maxEffort:string}[]}[]}
+type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
+type Action=(job:()=>Promise<void>)=>void
+const localHost=["localhost","127.0.0.1"].includes(location.hostname)
+const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
+function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
+  if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
+  return <section><h3>{plan.title}</h3>{plan.steps.map((s,i)=><p key={i}>{i+1}. {s.label} · {s.dependencies} 项依赖<br/>{s.text}</p>)}
+    <button className="primary" onClick={apply}>确认并启用此计划</button></section>
+}
+
+export default function GoalControls({resources=false}:{resources?:boolean}){
+  const [view,setView]=useState<View>(resources?"资源":"进度")
+  const [index,setIndex]=useState<Index>()
+  const [id,select]=useState("")
+  const [detail,show]=useState<Detail>()
+  const [pool,setPool]=useState<Resources>()
+  const [capacity,setCapacity]=useState("0")
+  const [error,fail]=useState("")
+  const [notice,say]=useState("")
+  const [busy,setBusy]=useState(false)
+  const [reason,write]=useState("")
+  const [plan,setPlan]=useState<Plan>()
+  const [files,setFiles]=useState<Attachment[]>([])
+  const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string}>()
+  const [existing,setExisting]=useState<(Plan&{request:string;bounds:string;acceptance:string;subscription:boolean;limit:number})[]>()
+  const [entry,setEntry]=useState("")
+  const [commit,setCommit]=useState("")
+  const [diff,setDiff]=useState("")
+  const [screen,display]=useState<{text:string;actions:string[];token:string;truncated:boolean}>()
+  const [following,follow]=useState(false)
+  const [original,setOriginal]=useState("")
+  const [uploads,upload]=useState<Record<string,File>>({})
+  const [preview,setPreview]=useState("")
+  const key=useRef("")
+  const pending=useRef(false)
+  const packet=useRef("")
+  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview)},[preview])
+  async function api(action:string,args:Record<string,unknown>={},goal=id){
+    if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
+    const response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})
+    if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
+      if(response.status===403)throw Error("连接密钥不匹配，请重新连接。")
+      throw Error(response.status===409?"未确认操作。请刷新核对最新状态、权限和服务登记。":"控制服务未接入，请核对访问入口。")
+    }
+    return response.json()
+  }
+  const command=(command:string,goal=id)=>api("command",{command},goal)
+  const run:Action=async job=>{
+    if(pending.current)return
+    pending.current=true;setBusy(true);fail("");say("")
+    try{await job()}catch(e){fail(e instanceof Error?e.message:"连接中断，请刷新核对。");follow(false)}
+    finally{setBusy(false);pending.current=false}
+  }
+  function clear(){
+    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview("");say("");fail("")
+  }
+  async function refresh(tab=view,goal=id){
+    if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
+    if(tab==="新目标"){setExisting((await api("proposals")).items);return}
+    if(!goal)return
+    const d:Detail=await api("detail",{},goal)
+    show(d)
+    if(tab==="成果"){
+      setResult(await command("results",goal))
+      setFiles((await command("files",goal)).files)
+    }
+    if(tab==="终端")display(await command("terminal",goal))
+  }
+  async function load(tab=view){
+    const list:Index=await api("list")
+    const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
+    setIndex(list);select(goal?.id||"")
+    await refresh(tab,goal?.id||"")
+  }
+  useEffect(()=>{
+    if(!following)return
+    const timer=setInterval(()=>{if(!document.hidden&&!pending.current)run(async()=>display(await command("terminal")))},3000)
+    return ()=>clearInterval(timer)
+  },[following,id])
+  function change(tab:View,goal=id){
+    clear();setView(tab);select(goal);run(()=>refresh(tab,goal))
+  }
+  function act(cmd:string,question:string){
+    if(!window.confirm(question))return
+    run(async()=>{await command(cmd);write("");await refresh();say("已记录，状态已刷新。")})
+  }
+  function configure(action:string,args:Record<string,unknown>,message:string){
+    if(confirm(message))run(async()=>{await api(action,{revision:pool.revision,...args});await refresh();say("资源配置已更新。")})
+  }
+  async function download(f:Attachment,inline=false){
+    const chunks:Uint8Array<ArrayBuffer>[]=[]
+    let offset=0
+    while(true){
+      const r=await command(["file",f.name,f.sha256,offset].join(" "))
+      const bytes=Uint8Array.from(atob(r.base64),c=>c.charCodeAt(0))
+      if(!bytes.length||r.offset!==offset||r.sha256!==f.sha256||r.size>8388608||offset+bytes.length>r.size)throw Error("文件已变化。")
+      chunks.push(bytes);offset+=bytes.length
+      if(r.next===null)break
+      if(r.next!==offset)throw Error("分块顺序有误。")
+    }
+    const type=/\.png$/i.test(f.name)?"image/png":/\.jpe?g$/i.test(f.name)?"image/jpeg":"application/octet-stream"
+    const blob=new Blob(chunks,{type})
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("")
+    if(hash!==f.sha256)throw Error("校验未通过，请重新获取。")
+    const url=URL.createObjectURL(blob)
+    if(inline){setPreview(url);return}
+    const a=document.createElement("a");a.href=url;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
+  }
+  const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
+  const intake=index?.intake
+  return <div className="goal-controls">
+    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {!index?<section><h3>连接工作主机</h3>
+      <p>连接后可查看真实目标、处理审批、核对交付和接续终端。</p>
+      {localHost?<form onSubmit={e=>{e.preventDefault();key.current=String(new FormData(e.currentTarget).get("key")).trim();run(()=>load())}}>
+        <label>主机控制密钥<input type="password" required name="key" autoComplete="off" placeholder="仅在本页使用"/></label>
+        <button className="primary" disabled={busy}>连接主机</button>
+      </form>:<p>当前为静态入口。请通过主机本地服务或 SSH 转发打开控制台。</p>}
+      <details><summary>怎样连接？</summary><p>由宿主开启控制服务，使用该服务的本机地址打开页面。手机可通过可信 SSH 隧道访问。关闭此页后需重新连接。</p><code>python3 backend/orca/goal_web.py CONFIG</code></details>
+    </section>:<fieldset disabled={busy}>
+      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button onClick={()=>run(()=>load())}>刷新</button><button onClick={()=>{clear();key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""}}>断开</button></div>
+      <nav>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} aria-pressed={view===t} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
+      {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
+      {view==="进度"&&d&&<>
+        <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
+          <progress value={accepted} max={d.steps.length||1}/><p>已审 {accepted}/{d.steps.length} 步 · 派发 {d.status.dispatchCount}/{d.maxDispatches} 次</p>
+          <p>截止 {new Date(d.expiresAt*1000).toLocaleString("zh-CN",{hour12:false})} · 并发 {d.lanes}</p>
+          <details><summary>执行边界与验收要求</summary><p>{d.bounds}</p><p>{d.acceptance}</p><p>{d.autoReview?"自动独审":"人工独审"} · 最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription?"允许已授权订阅":"仅免费线路"}</p></details>
+          {["ready","waiting","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button className="primary" onClick={()=>{
+            if(confirm("按当前授权推进一轮，包括就绪的派发、独审或交付。"+(d.subscription?"可能使用订阅额度。":"仅使用免费线路。")))run(async()=>{
+              const r=await api("advance",{revision:d.status.revision,plan:d.planRevision})
+              await refresh()
+              say(!r.states.length?"当前没有可推进的步骤。":r.states.includes("requires_recheck")?"部分步骤需要核对，请查看回执。":r.states.includes("resource_waiting")?"正在等待可用线路。":"已处理 "+r.states.length+" 项动作，请核对最新进度。")
+            })
+          }}>推进一轮</button>}
+          {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
+        </section>
+        <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p></details>)}</section>
+        <section><details><summary>配对手机与通知</summary>
+          <p>仅提交设备公钥。普通设备可查询、暂停和恢复。用户设备还可审批、查看成果、操作共享程序和验收。</p>
+          <form onChange={()=>setEntry("")} onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);run(async()=>setEntry((await api("pair",{publicKey:form.get("pub"),owner:form.has("owner")})).entry))}}>
+            <textarea required name="pub" placeholder="ssh-ed25519 开头的设备公钥"/>
+            <label><input type="checkbox" name="owner"/>这是我本人的设备</label><button>生成配对配置</button>
+          </form>
+          {entry&&<><p>尚未安装。请在可信主机核对后添加到专用账户。</p><pre>{entry}</pre></>}
+          <p>连接后可用手机提醒客户端接收待办和状态变化，客户端需保持运行。</p>
+          <code>python3 mobile_notify.py PROFILE</code>
+        </details></section>
+        {!d.engineering&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={reason} onChange={e=>write(e.target.value)}/>
+          <button onClick={()=>run(async()=>setPlan(await api("revision")))}>查看已有提案</button>
+          <button disabled={!reason.trim()} onClick={()=>run(async()=>setPlan(await api("revise",{reason})))}>请 Muse 重排</button>
+          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{await api("apply",{revision:plan.revision,digest:plan.digest});setPlan(undefined);await refresh()})}/>}</section>}
+      </>}
+      {view==="待办"&&d&&<section><h3>需要你处理 · {d.inbox.items.length}</h3>
+        {!d.inbox.items.length&&<p>当前目标没有待审批或待回复的事项。</p>}
+        {d.inbox.items.map(item=><article key={item.id}><strong>{item.title}</strong><p>{item.body}</p>
+          {item.items.map(part=><p key={part}>• {part}</p>)}
+          {item.type==="approval"?<>
+            <button className="primary" onClick={()=>act("approve "+d.inbox.token+" "+item.id,"同意「"+item.title+"」列出的全部事项？")}>全部同意</button>
+            <button onClick={()=>act("reject "+d.inbox.token+" "+item.id,"拒绝本次申请的全部事项？")}>拒绝</button>
+            <button onClick={()=>say("已保留待办，尚未授权。请先与负责人沟通。")}>暂缓决定</button>
+          </>:<form onSubmit={e=>{e.preventDefault();const answer=String(new FormData(e.currentTarget).get("answer")).trim();if(answer)act("answer "+d.inbox.token+" "+item.id+" "+answer,"将这条回复写入目标账本？")}}>
+            <textarea name="answer" required maxLength={2048} placeholder="填写回复"/><button className="primary">提交回复</button></form>}
+        </article>)}</section>}
+      {view==="成果"&&d&&result&&<>
+        <section><h3>独审通过的成果 · {result.results.length}</h3>
+          {!result.results.length&&<p>还没有通过独审的步骤。</p>}
+          {result.results.map((s,i)=><details key={s.step}><summary>{i+1}. {d.steps.find(t=>t.key===s.step)?.label} · 查看成果</summary>
+            <pre>{s.output}</pre>
+            {d.status.phase==="user_accepted"&&<button onClick={()=>act("remember "+s.step+" "+s.sha256,"将完整文本保存为此频道该席位的记忆？")}>保存为席位记忆</button>}
+          </details>)}
+          {d.engineering&&!result.deliveryId&&<p>工程交付尚未登记，暂不能验收。</p>}
+          {result.deliveryId&&<><button onClick={()=>run(async()=>setDiff((await command("diff")).diff))}>查看补丁差异</button>
+            <button onClick={()=>run(async()=>{const r=await api("bundle",{delivery:result.deliveryId});setCommit(r.commit);say("已在席位工作区生成 Git 包，提交 "+r.commit)})}>生成本地提交包</button>
+            {commit&&d.repository&&<button onClick={()=>{if(confirm("将 "+commit+" 推送至 "+d.repository+" 并创建草稿 PR？"))run(async()=>{const r=await api("draft",{delivery:result.deliveryId,repository:d.repository,commit});say("草稿 PR 已核对 "+r.url)})}}>发布草稿 PR</button>}
+            {diff&&<pre>{diff}</pre>}</>}
+          {d.status.phase==="waiting_user_acceptance"&&(!d.engineering||result.deliveryId)&&<>
+            <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={reason} onChange={e=>write(e.target.value)}/>
+            <button className="primary" disabled={!reason.trim()} onClick={()=>act("accept "+result.token+" "+reason.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
+          </>}
+        </section>
+        <section><h3>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
+          {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button onClick={()=>run(()=>download(f))}>校验并下载</button>
+            {/\.(png|jpe?g)$/i.test(f.name)&&<button onClick={()=>run(()=>download(f,true))}>预览图片</button>}</article>)}
+          {preview&&<img src={preview} alt="成果预览"/>}</section>
+      </>}
+      {view==="终端"&&<section><h3>共享程序</h3>
+        {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre className="gc-terminal">{screen.text||"等待程序输出"}</pre>
+          <button aria-pressed={following} onClick={()=>follow(!following)}>{following?"停止跟踪":"跟踪输出"}</button>
+          {screen.actions.map(name=><button key={name} onClick={()=>{follow(false);if(confirm("向共享程序发送「"+name+"」？"))run(async()=>{await command("terminal-send "+screen.token+" "+name);display(await command("terminal"));say("输入已写入，请核对程序输出。")})}}>{name}</button>)}
+        </>:<p>请先在电脑端为此目标启动共享程序，再点刷新。只能执行宿主预设的操作。</p>}</section>}
+      {view==="资源"&&pool&&<>
+        <section><h3>职能保底</h3><p>{pool.coverage.filter(r=>r.recent.length).length} / {pool.coverage.length} 个职能近 15 分钟有成功回执</p>
+          <p>来源 {pool.sourceCount} 个 · 冷却池 {pool.coolingPoolCount}/{pool.poolCount} · 临时并发上限 {pool.agentPool.maxConcurrent}</p>
+          <details><summary>临时执行池 · {pool.agentPool.routes.length} 条线路</summary>
+            <label>并发上限（0 至 50）<input type="number" min={0} max={50} value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
+            <button disabled={!capacity||!Number.isInteger(+capacity)||+capacity<0||+capacity>50||+capacity===pool.agentPool.maxConcurrent} onClick={()=>configure("capacity",{limit:+capacity},"新的并发上限为 "+capacity+"。不会中断已经发出的调用，确认保存？")}>保存上限</button>
+          </details>
+          {pool.coverage.map(c=><details key={c.department}><summary>{c.department} · {c.recent.length?c.recent.length+" 席近期成功":c.configured.length?"已配置，待核验":"缺少可用绑定"}</summary>
+            {pool.seats.filter(s=>s.role===c.department).map(s=><article key={s.id}><b>{seatName(s.id)}</b><p>{s.workspace?"工作目录已建立":"工作目录待初始化"} · 线路 {s.routes.length} 条</p>
+              {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
+              {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
+        </section><p>近期成功不保证持续在线。固定席位负责交付，临时执行者不计入保底。</p></>}
+      {view==="新目标"&&<section>
+        <h3>待启用提案 · {existing?.length??"读取中"}</h3>
+        {existing?.map(p=><details key={p.request}><summary>{p.title}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
+          <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
+          <Proposal plan={p} apply={()=>{if(confirm("按人工独审方式启用，调度器可开始派活。确认？"))run(async()=>{
+            const r=await api("enroll",{request:p.request,digest:p.digest})
+            if(r.state!=="enrolled")throw Error("登记待核对，请检查主机配置。")
+            setIndex(await api("list"));clear();select(r.goalId);setView("进度");await refresh("进度",r.goalId)
+          })}}/></details>)}
+        <h3>交给 Muse 规划</h3>
+        {!intake?<p>宿主未设置新目标入口。请在启动控制服务时指定手机派活策略。</p>:<>
+          <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
+          <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
+          {intake.slots?.map(slot=><label key={slot}>{slot}<input type="file" accept=".md,.txt" onChange={e=>{setPlan(undefined);upload({...uploads,[slot]:e.target.files?.[0]})}}/></label>)}
+          <button className="primary" disabled={!original.trim()} onClick={()=>run(async()=>{
+            const texts:Record<string,string>={}
+            for(const slot of intake.slots||[]){const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。");texts[slot]=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())}
+            packet.current=intake.slots?JSON.stringify({originalInput:original,files:texts}):original
+            setPlan(await api("plan",{text:packet.current}))
+          })}>生成计划提案</button>
+          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
+        </>}</section>}
+    </fieldset>}
+    {busy&&<p role="status">正在核对主机回执…</p>}
+  </div>
+}
