@@ -54,15 +54,15 @@ sys.path.insert(0, str(HERE))
 import health as health_mod  # noqa: E402  日志轮转 + health-live 聚合
 import snapshot_guard  # noqa: E402  快照 seq/心跳盖章 + 旧 seq 拒收校验
 CONSOLE_WIRE = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/console_wire.py"
-QUEUE_BRIDGE = WORK / "console-attack-20261214/queue_bridge.py"
+QUEUE_BRIDGE = WORK / "crewvela/queue_bridge.py"
 SESSIONS = HERE / "sessions-live.json"
 QUOTA = HERE / "quota-live.json"
 ORCA = HERE / "orca-live.json"
 INFRA = HERE / "console-infra.json"
 COST = HERE / "cost-live.json"
 CONTEXT = HERE / "context-live.json"
-QUEUE = HERE / "messages.jsonl"
-OUTBOX_LIVE = HERE / "outbox-live.json"  # 发送五态 (send_outbox.py 落盘)
+QUEUE = Path(os.environ.get("CONSOLE_MESSAGES", Path(os.environ.get("CONSOLE_DATA_DIR", WORK / "data")) / "messages.jsonl"))
+OUTBOX_LIVE = Path(os.environ.get("OUTBOX_LIVE") or HERE / "outbox-live.json")  # 发送五态 (send_outbox.py 落盘)
 STATUS = HERE / "watchdog-status.json"
 STATE_FILE = HERE / "watchdog-state.json"
 PENDING_FILE = HERE / "pending-decisions.json"
@@ -272,8 +272,8 @@ def queue_backlog():
     n, oldest = 0, None
     try:
         lines = QUEUE.read_text(encoding="utf-8").splitlines()
-    except Exception:
-        return 0, None
+    except (OSError, UnicodeError):
+        return None, None
     replied = set()
     msgs = []
     for ln in lines:
@@ -281,8 +281,11 @@ def queue_backlog():
             m = json.loads(ln)
         except Exception:
             continue
+        if not isinstance(m, dict):
+            continue
         msgs.append(m)
-        if m.get("reply_to"):
+        if (isinstance(m.get("reply_to"), str) and m.get("ok") is True
+                and m.get("delivered") is True and m.get("adapter_id")):
             replied.add(m["reply_to"])
     ob_items, _ = outbox_by_queue_id()
     for m in msgs:
@@ -563,7 +566,7 @@ def heal(line):
     if line == "cost":
         return run([sys.executable, str(REFRESH_COST)], timeout=120)
     if line == "queue":
-        return run([sys.executable, str(QUEUE_BRIDGE)], timeout=300)
+        return run([sys.executable, str(QUEUE_BRIDGE), "--queue", str(QUEUE)], timeout=300)
     if line == "context":
         return run([sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180)
     if line == "backup":
@@ -609,7 +612,8 @@ def check():
                      "heartbeatAt": mtime_iso(p), "heartbeatAgeSec": age}
     n, oldest = queue_backlog()
     _, ob_counts = outbox_by_queue_id()
-    out["queue"] = {"ok": n == 0, "backlog": n, "oldestAgeSec": oldest,
+    out["queue"] = {"ok": n == 0 and not ob_counts.get("dead"), "backlog": n, "oldestAgeSec": oldest,
+                    "sourceReadable": n is not None,
                     "heartbeatAt": mtime_iso(QUEUE),
                     "outboxCounts": ob_counts,
                     "outboxDead": ob_counts.get("dead", 0)}
@@ -647,6 +651,11 @@ def cycle():
             if was_fatal:
                 pending_resolve_fatal(line, "external-fix-check-ok")
         if h["ok"]:
+            continue
+        if line == "queue" and not h.get("backlog"):
+            # A missing queue or manually parked unknown outcome cannot be
+            # repaired by blindly invoking the bridge over and over.
+            h["heal"] = "queue source missing/unreadable or dead letters need manual review"
             continue
         if st["state"] == "FATAL":  # 重启预算耗尽: 不再自动拉起, 等待我定
             h["heal"] = f"FATAL since {st.get('fatalAt')}, restart budget " \
