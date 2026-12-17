@@ -122,7 +122,7 @@ class GoalReviewTests(unittest.TestCase):
 
     def test_independent_reviewer_seat_fallback(self):
         self.tick()
-        rev = cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat="menxia.1",bindings=[])
+        rev = cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat="menxia.1",bindings=[], emergency_revoke=True)
         cfg.change(self.root,mr,rev,seat="xing.1",bindings=[binding("gem","gemini","gem-model")])
         self.tick()
         self.assertEqual(self.task()["textExecution"]["review"]["reviewer"],"xing.1")
