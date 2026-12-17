@@ -12,6 +12,8 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
+type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
+type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
@@ -71,6 +73,12 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [linearIssueQueue,setLinearIssueQueue]=useState<LinearIssueQueueStatus>()
   const [linearIssueQueueError,setLinearIssueQueueError]=useState("")
   const [linearIssueQueueLoading,setLinearIssueQueueLoading]=useState(false)
+  const [scheduleList,setScheduleList]=useState<ScheduleList>()
+  const [scheduleError,setScheduleError]=useState("")
+  const [schedulePrompt,setSchedulePrompt]=useState("")
+  const [scheduleStart,setScheduleStart]=useState(()=>{const date=new Date(Date.now()+5*60*1000);date.setSeconds(0,0);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)})
+  const [scheduleInterval,setScheduleInterval]=useState("3600")
+  const [scheduleCount,setScheduleCount]=useState("1")
   const [preview,setPreview]=useState<ArtifactPreview>()
   const [worktree,setWorktree]=useState<Worktree>()
   const key=useRef("")
@@ -113,6 +121,24 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       setFiles((await command("files",goal)).files)
     }
     if(tab==="终端")display(await command("terminal",goal))
+  }
+  async function refreshSchedules(){
+    setScheduleError("")
+    try{const data:ScheduleList=await api("schedule_list",{id:undefined});setScheduleList(data)}
+    catch(e){setScheduleError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+  }
+  function scheduleDate(seconds:number|null){return seconds?new Date(seconds*1000).toLocaleString("zh-CN",{hour12:false}):"暂无"}
+  async function createSchedule(){
+    const intervalSeconds=Number(scheduleInterval),count=Number(scheduleCount),startAt=Math.floor(new Date(scheduleStart).getTime()/1000)
+    if(!schedulePrompt.trim()||!Number.isInteger(startAt)||startAt<Math.ceil(Date.now()/1000)+60||!Number.isInteger(intervalSeconds)||intervalSeconds<60||intervalSeconds>30*86400||!Number.isInteger(count)||count<1||count>100){fail("请检查固定 prompt、至少提前 1 分钟的起始时间、间隔（1 分钟至 30 天）和次数（1–100）。");return}
+    const endsAt=startAt+(count-1)*intervalSeconds
+    const question=`将创建周期任务：\n固定 prompt：${schedulePrompt.trim()}\n间隔：${intervalSeconds} 秒；次数：${count}；最后一个时槽：${scheduleDate(endsAt)}。\n风险说明：每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止只能阻止未认领的未来槽位，当前已认领规划和既有提案不会撤回。确认授权创建？`
+    if(!window.confirm(question))return
+    await run(async()=>{await api("schedule_create",{id:undefined,prompt:schedulePrompt.trim(),startAt,intervalSeconds,count});await refreshSchedules();say("周期任务已创建。")})
+  }
+  function disableSchedule(scheduleId:string){
+    if(!window.confirm("停止此周期任务？这会阻止未认领的未来槽位，但当前已认领规划和既有提案不会被撤回。"))return
+    run(async()=>{await api("schedule_disable",{id:undefined,scheduleId});await refreshSchedules();say("周期任务已停止。")})
   }
   async function refreshIssueQueue(isCurrent:()=>boolean=()=>true){
     setIssueQueueLoading(true);setIssueQueueError("")
@@ -168,6 +194,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     void refreshCheckRunQueue(()=>active)
     void refreshReviewQueue(()=>active)
     void refreshLinearIssueQueue(()=>active)
+    void refreshSchedules()
     return ()=>{active=false}
   },[view,index])
   function change(tab:View,goal=id){
@@ -469,6 +496,25 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             if(r.state!=="enrolled")throw Error("登记待核对，请检查主机配置。")
             setIndex(await api("list"));clear();select(r.goalId);setView("进度");await refresh("进度",r.goalId)
           })}}/></details>)}
+        <section aria-labelledby="gc-schedules-title">
+          <div className="gc-row"><h3 id="gc-schedules-title">Orca 周期任务</h3><button type="button" onClick={()=>void refreshSchedules()}>刷新周期任务</button></div>
+          <p>每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。停止会阻止未认领的未来槽位，但不会撤回当前已认领规划或既有提案。</p>
+          {scheduleError&&<p role="alert">{scheduleError}</p>}
+          {scheduleList?.enabled===false&&<p>周期任务入口未启用；已有任务仍会显示，创建不可用。</p>}
+          {!scheduleList&&<p role="status">正在读取周期任务…</p>}
+          {scheduleList?.schedules.map(task=><article key={task.id}>
+            <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"已启用":"已停止"}{task.inProgress?" · 正在规划":""}</p>
+            <p>下次槽位：{task.nextSlot<task.count?`${task.nextSlot+1} / ${task.count}`:"已无后续槽位"} · 下次尝试：{scheduleDate(task.nextAt)} · 错过槽位：{task.skippedSlots}</p>
+            <p>间隔 {task.intervalSeconds} 秒 · 共 {task.count} 次 · 起始 {scheduleDate(task.startAt)}{task.retryAt?" · 重试 "+scheduleDate(task.retryAt):""}</p>
+            {task.enabled&&<button type="button" onClick={()=>disableSchedule(task.id)}>停止周期任务</button>}
+          </article>)}
+          <h4>创建周期任务</h4>
+          <label>固定 prompt<textarea aria-label="固定 prompt" value={schedulePrompt} onChange={e=>setSchedulePrompt(e.target.value)} required rows={3}/></label>
+          <label>未来起始时间<input aria-label="起始时间" type="datetime-local" value={scheduleStart} onChange={e=>setScheduleStart(e.target.value)} required/></label>
+          <label>固定间隔（秒，60–2,592,000）<input aria-label="间隔秒数" type="number" min={60} max={2592000} step={1} value={scheduleInterval} onChange={e=>setScheduleInterval(e.target.value)} required/></label>
+          <label>有限次数（1–100）<input aria-label="执行次数" type="number" min={1} max={100} step={1} value={scheduleCount} onChange={e=>setScheduleCount(e.target.value)} required/></label>
+          <button type="button" className="primary" disabled={!scheduleList?.enabled||!schedulePrompt.trim()} onClick={()=>void createSchedule()}>确认创建周期任务</button>
+        </section>
         <h3>交给 Muse 规划</h3>
         {!intake?<p>宿主未设置新目标入口。请在启动控制服务时指定手机派活策略。</p>:<>
           <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>

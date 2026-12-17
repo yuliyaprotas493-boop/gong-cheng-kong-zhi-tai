@@ -25,7 +25,8 @@
     "check:arch": "node scripts/check-arch.mjs",
     "check:institution": "node scripts/check-institution.mjs",
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
-    "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs"
+    "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
+    "test:orca-schedule-ui": "node --test scripts/test-orca-schedule-ui.mjs"
   },
   "type": "module",
   "version": "1.0.0"

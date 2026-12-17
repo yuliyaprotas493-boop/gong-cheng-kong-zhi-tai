@@ -18,6 +18,7 @@ import mobile_goal as mobile
 import goal_planner
 import resource_config
 import goal_intake
+import goal_schedule
 import github_issue_queue
 
 mr = mobile.runner.mr
@@ -38,6 +39,8 @@ def plan_view(result):
         source = "GitHub PR review " + reference.removeprefix("github-pr-review-")
     elif reference.startswith("github-pr-comment-"):
         source = "GitHub PR line comment " + reference.removeprefix("github-pr-comment-")
+    elif reference.startswith("schedule-"):
+        source = "本机周期任务 " + reference.removeprefix("schedule-")[:16]
     else:
         source = None
     return dict(state=result["state"], digest=result.get("proposalDigest"),
@@ -238,7 +241,8 @@ def load_mobile_intake_policy(path, policy):
 
 
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
-             github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None):
+             github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None,
+             schedule_registry_path=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
     action = body["action"]
@@ -258,6 +262,26 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if linear_issue_queue_path is None:
             return {"enabled": False}
         return {"enabled": True, "counts": github_issue_queue.status(linear_issue_queue_path)}
+    if action == "schedule_list":
+        if schedule_registry_path is None:
+            return {"enabled": False, "schedules": []}
+        result = goal_schedule.list_schedules(schedule_registry_path)
+        result["enabled"] = (policy is not None and
+                             goal_schedule.policy_available(policy, path))
+        return result
+    if action == "schedule_create":
+        if schedule_registry_path is None or policy is None:
+            raise ValueError("schedule intake unavailable")
+        if set(body) != {"action", "prompt", "startAt", "intervalSeconds", "count"}:
+            raise ValueError("invalid schedule request")
+        intake = goal_schedule.load_policy(policy, path)
+        return goal_schedule.create(schedule_registry_path, intake, prompt=body["prompt"],
+                                    start_at=body["startAt"], interval_seconds=body["intervalSeconds"],
+                                    count=body["count"])
+    if action == "schedule_disable":
+        if schedule_registry_path is None or set(body) != {"action", "scheduleId"}:
+            raise ValueError("invalid schedule disable request")
+        return goal_schedule.disable(schedule_registry_path, body["scheduleId"])
     if action in ("memory_read", "memory_save"):
         fields = {"action", "id", "seat"} if action == "memory_read" else {
             "action", "id", "seat", "content", "expectedDigest", "expectedScope"}
@@ -572,11 +596,13 @@ class Handler(BaseHTTPRequestHandler):
                                  if getattr(self.server, "github_review_policy", None) is not None else None)
             linear_queue_path = (getattr(self.server, "linear_issue_queue", None)
                                  if getattr(self.server, "linear_issue_policy", None) is not None else None)
+            schedule_path = getattr(self.server, "schedule_registry", None)
             result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)),
                               self.server.repository, github_issue_queue_path=github_queue_path,
                               github_check_run_queue_path=check_run_queue_path,
                               github_review_queue_path=review_queue_path,
-                              linear_issue_queue_path=linear_queue_path)
+                              linear_issue_queue_path=linear_queue_path,
+                              schedule_registry_path=schedule_path)
             payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception as exc:
             import seat_files
@@ -631,8 +657,12 @@ def main():
         server.github_check_run_queue = Path(cfg["dataDir"]) / ".github-check-run-inbox"
         server.github_review_queue = Path(cfg["dataDir"]) / ".github-review-inbox"
         server.linear_issue_queue = Path(cfg["dataDir"]) / ".linear-issue-inbox"
+        server.schedule_registry = goal_schedule.registry_path(Path(cfg["dataDir"]))
         server.dist = Path(__file__).resolve().parents[2]/"dist"
         worker_stop = threading.Event()
+        if server.policy is not None:
+            threading.Thread(target=goal_schedule.serve,
+                args=(server.schedule_registry, server.policy, server.config, worker_stop), daemon=True).start()
         if github_policy is not None:
             server.github_issue_queue = github_issue_queue.initialize(server.github_issue_queue)
             threading.Thread(target=github_issue_queue.serve,

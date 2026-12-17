@@ -22,7 +22,7 @@
 |---|---|---|
 |1、3、6、7、8|同部门并行与独审；目标进度页可查看与当前输出摘要绑定的独审回执、理由和条件；[已审交付隔离 Git worktree 创建、检查与安全回收](目标指挥台.md#隔离-git-工作树)；[候选提交及草稿 PR、行评论和检查失败返工提案](审查交付与返工.md)|真实多工人并行开发、独立提交与返工复核；宿主/真机验收|
 |4、5|[受限 SSH 手机入口](手机远程控制.md)；账本提交级脱敏事件、每目标游标与分页；用户密钥可 `sync`/`events`/`watch-sync` 回放；本机测试覆盖断线续接、目标隔离、过期游标和提醒客户端状态|代码与隔离测试已有离线事件回放；真实手机、通知权限/后台运行及生产宿主端到端仍未验收|
-|10、11、14、22|goal_intake 处理既有签名事件和有界周期；本机接收 GitHub `issues.opened`、显式启用且限定数字作者 allowlist 的普通 `issue_comment.created`、固定已审交付失败 `check_run`、绑定仓库/交付/PR/reviewer allowlist/允许路径的 `pull_request_review` 与行评论，以及固定 Linear organization 的 `Issue/create`。入口均有 HMAC 校验、私有持久队列、重启恢复和限次重试；只生成带来源标签的待审规划提案，在[目标指挥台](目标指挥台.md)「新目标」人工检查，不自动登记或派工；该页显示 GitHub 与 Linear 队列四态计数|接收器各自只绑定固定范围；评论 PR 排除、allowlist 与事件时效受策略约束；`pull_request_review` 只接 `changes_requested`，行评论只接当前提交、allowlisted path 与 RIGHT side 正整数行号。统一工单列表、创建工作区、Linear Issue 更新/评论、通用定时器创建/停用和工作区联动仍缺；可信 HTTPS 反代及真实 GitHub/Linear 投递和生产宿主联调未验收|
+|10、11、14、22|goal_intake 处理既有签名事件和有界周期；本机接收 GitHub `issues.opened`、显式启用且限定数字作者 allowlist 的普通 `issue_comment.created`、固定已审交付失败 `check_run`、绑定仓库/交付/PR/reviewer allowlist/允许路径的 `pull_request_review` 与行评论，以及固定 Linear organization 的 `Issue/create`。入口均有 HMAC 校验、私有持久队列、重启恢复和限次重试；只生成带来源标签的待审规划提案，在[目标指挥台](目标指挥台.md)「新目标」人工检查，不自动登记或派工；该页显示 GitHub 与 Linear 队列四态计数。`goal_web --intake` 另提供本机周期任务创建/列表/停止和 worker：私有 0600 注册表、固定间隔 60 秒至 30 天、每计划 1–100 次、最多 20 个启用计划及 100 个剩余时槽；每时槽用稳定请求 ID 幂等规划，只生成待审提案。服务离线期间错过的时槽不补跑；处理中时槽可同 ID 恢复；授权变更/过期停止未来时槽，停止计划不撤回已认领规划或已有提案|接收器各自只绑定固定范围；评论 PR 排除、allowlist 与事件时效受策略约束；`pull_request_review` 只接 `changes_requested`，行评论只接当前提交、allowlisted path 与 RIGHT side 正整数行号。统一工单列表、创建工作区、Linear Issue 更新/评论和工作区联动仍缺；真实 HTTPS 反代、GitHub/Linear 投递、生产宿主与手机联调未验收|
 |15、16、18|[验收文本按席位记忆；新目标页可按频道/席位分别读取、编辑和保存 `MEMORY.md` 与普通文本 `SOUL.md`，经摘要冲突校验形成类型隔离的不可变快照，必须由用户在本次目标显式选择才注入；SOUL 不改变系统身份或授权；手机随任务传 UTF-8 文本/代码文件（拖放或选择、单个限 64 KiB）并绑定到目标步骤输入；成果附件按已审步骤和摘要匹配；控制页可哈希校验后预览 PNG/JPEG、Markdown、限前 64 KiB 的 TXT，并在新页打开 PDF](手机远程控制.md)|真机和生产宿主预览、多模态模型图像输入及原生离线推送仍缺；源代码入口不等于端到端验收|
 |21|额度预检、免费候选与回执、授权订阅策略|真实账户切换与额度重置联调|
 |2、23|[宿主启动共享交互程序，用户密钥可接续输出与菜单操作](手机远程控制.md)|已有 ACP 聊天与终端上下文互转、隔离桌面操作|
@@ -46,7 +46,7 @@
 |11|Orca CLI|部分|B/goal_runner.py、goal_wakeup.py 有命令入口。缺工作树、浏览器、桌面等统一控制|
 |12|插件|未证实|缺安装和管理扩展生命周期|
 |13|分屏|未证实|F/App.tsx 页签不能证明可同时操作多个窗格|
-|14|BOT 定时与触发|部分|本机 GitHub `issues.opened`、显式 opt-in/数字作者 allowlist 的普通 `issue_comment.created`、固定交付失败 `check_run`、限定 PR 的 changes-requested review 和行评论，以及指定 Linear organization 的 `Issue/create` 签名事件可持久排队、重启恢复、按对象去重并只生成提案；`goal_intake` 另有有界周期入口。仍缺 Linear 其他 Issue 动作、生产 Webhook/反代联调、通用定时器的创建停用与重复策略|
+|14|BOT 定时与触发|部分|本机 GitHub `issues.opened`、显式 opt-in/数字作者 allowlist 的普通 `issue_comment.created`、固定交付失败 `check_run`、限定 PR 的 changes-requested review 和行评论，以及指定 Linear organization 的 `Issue/create` 签名事件可持久排队、重启恢复、按对象去重并只生成提案；`goal_web --intake` 提供本机周期计划创建/列表/停止与 worker：私有 0600 注册表，间隔 60 秒至 30 天、1–100 次，限制 20 个启用计划/100 个剩余时槽；每时槽稳定 ID 幂等，仅产待审提案。服务离线错过的时槽不补跑，处理中时槽可恢复；策略变更/过期停止未来执行，停用不撤回已认领工作或既有提案。仍缺生产 Webhook/反代、宿主/手机联调及其他 Linear Issue 动作|
 |15|Markdown 记忆|部分|目标控制 API 与「新目标」按当前 mobile intake 的频道/席位隔离读写私有 UTF-8 `MEMORY.md` 和 `SOUL.md`（各 64 KiB）；类型参与作用域与快照身份，摘要比对拒绝过期编辑，原子替换并保留不可变快照。两类快照均须在本次新目标显式手动选择后注入；未选择 SOUL 时即使 intake 策略有记录也不注入。SOUL 是普通用户管理文本，不更改系统身份或授权。仍缺真实宿主/手机验收|
 |16|拖入文件|未证实|需验证文件或图片进入指定 Agent 实际输入|
 |17|快速跳转|未证实|缺跨仓、跨宿主工作区与标签定位|
