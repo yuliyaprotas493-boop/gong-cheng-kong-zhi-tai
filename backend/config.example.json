@@ -12,6 +12,7 @@
  "COST_LEDGER": "backend/data/cost-ledger.jsonl",
  "COMMS_JSONL": "backend/data/comms.jsonl",
  "CLAUDE_COMPACT_CMD": "claude",
+ "CLAUDE_WRAP_SH": "~/.claude-wrap.sh",
  "QODERCN_CONFIG_DIR": "~/.qoder-cn",
  "CONNECTOR_PROXY_BIN": "/opt/example-connector/bin",
  "OPENCODE_FREE_MODEL": "opencode/example-free-model",

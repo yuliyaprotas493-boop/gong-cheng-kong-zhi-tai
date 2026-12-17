@@ -80,8 +80,8 @@ DEFAULT_MODELS = [
 ]
 TIER_RANK = {"limited": 0, "mid": 1, "high": 2}
 
-def route(models, min_tier="limited", max_cost=3.5, need=None, spent=0.0, budget=None):
-    """Cheapest healthy model meeting tier/capability/cost cap; budget hard stop at 60% rule caller sets."""
+def route(models, min_tier="limited", max_cost=4.0, need=None, spent=0.0, budget=None):
+    """Cheapest healthy model meeting tier/capability/cost cap; budget hard stop at the cap the caller sets (no personal figures here)."""
     if budget is not None and spent >= budget:
         return {"model": None, "reason": f"budget exhausted spent={spent} budget={budget}"}
     cands = [m for m in models if m.get("healthy", True)

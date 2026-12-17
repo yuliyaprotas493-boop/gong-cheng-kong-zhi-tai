@@ -1,0 +1,305 @@
+{
+ "schema": "console-dashboard/v1",
+ "generatedAt": "2026-01-01T09:00:00+08:00",
+ "source": "示例数据：手写演示快照，不是任何真实机器的采集。真采集跑 backend/collector/dashboard.py，产物属个人机器数据，别提交进公开仓（.gitignore 已挡）。",
+ "scanSeconds": 0.4,
+ "scanComplete": true,
+ "server": {
+  "cpuPercent": 3.4,
+  "cpuCores": 2,
+  "loadAvg": [
+   0.42,
+   0.38,
+   0.35
+  ],
+  "memory": {
+   "total": 4294967296,
+   "used": 1717986918,
+   "available": 2576980378,
+   "swapTotal": 2147483648,
+   "swapUsed": 0
+  },
+  "diskHome": {
+   "path": "/home/demo",
+   "total": 107374182400,
+   "used": 21474836480,
+   "free": 85899345920
+  },
+  "diskRoot": {
+   "path": "/",
+   "total": 42949672960,
+   "used": 5368709120,
+   "free": 37580963840
+  }
+ },
+ "workspaceTotalBytes": 2262400000,
+ "workspaces": [
+  {
+   "name": "demo-console",
+   "bytes": 128000000,
+   "files": 4200,
+   "nodeModulesBytes": 105000000,
+   "dept": "工部",
+   "complete": true
+  },
+  {
+   "name": "demo-scheduler",
+   "bytes": 32000000,
+   "files": 900,
+   "nodeModulesBytes": 28000000,
+   "dept": "尚书",
+   "complete": true
+  },
+  {
+   "name": "demo-agents",
+   "bytes": 12000000,
+   "files": 410,
+   "nodeModulesBytes": 0,
+   "dept": "吏部",
+   "complete": true
+  },
+  {
+   "name": "demo-plans",
+   "bytes": 6400000,
+   "files": 120,
+   "nodeModulesBytes": 0,
+   "dept": "中书",
+   "complete": true
+  },
+  {
+   "name": "demo-research",
+   "bytes": 420000000,
+   "files": 15000,
+   "nodeModulesBytes": 0,
+   "dept": "礼部",
+   "complete": true
+  },
+  {
+   "name": "demo-tools",
+   "bytes": 1600000000,
+   "files": 60000,
+   "nodeModulesBytes": 1400000000,
+   "dept": "兵部",
+   "complete": true
+  },
+  {
+   "name": "demo-data",
+   "bytes": 48000000,
+   "files": 300,
+   "nodeModulesBytes": 0,
+   "dept": "户部",
+   "complete": true
+  },
+  {
+   "name": "demo-inspect",
+   "bytes": 8000000,
+   "files": 260,
+   "nodeModulesBytes": 0,
+   "dept": "门下",
+   "complete": true
+  },
+  {
+   "name": "demo-audits",
+   "bytes": 5000000,
+   "files": 90,
+   "nodeModulesBytes": 0,
+   "dept": "刑部",
+   "complete": true
+  },
+  {
+   "name": "demo-misc",
+   "bytes": 3000000,
+   "files": 80,
+   "nodeModulesBytes": 0,
+   "dept": "未归类",
+   "complete": true
+  }
+ ],
+ "departments": [
+  {
+   "dept": "中书",
+   "bytes": 6400000,
+   "dirs": [
+    "demo-plans"
+   ]
+  },
+  {
+   "dept": "门下",
+   "bytes": 8000000,
+   "dirs": [
+    "demo-inspect"
+   ]
+  },
+  {
+   "dept": "尚书",
+   "bytes": 32000000,
+   "dirs": [
+    "demo-scheduler"
+   ]
+  },
+  {
+   "dept": "工部",
+   "bytes": 128000000,
+   "dirs": [
+    "demo-console"
+   ]
+  },
+  {
+   "dept": "兵部",
+   "bytes": 1600000000,
+   "dirs": [
+    "demo-tools"
+   ]
+  },
+  {
+   "dept": "户部",
+   "bytes": 48000000,
+   "dirs": [
+    "demo-data"
+   ]
+  },
+  {
+   "dept": "吏部",
+   "bytes": 12000000,
+   "dirs": [
+    "demo-agents"
+   ]
+  },
+  {
+   "dept": "礼部",
+   "bytes": 420000000,
+   "dirs": [
+    "demo-research"
+   ]
+  },
+  {
+   "dept": "刑部",
+   "bytes": 5000000,
+   "dirs": [
+    "demo-audits"
+   ]
+  },
+  {
+   "dept": "未归类",
+   "bytes": 3000000,
+   "dirs": [
+    "demo-misc"
+   ]
+  }
+ ],
+ "deptRules": [
+  {
+   "dept": "尚书",
+   "keywords": [
+    "demo-scheduler",
+    "scheduler",
+    "cron",
+    "agents-core"
+   ]
+  },
+  {
+   "dept": "兵部",
+   "keywords": [
+    "demo-tools",
+    "tools",
+    "infra",
+    "system"
+   ]
+  },
+  {
+   "dept": "工部",
+   "keywords": [
+    "demo-console",
+    "console",
+    "spaces",
+    "avatars"
+   ]
+  },
+  {
+   "dept": "中书",
+   "keywords": [
+    "demo-plans",
+    "plans",
+    "notes",
+    "objectives"
+   ]
+  },
+  {
+   "dept": "门下",
+   "keywords": [
+    "demo-inspect",
+    "inspect"
+   ]
+  },
+  {
+   "dept": "刑部",
+   "keywords": [
+    "demo-audits",
+    "audits"
+   ]
+  },
+  {
+   "dept": "吏部",
+   "keywords": [
+    "demo-agents",
+    "memory",
+    "skills",
+    "connectors"
+   ]
+  },
+  {
+   "dept": "礼部",
+   "keywords": [
+    "demo-research",
+    "research",
+    "docs",
+    "user"
+   ]
+  },
+  {
+   "dept": "户部",
+   "keywords": [
+    "demo-data",
+    "cost",
+    "budget",
+    "quota"
+   ]
+  }
+ ],
+ "weights": {
+  "privacy": {
+   "bytes": 1200000,
+   "count": 120
+  },
+  "important": {
+   "bytes": 1500000000,
+   "count": 60000
+  },
+  "cleanable": {
+   "bytes": 8000000,
+   "count": 900
+  }
+ },
+ "cleanable": {
+  "items": [
+   {
+    "path": "demo-console/repo/node_modules/.vite/deps/react-dom_client.js.map",
+    "bytes": 1729860
+   },
+   {
+    "path": "demo-console/repo/node_modules/.vite/deps/react-dom_client.js",
+    "bytes": 1113200
+   },
+   {
+    "path": "demo-tools/cache/__pycache__/helper.cpython-312.pyc",
+    "bytes": 12700
+   },
+   {
+    "path": "demo-scheduler/logs/stale-run-2025-11-20.log",
+    "bytes": 42000
+   }
+  ],
+  "whitelist": "仅 __pycache__/.vite/.cache/tmp 目录内文件与超过 7 天的 .log/.tmp；隐私与重要类永不一键清"
+ },
+ "cleanChannel": "空间版不能直接删文件：界面发令只落账，由统筹跑 dashboard.py --clean-list 核对清单后 --clean --yes 执行并写日志"
+}

@@ -84,7 +84,7 @@ def providers():
     cl = _which("claude-agent-acp")
     return [
         Provider("opencode", "OpenCode", [oc, "acp"],
-                 strict_free_model="opencode/subq-savant-1.4-free",
+                 strict_free_model=os.environ.get("OPENCODE_FREE_MODEL", ""),
                  note="本体 opencode acp; 强制免费模型"),
         Provider("gemini", "Gemini CLI",
                  [gm, "--acp", "--skip-trust", "-m", "gemini-3.5-flash-lite"],
@@ -153,9 +153,6 @@ class AcpClient:
         self.updates = []
         self.text_parts = []
         self.permission_requests = 0
-        self.config_guard = None
-        self.bound_session_id = None
-        self.config_violation = False
         self.stderr_tail = []
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._err_reader, daemon=True).start()
@@ -201,34 +198,12 @@ class AcpClient:
                 m = json.loads(ln)
             except Exception:
                 continue  # 非 JSON 行 (banner 等) 跳过
-            if not isinstance(m, dict):
-                continue
             if m.get("id") == rid and ("result" in m or "error" in m):
                 return m
             if m.get("method") == "session/update":
-                update_params = m.get("params") or {}
-                if not isinstance(update_params, dict):
-                    continue
-                if self.bound_session_id is not None and update_params.get("sessionId") != self.bound_session_id:
-                    continue
-                upd = update_params.get("update") or {}
-                if not isinstance(upd, dict):
-                    continue
+                upd = (m.get("params") or {}).get("update") or {}
                 kind = upd.get("sessionUpdate")
                 self.updates.append(kind)
-                if kind == "config_option_update" and self.config_guard is not None:
-                    try:
-                        allowed = self.config_guard(upd.get("configOptions"))
-                    except Exception:
-                        allowed = False
-                    if not allowed:
-                        self.config_violation = True
-                        try:
-                            self.send({"jsonrpc": "2.0", "method": "session/cancel",
-                                       "params": {"sessionId": self.bound_session_id}})
-                        except Exception:
-                            pass
-                        return {"error": {"code": -32000, "message": "bound model or effort violated"}}
                 if kind == "agent_message_chunk":
                     self.text_parts.append(
                         ((upd.get("content") or {}).get("text")) or "")

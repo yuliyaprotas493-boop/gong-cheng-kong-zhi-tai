@@ -16,10 +16,25 @@ sys.path[:0] = [str(HERE.parent / "orca"), str(HERE.parent / "collector")]
 import model_resources as runtime
 import resource_config
 import quota_evidence as qe
+import bots_map
 
 DATA = pathlib.Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 QUOTA = pathlib.Path(os.environ.get("QUOTA_SRC", DATA / "quota-live.json"))
 OUT = DATA / "bot-quota-live.json"
+
+
+def build_channels(quota, stale_reason=None):
+    channels = []
+    for c in bots_map.CHANNEL_LEDGER:
+        # Static descriptions are historical metadata, never a current login test.
+        action = {k: str(v).replace("席位换绑由 bot_quota 自动", "备用来源需核对执行回执")
+                  for k, v in c.get("action", {}).items()}
+        channels.append({"provider": c["provider"], "label": c["label"],
+                         "channelType": c["channelType"], "connector": c.get("connector"),
+                         "channelTypeLabel": bots_map.CHANNEL_TYPE_LABELS.get(c["channelType"]),
+                         "status": "unchecked", "statusLabel": "未核验", "verifiedAt": None,
+                         "statusBasis": "historical_metadata", "action": action})
+    return channels
 
 
 def evaluate(quota, registry, index, *, now=None, error=None):
@@ -64,7 +79,11 @@ def evaluate(quota, registry, index, *, now=None, error=None):
                             if nxt else "无已核实额度候选，需核对"),
                            "status": row["status"]})
         seats.append(row)
-    return {"schema": "bot-quota/v1", "checkedAt": now.isoformat(),
+    channels = build_channels(quota, stale_reason)
+    return {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
+            "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
+            "channelStatusLabels": dict(bots_map.CHANNEL_STATUS_LABELS), "channels": channels,
+            "schema": "bot-quota/v2", "checkedAt": now.isoformat(),
             "quotaFetchedAt": quota.get("fetched_at"),
             "lowWeekPct": qe.LOW_PCT, "stale": bool(stale_reason),
             "staleReason": stale_reason, "maxQuotaAgeSec": qe.max_age(),
