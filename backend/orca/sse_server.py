@@ -230,6 +230,11 @@ class ChannelStore:
                     after = self._fingerprint(os.fstat(f.fileno()))
                 if before != after or after != self._fingerprint(os.stat(path)):
                     continue  # concurrent file replacement or write: retry
+            except FileNotFoundError:
+                self._fingerprints.pop(channel, None)
+                self._hash.pop(channel, None)
+                self.set_state(channel, None)
+                continue
             except OSError:
                 self._fingerprints.pop(channel, None)
                 continue
@@ -266,7 +271,9 @@ def format_sse(ev: dict) -> bytes:
     payload = json.dumps({"seq": ev["seq"], "type": ev["type"],
                           "channel": ev["channel"], "ts": ev["ts"],
                           "data": ev["data"]}, ensure_ascii=False)
-    return f"id: {ev['seq']}\nevent: {ev['type']}\ndata: {payload}\n\n".encode()
+    event_id = ev.get("event_id", ev["seq"])
+    id_line = "" if event_id is None else f"id: {event_id}\n"
+    return f"{id_line}event: {ev['type']}\ndata: {payload}\n\n".encode()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -368,13 +375,16 @@ class _Handler(BaseHTTPRequestHandler):
             w.flush()
             def resync(previous=None):
                 cursor, states = self.app.store.snapshot_bundle()
-                if previous is not None:
-                    send({"seq": cursor, "type": EV_CUSTOM, "channel": "", "ts": time.time(),
-                          "data": {"name": "resync_required", "value": {"lastEventId": previous, "latestSeq": cursor}}})
+                # Clear the browser's resume cursor before any partial bundle.
+                # A disconnect during the bundle therefore starts a fresh snapshot.
+                send({"seq": cursor, "event_id": "", "type": EV_CUSTOM, "channel": "", "ts": time.time(),
+                      "data": {"name": "resync_required", "value": {"lastEventId": previous, "latestSeq": cursor}}})
                 for ch, snap in states.items():
-                    if snap is not None:
-                        send({"seq": cursor, "type": EV_SNAPSHOT, "channel": ch,
-                              "ts": time.time(), "data": {"snapshot": snap}})
+                    send({"seq": cursor, "event_id": None, "type": EV_SNAPSHOT, "channel": ch,
+                          "ts": time.time(), "data": {"snapshot": snap}})
+                # Only commit the cursor once every selected channel was sent.
+                send({"seq": cursor, "type": EV_CUSTOM, "channel": "", "ts": time.time(),
+                      "data": {"name": "resync_complete", "value": {"latestSeq": cursor}}})
                 return cursor
 
             if last_seq is None:
