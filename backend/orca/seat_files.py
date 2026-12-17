@@ -14,6 +14,10 @@ import model_resources as mr
 HEX = re.compile(r"[0-9a-f]{64}")
 LIMIT = 8 * 1024 * 1024
 CHUNK = 48 * 1024
+MEMORY_FILE = re.compile(r"([0-9a-f]{64})-([0-9a-f]{64})\.md")
+MEMORY_PREVIEW = 240
+MEMORY_CHOICES_PER_SEAT = 12
+MEMORY_SCAN_LIMIT = 10000
 
 
 def read(path, limit):
@@ -27,11 +31,17 @@ def read(path, limit):
         return content
 
 
+def memory_key(config, channel):
+    if not isinstance(channel, str) or not channel or len(channel) > 256 or "\x00" in channel:
+        raise ValueError("invalid memory channel")
+    scope = json.dumps([str(Path(config["db"]).resolve()), channel], ensure_ascii=False)
+    return hashlib.sha256(scope.encode()).hexdigest()
+
+
 def memory_path(config, channel, seat, digest):
     if not HEX.fullmatch(digest):
         raise ValueError("invalid memory digest")
-    scope = json.dumps([str(Path(config["db"]).resolve()), channel], ensure_ascii=False)
-    key = hashlib.sha256(scope.encode()).hexdigest()
+    key = memory_key(config, channel)
     return bot_continuity.workspace(config["dataDir"], seat) / (key + "-" + digest + ".md")
 
 
@@ -65,11 +75,104 @@ def recall(config, policy):
     for seat, digest in memories.items():
         if seat not in mr.org.SEATS:
             raise ValueError("unknown seat")
-        content = read(memory_path(config, policy["channel"], seat, digest), 65536)
-        if hashlib.sha256(content).hexdigest() != digest:
-            raise ValueError("memory digest changed")
+        content = read_memory(config, policy["channel"], seat, digest)
         result[seat + "/MEMORY.md"] = content.decode()
     return result
+
+
+def read_memory(config, channel, seat, digest):
+    path = memory_path(config, channel, seat, digest)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077):
+        raise ValueError("unsafe seat memory")
+    content = read(path, 65536)
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("memory digest changed")
+    return content
+
+
+def list_memories(config, channel, selected=None):
+    """List recent same-channel memories without exposing host paths."""
+    if selected is None:
+        selected = {}
+    if not isinstance(selected, dict) or len(selected) > 16:
+        raise ValueError("invalid seat memory list")
+    selected_content = {}
+    for seat, digest in selected.items():
+        if seat not in mr.org.SEATS:
+            raise ValueError("unknown seat")
+        selected_content[(seat, digest)] = read_memory(config, channel, seat, digest)
+
+    root = Path(config["dataDir"]).resolve() / "bot-workspaces"
+    try:
+        root_info = root.lstat()
+    except FileNotFoundError:
+        root_info = None
+    if root_info is not None and (not stat.S_ISDIR(root_info.st_mode)
+                                  or root_info.st_uid != os.getuid() or root_info.st_mode & 0o077):
+        raise ValueError("unsafe seat workspace")
+
+    scope = memory_key(config, channel)
+    candidates = {seat: [] for seat in mr.org.SEATS}
+    scanned = 0
+    truncated = False
+    if root_info is not None:
+        for seat in mr.org.SEATS:
+            directory = root / seat
+            try:
+                directory_info = directory.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
+                    or directory_info.st_mode & 0o077):
+                raise ValueError("unsafe seat workspace")
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    scanned += 1
+                    if scanned > MEMORY_SCAN_LIMIT:
+                        truncated = True
+                        break
+                    match = MEMORY_FILE.fullmatch(entry.name)
+                    if not match or match.group(1) != scope:
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_mode & 0o077 or info.st_size > 65536):
+                        continue
+                    candidates[seat].append((info.st_mtime_ns, match.group(2), Path(entry.path)))
+            if truncated:
+                break
+
+    choices = {}
+    for seat, rows in candidates.items():
+        if len(rows) > MEMORY_CHOICES_PER_SEAT:
+            truncated = True
+        for saved_at, digest, path in sorted(rows, reverse=True)[:MEMORY_CHOICES_PER_SEAT]:
+            try:
+                content = read(path, 65536)
+                if hashlib.sha256(content).hexdigest() != digest:
+                    continue
+                choices[(seat, digest)] = dict(seat=seat, sha256=digest, bytes=len(content),
+                    savedAt=int(saved_at / 1_000_000_000),
+                    preview=" ".join(content.decode().split())[:MEMORY_PREVIEW])
+            except (OSError, ValueError, UnicodeDecodeError):
+                continue
+    for (seat, digest), content in selected_content.items():
+        if (seat, digest) not in choices:
+            path = memory_path(config, channel, seat, digest)
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                raise ValueError("invalid seat memory")
+            choices[(seat, digest)] = dict(seat=seat, sha256=digest, bytes=len(content),
+                savedAt=int(info.st_mtime),
+                preview=" ".join(content.decode().split())[:MEMORY_PREVIEW])
+    return dict(items=sorted(choices.values(), key=lambda row: (row["savedAt"], row["seat"]), reverse=True),
+                truncated=truncated)
 
 
 def validate(files):

@@ -57,6 +57,51 @@ class Plans(unittest.TestCase):
     factory=planner.GoalPlannerTests.factory
     plan=planner.GoalPlannerTests.plan
 
+    def test_memory_choices_are_scoped_and_pinned_through_activation(self):
+        import hashlib
+        import seat_files
+        config=self.root/"goals.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        authorization=dict(self.envelope)
+        original=authorization.pop("originalInput")
+        configured=b"configured memory"
+        selected=b"selected private memory"
+        configured_sha=hashlib.sha256(configured).hexdigest()
+        selected_sha=hashlib.sha256(selected).hexdigest()
+        for data,digest in ((configured,configured_sha),(selected,selected_sha)):
+            path=seat_files.memory_path(dict(db=str(self.db),dataDir=str(self.root)),"work","bing.1",digest)
+            path.write_bytes(data)
+            path.chmod(0o600)
+        policy=config.with_name("intake.json")
+        policy.write_text(json.dumps(dict(source="mobile",config=str(config),channel="work",
+            authorization=authorization,memories={"bing.1":configured_sha})))
+
+        listing=web.dispatch(config,policy,{"action":"list"})["intake"]
+        self.assertEqual(listing["selectedMemories"],{"bing.1":configured_sha})
+        self.assertEqual({m["sha256"] for m in listing["memoryChoices"]},{configured_sha,selected_sha})
+        self.assertTrue(any(m["preview"]==selected.decode() for m in listing["memoryChoices"]))
+
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,**kwargs)
+        chosen={"bing.1":selected_sha}
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            proposal=web.dispatch(config,policy,{"action":"plan","text":original,"memories":chosen})
+            self.assertEqual(proposal["state"],"proposal_ready")
+            self.assertNotIn(selected.decode(),json.dumps(proposal))
+            with self.assertRaises(ValueError):
+                web.dispatch(config,policy,{"action":"activate","text":original,
+                    "digest":proposal["digest"],"memories":{"bing.1":configured_sha}})
+            enrolled=web.dispatch(config,policy,{"action":"activate","text":original,
+                "digest":proposal["digest"],"memories":chosen})
+        self.assertEqual(enrolled["state"],"enrolled")
+        store=web.mobile.ChannelTasks(self.db)
+        ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
+        context=json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]
+        self.assertEqual(context["bing.1/MEMORY.md"],selected.decode())
+        self.assertNotIn(configured.decode(),json.dumps(context))
+        self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
+
     def test_verified_pending_plan(self):
         config=self.root/"goals.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

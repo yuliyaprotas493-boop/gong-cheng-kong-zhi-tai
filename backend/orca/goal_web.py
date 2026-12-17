@@ -47,9 +47,13 @@ def dispatch(path, policy, body, repository=None):
             p = json.loads(policy.read_text())
             if p["config"] != str(path) or p["source"] != "mobile":
                 raise ValueError
+            import seat_files
+            memory_list = seat_files.list_memories(cfg, p["channel"], p.get("memories", {}))
             intake = dict(slots=p.get("mobileFiles"), objective=p["authorization"]["objective"],
                           bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
-                          subscription=p["authorization"].get("allowSubscription", False))
+                          subscription=p["authorization"].get("allowSubscription", False),
+                          memoryChoices=memory_list["items"], memoriesTruncated=memory_list["truncated"],
+                          selectedMemories=p.get("memories", {}))
         return dict(goals=goals, intake=intake)
     if action in ("capacity", "promote", "workspace"):
         _, registry, _, revision = resource_config.snapshot(data, mr)
@@ -97,7 +101,7 @@ def dispatch(path, policy, body, repository=None):
         if p["config"] != str(path) or p["source"] != "mobile":
             raise ValueError
         command = "plan" if action == "plan" else "activate " + body["digest"]
-        result = goal_intake.process(policy, command, body["text"])
+        result = goal_intake.process(policy, command, body["text"], memories=body.get("memories"))
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]

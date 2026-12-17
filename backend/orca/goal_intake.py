@@ -47,7 +47,7 @@ def request(policy, source, text, now):
     return envelope
 
 
-def process(path, command, text, *, factory=runner.mr.open_client, now=None):
+def process(path, command, text, *, factory=runner.mr.open_client, now=None, memories=None):
     if not Path(path).is_absolute():
         raise ValueError
     policy = json.loads(Path(path).read_text())
@@ -56,6 +56,11 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None):
         raise ValueError
     config = wake.read_config(config_path)
     source = policy["source"]
+    if memories is not None:
+        if source != "mobile":
+            raise ValueError("memory selection is only available for mobile intake")
+        policy = dict(policy)
+        policy["memories"] = memories
     if source in ("github", "linear"):
         from issue_event import verify
         text = verify(policy, text.encode())
