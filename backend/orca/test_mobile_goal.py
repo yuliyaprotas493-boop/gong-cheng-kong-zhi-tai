@@ -105,3 +105,14 @@ class MobileTests(unittest.TestCase):
         proof = self.owner("inbox")["token"]
         self.owner(f'reject {proof} {a["id"]}')
         self.assertEqual(mobile.ChannelTasks(self.db).get_attention(a["id"])["resolution"], "rejected")
+
+    def test_owner_reconnect(self):
+        self.call("sync", False)
+        before = self.owner("sync")
+        self.assertEqual(before["status"], self.call("status"))
+        item = mobile.ChannelTasks(self.db).add_attention("question", "resume?", task_id=self.ids["a"])
+        after = self.owner("sync")
+        self.assertNotEqual(after["inbox"]["token"], before["inbox"]["token"])
+        self.assertEqual(after["inbox"], self.owner("inbox"))
+        self.owner(f'answer {after["inbox"]["token"]} {item["id"]} yes')
+        self.assertFalse(self.owner("sync")["inbox"]["items"])
