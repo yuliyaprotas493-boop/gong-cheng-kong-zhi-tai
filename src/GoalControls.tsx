@@ -1,10 +1,12 @@
 import {useState,useEffect,useRef} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
+import {MarkdownText} from "./markdown"
 import "./goalControls.css"
 
 type Plan={state:string;title:string;digest:string;revision:number;steps:{label:string;text:string;dependencies:number}[]}
 type Attachment={name:string;sha256:string;step:string}
 type Result={step:string;output:string;sha256:string}
+type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[]}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string}[]
@@ -44,11 +46,11 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [following,follow]=useState(false)
   const [original,setOriginal]=useState("")
   const [uploads,upload]=useState<Record<string,File>>({})
-  const [preview,setPreview]=useState("")
+  const [preview,setPreview]=useState<ArtifactPreview>()
   const key=useRef("")
   const pending=useRef(false)
   const packet=useRef("")
-  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview)},[preview])
+  useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url)},[preview])
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
     const response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})
@@ -66,7 +68,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview("");say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -112,12 +114,24 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       if(r.next===null)break
       if(r.next!==offset)throw Error("分块顺序有误。")
     }
-    const type=/\.png$/i.test(f.name)?"image/png":/\.jpe?g$/i.test(f.name)?"image/jpeg":"application/octet-stream"
+    const ext=f.name.split(".").pop()?.toLowerCase()||""
+    const type=ext==="png"?"image/png":ext==="jpg"||ext==="jpeg"?"image/jpeg":ext==="pdf"?"application/pdf":ext==="md"?"text/markdown":ext==="txt"?"text/plain":"application/octet-stream"
     const blob=new Blob(chunks,{type})
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("")
     if(hash!==f.sha256)throw Error("校验未通过，请重新获取。")
+    if(inline){
+      if(ext==="md"||ext==="txt"){
+        const bytes=new Uint8Array(await blob.arrayBuffer())
+        const truncated=bytes.byteLength>65536
+        const text=new TextDecoder("utf-8").decode(bytes.subarray(0,65536))
+        setPreview({name:f.name,kind:ext==="md"?"markdown":"text",text,truncated})
+        return
+      }
+      if(!["png","jpg","jpeg","pdf"].includes(ext))throw Error("该文件类型暂不支持在线预览。")
+      setPreview({name:f.name,kind:ext==="pdf"?"pdf":"image",url:URL.createObjectURL(blob)})
+      return
+    }
     const url=URL.createObjectURL(blob)
-    if(inline){setPreview(url);return}
     const a=document.createElement("a");a.href=url;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
   }
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
@@ -195,8 +209,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section><h3>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
           {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button onClick={()=>run(()=>download(f))}>校验并下载</button>
-            {/\.(png|jpe?g)$/i.test(f.name)&&<button onClick={()=>run(()=>download(f,true))}>预览图片</button>}</article>)}
-          {preview&&<img src={preview} alt="成果预览"/>}</section>
+            {/\.(png|jpe?g|pdf|md|txt)$/i.test(f.name)&&<button onClick={()=>run(()=>download(f,true))}>校验并预览</button>}</article>)}
+          {preview&&<article className="gc-artifact-preview">
+            <div className="gc-row"><strong>{preview.name}</strong>
+              {preview.kind==="pdf"&&preview.url&&<a href={preview.url} target="_blank" rel="noopener noreferrer">在新页面打开 PDF</a>}
+              <button onClick={()=>setPreview(undefined)}>关闭预览</button></div>
+            {preview.kind==="image"&&preview.url&&<img src={preview.url} alt={preview.name}/>}
+            {preview.kind==="pdf"&&<p>PDF 已完成哈希校验；使用浏览器内置阅读器打开。若当前浏览器不支持，可返回下载文件后用设备阅读器查看。</p>}
+            {preview.kind==="markdown"&&<MarkdownText text={preview.text||""}/>}
+            {preview.kind==="text"&&<pre className="gc-artifact-text">{preview.text}</pre>}
+            {preview.truncated&&<p role="status">在线预览限前 64 KiB；下载文件可查看完整内容。</p>}
+          </article>}</section>
       </>}
       {view==="终端"&&<section><h3>共享程序</h3>
         {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre className="gc-terminal">{screen.text||"等待程序输出"}</pre>
