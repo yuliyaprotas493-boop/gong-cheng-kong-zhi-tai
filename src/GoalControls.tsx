@@ -7,6 +7,7 @@ import "./goalControls.css"
 type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
 type Attachment={name:string;sha256:string;step:string}
 type Result={step:string;output:string;sha256:string}
+type Delivery={step:string;taskId:string;deliveryId:string|null;state:"delivery_recorded"|"pending"|"awaiting_review"|"requires_recheck";patchSha256:string|null;baseCommit:string}
 type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
 type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
 type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
@@ -56,13 +57,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [reason,write]=useState("")
   const [plan,setPlan]=useState<Plan>()
   const [files,setFiles]=useState<Attachment[]>([])
-  const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string}>()
+  const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string;deliveries?:Delivery[]}>()
   const [existing,setExisting]=useState<ReviewableProposal[]>()
   const [dismissed,setDismissed]=useState<ReviewableProposal[]>()
   const [proposalSource,setProposalSource]=useState<ProposalSource>()
   const [entry,setEntry]=useState("")
-  const [commit,setCommit]=useState("")
-  const [diff,setDiff]=useState("")
+  const [commits,setCommits]=useState<Record<string,string>>({})
+  const [diffs,setDiffs]=useState<Record<string,string>>({})
+  const [draftUrls,setDraftUrls]=useState<Record<string,string>>({})
   const [screen,display]=useState<{text:string;actions:string[];token:string;truncated:boolean}>()
   const [following,follow]=useState(false)
   const [original,setOriginal]=useState("")
@@ -100,7 +102,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [reviewArtifact,setReviewArtifact]=useState<ManualReviewArtifact>()
   const [reviewerChoice,setReviewerChoice]=useState<Record<string,string>>({})
   const [reviewEvidence,setReviewEvidence]=useState<Record<string,string>>({})
-  const [worktree,setWorktree]=useState<Worktree>()
+  const [worktrees,setWorktrees]=useState<Record<string,Worktree>>({})
   const key=useRef("")
   const pending=useRef(false)
   const packet=useRef("")
@@ -126,7 +128,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -143,7 +145,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(tab==="成果"){
       const delivered=await command("results",goal)
       setResult(delivered)
-      setWorktree(delivered.deliveryId?await api("worktree",{delivery:delivered.deliveryId,operation:"list"},goal):undefined)
+      const rows:Delivery[]=Array.isArray(delivered.deliveries)?delivered.deliveries:delivered.deliveryId?[{step:delivered.results[0]?.step||"交付",taskId:"",deliveryId:delivered.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
+      const statuses:Record<string,Worktree>={}
+      for(const row of rows)if(row.deliveryId)statuses[row.deliveryId]=await api("worktree",{delivery:row.deliveryId,operation:"list"},goal)
+      setWorktrees(statuses)
       setFiles((await command("files",goal)).files)
     }
     if(tab==="终端")display(await command("terminal",goal))
@@ -314,23 +319,23 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(!window.confirm(question))return
     run(async()=>{await command(cmd);write("");await refresh();say("已记录，状态已刷新。")})
   }
-  function worktreeAction(operation:"create"|"remove"){
-    if(!result?.deliveryId)return
+  function worktreeAction(deliveryId:string,operation:"create"|"remove"){
+    const worktree=worktrees[deliveryId]
     const question=operation==="create"
-      ?"为当前已独审交付创建独立 Git 工作树？只应用已审核补丁，不会运行项目代码、测试或发布。"
+      ?"为此已独审交付创建独立 Git 工作树？只应用已审核补丁，不会运行项目代码、项目测试或发布。"
       :worktree?.canRemove&&!worktree.candidateIntact
         ?"工作树已安全移除，服务已核验私有仓库状态。确认回收剩余隔离记录？"
-        :"请先关闭正在写入该路径的编辑器或工具。确认回收此隔离工作树？服务会重新核验；检测到额外改动时将保留目录并拒绝回收。"
+        :"请先关闭正在写入该路径的编辑器或工具。确认回收此交付的隔离工作树？服务会重新核验；检测到额外改动时将保留目录并拒绝回收。"
     if(!confirm(question))return
     run(async()=>{
       try{
-        const updated:Worktree=await api("worktree",{delivery:result.deliveryId,operation})
-        setWorktree(updated)
+        const updated:Worktree=await api("worktree",{delivery:deliveryId,operation})
+        setWorktrees(current=>({...current,[deliveryId]:updated}))
         say(operation==="create"?"隔离工作树已创建。":"隔离工作树已安全回收。")
       }catch(e){
         try{
-          const latest:Worktree=await api("worktree",{delivery:result.deliveryId,operation:"list"})
-          setWorktree(latest)
+          const latest:Worktree=await api("worktree",{delivery:deliveryId,operation:"list"})
+          setWorktrees(current=>({...current,[deliveryId]:latest}))
           if(!latest.exists){say("工作树已不存在，状态已重新核对。");return}
           if(!latest.candidateIntact&&!latest.canRemove){fail("状态不完整或发现额外改动；工作树已保留并禁用回收，请在可信主机人工核对。");return}
         }catch{/* Preserve the original operation error when status cannot be refreshed. */}
@@ -525,32 +530,52 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       {view==="成果"&&d&&result&&<>
         <section><h3>独审通过的成果 · {result.results.length}</h3>
           {!result.results.length&&<p>还没有通过独审的步骤。</p>}
-          {result.results.map((s,i)=><details key={s.step}><summary>{i+1}. {d.steps.find(t=>t.key===s.step)?.label} · 查看成果</summary>
+          {result.results.map((s,i)=><details key={s.step}><summary>{i+1}. {d.steps.find(t=>t.key===s.step)?.label||s.step} · 查看成果</summary>
             <pre>{s.output}</pre>
             {d.status.phase==="user_accepted"&&<button onClick={()=>act("remember "+s.step+" "+s.sha256,"将完整文本保存为此频道该席位的记忆？")}>保存为席位记忆</button>}
           </details>)}
-          {d.engineering&&!result.deliveryId&&<p>工程交付尚未登记，暂不能验收。</p>}
-          {result.deliveryId&&<><button onClick={()=>run(async()=>setDiff((await command("diff")).diff))}>查看补丁差异</button>
-            <button onClick={()=>run(async()=>{const r=await api("bundle",{delivery:result.deliveryId});setCommit(r.commit);say("已在席位工作区生成 Git 包，提交 "+r.commit)})}>生成本地提交包</button>
-            {commit&&d.repository&&<button onClick={()=>{if(confirm("将 "+commit+" 推送至 "+d.repository+" 并创建草稿 PR？"))run(async()=>{const r=await api("draft",{delivery:result.deliveryId,repository:d.repository,commit});say("草稿 PR 已核对 "+r.url)})}}>发布草稿 PR</button>}
-            {diff&&<pre>{diff}</pre>}</>}
-          {d.status.phase==="waiting_user_acceptance"&&(!d.engineering||result.deliveryId)&&<>
-            <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={reason} onChange={e=>write(e.target.value)}/>
-            <button className="primary" disabled={!reason.trim()} onClick={()=>act("accept "+result.token+" "+reason.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
-          </>}
+          {(()=>{
+            const deliveries:Delivery[]=Array.isArray(result.deliveries)?result.deliveries:result.deliveryId?[{step:result.results[0]?.step||"交付",taskId:"",deliveryId:result.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
+            const complete=deliveries.filter(item=>item.state==="delivery_recorded"&&Boolean(item.deliveryId)).length
+            const allRecorded=deliveries.length>0&&complete===deliveries.length
+            const stateLabel:Record<Delivery["state"],string>={delivery_recorded:"已登记",pending:"待处理",awaiting_review:"等待独审",requires_recheck:"需要重新核对"}
+            return <>
+              {d.engineering&&<><p>交付登记完成 {complete}/{deliveries.length}；所有配置交付均登记后才能最终验收。</p>
+                {!allRecorded&&<p role="status">尚缺 {deliveries.length-complete} 个交付登记，最终验收已禁用。</p>}
+                {deliveries.map((delivery,index)=>{
+                  const deliveryId=delivery.deliveryId
+                  const worktree=deliveryId?worktrees[deliveryId]:undefined
+                  return <article key={delivery.taskId||delivery.step} aria-label={`工程交付：${delivery.step}`}>
+                    <h4>{index+1}. {d.steps.find(step=>step.key===delivery.step)?.label||delivery.step}</h4>
+                    <p>状态：{stateLabel[delivery.state]}</p>
+                    <p>Patch SHA-256：<code>{delivery.patchSha256||"尚无已登记补丁"}</code></p>
+                    <p>Base commit：<code>{delivery.baseCommit||"待核对"}</code></p>
+                    {deliveryId? <>
+                      <button type="button" onClick={()=>run(async()=>{const r=await command("diff "+deliveryId);setDiffs(current=>({...current,[deliveryId]:r.diff}))})}>查看此交付补丁差异</button>
+                      {diffs[deliveryId]&&<pre>{diffs[deliveryId]}</pre>}
+                      <button type="button" disabled={delivery.state!=="delivery_recorded"} onClick={()=>run(async()=>{const r=await api("bundle",{delivery:deliveryId});setCommits(current=>({...current,[deliveryId]:r.commit}));say("已在席位工作区生成 Git 包，提交 "+r.commit+"。只应用已审补丁，不代表项目测试或发布。")})}>为此交付生成本地提交包</button>
+                      {commits[deliveryId]&&<p>本地提交：<code>{commits[deliveryId]}</code> · <span>只应用已审补丁，不代表项目测试或发布。</span></p>}
+                      {commits[deliveryId]&&d.repository&&<button type="button" onClick={()=>{if(confirm("将已审补丁提交 "+commits[deliveryId]+" 推送至已有仓库范围 "+d.repository+" 并创建草稿 PR？不会自动发布。"))run(async()=>{const r=await api("draft",{delivery:deliveryId,repository:d.repository,commit:commits[deliveryId]});setDraftUrls(current=>({...current,[deliveryId]:r.url}));say("草稿 PR 已创建并核对；未发布。")})}}>确认创建此交付草稿 PR</button>}
+                      {draftUrls[deliveryId]&&<p>草稿 PR：<a href={draftUrls[deliveryId]} target="_blank" rel="noopener noreferrer">{draftUrls[deliveryId]}</a></p>}
+                      <section aria-label={`隔离工作树：${delivery.step}`}>
+                        <h4>此交付隔离 Git 工作树</h4><p>只应用已审补丁；不代表项目测试通过，也不会自动发布。</p>
+                        {worktree?.exists?<><p role="status">{worktree.state||"工作树状态待核对"}</p><p>分支 <code>{worktree.branch}</code></p><p>路径 <code>{worktree.path}</code></p>
+                          {worktree.candidateIntact||worktree.canRemove?<button type="button" onClick={()=>worktreeAction(deliveryId,"remove")}>{worktree.candidateIntact?"安全回收工作树":"完成安全回收"}</button>:<p>状态不完整或检测到额外内容；为保留数据，已禁用回收。</p>}
+                        </>:<><p>此交付尚无隔离工作树。</p><button type="button" className="primary" disabled={delivery.state!=="delivery_recorded"} onClick={()=>worktreeAction(deliveryId,"create")}>为此交付创建工作树</button></>}
+                      </section>
+                    </>:<p>此交付尚无可操作的 deliveryId；请刷新并核对登记状态。</p>}
+                  </article>
+                })}
+              </>}
+              {!d.engineering&&result.deliveryId&&<p>旧版单交付 ID：<code>{result.deliveryId}</code></p>}
+              {d.status.phase==="waiting_user_acceptance"&&(!d.engineering||allRecorded)&&<>
+                <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={reason} onChange={e=>write(e.target.value)}/>
+                <button className="primary" disabled={!reason.trim()||(d.engineering&&!allRecorded)} onClick={()=>act("accept "+result.token+" "+reason.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
+              </>}
+              {d.status.phase==="waiting_user_acceptance"&&d.engineering&&!allRecorded&&<button className="primary" disabled>确认最终验收</button>}
+            </>
+          })()}
         </section>
-        {d.engineering&&result.deliveryId&&<section aria-labelledby="gc-worktree-title">
-          <h3 id="gc-worktree-title">隔离 Git 工作树</h3>
-          <p>按任务和已独审交付建立独立工作树，只应用已核验补丁；不会自动运行项目代码或测试，也不会提交、推送或发布。</p>
-          {worktree?.exists?<>
-            <p role="status">{worktree.state||"工作树状态待核对"}</p>
-            <p>分支 <code>{worktree.branch}</code></p>
-            <p>路径 <code>{worktree.path}</code></p>
-            {worktree.candidateIntact||worktree.canRemove
-              ?<button onClick={()=>worktreeAction("remove")}>{worktree.candidateIntact?"安全回收工作树":"完成安全回收"}</button>
-              :<p>状态不完整或检测到额外内容；为保留数据，已禁用回收。</p>}
-          </>:<><p>此交付尚无隔离工作树。</p><button className="primary" onClick={()=>worktreeAction("create")}>为此交付创建工作树</button></>}
-        </section>}
         <section><h3>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
           {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button onClick={()=>run(()=>download(f))}>校验并下载</button>
             {(/\.(png|jpe?g|pdf)$/i.test(f.name)||canPreviewText(f.name))&&<button onClick={()=>run(()=>download(f,true))}>校验并预览</button>}</article>)}

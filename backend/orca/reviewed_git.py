@@ -8,6 +8,8 @@ import subprocess
 
 import engineering_artifact as ea
 import engineering_patch as ep
+import goal_engineering as ge
+import goal_runner as gr
 import goal_wakeup as wake
 import isolated_workspace
 import model_resources as mr
@@ -65,12 +67,23 @@ def export(config_path, goal_id, delivery_id, *, repository=None, expected_commi
     row = next(r for r in config["goals"] if r["id"] == goal_id)
     policy = row["engineering"]
     db, data = config["db"], Path(config["dataDir"])
-    tid = policy["taskId"]
     store = ChannelTasks(db)
-    task = store.get_task(tid)
+    root, goal, children = gr.load_goal(store, goal_id)
+    selected = None
+    for spec in ge.delivery_specs(policy):
+        task = next((item for item in children if item["id"] == spec["taskId"]), None)
+        proof = task.get("engineeringDelivery") if task else None
+        if isinstance(proof, dict) and proof.get("deliveryId") == delivery_id:
+            selected = spec, task
+            break
+    if selected is None or not ea.HEX.fullmatch(delivery_id):
+        raise ValueError("delivery mismatch")
+    spec, task = selected
+    tid = task["id"]
     proof = task["engineeringDelivery"]
-    if (task["root"] != goal_id or proof["deliveryId"] != delivery_id
-            or not ea.HEX.fullmatch(delivery_id) or proof["evidence"]["planDigest"] != policy["planDigest"]
+    if (task["root"] != goal_id or gr.step_state(store, task) != "accepted"
+            or not ge._record_matches(policy, spec, task, goal_id)
+            or proof["evidence"]["planDigest"] != policy["planDigest"]
             or proof["baseCommit"] != policy["baseCommit"]):
         raise ValueError("delivery mismatch")
     home = bot_continuity.workspace(data, task["owner"])
@@ -83,7 +96,7 @@ def export(config_path, goal_id, delivery_id, *, repository=None, expected_commi
                     and fresh.get_task(tid).get("engineeringDelivery") == proof)
         if {k:v for k,v in evidence.items() if k != "rootRevision"} != proof["evidence"]:
             raise ValueError("stale evidence")
-        files = ea.parse(output, base, allowed)
+        files = ea.parse(output, base, spec["allowedPaths"])
         patch = ep.read_regular(Path(destination) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
         if ea.sha(patch) != proof["patchSha256"]:
             raise ValueError("delivery patch changed")
@@ -119,7 +132,7 @@ def export(config_path, goal_id, delivery_id, *, repository=None, expected_commi
             return result
         return isolated_workspace.verify(repo, base, files, patch, current, home, finish)
     return ea.from_task(db, data, tid, task["revision"], proof["outputDigest"], policy["repo"],
-                        policy["destination"], policy["baseCommit"], policy["allowedPaths"], materializer=operation)
+                        spec["destination"], policy["baseCommit"], spec["allowedPaths"], materializer=operation)
 
 
 if __name__ == "__main__":
