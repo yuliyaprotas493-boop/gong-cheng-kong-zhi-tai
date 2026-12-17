@@ -36,4 +36,8 @@
 .goal-controls .gc-issue-queue-counts dt{color:var(--dim);font-size:13px}
 .goal-controls .gc-issue-queue-counts dd{margin:2px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
 .goal-controls .gc-proposal-source{display:block;color:var(--accent);font-size:13px;font-weight:500;line-height:1.4}
+.goal-controls .gc-review-receipt{min-width:0;border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:10px 0;overflow-wrap:anywhere}
+.goal-controls .gc-review-receipt ul{padding-left:22px;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere}
+.goal-controls .gc-review-receipt li{margin:6px 0}
+.goal-controls .gc-review-receipt .gc-review-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .goal-controls h3:not(:first-child){margin-top:18px}
