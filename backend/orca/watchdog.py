@@ -84,7 +84,7 @@ SSE_WATCH_FILES = [SESSIONS, QUOTA, HERE / "health-live.json", CONTEXT]
 FILE_LINES = {"quota": (QUOTA, 300), "orca": (ORCA, 150), "infra": (INFRA, 300), "cost": (COST, 300),
               "context": (CONTEXT, 90)}
 BACKUP_LIMIT_SEC = 3600
-FREE_ROUTABLE = {"opencode-free", "gemini", "gemini-lite"}
+sys.path.insert(0, str(WORK / "crewvela"))
 
 state = {}  # line -> 状态机记录 (落 watchdog-state.json, 跨重启不丢)
 _state_loaded = False
@@ -265,7 +265,7 @@ def outbox_by_queue_id():
         return {}, {}
 
 
-def queue_backlog():
+def queue_backlog(blocked=None):
     """积压>60s 且可路由到免费成员的未投递消息数; 自测/无路由行不算断线。
     outbox 已判 dead (等手动 requeue-dead) 或 failed 退避未到期的不算积压:
     桥跑了也发不了, 反复自愈只会空转; 状态在 outbox-live.json 可查。"""
@@ -287,6 +287,8 @@ def queue_backlog():
         if (isinstance(m.get("reply_to"), str) and m.get("ok") is True
                 and m.get("delivered") is True and m.get("adapter_id")):
             replied.add(m["reply_to"])
+    import queue_bridge
+    allowed = queue_bridge.free_routes()
     ob_items, _ = outbox_by_queue_id()
     for m in msgs:
         if m.get("delivered") or m.get("id") in replied:
@@ -302,9 +304,12 @@ def queue_backlog():
                     continue
             except Exception:
                 pass
-        text = (m.get("text") or "").lower()
-        to = str(m.get("to") or "").lower()
-        if not any(f"@{k}" in text or to == k for k in FREE_ROUTABLE):
+        if not isinstance(m.get("text"), str) or not isinstance(m.get("id"), str):
+            continue
+        member, _ = queue_bridge.route(m)
+        if member not in allowed:
+            if blocked is not None and member in queue_bridge.FREE_MEMBERS:
+                blocked.append(member)
             continue
         try:
             ts = datetime.fromisoformat(str(m.get("ts", "")).replace("Z", "+00:00")).timestamp()
@@ -610,9 +615,10 @@ def check():
         out[line] = {"ok": age is not None and age < limit,
                      "fileAgeSec": age, "limitSec": limit,
                      "heartbeatAt": mtime_iso(p), "heartbeatAgeSec": age}
-    n, oldest = queue_backlog()
+    blocked = []
+    n, oldest = queue_backlog(blocked)
     _, ob_counts = outbox_by_queue_id()
-    out["queue"] = {"ok": n == 0 and not ob_counts.get("dead"), "backlog": n, "oldestAgeSec": oldest,
+    out["queue"] = {"resourceWaiting": len(blocked), "ok": not blocked and n == 0 and not ob_counts.get("dead"), "backlog": n, "oldestAgeSec": oldest,
                     "sourceReadable": n is not None,
                     "heartbeatAt": mtime_iso(QUEUE),
                     "outboxCounts": ob_counts,

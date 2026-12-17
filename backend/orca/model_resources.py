@@ -230,6 +230,10 @@ def lock(path, nonblocking=False):
 def open_client(source, cwd):
     # Existing host ACP adapters supply their own authenticated process.
     # No arbitrary command, URL, credentials, or auto-login in source config.
+    if source["adapter"] == "codex":
+        from dispatch_routes import codex_route
+        if not codex_route():
+            raise PreflightError("codex_gateway_unverified")
     import acp_client
     provider = next((p for p in acp_client.providers() if p.name == source["adapter"]), None)
     if provider is None or not provider.argv or not provider.argv[0]:
@@ -438,7 +442,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         prompt_started = False
                         try:
                             key = reuse_key(root, source, binding, seat=seat, action=action, author=author,
-                                            effort=effort, enabled=factory is open_client, temporary=temporary)
+                                            effort=effort, enabled=factory is open_client and source["adapter"] != "codex", temporary=temporary)
                             with connect(source, factory, key=key) as (client, cwd):
                                 session = BoundSession(client, cwd).open()
                                 level = session.bind(binding, policy, effort)
