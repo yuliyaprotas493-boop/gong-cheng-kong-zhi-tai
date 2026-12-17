@@ -36,6 +36,45 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(self.call(f"resume {paused['revision']}")["phase"], "ready")
         self.assertEqual(self.call("status")["dispatchCount"], 0)
 
+    def test_owner_cancel_is_revision_bound_branch_wide_and_audited(self):
+        store = mobile.ChannelTasks(self.db)
+        item = store.add_attention("question", "why", task_id=self.ids["a"])
+        cursor = self.owner("sync")["events"]["cursor"]
+        revision = self.call("status")["revision"]
+        self.call(f"cancel {revision}", False)
+        self.assertEqual(mobile.ChannelTasks(self.db).get_task(self.id)["state"], "waiting")
+
+        result = self.owner(f"cancel {revision}")
+        self.assertEqual(result["phase"], "cancelled")
+        self.assertFalse(result["remoteStopVerified"])
+        self.assertEqual(result["dispatchCount"], 0)
+        store = mobile.ChannelTasks(self.db)
+        self.assertEqual({task["state"] for task in store.branch_of(self.id)}, {"cancelled"})
+        self.assertEqual(store.get_attention(item["id"])["state"], "cancelled")
+        replay = self.owner(f"events {cursor}")
+        self.assertTrue(any(event.get("kind") == "task_state" and event.get("stateTo") == "cancelled"
+                            for event in replay["items"]))
+        self.assertTrue(any(event.get("kind") == "attention_closed"
+                            and event.get("attentionState") == "cancelled" for event in replay["items"]))
+        self.assertEqual(self.call("status")["phase"], "cancelled")
+
+    def test_owner_cancel_rejects_stale_revision(self):
+        revision = self.call("status")["revision"]
+        paused = self.call(f"pause {revision}")
+        with self.assertRaises(ValueError):
+            self.owner(f"cancel {revision}")
+        self.assertEqual(self.call("status")["phase"], "paused")
+        self.assertEqual(mobile.ChannelTasks(self.db).get_task(self.id)["revision"], paused["revision"])
+
+    def test_owner_cancel_rejects_revoked_enrollment_without_mutation(self):
+        revision = self.call("status")["revision"]
+        config = json.loads(self.file.read_text())
+        config["goals"] = []
+        self.file.write_text(json.dumps(config))
+        before = self.db.read_bytes()
+        self.call(f"cancel {revision}", False)
+        self.assertEqual(self.db.read_bytes(), before)
+
     def test_revoke_and_unknown_action(self):
         before = self.db.read_bytes()
         self.call("status && echo x", False)
@@ -74,6 +113,10 @@ class MobileTests(unittest.TestCase):
         command = "accept " + results["token"] + " reviewed"
         self.call(command, False)
         self.owner(command)
+        accepted = self.call("status")
+        self.assertEqual(accepted["phase"],"user_accepted")
+        with self.assertRaises(channel_tasks.InvalidTransitionError):
+            self.owner(f"cancel {accepted['revision']}")
         self.assertEqual(self.call("status")["phase"],"user_accepted")
 
     def test_pairing_cli_in_isolated_python(self):

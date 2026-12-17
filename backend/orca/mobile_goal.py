@@ -153,6 +153,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
             return {"recorded": action}
     if command != "status":
         action, revision = command.split(" ")
+        if action == "cancel" and not owner:
+            raise ValueError
         if revision != str(root["revision"]) or wake.read_config(path) != config:
             raise ValueError
         if action == "pause" and root["state"] in ("queued", "waiting"):
@@ -164,6 +166,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                     for t in store.branch_of(goal_id)):
                 raise ValueError
             store.resume(goal_id, expected_revision=root["revision"])
+        elif action == "cancel":
+            store.cancel(goal_id, expected_revision=root["revision"])
         else:
             raise ValueError
         root, goal, children = runner.load_goal(store, goal_id)
