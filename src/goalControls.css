@@ -18,6 +18,10 @@
 .goal-controls details,.goal-controls article{border-top:1px solid var(--border);margin-top:10px;padding-top:5px}
 .goal-controls summary{padding-left:0;font-weight:550}
 .goal-controls pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:46vh;overflow:auto;background:var(--surface-alt);border-radius:10px;padding:12px;font-size:14px}
+.goal-controls .gc-artifact-preview img{display:block;max-width:100%;max-height:68vh;object-fit:contain;border-radius:10px;margin:10px auto}
+.goal-controls .gc-artifact-preview .msg-prose{max-height:60vh;overflow:auto;background:var(--surface-alt);border-radius:10px;padding:12px}
+.goal-controls .gc-artifact-preview .gc-artifact-text{max-height:60vh}
+.goal-controls .gc-artifact-preview a{display:inline-block;min-height:44px;padding:10px;color:var(--accent);font-weight:600}
 .goal-controls .gc-terminal{background:#14251f;color:#def5e6}
 .goal-controls input[type=checkbox]{display:inline-block;width:20px;height:20px;vertical-align:middle;margin-right:8px}
 .goal-controls h3:not(:first-child){margin-top:18px}
