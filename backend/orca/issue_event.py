@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime
 
 
 def verify(policy, raw, *, secret=None, signature=None, event_name=None):
@@ -20,8 +21,13 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
         raise ValueError
     event = json.loads(raw)
     if source == "github":
+        accept_checks = policy.get("acceptFailedCheckRuns") is True
+        if accept_checks and (policy.get("eventKind") != "check_run"
+                              or "eventObjectId" in policy or "deliveryCommit" not in policy):
+            raise ValueError("invalid failed-check policy")
         if event_name is not None and (policy.get("eventKind") != "issue" or event_name != "issues"):
-            raise ValueError
+            if not (event_name == "check_run" and policy.get("eventKind") == "check_run"):
+                raise ValueError
         if event["repository"]["full_name"] != policy["repository"]:
             raise ValueError
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
@@ -33,8 +39,28 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
                 raise ValueError
         elif "check_run" in event:
             obj = event["check_run"]
-            if event["action"] != "completed" or obj["conclusion"] != "failure":
+            if (event["action"] != "completed" or obj["conclusion"] != "failure"
+                    or type(obj.get("id")) is not int or obj["id"] < 1
+                    or type(obj.get("app", {}).get("id")) is not int
+                    or obj["app"]["id"] < 1):
                 raise ValueError
+            if ("name" in obj and not isinstance(obj["name"], str)
+                    or "output" in obj and obj["output"] is not None and not isinstance(obj["output"], dict)):
+                raise ValueError("invalid check-run fields")
+            output = obj.get("output") or {}
+            if any(key in output and output[key] is not None and not isinstance(output[key], str)
+                   for key in ("title", "summary")):
+                raise ValueError("invalid check-run output")
+            if accept_checks:
+                completed = obj.get("completed_at")
+                if not isinstance(completed, str):
+                    raise ValueError("check-run completion time required")
+                try:
+                    parsed = datetime.fromisoformat(completed.replace("Z", "+00:00"))
+                except ValueError as exc:
+                    raise ValueError("invalid check-run completion time") from exc
+                if parsed.tzinfo is None:
+                    raise ValueError("timezone required for check-run completion time")
         else:
             obj = event["issue"]
             if event["action"] != "opened":
@@ -51,7 +77,8 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
             if not re.fullmatch(r"[0-9a-f]{40}", expected):
                 raise ValueError("invalid delivery commit")
             if "check_run" in event:
-                if obj["head_sha"] != expected or obj["app"]["id"] != policy["checkAppId"]:
+                if (type(policy.get("checkAppId")) is not int or policy["checkAppId"] < 1
+                        or obj.get("head_sha") != expected or obj["app"]["id"] != policy["checkAppId"]):
                     raise ValueError("check does not match delivery")
             elif "pull_request" in event and ("review" in event or "comment" in event):
                 pr = event["pull_request"]
@@ -70,7 +97,8 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
         obj = event["data"]
     else:
         raise ValueError
-    if not (source == "github" and policy.get("acceptNewIssues") is True):
+    if not (source == "github" and policy.get("acceptNewIssues") is True) and not (
+            source == "github" and policy.get("acceptFailedCheckRuns") is True):
         if str(obj["id"]) != policy["eventObjectId"]:
             raise ValueError
     return raw.decode("utf-8")

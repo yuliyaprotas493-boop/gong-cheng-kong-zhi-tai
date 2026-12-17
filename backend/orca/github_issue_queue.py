@@ -165,10 +165,18 @@ def _atomic_json(path, value):
 
 def _identity(policy, raw):
     event = json.loads(raw)
-    issue_id = event["issue"]["id"]
-    if type(issue_id) is not int or issue_id < 1:
-        raise ValueError("invalid issue identity")
-    return hashlib.sha256((policy["repository"] + "\0" + str(issue_id)).encode()).hexdigest()
+    if "check_run" in event:
+        object_id = event["check_run"]["id"]
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid check-run identity")
+        identity = policy["repository"] + "\0check_run\0" + str(object_id)
+    else:
+        object_id = event["issue"]["id"]
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid issue identity")
+        # Keep existing issue queue names stable across upgrades.
+        identity = policy["repository"] + "\0" + str(object_id)
+    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def enqueue(path, policy, raw, signature, secret, event_name):
@@ -191,7 +199,12 @@ def enqueue(path, policy, raw, signature, secret, event_name):
                     payload = {"version": 1, "digest": digest, "body": base64.b64encode(raw).decode("ascii"),
                                "signature": signature, "eventName": event_name, "attempts": 0, "nextAttemptAt": 0}
                     _atomic_json(dirs["pending"] / (key + ".json"), payload)
-                    record_path.unlink()
+                    try:
+                        record_path.unlink()
+                    except FileNotFoundError:
+                        # A worker may have reconciled the stale failure after
+                        # observing the durable pending record.
+                        pass
                     return "queued"
                 return "duplicate" if name == "processed" else "queued"
         if len(list(dirs["pending"].glob("*.json"))) + len(list(dirs["processing"].glob("*.json"))) >= MAX_PENDING:
@@ -230,12 +243,47 @@ def _recover_processing(dirs):
             os.replace(source, target)
 
 
+def _recover_failed_redelivery(dirs):
+    """Resolve the old failed receipt when a redelivery has advanced durably."""
+    for failed in sorted(dirs["failed"].glob("*.json")):
+        if failed.is_symlink() or not stat.S_ISREG(failed.lstat().st_mode):
+            raise ValueError("invalid failed queue receipt")
+        receipt = _read(failed)
+        if (type(receipt.get("version")) is not int or receipt["version"] != 1
+                or receipt.get("status") != "failed" or not _valid_digest(receipt.get("digest"))):
+            raise ValueError("invalid failed queue receipt")
+        peers = {}
+        for state in ("pending", "processing", "processed"):
+            peer = dirs[state] / failed.name
+            if not peer.exists() and not peer.is_symlink():
+                continue
+            record = _read(peer)
+            if (type(record.get("version")) is not int or record["version"] != 1
+                    or record.get("digest") != receipt["digest"]):
+                raise ValueError("conflicting failed redelivery records")
+            if state == "processed" and record.get("status") != "processed":
+                raise ValueError("invalid processed queue receipt")
+            peers[state] = peer
+        # pending only exists here after a failed event was explicitly re-delivered.
+        # If processing already wrote success, success is the authoritative terminal state.
+        if "processed" in peers:
+            if "pending" in peers:
+                peers["pending"].unlink()
+            failed.unlink()
+        elif "pending" in peers:
+            failed.unlink()
+
+
 def process_one(path, policy, secret, *, process=None, now=None):
     """Process one pending event; transient errors receive bounded delayed retries."""
     root, dirs = _layout(path)
     current = time.time() if now is None else now
     try:
         with _lock(root, ".worker.lock", nonblocking=True):
+            # Serialize failed-receipt reconciliation with enqueue's durable
+            # pending-write + failed-unlink sequence.
+            with _lock(root, ".queue.lock"):
+                _recover_failed_redelivery(dirs)
             _recover_processing(dirs)
             for pending in sorted(dirs["pending"].glob("*.json")):
                 try:

@@ -26,7 +26,12 @@ mr = mobile.runner.mr
 def plan_view(result):
     contract = result.get("contract", {})
     reference = contract.get("authorizationRef", "")
-    source = "GitHub issue #" + reference.removeprefix("github-issue-") if reference.startswith("github-issue-") else None
+    if reference.startswith("github-issue-"):
+        source = "GitHub issue #" + reference.removeprefix("github-issue-")
+    elif reference.startswith("github-check-run-"):
+        source = "GitHub check run #" + reference.removeprefix("github-check-run-")
+    else:
+        source = None
     return dict(state=result["state"], digest=result.get("proposalDigest"),
                 revision=result.get("planRevision"), title=contract.get("objective"),
                 source=source,
@@ -93,6 +98,40 @@ def load_github_issue_policy(path, config_path):
     goal_intake.request(policy, "github", "policy validation", mobile.time.time())
     if policy["authorization"]["expiresAt"] <= mobile.time.time():
         raise ValueError("expired GitHub issue policy")
+    return policy
+
+
+def load_github_check_policy(path, config_path, repository):
+    path = Path(path)
+    if not path.is_absolute() or path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_mode & 0o077:
+        raise ValueError("private regular webhook policy required")
+    policy = json.loads(path.read_text())
+    required = {"version", "source", "eventKind", "acceptFailedCheckRuns", "repository",
+                "config", "channel", "goalId", "deliveryId", "deliveryCommit", "checkAppId", "authorization"}
+    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds"}
+            or type(policy["version"]) is not int or policy["version"] != 1
+            or policy["source"] != "github" or policy["eventKind"] != "check_run"
+            or policy["acceptFailedCheckRuns"] is not True or "eventObjectId" in policy
+            or not isinstance(repository, str) or policy["repository"] != repository
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", policy["repository"])
+            or policy["config"] != str(Path(config_path).resolve())
+            or not isinstance(policy["channel"], str) or not policy["channel"]
+            or not isinstance(policy["goalId"], str) or not policy["goalId"]
+            or not isinstance(policy["deliveryId"], str) or not re.fullmatch(r"[0-9a-f]{64}", policy["deliveryId"])
+            or not isinstance(policy["deliveryCommit"], str) or not re.fullmatch(r"[0-9a-f]{40}", policy["deliveryCommit"])
+            or type(policy["checkAppId"]) is not int or policy["checkAppId"] < 1
+            or type(policy.get("proposalTtlSeconds", 3600)) is not int
+            or not 60 <= policy.get("proposalTtlSeconds", 3600) <= 604800):
+        raise ValueError("invalid GitHub check-run policy")
+    config = mobile.wake.read_config(config_path)
+    mobile.ChannelTasks(config["db"]).get_channel(policy["channel"])
+    import reviewed_git
+    delivery = reviewed_git.export(config_path, policy["goalId"], policy["deliveryId"])
+    if delivery["commit"] != policy["deliveryCommit"]:
+        raise ValueError("check-run policy does not match the current reviewed delivery")
+    goal_intake.request(policy, "github", "policy validation", mobile.time.time())
+    if policy["authorization"]["expiresAt"] <= mobile.time.time():
+        raise ValueError("expired GitHub check-run authorization")
     return policy
 
 
@@ -285,9 +324,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404,b"{}")
         self.reply(200,file.read_bytes(),mimetypes.guess_type(file)[0] or "application/octet-stream")
 
-    def github_issue(self):
-        policy = getattr(self.server, "github_issue_policy", None)
+    def github_event(self, kind):
+        if kind == "issue":
+            policy = getattr(self.server, "github_issue_policy", None)
+            queue_path = getattr(self.server, "github_issue_queue", None)
+            event_header, route = "issues", "/hooks/github/issues"
+        else:
+            policy = getattr(self.server, "github_check_run_policy", None)
+            queue_path = getattr(self.server, "github_check_run_queue", None)
+            event_header, route = "check_run", "/hooks/github/check-runs"
         if policy is None:
+            return self.reply(404, b'{"error":"not_found"}')
+        if self.path != route or queue_path is None:
             return self.reply(404, b'{"error":"not_found"}')
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, b'{"error":"event_not_accepted"}')
@@ -306,11 +354,13 @@ class Handler(BaseHTTPRequestHandler):
             secret = self.server.github_event_secret
             signature = self.headers.get("X-Hub-Signature-256", "")
             event_name = self.headers.get("X-GitHub-Event", "")
+            if event_name != event_header:
+                raise ValueError
             verify(policy, raw, secret=secret, signature=signature, event_name=event_name)
         except Exception:
             return self.reply(403, b'{"error":"event_not_accepted"}')
         try:
-            state = github_issue_queue.enqueue(self.server.github_issue_queue, policy, raw,
+            state = github_issue_queue.enqueue(queue_path, policy, raw,
                                                signature, secret, event_name)
         except OverflowError:
             return self.reply(503, b'{"error":"event_queue_full"}')
@@ -324,7 +374,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/hooks/github/issues":
-            return self.github_issue()
+            return self.github_event("issue")
+        if self.path == "/hooks/github/check-runs":
+            return self.github_event("check_run")
         host = self.headers.get("Host","")
         if (self.path != "/api/goal-control" or host.split(":")[0] not in ("localhost","127.0.0.1")
                 or self.headers.get("Origin") != "http://" + host
@@ -354,14 +406,17 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("--intake",type=Path)
     parser.add_argument("--github-issues",type=Path,help="private policy for signed issues.opened proposals")
+    parser.add_argument("--github-check-runs",type=Path,help="private policy for failures on one reviewed delivery")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()
     cfg = mobile.wake.read_config(args.config)
-    github_policy = load_github_issue_policy(args.github_issues, args.config.resolve()) if args.github_issues else None
     event_secret = os.environ.get("CONSOLE_EVENT_SECRET", "")
-    if github_policy is not None and len(event_secret) < 32:
+    if (args.github_issues is not None or args.github_check_runs is not None) and len(event_secret) < 32:
         raise ValueError("CONSOLE_EVENT_SECRET must contain at least 32 characters")
+    github_policy = load_github_issue_policy(args.github_issues, args.config.resolve()) if args.github_issues else None
+    check_policy = (load_github_check_policy(args.github_check_runs, args.config.resolve(), args.repository)
+                    if args.github_check_runs else None)
     key = Path(cfg["dataDir"]) / ".goal-web-key"
     if not key.exists():
         with os.fdopen(os.open(key,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:
@@ -374,21 +429,25 @@ def main():
         server.config = args.config.resolve()
         server.policy = args.intake.resolve() if args.intake else None
         server.github_issue_policy = github_policy
+        server.github_check_run_policy = check_policy
         server.github_event_secret = event_secret
         server.github_issue_queue = Path(cfg["dataDir"]) / ".github-issue-inbox"
+        server.github_check_run_queue = Path(cfg["dataDir"]) / ".github-check-run-inbox"
         server.dist = Path(__file__).resolve().parents[2]/"dist"
-        worker_stop = None
+        worker_stop = threading.Event()
         if github_policy is not None:
             server.github_issue_queue = github_issue_queue.initialize(server.github_issue_queue)
-            worker_stop = threading.Event()
             threading.Thread(target=github_issue_queue.serve,
                 args=(server.github_issue_queue, github_policy, event_secret, worker_stop), daemon=True).start()
+        if check_policy is not None:
+            server.github_check_run_queue = github_issue_queue.initialize(server.github_check_run_queue)
+            threading.Thread(target=github_issue_queue.serve,
+                args=(server.github_check_run_queue, check_policy, event_secret, worker_stop), daemon=True).start()
         print(f"http://127.0.0.1:{server.server_port}  控制密钥文件 {key}",flush=True)
         try:
             server.serve_forever()
         finally:
-            if worker_stop is not None:
-                worker_stop.set()
+            worker_stop.set()
 
 
 if __name__ == "__main__":
