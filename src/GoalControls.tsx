@@ -1,6 +1,7 @@
 import {useState,useEffect,useRef} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
+import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
 import "./goalControls.css"
 
 type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
@@ -278,16 +279,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       if(r.next===null)break
       if(r.next!==offset)throw Error("分块顺序有误。")
     }
-    const ext=f.name.split(".").pop()?.toLowerCase()||""
+    const ext=previewExtension(f.name)
     const type=ext==="png"?"image/png":ext==="jpg"||ext==="jpeg"?"image/jpeg":ext==="pdf"?"application/pdf":ext==="md"?"text/markdown":ext==="txt"?"text/plain":"application/octet-stream"
     const blob=new Blob(chunks,{type})
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),n=>n.toString(16).padStart(2,"0")).join("")
     if(hash!==f.sha256)throw Error("校验未通过，请重新获取。")
     if(inline){
-      if(ext==="md"||ext==="txt"){
+      if(canPreviewText(f.name)){
         const bytes=new Uint8Array(await blob.arrayBuffer())
-        const truncated=bytes.byteLength>65536
-        const text=new TextDecoder("utf-8").decode(bytes.subarray(0,65536))
+        const {text,truncated}=textPreview(bytes)
         setPreview({name:f.name,kind:ext==="md"?"markdown":"text",text,truncated})
         return
       }
@@ -395,7 +395,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>}
         <section><h3>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
           {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button onClick={()=>run(()=>download(f))}>校验并下载</button>
-            {/\.(png|jpe?g|pdf|md|txt)$/i.test(f.name)&&<button onClick={()=>run(()=>download(f,true))}>校验并预览</button>}</article>)}
+            {(/\.(png|jpe?g|pdf)$/i.test(f.name)||canPreviewText(f.name))&&<button onClick={()=>run(()=>download(f,true))}>校验并预览</button>}</article>)}
           {preview&&<article className="gc-artifact-preview">
             <div className="gc-row"><strong>{preview.name}</strong>
               {preview.kind==="pdf"&&preview.url&&<a href={preview.url} target="_blank" rel="noopener noreferrer">在新页面打开 PDF</a>}
