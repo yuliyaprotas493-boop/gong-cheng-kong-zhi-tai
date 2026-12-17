@@ -70,6 +70,10 @@ test("处理后的工单只链接到当前可审查的提案",()=>{
   assert.match(ui,/\.some\(p=>p\.request===proposalRequest\)/)
   assert.match(ui,/href=\{`#proposal-\$\{linkedProposal\}`\}/)
   assert.match(ui,/id=\{"proposal-"\+p\.request\}/)
+  assert.match(ui,/item\.source==="linear"&&item\.kind==="linear_issue_status"&&item\.relatedProposalRequest\?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"/)
+  assert.match(ui,/<p>\{item\.title\|\|"（无标题）"\}<\/p>/)
+  assert.match(ui,/<a href=\{item\.url\} target="_blank" rel="noopener noreferrer">打开来源<\/a>/)
+  assert.doesNotMatch(ui,/dangerouslySetInnerHTML/)
 })
 
 test("本机目标阶段只关联当前频道中仍登记且授权摘要匹配的目标",()=>{

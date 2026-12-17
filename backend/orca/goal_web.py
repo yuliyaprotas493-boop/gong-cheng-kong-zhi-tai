@@ -332,10 +332,21 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             and type(item.get("sourceIssueId")) is int
             and isinstance(item.get("proposalRequest"), str)
         }
+        linear_issue_proposals = {
+            item["sourceLinearIssueId"]: item["proposalRequest"]
+            for item in items if item.get("kind") == "linear_issue"
+            and isinstance(item.get("sourceLinearIssueId"), str)
+            and isinstance(item.get("proposalRequest"), str)
+        }
         for item in items:
             source_issue_id = item.pop("sourceIssueId", None)
+            source_linear_issue_id = item.pop("sourceLinearIssueId", None)
             if item.get("kind") == "issue_status":
                 related = issue_proposals.get(source_issue_id)
+                if related is not None:
+                    item["relatedProposalRequest"] = related
+            elif item.get("kind") == "linear_issue_status":
+                related = linear_issue_proposals.get(source_linear_issue_id)
                 if related is not None:
                     item["relatedProposalRequest"] = related
         visible = items[:github_issue_queue.INBOX_MAX_ITEMS]
