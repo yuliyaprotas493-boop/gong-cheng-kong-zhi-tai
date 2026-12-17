@@ -6,13 +6,11 @@
   -> 本层 enqueue (幂等键 queue:<消息id>, 同键不新建不重发)
   -> claim (租约 300s, 盖住 CrewVela adapter 最长 240s 超时)
   -> handler 真发送 (crewvela_adapter.ask + 回复 append + 原消息标 delivered)
-  -> 成功 ack -> delivered; 失败 nack -> failed (退避) / 达上限 dead (死信)
-  -> dead 手动 requeue-dead 重投 (attempts 清零), 下一轮桥/watchdog 再发。
+  -> 成功 ack -> delivered; 已证实未发的失败退避; 未知结果进 dead 待核对。
+  -> dead 手动 requeue-dead; 未知结果仅允许指定 id 并明确 --ack-uncertain。
 
-必达口径不变: handler 只有真拿到回复并 commit 成功才 ack; 失败不标
-messages.jsonl delivered、不伪造失败回复, 原消息留在队列等退避重试。
-崩溃窗口: commit 后 ack 前崩 -> 租约过期回收 failed -> 重投时 handler
-先查 reply_to 已存在则只补标 delivered、不重复调用模型。
+handler 真拿到回复并 commit 成功才 ack; 不伪造送达。发送前持久化 fence；
+发送或回执不明时不自动重试，避免重复请求或扣费。
 
 状态可查: 每次状态迁移后原子写 outbox-live.json (同目录, 供前端读;
 *-live.json 已在 backup.py 白名单内)。DB 为同目录 outbox.db (sqlite WAL)。
@@ -86,7 +84,7 @@ def write_live(ob, live_path=None):
            "states": list(STATES), "counts": counts,
            "total": sum(counts.values()), "items": items,
            "note": "控制台发送五态: queued/sending/delivered/failed/dead; "
-                   "failed 退避到期自动重试, dead 用 send_outbox.py requeue-dead 重投。"}
+                   "已证实未发送的 failed 才自动重试；回执不明进 dead，核对后显式确认重投。"}
     live_path.parent.mkdir(parents=True, exist_ok=True)
     # Unique temporary file avoids collisions between concurrent writers.
     fd, name = tempfile.mkstemp(prefix=live_path.name + ".", suffix=".tmp", dir=live_path.parent)
@@ -115,7 +113,7 @@ def enqueue_message(ob, msg, member, question, live_path=None):
 
 
 class SendFailed(Exception):
-    """handler 真发送失败: dispatch 据此 nack 进 failed/dead。"""
+    """Known pre-dispatch failure: safe to retry (no external send)."""
 
 
 def dispatch_one(ob, handler, worker_id="queue-bridge", live_path=None, topics=None):
@@ -135,10 +133,12 @@ def dispatch_one(ob, handler, worker_id="queue-bridge", live_path=None, topics=N
             "member": p.get("member"), "attempts": msg.attempts,
             "maxAttempts": msg.max_attempts}
     try:
+        if not ob.begin_dispatch(msg.id, msg.lease_token):
+            raise SendFailed("lease expired before dispatch")
         result = handler(p)
-    except Exception as e:  # noqa: BLE001 失败进 failed/dead, 不吞
+    except Exception as e:
         err = f"{type(e).__name__}: {e}"[:300]
-        state = ob.nack(msg.id, msg.lease_token, err)
+        state = ob.nack(msg.id, msg.lease_token, err, uncertain=not isinstance(e, SendFailed))
         after = ob.get(msg.id)
         write_live(ob, live_path)
         return {**base, "state": state or (after.state if after else "unknown"),
@@ -148,13 +148,13 @@ def dispatch_one(ob, handler, worker_id="queue-bridge", live_path=None, topics=N
     acked = ob.ack(msg.id, msg.lease_token)
     after = ob.get(msg.id)
     write_live(ob, live_path)
-    return {**base, "state": after.state if after else "delivered",
+    return {**base, "state": after.state if after else "unknown",
             "acked": acked, "nextAttemptAt": None, "error": None,
             "result": result}
 
 
-def requeue_dead(ob, mid=None, live_path=None):
-    n = ob.requeue_dead(mid)
+def requeue_dead(ob, mid=None, live_path=None, *, ack_uncertain=False):
+    n = ob.requeue_dead(mid, ack_uncertain=ack_uncertain)
     write_live(ob, live_path)
     return n
 
@@ -165,6 +165,8 @@ def main(argv=None):
     sub.add_parser("status")
     lp = sub.add_parser("list"); lp.add_argument("--state", choices=STATES)
     rp = sub.add_parser("requeue-dead"); rp.add_argument("--id", type=int)
+    rp.add_argument("--ack-uncertain", action="store_true",
+                    help="核对供应商与回复后明确同意重发单条未知结果")
     args = ap.parse_args(argv)
     ob = open_outbox()
     try:
@@ -178,7 +180,9 @@ def main(argv=None):
             print(json.dumps([_item(m) for m in ob.list(state=args.state)],
                              ensure_ascii=False, indent=1))
         elif args.cmd == "requeue-dead":
-            n = requeue_dead(ob, args.id)
+            if args.ack_uncertain and args.id is None:
+                ap.error("--ack-uncertain requires --id")
+            n = requeue_dead(ob, args.id, ack_uncertain=args.ack_uncertain)
             print(json.dumps({"ok": True, "requeued": n, "id": args.id,
                               "counts": ob.stats()}, ensure_ascii=False))
     finally:

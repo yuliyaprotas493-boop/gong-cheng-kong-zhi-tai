@@ -58,7 +58,8 @@ def advance(config, row, config_path, read_config, authorization_digest):
         return {'actions': [{'action': 'engineering_delivery', 'state': 'requires_recheck'}]}
 
     def guard():
-        return read_config(config_path) == config
+        from goal_wakeup import enrollment_matches
+        return enrollment_matches(read_config(config_path), config, row)
 
     if not guard():
         return blocked()

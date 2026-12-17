@@ -14,6 +14,7 @@ import datetime
 import json
 import pathlib
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
@@ -340,14 +341,35 @@ def kimi():
 
 
 def main():
-    providers = [minimax(), glm(), opencode_go(), qoder_cn(), qoder(), zcode(), kimi()]
+    providers = []
+    for name, reader in (("minimax", minimax), ("glm", glm), ("opencode-go", opencode_go),
+                         ("qoder-cn", qoder_cn), ("qoder", qoder), ("zcode", zcode), ("kimi", kimi)):
+        try:
+            provider = reader()
+            if not isinstance(provider, dict) or provider.get("provider") != name:
+                raise ValueError("invalid provider response")
+            json.dumps(provider, allow_nan=False)
+        except Exception:
+            # A single malformed response must not poison other providers or
+            # expose raw credential/proxy exception details.
+            provider = {"provider": name, "ok": False, "status": "read_failed",
+                        "needs": "额度读取器异常，需要核对接口"}
+        providers.append(provider)
     out = {
         "fetched_at": datetime.datetime.now().astimezone().isoformat(),
         "providers": providers,
         "pending": {p["provider"]: p.get("needs", "") for p in providers if not p["ok"]},
     }
-    path = pathlib.Path(__file__).with_name("quota.json")
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    path = pathlib.Path(os.environ.get("QUOTA_SRC", pathlib.Path(__file__).with_name("quota.json")))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".quota-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=1, allow_nan=False)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
     for p in providers:
         if p["ok"]:
             print(f"{p['provider']}: OK lanes={json.dumps(p.get('lanes'), ensure_ascii=False)[:400]}")

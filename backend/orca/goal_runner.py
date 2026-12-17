@@ -110,8 +110,8 @@ def next_action(store, task, goal, auto_review, repair_limit):
     return state if state in ("ready", "ready_finalize", "ready_recover") else None
 
 
-def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit):
-    """Select only independent ready work, at most one step per fixed seat."""
+def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit, pooled=False):
+    """Select only independent ready work, shared workers may serve one seat concurrently."""
     root, goal, children = loaded
     if parallelism == 1 or root["state"] not in ("queued", "waiting"):
         return []
@@ -124,18 +124,39 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
         # Prioritize recovery, review and finalization; these change the DAG.
         if action is not None and action != "ready":
             return []
-        if action == "ready" and task["owner"] not in seats and len(chosen) < capacity:
+        if action == "ready" and (pooled or task["owner"] not in seats) and len(chosen) < capacity:
             chosen.append(task)
             seats.add(task["owner"])
     return chosen if len(chosen) > 1 else []
 
 
-def run_construction(db, data_dir, task, factory, authorization_guard=None):
+def department_worker(revision, db, data_dir, task, factory, guard, subscription):
+    if revision is None:
+        return run_construction(db, data_dir, task, factory, guard, subscription)
+    _, registry, _, current = tt.cfg.snapshot(data_dir, mr)
+    waiting = {"taskId": task["id"], "state": "resource_waiting", "action": "ready", "claimIssued": False}
+    if revision != current:
+        return {**waiting, "reason": "configuration_changed"}
+    pool = registry["agentPool"]
+    worker = "worker-" + hashlib.sha256(json.dumps([str(Path(db).resolve()), task["id"],
+                                                     task["revision"]]).encode()).hexdigest()
+    with mr.agent_capacity(data_dir, worker, pool["maxConcurrent"]) as acquired:
+        if not acquired:
+            return {**waiting, "reason": "agent_capacity"}
+        return run_construction(db, data_dir, task, factory, guard, subscription,
+                                worker=(worker, revision))
+
+
+def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False, worker=None):
     try:
         step = task["goalStep"]
         row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                          effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                          effort=step["effort"], allow_subscription=allow_subscription, expected_revision=task["revision"], factory=factory,
+                          **({"worker": worker} if worker else {}),
                           **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
+        if row.get("dispatchPreflight"):
+            return {"taskId":task["id"], "action":"ready", "state":"resource_waiting",
+                    "reason":row["dispatchPreflight"], "claimIssued":False}
         return {"taskId": task["id"], "action": "ready", "state": row["state"],
                 "receiptStatus": row.get("textExecution", {}).get("status")}
     except (ChannelTaskError, ValueError, OSError):
@@ -161,14 +182,20 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
+        pool_revision = None
+        if parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
+            _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
+            if not registry["agentPool"]["maxConcurrent"]:
+                pool_revision = None
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
-                                      auto_review=auto_review, repair_limit=repair_limit)
+                                      auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision))
         if batch:
             # The original goal lock excludes another tick/replan. Each call
             # still independently checks task revision, dependencies, budget,
             # resource pool and current authorization before sending a prompt.
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-                futures = [executor.submit(run_construction, db, data_dir, task, factory, authorization_guard) for task in batch]
+                futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, authorization_guard,
+                                           gc.allows_subscription(loaded[1]["contract"])) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
@@ -218,10 +245,14 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 else:
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                        effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                        effort=step["effort"], allow_subscription=gc.allows_subscription(goal["contract"]), expected_revision=task["revision"], factory=factory,
                         **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
-                actions.append({"taskId": task["id"], "action": state, "state": row["state"],
-                                "receiptStatus": row.get("textExecution", {}).get("status")})
+                if row.get("dispatchPreflight"):
+                    actions.append({"taskId":task["id"], "action":state, "state":"resource_waiting",
+                                    "reason":row["dispatchPreflight"], "claimIssued":False})
+                else:
+                    actions.append({"taskId": task["id"], "action": state, "state": row["state"],
+                                    "receiptStatus": row.get("textExecution", {}).get("status")})
             except (ChannelTaskError, ValueError, OSError):
                 # Do not expose private paths or credentials in a status report.
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
@@ -264,7 +295,7 @@ def main(argv=None):
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
             a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
-            a.add_argument("--auto-review", action="store_true", help="explicitly authorize configured independent free text review")
+            a.add_argument("--auto-review", action="store_true", help="explicitly authorize independent text review within the goal funding policy")
             a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
         if name == "watch":
             a.add_argument("--interval", type=int, default=30)

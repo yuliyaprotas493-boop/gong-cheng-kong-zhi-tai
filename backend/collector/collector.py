@@ -9,6 +9,8 @@
 import argparse, hashlib, json, os, re, sqlite3, sys, time, stat
 from datetime import datetime
 from collections import Counter
+
+import quota_evidence as qe
 from pathlib import Path
 
 HOME = Path.home()
@@ -453,10 +455,24 @@ def hook_inbox():
                 cards.append(o)
             except Exception: pass
     ev = INBOX / "events.jsonl"
-    if ev.exists():
-        for line in ev.read_text(errors="ignore").splitlines()[-200:]:
-            try: events.append(json.loads(line))
-            except Exception: pass
+    try:
+        # Read the final 200 physical lines in bounded blocks rather than
+        # loading an unbounded event history. Preserve incomplete/invalid-line behavior.
+        with ev.open("rb") as f:
+            pos = f.seek(0, os.SEEK_END)
+            chunks, lines = [], 0
+            while pos and lines <= 200:
+                size = min(pos, 65536)
+                pos -= size
+                f.seek(pos)
+                block = f.read(size)
+                lines += block.count(b"\n")
+                chunks.append(block)
+            for line in b"".join(reversed(chunks)).decode("utf-8", "ignore").splitlines()[-200:]:
+                try: events.append(json.loads(line))
+                except (ValueError, TypeError): pass
+    except OSError:
+        pass
     return cards, events
 
 CAPABILITIES = {
@@ -583,32 +599,34 @@ def load_botquota():
     return load_json_file(Path(os.environ.get("BOT_QUOTA_LIVE", DATA / "bot-quota-live.json")), {})
 
 def quota_block(rate, hits_doc=None):
-    """sessions-live quota 节: codex 速率 + hud 额度摘要 + BOT 席位额度接线.
-    bot-quota-live.json 由 ../hud/bot_quota.py 产出; 本收集器只引用嵌入(控制台经
-    SSE sessions 通道即可读到席位替换与告警), 不重跑不重判. 读不到/坏件就不嵌, 不编数."""
+    """Read quota projections without resurrecting stale decisions."""
     quota = {"codexRateLimits": rate}
     qf = Path(os.environ.get("QUOTA_JSON", DATA / "quota-live.json"))
-    if qf.exists():
-        try:
-            q = json.loads(qf.read_text())
-            quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"), "providers": q.get("providers"), "pending": q.get("pending"),
-                                     "note": "额度源, 本收集器只引用不重跑"}
-        except Exception: pass
+    q = qe.read_json(qf)
+    invalid = qe.freshness(q)
+    if q:
+        quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"),
+                                 "providers": [] if invalid else q.get("providers"),
+                                 "pending": q.get("pending"), "stale": bool(invalid),
+                                 "staleReason": invalid,
+                                 "note": "额度源, 本收集器只引用不重跑"}
     bf = Path(os.environ.get("BOT_QUOTA_LIVE", DATA / "bot-quota-live.json"))
-    if bf.exists():
-        try:
-            b = json.loads(bf.read_text())
-            quota["botQuota"] = {"checkedAt": b.get("checkedAt"), "stale": b.get("stale"),
-                                 "seats": b.get("seats"), "alerts": b.get("alerts"),
-                                 # 通道类型台账(v2): 每条通道的类型/真测状态/操作入口.
-                                 # 本嵌入节供 SSE sessions 通道消费者; 页面台账卡直读
-                                 # 同源 bot-quota-live.json (backend/hud/publish_web.py 发布).
-                                 "channelTypeLabels": b.get("channelTypeLabels"),
-                                 "channelTypeNotes": b.get("channelTypeNotes"),
-                                 "channelStatusLabels": b.get("channelStatusLabels"),
-                                 "channels": b.get("channels"),
-                                 "note": "BOT席位额度接线源(bot_quota.py 产出), 本收集器只引用不重判"}
-        except Exception: pass
+    b = qe.read_json(bf)
+    if b:
+        age = qe.age_seconds(b.get("checkedAt"))
+        stale = bool(invalid or b.get("stale") or age is None or
+                     not 0 <= age <= qe.max_age() or
+                     b.get("quotaFetchedAt") != q.get("fetched_at") or
+                     b.get("bindingVerified") is not False)
+        quota["botQuota"] = {
+            "checkedAt": b.get("checkedAt"), "quotaFetchedAt": b.get("quotaFetchedAt"),
+            "stale": stale, "staleReason": invalid or b.get("staleReason") or
+            ("projection_expired_or_incompatible" if stale else None),
+            "channelTypeLabels": b.get("channelTypeLabels"), "channelTypeNotes": b.get("channelTypeNotes"),
+            "channelStatusLabels": b.get("channelStatusLabels"), "channels": b.get("channels"),
+            "bindingVerified": False, "seats": [] if stale else b.get("seats"),
+            "alerts": [] if stale else b.get("alerts"),
+            "note": "BOT额度只读投影，候选不等于已换绑"}
     if hits_doc:
         quota["usageLimitHits"] = {"generatedAt": hits_doc.get("generatedAt"),
                                    "counts": hits_doc.get("counts"),

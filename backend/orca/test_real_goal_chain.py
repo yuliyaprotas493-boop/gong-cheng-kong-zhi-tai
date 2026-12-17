@@ -38,6 +38,46 @@ class RealChainTests(unittest.TestCase):
         self.assertEqual(gr.status(self.db, self.id)["dispatchCount"], 0)
         self.assertEqual(self.clients, [])
 
+    def test_unrelated_enrollment_update_does_not_stop_authorized_prompt(self):
+        root = self.create()
+        config = {"version": 1, "db": str(self.db), "dataDir": str(self.root),
+                  "goals": [{"id": self.id, "authorizationDigest": gw.authorization_digest(self.db, root),
+                             "autoReview": False, "repairLimit": 0}]}
+        row = config["goals"][0]
+        path = self.root / "autorun.json"
+        path.write_text(json.dumps(config))
+        def hook(method, _):
+            if method == "session/new":
+                changed = {**config, "goals":[row, {"id":"other-goal","authorizationDigest":"a"*64,
+                                                     "autoReview":False,"repairLimit":0}]}
+                path.write_text(json.dumps(changed))
+        self.hook = hook
+        # Wire the real runner with only the existing provider protocol substitute.
+        from unittest.mock import patch
+        tick = gr.tick
+        with patch.object(gr,"tick",side_effect=lambda *a,**kw:tick(*a,**kw,factory=self.factory)):
+            result = gw.advance_goal(config,row,config_path=path)
+        self.assertEqual(len(self.prompts()),1)
+        self.assertEqual(result["actions"][0]["receiptStatus"],"review_required")
+
+    def test_selected_enrollment_update_still_blocks_prompt(self):
+        root = self.create()
+        config = {"version":1,"db":str(self.db),"dataDir":str(self.root),
+                  "goals":[{"id":self.id,"authorizationDigest":gw.authorization_digest(self.db,root),
+                            "autoReview":False,"repairLimit":0}]}
+        path = self.root/"autorun.json"
+        path.write_text(json.dumps(config))
+        def hook(method,_):
+            if method == "session/new":
+                path.write_text(json.dumps({**config,"goals":[]}))
+        self.hook=hook
+        from unittest.mock import patch
+        tick=gr.tick
+        with patch.object(gr,"tick",side_effect=lambda *a,**kw:tick(*a,**kw,factory=self.factory)):
+            gw.advance_goal(config,config["goals"][0],config_path=path)
+        self.assertEqual(self.prompts(),[])
+        self.assertEqual(self.task("a")["textExecution"]["status"],"resource_waiting")
+
     def test_reviewed_output_to_real_git_delivery_and_projection(self):
         repo = self.root / "repo"
         repo.mkdir()

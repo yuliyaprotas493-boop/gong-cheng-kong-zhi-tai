@@ -58,7 +58,7 @@ def apply_receipt(db, task, receipt):
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
-def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None):
+def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
     root = Path(root).resolve()
@@ -78,6 +78,34 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError(str(exc)) from exc
             return apply_receipt(db, current, receipt)
         _, registry, index, config_revision = cfg.snapshot(root, mr)
+        bindings = registry["seats"][seat]["bindings"]
+        if worker is not None:
+            if not current.get("goalStep") or worker[1] != config_revision:
+                raise BlockedError("worker authorization changed")
+            # The shared pool can only narrow the department's existing authority.
+            bindings = [b for b in bindings if b in registry["agentPool"]["bindings"]]
+            if not mr.goal_bindings(bindings, index, allow_subscription):
+                return {**current, "dispatchPreflight": "no_department_pool_route"}
+        if (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
+                and (previous is None or previous.get("status") == "resource_waiting")):
+            from channels import goal_contract as gc
+            # The non-dispatch path must still enforce the same role, revision,
+            # dependency, expiry and funding policy as a real claim.
+            store._check_text_revision(current, expected_revision)
+            store._text_guard(current, seat)
+            blocker = gc.launch_blocker(store, current)
+            if blocker:
+                raise BlockedError(blocker)
+            step = current["goalStep"]
+            contract = store.get_task(current["root"])["goalContract"]["contract"]
+            if (step["action"] != action or step["effort"] != effort or
+                    allow_subscription != gc.allows_subscription(contract)):
+                raise BlockedError("goal funding or step policy changed")
+            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription)
+            if reason is not None:
+                # No new claim, invocation or artificial receipt. Keep the
+                # authoritative task untouched; scheduler will revisit it.
+                return {**current, "dispatchPreflight": reason}
         for attempt in range(3):
             if authorization_guard is not None and authorization_guard() is not True:
                 raise BlockedError("automatic enrollment changed")
@@ -103,9 +131,11 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             # Absence after a prior claim does not prove that no prompt was sent.
             receipt = {"invocation": run["invocation"], "seat": seat, "state": "missing_receipt"}
         else:
-            receipt = mr.run_bound(root, index, registry["seats"][seat]["bindings"], run["invocation"], prompt,
+            if task.get("goalStep") is not None:
+                bindings = mr.goal_bindings(bindings, index, allow_subscription)
+            receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized)
+                factory=factory, before_prompt=authorized, worker_id=worker[0] if worker else None)
         return apply_receipt(db, task, receipt)
 
 

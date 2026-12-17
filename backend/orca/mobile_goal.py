@@ -1,0 +1,120 @@
+"""One enrolled goal per restricted SSH key. No listener or shell evaluation."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BACKEND), str(BACKEND / "channels"), str(BACKEND / "orca")]
+import goal_runner as runner
+import goal_wakeup as wake
+from channel_tasks import ChannelTasks
+
+
+def token(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def execute(path, goal_id, digest, command, *, owner=False):
+    if not Path(path).is_absolute():
+        raise ValueError
+    config = wake.read_config(path)
+    row = next(r for r in config["goals"] if r["id"] == goal_id)
+    if row["authorizationDigest"] != digest or not Path(config["db"]).is_file():
+        raise ValueError
+    store = ChannelTasks(config["db"])
+    root, goal, children = runner.load_goal(store, goal_id)
+    if wake.authorization_digest(config["db"], root) != digest:
+        raise ValueError
+    inbox_view = None
+    if owner and command != "status":
+        ids = {goal_id, *(t["id"] for t in children)}
+        inbox = [item for item in store.attention_queue() if item["task_id"] in ids
+                 and item["type"] in ("approval", "question")]
+        snapshot = token([digest, root["revision"], goal["digest"], inbox,
+                          [(t["id"], t["revision"]) for t in children]])
+        if command == "sync":
+            inbox_view = {"token": snapshot, "items": inbox}
+            command = "status"
+        if command == "inbox":
+            return {"token": snapshot, "items": inbox}
+        if command == "results":
+            results = []
+            for task in children:
+                if runner.step_state(store, task) == "accepted":
+                    results.append({"step": task["goalStep"]["key"],
+                                    "output": runner.tt.read_output(Path(config["dataDir"]), task)})
+            return {"token": token([snapshot, results]), "results": results}
+        action, _, args = command.partition(" ")
+        if action in ("answer", "approve", "reject", "accept"):
+            proof, _, payload = args.partition(" ")
+            if len(payload) > 2048 or not payload.strip() or wake.read_config(path) != config:
+                raise ValueError
+            if action == "accept":
+                results = execute(path, goal_id, digest, "results", owner=True)
+                if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
+                    raise ValueError
+                store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload)
+            else:
+                if proof != snapshot or time.time() >= goal["contract"]["expiresAt"]:
+                    raise ValueError
+                item_id, _, answer = payload.partition(" ")
+                item = next(i for i in inbox if i["id"] == item_id)
+                if action == "answer" and item["type"] == "question" and answer.strip():
+                    store.answer_question(item_id, answer)
+                elif not answer and item["type"] == "approval":
+                    store.decide_approval(item_id, action == "approve", item["items"])
+                else:
+                    raise ValueError
+            return {"recorded": action}
+    if command != "status":
+        action, revision = command.split(" ")
+        if revision != str(root["revision"]) or wake.read_config(path) != config:
+            raise ValueError
+        if action == "pause" and root["state"] in ("queued", "waiting"):
+            store.pause(goal_id, expected_revision=root["revision"])
+        elif action == "resume" and root["state"] == "paused":
+            # Ledger resume traverses the branch. Never revive a blocked child.
+            if time.time() >= goal["contract"]["expiresAt"] or any(
+                    t["id"] != goal_id and t["state"] not in ("completed", "queued", "cancelled")
+                    for t in store.branch_of(goal_id)):
+                raise ValueError
+            store.resume(goal_id, expected_revision=root["revision"])
+        else:
+            raise ValueError
+        root, goal, children = runner.load_goal(store, goal_id)
+    report = runner.snapshot_status(store, goal_id, (root, goal, children))
+    departments = {}
+    for step in report["steps"]:
+        label = runner.mr.org.SEATS[step["seat"]][0]
+        departments.setdefault(label, []).append(step["state"])
+    status = {"phase": report["phase"], "revision": root["revision"],
+            "departments": departments, "dispatchCount": report["dispatchCount"],
+            "remoteStopVerified": False}
+    if inbox_view is not None:
+        return {"status": status, "inbox": inbox_view, "planRevision": report["planRevision"],
+                "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"]}
+    return status
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--owner"):
+            raise ValueError
+        command = os.environ["SSH_ORIGINAL_COMMAND"]
+        if command == "watch" or (command in ("watch-inbox", "watch-sync") and len(sys.argv) == 5):
+            previous = None
+            for _ in range(60):
+                result = execute(*sys.argv[1:4], command.removeprefix("watch-") if command != "watch" else "status", owner=len(sys.argv) == 5)
+                if result != previous:
+                    print(json.dumps(result, ensure_ascii=False), flush=True)
+                    previous = result
+                time.sleep(5)
+            sys.exit(0)
+        result = execute(*sys.argv[1:4], command, owner=len(sys.argv) == 5)
+    except Exception:
+        print('{"error":"unconfirmed_refresh_status"}')
+        sys.exit(1)
+    print(json.dumps(result, ensure_ascii=False))
