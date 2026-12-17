@@ -87,6 +87,33 @@ def github_issue_update_changes(event):
     return changed
 
 
+def github_pull_request_feedback_time(policy, event, *, now=None):
+    """Return the signed feedback timestamp if it is timezone-aware and still fresh."""
+    feedback = event.get("review") if isinstance(event, dict) else None
+    if feedback is None and isinstance(event, dict):
+        feedback = event.get("comment")
+    timestamp_key = "submitted_at" if isinstance(event, dict) and "review" in event else "created_at"
+    timestamp = feedback.get(timestamp_key) if isinstance(feedback, dict) else None
+    if not isinstance(timestamp, str):
+        raise ValueError("pull-request feedback timestamp required")
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required for pull-request feedback timestamp")
+        event_at = parsed.timestamp()
+    except (OverflowError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("invalid pull-request feedback timestamp") from exc
+    current = time.time() if now is None else now
+    ttl = policy.get("proposalTtlSeconds", 3600)
+    if type(ttl) is not int or not 60 <= ttl <= 604800:
+        raise ValueError("invalid pull-request feedback TTL")
+    if event_at > current + 300:
+        raise ValueError("pull-request feedback timestamp is in the future")
+    if min(event_at, current) + ttl <= current:
+        raise ValueError("pull-request feedback has expired")
+    return event_at
+
+
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
            check_timestamp=True, allow_ignored=False):
     source = policy["source"]
@@ -206,6 +233,7 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     raise ValueError("invalid pull-request feedback object")
                 if "review" in event and obj.get("state") != "changes_requested":
                     raise ValueError("only changes-requested reviews are accepted")
+                github_pull_request_feedback_time(policy, event, now=now)
         elif "check_run" in event:
             obj = event["check_run"]
             if (event["action"] != "completed" or obj["conclusion"] != "failure"

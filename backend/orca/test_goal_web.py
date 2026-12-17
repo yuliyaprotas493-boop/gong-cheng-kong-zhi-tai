@@ -1098,6 +1098,15 @@ class Plans(unittest.TestCase):
         comment = dict(id=62, body="Add a null guard.", user=dict(id=19), commit_id=commit,
                        path="src/app.py", line=4, side="RIGHT",
                        created_at=datetime.fromtimestamp(now, timezone.utc).isoformat())
+        for object_id, submitted_at in (
+                (63, "not-a-date"),
+                (64, datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None).isoformat()),
+                (65, datetime.fromtimestamp(now - 901, timezone.utc).isoformat()),
+                (66, datetime.fromtimestamp(now + 301, timezone.utc).isoformat())):
+            stale_raw, stale_sig = signed("review", dict(review, id=object_id, submitted_at=submitted_at))
+            self.assertEqual(send(stale_raw, stale_sig)[0], 403)
+        self.assertEqual(web.github_issue_queue.status(queue_path),
+                         {"pending": 0, "processing": 0, "processed": 0, "failed": 0})
         review_raw, review_sig = signed("review", review)
         comment_raw, comment_sig = signed("comment", comment)
         original = web.goal_intake.process
@@ -1119,6 +1128,9 @@ class Plans(unittest.TestCase):
             self.assertTrue(web.github_issue_queue.process_one(queue_path, checked, secret, now=now))
             self.assertTrue(web.github_issue_queue.process_one(queue_path, checked, secret, now=now))
             self.assertEqual(send(review_raw, review_sig), (202, {"accepted": True}))
+            with self.assertRaises(ValueError):
+                web.github_issue_queue.enqueue(queue_path, checked, review_raw, review_sig, secret,
+                                               "pull_request_review", now=now + 901)
             changed_raw, changed_sig = signed("review", dict(review, body="different content"))
             self.assertEqual(send(changed_raw, changed_sig)[0], 409)
 
