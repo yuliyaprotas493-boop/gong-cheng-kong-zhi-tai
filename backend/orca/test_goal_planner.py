@@ -133,7 +133,7 @@ class GoalPlannerTests(unittest.TestCase):
         self.assertEqual(ChannelTasks(self.db).list_tasks(), [])
 
     def test_unbound_planner_does_not_create_request_or_call(self):
-        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="muse.1", bindings=[])
+        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="muse.1", bindings=[], emergency_revoke=True)
         self.assertEqual(self.plan()["reason"], "planner_unconfigured")
         self.assertEqual(self.clients, [])
         self.assertEqual(ChannelTasks(self.db)._data.get("goalPlanning", {}), {})
@@ -160,7 +160,7 @@ class GoalPlannerTests(unittest.TestCase):
 
     def test_route_removed_after_proposal_blocks_application(self):
         r = self.plan()
-        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="bing.1", bindings=[])
+        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="bing.1", bindings=[], emergency_revoke=True)
         with self.assertRaises(BlockedError):
             self.apply(r["proposalDigest"])
         self.assertEqual(ChannelTasks(self.db).list_tasks(), [])
@@ -171,7 +171,7 @@ class GoalPlannerTests(unittest.TestCase):
         self.assertNotIn("local-test", json.dumps(ChannelTasks(self.db).export_console()))
 
     def test_cli_unconfigured_does_not_call_model(self):
-        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="muse.1", bindings=[])
+        cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3], seat="muse.1", bindings=[], emergency_revoke=True)
         input_file = self.root/"request.json"
         input_file.write_text(json.dumps(self.envelope))
         p = subprocess.run([sys.executable, gp.__file__, "--db", str(self.db), "--data-dir", str(self.root), "plan", "--channel", "work", "--input", str(input_file)], capture_output=True, text=True)

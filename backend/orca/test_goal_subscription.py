@@ -30,7 +30,7 @@ class SubscriptionGoal(unittest.TestCase):
         ]
         rev = cfg.snapshot(self.root,mr)[3]
         for seat in ("muse.1","bing.1","li_ritual.1"):
-            rev = cfg.change(self.root,mr,rev,seat=seat,bindings=[])
+            rev = cfg.change(self.root,mr,rev,seat=seat,bindings=[], emergency_revoke=True)
         rev = cfg.change(self.root, mr, rev, sources={"version":1,"sources":sources})
         for seat, routes in (
             ("muse.1",[binding("planner","opencode","go/model")]),

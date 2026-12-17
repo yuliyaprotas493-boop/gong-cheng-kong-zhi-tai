@@ -178,7 +178,7 @@ class TaskTextTests(unittest.TestCase):
         def hook(method, params):
             if method == "session/new":
                 rev = cfg.snapshot(self.root, mr)[3]
-                cfg.change(self.root, mr, rev, seat="bing.1", bindings=[])
+                cfg.change(self.root, mr, rev, seat="bing.1", bindings=[], emergency_revoke=True)
         self.hook = hook
         row = self.run_task()
         self.assertEqual(row["textExecution"]["status"], "resource_waiting")
@@ -219,7 +219,7 @@ class TaskTextTests(unittest.TestCase):
 
     def test_cli_unbound_task_uses_existing_ledger(self):
         rev = cfg.snapshot(self.root, mr)[3]
-        cfg.change(self.root, mr, rev, seat="bing.1", bindings=[])
+        cfg.change(self.root, mr, rev, seat="bing.1", bindings=[], emergency_revoke=True)
         p = subprocess.run([sys.executable, tt.__file__, "--db", str(self.db), "--data-dir", str(self.root), "run", self.id,
                             "--seat", "bing.1", "--action", "research", "--expected-revision", str(self.current()["revision"])], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)

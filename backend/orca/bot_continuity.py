@@ -1,0 +1,160 @@
+"""Local seat workspaces and short-lived evidence for roster changes."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+
+def workspace(root, seat):
+    import organization
+    if seat not in organization.SEATS:
+        raise ValueError("unknown seat")
+    base = Path(root).resolve()
+    for name in ("bot-workspaces", seat):
+        base = base / name
+        base.mkdir(mode=0o700, exist_ok=True)
+        if base.is_symlink() or not base.is_dir() or base.stat().st_uid != os.getuid():
+            raise ValueError("unsafe seat workspace")
+        if base.stat().st_mode & 0o077:
+            raise ValueError("workspace must be private")
+    return base
+
+
+def evidence(root, seat, binding, source):
+    key = hashlib.sha256(json.dumps([binding, source], sort_keys=True).encode()).hexdigest()
+    return Path(root) / "bot-health" / seat / (key + ".json")
+
+
+def observe(runtime, root, seat, binding, source, ok):
+    path = evidence(root, seat, binding, source)
+    runtime.atomic_json(path, {"at": time.time(), "completed": ok})
+
+
+def coverage(root, runtime, registry, index, now=time.time):
+    rows = []
+    for key, label, _, _ in runtime.org.GROUPS:
+        configured, recent = [], []
+        for seat, row in registry["seats"].items():
+            if seat.split(".")[0] != key:
+                continue
+            routes = runtime.goal_bindings(row["bindings"], index, True)
+            mapped = any(index[b["sourceId"]].get("quotaProvider") for b in routes)
+            for b in routes:
+                source = index[b["sourceId"]]
+                if mapped and not source.get("quotaProvider"):
+                    continue
+                if "text" not in source["models"].get(b["model"], {}).get("capabilities", []):
+                    continue
+                if seat not in configured:
+                    configured.append(seat)
+                try:
+                    proof = json.loads(evidence(root, seat, b, source).read_text())
+                    if proof["completed"] is not True or not 0 <= now() - proof["at"] <= 900:
+                        continue
+                    pool = Path(root) / "resource-pools" / (source["quotaPool"] + ".json")
+                    if pool.exists() and json.loads(pool.read_text())["until"] > now():
+                        continue
+                    if runtime.goal_quota_wait(root, index, [b], True):
+                        continue
+                except (OSError, ValueError, TypeError, KeyError):
+                    continue
+                recent.append(seat)
+                break
+        rows.append(dict(department=label, configured=configured, recent=recent,
+                         state="recent_success" if recent else "unverified" if configured else "unbound"))
+    return rows
+
+
+def protect(before, after):
+    for old, new in zip(before, after, strict=True):
+        for field in ("configured", "recent"):
+            if old[field] and not new[field]:
+                raise ValueError("last_department_route:" + old["department"] + ":" + field)
+
+
+def councils(root, runtime, registry, index, allowed, subscription):
+    """Freeze eligible independent pairs when Muse first receives a request."""
+    pairs = {}
+    for row in coverage(root, runtime, registry, index):
+        pools = {}
+        for seat in row["recent"]:
+            if seat not in allowed:
+                continue
+            routes = runtime.goal_bindings(registry["seats"][seat]["bindings"], index, subscription)
+            if not routes:
+                continue
+            # Only count recent success on the primary authorized route.
+            single = {"seats": {seat: {"bindings": routes[:1]}}}
+            if any(r["recent"] for r in coverage(root, runtime, single, index)):
+                pools[seat] = {index[b["sourceId"]]["quotaPool"] for b in routes}
+        for lead in sorted(pools):
+            for peer in sorted(pools):
+                if pools[lead].isdisjoint(pools[peer]):
+                    pairs[lead] = peer
+                    break
+    return pairs
+
+
+def deliberate(steps, record):
+    # Keep downstream references to the lead's original key and reserve a retry.
+    pairs = record.get("councils", {})
+    if not pairs or "replanContext" in record:
+        return steps
+    limit = min(100, record["envelope"]["maxDispatches"] - 1)
+    keys = {s["key"] for s in steps}
+    result = []
+    spare = limit - len(steps)
+    for i, step in enumerate(steps):
+        peer = pairs.get(step["seat"])
+        names = [f"opinion_{i}_a", f"opinion_{i}_b"]
+        if (spare >= 2 and step["effort"] == "max" and peer
+                and step["action"] in record["eligible"].get(peer, [])
+                and not keys.intersection(names)):
+            for name, seat, focus in zip(names, [step["seat"], peer],
+                                         ["提出首选方案并给出依据", "独立提出备选方案并检查失败风险"]):
+                result.append({**step, "key": name, "seat": seat,
+                               "instruction": focus + "。原任务如下\n" + step["instruction"]})
+            step = {**step, "dependsOn": step["dependsOn"] + names,
+                    "instruction": "比较两份意见，说明分歧与取舍，完成原任务。\n" + step["instruction"]}
+            spare -= 2
+        result.append(step)
+    return result
+
+
+def checkout(root, runtime, seat, repo, base):
+    """Create a private local clone pinned to a commit; never reset a reused tree."""
+    import engineering_artifact as artifact
+    import subprocess
+    import tempfile
+    if seat not in runtime.org.SEATS or not artifact.COMMIT.fullmatch(base):
+        raise ValueError("known seat and full commit required")
+    source = Path(repo).resolve(strict=True)
+    if Path(root).resolve().is_relative_to(source):
+        raise ValueError("workspace data must be outside source repository")
+    parent = workspace(root, seat)
+    task = hashlib.sha256(os.fsencode(source) + b"\0" + base.encode()).hexdigest()
+    target = parent / task
+    env = dict(PATH=os.environ["PATH"], HOME=str(parent), GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file",
+               GIT_NO_LAZY_FETCH="1")
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null",
+                               *args], cwd=cwd, env=env, timeout=120, capture_output=True,
+                              check=True, text=True).stdout.strip()
+
+    with runtime.lock(parent / (task + ".lock")):
+        if target.is_symlink() or target.exists():
+            raise ValueError("workspace exists; preserve existing changes")
+        if git(source, "cat-file", "-t", base) != "commit":
+            raise ValueError("invalid base")
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            tree = Path(tmp) / "checkout"
+            git(tmp, "clone", "--no-local", "--no-checkout", "--template=", "--", str(source), str(tree))
+            git(tree, "checkout", "--detach", base)
+            git(tree, "remote", "remove", "origin")
+            if git(tree, "rev-parse", "HEAD") != base:
+                raise ValueError("base changed")
+            tree.rename(target)
+    return target
