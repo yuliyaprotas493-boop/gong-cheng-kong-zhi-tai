@@ -8,6 +8,7 @@
   cost-live.json     <- cost_refresh.py 跑 ../scripts/cost_by_person.py
   context-live.json  <- context_guard.py --once (真上下文水位+自动压缩巡检)
   realtime-search-live.json <- ../collector/realtime_search.py (读 realtime_watch 账本)
+  bot-quota-live.json <- ../hud/bot_quota.py BOT席位额度对照与自动替换 (依赖本轮 quota)
   console-wire.json  <- 接线清单: 校验各份可解析/新鲜度/counts (内置步)
 数据目录: 环境变量 CONSOLE_DATA_DIR, 默认 backend/data/。
 
@@ -20,7 +21,7 @@ refresh 的 collector 步只验新鲜度(>90s 才补跑一次, 避免与 daemon 
   python3 refresh.py               # 一键全刷 + 校验, 打印实测 JSON
   python3 refresh.py --start-watch # 起 collector --watch 30 常驻(单实例)
   python3 refresh.py --stop-watch  # 停常驻
-  python3 refresh.py --status      # 只报四份文件新鲜度/counts/daemon 状态
+  python3 refresh.py --status      # 只报各份 live 文件新鲜度/counts/daemon 状态
 退出码: 0 全过; 1 有步失败或校验不过(细节在打印 JSON 里)。
 """
 import argparse, hashlib, json, os, re, signal, subprocess, sys, time
@@ -45,6 +46,7 @@ SESSIONS = DATA / "sessions-live.json"
 QUOTA_LIVE = DATA / "quota-live.json"
 ORCA_LIVE = DATA / "orca-live.json"
 REALTIME_LIVE = DATA / "realtime-search-live.json"
+BOT_QUOTA_LIVE = DATA / "bot-quota-live.json"
 WIRE = DATA / "console-wire.json"
 PIDFILE = DATA / ".collector-watch.pid"
 LOGFILE = DATA / "collector-watch.log"
@@ -176,9 +178,17 @@ def console_wire(steps_ok):
         rt_info["counts"] = rt.get("counts")
         rt_info["daemonRunning"] = (rt.get("daemon") or {}).get("running")
         rt_info["lastCheckedAt"] = rt.get("lastCheckedAt")
+    bq_info, bq = file_info(BOT_QUOTA_LIVE, "checkedAt")
+    if bq:
+        bq_info["stale"] = bool(bq.get("stale"))
+        bq_info["alerts"] = len(bq.get("alerts") or [])
+        bq_info["seatsReplaced"] = sum(1 for s in bq.get("seats", [])
+                                       if s.get("status") == "auto_replaced")
+        ok = ok and not bq_info["stale"]  # stale 产出是事实, 但额度线本轮不可信要拉低接线 ok
     files = {"sessions-live.json": s_info, "quota-live.json": q_info,
              "orca-live.json": o_info, "cost-live.json": c_info,
-             "context-live.json": x_info, "realtime-search-live.json": rt_info}
+             "context-live.json": x_info, "realtime-search-live.json": rt_info,
+             "bot-quota-live.json": bq_info}
     for name, info in files.items():
         fresh = info.get("exists") and info.get("parseOk") and info.get("mtimeAgeSec", 1e9) < 600
         info["fresh"] = bool(fresh)
@@ -187,8 +197,8 @@ def console_wire(steps_ok):
         ok = ok and q_info["secretHits"] == 0 and q_info["syncIdentical"]
     manifest = {"schema": "console-wire/v1", "wiredAt": now_iso(), "ok": ok,
                 "collectorWatchPid": daemon_pid(), "files": files,
-                "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live/realtime-search-live; "
-                        "collector --watch 常驻自刷 sessions, 其余靠 refresh.py 一键刷。"}
+                "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live/realtime-search-live/bot-quota-live; "
+                        "collector --watch 常驻自刷 sessions (quota 节嵌 quota-live 与 bot-quota-live), 其余靠 refresh.py 一键刷。"}
     tmp = Path(str(WIRE) + ".tmp")
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     os.replace(tmp, WIRE)
@@ -218,9 +228,13 @@ def status():
     if rt:
         rt_info["counts"] = rt.get("counts")
         rt_info["daemonRunning"] = (rt.get("daemon") or {}).get("running")
+    bq_info, bq = file_info(BOT_QUOTA_LIVE, "checkedAt")
+    if bq:
+        bq_info["stale"] = bool(bq.get("stale"))
+        bq_info["alerts"] = len(bq.get("alerts") or [])
     return {"at": now_iso(), "collectorWatchPid": daemon_pid(),
             "sessions": s_info, "quota": q_info, "orca": o_info, "cost": c_info,
-            "context": x_info, "realtimeSearch": rt_info}
+            "context": x_info, "realtimeSearch": rt_info, "botQuota": bq_info}
 
 def refresh():
     steps = []
@@ -242,8 +256,15 @@ def refresh():
         r["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
         r["ok"] = r["syncIdentical"] and r["secretHits"] == 0
     steps.append(r)
-    # 1b) bot_quota: 额度对照BOT席位, 不够自动替换下一个有额度通道
-    steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")]))
+    # 1b) bot_quota: 额度对照BOT席位, 不够/未注册自动替换下一个已核实有额度通道。
+    #     quota 步失败不跑: 不拿陈旧 quota.json 出新结论 (bot_quota 内另有
+    #     fetched_at 年龄闸门, 双保险, 单跑时也成立)。
+    if r["ok"]:
+        steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")]))
+    else:
+        steps.append({"step": "bot_quota", "ok": True,
+                      "skipped": "quota 步失败, 跳过席位判定 (不拿陈旧数据出新结论)",
+                      "out": "", "err": ""})
     # 2) collector: 常驻在跑且新鲜只验; 否则补跑一次
     pid = daemon_pid()
     age = time.time() - SESSIONS.stat().st_mtime if SESSIONS.exists() else None

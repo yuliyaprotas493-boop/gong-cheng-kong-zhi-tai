@@ -364,6 +364,29 @@ CAPABILITIES = {
     "zcode": {"permission": True, "question": True, "plan": False, "writeback": "hook PermissionRequest(嵌套 hooks.events 布局); ExitPlanMode unanswerable", "installed": "未装(现有 hook 是 Orca 的 zcode-hook.sh)"},
 }
 
+def quota_block(rate):
+    """sessions-live quota 节: codex 速率 + hud 额度摘要 + BOT 席位额度接线.
+    bot-quota-live.json 由 ../hud/bot_quota.py 产出; 本收集器只引用嵌入(控制台经
+    SSE sessions 通道即可读到席位替换与告警), 不重跑不重判. 读不到/坏件就不嵌, 不编数."""
+    quota = {"codexRateLimits": rate}
+    qf = Path(os.environ.get("QUOTA_JSON", DATA / "quota-live.json"))
+    if qf.exists():
+        try:
+            q = json.loads(qf.read_text())
+            quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"), "providers": q.get("providers"), "pending": q.get("pending"),
+                                     "note": "额度源, 本收集器只引用不重跑"}
+        except Exception: pass
+    bf = Path(os.environ.get("BOT_QUOTA_LIVE", DATA / "bot-quota-live.json"))
+    if bf.exists():
+        try:
+            b = json.loads(bf.read_text())
+            quota["botQuota"] = {"checkedAt": b.get("checkedAt"), "stale": b.get("stale"),
+                                 "seats": b.get("seats"), "alerts": b.get("alerts"),
+                                 "note": "BOT席位额度接线源(bot_quota.py 产出), 本收集器只引用不重判"}
+        except Exception: pass
+    return quota
+
+
 def collect(max_age_h=168):
     sessions, sources = [], {}
     reg = claude_registry()
@@ -418,14 +441,7 @@ def collect(max_age_h=168):
         s = by_key.get((c.get("agent"), c.get("sessionId")))
         waiting.append({**c, "title": s["title"] if s else None, "jump": s["jump"] if s else jump(c.get("agent"), c.get("sessionId"), c.get("cwd"))})
         if s: s["state"], s["stateEvidence"] = "waiting", "hook pending request"
-    quota = {"codexRateLimits": rate}
-    qf = Path(os.environ.get("QUOTA_JSON", DATA / "quota-live.json"))
-    if qf.exists():
-        try:
-            q = json.loads(qf.read_text())
-            quota["hudPortQuota"] = {"fetchedAt": q.get("fetched_at"), "providers": q.get("providers"), "pending": q.get("pending"),
-                                     "note": "额度源, 本收集器只引用不重跑"}
-        except Exception: pass
+    quota = quota_block(rate)
     by_agent = Counter(s["agent"] for s in sessions)
     return {"schema": "console-sessions-live/v1", "generatedAt": iso(NOW()), "generatedAtMs": NOW(),
             "sources": sources, "capabilities": CAPABILITIES,
