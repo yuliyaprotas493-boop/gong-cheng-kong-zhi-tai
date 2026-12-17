@@ -76,6 +76,32 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(len(list((self.root / "processed").glob("*.json"))), 1)
 
+    def test_status_counts_states_without_reading_payloads(self):
+        raw, signature = self.signed(91)
+        self.assertEqual(queue.status(self.root),
+                         {"pending": 0, "processing": 0, "processed": 0, "failed": 0})
+        queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues")
+        with patch.object(queue, "_read", side_effect=AssertionError("status must not read records")):
+            counts = queue.status(self.root)
+        self.assertEqual(counts["pending"], 1)
+        self.assertNotIn("Private issue body", json.dumps(counts))
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+                                          process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=100))
+        self.assertEqual(queue.status(self.root)["processed"], 1)
+
+        failed, failed_signature = self.signed(92)
+        queue.enqueue(self.root, self.policy, failed, failed_signature, self.secret, "issues")
+        with patch.object(queue, "RETRY_DELAYS", ()):
+            self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+                process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=100))
+        self.assertEqual(queue.status(self.root)["failed"], 1)
+
+    def test_status_fails_closed_on_symlinked_record(self):
+        record = self.root / "failed" / ("a" * 64 + ".json")
+        record.symlink_to(self.root / ".queue.lock")
+        with self.assertRaises(ValueError):
+            queue.status(self.root)
+
     def test_recovery_cleans_processing_after_final_receipt_was_written(self):
         raw, signature = self.signed(78)
         queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues")

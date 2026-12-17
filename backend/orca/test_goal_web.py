@@ -20,6 +20,8 @@ class OwnerApi(unittest.TestCase):
         server.auth = b"Bearer fixture"
         server.config = self.file
         server.policy = server.repository = None
+        server.github_issue_policy = None
+        server.github_issue_queue = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -36,6 +38,13 @@ class OwnerApi(unittest.TestCase):
         query = {"id":self.id,"action":"detail"}
         self.assertEqual(request(query,auth="")[0],403)
         self.assertEqual(request(query,origin="https://elsewhere.invalid")[0],403)
+        status_query = {"id":self.id,"action":"issue_queue_status"}
+        self.assertEqual(request(status_query,auth="")[0],403)
+        self.assertEqual(request(status_query),(200,{"enabled":False}))
+        server.github_issue_policy = object()
+        server.github_issue_queue = web.github_issue_queue.initialize(self.root/"api-queue")
+        self.assertEqual(request(status_query),(200,{"enabled":True,"counts":{
+            "pending":0,"processing":0,"processed":0,"failed":0}}))
         status,data = request(query)
         self.assertEqual(status,200)
         self.assertEqual(data["steps"][1]["deps"], [1])
@@ -164,6 +173,11 @@ class Plans(unittest.TestCase):
             self.assertTrue(web.github_issue_queue.process_one(server.github_issue_queue,checked,secret,now=now))
             self.assertEqual(send(raw,signature),(202,{"accepted":True}))
             self.assertEqual(len(self.clients),1)
+        queue_status=web.dispatch(config,None,{"action":"issue_queue_status"},
+                                  github_issue_queue_path=server.github_issue_queue)
+        self.assertEqual(queue_status,{"enabled":True,"counts":{
+            "pending":0,"processing":0,"processed":1,"failed":0}})
+        self.assertNotIn(issue["body"],json.dumps(queue_status))
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["source"],"GitHub issue #12")
