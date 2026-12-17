@@ -1,4 +1,4 @@
-"""Private durable queue for signed GitHub issue proposals; never enrolls goals."""
+"""Private durable queue for signed GitHub proposal events; never enrolls goals."""
 import base64
 import fcntl
 import hashlib
@@ -170,6 +170,13 @@ def _identity(policy, raw):
         if type(object_id) is not int or object_id < 1:
             raise ValueError("invalid check-run identity")
         identity = policy["repository"] + "\0check_run\0" + str(object_id)
+    elif "review" in event or "comment" in event:
+        kind = "pull_request_review" if "review" in event else "pull_request_review_comment"
+        obj = event["review"] if "review" in event else event["comment"]
+        object_id = obj.get("id")
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid pull-request feedback identity")
+        identity = policy["repository"] + "\0" + kind + "\0" + str(object_id)
     else:
         object_id = event["issue"]["id"]
         if type(object_id) is not int or object_id < 1:

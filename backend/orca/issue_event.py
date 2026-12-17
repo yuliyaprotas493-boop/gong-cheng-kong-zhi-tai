@@ -22,21 +22,50 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
     event = json.loads(raw)
     if source == "github":
         accept_checks = policy.get("acceptFailedCheckRuns") is True
+        accept_feedback = policy.get("acceptDeliveryFeedback") is True
         if accept_checks and (policy.get("eventKind") != "check_run"
                               or "eventObjectId" in policy or "deliveryCommit" not in policy):
             raise ValueError("invalid failed-check policy")
-        if event_name is not None and (policy.get("eventKind") != "issue" or event_name != "issues"):
-            if not (event_name == "check_run" and policy.get("eventKind") == "check_run"):
+        if accept_feedback and (policy.get("eventKind") != "pull_request_feedback"
+                                or "eventObjectId" in policy or "deliveryCommit" not in policy):
+            raise ValueError("invalid delivery-feedback policy")
+        if accept_feedback and event_name is None:
+            raise ValueError("GitHub feedback event name required")
+        if event_name is not None:
+            if accept_feedback:
+                if event_name not in ("pull_request_review", "pull_request_review_comment"):
+                    raise ValueError
+            elif not ((policy.get("eventKind") == "issue" and event_name == "issues")
+                      or (policy.get("eventKind") == "check_run" and event_name == "check_run")):
                 raise ValueError
         if event["repository"]["full_name"] != policy["repository"]:
             raise ValueError
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
-        if len(kinds) > 1 or (kinds or ["issue"])[0] != policy["eventKind"]:
+        if len(kinds) > 1:
+            raise ValueError
+        if accept_feedback:
+            if not kinds or kinds[0] not in ("review", "comment"):
+                raise ValueError
+        elif (kinds or ["issue"])[0] != policy["eventKind"]:
+            raise ValueError
+        expected_kind = ("review" if event_name == "pull_request_review" else
+                         "comment" if event_name == "pull_request_review_comment" else None)
+        if expected_kind is not None and kinds[0] != expected_kind:
             raise ValueError
         if "review" in event or "comment" in event:
             obj = event.get("comment") or event.get("review")
-            if event["action"] not in ("submitted", "created") or not obj["body"].strip():
+            if (event["action"] not in ("submitted", "created")
+                    or not isinstance(obj.get("body"), str) or not obj["body"].strip()):
                 raise ValueError
+            if accept_feedback:
+                expected_action = "submitted" if "review" in event else "created"
+                timestamp_key = "submitted_at" if "review" in event else "created_at"
+                if (event["action"] != expected_action or type(obj.get("id")) is not int or obj["id"] < 1
+                        or type(obj.get("user", {}).get("id")) is not int or obj["user"]["id"] < 1
+                        or not isinstance(obj.get(timestamp_key), str)):
+                    raise ValueError("invalid pull-request feedback object")
+                if "review" in event and obj.get("state") != "changes_requested":
+                    raise ValueError("only changes-requested reviews are accepted")
         elif "check_run" in event:
             obj = event["check_run"]
             if (event["action"] != "completed" or obj["conclusion"] != "failure"
@@ -82,11 +111,14 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
                     raise ValueError("check does not match delivery")
             elif "pull_request" in event and ("review" in event or "comment" in event):
                 pr = event["pull_request"]
-                if (pr["number"] != policy["pullNumber"] or pr["head"]["sha"] != expected
-                        or obj.get("commit_id") != expected or obj["user"]["id"] not in policy["reviewerIds"]):
+                user_id = obj.get("user", {}).get("id")
+                if (type(pr.get("number")) is not int or pr["number"] != policy["pullNumber"]
+                        or pr.get("head", {}).get("sha") != expected or obj.get("commit_id") != expected
+                        or type(user_id) is not int or user_id not in policy["reviewerIds"]):
                     raise ValueError("review does not match delivery")
-                if "comment" in event and (obj["path"] not in policy["allowedPaths"]
-                        or type(obj.get("line")) is not int or obj["line"] < 1 or obj["side"] != "RIGHT"):
+                if "comment" in event and (obj.get("path") not in policy["allowedPaths"]
+                        or type(obj.get("line")) is not int or obj["line"] < 1
+                        or obj.get("side") != "RIGHT"):
                     raise ValueError("invalid line comment")
             else:
                 raise ValueError("delivery feedback required")
@@ -97,8 +129,9 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None):
         obj = event["data"]
     else:
         raise ValueError
-    if not (source == "github" and policy.get("acceptNewIssues") is True) and not (
-            source == "github" and policy.get("acceptFailedCheckRuns") is True):
+    if not (source == "github" and (policy.get("acceptNewIssues") is True
+                                     or policy.get("acceptFailedCheckRuns") is True
+                                     or policy.get("acceptDeliveryFeedback") is True)):
         if str(obj["id"]) != policy["eventObjectId"]:
             raise ValueError
     return raw.decode("utf-8")
