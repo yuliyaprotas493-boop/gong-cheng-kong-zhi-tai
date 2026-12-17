@@ -13,7 +13,7 @@
   crewvela_adapter.py search --keyword CREWVELA
 落盘: CREWVELA_DATA_DIR(默认同目录 data/) 下 messages.jsonl (每条真回复一行) + results/<id>.json
 """
-import argparse, concurrent.futures, json, os, re, subprocess, sys, time, uuid
+import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys, time, uuid
 from datetime import datetime, timezone, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -245,13 +245,12 @@ def main():
     s = sub.add_parser("search"); s.add_argument("--keyword", required=True)
     args = ap.parse_args()
     if args.cmd == "members":
-        for k, (zh, funding, *_) in MEMBERS.items():
-            print(f"{k:16s} {zh:12s} {funding}")
-        print("kimi             Kimi         不可用: 本机无 Kimi CLI/登录态, Today网页无API")
-        print("dsh              DSH          不可用: 本机只有未构建源码, 需先构建或接家庭服务器")
-        print("zcode状态: --prompt已修, 但账号provider未进注册表(疑登录失效), 需用户重新登录 zcode login zai")
-        print("qoder-intl状态: 403套餐/额度, CN版可用")
-        print("claude-code状态: 订阅未登录; 付费中转按禁用口径未接, 待总控裁决")
+        for k, (zh, funding, build, _envfn, _timeout) in MEMBERS.items():
+            executable = build("")[0]
+            present = bool(shutil.which(executable, path=PATH))
+            state = "找到 CLI" if present else "未找到 CLI"
+            print(f"{k:16s} {zh:12s} 配置说明：{funding} · {state}；登录、模型、额度和调用均未验证")
+        print("其他未登记成员：未接入；本清单只检查本地命令，不发起模型调用。")
     elif args.cmd == "ask":
         print(json.dumps(ask(args.member, args.message), ensure_ascii=False, indent=2))
     elif args.cmd == "group":
