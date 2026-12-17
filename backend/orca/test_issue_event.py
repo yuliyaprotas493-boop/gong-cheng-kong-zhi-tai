@@ -112,6 +112,64 @@ class SignedEvents(unittest.TestCase):
             issue_event.verify(enabled, bad_raw, secret=secret,
                                signature=bad_signature, now=now)
 
+    def test_linear_issue_comments_require_opt_in_and_allowlisted_author(self):
+        now = 1_800_000_000.0
+        organization = "dc844923-f9a4-40a3-825c-dea7747e57d6"
+        author_id = "aacdca22-6266-4c0a-ab3c-8fa70a26765c"
+        policy = dict(source="linear", organization=organization,
+                      eventKind="issue", acceptNewIssues=True)
+        event = dict(organizationId=organization, type="Comment", action="create",
+                     webhookTimestamp=int(now * 1000),
+                     data=dict(id="77217de3-fb52-4dad-bb9a-b356beb93de8",
+                               issueId="539068e2-ae88-4d09-bd75-22eb4a59612f",
+                               body="Please clarify the report output.", userId=author_id))
+        secret = "linear-comment-secret"
+
+        def signed(value):
+            raw = json.dumps(value, separators=(",", ":")).encode()
+            signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return raw, signature
+
+        raw, signature = signed(event)
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature=signature, now=now)
+        self.assertEqual(issue_event.verify(policy, raw, secret=secret, signature=signature,
+                         now=now, allow_ignored=True), raw.decode())
+        enabled = dict(policy, acceptIssueComments=True, issueCommenterIds=[author_id])
+        self.assertEqual(json.loads(issue_event.verify(enabled, raw, secret=secret,
+                         signature=signature, now=now)), event)
+        self.assertTrue(issue_event.linear_comment_author_allowed(enabled, event))
+        for invalid_policy in (
+                dict(enabled, issueCommenterIds=[]),
+                dict(enabled, issueCommenterIds=[author_id, author_id.upper()]),
+                dict(enabled, issueCommenterIds=[19]),
+                dict(enabled, issueCommenterIds=["not-a-uuid"]),
+                dict(enabled, eventObjectId=event["data"]["id"])):
+            with self.assertRaises(ValueError):
+                issue_event.verify(invalid_policy, raw, secret=secret, signature=signature, now=now)
+
+        unlisted = dict(event, data=dict(event["data"], userId="b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba"))
+        unlisted_raw, unlisted_signature = signed(unlisted)
+        with self.assertRaises(ValueError):
+            issue_event.verify(enabled, unlisted_raw, secret=secret,
+                               signature=unlisted_signature, now=now)
+        self.assertEqual(issue_event.verify(enabled, unlisted_raw, secret=secret,
+                         signature=unlisted_signature, now=now, allow_ignored=True),
+                         unlisted_raw.decode())
+        self.assertFalse(issue_event.linear_comment_author_allowed(enabled, unlisted))
+
+        for invalid in (
+                dict(event, action="update"),
+                dict(event, data=dict(event["data"], id="bad-id")),
+                dict(event, data=dict(event["data"], issueId="bad-id")),
+                dict(event, data=dict(event["data"], body="")),
+                dict(event, data=dict(event["data"], body="bad\x00text")),
+                dict(event, data=dict(event["data"], userId=None))):
+            bad_raw, bad_signature = signed(invalid)
+            with self.assertRaises(ValueError):
+                issue_event.verify(enabled, bad_raw, secret=secret,
+                                   signature=bad_signature, now=now)
+
     def test_delivery_feedback_is_revision_scoped(self):
         commit = "a" * 40
         policy = dict(source="github", repository="org/repo", eventKind="check_run",

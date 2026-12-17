@@ -19,6 +19,17 @@ def linear_update_changes_content(event):
                for key in ("title", "description"))
 
 
+def linear_comment_author_allowed(policy, event):
+    if (policy.get("acceptIssueComments") is not True or not isinstance(event, dict)
+            or event.get("type") != "Comment" or event.get("action") != "create"):
+        return False
+    data = event.get("data")
+    user_id = data.get("userId") if isinstance(data, dict) else None
+    allowed = policy.get("issueCommenterIds", [])
+    return (isinstance(user_id, str) and isinstance(allowed, list)
+            and any(isinstance(item, str) and item.casefold() == user_id.casefold() for item in allowed))
+
+
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
            check_timestamp=True, allow_ignored=False):
     source = policy["source"]
@@ -192,16 +203,31 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
         if (not isinstance(event, dict) or type(event.get("webhookTimestamp")) is not int
                 or event.get("organizationId") != policy.get("organization")):
             raise ValueError
-        if ("acceptIssueUpdates" in policy and type(policy["acceptIssueUpdates"]) is not bool
-                or policy.get("acceptIssueUpdates") is True
-                and (policy.get("eventKind") != "issue" or policy.get("acceptNewIssues") is not True
-                     or "eventObjectId" in policy
-                     or "deliveryCommit" in policy)):
-            raise ValueError("invalid Linear issue-update policy")
+        accept_updates = policy.get("acceptIssueUpdates", False)
+        accept_comments = policy.get("acceptIssueComments", False)
+        if ("acceptIssueUpdates" in policy and type(accept_updates) is not bool
+                or "acceptIssueComments" in policy and type(accept_comments) is not bool):
+            raise ValueError("invalid Linear Issue event policy")
+        if (accept_updates is True or accept_comments is True) and (
+                policy.get("eventKind") != "issue" or policy.get("acceptNewIssues") is not True
+                or "eventObjectId" in policy or "deliveryCommit" in policy):
+            raise ValueError("invalid Linear Issue event policy")
+        commenter_ids = policy.get("issueCommenterIds")
+        uuid_pattern = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+        if accept_comments is True:
+            if (not isinstance(commenter_ids, list) or not 1 <= len(commenter_ids) <= 500
+                    or any(not isinstance(value, str) or not re.fullmatch(uuid_pattern, value)
+                           for value in commenter_ids)
+                    or len({value.casefold() for value in commenter_ids}) != len(commenter_ids)):
+                raise ValueError("invalid Linear issue-comment author allowlist")
+        elif "issueCommenterIds" in policy:
+            raise ValueError("Linear issue-comment author allowlist requires opt-in")
         is_create = event.get("type") == "Issue" and event.get("action") == "create"
         is_update = (event.get("type") == "Issue" and event.get("action") == "update"
-                     and policy.get("acceptIssueUpdates") is True)
-        if not (is_create or is_update):
+                     and accept_updates is True)
+        is_comment = (event.get("type") == "Comment" and event.get("action") == "create"
+                      and accept_comments is True)
+        if not (is_create or is_update or is_comment):
             if not allow_ignored:
                 raise ValueError
             return raw.decode("utf-8")
@@ -210,8 +236,22 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
             raise ValueError("stale Linear webhook")
         obj = event.get("data")
         if not isinstance(obj, dict):
-            raise ValueError("invalid Linear issue data")
-        if is_update:
+            raise ValueError("invalid Linear event data")
+        if is_comment:
+            if (not isinstance(obj.get("id"), str) or not re.fullmatch(uuid_pattern, obj["id"])
+                    or not isinstance(obj.get("issueId"), str) or not re.fullmatch(uuid_pattern, obj["issueId"])
+                    or not isinstance(obj.get("body"), str) or not obj["body"].strip()
+                    or "\x00" in obj["body"]):
+                raise ValueError("invalid Linear issue comment")
+            user_id = obj.get("userId")
+            if (not isinstance(user_id, str) or not re.fullmatch(uuid_pattern, user_id)
+                    or not linear_comment_author_allowed(policy, event)):
+                if allow_ignored:
+                    return raw.decode("utf-8")
+                raise ValueError("Linear issue-comment author is not allowed")
+            if policy.get("eventKind") != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy:
+                raise ValueError("invalid Linear issue-comment policy")
+        elif is_update:
             updated_from = event.get("updatedFrom")
             if not isinstance(updated_from, dict):
                 raise ValueError("invalid Linear issue-update fields")
@@ -223,7 +263,7 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 if allow_ignored:
                     return raw.decode("utf-8")
                 raise ValueError("Linear issue update did not change title or description")
-        if is_update or policy.get("acceptNewIssues") is True:
+        if is_update or is_create and policy.get("acceptNewIssues") is True:
             if policy.get("eventKind") != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy:
                 raise ValueError("invalid Linear issue trigger policy")
             if (not isinstance(obj.get("id"), str)
@@ -233,8 +273,6 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     or obj.get("description") is not None and not isinstance(obj["description"], str)
                     or isinstance(obj.get("description"), str) and "\x00" in obj["description"]):
                 raise ValueError("invalid Linear issue trigger policy or object")
-            if is_create and policy.get("acceptNewIssues") is not True:
-                raise ValueError("Linear issue creation is not enabled")
             identifier = obj.get("identifier")
             if (identifier is not None and (not isinstance(identifier, str)
                     or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier))):
@@ -242,7 +280,8 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
     else:
         raise ValueError
     dynamic_issues = policy.get("acceptNewIssues") is True and source in ("github", "linear")
-    if not (dynamic_issues or source == "github" and (policy.get("acceptFailedCheckRuns") is True
+    dynamic_linear_comment = source == "linear" and is_comment
+    if not (dynamic_issues or dynamic_linear_comment or source == "github" and (policy.get("acceptFailedCheckRuns") is True
                                                         or policy.get("acceptDeliveryFeedback") is True)):
         if str(obj["id"]) != policy["eventObjectId"]:
             raise ValueError

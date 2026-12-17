@@ -180,7 +180,9 @@ def _identity(policy, raw):
         object_id = event["data"].get("id")
         if not isinstance(object_id, str) or not object_id:
             raise ValueError("invalid Linear issue identity")
-        if event.get("action") == "update":
+        if event.get("type") == "Comment":
+            identity = (policy["organization"] + "\0linear_issue_comment\0" + object_id)
+        elif event.get("action") == "update":
             # Distinct signed updates are independently actionable; exact
             # redeliveries still map to the same private queue record.
             event_digest = hashlib.sha256(raw).hexdigest()

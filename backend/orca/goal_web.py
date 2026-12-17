@@ -29,6 +29,8 @@ def plan_view(result):
     reference = contract.get("authorizationRef", "")
     if reference.startswith("github-issue-comment-"):
         source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
+    elif reference.startswith("linear-issue-comment-"):
+        source = "Linear issue comment " + reference.removeprefix("linear-issue-comment-")
     elif reference.startswith("github-issue-"):
         source = "GitHub issue #" + reference.removeprefix("github-issue-")
     elif reference.startswith("linear-issue-update-"):
@@ -129,11 +131,21 @@ def load_linear_issue_policy(path, config_path):
     policy = json.loads(path.read_text())
     required = {"version", "source", "eventKind", "acceptNewIssues", "organization",
                 "config", "channel", "authorization"}
-    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds", "acceptIssueUpdates"}
+    allowed = required | {"proposalTtlSeconds", "acceptIssueUpdates", "acceptIssueComments",
+                          "issueCommenterIds"}
+    commenters = policy.get("issueCommenterIds") if isinstance(policy, dict) else None
+    accept_comments = policy.get("acceptIssueComments", False) if isinstance(policy, dict) else False
+    uuid_pattern = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    if (not isinstance(policy, dict) or not required <= set(policy) <= allowed
             or type(policy["version"]) is not int or policy["version"] != 1
             or policy["source"] != "linear" or policy["eventKind"] != "issue"
             or policy["acceptNewIssues"] is not True or "eventObjectId" in policy or "deliveryCommit" in policy
             or type(policy.get("acceptIssueUpdates", False)) is not bool
+            or "acceptIssueComments" in policy and type(accept_comments) is not bool
+            or accept_comments is True and (not isinstance(commenters, list) or not 1 <= len(commenters) <= 500
+            or any(not isinstance(value, str) or not re.fullmatch(uuid_pattern, value) for value in commenters)
+            or len({value.casefold() for value in commenters}) != len(commenters))
+            or accept_comments is not True and "issueCommenterIds" in policy
             or not isinstance(policy["organization"], str)
             or not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
                                 policy["organization"])
@@ -550,11 +562,13 @@ class Handler(BaseHTTPRequestHandler):
             event = json.loads(verified)
             if self.headers.get("Linear-Event", "") != event.get("type"):
                 raise ValueError("Linear event header mismatch")
+            import issue_event
             is_create = event.get("type") == "Issue" and event.get("action") == "create"
             is_update = (event.get("type") == "Issue" and event.get("action") == "update"
                          and policy.get("acceptIssueUpdates") is True
                          and linear_update_changes_content(event))
-            if not (is_create or is_update):
+            is_comment = issue_event.linear_comment_author_allowed(policy, event)
+            if not (is_create or is_update or is_comment):
                 return self.reply(200, b'{"accepted":false,"ignored":true}')
         except Exception:
             return self.reply(403, b'{"error":"event_not_accepted"}')
@@ -626,7 +640,7 @@ def main():
     parser.add_argument("--github-issues",type=Path,help="private policy for signed issues.opened proposals")
     parser.add_argument("--github-check-runs",type=Path,help="private policy for failures on one reviewed delivery")
     parser.add_argument("--github-reviews",type=Path,help="private policy for reviews on one reviewed delivery")
-    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create and opt-in title/description update proposals")
+    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create, optional title/description updates, and allowlisted comments")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()
