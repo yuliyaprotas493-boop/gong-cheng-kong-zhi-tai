@@ -177,16 +177,23 @@ def load_images(paths):
         total += len(data)
         if total > MAX_TOTAL_BYTES:
             raise ImageInputError("total_image_bytes_exceeded")
-        if data.startswith(PNG_SIGNATURE):
-            mime_type = "image/png"
-            width, height = _png_dimensions(data)
-        elif data.startswith(b"\xff\xd8"):
-            mime_type = "image/jpeg"
-            width, height = _jpeg_dimensions(data)
-        else:
-            raise ImageInputError("image_format_unsupported")
-        images.append(ImagePayload(mime_type, data, width, height))
+        images.append(load_image_bytes(data))
     return tuple(images)
+
+
+def load_image_bytes(data):
+    """Validate one bounded in-memory PNG/JPEG without creating a temporary file."""
+    if type(data) is not bytes or not data or len(data) > MAX_IMAGE_BYTES:
+        raise ImageInputError("image_payload_invalid")
+    if data.startswith(PNG_SIGNATURE):
+        mime_type = "image/png"
+        width, height = _png_dimensions(data)
+    elif data.startswith(b"\xff\xd8"):
+        mime_type = "image/jpeg"
+        width, height = _jpeg_dimensions(data)
+    else:
+        raise ImageInputError("image_format_unsupported")
+    return ImagePayload(mime_type, data, width, height)
 
 
 def validate_images(images):
@@ -201,14 +208,8 @@ def validate_images(images):
         total += len(image.data)
         if total > MAX_TOTAL_BYTES:
             raise ImageInputError("total_image_bytes_exceeded")
-        if image.data.startswith(PNG_SIGNATURE):
-            mime_type = "image/png"
-            width, height = _png_dimensions(image.data)
-        elif image.data.startswith(b"\xff\xd8"):
-            mime_type = "image/jpeg"
-            width, height = _jpeg_dimensions(image.data)
-        else:
-            raise ImageInputError("image_format_unsupported")
+        checked = load_image_bytes(image.data)
+        mime_type, width, height = checked.mime_type, checked.width, checked.height
         if (image.mime_type != mime_type or image.width != width or image.height != height):
             raise ImageInputError("image_payload_invalid")
     return tuple(images)

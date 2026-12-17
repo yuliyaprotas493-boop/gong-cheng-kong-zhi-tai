@@ -25,7 +25,7 @@ type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;dirty?:boolean;state:string}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
-type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
+type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;imagesEnabled?:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
@@ -38,6 +38,8 @@ type Action=(job:()=>Promise<void>)=>void
 const localHost=["localhost","127.0.0.1"].includes(location.hostname)
 const intakeFileExtensions=["md","txt","csv","json","yaml","yml","toml","ini","xml","html","css","js","jsx","ts","tsx","py","go","rs","sh","sql","log","c","h","cpp","hpp","java","kt","swift","rb","php","vue","svelte","cs","scala","pl","r","m","env","conf","properties","gradle"]
 const intakeFileAccept="text/*,"+intakeFileExtensions.map(ext=>"."+ext).join(",")
+const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
+const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
 function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
   if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
@@ -70,6 +72,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [following,follow]=useState(false)
   const [original,setOriginal]=useState("")
   const [uploads,upload]=useState<Record<string,File>>({})
+  const [imageOptIn,setImageOptIn]=useState(false)
+  const [imageFiles,setImageFiles]=useState<File[]>([])
+  const imageIds=useRef<string[]>([])
   const [memorySelection,setMemorySelection]=useState<Record<string,string>>({})
   const [memoryEditors,setMemoryEditors]=useState<Record<string,{content:string;digest:string;scope:string;loaded:boolean}>>({})
   const [soulSelection,setSoulSelection]=useState<Record<string,string>>({})
@@ -132,7 +137,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -444,6 +449,32 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const extension=file.name.split(".").pop()?.toLowerCase()||""
     if(!intakeFileExtensions.includes(extension)&&!file.type.startsWith("text/")){discard();fail("只支持常见文本/代码文件。");return}
     upload(current=>({...current,[slot]:file}));fail("")
+  }
+  function addGoalImages(selected:FileList|null){
+    if(!selected?.length)return
+    setPlan(undefined);packet.current=""
+    const next=[...imageFiles]
+    for(const file of Array.from(selected)){
+      if(next.length>=MAX_GOAL_IMAGES)throw Error("最多选择 4 张图片。")
+      if(!file.size)throw Error("图片文件不能为空。")
+      if(file.size>MAX_GOAL_IMAGE)throw Error("单张图片不得超过 4 MiB。")
+      if(file.type!=="image/png"&&file.type!=="image/jpeg")throw Error("只支持 PNG 或 JPEG 图片。")
+      if(next.reduce((sum,item)=>sum+item.size,0)+file.size>MAX_GOAL_IMAGE_TOTAL)throw Error("图片合计不得超过 8 MiB。")
+      next.push(file)
+    }
+    setImageFiles(next);imageIds.current=[];fail("")
+  }
+  function removeGoalImage(index:number){setImageFiles(current=>current.filter((_,i)=>i!==index));setPlan(undefined);imageIds.current=[];packet.current=""}
+  async function uploadGoalImage(file:File):Promise<string>{
+    const signature=new Uint8Array(await file.slice(0,8).arrayBuffer())
+    const png=signature.length===8&&signature[0]===0x89&&signature[1]===0x50&&signature[2]===0x4e&&signature[3]===0x47&&signature[4]===0x0d&&signature[5]===0x0a&&signature[6]===0x1a&&signature[7]===0x0a
+    const jpeg=signature.length>=3&&signature[0]===0xff&&signature[1]===0xd8&&signature[2]===0xff
+    if((file.type==="image/png"&&!png)||(file.type==="image/jpeg"&&!jpeg))throw Error("图片内容与 PNG/JPEG 类型不匹配；未发送计划请求。")
+    const response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",headers:{Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})
+    if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("图片上传失败；未发送计划请求，请重试。")
+    const data=await response.json(),attachment=data?.attachment
+    if(!attachment||!/^[0-9a-f]{32}$/.test(attachment.id)||attachment.mimeType!==file.type||attachment.bytes!==file.size)throw Error("图片上传回执无效；未发送计划请求，请重试。")
+    return attachment.id
   }
   function configure(action:string,args:Record<string,unknown>,message:string){
     if(confirm(message))run(async()=>{await api(action,{revision:pool.revision,...args});await refresh();say("资源配置已更新。")})
@@ -886,23 +917,41 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {intake.memoriesTruncated&&<p role="status">记忆列表已截断，只能选择当前列出的内容；当前策略已选记忆仍保留。</p>}
             {intake.soulsTruncated&&<p role="status">SOUL 快照列表已截断，只能选择当前列出的内容；请核对后再选择。</p>}
           </details>
+          {intake.imagesEnabled===true&&<section aria-label="目标图片输入">
+            <label><input type="checkbox" checked={imageOptIn} onChange={e=>{setImageOptIn(e.target.checked);setPlan(undefined);imageIds.current=[];packet.current="";if(!e.target.checked)setImageFiles([])}}/>明确选择将图片用于本目标后续步骤</label>
+            <p>这些图片不会发送给 Muse 规划模型，但会在之后派发时提供给本目标的每个步骤，并由当时获授权且支持图像的 provider 接收；无合适图像线路时任务等待，不自动扩大授权。</p>
+            {imageOptIn&&<><label>选择 PNG/JPEG 图片（最多 4 张）<input type="file" accept={goalImageAccept} multiple onChange={e=>{try{addGoalImages(e.currentTarget.files)}catch(error){fail(error instanceof Error?error.message:"图片无效。")}e.currentTarget.value=""}}/></label>
+              <p>单张不超过 4 MiB，合计不超过 8 MiB。</p><ul>{imageFiles.map((file,i)=><li key={i}>{file.name} · {file.size} 字节 <button type="button" onClick={()=>removeGoalImage(i)}>移除图片</button></li>)}</ul></>}
+          </section>}
           <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
           {intake.slots?.map(slot=><div key={slot} className="gc-file-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addIntakeFile(slot,e.dataTransfer.files)}}>
             <label>{slot}<input type="file" accept={intakeFileAccept} onChange={e=>addIntakeFile(slot,e.currentTarget.files)}/></label>
             <p>拖放或选择 UTF-8 文本/代码文件 · 单个文件不超过 64 KiB</p>
             {uploads[slot]&&<small>{uploads[slot].name} · {uploads[slot].size} 字节</small>}
           </div>)}
-          <button className="primary" disabled={!original.trim()} onClick={()=>run(async()=>{
+          <button className="primary" disabled={!original.trim()} onClick={()=>{
+            if(imageFiles.length&&!imageOptIn){fail("请先明确选择图片用途。");return}
+            if(imageFiles.length&&!window.confirm("确认上传所选图片并用于本目标之后派发？图片不会发送给 Muse 规划模型，但后续会提供给本目标每个步骤的获授权且支持图像的 provider；无合适图像线路时任务等待，不自动扩大授权。"))return
+            run(async()=>{
             const texts:Record<string,string>={}
             for(const slot of intake.slots||[]){
               const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。")
               try{const text=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());if(text.includes("\0"))throw Error();texts[slot]=text}
               catch{upload(current=>{const next={...current};delete next[slot];return next});setPlan(undefined);throw Error("资料位置「"+slot+"」不是有效 UTF-8 文本，请重新选择。")}
             }
-            packet.current=intake.slots?JSON.stringify({originalInput:original,files:texts}):original
+            let images:string[]=[]
+            if(imageFiles.length){if(!imageOptIn)throw Error("请先明确选择图片用途。");images=[...imageIds.current.slice(0,imageFiles.length)];for(let i=images.length;i<imageFiles.length;i++){images.push(await uploadGoalImage(imageFiles[i]));imageIds.current=[...images]}}
+            if(images.length||intake.slots){
+              const payload:Record<string,unknown>={kind:"orca.mobile-intake",version:1,originalInput:original}
+              if(images.length)payload.images=images
+              if(intake.slots)payload.files=texts
+              packet.current=JSON.stringify(payload)
+            }else packet.current=original
             setPlan(await api("plan",{text:packet.current,memories:memorySelection,souls:soulSelection}))
-          })}>生成计划提案</button>
-          {plan&&<Proposal plan={plan} apply={()=>run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}/>}
+          })}}>生成计划提案</button>
+          {plan&&<Proposal plan={plan} apply={()=>{
+            if(imageIds.current.length&&!window.confirm("确认并启用？后续每个步骤派发时，图片都会提供给当时获授权且支持图像的 provider；没有合适图像线路时任务等待，不会自动扩大授权。"))return
+            run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}}/>}
         </>}</section></>}
     </fieldset>}
     {busy&&<p role="status">正在核对主机回执…</p>}

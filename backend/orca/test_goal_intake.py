@@ -275,3 +275,85 @@ class Intake(unittest.TestCase):
                 intake.process(policy, "plan", invalid_raw.decode(), factory=self.factory, now=now,
                                event_secret=secret, event_signature=invalid_signature, event_name="check_run")
         self.assertEqual(len(self.clients), 2)
+
+    def test_mobile_image_intake_plan_activate_and_goal_step_dispatch(self):
+        import mobile_images
+        import model_resources as mr
+        import resource_config as cfg
+
+        config = self.root / "image-enrollment.json"
+        config.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.root), goals=[])))
+        authorization = dict(self.envelope)
+        original = authorization.pop("originalInput")
+        # Build a valid 1x1 RGBA PNG; uploaded bytes use the production parser.
+        import struct
+        import zlib
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"\x00\x20\x40\x60\xff"))
+               + chunk(b"IEND", b""))
+        image_scope = mobile_images.authorization_scope(authorization)
+        image = mobile_images.upload(str(self.root), image_scope, png, "image/png")
+        policy = dict(source="mobile", config=str(config), channel="work", authorization=authorization,
+                      mobileImages=True)
+        packet = json.dumps({"kind":"orca.mobile-intake", "version":1,
+                             "originalInput": original, "images": [image["id"]]})
+
+        # Grant this fixture's registered model image capability, and emulate an
+        # image-capable ACP initialization response while retaining Fake's real
+        # session/config/prompt behavior.
+        sources, _, _, revision = cfg.snapshot(self.root, mr)
+        sources["sources"][0]["models"][0]["capabilities"] = ["text", "image"]
+        cfg.change(self.root, mr, revision, sources=sources)
+        def image_factory(source, cwd):
+            client = self.factory(source, cwd)
+            original_call = client.call
+            def call(method, params, timeout):
+                result = original_call(method, params, timeout)
+                if method == "initialize":
+                    result["result"]["agentCapabilities"] = {"promptCapabilities": {"image": True}}
+                return result
+            client.call = call
+            return client
+
+        plan = intake.process(policy, "plan", packet, factory=image_factory)
+        self.assertEqual(plan["state"], "proposal_ready")
+        self.assertEqual(plan["contract"]["images"], [{
+            "id": image["id"], "sha256": hashlib.sha256(png).hexdigest(),
+            "mimeType": "image/png", "bytes": len(png), "width": 1, "height": 1,
+        }])
+        contract = plan["contract"]
+        self.assertEqual(contract["images"][0]["sha256"], image["sha256"])
+        activated = intake.process(policy, "activate " + plan["proposalDigest"], packet,
+                                   factory=image_factory)
+        self.assertEqual(activated["state"], "enrolled")
+        goal = intake.ChannelTasks(self.db).get_task(activated["goalId"])
+        self.assertEqual(goal["goalContract"]["contract"]["images"], contract["images"])
+        step = goal["goalContract"]["stepIds"]["a"]
+        runner.tick(self.db, self.root, activated["goalId"], factory=image_factory)
+
+        prompts = [(client, params) for client in self.clients for method, params in client.calls
+                   if method == "session/prompt"]
+        self.assertTrue(prompts, "goal step must dispatch to the fake ACP")
+        self.assertTrue(any(block.get("type") == "image" for _, params in prompts
+                            for block in params["prompt"]))
+        image_prompt = next(params for _, params in prompts
+                            if any(block.get("type") == "image" for block in params["prompt"]))
+        self.assertEqual(image_prompt["prompt"][0]["type"], "text")
+        dispatched = intake.ChannelTasks(self.db).get_task(step)
+        self.assertEqual(dispatched["textExecution"]["status"], "review_required")
+
+    def test_mobile_image_policy_does_not_parse_unmarked_json_task_text(self):
+        config = self.root/"unmarked-json.json"
+        config.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.root), goals=[])))
+        authorization = dict(self.envelope)
+        original = authorization.pop("originalInput")
+        task_text = json.dumps({"images":["this is task text"], "originalInput":original})
+        policy = dict(source="mobile", config=str(config), channel="work",
+                      authorization=authorization, mobileImages=True)
+        plan = intake.process(policy, "plan", task_text, factory=self.factory)
+        self.assertEqual(plan["contract"]["originalInput"], task_text)
+        self.assertNotIn("images", plan["contract"])

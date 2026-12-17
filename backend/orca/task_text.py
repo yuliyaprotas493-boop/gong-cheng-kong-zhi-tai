@@ -75,12 +75,22 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         if manual_pending and not manual_repair_dispatch:
             raise BlockedError("manual repair awaits an explicit owner advance")
         previous = current.get("textExecution")
+        _goal = store.get_task(current["root"]) if current.get("goalStep") else None
+        _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
+        image_refs = _contract.get("images", [])
+        import mobile_images
+        try:
+            images, actual_image_refs = mobile_images.resolve(root, (_contract or {}).get("imageScope"), [i["id"] for i in image_refs]) if image_refs else ((), [])
+            if actual_image_refs != image_refs:
+                raise ValueError("image metadata differs from authorized contract")
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            raise BlockedError("authorized image content unavailable") from exc
         if previous and previous.get("status") == "claimed":
             store._check_text_revision(current, expected_revision)
             store._text_guard(current, seat)
             try:
                 receipt = recover_claim(root, current, store.text_input(task_id), seat=seat, action=action,
-                    effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr)
+                    effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
             except ValueError as exc:
                 raise BlockedError(str(exc)) from exc
             return apply_receipt(db, current, receipt)
@@ -143,7 +153,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 bindings = mr.goal_bindings(bindings, index, allow_subscription)
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized, worker_id=worker[0] if worker else None)
+                factory=factory, before_prompt=authorized, worker_id=worker[0] if worker else None,
+                images=images, required=("text", "image") if images else ("text",))
         return apply_receipt(db, task, receipt)
 
 

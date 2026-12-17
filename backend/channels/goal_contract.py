@@ -22,7 +22,7 @@ def digest(value):
 def validate(contract, permits):
     fields = {"requestId", "authorizationRef", "originalInput", "objective", "boundaries",
               "acceptance", "expiresAt", "maxDispatches", "retryDelaySec", "steps"}
-    if not isinstance(contract, dict) or not fields <= set(contract) <= fields | {"allowSubscription", "contextFiles"}:
+    if not isinstance(contract, dict) or not fields <= set(contract) <= fields | {"allowSubscription", "contextFiles", "images", "imageScope"}:
         raise ValueError("invalid goal contract fields")
     files = contract.get("contextFiles", {})
     if (not isinstance(files, dict) or len(files) > 16 or
@@ -30,6 +30,24 @@ def validate(contract, permits):
                 or not isinstance(v, str) for k,v in files.items())
             or sum(len(v.encode()) for v in files.values()) > 65536):
         raise ValueError("invalid scoped text context")
+    images = contract.get("images", [])
+    if (not isinstance(images, list) or len(images) > 4
+            or any(not isinstance(i, dict) or set(i) != {"id","sha256","mimeType","bytes","width","height"}
+                   or not isinstance(i.get("id"), str) or not re.fullmatch(r"[0-9a-f]{32}", i["id"])
+                   or not isinstance(i.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", i["sha256"])
+                   or i.get("mimeType") not in ("image/png","image/jpeg")
+                   or type(i.get("bytes")) is not int or not 1 <= i["bytes"] <= 4*1024*1024
+                   or type(i.get("width")) is not int or not 1 <= i["width"] <= 8192
+                   or type(i.get("height")) is not int or not 1 <= i["height"] <= 8192
+                   or i["width"] * i["height"] > 20_000_000 for i in images)
+            or sum(i.get("bytes", 0) for i in images if isinstance(i, dict)) > 8*1024*1024):
+        raise ValueError("invalid image references")
+    if len({image["id"] for image in images}) != len(images):
+        raise ValueError("duplicate image references")
+    if ((images and (not isinstance(contract.get("imageScope"), str)
+                     or not re.fullmatch(r"[0-9a-f]{64}", contract["imageScope"])))
+            or (not images and "imageScope" in contract)):
+        raise ValueError("missing image authorization scope")
     if "allowSubscription" in contract and type(contract["allowSubscription"]) is not bool:
         raise ValueError("explicit boolean subscription authorization required")
     if not isinstance(contract["requestId"], str) or not KEY.fullmatch(contract["requestId"]):
@@ -211,7 +229,8 @@ def step_context(store, task):
     return root, goal, {**({"contextFiles": files} if files else {}),
                          "version": goal["version"], "originalInput": contract["originalInput"],
                          "objective": contract["objective"], "boundaries": contract["boundaries"],
-                         "acceptance": contract["acceptance"], "dependencies": dependencies}
+                         "acceptance": contract["acceptance"], "dependencies": dependencies,
+                         **({"images": contract["images"]} if contract.get("images") else {})}
 
 
 def launch_blocker(store, task, *, now=None, claiming=True):

@@ -479,7 +479,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             import seat_files
             memory_list = seat_files.list_memories(cfg, p["channel"], p.get("memories", {}))
             soul_list = seat_files.list_curated(cfg, p["channel"], p.get("souls", {}), "SOUL.md")
-            intake = dict(slots=p.get("mobileFiles"), objective=p["authorization"]["objective"],
+            intake = dict(slots=p.get("mobileFiles"), imagesEnabled=p.get("mobileImages") is True, objective=p["authorization"]["objective"],
                           bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
                           subscription=p["authorization"].get("allowSubscription", False),
                           memoryChoices=memory_list["items"], memoriesTruncated=memory_list["truncated"],
@@ -964,6 +964,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.github_event("review")
         if self.path == "/hooks/linear/issues":
             return self.linear_event()
+        if urlsplit(self.path).path == "/api/goal-image":
+            host = self.headers.get("Host", "")
+            if (self.path != "/api/goal-image" or host.split(":")[0] not in ("localhost", "127.0.0.1")
+                    or self.headers.get("Origin") != "http://" + host
+                    or self.headers.get_content_type() not in ("image/png", "image/jpeg")
+                    or not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.auth)):
+                return self.reply(403, b"{}")
+            try:
+                n = int(self.headers.get("Content-Length", ""))
+                if not 0 < n <= 4 * 1024 * 1024: return self.reply(413, b'{"error":"image_rejected"}')
+                if self.server.policy is None: raise ValueError
+                p = load_mobile_intake_policy(self.server.config, self.server.policy)
+                if p.get("mobileImages") is not True: raise ValueError
+                goal_intake.request(p, "mobile", "image upload", mobile.time.time())
+                self.connection.settimeout(12)
+                raw = self.rfile.read(n)
+                if len(raw) != n: raise ValueError
+                import mobile_images
+                cfg_now = mobile.wake.read_config(self.server.config)
+                data_dir = cfg_now["dataDir"]
+                meta = mobile_images.upload(data_dir, mobile_images.authorization_scope(p["authorization"]), raw,
+                                            self.headers.get_content_type(),
+                                            expires_at=p["authorization"]["expiresAt"])
+                return self.reply(200, json.dumps({"attachment":meta},separators=(",",":")).encode())
+            except Exception:
+                return self.reply(409, b'{"error":"image_rejected"}')
         host = self.headers.get("Host","")
         if (self.path != "/api/goal-control" or host.split(":")[0] not in ("localhost","127.0.0.1")
                 or self.headers.get("Origin") != "http://" + host
@@ -1061,6 +1087,9 @@ def main():
         server.schedule_registry = goal_schedule.registry_path(Path(cfg["dataDir"]))
         server.dist = Path(__file__).resolve().parents[2]/"dist"
         worker_stop = threading.Event()
+        import mobile_images
+        threading.Thread(target=mobile_images.serve_cleanup,
+                         args=(cfg["dataDir"], worker_stop), daemon=True).start()
         if server.policy is not None:
             threading.Thread(target=goal_schedule.serve,
                 args=(server.schedule_registry, server.policy, server.config, worker_stop), daemon=True).start()
