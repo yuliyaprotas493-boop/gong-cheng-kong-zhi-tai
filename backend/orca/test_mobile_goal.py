@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import channel_tasks
 import mobile_goal as mobile
 import test_goal_runner as fixture
 
@@ -41,6 +42,8 @@ class MobileTests(unittest.TestCase):
         self.call("accept 1", False)
         self.digest = "0" * 64
         self.call("status", False)
+        with self.assertRaises(ValueError):
+            self.owner("events 0")
         self.assertEqual(self.db.read_bytes(), before)
 
     def owner(self, command):
@@ -116,6 +119,107 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(after["inbox"], self.owner("inbox"))
         self.owner(f'answer {after["inbox"]["token"]} {item["id"]} yes')
         self.assertFalse(self.owner("sync")["inbox"]["items"])
+
+    def test_owner_event_replay_is_durable_private_and_goal_scoped(self):
+        import copy
+        store = mobile.ChannelTasks(self.db)
+        baseline = self.owner("sync")["events"]["cursor"]
+        other_contract = copy.deepcopy(self.contract)
+        other_contract["requestId"] = "root-2"
+        other = store.create_goal("work", other_contract)
+        other_step = other["goalContract"]["stepIds"]["a"]
+        store.add_attention("question", "OTHER_PRIVATE_TITLE",
+                            task_id=other_step, body="OTHER_PRIVATE_BODY")
+        question = store.add_attention(
+            "question", "PRIVATE_TITLE", task_id=self.ids["a"], body="PRIVATE_BODY")
+        mobile.ChannelTasks(self.db).answer_question(
+            question["id"], "PRIVATE_ANSWER")
+
+        replay = self.owner(f"events {baseline}")
+        payload = json.dumps(replay, ensure_ascii=False)
+        self.assertFalse(replay["resetRequired"])
+        self.assertGreaterEqual(len(replay["items"]), 3)
+        self.assertEqual([event["seq"] for event in replay["items"]],
+                         sorted(event["seq"] for event in replay["items"]))
+        self.assertTrue(any(event["kind"] == "attention_opened"
+                            for event in replay["items"]))
+        self.assertTrue(any(event["kind"] == "attention_closed"
+                            for event in replay["items"]))
+        self.assertNotIn(other_step, payload)
+        for secret in ("PRIVATE_TITLE", "PRIVATE_BODY", "PRIVATE_ANSWER",
+                       "OTHER_PRIVATE_TITLE", "OTHER_PRIVATE_BODY"):
+            self.assertNotIn(secret, payload)
+        forbidden = {"title", "body", "items", "resolution", "error",
+                     "instruction", "result"}
+        self.assertTrue(all(not (forbidden & set(event)) for event in replay["items"]))
+        self.assertEqual(self.owner(f"events {replay['cursor']}")["items"], [])
+        self.call(f"events {baseline}", False)
+        self.call(f"events {baseline} {other['id']}", False)
+
+    def test_invalid_event_kind_is_rejected_without_type_error(self):
+        import copy
+        store = mobile.ChannelTasks(self.db)
+        store.add_attention("question", "private", task_id=self.ids["a"])
+        for field in ("kind", "state", "attentionType"):
+            with self.subTest(field=field):
+                corrupted = copy.deepcopy(store._data)
+                event = next(item for item in corrupted["mobile_events"][self.id]["events"]
+                             if field in item)
+                event[field] = []
+                with self.assertRaises(channel_tasks.StoreCorruptError):
+                    mobile.ChannelTasks._validate_data(self.db, corrupted)
+
+    def test_legacy_ledger_without_event_streams_is_compatible(self):
+        import copy
+        store = mobile.ChannelTasks(self.db)
+        legacy = copy.deepcopy(store._data)
+        legacy.pop("mobile_events")
+        migrated = mobile.ChannelTasks._validate_data(self.db, legacy)
+        self.assertEqual(migrated["mobile_events"], {})
+
+    def test_missing_retained_events_force_cursor_reset(self):
+        store = mobile.ChannelTasks(self.db)
+        stream = store._data["mobile_events"][self.id]
+        self.assertGreater(stream["seq"], 0)
+        stream["events"] = []
+        replay = store.mobile_events_since(self.id, 0)
+        self.assertTrue(replay["resetRequired"])
+        self.assertEqual(replay["cursor"], replay["latest"])
+
+    def test_event_journal_obeys_snapshot_compare_and_swap(self):
+        writer = mobile.ChannelTasks(self.db)
+        stale = mobile.ChannelTasks(self.db)
+        writer.add_attention("question", "winner", task_id=self.ids["a"])
+        with self.assertRaises(channel_tasks.RevisionConflictError):
+            stale.add_attention("question", "stale", task_id=self.ids["a"])
+        committed = mobile.ChannelTasks(self.db).mobile_events_since(self.id, 0)
+        opened = [event for event in committed["items"]
+                  if event["kind"] == "attention_opened"]
+        self.assertEqual(len(opened), 1)
+
+    def test_event_replay_paginates_and_resets_expired_cursors(self):
+        baseline = self.owner("sync")["events"]["cursor"]
+        for index in range(101):
+            mobile.ChannelTasks(self.db).add_attention(
+                "reply", f"reply-{index}", task_id=self.ids["a"])
+        first = self.owner(f"events {baseline}")
+        self.assertEqual(len(first["items"]), 100)
+        self.assertTrue(first["more"])
+        second = self.owner(f"events {first['cursor']}")
+        self.assertEqual(len(second["items"]), 1)
+        self.assertFalse(second["more"])
+
+        for index in range(100):
+            mobile.ChannelTasks(self.db).add_attention(
+                "reply", f"later-{index}", task_id=self.ids["a"])
+        expired = self.owner(f"events {baseline}")
+        self.assertTrue(expired["resetRequired"])
+        self.assertEqual(expired["items"], [])
+        self.assertEqual(expired["cursor"], expired["latest"])
+        refreshed = self.owner(f"events {expired['cursor']}")
+        self.assertFalse(refreshed["resetRequired"])
+        self.assertEqual(refreshed["items"], [])
+        self.assertTrue(self.owner(f"events {expired['latest'] + 1}")["resetRequired"])
 
     def test_scoped_memory_and_resumable_download(self):
         import hashlib
@@ -195,10 +299,54 @@ class MobileTests(unittest.TestCase):
         import mobile_notify
         sent = []
         previous = mobile_notify.update(self.owner("sync"), "", sent.append)
+        self.assertEqual(sent, [])
         store = mobile.ChannelTasks(self.db)
         store.add_attention("question", "sensitive", task_id=self.ids["a"])
-        snap = self.owner("sync")
+        snap = self.owner(f"sync {previous['cursor']}")
         previous = mobile_notify.update(snap, previous, sent.append)
-        mobile_notify.update(self.owner("sync"),previous,sent.append)
-        self.assertEqual(sent, ["有 1 项待处理"])
-        self.assertNotIn("sensitive",previous)
+        mobile_notify.update(self.owner(f"sync {previous['cursor']}"), previous, sent.append)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("项新变化", sent[0])
+        self.assertIn("1 项待处理", sent[0])
+        self.assertNotIn("sensitive", json.dumps(previous))
+        state_file = self.root / "notification-state"
+        stale_tmp = state_file.with_suffix(".tmp")
+        stale_tmp.write_text("stale")
+        stale_tmp.chmod(0o644)
+        mobile_notify.write_state(state_file, previous)
+        self.assertEqual(mobile_notify.read_state(state_file), previous)
+        self.assertNotIn("sensitive", state_file.read_text())
+        self.assertEqual(state_file.stat().st_mode & 0o777, 0o600)
+        legacy_file = self.root / "legacy-notification-state"
+        legacy_file.write_text("opaque-old-hash")
+        self.assertEqual(mobile_notify.read_state(legacy_file),
+                         {"mark": "opaque-old-hash", "cursor": None})
+        reset_sent = []
+        reset_snapshot = {"status": {"phase": "ready"}, "inbox": {"items": []},
+                          "events": {"items": [], "cursor": 500, "resetRequired": True}}
+        mobile_notify.update(reset_snapshot, {"mark": previous["mark"], "cursor": 10},
+                             reset_sent.append)
+        self.assertEqual(len(reset_sent), 1)
+        self.assertIn("过保留期", reset_sent[0])
+
+    def test_watch_sync_replays_after_reconnect(self):
+        baseline = self.owner("sync")["events"]["cursor"]
+        mobile.ChannelTasks(self.db).add_attention(
+            "question", "not-in-notification", task_id=self.ids["a"])
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", mobile.__file__, str(self.file),
+             self.id, self.digest, "--owner"],
+            env={"SSH_ORIGINAL_COMMAND": f"watch-sync {baseline}"},
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            line = process.stdout.readline()
+            self.assertTrue(line)
+            snapshot = json.loads(line)
+            self.assertFalse(snapshot["events"]["resetRequired"])
+            self.assertGreater(len(snapshot["events"]["items"]), 0)
+            self.assertEqual(snapshot["events"]["cursor"],
+                             snapshot["events"]["latest"])
+        finally:
+            process.terminate()
+            process.wait(timeout=3)
+            process.stdout.close()

@@ -117,6 +117,14 @@ ATTENTION_PRIORITY = {name: i for i, name in enumerate(
     ("approval", "question", "failed", "takeover", "reply"))}
 # Types a human may not wave away.
 UNDISMISSABLE_TYPES = frozenset({"approval", "question"})
+MOBILE_EVENT_LIMIT_PER_GOAL = 200
+MOBILE_EVENT_PAGE_LIMIT = 100
+MOBILE_EVENT_KINDS = frozenset({"goal_created", "goal_enrolled", "task_created",
+                                "task_updated", "task_state",
+                                "attention_opened", "attention_closed"})
+MOBILE_EVENT_FIELDS = frozenset({"seq", "at", "kind", "taskId", "revision",
+                                 "state", "stateFrom", "stateTo", "attentionId",
+                                 "attentionType", "attentionState"})
 
 _MEMBER_RE = re.compile(r"^[^\s@]+$")
 _MENTION_RE = re.compile(r"^@([^\s@]+)(?:\s+(.*))?$", re.DOTALL)
@@ -171,6 +179,7 @@ class ChannelTasks:
         self.path = Path(path) if path else None
         self._lock = threading.RLock()
         self._data = self._empty()
+        self._committed_data = deepcopy(self._data)
         self._store = JsonSnapshot(self.path) if self.path is not None else None
         self._storage_revision = None
         if self._store is not None:
@@ -187,6 +196,7 @@ class ChannelTasks:
             "channels": {},
             "tasks": {},
             "attention": {},
+            "mobile_events": {},
         }
 
     @staticmethod
@@ -196,6 +206,45 @@ class ChannelTasks:
         for key in ("counters", "channels", "tasks", "attention"):
             if not isinstance(data.get(key), dict):
                 raise StoreCorruptError(f"store {path} missing {key!r} object")
+        streams = data.setdefault("mobile_events", {})
+        if not isinstance(streams, dict):
+            raise StoreCorruptError(f"store {path} has invalid mobile event streams")
+        for goal_id, stream in streams.items():
+            if (not isinstance(goal_id, str) or not isinstance(stream, dict)
+                    or set(stream) != {"seq", "discardedThrough", "lastEventAt", "events"}
+                    or type(stream.get("seq")) is not int or stream["seq"] < 0
+                    or type(stream.get("discardedThrough")) is not int
+                    or not 0 <= stream["discardedThrough"] <= stream["seq"]
+                    or not isinstance(stream.get("lastEventAt"), str)
+                    or not isinstance(stream.get("events"), list)
+                    or len(stream["events"]) > MOBILE_EVENT_LIMIT_PER_GOAL):
+                raise StoreCorruptError(f"store {path} has an invalid mobile event stream")
+            previous = stream["discardedThrough"]
+            for event in stream["events"]:
+                if (not isinstance(event, dict) or set(event) - MOBILE_EVENT_FIELDS
+                        or not {"seq", "at", "kind", "taskId"}.issubset(event)
+                        or type(event["seq"]) is not int or event["seq"] != previous + 1
+                        or not isinstance(event["kind"], str)
+                        or event["kind"] not in MOBILE_EVENT_KINDS
+                        or not isinstance(event["at"], str) or not event["at"]
+                        or not isinstance(event["taskId"], str) or not event["taskId"]
+                        or ("revision" in event and (type(event["revision"]) is not int or event["revision"] < 1))
+                        or any(event.get(key) is not None
+                               and (not isinstance(event[key], str) or event[key] not in TASK_STATES)
+                               for key in ("state", "stateFrom", "stateTo"))
+                        or ("attentionId" in event and
+                            (not isinstance(event["attentionId"], str) or not event["attentionId"]))
+                        or ("attentionType" in event and
+                            (not isinstance(event["attentionType"], str)
+                             or event["attentionType"] not in ATTENTION_TYPES))
+                        or ("attentionState" in event and
+                            (not isinstance(event["attentionState"], str)
+                             or event["attentionState"] not in
+                             ("open", "resolved", "dismissed", "cancelled")))):
+                    raise StoreCorruptError(f"store {path} has an invalid mobile event")
+                previous = event["seq"]
+            if previous != stream["seq"]:
+                raise StoreCorruptError(f"store {path} mobile event cursor is inconsistent")
         return data
 
     @staticmethod
@@ -220,16 +269,20 @@ class ChannelTasks:
                 raise StoreCorruptError(f"cannot load store {self.path}: {exc}") from exc
             data = self._empty() if revision is None else self._validate_data(self.path, data)
             self._data, self._storage_revision = data, revision
+            self._committed_data = deepcopy(data)
 
     def save(self) -> None:
         """Publish only against the version read; never overwrite a newer claim."""
-        if self._store is None:
-            return
         with self._lock:
             if self._data is None:
                 raise StoreCorruptError("store unavailable; reload first")
+            self._record_committed_changes()
+            if self._store is None:
+                self._committed_data = deepcopy(self._data)
+                return
             try:
                 self._storage_revision = self._store.commit(self._storage_revision, self._data)
+                self._committed_data = deepcopy(self._data)
             except SnapshotConflict as exc:
                 self.reload()
                 raise RevisionConflictError("channel snapshot changed; reload and re-evaluate") from exc
@@ -394,6 +447,35 @@ class ChannelTasks:
         return [deepcopy(t) for t in self._data["tasks"].values()
                 if t["parent"] == task_id]
 
+    def mobile_events_since(self, goal_id, cursor=0,
+                            limit=MOBILE_EVENT_PAGE_LIMIT) -> dict:
+        """Read only sanitized events for one goal; stale cursors require snapshot reset."""
+        if cursor is not None and (type(cursor) is not int or cursor < 0):
+            raise ValidationError("event cursor must be a non-negative integer")
+        if type(limit) is not int or not 1 <= limit <= MOBILE_EVENT_PAGE_LIMIT:
+            raise ValidationError("event page size is invalid")
+        with self._lock:
+            root = self._task_ref(goal_id)
+            if root["root"] != goal_id or not isinstance(root.get("goalContract"), dict):
+                raise ValidationError("event history requires an authorized goal root")
+            stream = self._data.get("mobile_events", {}).get(goal_id)
+            latest = stream["seq"] if stream else 0
+            events = stream["events"] if stream else []
+            if cursor is None:
+                return {"items": [], "cursor": latest, "latest": latest,
+                        "resetRequired": False, "more": False}
+            discarded = stream["discardedThrough"] if stream else 0
+            gap = (cursor > latest or cursor < discarded
+                   or (bool(events) and cursor < events[0]["seq"] - 1)
+                   or (not events and cursor < latest))
+            if gap:
+                return {"items": [], "cursor": latest, "latest": latest,
+                        "resetRequired": True, "more": False}
+            batch = [event for event in events if event["seq"] > cursor][:limit]
+            through = batch[-1]["seq"] if batch else cursor
+            return {"items": deepcopy(batch), "cursor": through, "latest": latest,
+                    "resetRequired": False, "more": through < latest}
+
     def branch_of(self, task_id) -> list:
         """The task plus every descendant, parents before children."""
         root = self._task_ref(task_id)
@@ -404,6 +486,92 @@ class ChannelTasks:
             queue.extend(t for t in self._data["tasks"].values()
                          if t["parent"] == node["id"])
         return branch  # internal refs; callers copy as needed
+
+    def _append_mobile_event(self, root_id, task_id, kind, at=None, **details) -> None:
+        streams = self._data.setdefault("mobile_events", {})
+        stream = streams.get(root_id)
+        if stream is None:
+            stream = {"seq": 0, "discardedThrough": 0,
+                      "lastEventAt": "", "events": []}
+            streams[root_id] = stream
+        stream["seq"] += 1
+        event = {"seq": stream["seq"], "at": at or _now(), "kind": kind,
+                 "taskId": task_id}
+        for key, value in details.items():
+            if value is not None:
+                event[key] = value
+        stream["events"].append(event)
+        stream["lastEventAt"] = event["at"]
+        if len(stream["events"]) > MOBILE_EVENT_LIMIT_PER_GOAL:
+            removed = stream["events"].pop(0)
+            stream["discardedThrough"] = removed["seq"]
+
+    def _record_committed_changes(self) -> None:
+        previous = self._committed_data or self._empty()
+        old_tasks = previous.get("tasks", {})
+        tasks = self._data.get("tasks", {})
+        changes = []
+        for task_id in sorted(tasks):
+            task = tasks[task_id]
+            root_id = task.get("root") or task_id
+            root = tasks.get(root_id)
+            if root is None or not isinstance(root.get("goalContract"), dict):
+                continue
+            old_root = old_tasks.get(root_id)
+            old_task = old_tasks.get(task_id)
+            old_goal = old_root is not None and isinstance(old_root.get("goalContract"), dict)
+            if not old_goal:
+                kind = ("goal_created" if task_id == root_id and old_task is None else
+                        "goal_enrolled" if task_id == root_id else "task_created")
+                details = {"revision": task.get("revision"), "state": task.get("state")}
+                at = task.get("created_at") or task.get("updated_at")
+            elif old_task is None:
+                kind = "task_created"
+                details = {"revision": task.get("revision"), "state": task.get("state")}
+                at = task.get("created_at") or task.get("updated_at")
+            elif old_task != task:
+                if old_task.get("state") != task.get("state"):
+                    kind = "task_state"
+                    details = {"revision": task.get("revision"),
+                               "state": task.get("state"),
+                               "stateFrom": old_task.get("state"),
+                               "stateTo": task.get("state")}
+                else:
+                    kind = "task_updated"
+                    details = {"revision": task.get("revision"),
+                               "state": task.get("state")}
+                at = task.get("updated_at") or _now()
+            else:
+                continue
+            changes.append((at or "", task_id, kind, root_id, details))
+
+        old_attention = previous.get("attention", {})
+        for attention_id in sorted(self._data.get("attention", {})):
+            item = self._data["attention"][attention_id]
+            task = tasks.get(item.get("task_id") or "")
+            if task is None:
+                continue
+            root_id = task.get("root") or task["id"]
+            root = tasks.get(root_id)
+            if root is None or not isinstance(root.get("goalContract"), dict):
+                continue
+            old_item = old_attention.get(attention_id)
+            if old_item is None:
+                kind, at = "attention_opened", item.get("created_at")
+                state = "open"
+            elif old_item.get("state") == "open" and item.get("state") != "open":
+                kind, at = "attention_closed", item.get("resolved_at")
+                state = item.get("state")
+            else:
+                continue
+            details = {"attentionId": attention_id,
+                       "attentionType": item.get("type"),
+                       "attentionState": state}
+            changes.append((at or "", item.get("task_id") or "", kind,
+                            root_id, details))
+
+        for at, task_id, kind, root_id, details in sorted(changes, key=lambda row: row[:4]):
+            self._append_mobile_event(root_id, task_id, kind, at=at, **details)
 
     def _touch(self, task) -> None:
         task["revision"] += 1
