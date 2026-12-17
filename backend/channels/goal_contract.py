@@ -26,7 +26,7 @@ def validate(contract, permits):
         raise ValueError("invalid goal contract fields")
     files = contract.get("contextFiles", {})
     if (not isinstance(files, dict) or len(files) > 16 or
-            any(not isinstance(k, str) or not re.fullmatch(r"[a-z_]+/[A-Za-z0-9_-]+[.](md|txt)", k)
+            any(not isinstance(k, str) or not re.fullmatch(r"[a-z_]+(?:[.][1-9][0-9]*)?/[A-Za-z0-9_-]+[.](md|txt)", k)
                 or not isinstance(v, str) for k,v in files.items())
             or sum(len(v.encode()) for v in files.values()) > 65536):
         raise ValueError("invalid scoped text context")
@@ -175,7 +175,7 @@ def step_context(store, task):
         dependencies.append({"taskId": tid, "instruction": dep["instruction"], "output": dep["result"]})
     department = task["owner"].split(".")[0]
     files = {k:v for k,v in contract.get("contextFiles", {}).items()
-             if k.split("/")[0] in (department, "shared")}
+             if k.split("/")[0] in (department, task["owner"], "shared")}
     return root, goal, {**({"contextFiles": files} if files else {}),
                          "version": goal["version"], "originalInput": contract["originalInput"],
                          "objective": contract["objective"], "boundaries": contract["boundaries"],
