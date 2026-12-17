@@ -17,7 +17,18 @@ test("周期任务 API 三动作严格匹配契约并不附带目标 id",()=>{
   assert.match(source,/api\("schedule_list",\{id:undefined\}\)/)
   assert.match(source,/api\("schedule_create",\{id:undefined,prompt:schedulePrompt\.trim\(\),startAt,intervalSeconds,count\}\)/)
   assert.match(source,/api\("schedule_disable",\{id:undefined,scheduleId\}\)/)
+  assert.match(source,/api\("schedule_pause",\{id:undefined,scheduleId\}\)/)
+  assert.match(source,/api\("schedule_resume",\{id:undefined,scheduleId\}\)/)
   assert.match(source,/const intervalSeconds=Number\(scheduleInterval\),count=Number\(scheduleCount\),startAt=Math\.floor\(new Date\(scheduleStart\)\.getTime\(\)\/1000\)/)
+})
+
+test("暂停恢复入口区分状态、保护处理中槽位并依赖有效授权",()=>{
+  for(const text of ["已暂停","已停止","暂停周期任务","恢复周期任务","暂停不会取消进行中的任务","暂停期间错过的时槽不会补跑","有已认领或重试槽位时不能暂停","需要有效的原手机 intake 授权"]){assert.ok(source.includes(text),`missing ${text}`)}
+  assert.match(source,/disabled=\{task\.inProgress\}/)
+  assert.match(source,/disabled=\{!scheduleList\?\.enabled\}/)
+  assert.match(source,/await api\("schedule_pause"[\s\S]*await refreshSchedules\(\)/)
+  assert.match(source,/await api\("schedule_resume"[\s\S]*await refreshSchedules\(\)/)
+  assert.match(source,/task\.state==="paused"\?"已暂停":"已停止"/)
 })
 
 test("创建在确认后发请求，停止也经过确认并刷新状态",()=>{
