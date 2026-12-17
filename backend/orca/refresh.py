@@ -242,6 +242,8 @@ def refresh():
         r["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
         r["ok"] = r["syncIdentical"] and r["secretHits"] == 0
     steps.append(r)
+    # 1b) bot_quota: 额度对照BOT席位, 不够自动替换下一个有额度通道
+    steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")]))
     # 2) collector: 常驻在跑且新鲜只验; 否则补跑一次
     pid = daemon_pid()
     age = time.time() - SESSIONS.stat().st_mtime if SESSIONS.exists() else None
