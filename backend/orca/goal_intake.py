@@ -415,18 +415,51 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
     if source == "schedule":
         text = policy["prompt"]
     attachments = {}
-    if source == "mobile" and "mobileFiles" in policy:
-        from engineering_artifact import unique
-        packet = json.loads(text, object_pairs_hook=unique)
-        if not isinstance(packet, dict) or set(packet) != {"originalInput", "files"}:
-            raise ValueError("expected mobile file packet")
-        text, attachments = packet["originalInput"], packet["files"]
-        slots = policy["mobileFiles"]
-        if (not isinstance(slots, list) or not isinstance(attachments, dict)
-                or set(attachments) != set(slots) or not all(
-                    isinstance(v, str) and v.strip() and "\x00" not in v for v in attachments.values())):
-            raise ValueError("invalid mobile file slots")
+    image_ids = []
+    envelope_images = []
+    image_scope = None
+    if source == "mobile":
+        packet = None
+        candidate = None
+        if text.lstrip().startswith("{"):
+            try:
+                from engineering_artifact import unique
+                candidate = json.loads(text, object_pairs_hook=unique)
+            except (ValueError, TypeError):
+                candidate = None
+        if isinstance(candidate, dict) and candidate.get("kind") == "orca.mobile-intake":
+            if (type(candidate.get("version")) is not int or candidate["version"] != 1
+                    or set(candidate) - {"kind", "version", "originalInput", "files", "images"}
+                    or not {"kind", "version", "originalInput"} <= set(candidate)):
+                raise ValueError("invalid mobile intake packet version")
+            packet = candidate
+        elif ("mobileFiles" in policy and isinstance(candidate, dict)
+              and set(candidate) == {"originalInput", "files"}):
+            # Compatibility for already-installed mobileFiles clients. New clients
+            # use the explicit marker so ordinary JSON task text is never guessed.
+            packet = candidate
+        if packet is not None:
+            text, attachments = packet["originalInput"], packet.get("files", {})
+            image_ids = packet.get("images", [])
+            if not isinstance(image_ids, list): raise ValueError("invalid image list")
+            if image_ids:
+                if policy.get("mobileImages") is not True:
+                    raise ValueError("mobile image intake is disabled")
+                import mobile_images
+                image_scope = mobile_images.authorization_scope(policy["authorization"])
+                _, image_metadata = mobile_images.resolve(config["dataDir"], image_scope, image_ids)
+                envelope_images = image_metadata
+            slots = policy.get("mobileFiles", [])
+            if (not isinstance(slots, list) or not isinstance(attachments, dict)
+                    or (slots and set(attachments) != set(slots)) or (not slots and attachments)
+                    or not all(
+                        isinstance(v, str) and v.strip() and "\x00" not in v for v in attachments.values())):
+                raise ValueError("invalid mobile file slots")
     envelope = request(policy, source, text, time.time() if now is None else now)
+    if source == "mobile" and image_ids:
+        envelope["images"] = envelope_images
+        envelope["imageScope"] = image_scope
+        planner.validate_request(envelope)
     if attachments:
         files = envelope.setdefault("contextFiles", {})
         if files.keys() & attachments.keys():

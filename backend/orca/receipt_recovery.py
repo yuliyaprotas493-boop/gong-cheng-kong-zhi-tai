@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources):
+def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=()):
     """Caller holds task lock. Receipt lock also fences direct resource callers.
 
     A completed or uncertain receipt is only evidence, never fresh permission.
@@ -21,8 +21,10 @@ def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscriptio
         raise ValueError("claim identity changed; reconcile before recovering")
     invocation = run["invocation"]
     path = Path(root) / "resource-receipts" / (invocation + ".json")
-    fingerprint = hashlib.sha256(json.dumps([seat, action, None, prompt, ["text"], effort, allow_subscription],
-                                            ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    requirements = ["text", "image"] if images else ["text"]
+    inputs = [seat, action, None, prompt, sorted(requirements), effort, allow_subscription]
+    if images: inputs.append({"images": [image.fingerprint() for image in images]})
+    fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     fallback = {"invocation": invocation, "seat": seat, "state": "needs_review"}
     with resources.lock(path.with_suffix(".lock")):
         try:

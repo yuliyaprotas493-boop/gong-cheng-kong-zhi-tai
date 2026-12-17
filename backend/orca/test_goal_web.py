@@ -12,10 +12,58 @@ import goal_web as web
 import test_mobile_goal as mobile
 import test_goal_planner as planner
 import test_goal_review as review_fixture
+from test_acp_image_input import png_bytes
 
 
 class OwnerApi(unittest.TestCase):
     setUp = mobile.MobileTests.setUp
+
+    def test_owner_mobile_image_upload_is_policy_gated_and_request_scoped(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        server.auth = b"Bearer fixture"
+        server.config = self.file
+        authorization = dict(requestId="mobile-image-api", authorizationRef="mobile-image-api",
+                             objective="Inspect an image", boundaries="Read only",
+                             acceptance="Summarize the image", expiresAt=time.time()+3600,
+                             maxDispatches=2, retryDelaySec=30)
+        policy_path = self.root/"image-policy.json"
+        policy = dict(source="mobile", config=str(self.file.resolve()), channel="work",
+                      authorization=authorization, mobileImages=True)
+        policy_path.write_text(json.dumps(policy))
+        server.policy = policy_path
+        server.github_issue_policy = server.github_issue_queue = None
+        server.github_check_run_policy = server.github_check_run_queue = None
+        server.github_review_policy = server.github_review_queue = None
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def upload(auth="Bearer fixture", origin=None):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+            try:
+                conn.request("POST", "/api/goal-image", png_bytes(), {
+                    "Content-Type":"image/png", "Authorization":auth,
+                    "Origin":origin or "http://127.0.0.1:"+str(server.server_port)})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+        self.assertEqual(upload(auth="")[0], 403)
+        self.assertEqual(upload(origin="https://elsewhere.invalid")[0], 403)
+        policy["mobileImages"] = False
+        policy_path.write_text(json.dumps(policy))
+        self.assertEqual(upload()[0], 409)
+        policy["mobileImages"] = True
+        policy_path.write_text(json.dumps(policy))
+        status, body = upload()
+        self.assertEqual(status, 200)
+        meta = body["attachment"]
+        self.assertEqual(meta["mimeType"], "image/png")
+        self.assertEqual(meta["sha256"], hashlib.sha256(png_bytes()).hexdigest())
+        import mobile_images
+        scope = self.root/"mobile-images"/hashlib.sha256(mobile_images.authorization_scope(authorization).encode()).hexdigest()
+        # Storage scopes hash the supplied opaque authorization-scope key once more.
+        self.assertTrue(scope.is_dir())
+        self.assertEqual(json.loads((scope/mobile_images.SCOPE_MARKER).read_text())["expiresAt"], authorization["expiresAt"])
 
     def test_http_boundary_and_replay(self):
         server = web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)

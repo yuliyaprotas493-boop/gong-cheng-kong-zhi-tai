@@ -18,6 +18,7 @@ for suite in channels orca collector; do
 done
 run npm run typecheck
 run npm run test:orca-step-handoff-ui
+run npm run test:orca-goal-images-ui
 run npm run check:arch
 run npm run build
 exit "$status"
