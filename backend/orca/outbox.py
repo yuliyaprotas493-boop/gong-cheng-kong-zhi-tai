@@ -176,7 +176,8 @@ class Outbox:
                 (now,)).fetchall()
             for row in rows:
                 msg = self._row(row)
-                if msg.attempts >= msg.max_attempts:
+                uncertain = bool(msg.history and msg.history[-1].get("event") == "dispatch_started")
+                if uncertain or msg.attempts >= msg.max_attempts:
                     state, nxt = "dead", None
                     out["to_dead"] += 1
                 else:
@@ -186,11 +187,12 @@ class Outbox:
                 cur = self._db.execute(
                     "UPDATE outbox SET state=?, next_attempt_at=?, lease_owner=NULL,"
                     "lease_token=NULL, lease_expires_at=NULL, "
-                    "last_error='lease expired (worker did not ack)', updated_at=?, "
-                    "history=? WHERE id=? AND state='sending' AND lease_token IS ? AND lease_expires_at<=?",
-                    (state, nxt, now,
-                     self._hist(msg.history, now, state, "lease expired"),
-                     msg.id, msg.lease_token, now))
+                    "last_error=?, updated_at=?, "
+                    "history=? WHERE id=? AND state='sending' AND lease_token IS ? AND lease_expires_at<=? AND history=?",
+                    (state, nxt, "outcome_unknown: lease expired after dispatch" if uncertain
+                     else "lease expired (worker did not ack)", now,
+                     self._hist(msg.history, now, state, "outcome_unknown" if uncertain else "lease expired"),
+                     msg.id, msg.lease_token, now, row["history"]))
                 if cur.rowcount == 1:
                     out["reclaimed"] += 1
                 else:
@@ -255,17 +257,34 @@ class Outbox:
                 (now, now, self._hist(msg.history, now, "delivered"), mid, lease_token))
             return cur.rowcount == 1
 
-    def nack(self, mid: int, lease_token: str, error: str = "") -> Optional[str]:
+    def begin_dispatch(self, mid: int, lease_token: str) -> bool:
+        """Durable fence before entering a potentially side-effecting handler."""
+        now = self._now()
+        with self._lock:
+            msg = self._fetch(mid)
+            if (not msg or msg.state != "sending" or msg.lease_token != lease_token
+                    or msg.lease_expires_at is None or msg.lease_expires_at <= now
+                    or (msg.history and msg.history[-1].get("event") == "dispatch_started")):
+                return False
+            cur = self._db.execute(
+                "UPDATE outbox SET history=?, updated_at=? WHERE id=? AND state='sending' "
+                "AND lease_token=? AND lease_expires_at>?",
+                (self._hist(msg.history, now, "dispatch_started"), now, mid, lease_token, now))
+            return cur.rowcount == 1
+
+    def nack(self, mid: int, lease_token: str, error: str = "", *, uncertain=False) -> Optional[str]:
         """失败回执。返回新状态 'failed'/'dead'，token 不符返回 None。"""
         now = self._now()
         with self._lock:
             msg = self._fetch(mid)
             if not msg or msg.state != "sending" or msg.lease_token != lease_token:
                 return None
-            if msg.attempts >= msg.max_attempts:
+            if uncertain or msg.attempts >= msg.max_attempts:
                 state, nxt = "dead", None
             else:
                 state, nxt = "failed", now + self.backoff_for(msg.attempts)
+            if uncertain:
+                error = "outcome_unknown: " + error
             cur = self._db.execute(
                 "UPDATE outbox SET state=?, next_attempt_at=?, last_error=?, "
                 "updated_at=?, lease_owner=NULL, lease_token=NULL, "
@@ -287,7 +306,7 @@ class Outbox:
             return cur.rowcount == 1
 
     # ---------- 死信重投 ----------
-    def requeue_dead(self, mid: Optional[int] = None) -> int:
+    def requeue_dead(self, mid: Optional[int] = None, *, ack_uncertain=False) -> int:
         """dead -> queued（attempts 清零、立即可领）。mid=None 重投全部死信。"""
         now = self._now()
         with self._lock:
@@ -298,6 +317,8 @@ class Outbox:
             n = 0
             for row in rows:
                 msg = self._row(row)
+                if (msg.last_error or "").startswith("outcome_unknown:") and not (mid is not None and ack_uncertain):
+                    continue
                 cur = self._db.execute(
                     "UPDATE outbox SET state='queued', attempts=0, "
                     "next_attempt_at=?, last_error=NULL, updated_at=?, history=? "

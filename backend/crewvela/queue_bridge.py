@@ -77,6 +77,12 @@ def route(msg):
     return None, f"无@成员且 to={msg.get('to')!r} 不是成员"
 
 
+def is_reply(m):
+    return (isinstance(m, dict) and m.get("ok") is True
+            and m.get("delivered") is True and bool(m.get("adapter_id"))
+            and isinstance(m.get("reply_to"), str))
+
+
 def commit(queue, orig_id, reply_msg):
     """持锁重读队列: append 回复(如未有) + 原消息标 delivered, 原子替换。"""
     lock_path = queue + ".lock"
@@ -84,8 +90,8 @@ def commit(queue, orig_id, reply_msg):
         fcntl.flock(lock, fcntl.LOCK_EX)
         rows = read_queue(queue)
         if not any(isinstance(m, dict) and m.get("id") == orig_id for _, m in rows):
-            raise sendq.SendFailed("original message disappeared; refusing to commit")
-        has_reply = any(isinstance(m, dict) and m.get("reply_to") == orig_id and m.get("ok") is not False
+            raise RuntimeError("original message disappeared; refusing to commit")
+        has_reply = any(is_reply(m) and m.get("reply_to") == orig_id
                         for _, m in rows)
         lines = []
         marked = False
@@ -118,7 +124,7 @@ def main():
     args = ap.parse_args()
 
     rows = read_queue(args.queue)
-    replied_ids = {m.get("reply_to") for _, m in rows if isinstance(m, dict) and m.get("ok") is not False}
+    replied_ids = {m.get("reply_to") for _, m in rows if is_reply(m)}
     pending = [m for _, m in rows
                if isinstance(m, dict) and not m.get("delivered")]
     log_event({"event": "scan", "queue": args.queue,
@@ -157,7 +163,7 @@ def main():
         original = next((m for m in current if m.get("id") == mid), None)
         if original is None:
             raise sendq.SendFailed("original message missing")
-        if any(m.get("reply_to") == mid and m.get("ok") is not False for m in current):
+        if any(is_reply(m) and m.get("reply_to") == mid for m in current):
             return commit(args.queue, mid, None)
         if original.get("delivered"):
             raise sendq.SendFailed("message marked delivered without a verified reply; manual review required")
@@ -169,7 +175,10 @@ def main():
         rec = adapter.ask(member, current_question, kind="queue-bridge",
                           extra={"queue_id": mid, "queue_from": original.get("from")})
         if not rec.get("ok") or not rec.get("reply"):
-            raise sendq.SendFailed(str(rec.get("error") or "empty reply")[:300])
+            err = str(rec.get("error") or "empty reply")[:300]
+            if rec.get("dispatchStarted") is False:
+                raise sendq.SendFailed(err)
+            raise RuntimeError(err)  # possible external execution: never blindly repeat
         reply = {"id": "bridge-" + uuid.uuid4().hex[:12], "to": original.get("from"),
                  "from": adapter.MEMBERS[member][0], "text": rec["reply"], "reply_to": mid,
                  "ts": now_iso(), "delivered": True, "member": member,

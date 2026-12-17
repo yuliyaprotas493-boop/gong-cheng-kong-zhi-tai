@@ -8,7 +8,7 @@
   cost-live.json     <- cost_refresh.py 跑 ../scripts/cost_by_person.py
   context-live.json  <- context_guard.py --once (真上下文水位+自动压缩巡检)
   realtime-search-live.json <- ../collector/realtime_search.py (读 realtime_watch 账本)
-  bot-quota-live.json <- ../hud/bot_quota.py BOT席位额度对照与自动替换 (依赖本轮 quota)
+  bot-quota-live.json <- ../hud/bot_quota.py BOT席位额度只读对照与候选 (依赖本轮 quota)
   console-wire.json  <- 接线清单: 校验各份可解析/新鲜度/counts (内置步)
 数据目录: 环境变量 CONSOLE_DATA_DIR, 默认 backend/data/。
 
@@ -24,7 +24,7 @@ refresh 的 collector 步只验新鲜度(>90s 才补跑一次, 避免与 daemon 
   python3 refresh.py --status      # 只报各份 live 文件新鲜度/counts/daemon 状态
 退出码: 0 全过; 1 有步失败或校验不过(细节在打印 JSON 里)。
 """
-import argparse, hashlib, json, os, re, signal, subprocess, sys, time
+import argparse, hashlib, json, os, re, signal, subprocess, sys, time, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,15 +66,26 @@ def now_iso():
 def sha256(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
-def atomic_copy(src, dst):
-    tmp = Path(str(dst) + ".tmp")
-    tmp.write_bytes(Path(src).read_bytes())
-    os.replace(tmp, dst)
+def atomic_write(path, data):
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
-def run_step(name, cmd, timeout=180):
+def atomic_copy(src, dst):
+    atomic_write(Path(dst), Path(src).read_bytes())
+
+def atomic_write_json(path, doc):
+    atomic_write(path, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+
+def run_step(name, cmd, timeout=180, env=None):
     t0 = time.time()
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         return {"step": name, "ok": r.returncode == 0, "rc": r.returncode,
                 "sec": round(time.time() - t0, 2),
                 "out": (r.stdout or "").strip()[-600:],
@@ -182,8 +193,8 @@ def console_wire(steps_ok):
     if bq:
         bq_info["stale"] = bool(bq.get("stale"))
         bq_info["alerts"] = len(bq.get("alerts") or [])
-        bq_info["seatsReplaced"] = sum(1 for s in bq.get("seats", [])
-                                       if s.get("status") == "auto_replaced")
+        bq_info["fallbackCandidates"] = sum(1 for s in bq.get("seats", [])
+                                            if s.get("status") == "fallback_candidate")
         ok = ok and not bq_info["stale"]  # stale 产出是事实, 但额度线本轮不可信要拉低接线 ok
     files = {"sessions-live.json": s_info, "quota-live.json": q_info,
              "orca-live.json": o_info, "cost-live.json": c_info,
@@ -246,25 +257,38 @@ def refresh():
             pass
     # 1) quota: 跑 quota.py -> 原子同步到 quota-live.json
     r = run_step("quota", [sys.executable, str(QUOTA_PY)])
-    if r["ok"] and QUOTA_SRC.exists():
-        atomic_copy(QUOTA_SRC, QUOTA_LIVE)
-        q = json.loads(QUOTA_LIVE.read_text())
-        r["fetched_at"] = q.get("fetched_at")
-        r["fetchedUpdated"] = bool(before_fetched and q.get("fetched_at") > before_fetched)
-        r["syncIdentical"] = sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
-        r["secretHits"] = secret_scan(QUOTA_LIVE)
-        r["providers"] = {x["provider"]: x["ok"] for x in q.get("providers", [])}
-        r["ok"] = r["syncIdentical"] and r["secretHits"] == 0
-    steps.append(r)
-    # 1b) bot_quota: 额度对照BOT席位, 不够/未注册自动替换下一个已核实有额度通道。
-    #     quota 步失败不跑: 不拿陈旧 quota.json 出新结论 (bot_quota 内另有
-    #     fetched_at 年龄闸门, 双保险, 单跑时也成立)。
     if r["ok"]:
-        steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")]))
-    else:
-        steps.append({"step": "bot_quota", "ok": True,
-                      "skipped": "quota 步失败, 跳过席位判定 (不拿陈旧数据出新结论)",
-                      "out": "", "err": ""})
+        try:
+            q = json.loads(QUOTA_SRC.read_text())
+            if not isinstance(q, dict) or not isinstance(q.get("providers"), list):
+                raise ValueError("invalid quota payload")
+            fetched = q.get("fetched_at")
+            r["fetched_at"] = fetched
+            r["fetchedUpdated"] = isinstance(fetched, str) and fetched != before_fetched
+            r["secretHits"] = secret_scan(QUOTA_SRC)
+            if not r["fetchedUpdated"] or r["secretHits"]:
+                raise ValueError("unchanged quota timestamp or secret scan failed")
+            # Reject future/old timestamps even if the source file just changed.
+            dt = datetime.fromisoformat(fetched).astimezone()
+            if not 0 <= (datetime.now(timezone.utc) - dt).total_seconds() <= 900:
+                raise ValueError("invalid quota timestamp")
+            atomic_copy(QUOTA_SRC, QUOTA_LIVE)
+            r["syncIdentical"] = sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
+            r["providers"] = {x["provider"]: x["ok"] for x in q["providers"]}
+            r["ok"] = r["syncIdentical"]
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+            r["ok"] = False
+            r["out"] = ""
+            r["err"] = "quota output invalid: " + type(exc).__name__
+    steps.append(r)
+    # Always invalidate the old live decision on refresh failure. Keep the
+    # private source file unchanged; consumers must not act on stale readings.
+    if not r["ok"]:
+        atomic_write_json(QUOTA_LIVE, {"fetched_at": None, "providers": [],
+                                      "pending": {}, "refreshFailed": True})
+    # Read only the synchronized live output, including explicit failure.
+    steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")],
+                          env={**os.environ, "QUOTA_SRC": str(QUOTA_LIVE)}))
     # 2) collector: 常驻在跑且新鲜只验; 否则补跑一次
     pid = daemon_pid()
     age = time.time() - SESSIONS.stat().st_mtime if SESSIONS.exists() else None

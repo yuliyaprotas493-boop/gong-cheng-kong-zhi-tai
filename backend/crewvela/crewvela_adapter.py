@@ -118,7 +118,8 @@ def ask(member, message, kind="ask", extra=None):
     rid = datetime.now(CST).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     rec = {"id": rid, "ts": datetime.now(CST).isoformat(timespec="seconds"), "kind": kind,
            "member": member, "member_zh": zh, "funding": funding, "message": message,
-           "ok": False, "reply": "", "exit": None, "duration_s": None, "error": ""}
+           "ok": False, "reply": "", "exit": None, "duration_s": None, "error": "",
+           "dispatchStarted": False}
     if extra:
         rec.update(extra)
     if member == "claude-code":
@@ -139,6 +140,7 @@ def ask(member, message, kind="ask", extra=None):
         env = envfn(env)
     t0 = time.time()
     try:
+        rec["dispatchStarted"] = True
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=SANDBOX, env=env, stdin=subprocess.DEVNULL)
         rec["exit"] = p.returncode
         rec["reply"] = extract(member, p.stdout)
@@ -146,6 +148,9 @@ def ask(member, message, kind="ask", extra=None):
         rec["ok"] = p.returncode == 0 and bool(rec["reply"]) and not rec["reply"].startswith("[error]")
         if not rec["ok"] and not rec["error"]:
             rec["error"] = (rec["stderr_tail"] or rec["reply"] or "空回复")[-300:]
+    except FileNotFoundError as e:
+        rec["dispatchStarted"] = False
+        rec["error"] = "CLI or working directory missing"
     except subprocess.TimeoutExpired as e:
         rec["error"] = f"超时 {timeout}s"
         raw = e.stdout or ""
