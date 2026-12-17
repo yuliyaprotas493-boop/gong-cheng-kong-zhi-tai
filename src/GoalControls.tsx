@@ -27,8 +27,8 @@ type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;bran
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
-  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean}[]
-  inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
+  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
+  inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
 type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
@@ -104,6 +104,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [reviewArtifact,setReviewArtifact]=useState<ManualReviewArtifact>()
   const [reviewerChoice,setReviewerChoice]=useState<Record<string,string>>({})
   const [reviewEvidence,setReviewEvidence]=useState<Record<string,string>>({})
+  const [handoffSeat,setHandoffSeat]=useState<Record<string,string>>({})
+  const [handoffEvidence,setHandoffEvidence]=useState<Record<string,string>>({})
   const [worktrees,setWorktrees]=useState<Record<string,Worktree>>({})
   const key=useRef("")
   const pending=useRef(false)
@@ -130,7 +132,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -209,6 +211,24 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         say("返工已重新排队，原拒绝输出与审查依据已保留；模型不会自动调用。需要时请单独选择“推进一轮”。")
       }catch(e){
         try{await refresh("进度")}catch{/* Preserve the original request error; manual refresh remains available. */}
+        throw e
+      }
+    })
+  }
+  function handoffStep(step:Detail["steps"][number]){
+    const current=detail,targetSeat=handoffSeat[step.key]||"",evidence=handoffEvidence[step.key]||""
+    if(!current||step.handoffEligible!==true||step.handoffTaskRevision==null){fail("此步骤已不符合转交条件，请刷新进度核对。");return}
+    if(!targetSeat||!step.handoffSeats.some(seat=>seat.id===targetSeat)){fail("请选择服务端提供的负责人席位。");return}
+    if(!evidence.trim()||new TextEncoder().encode(evidence).length>16384){fail("转交审计依据不能为空，且不得超过 16 KiB UTF-8。");return}
+    run(async()=>{
+      try{
+        await api("handoff_step",{step:step.key,targetSeat,planRevision:current.planRevision,taskRevision:step.handoffTaskRevision,expectedSnapshot:current.handoffSnapshot,evidence})
+        setHandoffSeat(value=>({...value,[step.key]:""}));setHandoffEvidence(value=>({...value,[step.key]:""}))
+        await refresh("进度")
+        say(`已提交「${step.label}」的负责人转交，状态已刷新。`)
+      }catch(e){
+        try{await refresh("进度")}catch{/* Preserve a manual refresh path if current detail cannot reload. */}
+        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。"){fail("步骤状态或授权可能已变化；未自动重试。已尝试刷新，请核对最新进度后再决定是否操作。");return}
         throw e
       }
     })
@@ -489,6 +509,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
           {s.manualRepairPending&&<p role="status">返工已排队，但不会派发；需由负责人点击“推进一轮”后才会启动。</p>}
+          {s.handoffEligible===true&&<section className="gc-manual-review" aria-label={`步骤负责人转交：${s.label}`}>
+            <h4>转交负责人</h4><p>仅更改此步骤的负责人，不会推进步骤或派发工作。</p>
+            {!s.handoffSeats.length?<p role="status">当前没有可转交的负责人席位，请刷新进度核对。</p>:<>
+              <label>新负责人席位<select aria-label={`选择${s.label}的新负责人席位`} value={handoffSeat[s.key]||""} onChange={e=>setHandoffSeat(current=>({...current,[s.key]:e.target.value}))}>
+                <option value="">请选择负责人席位</option>{s.handoffSeats.map(seat=><option key={seat.id} value={seat.id}>{seat.label}</option>)}
+              </select></label>
+              <label>转交审计依据（必填，最多 16 KiB UTF-8）<textarea aria-label={`${s.label}转交审计依据`} required value={handoffEvidence[s.key]||""} onChange={e=>{const next=e.target.value;if(new TextEncoder().encode(next).length<=16384)setHandoffEvidence(current=>({...current,[s.key]:next}))}} placeholder="说明转交原因与依据"/></label>
+              <p>{new TextEncoder().encode(handoffEvidence[s.key]||"").length.toLocaleString("zh-CN")} / 16,384 字节</p>
+              <button type="button" disabled={!handoffSeat[s.key]||!handoffEvidence[s.key]?.trim()} onClick={()=>handoffStep(s)}>提交负责人转交</button>
+            </>}
+          </section>}
           {s.reviewPending&&<section className="gc-manual-review" aria-label={`待独立审查：${s.label}`}>
             <h4>待人工独立审查</h4><p>仅在你请求时读取绑定当前版本的待审输出；记录回执不会派发或推进后续工作。</p>
             <button type="button" onClick={()=>reviewArtifactFor(s)}>查看待审输出</button>

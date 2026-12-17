@@ -31,7 +31,8 @@
     "test:orca-artifact-preview-ui": "node --test scripts/test-orca-artifact-preview-ui.mjs",
     "test:orca-proposal-source-ui": "node --test scripts/test-orca-proposal-source-ui.mjs",
     "test:orca-manual-review-ui": "node --test scripts/test-orca-manual-review-ui.mjs",
-    "test:orca-multi-delivery-ui": "node --test scripts/test-orca-multi-delivery-ui.mjs"
+    "test:orca-multi-delivery-ui": "node --test scripts/test-orca-multi-delivery-ui.mjs",
+    "test:orca-step-handoff-ui": "node --test scripts/test-orca-step-handoff-ui.mjs"
   },
   "type": "module",
   "version": "1.0.0"
