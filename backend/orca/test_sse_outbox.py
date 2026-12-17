@@ -61,7 +61,7 @@ class SSEClient:
                 with self._lock:
                     self.comments.append(line)
             elif line.startswith("id:"):
-                ev["id"] = int(line[3:].strip())
+                ev["id"] = int(line[3:].strip()) if line[3:].strip() else ""
             elif line.startswith("event:"):
                 ev["event"] = line[6:].strip()
             elif line.startswith("data:"):
@@ -132,7 +132,7 @@ class TestSSE(unittest.TestCase):
             got = c.wait_for(lambda e, ch=ch: e["event"] == "STATE_SNAPSHOT"
                              and e["data"]["channel"] == ch)
             self.assertEqual(got[0]["data"]["data"]["snapshot"]["value"], 0)
-            self.assertIsNotNone(got[0]["id"])  # 带 id/seq
+            self.assertIsNone(got[0]["id"])  # cursor is committed after the bundle
         # heartbeat 注释行（0.2s 间隔，1.5s 内必到）
         deadline = time.time() + 1.5
         while time.time() < deadline and not c.comments:
@@ -206,8 +206,34 @@ class TestSSE(unittest.TestCase):
         c = self.connect(path="/events?channels=quota")
         c.wait_for(lambda e: e["event"] == "STATE_SNAPSHOT")
         time.sleep(0.2)
-        chans = {e["data"]["channel"] for e in c.snapshot_events()}
+        chans = {e["data"]["channel"] for e in c.snapshot_events() if e["event"] == "STATE_SNAPSHOT"}
         self.assertEqual(chans, {"quota"})
+
+    def test_incomplete_bundle_clears_resume_cursor(self):
+        c = self.connect(last_event_id=1)
+        c.wait_for(lambda e: e["event"] == "CUSTOM" and e["data"]["data"]["name"] == "resync_complete")
+        events = c.snapshot_events()
+        self.assertEqual(events[0]["id"], "")
+        snapshots = [e for e in events if e["event"] == "STATE_SNAPSHOT"]
+        self.assertEqual({e["data"]["channel"] for e in snapshots}, set(CHANNELS))
+        self.assertTrue(all(e["id"] is None for e in snapshots))
+        self.assertIsInstance(events[-1]["id"], int)
+        # Browser reconnects without Last-Event-ID after receiving any partial bundle.
+        reconnect = self.connect()
+        reconnect.wait_for(lambda e: e["event"] == "CUSTOM" and e["data"]["data"]["name"] == "resync_complete")
+        self.assertEqual({e["data"]["channel"] for e in reconnect.snapshot_events()
+                          if e["event"] == "STATE_SNAPSHOT"}, set(CHANNELS))
+
+    def test_deleted_file_invalidates_state_and_recreated_file_recovers(self):
+        c = self.connect()
+        c.wait_for(lambda e: e["event"] == "CUSTOM" and e["data"]["data"]["name"] == "resync_complete")
+        os.unlink(self.paths["quota"])
+        ev = c.wait_for(lambda e: e["event"] == "STATE_DELTA" and e["data"]["channel"] == "quota")[0]
+        self.assertIsNone(apply_json_patch({"value": 0}, ev["data"]["data"]["delta"]))
+        self.assertIsNone(self.srv.store.snapshot("quota"))
+        write_json(self.paths["quota"], {"value": 0})
+        c.wait_for(lambda e: e["event"] == "STATE_SNAPSHOT" and e["data"]["channel"] == "quota"
+                   and e["data"]["data"]["snapshot"] == {"value": 0})
 
     def test_json_patch_diff_unit(self):
         old = {"a": [1, 2, 3], "b": {"x": 1}, "gone": True}
