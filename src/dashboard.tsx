@@ -1,6 +1,6 @@
 // 各工作空间数据仪表盘（2026-12-15 绽令）：大环图 + 分类卡片，像存储空间图。
 // 数据来自 backend/collector/dashboard.py 真采集快照（/proc、statvfs、
-// workspace 文件大小），api 层读不到 live 时回内置真快照并标采集时间。
+// workspace 文件大小），api 层读不到 live 时回内置示例快照并标采集时间。
 // 清除只发令不冒充已清：空间版不能删文件，指令落账由统筹跑
 // dashboard.py --clean-list 核对后 --clean --yes 执行；隐私/重要类无按钮。
 import { useState } from "react";

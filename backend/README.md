@@ -24,6 +24,27 @@
 `*-live.json`、队列、日志默认落 `backend/data/`，`CONSOLE_DATA_DIR` 可改。
 后端原子写（`.tmp` + `os.replace`），前端读不到半截文件。
 
+卫生守则（机械兜底在根 `.gitignore`）：`backend/data/` 下的运行产物
+（sessions-live、quota-live、bot-quota-live、quota-hit-live、usage-limit-hits.jsonl、
+handoff/、decisions/…）含真实会话标题、本机路径与账号额度，属个人数据，
+**永不提交进公开仓**；样例形状看 `backend/examples/*.example.json`。
+`backend/hud/quota.json`（真实额度读数）同样不入仓。
+
+### 页面同源发布（额度台账/仪表盘怎么读到真数据）
+前端 `src/api.ts` 同源 fetch `/bot-quota-live.json`、`/dashboard-live.json`、
+`/sansheng-live.json`、`/realtime-search-live.json`。跑通后端后用
+`backend/hud/publish_web.py` 把数据目录产物拷到同源根：
+
+```bash
+python3 backend/hud/publish_web.py            # -> public/（vite dev 直接生效）
+npm run build && python3 backend/hud/publish_web.py --out dist   # 部署接线
+python3 backend/hud/publish_web.py --check    # 巡检缺哪些（watchdog 可用）
+```
+
+public/ 下的拷贝被 .gitignore 挡住。费用页圆环读的 snap.quota 字段目前由宿主
+saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换——通道台账
+一律以 bot-quota-live.json（`bot-quota/v2`）为准，读不到明标未接通。
+
 ## 目录与怎么跑
 
 ### collector/ 会话与审批收集
@@ -43,7 +64,13 @@
 - `test_realtime_search.py`：读账本、状态分类、事件尾部、陈旧 pid 等 7 项单元测试。
 
 ### hud/ 额度与消息
-- `quota.py`：经连接器代理只读各厂家额度 → `hud/quota.json`。
+- `quota.py`：经连接器代理只读各厂家额度 → `hud/quota.json`（真实读数，不入仓）。
+- `bots_map.py` + `bot_quota.py`：通道类型台账（11 条通道，类型/真测状态/操作入口）
+  与 BOT 席位额度对照 → `bot-quota-live.json`（`bot-quota/v2`）。额度 stale（>900s）
+  不出本轮结论；无额度/未注册与低额度同走换绑建议分支。
+- `publish_web.py [--out DIR] [--check]`：把数据目录白名单产物发布到页面同源根
+  （dev 用 public/，部署用 dist/），见「页面同源发布」。
+- `test_channel_ledger.py`：台账 12 项单测（沙箱 `CONSOLE_DATA_DIR`）。
 - `agent_mcp.py`：stdio JSON-RPC MCP，`send_message/list_messages/reply_message`，
   投递落同目录 `messages.jsonl`。
 
@@ -62,7 +89,8 @@
   收起不删数据。策略在数据目录 `context-policy.json`（首次自动生成，示例见
   `examples/context-policy.example.json`）；批准决定写 `context-approvals.json`：
   `[{"id":"...","decision":"approve|skip","at":"..."}]`。
-  Claude 压缩命令 `CLAUDE_COMPACT_CMD`（默认 `claude`），单次硬顶与单日上限在 policy。
+  Claude 压缩经包装脚本执行：`CLAUDE_WRAP_SH`（默认 `~/.claude-wrap.sh`，谁接谁配），
+  单次硬顶与单日上限在 policy。
 - `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` → `cost-live.json`。
 
 ### channels/ 频道任务树与待我定（新件）

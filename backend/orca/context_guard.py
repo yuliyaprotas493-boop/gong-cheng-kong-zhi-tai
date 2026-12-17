@@ -24,8 +24,9 @@
   闲置>archiveIdleHours -> archived (只在控制台收起, 不删数据)
   费用超自动额度 / 不支持自动 / 压缩失败 -> approvals 出卡, 统筹/用户批
   批准决定读 context-approvals.json: [{id, decision: approve|skip, at}]
-钱的规矩: Claude 走 ~/.claude-ys666.sh 包装, 单次 --max-budget-usd 硬顶,
-  当日累计 (本文件账本) 不超 policy.claudeDailyCapUsd (默认 $3);
+钱的规矩: Claude 压缩经本地包装脚本执行 (环境变量 CLAUDE_WRAP_SH,
+  默认 ~/.claude-wrap.sh, 谁接谁配), 单次 --max-budget-usd 硬顶,
+  当日累计 (本文件账本) 不超 policy.claudeDailyCapUsd (默认值可改);
   估算超 claudeAutoMaxUsd 的不自动压, 出审批卡。
 落盘: context-live.json (控制台契约) + context-log.jsonl (留痕)
       + context-state.json (冷却/归档/费用账本) + context-policy.json
@@ -63,9 +64,10 @@ DEFAULT_POLICY = {
     "thresholdPct": 80,
     "archiveIdleHours": 72,
     # 费用闸 (Claude 中转): 自动压单次估算上限 / 硬顶 / 单日上限 / 估算单价(保守)
+    # 以下金额为占位示例, 不是任何人的真实预算; 按自己的账在 context-policy.json 改
     "claudeAutoMaxUsd": 0.5,
     "claudeHardCapUsd": 1.0,
-    "claudeDailyCapUsd": 3.0,
+    "claudeDailyCapUsd": 20.0,
     "claudeEstUsdPerMTok": 4.5,
     "compactCooldownHours": 6,
     "maxAutoPerCycle": 3,
@@ -901,7 +903,8 @@ def compact_claude(sid, cwd, pol, state):
                 "detail": f"单日上限拦截: 今日已花${spend}+估算${est}>${pol['claudeDailyCapUsd']}",
                 "verifiedBy": "budget-gate"}
     cap = str(pol["claudeHardCapUsd"])
-    r = run_cmd([str(HOME / ".claude-ys666.sh"), "--resume", sid, "-p", "/compact",
+    wrap = os.environ.get("CLAUDE_WRAP_SH", str(HOME / ".claude-wrap.sh"))
+    r = run_cmd([wrap, "--resume", sid, "-p", "/compact",
                  "--output-format", "json", "--max-budget-usd", cap], 900, cwd)
     cost, result_text = None, ""
     for line in r["out"].splitlines():
