@@ -1,0 +1,219 @@
+"""Loopback-only owner console. No public listener or anonymous control API."""
+import argparse
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import secrets
+import sys
+from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mobile_goal as mobile
+import goal_planner
+import resource_config
+import goal_intake
+
+mr = mobile.runner.mr
+
+
+def plan_view(result):
+    contract = result.get("contract", {})
+    return dict(state=result["state"], digest=result.get("proposalDigest"),
+                revision=result.get("planRevision"), title=contract.get("objective"),
+                steps=[dict(label=mr.org.SEATS[s["seat"]][0], text=s["instruction"],
+                            dependencies=len(s["dependsOn"])) for s in contract.get("steps", [])])
+
+
+def dispatch(path, policy, body, repository=None):
+    cfg = mobile.wake.read_config(path)
+    db, data = cfg["db"], Path(cfg["dataDir"])
+    action = body["action"]
+    if action == "list":
+        store = mobile.ChannelTasks(db)
+        goals = []
+        for row in cfg["goals"]:
+            try:
+                root = store.get_task(row["id"])
+                if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+                    raise ValueError
+                goals.append(dict(id=row["id"], title=root["goalContract"]["contract"]["objective"]))
+            except Exception:
+                goals.append(dict(id=row["id"], title="登记已变化，请核对", disabled=True))
+        intake = None
+        if policy:
+            p = json.loads(policy.read_text())
+            if p["config"] != str(path) or p["source"] != "mobile":
+                raise ValueError
+            intake = dict(slots=p.get("mobileFiles"), objective=p["authorization"]["objective"],
+                          bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
+                          subscription=p["authorization"].get("allowSubscription", False))
+        return dict(goals=goals, intake=intake)
+    if action in ("capacity", "promote", "workspace"):
+        _, registry, _, revision = resource_config.snapshot(data, mr)
+        if revision != body["revision"]:
+            raise ValueError("resource snapshot changed")
+        if action == "capacity":
+            pool = dict(registry["agentPool"], maxConcurrent=body["limit"])
+            resource_config.change(data,mr,revision,agent_pool=pool)
+        elif action == "promote":
+            seat = body["seat"]
+            bindings = list(registry["seats"][seat]["bindings"])
+            bindings.insert(0,bindings.pop(body["index"]))
+            resource_config.change(data,mr,revision,seat=seat,bindings=bindings)
+        else:
+            import bot_continuity
+            bot_continuity.workspace(data,body["seat"])
+        return {"saved": True}
+    if action == "proposals":
+        store = mobile.ChannelTasks(db)
+        items = []
+        for rid, record in store._data.get("goalPlanning", {}).items():
+            if (record["scope"] != goal_planner.tt.scope_of(data)
+                    or goal_planner.existing_goal(store, rid)
+                    or not goal_planner.current(store, record)
+                    or record["envelope"]["expiresAt"] <= mobile.time.time()):
+                continue
+            proposal = goal_planner.proposal(data,record)
+            if proposal["state"] == "proposal_ready":
+                contract = proposal["contract"]
+                items.append(dict(**plan_view(proposal),request=rid,subscription=contract.get("allowSubscription",False),
+                                  limit=contract["maxDispatches"],bounds=contract["boundaries"],acceptance=contract["acceptance"]))
+        return {"items":items}
+    if action == "enroll":
+        if not any(p["request"]==body["request"] and p["digest"]==body["digest"]
+                   for p in dispatch(path,policy,{"action":"proposals"})["items"]):
+            raise ValueError("stale proposal")
+        return mobile.wake.activate_plan(path,body["request"],body["digest"],auto_review=False)
+    if action == "resources":
+        status = resource_config.status(data, mr)
+        for seat in status["seats"]:
+            seat["workspace"] = (data / "bot-workspaces" / seat["id"]).is_dir()
+        return status
+    if action in ("plan", "activate") and policy:
+        p = json.loads(policy.read_text())
+        if p["config"] != str(path) or p["source"] != "mobile":
+            raise ValueError
+        command = "plan" if action == "plan" else "activate " + body["digest"]
+        result = goal_intake.process(policy, command, body["text"])
+        return plan_view(result) if action == "plan" else result
+    row = next(r for r in cfg["goals"] if r["id"] == body["id"])
+    gid = row["id"]
+    def invoke(command):
+        return mobile.execute(path, gid, row["authorizationDigest"], command, owner=True)
+    if action == "command":
+        return invoke(body["command"])
+    sync = invoke("sync")
+    if action == "advance":
+        if sync["status"]["revision"] != body["revision"] or sync["planRevision"] != body["plan"]:
+            raise ValueError("stale goal")
+        report = mobile.wake.advance_goal(cfg,row,config_path=path)
+        return {"states":[a["state"] for a in report.get("actions",[])]}
+    if action == "detail":
+        store = mobile.ChannelTasks(db)
+        root, goal, children = mobile.runner.load_goal(store, gid)
+        if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+            raise ValueError
+        contract = goal["contract"]
+        steps = []
+        for t in children:
+            execution = t.get("textExecution") or {}
+            steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
+                              text=t["instruction"], state=mobile.runner.step_state(store,t),
+                              repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
+                              delivery=bool(t.get("engineeringDelivery")), deps=[i+1 for i,other in enumerate(children) if other["id"] in t["goalStep"]["dependencyIds"]]))
+        return dict(**sync, steps=steps, title=contract["objective"], bounds=contract["boundaries"],
+                    acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
+                    replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),
+                    repository=repository, engineering="engineering" in row, subscription=contract.get("allowSubscription", False))
+    if action == "revision":
+        return plan_view(goal_planner.replan_status(db,data,gid))
+    if action == "revise" and "engineering" not in row:
+        def guard(*_):
+            return mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row)
+        return plan_view(goal_planner.replan(db,data,gid,body["reason"],automatic_guard=guard))
+    if action == "apply" and "engineering" not in row:
+        return goal_planner.apply_replan(db,data,gid,body["revision"],body["digest"])
+    if action == "pair":
+        import mobile_pair
+        return {"entry":mobile_pair.entry(str(path),gid,body["publicKey"],owner=body.get("owner") is True)}
+    if action == "draft" and repository and repository == body["repository"]:
+        import reviewed_git
+        result = reviewed_git.export(path,gid,body["delivery"],repository=repository,expected_commit=body["commit"])
+        return {"url":result["draft"]}
+    if action == "bundle":
+        import reviewed_git
+        result = reviewed_git.export(path,gid,body["delivery"])
+        return {"commit": result["commit"], "base": result["base"]}
+    raise ValueError("unsupported action")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data, mime="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        name = urlsplit(self.path).path
+        root = self.server.dist
+        file = (root / ("index.html" if name == "/" else name.lstrip("/"))).resolve()
+        if (not file.is_file() or not (file == root/"index.html" or file.is_relative_to(root/"assets"))):
+            return self.reply(404,b"{}")
+        self.reply(200,file.read_bytes(),mimetypes.guess_type(file)[0] or "application/octet-stream")
+
+    def do_POST(self):
+        host = self.headers.get("Host","")
+        if (self.path != "/api/goal-control" or host.split(":")[0] not in ("localhost","127.0.0.1")
+                or self.headers.get("Origin") != "http://" + host
+                or self.headers.get_content_type() != "application/json"
+                or not hmac.compare_digest(self.headers.get("Authorization","").encode(), self.server.auth)):
+            return self.reply(403,b"{}")
+        try:
+            n = int(self.headers["Content-Length"])
+            if not 0 < n <= 300000:
+                raise ValueError
+            self.connection.settimeout(12)
+            result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)), self.server.repository)
+            payload = json.dumps(result, ensure_ascii=False).encode()
+        except Exception:
+            return self.reply(409,b'{"error":"refresh_required"}')
+        self.reply(200,payload)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--intake",type=Path)
+    parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
+    parser.add_argument("--port",type=int,default=8741)
+    args = parser.parse_args()
+    cfg = mobile.wake.read_config(args.config)
+    key = Path(cfg["dataDir"]) / ".goal-web-key"
+    if not key.exists():
+        with os.fdopen(os.open(key,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:
+            f.write(secrets.token_urlsafe(32))
+    if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077 or len(key.read_text().strip()) < 40:
+        raise ValueError("private owner key required")
+    with ThreadingHTTPServer(("127.0.0.1",args.port),Handler) as server:
+        server.auth = ("Bearer "+key.read_text().strip()).encode()
+        server.repository = args.repository
+        server.config = args.config.resolve()
+        server.policy = args.intake.resolve() if args.intake else None
+        server.dist = Path(__file__).resolve().parents[2]/"dist"
+        print(f"http://127.0.0.1:{server.server_port}  控制密钥文件 {key}",flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
