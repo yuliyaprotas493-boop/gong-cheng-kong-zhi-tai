@@ -357,6 +357,35 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             import bot_continuity
             bot_continuity.workspace(data,body["seat"])
         return {"saved": True}
+    if action == "proposal_source":
+        if set(body) != {"action", "request"}:
+            raise ValueError("invalid proposal source request")
+        request_id = body["request"]
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
+            raise ValueError("invalid proposal request id")
+        store = mobile.ChannelTasks(db)
+        record = store._data.get("goalPlanning", {}).get(request_id)
+        now = mobile.time.time()
+        if (not isinstance(record, dict)
+                or record.get("scope") != goal_planner.tt.scope_of(data)
+                or goal_planner.existing_goal(store, request_id)
+                or not goal_planner.current(store, record)
+                or not isinstance(record.get("envelope"), dict)
+                or type(record["envelope"].get("expiresAt")) not in (int, float)
+                or record["envelope"]["expiresAt"] <= now):
+            raise ValueError("proposal source is unavailable")
+        if goal_planner.proposal(data, record).get("state") != "proposal_ready":
+            raise ValueError("proposal source is unavailable")
+        original = record["envelope"].get("originalInput")
+        if not isinstance(original, str):
+            raise ValueError("proposal source is unavailable")
+        try:
+            raw = original.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("proposal source is not valid Unicode") from exc
+        limit = 16384
+        return {"text": raw[:limit].decode("utf-8", "ignore"),
+                "bytes": len(raw), "truncated": len(raw) > limit}
     if action == "proposals":
         store = mobile.ChannelTasks(db)
         items = []
