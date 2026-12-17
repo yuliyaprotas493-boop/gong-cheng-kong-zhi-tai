@@ -45,6 +45,7 @@ class OwnerApi(unittest.TestCase):
         check_status_query = {"id":self.id,"action":"check_run_queue_status"}
         review_status_query = {"id":self.id,"action":"review_queue_status"}
         linear_status_query = {"id":self.id,"action":"linear_issue_queue_status"}
+        inbox_query = {"action":"intake_inbox"}
         self.assertEqual(request(status_query,auth="")[0],403)
         self.assertEqual(request(status_query),(200,{"enabled":False}))
         self.assertEqual(request(check_status_query,auth="")[0],403)
@@ -53,10 +54,12 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(request(review_status_query),(200,{"enabled":False}))
         self.assertEqual(request(linear_status_query,auth="")[0],403)
         self.assertEqual(request(linear_status_query),(200,{"enabled":False}))
+        self.assertEqual(request(inbox_query),(200,{"enabled":False,"items":[],"limit":100}))
         server.github_issue_policy = object()
         server.github_issue_queue = web.github_issue_queue.initialize(self.root/"api-queue")
         self.assertEqual(request(status_query),(200,{"enabled":True,"counts":{
             "pending":0,"processing":0,"processed":0,"failed":0}}))
+        self.assertEqual(request(inbox_query),(200,{"enabled":True,"items":[],"limit":100}))
         server.github_check_run_policy = object()
         server.github_check_run_queue = web.github_issue_queue.initialize(self.root/"check-api-queue")
         self.assertEqual(request(check_status_query),(200,{"enabled":True,"counts":{
@@ -73,6 +76,27 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(request(action)[0],409)
         self.assertEqual(request(dict(action,command="shell"))[0],409)
         self.assertEqual(request(dict(query,id="other"))[0],409)
+
+    def test_intake_inbox_merges_all_configured_queues_with_fixed_limit(self):
+        paths = [self.root / name for name in ("issues", "checks", "reviews", "linear")]
+        queues = ("github_issues", "github_check_runs", "github_pr_feedback", "linear_issues")
+        sources = ("github", "github", "github", "linear")
+        def recent(path, queue_name, source):
+            index = queues.index(queue_name)
+            self.assertEqual(source, sources[index])
+            return [dict(id=f"{index}-{n}", queue=queue_name, source=source, status="processed",
+                         kind="issue", title="safe title", reference="#1", receivedAt=float(n))
+                    for n in range(120)]
+        with patch.object(web.github_issue_queue, "recent", side_effect=recent) as read_queue:
+            result = web.dispatch(self.file, None, {"action":"intake_inbox"},
+                                  github_issue_queue_path=paths[0], github_check_run_queue_path=paths[1],
+                                  github_review_queue_path=paths[2], linear_issue_queue_path=paths[3])
+        self.assertEqual(read_queue.call_count, 4)
+        self.assertEqual(result["enabled"], True)
+        self.assertEqual(result["limit"], 100)
+        self.assertEqual(len(result["items"]), 100)
+        self.assertEqual({item["queue"] for item in result["items"]}, set(queues))
+        self.assertEqual(result["items"][0]["receivedAt"], 119.0)
 
     def test_resource_version(self):
         def run(action,**kw):
@@ -294,6 +318,14 @@ class Plans(unittest.TestCase):
         self.assertEqual(queue_status,{"enabled":True,"counts":{
             "pending":0,"processing":0,"processed":1,"failed":0}})
         self.assertNotIn(issue["body"],json.dumps(queue_status))
+        inbox=web.dispatch(config,None,{"action":"intake_inbox"},
+                           github_issue_queue_path=server.github_issue_queue)
+        self.assertEqual(inbox["enabled"],True)
+        self.assertEqual(len(inbox["items"]),1)
+        self.assertEqual(inbox["items"][0]["queue"],"github_issues")
+        self.assertEqual(inbox["items"][0]["title"],issue["title"])
+        self.assertNotIn(issue["body"],json.dumps(inbox))
+        self.assertNotIn(signature,json.dumps(inbox))
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["source"],"GitHub issue #12")
@@ -547,6 +579,14 @@ class Plans(unittest.TestCase):
         self.assertEqual(queue_status,{"enabled":True,"counts":{
             "pending":0,"processing":0,"processed":4,"failed":0}})
         self.assertNotIn(event["data"]["description"],json.dumps(queue_status))
+        inbox=web.dispatch(config,None,{"action":"intake_inbox"},linear_issue_queue_path=queue_path)
+        self.assertEqual(inbox["enabled"],True)
+        self.assertTrue(any(item["kind"]=="linear_issue" and item["title"]=="Fix reports"
+                            for item in inbox["items"]))
+        self.assertTrue(any(item["kind"]=="linear_issue_comment" and item["title"]=="Issue comment"
+                            for item in inbox["items"]))
+        self.assertNotIn(event["data"]["description"],json.dumps(inbox))
+        self.assertNotIn(comment_body,json.dumps(inbox))
         receipts=[path.read_text() for path in (queue_path/"processed").glob("*.json")]
         self.assertTrue(all(event["data"]["description"] not in receipt and comment_body not in receipt
                             for receipt in receipts))

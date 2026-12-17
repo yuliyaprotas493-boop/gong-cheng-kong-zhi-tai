@@ -13,6 +13,8 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
+type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null}
+type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
 type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
@@ -78,6 +80,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [linearIssueQueue,setLinearIssueQueue]=useState<LinearIssueQueueStatus>()
   const [linearIssueQueueError,setLinearIssueQueueError]=useState("")
   const [linearIssueQueueLoading,setLinearIssueQueueLoading]=useState(false)
+  const [intakeInbox,setIntakeInbox]=useState<IntakeInbox>()
+  const [intakeInboxError,setIntakeInboxError]=useState("")
+  const [intakeInboxLoading,setIntakeInboxLoading]=useState(false)
   const [scheduleList,setScheduleList]=useState<ScheduleList>()
   const [scheduleError,setScheduleError]=useState("")
   const [schedulePrompt,setSchedulePrompt]=useState("")
@@ -111,7 +116,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -182,6 +187,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     }catch(e){if(isCurrent())setLinearIssueQueueError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
     finally{if(isCurrent())setLinearIssueQueueLoading(false)}
   }
+  async function refreshIntakeInbox(isCurrent:()=>boolean=()=>true){
+    setIntakeInboxLoading(true);setIntakeInboxError("")
+    try{
+      const inbox:IntakeInbox=await api("intake_inbox",{id:undefined})
+      if(isCurrent())setIntakeInbox(inbox)
+    }catch(e){if(isCurrent())setIntakeInboxError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+    finally{if(isCurrent())setIntakeInboxLoading(false)}
+  }
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
@@ -204,6 +217,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     void refreshCheckRunQueue(()=>active)
     void refreshReviewQueue(()=>active)
     void refreshLinearIssueQueue(()=>active)
+    void refreshIntakeInbox(()=>active)
     void refreshSchedules()
     return ()=>{active=false}
   },[view,index])
@@ -465,6 +479,26 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
         </section><p>近期成功不保证持续在线。固定席位负责交付，临时执行者不计入保底。</p></>}
       {view==="新目标"&&<>
+        <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
+          <div className="gc-row"><h3 id="gc-intake-inbox-title">外部工单收件箱 · {intakeInbox?.items.length??"读取中"}</h3>
+            <button type="button" onClick={()=>void refreshIntakeInbox()} disabled={intakeInboxLoading} aria-label="刷新外部工单收件箱">{intakeInboxLoading?"正在刷新…":"刷新"}</button></div>
+          <p>汇总本机 GitHub Issue、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，不返回 webhook 正文或签名。队列处理只生成待审提案，不自动启用或派工。</p>
+          {intakeInboxError&&<p role="alert">{intakeInboxError}</p>}
+          {!intakeInboxError&&intakeInboxLoading&&!intakeInbox&&<p role="status">正在读取外部工单…</p>}
+          {intakeInbox?.enabled===false&&<p>本机尚未启用外部工单队列。</p>}
+          {intakeInbox?.enabled===true&&intakeInbox.items.length===0&&<p>当前没有可安全摘要化的外部队列记录。</p>}
+          {intakeInbox?.enabled===true&&intakeInbox.items.length>0&&<ol aria-label="最近外部工单">
+            {intakeInbox.items.map(item=>{
+              const date=item.receivedAt===null?undefined:new Date(item.receivedAt*1000)
+              const timestamp=date&&Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{hour12:false}):"时间未知"
+              const kind:Record<string,string>={issue:"GitHub Issue",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}
+              const status:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
+              return <li key={item.queue+":"+item.id}><strong>{item.source==="github"?"GitHub":"Linear"} · {kind[item.kind]||"外部事件"}{item.reference?" · "+item.reference:""}</strong>
+                <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small></li>
+            })}
+          </ol>}
+          {intakeInbox?.enabled===true&&intakeInbox.items.length>=intakeInbox.limit&&<p role="note">仅显示最近 {intakeInbox.limit} 条；可查看下方各队列的完整状态计数。</p>}
+        </section>
         <section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">
           <div className="gc-row"><h3 id="gc-issue-queue-title">GitHub Issue 队列</h3><button type="button" onClick={()=>void refreshIssueQueue()} disabled={issueQueueLoading} aria-label="刷新 GitHub Issue 队列状态">{issueQueueLoading?"正在刷新…":"刷新"}</button></div>
           <p>队列接收新建 Issue；普通 Issue 评论仅在策略显式启用并配置数字用户 ID allowlist 后接收，不接收 PR 评论。评论正文作为不可信候选输入，只生成待人工审核提案，不自动登记或派工。</p>

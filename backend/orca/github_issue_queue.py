@@ -2,6 +2,7 @@
 import base64
 import fcntl
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -17,6 +18,7 @@ from channel_tasks import BlockedError
 
 RETRY_DELAYS = (5, 30, 120, 600, 1800)
 MAX_PENDING = 100
+INBOX_MAX_ITEMS = 100
 
 
 class EventConflict(ValueError):
@@ -138,6 +140,122 @@ def _valid_pending_metadata(payload):
             and (type(next_attempt) is not float or math.isfinite(next_attempt))
             and (received_at is None or type(received_at) in (int, float) and received_at >= 0
                  and (type(received_at) is not float or math.isfinite(received_at))))
+
+
+def _display_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def _event_summary(source, raw, event_name, received_at):
+    try:
+        event = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind, title, reference = "", "", ""
+    if source == "github":
+        issue = event.get("issue") if isinstance(event.get("issue"), dict) else {}
+        pull = event.get("pull_request") if isinstance(event.get("pull_request"), dict) else {}
+        if event_name == "issues":
+            kind, title, reference = "issue", issue.get("title", ""), issue.get("number", "")
+        elif event_name == "issue_comment":
+            kind, title, reference = "issue_comment", issue.get("title", ""), issue.get("number", "")
+        elif event_name == "check_run":
+            check = event.get("check_run") if isinstance(event.get("check_run"), dict) else {}
+            output = check.get("output") if isinstance(check.get("output"), dict) else {}
+            kind, title, reference = "check_run", check.get("name") or output.get("title", ""), check.get("id", "")
+        elif event_name == "pull_request_review":
+            kind, title, reference = "pull_request_review", pull.get("title", ""), pull.get("number", "")
+        elif event_name == "pull_request_review_comment":
+            kind, title, reference = "pull_request_review_comment", pull.get("title", ""), pull.get("number", "")
+    elif source == "linear":
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if event.get("type") == "Issue":
+            kind = "linear_issue_update" if event.get("action") == "update" else "linear_issue"
+            title, reference = data.get("title", ""), data.get("identifier") or data.get("id", "")
+        elif event.get("type") == "Comment":
+            kind, title = "linear_issue_comment", "Issue comment"
+            reference = data.get("issueId") or data.get("id", "")
+    if not kind:
+        return None
+    if type(reference) is int and reference > 0:
+        reference = "#" + str(reference)
+    elif not isinstance(reference, str):
+        reference = ""
+    received = received_at if (type(received_at) in (int, float) and received_at >= 0
+                               and (type(received_at) is not float or math.isfinite(received_at))) else None
+    return {"kind": kind, "title": _display_text(title, 160),
+            "reference": _display_text(reference, 128), "receivedAt": received}
+
+
+def _valid_inbox_summary(value):
+    kinds = {"issue", "issue_comment", "check_run", "pull_request_review",
+             "pull_request_review_comment", "linear_issue", "linear_issue_update", "linear_issue_comment"}
+    if not isinstance(value, dict) or set(value) != {"kind", "title", "reference", "receivedAt"}:
+        return False
+    received = value["receivedAt"]
+    return (isinstance(value["kind"], str) and value["kind"] in kinds
+            and isinstance(value["title"], str) and len(value["title"]) <= 160
+            and isinstance(value["reference"], str) and len(value["reference"]) <= 128
+            and (received is None or type(received) in (int, float) and received >= 0
+                 and (type(received) is not float or math.isfinite(received))))
+
+
+def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS):
+    """Return bounded event metadata only; never expose webhook bodies or signatures."""
+    queues = {"github_issues", "github_check_runs", "github_pr_feedback", "linear_issues"}
+    expected_source = "linear" if queue == "linear_issues" else "github"
+    if queue not in queues or source != expected_source:
+        raise ValueError("invalid intake inbox source")
+    if type(limit) is not int or not 1 <= limit <= INBOX_MAX_ITEMS:
+        raise ValueError("invalid intake inbox limit")
+    root, dirs = _layout(path)
+    rows = {}
+
+    def candidates():
+        for state, folder in dirs.items():
+            for record_path in folder.glob("*.json"):
+                key = record_path.name[:-5]
+                if len(key) != 64 or any(char not in "0123456789abcdef" for char in key):
+                    raise ValueError("invalid queue record name")
+                try:
+                    modified = record_path.lstat().st_mtime_ns
+                except FileNotFoundError:
+                    continue
+                yield modified, state, key, record_path
+
+    with _lock(root, ".queue.lock"):
+        selected = heapq.nlargest(limit * 4, candidates(), key=lambda item: (item[0], item[1], item[2]))
+        for _, state, key, record_path in selected:
+            try:
+                payload = _read(record_path)
+            except FileNotFoundError:
+                continue
+            if state in ("pending", "processing"):
+                if not _valid_pending_metadata(payload):
+                    continue
+                raw = _decoded_body(payload)
+                summary = _event_summary(source, raw, payload.get("eventName"), payload.get("receivedAt"))
+            else:
+                if (not isinstance(payload, dict) or type(payload.get("version")) is not int
+                        or payload.get("version") != 1 or payload.get("status") != state
+                        or not _valid_digest(payload.get("digest"))):
+                    continue
+                summary = payload.get("inbox")
+                if not _valid_inbox_summary(summary):
+                    continue
+            if summary is None:
+                continue
+            item = dict(id=key, queue=queue, source=source, status=state, **summary)
+            previous = rows.get(key)
+            priority = {"pending": 0, "processing": 1, "failed": 2, "processed": 3}
+            if previous is None or priority[state] > priority[previous["status"]]:
+                rows[key] = item
+        result = sorted(rows.values(), key=lambda item: (item["receivedAt"] or 0, item["id"]), reverse=True)
+        return result[:limit]
 
 
 def _quarantine_pending(dirs, path, payload):
@@ -347,6 +465,7 @@ def process_one(path, policy, secret, *, process=None, now=None):
                     continue
                 active = dirs["processing"] / pending.name
                 os.replace(pending, active)
+                inbox_summary = None
                 try:
                     raw = base64.b64decode(payload["body"], validate=True)
                     digest = hashlib.sha256(raw).hexdigest()
@@ -356,6 +475,8 @@ def process_one(path, policy, secret, *, process=None, now=None):
                     if policy.get("source") == "linear" and (type(received_at) not in (int, float)
                             or received_at < 0 or type(received_at) is float and not math.isfinite(received_at)):
                         raise ValueError("Linear queue record has no valid receive time")
+                    inbox_summary = _event_summary(policy.get("source"), raw,
+                                                   payload.get("eventName"), received_at)
                     issue_event.verify(policy, raw, secret=secret, signature=payload["signature"],
                                        event_name=payload["eventName"], now=received_at)
                     runner = process or goal_intake.process
@@ -364,18 +485,24 @@ def process_one(path, policy, secret, *, process=None, now=None):
                                     event_received_at=received_at)
                     if result.get("state") != "proposal_ready":
                         raise RuntimeError("proposal is not ready")
-                    _atomic_json(dirs["processed"] / active.name,
-                                 {"version": 1, "digest": digest, "status": "processed"})
+                    receipt = {"version": 1, "digest": digest, "status": "processed"}
+                    if inbox_summary is not None:
+                        receipt["inbox"] = inbox_summary
+                    _atomic_json(dirs["processed"] / active.name, receipt)
                     active.unlink()
                 except (ValueError, KeyError, TypeError, BlockedError) as exc:
-                    _atomic_json(dirs["failed"] / active.name,
-                                 {"version": 1, "digest": payload.get("digest", ""), "status": "failed"})
+                    receipt = {"version": 1, "digest": payload.get("digest", ""), "status": "failed"}
+                    if inbox_summary is not None:
+                        receipt["inbox"] = inbox_summary
+                    _atomic_json(dirs["failed"] / active.name, receipt)
                     active.unlink()
                 except Exception:
                     attempts = payload["attempts"] + 1
                     if attempts > len(RETRY_DELAYS):
-                        _atomic_json(dirs["failed"] / active.name,
-                                     {"version": 1, "digest": payload["digest"], "status": "failed"})
+                        receipt = {"version": 1, "digest": payload["digest"], "status": "failed"}
+                        if inbox_summary is not None:
+                            receipt["inbox"] = inbox_summary
+                        _atomic_json(dirs["failed"] / active.name, receipt)
                         active.unlink()
                     else:
                         payload["attempts"] = attempts
