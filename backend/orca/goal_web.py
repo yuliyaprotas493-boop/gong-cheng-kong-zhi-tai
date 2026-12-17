@@ -31,6 +31,8 @@ def plan_view(result):
         source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
     elif reference.startswith("github-issue-"):
         source = "GitHub issue #" + reference.removeprefix("github-issue-")
+    elif reference.startswith("linear-issue-update-"):
+        source = "Linear issue update " + reference.removeprefix("linear-issue-update-")
     elif reference.startswith("linear-issue-"):
         source = "Linear issue " + reference.removeprefix("linear-issue-")
     elif reference.startswith("github-check-run-"):
@@ -127,10 +129,11 @@ def load_linear_issue_policy(path, config_path):
     policy = json.loads(path.read_text())
     required = {"version", "source", "eventKind", "acceptNewIssues", "organization",
                 "config", "channel", "authorization"}
-    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds"}
+    if (not isinstance(policy, dict) or not required <= set(policy) <= required | {"proposalTtlSeconds", "acceptIssueUpdates"}
             or type(policy["version"]) is not int or policy["version"] != 1
             or policy["source"] != "linear" or policy["eventKind"] != "issue"
             or policy["acceptNewIssues"] is not True or "eventObjectId" in policy or "deliveryCommit" in policy
+            or type(policy.get("acceptIssueUpdates", False)) is not bool
             or not isinstance(policy["organization"], str)
             or not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
                                 policy["organization"])
@@ -541,13 +544,17 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != n:
                 raise ValueError
             signature = self.headers.get("Linear-Signature", "")
-            from issue_event import verify
+            from issue_event import verify, linear_update_changes_content
             verified = verify(policy, raw, secret=self.server.linear_event_secret,
                               signature=signature, check_timestamp=False, allow_ignored=True)
             event = json.loads(verified)
             if self.headers.get("Linear-Event", "") != event.get("type"):
                 raise ValueError("Linear event header mismatch")
-            if event.get("type") != "Issue" or event.get("action") != "create":
+            is_create = event.get("type") == "Issue" and event.get("action") == "create"
+            is_update = (event.get("type") == "Issue" and event.get("action") == "update"
+                         and policy.get("acceptIssueUpdates") is True
+                         and linear_update_changes_content(event))
+            if not (is_create or is_update):
                 return self.reply(200, b'{"accepted":false,"ignored":true}')
         except Exception:
             return self.reply(403, b'{"error":"event_not_accepted"}')
@@ -619,7 +626,7 @@ def main():
     parser.add_argument("--github-issues",type=Path,help="private policy for signed issues.opened proposals")
     parser.add_argument("--github-check-runs",type=Path,help="private policy for failures on one reviewed delivery")
     parser.add_argument("--github-reviews",type=Path,help="private policy for reviews on one reviewed delivery")
-    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue creation proposals")
+    parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create and opt-in title/description update proposals")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()

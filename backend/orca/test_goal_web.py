@@ -400,13 +400,19 @@ class Plans(unittest.TestCase):
         authorization["expiresAt"]=now+3600
         policy=dict(version=1,source="linear",eventKind="issue",acceptNewIssues=True,
                     organization=organization,config=str(config.resolve()),channel="work",
-                    authorization=authorization,proposalTtlSeconds=900)
+                    authorization=authorization,proposalTtlSeconds=900,acceptIssueUpdates=True)
         policy_path=self.root/"linear-issues.json"
         policy_path.write_text(json.dumps(policy))
         policy_path.chmod(0o600)
         checked=web.load_linear_issue_policy(policy_path,config)
+        legacy_policy=dict(policy)
+        legacy_policy.pop("acceptIssueUpdates")
+        policy_path.write_text(json.dumps(legacy_policy))
+        self.assertFalse(web.load_linear_issue_policy(policy_path,config).get("acceptIssueUpdates",False))
+        policy_path.write_text(json.dumps(policy))
         for invalid in (dict(policy,version=True), dict(policy,organization="other"),
-                        dict(policy,eventObjectId="fixed"), dict(policy,acceptNewIssues=False)):
+                        dict(policy,eventObjectId="fixed"), dict(policy,acceptNewIssues=False),
+                        dict(policy,acceptIssueUpdates="yes")):
             policy_path.write_text(json.dumps(invalid))
             with self.assertRaises(ValueError):
                 web.load_linear_issue_policy(policy_path,config)
@@ -447,9 +453,22 @@ class Plans(unittest.TestCase):
         self.assertEqual(send(raw,signature),(200,{"accepted":True}))
         self.assertEqual(send(raw,"0"*64)[0],403)
         self.assertEqual(send(raw,signature,"Comment")[0],403)
-        update=dict(event,action="update")
+        comment=dict(organizationId=organization,type="Comment",action="create",
+                     webhookTimestamp=int(now*1000),data=dict(id="comment-1"))
+        comment_raw,comment_signature=signed(comment)
+        self.assertEqual(send(comment_raw,comment_signature,"Comment"),
+                         (200,{"accepted":False,"ignored":True}))
+        update=dict(event,action="update",webhookTimestamp=int((now+1)*1000),
+                    updatedFrom={"description":event["data"]["description"]},
+                    data=dict(event["data"],description="Make output easier to read."))
         update_raw,update_signature=signed(update)
+        server.linear_issue_policy=dict(checked,acceptIssueUpdates=False)
         self.assertEqual(send(update_raw,update_signature),(200,{"accepted":False,"ignored":True}))
+        server.linear_issue_policy=checked
+        metadata_update=dict(event,action="update",webhookTimestamp=int((now+1)*1000),
+                            updatedFrom={"stateId":None})
+        metadata_raw,metadata_signature=signed(metadata_update)
+        self.assertEqual(send(metadata_raw,metadata_signature),(200,{"accepted":False,"ignored":True}))
         wrong_org=dict(event,organizationId="other")
         wrong_raw,wrong_signature=signed(wrong_org)
         self.assertEqual(send(wrong_raw,wrong_signature)[0],403)
@@ -467,20 +486,46 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(self.clients),1)
         self.assertEqual(web.github_issue_queue.enqueue(queue_path,checked,raw,signature,secret,None,
                          now=now+61),"duplicate")
+        self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
+        self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
+
+        second_update=dict(update,action="update",webhookTimestamp=int((now+2)*1000),
+                           updatedFrom={"title":update["data"]["title"]},
+                           data=dict(update["data"],title="Improve report rendering"))
+        second_raw,second_signature=signed(second_update)
+        self.assertEqual(send(second_raw,second_signature),(200,{"accepted":True}))
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
+            self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now+61))
+            self.assertEqual(send(update_raw,update_signature),(200,{"accepted":True}))
+        self.assertEqual(len(self.clients),3)
         changed=dict(event,data=dict(event["data"],description="Changed after creation."))
         changed_raw,changed_signature=signed(changed)
         self.assertEqual(send(changed_raw,changed_signature)[0],409)
         queue_status=web.dispatch(config,None,{"action":"linear_issue_queue_status"},
                                   linear_issue_queue_path=queue_path)
         self.assertEqual(queue_status,{"enabled":True,"counts":{
-            "pending":0,"processing":0,"processed":1,"failed":0}})
+            "pending":0,"processing":0,"processed":3,"failed":0}})
         self.assertNotIn(event["data"]["description"],json.dumps(queue_status))
         receipt=next((queue_path/"processed").glob("*.json")).read_text()
         self.assertNotIn(event["data"]["description"],receipt)
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
-        self.assertEqual(len(items),1)
-        self.assertEqual(items[0]["source"],"Linear issue TEAM-17")
-        self.assertEqual(items[0]["title"],"Review Linear issue TEAM-17")
+        self.assertEqual(len(items),3)
+        self.assertIn("Linear issue TEAM-17",{item["source"] for item in items})
+        updates=[item for item in items if item["source"].startswith("Linear issue update TEAM-17-")]
+        self.assertEqual(len(updates),2)
+        self.assertTrue(all(item["title"]=="Review Linear issue update TEAM-17" for item in updates))
+        self.assertTrue(all("proposal_ready"==item["state"] for item in items))
+        prompts=[json.loads(params["prompt"][0]["text"]) for client in self.clients
+                 for method,params in client.calls if method=="session/prompt"]
+        update_inputs=[prompt["authorization"]["originalInput"] for prompt in prompts
+                       if "authorization" in prompt and "Linear issue update" in
+                       prompt["authorization"].get("originalInput", "")]
+        self.assertTrue(any("untrusted external data" in text
+                            and "Previous description:\nKeep output readable." in text
+                            and "Current description:\nMake output easier to read." in text
+                            for text in update_inputs))
+        self.assertTrue(any("Improve report rendering" in text for text in update_inputs))
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_github_check_run_webhook_is_delivery_bound_and_reviewable(self):

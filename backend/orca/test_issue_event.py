@@ -72,6 +72,46 @@ class SignedEvents(unittest.TestCase):
         self.assertEqual(issue_event.verify(policy, ignored_raw, secret=secret,
                          signature=ignored_signature, allow_ignored=True), ignored_raw.decode())
 
+    def test_linear_issue_updates_require_opt_in_and_content_changes(self):
+        now = 1_800_000_000.0
+        policy = dict(source="linear", organization="dc844923-f9a4-40a3-825c-dea7747e57d6",
+                      eventKind="issue", acceptNewIssues=True)
+        event = dict(organizationId=policy["organization"], type="Issue", action="update",
+                     webhookTimestamp=int(now * 1000),
+                     updatedFrom=dict(title="Fix reports", description="Old description"),
+                     data=dict(id="2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9", identifier="TEAM-17",
+                               title="Improve reports", description="New description"))
+        secret = "linear-update-secret"
+
+        def signed(value):
+            raw = json.dumps(value, separators=(",", ":")).encode()
+            signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return raw, signature
+
+        raw, signature = signed(event)
+        with self.assertRaises(ValueError):
+            issue_event.verify(policy, raw, secret=secret, signature=signature, now=now)
+        self.assertEqual(issue_event.verify(policy, raw, secret=secret, signature=signature,
+                         now=now, allow_ignored=True), raw.decode())
+        enabled = dict(policy, acceptIssueUpdates=True)
+        self.assertEqual(json.loads(issue_event.verify(enabled, raw, secret=secret,
+                         signature=signature, now=now)), event)
+
+        metadata_only = dict(event, updatedFrom={"stateId": None})
+        metadata_raw, metadata_signature = signed(metadata_only)
+        with self.assertRaises(ValueError):
+            issue_event.verify(enabled, metadata_raw, secret=secret,
+                               signature=metadata_signature, now=now)
+        self.assertEqual(issue_event.verify(enabled, metadata_raw, secret=secret,
+                         signature=metadata_signature, now=now, allow_ignored=True),
+                         metadata_raw.decode())
+
+        malformed_previous = dict(event, updatedFrom={"description": 17})
+        bad_raw, bad_signature = signed(malformed_previous)
+        with self.assertRaises(ValueError):
+            issue_event.verify(enabled, bad_raw, secret=secret,
+                               signature=bad_signature, now=now)
+
     def test_delivery_feedback_is_revision_scoped(self):
         commit = "a" * 40
         policy = dict(source="github", repository="org/repo", eventKind="check_run",

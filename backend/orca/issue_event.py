@@ -8,6 +8,17 @@ import time
 from datetime import datetime
 
 
+def linear_update_changes_content(event):
+    if not isinstance(event, dict) or not isinstance(event.get("updatedFrom"), dict):
+        return False
+    previous = event["updatedFrom"]
+    current = event.get("data")
+    if not isinstance(current, dict):
+        return False
+    return any(key in previous and previous[key] != current.get(key)
+               for key in ("title", "description"))
+
+
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
            check_timestamp=True, allow_ignored=False):
     source = policy["source"]
@@ -181,7 +192,16 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
         if (not isinstance(event, dict) or type(event.get("webhookTimestamp")) is not int
                 or event.get("organizationId") != policy.get("organization")):
             raise ValueError
-        if event.get("type") != "Issue" or event.get("action") != "create":
+        if ("acceptIssueUpdates" in policy and type(policy["acceptIssueUpdates"]) is not bool
+                or policy.get("acceptIssueUpdates") is True
+                and (policy.get("eventKind") != "issue" or policy.get("acceptNewIssues") is not True
+                     or "eventObjectId" in policy
+                     or "deliveryCommit" in policy)):
+            raise ValueError("invalid Linear issue-update policy")
+        is_create = event.get("type") == "Issue" and event.get("action") == "create"
+        is_update = (event.get("type") == "Issue" and event.get("action") == "update"
+                     and policy.get("acceptIssueUpdates") is True)
+        if not (is_create or is_update):
             if not allow_ignored:
                 raise ValueError
             return raw.decode("utf-8")
@@ -191,15 +211,30 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
         obj = event.get("data")
         if not isinstance(obj, dict):
             raise ValueError("invalid Linear issue data")
-        if policy.get("acceptNewIssues") is True:
-            if (policy.get("eventKind") != "issue" or "eventObjectId" in policy
-                    or "deliveryCommit" in policy or not isinstance(obj.get("id"), str)
+        if is_update:
+            updated_from = event.get("updatedFrom")
+            if not isinstance(updated_from, dict):
+                raise ValueError("invalid Linear issue-update fields")
+            for field in ("title", "description"):
+                if field in updated_from and (updated_from[field] is not None
+                        and (not isinstance(updated_from[field], str) or "\x00" in updated_from[field])):
+                    raise ValueError("invalid prior Linear issue text")
+            if not linear_update_changes_content(event):
+                if allow_ignored:
+                    return raw.decode("utf-8")
+                raise ValueError("Linear issue update did not change title or description")
+        if is_update or policy.get("acceptNewIssues") is True:
+            if policy.get("eventKind") != "issue" or "eventObjectId" in policy or "deliveryCommit" in policy:
+                raise ValueError("invalid Linear issue trigger policy")
+            if (not isinstance(obj.get("id"), str)
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", obj["id"])
                     or not isinstance(obj.get("title"), str) or not obj["title"].strip()
                     or len(obj["title"]) > 256 or "\x00" in obj["title"]
                     or obj.get("description") is not None and not isinstance(obj["description"], str)
                     or isinstance(obj.get("description"), str) and "\x00" in obj["description"]):
                 raise ValueError("invalid Linear issue trigger policy or object")
+            if is_create and policy.get("acceptNewIssues") is not True:
+                raise ValueError("Linear issue creation is not enabled")
             identifier = obj.get("identifier")
             if (identifier is not None and (not isinstance(identifier, str)
                     or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", identifier))):
