@@ -37,3 +37,23 @@ class SignedEvents(unittest.TestCase):
         event["webhookTimestamp"] -= 90000
         with self.assertRaises(ValueError):
             self.signed(policy, event)
+
+    def test_delivery_feedback_is_revision_scoped(self):
+        commit = "a" * 40
+        policy = dict(source="github", repository="org/repo", eventKind="check_run",
+                      eventObjectId="42", deliveryCommit=commit, checkAppId=7)
+        check = dict(id=42, conclusion="failure", head_sha=commit, app=dict(id=7))
+        event = dict(repository=dict(full_name="org/repo"), check_run=check, action="completed")
+        self.assertEqual(json.loads(self.signed(policy, event)), event)
+        for delta in (dict(head_sha="b"*40), dict(app=dict(id=8)), dict(conclusion="success")):
+            with self.assertRaises(ValueError):
+                self.signed(policy, dict(event, check_run=dict(check, **delta)))
+        policy.update(eventKind="comment", pullNumber=3, reviewerIds=[19], allowedPaths=["a.txt"])
+        comment = dict(id=42, body="revise", user=dict(id=19), commit_id=commit,
+                       path="a.txt", line=4, side="RIGHT")
+        event = dict(repository=dict(full_name="org/repo"), comment=comment, action="created",
+                     pull_request=dict(number=3, head=dict(sha=commit)))
+        self.assertEqual(json.loads(self.signed(policy, event)), event)
+        for delta in (dict(commit_id="b"*40), dict(user=dict(id=20)), dict(path="other"), dict(line=None)):
+            with self.assertRaises(ValueError):
+                self.signed(policy, dict(event, comment=dict(comment, **delta)))
