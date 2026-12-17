@@ -25,6 +25,27 @@ def event_cursor(value, *, default=None):
     return int(value)
 
 
+def delivery_rows(policy, goal, root, children, store):
+    if not policy or policy["planDigest"] != goal["digest"]:
+        return []
+    import goal_engineering as ge
+    by_id = {task["id"]: task for task in children}
+    rows = []
+    for spec in ge.delivery_specs(policy):
+        task = by_id.get(spec["taskId"])
+        if task is None:
+            raise ValueError("engineering task is not part of this goal")
+        proof = task.get("engineeringDelivery")
+        valid = ge._record_matches(policy, spec, task, root["id"])
+        state = ("delivery_recorded" if valid else "requires_recheck" if proof is not None
+                 else "awaiting_review" if runner.step_state(store, task) != "accepted" else "pending")
+        rows.append({"step": task["goalStep"]["key"], "taskId": task["id"],
+                     "deliveryId": proof["deliveryId"] if valid else None, "state": state,
+                     "patchSha256": proof.get("patchSha256") if valid else None,
+                     "baseCommit": proof.get("baseCommit") if valid else policy["baseCommit"]})
+    return rows
+
+
 def execute(path, goal_id, digest, command, *, owner=False):
     if not Path(path).is_absolute():
         raise ValueError
@@ -60,11 +81,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
         if command == "inbox":
             return {"token": snapshot, "items": inbox}
         engineering = row.get("engineering")
-        delivery = None
-        if engineering and engineering["planDigest"] == goal["digest"]:
-            target = next((t for t in children if t["id"] == engineering["taskId"]), None)
-            if target and runner.step_state(store, target) == "accepted":
-                delivery = target.get("engineeringDelivery")
+        deliveries = delivery_rows(engineering, goal, root, children, store)
         if command == "files" or command.startswith(("file ", "remember ")):
             import seat_files
             accepted = {t["goalStep"]["key"]: t for t in children if runner.step_state(store, t) == "accepted"}
@@ -74,16 +91,23 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 _, key, expected = command.split(" ")
                 return seat_files.remember(config, root, accepted[key], expected)
             return seat_files.download(row.get("attachments", {}), accepted, command)
-        if command == "diff":
+        if action == "diff":
             import engineering_artifact as ea
             import engineering_patch as ep
-            if not delivery or not delivery.get("patchApplyVerified"):
+            delivered = [item for item in deliveries if item["state"] == "delivery_recorded"]
+            requested = args.strip()
+            if not requested and len(deliveries) == 1:
+                requested = deliveries[0]["deliveryId"] or ""
+            selected = next((item for item in delivered if item["deliveryId"] == requested), None)
+            if selected is None:
                 raise ValueError
-            patch = ep.read_regular(Path(engineering["destination"]) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
-            if ea.sha(patch) != delivery["patchSha256"]:
+            spec = next(spec for spec in __import__("goal_engineering").delivery_specs(engineering)
+                        if spec["taskId"] == selected["taskId"])
+            patch = ep.read_regular(Path(spec["destination"]) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
+            if ea.sha(patch) != selected["patchSha256"]:
                 raise ValueError
-            return {"deliveryId": delivery["deliveryId"], "base": delivery["baseCommit"],
-                    "patchSha256": delivery["patchSha256"], "diff": patch.decode()}
+            return {"deliveryId": selected["deliveryId"], "base": selected["baseCommit"],
+                    "patchSha256": selected["patchSha256"], "diff": patch.decode()}
         if command == "results":
             results = []
             for task in children:
@@ -93,7 +117,9 @@ def execute(path, goal_id, digest, command, *, owner=False):
                                     "output": runner.tt.read_output(Path(config["dataDir"]), task)})
             view = {"results": results}
             if engineering:
-                view["deliveryId"] = delivery["deliveryId"] if delivery else None
+                view["deliveries"] = deliveries
+                if len(deliveries) == 1:
+                    view["deliveryId"] = deliveries[0]["deliveryId"]
             return {"token": token([snapshot, view]), **view}
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
@@ -103,8 +129,14 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 results = execute(path, goal_id, digest, "results", owner=True)
                 if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
                     raise ValueError
-                if engineering and not results.get("deliveryId"):
-                    raise ValueError("engineering delivery pending")
+                if engineering:
+                    required = delivery_rows(engineering, goal, root, children, store)
+                    actual = results.get("deliveries", [])
+                    if (len(actual) != len(required) or not required
+                            or any(item.get("state") != "delivery_recorded" or not item.get("deliveryId")
+                                   for item in actual)
+                            or len({item["deliveryId"] for item in actual}) != len(required)):
+                        raise ValueError("engineering deliveries pending")
                 store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload)
             else:
                 if proof != snapshot or time.time() >= goal["contract"]["expiresAt"]:

@@ -542,16 +542,25 @@ def _context(config_path, goal_id, delivery_id):
     if not row or "engineering" not in row:
         raise ValueError("engineering-enabled goal required")
     policy = row["engineering"]
+    import goal_engineering as ge
     store = ChannelTasks(cfg["db"])
     root, goal, children = gr.load_goal(store, goal_id)
     if wake.authorization_digest(cfg["db"], root) != row["authorizationDigest"]:
         raise ValueError("goal authorization changed")
-    task = next((t for t in children if t["id"] == policy["taskId"]), None)
+    spec = None
+    for item in ge.delivery_specs(policy):
+        candidate = next((t for t in children if t["id"] == item.get("taskId")), None)
+        proof = candidate.get("engineeringDelivery") if candidate else None
+        if isinstance(proof, dict) and proof.get("deliveryId") == delivery_id:
+            spec = item
+            break
+    task = next((t for t in children if spec and t["id"] == spec["taskId"]), None)
     if (task is None or task["root"] != goal_id or gr.step_state(store, task) != "accepted"
             or task.get("engineeringDelivery") is None):
         raise ValueError("independently reviewed engineering delivery required")
     proof = task["engineeringDelivery"]
-    if (proof.get("deliveryId") != delivery_id or proof.get("baseCommit") != policy["baseCommit"]
+    if (not ge._record_matches(policy, spec, task, goal_id)
+            or proof.get("deliveryId") != delivery_id or proof.get("baseCommit") != policy["baseCommit"]
             or proof.get("patchApplyVerified") is not True or proof.get("published") is not False
             or proof.get("projectTestsVerified") is not False
             or proof.get("evidence", {}).get("goalId") != goal_id
@@ -561,8 +570,8 @@ def _context(config_path, goal_id, delivery_id):
             or proof.get("outputDigest") != (task.get("textExecution") or {}).get("outputDigest")):
         raise ValueError("delivery evidence does not match current task")
     output = tt.read_output(cfg["dataDir"], task)
-    files = ea.parse(output, policy["baseCommit"], policy["allowedPaths"])
-    destination = Path(policy["destination"])
+    files = ea.parse(output, policy["baseCommit"], spec["allowedPaths"])
+    destination = Path(spec["destination"])
     if (destination.is_symlink() or not destination.is_dir()
             or set(p.name for p in destination.iterdir()) != {"candidate", "patch", "delivery.json"}):
         raise ValueError("complete verified delivery required")
@@ -596,17 +605,17 @@ def _context(config_path, goal_id, delivery_id):
                     and tt.read_output(current["dataDir"], current_task) == output)
         except Exception:
             return False
-    return cfg, row, task, proof, files, patch, guard
+    return cfg, row, task, proof, files, patch, guard, spec
 
 
 def manage(config_path, goal_id, delivery_id, operation):
     """List, create or safely remove the isolated worktree for one reviewed delivery."""
     if operation not in ("list", "create", "remove"):
         raise ValueError("unsupported worktree operation")
-    cfg, row, task, proof, files, patch, guard = _context(config_path, goal_id, delivery_id)
+    cfg, row, task, proof, files, patch, guard, spec = _context(config_path, goal_id, delivery_id)
     task_locks = (tt.task_lock(cfg["db"], goal_id), tt.task_lock(cfg["db"], task["id"]))
     with mr.lock(task_locks[0]), mr.lock(task_locks[1]):
-        cfg, row, task, proof, files, patch, guard = _context(config_path, goal_id, delivery_id)
+        cfg, row, task, proof, files, patch, guard, spec = _context(config_path, goal_id, delivery_id)
         if operation == "create" and not guard():
             raise ValueError("authorization changed before worktree creation")
         home = bot_continuity.workspace(cfg["dataDir"], task["owner"])

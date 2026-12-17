@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -51,7 +53,13 @@ class GoalEngineeringTests(unittest.TestCase):
         out = self.advance()
         self.assertEqual(out['actions'][0]['state'], 'delivery_recorded')
         self.assertEqual(self.calls[0][2:5], ('t', 3, 'b'*64))
-        self.task['engineeringDelivery'] = {'recorded': True}
+        proof = {'schema': 'console-engineering-delivery/v1', 'baseCommit': 'c'*40,
+                 'outputDigest': 'b'*64, 'patchSha256': 'e'*64, 'filesVerified': 1,
+                 'patchApplyVerified': True, 'projectTestsVerified': False, 'published': False,
+                 'evidence': {'goalId': 'g', 'taskId': 't', 'taskRevision': 3,
+                              'planDigest': 'a'*64}}
+        proof['deliveryId'] = hashlib.sha256(json.dumps(proof, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        self.task['engineeringDelivery'] = proof
         self.assertIsNone(self.advance())
         self.assertEqual(len(self.calls), 1)
 

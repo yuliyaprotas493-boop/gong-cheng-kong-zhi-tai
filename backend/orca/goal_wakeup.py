@@ -81,8 +81,8 @@ def inspect_goal(config, row, *, store=None):
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
     if "engineering" in row:
-        from goal_engineering import pending
-        if pending(store, root, goal, children, row["engineering"], gr.step_state) is not None:
+        from goal_engineering import pending_tasks
+        if pending_tasks(store, root, goal, children, row["engineering"], gr.step_state):
             return "ready"
     for task in children:
         manual_pending = task.get("manualRepairAwaitingDispatch", False)
