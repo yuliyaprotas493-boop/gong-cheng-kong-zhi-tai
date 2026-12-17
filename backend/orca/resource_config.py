@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import organization as org
+import bot_continuity as continuity
 
 
 def revision(sources, registry):
@@ -65,7 +66,7 @@ def pool_config(raw):
     return raw
 
 
-def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, agent_pool=None):
+def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, agent_pool=None, emergency_revoke=False):
     """Compare-and-swap a single authoritative file, preserving other fields."""
     root = Path(root)
     if sum(v is not None for v in (sources, bindings, agent_pool)) != 1:
@@ -74,12 +75,17 @@ def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, a
         old_sources, registry, index = read_locked(root, runtime)
         if revision(old_sources, registry) != expected:
             raise ValueError("configuration_conflict: reload and retry")
+        if emergency_revoke and bindings != []:
+            raise ValueError("emergency revocation only accepts empty bindings")
+        checked_at = time.time()
+        before = continuity.coverage(root, runtime, registry, index, lambda: checked_at)
         if sources is not None:
             index = runtime.source_index(sources)
             # Never silently unbind seats when a source or model is removed.
             for record in registry["seats"].values():
                 validate_routes(record["bindings"], index)
             validate_routes(registry["agentPool"]["bindings"], index)
+            continuity.protect(before, continuity.coverage(root, runtime, registry, index, lambda: checked_at))
             runtime.atomic_json(root / "model-sources.json", sources)
         elif agent_pool is not None:
             pool = pool_config(agent_pool)
@@ -92,6 +98,8 @@ def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, a
                 raise ValueError("unknown seat")
             registry["seats"][seat]["bindings"] = validate_routes(bindings, index)
             registry = org.reconcile(registry)
+            if not emergency_revoke:
+                continuity.protect(before, continuity.coverage(root, runtime, registry, index, lambda: checked_at))
             runtime.atomic_json(root / "organization.json", registry)
             sources = old_sources
         return revision(sources, registry)
@@ -154,7 +162,7 @@ def status(root, runtime, *, now=time.time, configuration=None):
               "routes": route_states(record["bindings"])} for sid, record in registry["seats"].items()]
     pool = registry["agentPool"]
     return {"schema": "console-resource-status/v1", "generatedAt": now(), "revision": rev,
-            "seatCount": len(seats), "sourceCount": len(index), "poolCount": len(pools),
+            "coverage": continuity.coverage(root, runtime, registry, index, now), "seatCount": len(seats), "sourceCount": len(index), "poolCount": len(pools),
             "coolingPoolCount": sum(p["status"] == "cooling" for p in pools.values()),
             "catalogFresh": bool(observed), "billingVerified": False, "promptVerified": False, "seats": seats,
             "agentPool": {"maxConcurrent": pool["maxConcurrent"], "routes": route_states(pool["bindings"])}}

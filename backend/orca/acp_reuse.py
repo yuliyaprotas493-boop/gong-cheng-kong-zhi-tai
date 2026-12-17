@@ -87,7 +87,7 @@ class TransportPool:
             pass
 
     @contextlib.contextmanager
-    def lease(self, key, source, factory):
+    def lease(self, key, source, factory, directory_root=None):
         discarded = []
         with self.lock:
             for k, t in list(self.idle.items()):
@@ -97,7 +97,7 @@ class TransportPool:
         for old in discarded:
             self.dispose(old)
         if t is None:
-            directory = tempfile.TemporaryDirectory(prefix='console-acp-transport-')
+            directory = tempfile.TemporaryDirectory(dir=directory_root, prefix='console-acp-transport-')
             try:
                 t = Transport(factory(source, directory.name), directory)
             except BaseException:
@@ -106,7 +106,7 @@ class TransportPool:
         lease = None
         try:
             lease = Lease(t)
-            with tempfile.TemporaryDirectory(prefix='console-acp-text-') as cwd:
+            with tempfile.TemporaryDirectory(dir=directory_root, prefix='console-acp-text-') as cwd:
                 yield lease, cwd
         except BaseException:
             self.dispose(t)
@@ -148,12 +148,12 @@ atexit.register(POOL.close)
 
 
 @contextlib.contextmanager
-def connect(source, factory, *, key=None):
+def connect(source, factory, *, key=None, directory_root=None):
     if key is not None:
-        with POOL.lease(key, source, factory) as pair:
+        with POOL.lease(key, source, factory, directory_root) as pair:
             yield pair
     else:
-        with tempfile.TemporaryDirectory(prefix='console-acp-text-') as cwd:
+        with tempfile.TemporaryDirectory(dir=directory_root, prefix='console-acp-text-') as cwd:
             client = factory(source, cwd)
             try:
                 yield client, cwd
