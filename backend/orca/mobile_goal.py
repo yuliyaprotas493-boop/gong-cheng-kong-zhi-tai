@@ -28,12 +28,16 @@ def execute(path, goal_id, digest, command, *, owner=False):
     root, goal, children = runner.load_goal(store, goal_id)
     if wake.authorization_digest(config["db"], root) != digest:
         raise ValueError
+    inbox_view = None
     if owner and command != "status":
         ids = {goal_id, *(t["id"] for t in children)}
         inbox = [item for item in store.attention_queue() if item["task_id"] in ids
                  and item["type"] in ("approval", "question")]
         snapshot = token([digest, root["revision"], goal["digest"], inbox,
                           [(t["id"], t["revision"]) for t in children]])
+        if command == "sync":
+            inbox_view = {"token": snapshot, "items": inbox}
+            command = "status"
         if command == "inbox":
             return {"token": snapshot, "items": inbox}
         if command == "results":
@@ -86,9 +90,13 @@ def execute(path, goal_id, digest, command, *, owner=False):
     for step in report["steps"]:
         label = runner.mr.org.SEATS[step["seat"]][0]
         departments.setdefault(label, []).append(step["state"])
-    return {"phase": report["phase"], "revision": root["revision"],
+    status = {"phase": report["phase"], "revision": root["revision"],
             "departments": departments, "dispatchCount": report["dispatchCount"],
             "remoteStopVerified": False}
+    if inbox_view is not None:
+        return {"status": status, "inbox": inbox_view, "planRevision": report["planRevision"],
+                "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"]}
+    return status
 
 
 if __name__ == "__main__":
@@ -96,10 +104,10 @@ if __name__ == "__main__":
         if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--owner"):
             raise ValueError
         command = os.environ["SSH_ORIGINAL_COMMAND"]
-        if command == "watch" or (command == "watch-inbox" and len(sys.argv) == 5):
+        if command == "watch" or (command in ("watch-inbox", "watch-sync") and len(sys.argv) == 5):
             previous = None
             for _ in range(60):
-                result = execute(*sys.argv[1:4], "inbox" if command == "watch-inbox" else "status", owner=len(sys.argv) == 5)
+                result = execute(*sys.argv[1:4], command.removeprefix("watch-") if command != "watch" else "status", owner=len(sys.argv) == 5)
                 if result != previous:
                     print(json.dumps(result, ensure_ascii=False), flush=True)
                     previous = result
