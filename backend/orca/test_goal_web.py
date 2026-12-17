@@ -385,6 +385,102 @@ class Plans(unittest.TestCase):
         revoked_status=next(item for item in revoked["items"] if item["kind"]=="issue_status")
         self.assertNotIn("activeGoal",revoked_status)
 
+    def test_github_issue_update_webhook_is_opt_in_and_reviewable(self):
+        config=self.root/"github-update-web.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        now=time.time()
+        authorization=dict(self.envelope)
+        authorization.pop("originalInput")
+        authorization["expiresAt"]=now+3600
+        policy=dict(version=1,source="github",eventKind="issue",acceptNewIssues=True,
+                    acceptIssueUpdates=True,repository="org/repo",config=str(config.resolve()),channel="work",
+                    authorization=authorization,proposalTtlSeconds=900)
+        policy_path=self.root/"github-update-policy.json"
+        legacy=dict(policy)
+        legacy.pop("acceptIssueUpdates")
+        policy_path.write_text(json.dumps(legacy))
+        policy_path.chmod(0o600)
+        legacy_checked=web.load_github_issue_policy(policy_path,config)
+        self.assertFalse(legacy_checked.get("acceptIssueUpdates",False))
+        policy_path.write_text(json.dumps(policy))
+        checked=web.load_github_issue_policy(policy_path,config)
+        for invalid_value in ("yes",1,None):
+            policy_path.write_text(json.dumps(dict(policy,acceptIssueUpdates=invalid_value)))
+            with self.assertRaises(ValueError):
+                web.load_github_issue_policy(policy_path,config)
+        policy_path.write_text(json.dumps(policy))
+
+        secret="g"*64
+        queue=web.github_issue_queue.initialize(self.root/"github-update-queue")
+        server=web.ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+        server.github_issue_policy=legacy_checked
+        server.github_event_secret=secret
+        server.github_issue_queue=queue
+        server.config=config
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def signed(issue,previous_body):
+            event=dict(repository=dict(full_name="org/repo"),action="edited",issue=issue,
+                       changes={"body":{"from":previous_body}})
+            raw=json.dumps(event,separators=(",",":")).encode()
+            signature="sha256="+hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()
+            return raw,signature
+
+        def send(raw,signature):
+            conn=http.client.HTTPConnection(*server.server_address,timeout=10)
+            try:
+                conn.request("POST","/hooks/github/issues",raw,{"Content-Type":"application/json",
+                    "X-Hub-Signature-256":signature,"X-GitHub-Event":"issues"})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+            finally:
+                conn.close()
+
+        first=dict(id=73,number=12,title="Fix reports",body="New details.",
+                   updated_at=datetime.fromtimestamp(now,timezone.utc).isoformat(),
+                   html_url="https://github.com/org/repo/issues/12")
+        first_raw,first_signature=signed(first,"Old details.")
+        self.assertEqual(send(first_raw,first_signature),(200,{"accepted":False,"ignored":True}))
+        self.assertEqual(web.github_issue_queue.status(queue),
+                         {"pending":0,"processing":0,"processed":0,"failed":0})
+        server.github_issue_policy=checked
+        second=dict(first,body="Latest details.",
+                    updated_at=datetime.fromtimestamp(now+1,timezone.utc).isoformat())
+        second_raw,second_signature=signed(second,"New details.")
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,now=now,**kwargs)
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            self.assertEqual(send(first_raw,first_signature),(202,{"accepted":True}))
+            self.assertEqual(send(first_raw,first_signature),(202,{"accepted":True}))
+            self.assertEqual(send(second_raw,second_signature),(202,{"accepted":True}))
+            self.assertTrue(web.github_issue_queue.process_one(queue,checked,secret,now=now+2))
+            self.assertTrue(web.github_issue_queue.process_one(queue,checked,secret,now=now+2))
+        receipts=web.github_issue_queue.recent(queue,"github_issues","github")
+        self.assertEqual(len(receipts),2)
+        self.assertTrue(all(item["kind"]=="issue_update" and item["reference"]=="#12"
+                            and item["sourceIssueId"]==73 for item in receipts))
+        inbox=web.dispatch(config,None,{"action":"intake_inbox"},github_issue_queue_path=queue)
+        self.assertEqual(len(inbox["items"]),2)
+        self.assertTrue(all(item["kind"]=="issue_update" and item["status"]=="processed"
+                            for item in inbox["items"]))
+        self.assertNotIn("New details.",json.dumps(inbox))
+        self.assertNotIn("Latest details.",json.dumps(inbox))
+        proposals=web.dispatch(config,None,{"action":"proposals"})["items"]
+        self.assertEqual(len(proposals),2)
+        self.assertTrue(all(item["source"].startswith("GitHub issue update #12-") for item in proposals))
+        prompts=[json.loads(params["prompt"][0]["text"]) for client in self.clients
+                 for method,params in client.calls if method=="session/prompt"]
+        self.assertEqual(len(prompts),2)
+        update_texts=[item["authorization"]["originalInput"] for item in prompts]
+        self.assertTrue(any("Previous body:\nOld details." in text
+                            and "Current body:\nNew details." in text for text in update_texts))
+        self.assertTrue(any("Previous body:\nNew details." in text
+                            and "Current body:\nLatest details." in text for text in update_texts))
+        self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
+
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):
         config=self.root/"issue-comment-web.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

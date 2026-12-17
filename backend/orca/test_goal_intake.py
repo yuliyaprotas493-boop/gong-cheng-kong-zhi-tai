@@ -165,6 +165,56 @@ class Intake(unittest.TestCase):
         self.assertEqual(other["state"],"proposal_ready")
         self.assertEqual(len(self.clients),2)
 
+    def test_signed_github_issue_updates_make_separate_bounded_proposals(self):
+        config = self.root / "web.json"
+        config.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.root), goals=[])))
+        now = time.time()
+        authorization = dict(self.envelope)
+        authorization.pop("originalInput")
+        authorization["expiresAt"] = now + 3600
+        policy = dict(source="github", eventKind="issue", acceptNewIssues=True,
+                      acceptIssueUpdates=True, repository="org/repo", config=str(config), channel="work",
+                      authorization=authorization, proposalTtlSeconds=900)
+        secret = "test-github-update-secret"
+        updated_at = datetime.fromtimestamp(now, timezone.utc).isoformat()
+
+        def send(issue, changes):
+            event = dict(repository=dict(full_name="org/repo"), issue=issue,
+                         action="edited", changes=changes)
+            raw = json.dumps(event, separators=(",", ":")).encode()
+            signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return intake.process(policy, "plan", raw.decode(), factory=self.factory, now=now,
+                                  event_secret=secret, event_signature=signature, event_name="issues",
+                                  event_received_at=now)
+
+        issue = dict(id=73, number=12, title="Improve reports", body="New details.",
+                     updated_at=updated_at)
+        changes = {"title": {"from": "Fix reports"}, "body": {"from": "Old details."}}
+        proposal = send(issue, changes)
+        self.assertEqual(proposal["state"], "proposal_ready")
+        self.assertEqual(send(issue, changes), proposal)
+        self.assertEqual(len(self.clients), 1)
+        prompt = [json.loads(params["prompt"][0]["text"]) for client in self.clients
+                  for method, params in client.calls if method == "session/prompt"][0]
+        auth = prompt["authorization"]
+        self.assertEqual(auth["objective"], "Review GitHub issue update #12")
+        self.assertTrue(auth["authorizationRef"].startswith("github-issue-update-12-"))
+        self.assertEqual(auth["expiresAt"], now + 900)
+        self.assertIn("untrusted external data", auth["originalInput"])
+        self.assertIn("Previous title:\nFix reports", auth["originalInput"])
+        self.assertIn("Current title:\nImprove reports", auth["originalInput"])
+        self.assertIn("Previous body:\nOld details.", auth["originalInput"])
+        self.assertIn("Current body:\nNew details.", auth["originalInput"])
+        self.assertEqual(proposal["contract"]["requestId"], auth["requestId"])
+        self.assertEqual(fixture.ChannelTasks(self.db).list_tasks(), [])
+
+        second_issue = dict(issue, title="Improve report rendering",
+                            updated_at=datetime.fromtimestamp(now + 1, timezone.utc).isoformat())
+        second = send(second_issue, {"title": {"from": issue["title"]}})
+        self.assertEqual(second["state"], "proposal_ready")
+        self.assertNotEqual(second["requestId"], proposal["requestId"])
+        self.assertEqual(len(self.clients), 2)
+
     def test_failed_check_run_becomes_bounded_untrusted_delivery_proposal(self):
         from unittest.mock import patch
         config = self.root / "check-run.json"

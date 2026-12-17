@@ -189,6 +189,8 @@ def _event_summary(source, raw, event_name, received_at):
             action = event.get("action")
             if action == "opened":
                 kind = "issue"
+            elif action == "edited":
+                kind = "issue_update"
             elif action in ("closed", "reopened"):
                 kind = "issue_status"
             title, reference, url = issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
@@ -222,7 +224,7 @@ def _event_summary(source, raw, event_name, received_at):
     result = {"kind": kind, "title": _display_text(title, 160),
               "reference": _display_text(reference, 128), "receivedAt": received,
               "url": _safe_source_url(source, url)}
-    if (source == "github" and kind in ("issue", "issue_status")
+    if (source == "github" and kind in ("issue", "issue_update", "issue_status")
             and type(issue.get("id")) is int and issue["id"] > 0):
         result["sourceIssueId"] = issue["id"]
     if source == "github" and kind == "issue_status":
@@ -231,7 +233,7 @@ def _event_summary(source, raw, event_name, received_at):
 
 
 def _valid_inbox_summary(value, source):
-    kinds = {"issue", "issue_comment", "check_run", "pull_request_review",
+    kinds = {"issue", "issue_update", "issue_comment", "check_run", "pull_request_review",
              "pull_request_review_comment", "issue_status", "linear_issue", "linear_issue_update",
              "linear_issue_comment"}
     required = {"kind", "title", "reference", "receivedAt"}
@@ -243,11 +245,13 @@ def _valid_inbox_summary(value, source):
     status_valid = ((source == "github" and value.get("ticketStatus") in ("open", "closed"))
                     if value.get("kind") == "issue_status" else "ticketStatus" not in value)
     source_id = value.get("sourceIssueId")
-    source_id_valid = ((source == "github" and type(source_id) is int and source_id > 0)
-                       if value.get("kind") == "issue_status" else
-                       source == "github" and value.get("kind") == "issue" and
-                       ("sourceIssueId" not in value or type(source_id) is int and source_id > 0)
-                       or "sourceIssueId" not in value)
+    if value.get("kind") in ("issue_update", "issue_status"):
+        source_id_valid = source == "github" and type(source_id) is int and source_id > 0
+    elif value.get("kind") == "issue":
+        source_id_valid = (source == "github" and ("sourceIssueId" not in value
+                           or type(source_id) is int and source_id > 0))
+    else:
+        source_id_valid = "sourceIssueId" not in value
     return (isinstance(value["kind"], str) and value["kind"] in kinds and status_valid
             and source_id_valid
             and isinstance(value["title"], str) and len(value["title"]) <= 160
@@ -381,6 +385,12 @@ def _identity(policy, raw):
         if type(object_id) is not int or object_id < 1:
             raise ValueError("invalid pull-request feedback identity")
         identity = policy["repository"] + "\0" + kind + "\0" + str(object_id)
+    elif event.get("action") == "edited" and isinstance(event.get("issue"), dict):
+        object_id = event["issue"].get("id")
+        if type(object_id) is not int or object_id < 1:
+            raise ValueError("invalid issue-update identity")
+        identity = (policy["repository"] + "\0issue_update\0" + str(object_id) + "\0"
+                    + hashlib.sha256(raw).hexdigest())
     elif event.get("action") in ("closed", "reopened") and isinstance(event.get("issue"), dict):
         object_id = event["issue"].get("id")
         if type(object_id) is not int or object_id < 1:

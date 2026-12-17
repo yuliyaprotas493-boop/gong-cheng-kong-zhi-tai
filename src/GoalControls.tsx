@@ -496,7 +496,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 &&[...(existing||[]),...(dismissed||[])].some(p=>p.request===proposalRequest)?proposalRequest:""
               const localGoal=item.activeGoal
               const linkedGoal=localGoal&&index?.goals.some(g=>g.id===localGoal.id&&!g.disabled)?localGoal:undefined
-              const kind:Record<string,string>={issue:"GitHub Issue",issue_status:"GitHub Issue 状态更新",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}
+              const kind:Record<string,string>={issue:"GitHub Issue",issue_update:"GitHub Issue 内容更新",issue_status:"GitHub Issue 状态更新",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}
               const status:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
               const ticketStatus:Record<string,string>={open:"开放",closed:"已关闭"}
               return <li key={item.queue+":"+item.id}><strong>{item.source==="github"?"GitHub":"Linear"} · {kind[item.kind]||"外部事件"}{item.reference?" · "+item.reference:""}</strong>

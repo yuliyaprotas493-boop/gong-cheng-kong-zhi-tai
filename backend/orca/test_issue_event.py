@@ -11,14 +11,15 @@ import issue_event
 
 
 class SignedEvents(unittest.TestCase):
-    def signed(self, policy, event, tamper=False, event_name=None):
+    def signed(self, policy, event, tamper=False, event_name=None, allow_ignored=False):
         raw = json.dumps(event).encode()
         secret = os.urandom(20).hex()
         signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
         if policy["source"] == "github":
             signature = "sha256=" + signature
         with patch.dict(os.environ, CONSOLE_EVENT_SECRET=secret, CONSOLE_EVENT_SIGNATURE=signature):
-            return issue_event.verify(policy, raw + (b" " if tamper else b""), event_name=event_name)
+            return issue_event.verify(policy, raw + (b" " if tamper else b""), event_name=event_name,
+                                      allow_ignored=allow_ignored)
 
     def test_github_scope_and_integrity(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", eventObjectId="42")
@@ -51,6 +52,35 @@ class SignedEvents(unittest.TestCase):
                 dict(event, repository=dict(full_name="other/repo")), future):
             with self.assertRaises(ValueError):
                 self.signed(policy, bad_event)
+
+    def test_github_issue_updates_require_opt_in_and_real_title_or_body_changes(self):
+        policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
+        issue = dict(id=42, number=17, title="Improve reports", body="New details.",
+                     updated_at=datetime.now(timezone.utc).isoformat())
+        event = dict(repository=dict(full_name="org/repo"), action="edited", issue=issue,
+                     changes={"title": {"from": "Fix reports"},
+                              "body": {"from": "Old details."}})
+        raw = json.dumps(event).encode()
+        with self.assertRaises(ValueError):
+            self.signed(policy, event, event_name="issues")
+        self.assertEqual(self.signed(policy, event, event_name="issues", allow_ignored=True), raw.decode())
+        enabled = dict(policy, acceptIssueUpdates=True)
+        self.assertEqual(json.loads(self.signed(enabled, event, event_name="issues")), event)
+
+        for changed in (
+                dict(event, issue=dict(issue, pull_request={"url": "https://example.invalid"})),
+                dict(event, changes={"title": {"from": "Improve reports"}}),
+                dict(event, changes={"body": {"from": "New details."}}),
+                dict(event, changes={"assignees": {"from": []}}),
+                dict(event, issue=dict(issue, updated_at="not-a-time")),
+                dict(event, issue=dict(issue, updated_at="2026-12-18T03:53:07")),
+                dict(event, changes={"body": {"from": "bad\x00text"}})):
+            with self.assertRaises(ValueError):
+                self.signed(enabled, changed, event_name="issues")
+        with self.assertRaises(ValueError):
+            self.signed(dict(enabled, acceptIssueUpdates=1), event, event_name="issues")
+        with self.assertRaises(ValueError):
+            self.signed(dict(enabled, eventKind="check_run"), event, event_name="issues")
 
     def test_linear_expiry(self):
         policy = dict(source="linear", organization="team", eventObjectId="a")

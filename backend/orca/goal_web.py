@@ -31,6 +31,8 @@ def plan_view(result):
         source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
     elif reference.startswith("linear-issue-comment-"):
         source = "Linear issue comment " + reference.removeprefix("linear-issue-comment-")
+    elif reference.startswith("github-issue-update-"):
+        source = "GitHub issue update #" + reference.removeprefix("github-issue-update-")
     elif reference.startswith("github-issue-"):
         source = "GitHub issue #" + reference.removeprefix("github-issue-")
     elif reference.startswith("linear-issue-update-"):
@@ -97,8 +99,9 @@ def load_github_issue_policy(path, config_path):
         raise ValueError("private regular webhook policy required")
     policy = json.loads(path.read_text())
     required = {"version", "source", "eventKind", "acceptNewIssues", "repository", "config", "channel", "authorization"}
-    allowed = required | {"proposalTtlSeconds", "acceptIssueComments", "issueCommenterIds"}
+    allowed = required | {"proposalTtlSeconds", "acceptIssueUpdates", "acceptIssueComments", "issueCommenterIds"}
     commenters = policy.get("issueCommenterIds") if isinstance(policy, dict) else None
+    accept_updates = policy.get("acceptIssueUpdates", False) if isinstance(policy, dict) else False
     accept_comments = policy.get("acceptIssueComments", False) if isinstance(policy, dict) else False
     if (not isinstance(policy, dict) or not required <= set(policy) <= allowed
             or type(policy["version"]) is not int or policy["version"] != 1
@@ -110,7 +113,10 @@ def load_github_issue_policy(path, config_path):
             or not isinstance(policy["channel"], str) or not policy["channel"]
             or type(policy.get("proposalTtlSeconds", 3600)) is not int
             or not 60 <= policy.get("proposalTtlSeconds", 3600) <= 604800
+            or type(accept_updates) is not bool
             or "acceptIssueComments" in policy and type(accept_comments) is not bool
+            or accept_updates and (policy.get("eventKind") != "issue"
+            or policy.get("acceptNewIssues") is not True or "eventObjectId" in policy or "deliveryCommit" in policy)
             or accept_comments is True and (not isinstance(commenters, list) or not commenters
             or any(type(value) is not int or value < 1 for value in commenters)
             or len(set(commenters)) != len(commenters))
@@ -642,7 +648,9 @@ class Handler(BaseHTTPRequestHandler):
             if event_name not in event_headers:
                 raise ValueError
             verified = verify(policy, raw, secret=secret, signature=signature, event_name=event_name,
-                              allow_ignored=event_name == "issue_comment")
+                              allow_ignored=(event_name == "issue_comment"
+                                             or event_name == "issues"
+                                             and policy.get("acceptIssueUpdates") is not True))
             if event_name == "issue_comment":
                 event = json.loads(verified)
                 issue = event.get("issue")
@@ -652,6 +660,10 @@ class Handler(BaseHTTPRequestHandler):
                 if (event.get("action") != "created" or not isinstance(issue, dict)
                         or "pull_request" in issue or not isinstance(user, dict)
                         or type(user.get("id")) is not int or user["id"] not in commenter_ids):
+                    return self.reply(200, b'{"accepted":false,"ignored":true}')
+            elif event_name == "issues":
+                event = json.loads(verified)
+                if event.get("action") == "edited" and policy.get("acceptIssueUpdates") is not True:
                     return self.reply(200, b'{"accepted":false,"ignored":true}')
         except Exception:
             return self.reply(403, b'{"error":"event_not_accepted"}')
