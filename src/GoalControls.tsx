@@ -18,6 +18,8 @@ type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolC
 type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
 type Action=(job:()=>Promise<void>)=>void
 const localHost=["localhost","127.0.0.1"].includes(location.hostname)
+const intakeFileExtensions=["md","txt","csv","json","yaml","yml","toml","ini","xml","html","css","js","jsx","ts","tsx","py","go","rs","sh","sql","log","c","h","cpp","hpp","java","kt","swift","rb","php","vue","svelte","cs","scala","pl","r","m","env","conf","properties","gradle"]
+const intakeFileAccept="text/*,"+intakeFileExtensions.map(ext=>"."+ext).join(",")
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
 function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
   if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
@@ -106,6 +108,18 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   function chooseMemory(seat:string,digest:string){
     setMemorySelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
     setPlan(undefined)
+  }
+  function addIntakeFile(slot:string,selected:FileList|null){
+    if(!selected?.length)return
+    setPlan(undefined)
+    const discard=()=>upload(current=>{const next={...current};delete next[slot];return next})
+    if(selected.length!==1){discard();fail("每个资料位置只接收一个文件，请分开拖入。");return}
+    const file=selected[0]
+    if(!file.size){discard();fail("资料文件不能为空。");return}
+    if(file.size>65536){discard();fail("每个资料文件上限为 64 KiB。");return}
+    const extension=file.name.split(".").pop()?.toLowerCase()||""
+    if(!intakeFileExtensions.includes(extension)&&!file.type.startsWith("text/")){discard();fail("只支持常见文本/代码文件。");return}
+    upload(current=>({...current,[slot]:file}));fail("")
   }
   function configure(action:string,args:Record<string,unknown>,message:string){
     if(confirm(message))run(async()=>{await api(action,{revision:pool.revision,...args});await refresh();say("资源配置已更新。")})
@@ -273,10 +287,18 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {intake.memoriesTruncated&&<p role="status">记忆列表已截断，只能选择当前列出的内容；当前策略已选记忆仍保留。</p>}
           </details>
           <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
-          {intake.slots?.map(slot=><label key={slot}>{slot}<input type="file" accept=".md,.txt" onChange={e=>{setPlan(undefined);upload({...uploads,[slot]:e.target.files?.[0]})}}/></label>)}
+          {intake.slots?.map(slot=><div key={slot} className="gc-file-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addIntakeFile(slot,e.dataTransfer.files)}}>
+            <label>{slot}<input type="file" accept={intakeFileAccept} onChange={e=>addIntakeFile(slot,e.currentTarget.files)}/></label>
+            <p>拖放或选择 UTF-8 文本/代码文件 · 单个文件不超过 64 KiB</p>
+            {uploads[slot]&&<small>{uploads[slot].name} · {uploads[slot].size} 字节</small>}
+          </div>)}
           <button className="primary" disabled={!original.trim()} onClick={()=>run(async()=>{
             const texts:Record<string,string>={}
-            for(const slot of intake.slots||[]){const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。");texts[slot]=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())}
+            for(const slot of intake.slots||[]){
+              const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。")
+              try{const text=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());if(text.includes("\0"))throw Error();texts[slot]=text}
+              catch{upload(current=>{const next={...current};delete next[slot];return next});setPlan(undefined);throw Error("资料位置「"+slot+"」不是有效 UTF-8 文本，请重新选择。")}
+            }
             packet.current=intake.slots?JSON.stringify({originalInput:original,files:texts}):original
             setPlan(await api("plan",{text:packet.current,memories:memorySelection}))
           })}>生成计划提案</button>
