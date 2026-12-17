@@ -234,7 +234,7 @@ def _event_summary(source, raw, event_name, received_at, policy=None):
               "url": _safe_source_url(source, url)}
     if source == "linear" and kind == "linear_issue_status":
         result["workflowStatus"] = _display_text(status_change["name"], 128)
-    if (source == "linear" and kind in ("linear_issue", "linear_issue_status")
+    if (source == "linear" and kind in ("linear_issue", "linear_issue_update", "linear_issue_status")
             and isinstance(data.get("id"), str) and re.fullmatch(LINEAR_UUID_PATTERN, data["id"])):
         result["sourceLinearIssueId"] = data["id"].lower()
     if (source == "github" and kind in ("issue", "issue_update", "issue_status")
@@ -272,7 +272,7 @@ def _valid_inbox_summary(value, source):
     else:
         source_id_valid = "sourceIssueId" not in value
     linear_source_id = value.get("sourceLinearIssueId")
-    if value.get("kind") in ("linear_issue", "linear_issue_status"):
+    if value.get("kind") in ("linear_issue", "linear_issue_update", "linear_issue_status"):
         linear_source_id_valid = ("sourceLinearIssueId" not in value or source == "linear"
                                   and isinstance(linear_source_id, str)
                                   and re.fullmatch(LINEAR_UUID_PATTERN, linear_source_id) is not None)
