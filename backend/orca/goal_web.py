@@ -315,6 +315,18 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             if queue_path is not None:
                 items.extend(github_issue_queue.recent(queue_path, queue_name, source))
         items.sort(key=lambda item: (item["receivedAt"] or 0, item["queue"], item["id"]), reverse=True)
+        issue_proposals = {
+            item["sourceIssueId"]: item["proposalRequest"]
+            for item in items if item.get("kind") == "issue"
+            and type(item.get("sourceIssueId")) is int
+            and isinstance(item.get("proposalRequest"), str)
+        }
+        for item in items:
+            source_issue_id = item.pop("sourceIssueId", None)
+            if item.get("kind") == "issue_status":
+                related = issue_proposals.get(source_issue_id)
+                if related is not None:
+                    item["relatedProposalRequest"] = related
         visible = items[:github_issue_queue.INBOX_MAX_ITEMS]
         if policy is not None:
             try:
@@ -325,7 +337,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 store = mobile.ChannelTasks(db)
                 for item in visible:
                     linked = active_goal_status(store, db, cfg.get("goals", []), channel,
-                                                item.get("proposalRequest"))
+                                                item.get("proposalRequest") or
+                                                item.get("relatedProposalRequest"))
                     if linked is not None:
                         item["activeGoal"] = linked
         return {"enabled": True, "items": visible,

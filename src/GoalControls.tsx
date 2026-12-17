@@ -13,7 +13,7 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
-type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";proposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
+type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
@@ -491,8 +491,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {intakeInbox.items.map(item=>{
               const date=item.receivedAt===null?undefined:new Date(item.receivedAt*1000)
               const timestamp=date&&Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{hour12:false}):"时间未知"
-              const linkedProposal=item.proposalRequest&&/^[0-9a-f]{64}$/.test(item.proposalRequest)
-                &&[...(existing||[]),...(dismissed||[])].some(p=>p.request===item.proposalRequest)?item.proposalRequest:""
+              const proposalRequest=item.proposalRequest||item.relatedProposalRequest
+              const linkedProposal=proposalRequest&&/^[0-9a-f]{64}$/.test(proposalRequest)
+                &&[...(existing||[]),...(dismissed||[])].some(p=>p.request===proposalRequest)?proposalRequest:""
               const localGoal=item.activeGoal
               const linkedGoal=localGoal&&index?.goals.some(g=>g.id===localGoal.id&&!g.disabled)?localGoal:undefined
               const kind:Record<string,string>={issue:"GitHub Issue",issue_status:"GitHub Issue 状态更新",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}

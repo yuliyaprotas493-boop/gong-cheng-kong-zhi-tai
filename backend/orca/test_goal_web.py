@@ -342,6 +342,8 @@ class Plans(unittest.TestCase):
         self.assertEqual(status_item["ticketStatus"],"closed")
         self.assertEqual(status_item["reference"],"#12")
         self.assertNotIn("proposalRequest",status_item)
+        self.assertEqual(status_item["relatedProposalRequest"],inbox["items"][0]["proposalRequest"])
+        self.assertNotIn("sourceIssueId",status_item)
         self.assertNotIn(closed_issue.get("body",""),json.dumps(status_item))
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
@@ -358,6 +360,8 @@ class Plans(unittest.TestCase):
                             github_issue_queue_path=server.github_issue_queue)
         linked_issue=next(item for item in linked["items"] if item["kind"]=="issue")
         self.assertEqual(linked_issue["activeGoal"],{"id":enrolled["goalId"],"phase":"ready"})
+        linked_status=next(item for item in linked["items"] if item["kind"]=="issue_status")
+        self.assertEqual(linked_status["activeGoal"],{"id":enrolled["goalId"],"phase":"ready"})
         self.assertEqual(self.db.read_bytes(),ledger_before)
         store=planner.ChannelTasks(self.db)
         store.create_channel("research","muse.1",instructions="other channel",members=["bing.1"],
@@ -369,6 +373,8 @@ class Plans(unittest.TestCase):
                               github_issue_queue_path=server.github_issue_queue)
         isolated_issue=next(item for item in isolated["items"] if item["kind"]=="issue")
         self.assertNotIn("activeGoal",isolated_issue)
+        isolated_status=next(item for item in isolated["items"] if item["kind"]=="issue_status")
+        self.assertNotIn("activeGoal",isolated_status)
         changed_config=json.loads(config.read_text())
         changed_config["goals"][0]["authorizationDigest"]="0"*64
         config.write_text(json.dumps(changed_config))
@@ -376,6 +382,8 @@ class Plans(unittest.TestCase):
                              github_issue_queue_path=server.github_issue_queue)
         revoked_issue=next(item for item in revoked["items"] if item["kind"]=="issue")
         self.assertNotIn("activeGoal",revoked_issue)
+        revoked_status=next(item for item in revoked["items"] if item["kind"]=="issue_status")
+        self.assertNotIn("activeGoal",revoked_status)
 
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):
         config=self.root/"issue-comment-web.json"

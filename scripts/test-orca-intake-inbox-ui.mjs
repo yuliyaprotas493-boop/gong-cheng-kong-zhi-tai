@@ -38,11 +38,21 @@ test("Issue 状态只展示已收到并验签的 webhook 事件，不轮询外�
   assert.match(backendTests,/status must not plan/)
 })
 
+test("Issue 状态通知仅关联同一 Issue 已生成的提案和当前获授权目标",()=>{
+  assert.match(queue,/result\["sourceIssueId"\]\s*=\s*issue\["id"\]/)
+  assert.match(backend,/issue_proposals\s*=\s*\{[\s\S]*item\["sourceIssueId"\][\s\S]*item\["proposalRequest"\]/)
+  assert.match(backend,/item\["relatedProposalRequest"\]\s*=\s*related/)
+  assert.match(backend,/item\.get\("proposalRequest"\)\s*or\s*item\.get\("relatedProposalRequest"\)/)
+  assert.match(ui,/item\.proposalRequest\|\|item\.relatedProposalRequest/)
+  assert.match(backendTests,/status_item\["relatedProposalRequest"\]/)
+  assert.match(backendTests,/linked_status\["activeGoal"\]/)
+})
+
 test("处理后的工单只链接到当前可审查的提案",()=>{
   assert.match(queue,/def _valid_proposal_request\(value\)/)
   assert.match(queue,/item\["proposalRequest"\] = payload\["proposalRequest"\]/)
-  assert.match(ui,/item\.proposalRequest&&\/\^\[0-9a-f\]\{64\}\$\/\.test\(item\.proposalRequest\)/)
-  assert.match(ui,/\.some\(p=>p\.request===item\.proposalRequest\)/)
+  assert.match(ui,/const proposalRequest=item\.proposalRequest\|\|item\.relatedProposalRequest/)
+  assert.match(ui,/\.some\(p=>p\.request===proposalRequest\)/)
   assert.match(ui,/href=\{`#proposal-\$\{linkedProposal\}`\}/)
   assert.match(ui,/id=\{"proposal-"\+p\.request\}/)
 })
@@ -56,9 +66,12 @@ test("本机目标阶段只关联当前频道中仍登记且授权摘要匹配�
   assert.match(ui,/item\.activeGoal/)
   assert.match(ui,/index\?\.goals\.some\(g=>g\.id===localGoal\.id&&!g\.disabled\)/)
   assert.match(ui,/change\("进度",linkedGoal\.id\)/)
-  assert.match(backendTests,/linked\["items"\]\[0\]\["activeGoal"\]/)
-  assert.match(backendTests,/assertNotIn\("activeGoal",isolated\["items"\]\[0\]\)/)
-  assert.match(backendTests,/assertNotIn\("activeGoal",revoked\["items"\]\[0\]\)/)
+  assert.match(backendTests,/linked_issue\["activeGoal"\]/)
+  assert.match(backendTests,/linked_status\["activeGoal"\]/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",isolated_issue\)/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",isolated_status\)/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",revoked_issue\)/)
+  assert.match(backendTests,/assertNotIn\("activeGoal",revoked_status\)/)
 })
 
 test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{
