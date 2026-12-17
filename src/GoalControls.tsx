@@ -13,7 +13,7 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
-type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null}
+type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
@@ -482,7 +482,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
           <div className="gc-row"><h3 id="gc-intake-inbox-title">外部工单收件箱 · {intakeInbox?.items.length??"读取中"}</h3>
             <button type="button" onClick={()=>void refreshIntakeInbox()} disabled={intakeInboxLoading} aria-label="刷新外部工单收件箱">{intakeInboxLoading?"正在刷新…":"刷新"}</button></div>
-          <p>汇总本机 GitHub Issue、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，不返回 webhook 正文或签名。队列处理只生成待审提案，不自动启用或派工。</p>
+          <p>汇总本机 GitHub Issue、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，来源链接须通过固定 HTTPS 主机与路径校验，不返回 webhook 正文或签名。队列处理只生成待审提案，不自动启用或派工。</p>
           {intakeInboxError&&<p role="alert">{intakeInboxError}</p>}
           {!intakeInboxError&&intakeInboxLoading&&!intakeInbox&&<p role="status">正在读取外部工单…</p>}
           {intakeInbox?.enabled===false&&<p>本机尚未启用外部工单队列。</p>}
@@ -494,7 +494,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               const kind:Record<string,string>={issue:"GitHub Issue",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_comment:"Linear Issue 评论"}
               const status:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
               return <li key={item.queue+":"+item.id}><strong>{item.source==="github"?"GitHub":"Linear"} · {kind[item.kind]||"外部事件"}{item.reference?" · "+item.reference:""}</strong>
-                <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small></li>
+                <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small>
+                {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}
           </ol>}
           {intakeInbox?.enabled===true&&intakeInbox.items.length>=intakeInbox.limit&&<p role="note">仅显示最近 {intakeInbox.limit} 条；可查看下方各队列的完整状态计数。</p>}

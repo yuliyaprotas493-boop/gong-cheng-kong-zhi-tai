@@ -23,10 +23,12 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.secret = "s" * 48
         queue.initialize(self.root)
 
-    def signed(self, issue_id, number=None, title="Private issue title"):
+    def signed(self, issue_id, number=None, title="Private issue title", url=None):
         event = {"repository": {"full_name": "org/repo"}, "action": "opened",
                  "issue": {"id": issue_id, "number": number or issue_id,
-                           "title": title, "body": "Private issue body"}}
+                           "title": title, "body": "Private issue body",
+                           "html_url": url if url is not None else
+                           f"https://github.com/org/repo/issues/{number or issue_id}"}}
         raw = json.dumps(event, separators=(",", ":")).encode()
         signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
         return raw, signature
@@ -199,6 +201,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertEqual(item["status"], "pending")
         self.assertEqual(item["kind"], "issue")
         self.assertEqual(item["reference"], "#12")
+        self.assertEqual(item["url"], "https://github.com/org/repo/issues/12")
         self.assertEqual(len(item["title"]), 160)
         self.assertNotIn("Private issue body", json.dumps(item))
         self.assertNotIn(signature, json.dumps(item))
@@ -208,7 +211,40 @@ class GitHubIssueQueueTests(unittest.TestCase):
         finished, = queue.recent(self.root, "github_issues", "github")
         self.assertEqual(finished["status"], "processed")
         self.assertEqual(finished["title"], item["title"])
+        self.assertEqual(finished["url"], item["url"])
         self.assertNotIn("Private issue body", (self.root / "processed" / (item["id"] + ".json")).read_text())
+
+    def test_inbox_rejects_untrusted_or_noncanonical_source_urls(self):
+        unsafe = (
+            "http://github.com/org/repo/issues/12",
+            "https://github.com.evil.invalid/org/repo/issues/12",
+            "https://user@github.com/org/repo/issues/12",
+            "https://github.com:443/org/repo/issues/12",
+            "https://github.com/org/repo/issues/12?next=https://example.com",
+            "https://github.com/org/repo/issues/12/extra",
+            "javascript:alert(1)",
+        )
+        for index, url in enumerate(unsafe):
+            raw, signature = self.signed(200 + index, number=12, url=url)
+            self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature,
+                                           self.secret, "issues", now=200 + index), "queued")
+        rows = queue.recent(self.root, "github_issues", "github", limit=len(unsafe))
+        self.assertEqual(len(rows), len(unsafe))
+        self.assertTrue(all(row["url"] == "" for row in rows))
+
+        linear = json.dumps({"type": "Issue", "action": "create", "data": {
+            "title": "Linear title", "identifier": "TEAM-17",
+            "url": "https://linear.app/acme/issue/TEAM-17/fix-reports"}}, separators=(",", ":"))
+        summary = queue._event_summary("linear", linear, "Issue", 123)
+        self.assertEqual(summary["url"], "https://linear.app/acme/issue/TEAM-17/fix-reports")
+        malicious = linear.replace("https://linear.app", "https://linear.app.evil.invalid")
+        self.assertEqual(queue._event_summary("linear", malicious, "Issue", 123)["url"], "")
+        self.assertEqual(queue._safe_source_url("github", "https://github.com/org/repo/pull/19"),
+                         "https://github.com/org/repo/pull/19")
+        self.assertEqual(queue._safe_source_url("github", "https://github.com/org/repo/runs/211"),
+                         "https://github.com/org/repo/runs/211")
+        self.assertEqual(queue._safe_source_url("github", "https://linear.app/acme/issue/TEAM-17"), "")
+        self.assertEqual(queue._safe_source_url("linear", "https://github.com/org/repo/issues/12"), "")
 
     def test_recent_inbox_shows_processing_and_failed_states_without_payload(self):
         raw, signature = self.signed(94, 14, title="Needs review")
@@ -234,6 +270,15 @@ class GitHubIssueQueueTests(unittest.TestCase):
         legacy.write_text(json.dumps({"version": 1, "digest": "a" * 64, "status": "processed"}))
         legacy.chmod(0o600)
         self.assertEqual(queue.recent(self.root, "github_issues", "github"), [])
+
+    def test_recent_inbox_keeps_older_safe_summary_receipts_without_url(self):
+        receipt = self.root / "processed" / ("e" * 64 + ".json")
+        queue._atomic_json(receipt, {"version": 1, "digest": "a" * 64, "status": "processed",
+            "inbox": {"kind": "issue", "title": "Legacy safe title", "reference": "#3",
+                      "receivedAt": 12}})
+        item, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(item["title"], "Legacy safe title")
+        self.assertEqual(item["url"], "")
 
     def test_recent_inbox_rejects_wrong_source_and_caps_limit(self):
         with self.assertRaises(ValueError):

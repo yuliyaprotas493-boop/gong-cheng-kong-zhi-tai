@@ -85,7 +85,7 @@ class OwnerApi(unittest.TestCase):
             index = queues.index(queue_name)
             self.assertEqual(source, sources[index])
             return [dict(id=f"{index}-{n}", queue=queue_name, source=source, status="processed",
-                         kind="issue", title="safe title", reference="#1", receivedAt=float(n))
+                         kind="issue", title="safe title", reference="#1", receivedAt=float(n), url="")
                     for n in range(120)]
         with patch.object(web.github_issue_queue, "recent", side_effect=recent) as read_queue:
             result = web.dispatch(self.file, None, {"action":"intake_inbox"},
@@ -491,7 +491,8 @@ class Plans(unittest.TestCase):
         event=dict(organizationId=organization,type="Issue",action="create",
                    webhookTimestamp=int(now*1000),
                    data=dict(id="2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",identifier="TEAM-17",
-                             title="Fix reports",description="Keep output readable."))
+                             title="Fix reports",description="Keep output readable.",
+                             url="https://linear.app/acme/issue/TEAM-17/fix-reports"))
         raw,signature=signed(event)
         self.assertEqual(send(raw,signature),(200,{"accepted":True}))
         self.assertEqual(send(raw,signature),(200,{"accepted":True}))
@@ -582,6 +583,9 @@ class Plans(unittest.TestCase):
         inbox=web.dispatch(config,None,{"action":"intake_inbox"},linear_issue_queue_path=queue_path)
         self.assertEqual(inbox["enabled"],True)
         self.assertTrue(any(item["kind"]=="linear_issue" and item["title"]=="Fix reports"
+                            for item in inbox["items"]))
+        self.assertTrue(any(item["kind"]=="linear_issue" and
+                            item["url"]=="https://linear.app/acme/issue/TEAM-17/fix-reports"
                             for item in inbox["items"]))
         self.assertTrue(any(item["kind"]=="linear_issue_comment" and item["title"]=="Issue comment"
                             for item in inbox["items"]))

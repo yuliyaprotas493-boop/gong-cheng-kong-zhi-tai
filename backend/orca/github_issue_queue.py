@@ -6,11 +6,13 @@ import heapq
 import json
 import math
 import os
+import re
 from pathlib import Path
 import stat
 import tempfile
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import goal_intake
 import issue_event
@@ -148,6 +150,26 @@ def _display_text(value, limit):
     return " ".join(value.split())[:limit]
 
 
+def _safe_source_url(source, value):
+    if not isinstance(value, str) or len(value) > 2048:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (parsed.scheme.lower() != "https" or parsed.username is not None or parsed.password is not None
+            or port is not None or parsed.query or parsed.fragment):
+        return ""
+    if (source == "github" and parsed.hostname == "github.com"
+            and re.fullmatch(r"/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/(?:issues|pull|runs|check-runs)/[1-9][0-9]*", parsed.path)):
+        return "https://github.com" + parsed.path
+    if (source == "linear" and parsed.hostname == "linear.app"
+            and re.fullmatch(r"/[A-Za-z0-9_-]{1,80}/issue/[A-Za-z0-9._-]{1,64}(?:/[A-Za-z0-9._-]{1,160})?", parsed.path)):
+        return "https://linear.app" + parsed.path
+    return ""
+
+
 def _event_summary(source, raw, event_name, received_at):
     try:
         event = json.loads(raw)
@@ -155,27 +177,28 @@ def _event_summary(source, raw, event_name, received_at):
         return None
     if not isinstance(event, dict):
         return None
-    kind, title, reference = "", "", ""
+    kind, title, reference, url = "", "", "", ""
     if source == "github":
         issue = event.get("issue") if isinstance(event.get("issue"), dict) else {}
         pull = event.get("pull_request") if isinstance(event.get("pull_request"), dict) else {}
         if event_name == "issues":
-            kind, title, reference = "issue", issue.get("title", ""), issue.get("number", "")
+            kind, title, reference, url = "issue", issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
         elif event_name == "issue_comment":
-            kind, title, reference = "issue_comment", issue.get("title", ""), issue.get("number", "")
+            kind, title, reference, url = "issue_comment", issue.get("title", ""), issue.get("number", ""), issue.get("html_url", "")
         elif event_name == "check_run":
             check = event.get("check_run") if isinstance(event.get("check_run"), dict) else {}
             output = check.get("output") if isinstance(check.get("output"), dict) else {}
-            kind, title, reference = "check_run", check.get("name") or output.get("title", ""), check.get("id", "")
+            kind, title, reference, url = "check_run", check.get("name") or output.get("title", ""), check.get("id", ""), check.get("html_url", "")
         elif event_name == "pull_request_review":
-            kind, title, reference = "pull_request_review", pull.get("title", ""), pull.get("number", "")
+            kind, title, reference, url = "pull_request_review", pull.get("title", ""), pull.get("number", ""), pull.get("html_url", "")
         elif event_name == "pull_request_review_comment":
-            kind, title, reference = "pull_request_review_comment", pull.get("title", ""), pull.get("number", "")
+            kind, title, reference, url = "pull_request_review_comment", pull.get("title", ""), pull.get("number", ""), pull.get("html_url", "")
     elif source == "linear":
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         if event.get("type") == "Issue":
             kind = "linear_issue_update" if event.get("action") == "update" else "linear_issue"
             title, reference = data.get("title", ""), data.get("identifier") or data.get("id", "")
+            url = data.get("url", "")
         elif event.get("type") == "Comment":
             kind, title = "linear_issue_comment", "Issue comment"
             reference = data.get("issueId") or data.get("id", "")
@@ -188,18 +211,22 @@ def _event_summary(source, raw, event_name, received_at):
     received = received_at if (type(received_at) in (int, float) and received_at >= 0
                                and (type(received_at) is not float or math.isfinite(received_at))) else None
     return {"kind": kind, "title": _display_text(title, 160),
-            "reference": _display_text(reference, 128), "receivedAt": received}
+            "reference": _display_text(reference, 128), "receivedAt": received,
+            "url": _safe_source_url(source, url)}
 
 
-def _valid_inbox_summary(value):
+def _valid_inbox_summary(value, source):
     kinds = {"issue", "issue_comment", "check_run", "pull_request_review",
              "pull_request_review_comment", "linear_issue", "linear_issue_update", "linear_issue_comment"}
-    if not isinstance(value, dict) or set(value) != {"kind", "title", "reference", "receivedAt"}:
+    required = {"kind", "title", "reference", "receivedAt"}
+    if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - {"url"}:
         return False
     received = value["receivedAt"]
+    url = value.get("url", "")
     return (isinstance(value["kind"], str) and value["kind"] in kinds
             and isinstance(value["title"], str) and len(value["title"]) <= 160
             and isinstance(value["reference"], str) and len(value["reference"]) <= 128
+            and isinstance(url, str) and (not url or _safe_source_url(source, url) == url)
             and (received is None or type(received) in (int, float) and received >= 0
                  and (type(received) is not float or math.isfinite(received))))
 
@@ -245,10 +272,10 @@ def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS):
                         or not _valid_digest(payload.get("digest"))):
                     continue
                 summary = payload.get("inbox")
-                if not _valid_inbox_summary(summary):
-                    continue
-            if summary is None:
+            if not _valid_inbox_summary(summary, source):
                 continue
+            summary = dict(summary)
+            summary.setdefault("url", "")
             item = dict(id=key, queue=queue, source=source, status=state, **summary)
             previous = rows.get(key)
             priority = {"pending": 0, "processing": 1, "failed": 2, "processed": 3}
