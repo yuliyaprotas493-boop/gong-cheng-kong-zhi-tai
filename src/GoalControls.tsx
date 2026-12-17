@@ -503,7 +503,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small>
                 {item.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[item.ticketStatus]||"未知"}</p>}
                 {item.kind==="linear_issue_status"&&item.workflowStatus&&<p>Linear 工作流状态：{item.workflowStatus}</p>}
-                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看同一 GitHub Issue 最近已处理的提案（若仍在记录窗口内；只读关联，不代表外部状态同步或自动更改本机阶段）":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
+                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看同一 GitHub Issue 最近已处理的创建或内容更新提案（如仍在记录窗口内；只读关联，不同步外部状态或自动更改本机阶段）":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
                 {linkedGoal&&<p>本机目标阶段：{phaseLabel[linkedGoal.phase]} · <button type="button" onClick={()=>change("进度",linkedGoal.id)}>查看目标进度</button></p>}
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}
