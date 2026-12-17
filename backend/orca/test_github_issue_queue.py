@@ -13,6 +13,9 @@ from datetime import datetime, timezone
 import github_issue_queue as queue
 
 
+REQUEST_ID = "a" * 64
+
+
 class GitHubIssueQueueTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -54,7 +57,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
 
         def process(policy, command, text, **kwargs):
             received.append((policy, command, text, kwargs))
-            return {"state": "proposal_ready"}
+            return {"state": "proposal_ready", "requestId": REQUEST_ID}
 
         self.assertTrue(queue.process_one(self.root, self.policy, self.secret, process=process, now=100))
         self.assertEqual(len(received), 1)
@@ -66,6 +69,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertNotIn("Private issue body", receipt)
         self.assertNotIn(signature, receipt)
         self.assertEqual(json.loads(receipt)["status"], "processed")
+        self.assertEqual(json.loads(receipt)["proposalRequest"], REQUEST_ID)
         self.assertEqual(json.loads(receipt)["inbox"]["title"], "Private issue title")
         self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues"), "duplicate")
         changed, changed_signature = self.signed(73, 12, "Changed content")
@@ -84,7 +88,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
 
         def process(received_policy, command, text, **kwargs):
             seen.append((received_policy, command, text, kwargs))
-            return {"state": "proposal_ready"}
+            return {"state": "proposal_ready", "requestId": REQUEST_ID}
 
         self.assertTrue(queue.process_one(self.root, policy, self.secret, process=process, now=100))
         self.assertEqual(len(seen), 1)
@@ -122,7 +126,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         # Simulate a crash after durable pending creation but before unlinking failed.
         queue._atomic_json(self.root / "pending" / key, pending_payload)
         self.assertTrue(queue.process_one(self.root, policy, self.secret,
-            process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=100))
+            process=lambda *args, **kwargs: {"state": "proposal_ready", "requestId": REQUEST_ID}, now=100))
         self.assertFalse((self.root / "failed" / key).exists())
         self.assertTrue((self.root / "processed" / key).exists())
 
@@ -161,7 +165,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
 
         def process(*args, **kwargs):
             called.set()
-            return {"state": "proposal_ready"}
+            return {"state": "proposal_ready", "requestId": REQUEST_ID}
 
         with patch.object(queue.goal_intake, "process", side_effect=process):
             worker = threading.Thread(target=queue.serve,
@@ -183,7 +187,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertEqual(counts["pending"], 1)
         self.assertNotIn("Private issue body", json.dumps(counts))
         self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
-                                          process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=100))
+                                          process=lambda *args, **kwargs: {"state": "proposal_ready", "requestId": REQUEST_ID}, now=100))
         self.assertEqual(queue.status(self.root)["processed"], 1)
 
         failed, failed_signature = self.signed(92)
@@ -207,12 +211,24 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertNotIn(signature, json.dumps(item))
 
         self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
-            process=lambda *args, **kwargs: {"state": "proposal_ready"}, now=124))
+            process=lambda *args, **kwargs: {"state": "proposal_ready", "requestId": REQUEST_ID}, now=124))
         finished, = queue.recent(self.root, "github_issues", "github")
         self.assertEqual(finished["status"], "processed")
         self.assertEqual(finished["title"], item["title"])
         self.assertEqual(finished["url"], item["url"])
+        self.assertEqual(finished["proposalRequest"], REQUEST_ID)
         self.assertNotIn("Private issue body", (self.root / "processed" / (item["id"] + ".json")).read_text())
+
+    def test_processed_event_requires_a_valid_proposal_request_id(self):
+        raw, signature = self.signed(930, 30)
+        queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues")
+        self.assertTrue(queue.process_one(self.root, self.policy, self.secret,
+            process=lambda *args, **kwargs: {"state": "proposal_ready", "requestId": "not-a-digest"}, now=100))
+        self.assertEqual(queue.status(self.root)["processed"], 0)
+        self.assertEqual(queue.status(self.root)["failed"], 1)
+        item, = queue.recent(self.root, "github_issues", "github")
+        self.assertEqual(item["status"], "failed")
+        self.assertNotIn("proposalRequest", item)
 
     def test_inbox_rejects_untrusted_or_noncanonical_source_urls(self):
         unsafe = (
@@ -279,6 +295,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         item, = queue.recent(self.root, "github_issues", "github")
         self.assertEqual(item["title"], "Legacy safe title")
         self.assertEqual(item["url"], "")
+        self.assertNotIn("proposalRequest", item)
 
     def test_recent_inbox_rejects_wrong_source_and_caps_limit(self):
         with self.assertRaises(ValueError):
@@ -364,7 +381,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
 
         def process(policy, command, text, **kwargs):
             processed.append(text)
-            return {"state": "proposal_ready"}
+            return {"state": "proposal_ready", "requestId": REQUEST_ID}
 
         self.assertTrue(queue.process_one(self.root, self.policy, self.secret, process=process, now=100))
         self.assertEqual(len(processed), 1)

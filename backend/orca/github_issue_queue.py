@@ -116,6 +116,10 @@ def _valid_digest(value):
             and all(char in "0123456789abcdef" for char in value))
 
 
+def _valid_proposal_request(value):
+    return _valid_digest(value)
+
+
 def _decoded_body(payload):
     body = payload.get("body") if isinstance(payload, dict) else None
     if not isinstance(body, str):
@@ -277,6 +281,8 @@ def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS):
             summary = dict(summary)
             summary.setdefault("url", "")
             item = dict(id=key, queue=queue, source=source, status=state, **summary)
+            if state == "processed" and _valid_proposal_request(payload.get("proposalRequest")):
+                item["proposalRequest"] = payload["proposalRequest"]
             previous = rows.get(key)
             priority = {"pending": 0, "processing": 1, "failed": 2, "processed": 3}
             if previous is None or priority[state] > priority[previous["status"]]:
@@ -510,9 +516,12 @@ def process_one(path, policy, secret, *, process=None, now=None):
                     result = runner(policy, "plan", raw.decode("utf-8"), event_secret=secret,
                                     event_signature=payload["signature"], event_name=payload["eventName"],
                                     event_received_at=received_at)
-                    if result.get("state") != "proposal_ready":
-                        raise RuntimeError("proposal is not ready")
-                    receipt = {"version": 1, "digest": digest, "status": "processed"}
+                    proposal_request = result.get("requestId") if isinstance(result, dict) else None
+                    if (not isinstance(result, dict) or result.get("state") != "proposal_ready"
+                            or not _valid_proposal_request(proposal_request)):
+                        raise ValueError("proposal is not ready")
+                    receipt = {"version": 1, "digest": digest, "status": "processed",
+                               "proposalRequest": proposal_request}
                     if inbox_summary is not None:
                         receipt["inbox"] = inbox_summary
                     _atomic_json(dirs["processed"] / active.name, receipt)

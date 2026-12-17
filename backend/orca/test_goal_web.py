@@ -84,9 +84,11 @@ class OwnerApi(unittest.TestCase):
         def recent(path, queue_name, source):
             index = queues.index(queue_name)
             self.assertEqual(source, sources[index])
-            return [dict(id=f"{index}-{n}", queue=queue_name, source=source, status="processed",
+            rows = [dict(id=f"{index}-{n}", queue=queue_name, source=source, status="processed",
                          kind="issue", title="safe title", reference="#1", receivedAt=float(n), url="")
                     for n in range(120)]
+            rows[-1]["proposalRequest"] = "a" * 64
+            return rows
         with patch.object(web.github_issue_queue, "recent", side_effect=recent) as read_queue:
             result = web.dispatch(self.file, None, {"action":"intake_inbox"},
                                   github_issue_queue_path=paths[0], github_check_run_queue_path=paths[1],
@@ -97,6 +99,7 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(len(result["items"]), 100)
         self.assertEqual({item["queue"] for item in result["items"]}, set(queues))
         self.assertEqual(result["items"][0]["receivedAt"], 119.0)
+        self.assertEqual(result["items"][0]["proposalRequest"], "a" * 64)
 
     def test_resource_version(self):
         def run(action,**kw):
@@ -329,6 +332,7 @@ class Plans(unittest.TestCase):
         items=web.dispatch(config,None,{"action":"proposals"})["items"]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["source"],"GitHub issue #12")
+        self.assertEqual(inbox["items"][0]["proposalRequest"],items[0]["request"])
         self.assertEqual(planner.ChannelTasks(self.db).list_tasks(),[])
 
     def test_github_issue_comment_webhook_is_allowlisted_scoped_and_reviewable(self):

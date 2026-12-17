@@ -26,6 +26,15 @@ test("收件箱只展示固定类型、有限标题和状态，不执行外部 H
   assert.match(ui,/<a href=\{item\.url\} target="_blank" rel="noopener noreferrer">打开来源<\/a>/)
 })
 
+test("处理后的工单只链接到当前可审查的提案",()=>{
+  assert.match(queue,/def _valid_proposal_request\(value\)/)
+  assert.match(queue,/item\["proposalRequest"\] = payload\["proposalRequest"\]/)
+  assert.match(ui,/item\.proposalRequest&&\/\^\[0-9a-f\]\{64\}\$\/\.test\(item\.proposalRequest\)/)
+  assert.match(ui,/\.some\(p=>p\.request===item\.proposalRequest\)/)
+  assert.match(ui,/href=\{`#proposal-\$\{linkedProposal\}`\}/)
+  assert.match(ui,/id=\{"proposal-"\+p\.request\}/)
+})
+
 test("队列返回上限固定，展示四态且收件箱不接收客户端过滤条件",()=>{
   assert.match(queue,/INBOX_MAX_ITEMS = 100/)
   assert.match(queue,/def recent\(path, queue, source, \*, limit=INBOX_MAX_ITEMS\)/)
