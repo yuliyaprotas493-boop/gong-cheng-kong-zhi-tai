@@ -222,6 +222,9 @@ def _event_summary(source, raw, event_name, received_at):
     result = {"kind": kind, "title": _display_text(title, 160),
               "reference": _display_text(reference, 128), "receivedAt": received,
               "url": _safe_source_url(source, url)}
+    if (source == "github" and kind in ("issue", "issue_status")
+            and type(issue.get("id")) is int and issue["id"] > 0):
+        result["sourceIssueId"] = issue["id"]
     if source == "github" and kind == "issue_status":
         result["ticketStatus"] = "closed" if event.get("action") == "closed" else "open"
     return result
@@ -232,13 +235,21 @@ def _valid_inbox_summary(value, source):
              "pull_request_review_comment", "issue_status", "linear_issue", "linear_issue_update",
              "linear_issue_comment"}
     required = {"kind", "title", "reference", "receivedAt"}
-    if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - {"url", "ticketStatus"}:
+    optional = {"url", "ticketStatus", "sourceIssueId"}
+    if not isinstance(value, dict) or not required.issubset(value) or set(value) - required - optional:
         return False
     received = value["receivedAt"]
     url = value.get("url", "")
     status_valid = ((source == "github" and value.get("ticketStatus") in ("open", "closed"))
                     if value.get("kind") == "issue_status" else "ticketStatus" not in value)
+    source_id = value.get("sourceIssueId")
+    source_id_valid = ((source == "github" and type(source_id) is int and source_id > 0)
+                       if value.get("kind") == "issue_status" else
+                       source == "github" and value.get("kind") == "issue" and
+                       ("sourceIssueId" not in value or type(source_id) is int and source_id > 0)
+                       or "sourceIssueId" not in value)
     return (isinstance(value["kind"], str) and value["kind"] in kinds and status_valid
+            and source_id_valid
             and isinstance(value["title"], str) and len(value["title"]) <= 160
             and isinstance(value["reference"], str) and len(value["reference"]) <= 128
             and isinstance(url, str) and (not url or _safe_source_url(source, url) == url)

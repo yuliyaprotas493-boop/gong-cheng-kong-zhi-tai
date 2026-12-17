@@ -97,6 +97,11 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertEqual(seen, [])
         closed_item = queue.recent(self.root, "github_issues", "github")[0]
         self.assertEqual((closed_item["kind"], closed_item["ticketStatus"]), ("issue_status", "closed"))
+        self.assertEqual(closed_item["sourceIssueId"], 73)
+        summary = {key: closed_item[key] for key in
+                   ("kind", "title", "reference", "receivedAt", "url", "sourceIssueId", "ticketStatus")}
+        self.assertTrue(queue._valid_inbox_summary(summary, "github"))
+        self.assertFalse(queue._valid_inbox_summary(summary, "linear"))
         self.assertNotIn("proposalRequest", closed_item)
         self.assertEqual(queue.enqueue(self.root, self.policy, closed, closed_signature,
                                        self.secret, "issues"), "duplicate")
