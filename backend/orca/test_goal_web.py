@@ -101,6 +101,32 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(result["items"][0]["receivedAt"], 119.0)
         self.assertEqual(result["items"][0]["proposalRequest"], "a" * 64)
 
+    def test_ticket_history_api_requires_visible_item_and_strict_request_shape(self):
+        queue_path = self.root / "ticket-history-queue"
+        web.github_issue_queue.initialize(queue_path)
+        item_id = "8" * 64
+        web.github_issue_queue._atomic_json(queue_path / "processed" / (item_id + ".json"), {
+            "version": 1, "digest": item_id, "status": "processed",
+            "inbox": {"kind": "issue", "title": "Safe title", "reference": "#8",
+                      "receivedAt": 100.0, "url": "https://github.com/org/repo/issues/8",
+                      "sourceIssueId": 800},
+            "proposalRequest": "a" * 64})
+        request = {"action": "intake_ticket_history", "queue": "github_issues", "source": "github",
+                   "itemId": item_id}
+        result = web.dispatch(self.file, None, request, github_issue_queue_path=queue_path)
+        self.assertEqual(result["reference"], "#8")
+        self.assertEqual(result["events"], [{"kind": "issue", "title": "Safe title", "reference": "#8",
+            "status": "processed", "receivedAt": 100.0, "url": "https://github.com/org/repo/issues/8",
+            "proposalRequest": "a" * 64}])
+        self.assertNotIn(item_id, json.dumps(result))
+        self.assertNotIn("sourceIssueId", json.dumps(result))
+        self.assertNotIn("body", json.dumps(result))
+        for bad in (dict(request, extra="ignored"), dict(request, queue="github_check_runs"),
+                    dict(request, source="linear"),
+                    dict(request, itemId="9" * 64)):
+            with self.assertRaises(ValueError):
+                web.dispatch(self.file, None, bad, github_issue_queue_path=queue_path)
+
     def test_resource_version(self):
         def run(action,**kw):
             return web.dispatch(self.file,None,dict(action=action,**kw))
@@ -772,6 +798,10 @@ class Plans(unittest.TestCase):
                             for item in inbox["items"]))
         self.assertTrue(any(item["kind"]=="linear_issue_comment" and item["title"]=="Issue comment"
                             for item in inbox["items"]))
+        comment_items=[item for item in inbox["items"] if item["kind"]=="linear_issue_comment"]
+        self.assertTrue(comment_items)
+        self.assertTrue(all(item["reference"]=="" for item in comment_items))
+        self.assertNotIn(comment["data"]["issueId"],json.dumps(inbox))
         self.assertNotIn(event["data"]["description"],json.dumps(inbox))
         self.assertNotIn(comment_body,json.dumps(inbox))
         receipts=[path.read_text() for path in (queue_path/"processed").glob("*.json")]

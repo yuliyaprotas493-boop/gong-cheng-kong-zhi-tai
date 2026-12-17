@@ -15,6 +15,8 @@ type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
+type TicketHistoryEvent={kind:string;title:string;reference:string;status:"pending"|"processing"|"processed"|"failed";receivedAt:number|null;url?:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string}
+type TicketHistory={source:"github"|"linear";reference:string;title:string;events:TicketHistoryEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
 type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
@@ -83,6 +85,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [intakeInbox,setIntakeInbox]=useState<IntakeInbox>()
   const [intakeInboxError,setIntakeInboxError]=useState("")
   const [intakeInboxLoading,setIntakeInboxLoading]=useState(false)
+  const [ticketHistories,setTicketHistories]=useState<Record<string,TicketHistory>>({})
+  const [ticketHistoryLoading,setTicketHistoryLoading]=useState<Record<string,boolean>>({})
+  const [ticketHistoryErrors,setTicketHistoryErrors]=useState<Record<string,string>>({})
   const [scheduleList,setScheduleList]=useState<ScheduleList>()
   const [scheduleError,setScheduleError]=useState("")
   const [schedulePrompt,setSchedulePrompt]=useState("")
@@ -116,7 +121,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -200,6 +205,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       if(isCurrent())setIntakeInbox(inbox)
     }catch(e){if(isCurrent())setIntakeInboxError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
     finally{if(isCurrent())setIntakeInboxLoading(false)}
+  }
+  async function loadTicketHistory(item:IntakeEvent){
+    setTicketHistoryLoading(current=>({...current,[item.id]:true}))
+    setTicketHistoryErrors(current=>({...current,[item.id]:""}))
+    try{
+      const history:TicketHistory=await api("intake_ticket_history",{queue:item.queue,source:item.source,itemId:item.id,id:undefined})
+      setTicketHistories(current=>({...current,[item.id]:history}))
+    }catch(e){setTicketHistoryErrors(current=>({...current,[item.id]:e instanceof Error?e.message:"连接中断，请刷新核对。"}))}
+    finally{setTicketHistoryLoading(current=>({...current,[item.id]:false}))}
   }
   async function load(tab=view){
     const list:Index=await api("list")
@@ -505,10 +519,35 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               const kind:Record<string,string>={issue:"GitHub Issue",issue_update:"GitHub Issue 内容更新",issue_status:"GitHub Issue 状态更新",issue_comment:"GitHub Issue 评论",check_run:"GitHub Check Run",pull_request_review:"GitHub PR 审查",pull_request_review_comment:"GitHub PR 行评论",linear_issue:"Linear Issue",linear_issue_update:"Linear Issue 更新",linear_issue_status:"Linear Issue 状态更新",linear_issue_comment:"Linear Issue 评论"}
               const status:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
               const ticketStatus:Record<string,string>={open:"开放",closed:"已关闭"}
+              const ticketKind=item.source==="github"?["issue","issue_update","issue_status","issue_comment"].includes(item.kind):["linear_issue","linear_issue_update","linear_issue_status","linear_issue_comment"].includes(item.kind)
+              const history=ticketHistories[item.id]
+              const historyStatus:Record<string,string>={pending:"待处理",processing:"处理中",processed:"已处理",failed:"失败"}
               return <li key={item.queue+":"+item.id}><strong>{item.source==="github"?"GitHub":"Linear"} · {kind[item.kind]||"外部事件"}{item.reference?" · "+item.reference:""}</strong>
                 <p>{item.title||"（无标题）"}</p><small>{status[item.status]||item.status} · {timestamp}</small>
                 {item.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[item.ticketStatus]||"未知"}</p>}
                 {item.kind==="linear_issue_status"&&item.workflowStatus&&<p>Linear 工作流状态：{item.workflowStatus}</p>}
+                {ticketKind&&<>
+                  <button type="button" aria-expanded={Boolean(history)} disabled={ticketHistoryLoading[item.id]} onClick={()=>history?setTicketHistories(current=>{const next={...current};delete next[item.id];return next}):void loadTicketHistory(item)}>{ticketHistoryLoading[item.id]?"正在读取本机回执…":history?"收起本机回执时间线":"查看本机回执时间线"}</button>
+                  {ticketHistoryErrors[item.id]&&<p role="alert">{ticketHistoryErrors[item.id]}</p>}
+                  {history&&<section aria-label="本机工单回执时间线">
+                    <p>本机已接收的有限回执记录；不查询或同步外部工单的当前状态。</p>
+                    {!history.events.length&&<p>没有可显示的本机回执。</p>}
+                    <ol>{history.events.map((event,i)=>{
+                      const received=event.receivedAt===null?undefined:new Date(event.receivedAt*1000)
+                      const when=received&&Number.isFinite(received.getTime())?received.toLocaleString("zh-CN",{hour12:false}):"时间未知"
+                      const eventProposalRequest=event.proposalRequest||event.relatedProposalRequest
+                      const linkedEventProposal=eventProposalRequest&&/^[0-9a-f]{64}$/.test(eventProposalRequest)
+                        &&[...(existing||[]),...(dismissed||[])].some(p=>p.request===eventProposalRequest)?eventProposalRequest:""
+                      return <li key={i}><strong>{kind[event.kind]||"工单事件"}</strong> · {historyStatus[event.status]||"待核对"} · {when}<p>{event.title||"（无标题）"}</p>
+                        {event.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[event.ticketStatus]||"未知"}</p>}
+                        {event.workflowStatus&&<p>Linear 工作流状态：{event.workflowStatus}</p>}
+                        {linkedEventProposal&&<p><a href={`#proposal-${linkedEventProposal}`} onClick={()=>document.getElementById(`proposal-${linkedEventProposal}`)?.setAttribute("open","")}>查看关联提案</a></p>}
+                        {event.url&&<p><a href={event.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}
+                      </li>
+                    })}</ol>
+                    {history.events.length>=history.limit&&<p role="note">仅显示最近 {history.limit} 条本机回执。</p>}
+                  </section>}
+                </>}
                 {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看同一 GitHub Issue 最近已处理的创建或内容更新提案（如仍在记录窗口内；只读关联，不同步外部状态或自动更改本机阶段）":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
                 {linkedGoal&&<p>本机目标阶段：{phaseLabel[linkedGoal.phase]} · <button type="button" onClick={()=>change("进度",linkedGoal.id)}>查看目标进度</button></p>}
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>

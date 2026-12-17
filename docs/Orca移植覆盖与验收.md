@@ -42,7 +42,7 @@
 |7|Git 集成|部分|`backend/orca/reviewed_git.py` 从已审交付生成本地候选提交/包，并可按授权发布草稿 PR；本机签名接收器可将绑定交付的失败 `check_run`、指定 PR 的 `changes_requested` review 和当前 RIGHT-side 行评论转为待审返工提案。仍缺真实 GitHub/宿主联调和端到端返工复核|
 |8|并行工作树|部分|`backend/orca/engineering_worktree.py` 与本机「成果」页可按已独审交付创建、幂等检查并回收私有 Git worktree；真实 Git/账本隔离测试覆盖 durable 创建/清理阶段、两处清理中断恢复、非强制移除边界的新文件保留，以及额外文件、对象/引用布局、索引/HEAD/config 篡改与授权撤回。仍缺真实宿主验收、多工人并行及独立提交/返工流程|
 |9|设计模式|未证实|缺浏览器点选元素并送出样式、HTML 和选择器|
-|10|GitHub 与 Linear|未证实|新增本机 GitHub `issues.opened`、显式 opt-in 的普通 Issue `issues.edited` 标题/正文更新、可按数字作者 allowlist 显式开启的普通 `issue_comment.created`，以及 Linear `Issue/create`、显式 opt-in 的标题/描述 `Issue/update`、作者 UUID allowlist 控制的 `Comment/create` 到待审提案的签名接收与队列；提案可按需查看有大小上限的来源文本，并可在不删除记录的前提下忽略/恢复；新增最近 100 条跨队列只读安全摘要，并可跳转到通过主机与路径校验的 GitHub/Linear 来源页（不返回正文/签名），收件箱可跳转到对应待审/已忽略提案；GitHub 与 Linear 状态回执可只读关联同一 Issue 最近已处理的创建或内容更新提案；仍缺真实工单详情/状态同步、按工单创建工作区及真实宿主/GitHub/Linear 联调|
+|10|GitHub 与 Linear|未证实|新增本机 GitHub `issues.opened`、显式 opt-in 的普通 Issue `issues.edited` 标题/正文更新、可按数字作者 allowlist 显式开启的普通 `issue_comment.created`，以及 Linear `Issue/create`、显式 opt-in 的标题/描述 `Issue/update`、作者 UUID allowlist 控制的 `Comment/create` 到待审提案的签名接收与队列；提案可按需查看有大小上限的来源文本，并可在不删除记录的前提下忽略/恢复；新增最近 100 条跨队列只读安全摘要，可按需展开同一 GitHub/Linear 工单最近 100 条本机安全回执时间线，仍只显示摘要、处理状态、时间、校验过的来源链接及可用的提案关联；状态回执可只读关联同一 Issue 最近已处理的创建或内容更新提案。时间线不返回正文、签名、内部队列/工单 ID，不轮询或同步外部状态；仍缺完整工单详情、外部状态同步、按工单创建工作区及真实宿主/GitHub/Linear 联调|
 |11|Orca CLI|部分|B/goal_runner.py、goal_wakeup.py 有命令入口。缺工作树、浏览器、桌面等统一控制|
 |12|插件|未证实|缺安装和管理扩展生命周期|
 |13|分屏|未证实|F/App.tsx 页签不能证明可同时操作多个窗格|
