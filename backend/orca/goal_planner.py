@@ -52,7 +52,7 @@ def prompt_for(record):
         value["authorization"] = dict(record["envelope"])
         value["authorization"]["contextFiles"] = {
             k:v for k,v in record["envelope"]["contextFiles"].items()
-            if k.split("/")[0] in ("shared", "muse")}
+            if k.split("/")[0] in ("shared", "muse", "muse.1")}
     if gc.allows_subscription(record["envelope"]):
         value["task"] = value["task"].replace("No tool actions or paid calls.", "No tool actions or metered calls. Only existing authorized subscription or free routes.")
     if "replanContext" in record:

@@ -46,6 +46,15 @@ def execute(path, goal_id, digest, command, *, owner=False):
             target = next((t for t in children if t["id"] == engineering["taskId"]), None)
             if target and runner.step_state(store, target) == "accepted":
                 delivery = target.get("engineeringDelivery")
+        if command == "files" or command.startswith(("file ", "remember ")):
+            import seat_files
+            accepted = {t["goalStep"]["key"]: t for t in children if runner.step_state(store, t) == "accepted"}
+            if wake.read_config(path) != config:
+                raise ValueError("enrollment changed")
+            if command.startswith("remember "):
+                _, key, expected = command.split(" ")
+                return seat_files.remember(config, root, accepted[key], expected)
+            return seat_files.download(row.get("attachments", {}), accepted, command)
         if command == "diff":
             import engineering_artifact as ea
             import engineering_patch as ep
@@ -61,6 +70,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
             for task in children:
                 if runner.step_state(store, task) == "accepted":
                     results.append({"step": task["goalStep"]["key"],
+                                    "sha256": task["textExecution"]["outputDigest"],
                                     "output": runner.tt.read_output(Path(config["dataDir"]), task)})
             view = {"results": results}
             if engineering:

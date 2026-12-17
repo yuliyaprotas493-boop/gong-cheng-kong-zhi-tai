@@ -46,3 +46,55 @@ class Intake(unittest.TestCase):
         for t in (99,220):
             with self.assertRaises(ValueError):
                 intake.request(policy,"schedule","job",t)
+
+    def test_seat_memory_pinned_to_next_plan(self):
+        import seat_files
+        config = self.root / "enroll.json"
+        cfg = dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])
+        config.write_text(json.dumps(cfg))
+        original = self.envelope.pop("originalInput")
+        memory = b"only first seat"
+        sha = hashlib.sha256(memory).hexdigest()
+        path = seat_files.memory_path(cfg,"work","bing.1",sha)
+        path.write_bytes(memory)
+        policy = dict(source="mobile", config=str(config), channel="work",
+                      authorization=self.envelope, memories={"bing.1":sha})
+        source = self.root / "request.json"
+        source.write_text(json.dumps(policy))
+        def request(cmd):
+            return intake.process(source,cmd,original,factory=self.factory)
+        proposal = request("plan")
+        self.assertNotIn(memory.decode(), json.dumps([proposal, self.clients[0].calls]))
+        self.assertEqual(proposal["contextDigests"],{"bing.1/MEMORY.md":sha})
+        cmd = "activate " + proposal["proposalDigest"]
+        path.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            request(cmd)
+        path.write_bytes(memory)
+        goal = request(cmd)["goalId"]
+        store = intake.ChannelTasks(self.db)
+        ids = store.get_task(goal)["goalContract"]["stepIds"]
+        self.assertEqual(json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]["bing.1/MEMORY.md"],memory.decode())
+        self.assertNotIn(memory.decode(), json.dumps(store.export_console()))
+
+    def test_mobile_file_cannot_change_target_or_replay_different_body(self):
+        config = self.root / "enrollment.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        original = self.envelope.pop("originalInput")
+        slot = "bing.1/brief.md"
+        policy = dict(source="mobile",config=str(config),channel="work",
+                      authorization=self.envelope,mobileFiles=[slot])
+        path = self.root / "intake.json"
+        path.write_text(json.dumps(policy))
+        def send(command, key, value):
+            packet = json.dumps(dict(originalInput=original, files={key:value}))
+            return intake.process(path,command,packet,factory=self.factory)
+        with self.assertRaises(ValueError):
+            send("plan","shared/brief.md","private")
+        self.assertFalse(self.clients)
+        plan = send("plan",slot,"private")
+        self.assertNotIn("private",json.dumps([plan,self.clients[0].calls]))
+        command = "activate " + plan["proposalDigest"]
+        with self.assertRaises(ValueError):
+            send(command,slot,"different")
+        self.assertEqual(send(command,slot,"private")["state"],"enrolled")
