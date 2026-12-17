@@ -130,12 +130,15 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
     return chosen if len(chosen) > 1 else []
 
 
-def run_construction(db, data_dir, task, factory, authorization_guard=None):
+def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False):
     try:
         step = task["goalStep"]
         row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                          effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                          effort=step["effort"], allow_subscription=allow_subscription, expected_revision=task["revision"], factory=factory,
                           **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
+        if row.get("dispatchPreflight"):
+            return {"taskId":task["id"], "action":"ready", "state":"resource_waiting",
+                    "reason":row["dispatchPreflight"], "claimIssued":False}
         return {"taskId": task["id"], "action": "ready", "state": row["state"],
                 "receiptStatus": row.get("textExecution", {}).get("status")}
     except (ChannelTaskError, ValueError, OSError):
@@ -168,7 +171,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             # still independently checks task revision, dependencies, budget,
             # resource pool and current authorization before sending a prompt.
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-                futures = [executor.submit(run_construction, db, data_dir, task, factory, authorization_guard) for task in batch]
+                futures = [executor.submit(run_construction, db, data_dir, task, factory, authorization_guard,
+                                           gc.allows_subscription(loaded[1]["contract"])) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
@@ -218,10 +222,14 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 else:
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
-                        effort=step["effort"], allow_subscription=False, expected_revision=task["revision"], factory=factory,
+                        effort=step["effort"], allow_subscription=gc.allows_subscription(goal["contract"]), expected_revision=task["revision"], factory=factory,
                         **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
-                actions.append({"taskId": task["id"], "action": state, "state": row["state"],
-                                "receiptStatus": row.get("textExecution", {}).get("status")})
+                if row.get("dispatchPreflight"):
+                    actions.append({"taskId":task["id"], "action":state, "state":"resource_waiting",
+                                    "reason":row["dispatchPreflight"], "claimIssued":False})
+                else:
+                    actions.append({"taskId": task["id"], "action": state, "state": row["state"],
+                                    "receiptStatus": row.get("textExecution", {}).get("status")})
             except (ChannelTaskError, ValueError, OSError):
                 # Do not expose private paths or credentials in a status report.
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
@@ -264,7 +272,7 @@ def main(argv=None):
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
             a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
-            a.add_argument("--auto-review", action="store_true", help="explicitly authorize configured independent free text review")
+            a.add_argument("--auto-review", action="store_true", help="explicitly authorize independent text review within the goal funding policy")
             a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
         if name == "watch":
             a.add_argument("--interval", type=int, default=30)
