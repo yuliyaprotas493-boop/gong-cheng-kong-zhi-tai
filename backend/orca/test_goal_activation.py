@@ -63,8 +63,14 @@ class ActivationTests(unittest.TestCase):
 
     def test_invalid_policy_rejected_before_apply(self):
         self.prepare()
-        with self.assertRaises(ValueError): self.activate(repair_limit=1)
+        with self.assertRaises(ValueError): self.activate(repair_limit=4)
         self.assertEqual(self.applied, [])
+
+    def test_manual_repair_policy_can_be_enrolled_without_auto_review(self):
+        self.prepare()
+        self.assertEqual(self.activate(auto_review=False, repair_limit=1)['state'], 'enrolled')
+        self.assertEqual(gw.read_config(self.path)['goals'][0]['autoReview'], False)
+        self.assertEqual(gw.read_config(self.path)['goals'][0]['repairLimit'], 1)
 
     def test_concurrent_config_change_does_not_overwrite(self):
         self.prepare()

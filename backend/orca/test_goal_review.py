@@ -148,6 +148,39 @@ class GoalReviewTests(unittest.TestCase):
         self.assertEqual(view["reviewer"], "menxia.1")
         self.assertEqual(view["evidence"], "Operator checked the required evidence.")
 
+    def test_owner_console_can_request_manual_repair_without_dispatching(self):
+        self.tick(auto_review=False)
+        task = self.task()
+        digest = task["textExecution"]["outputDigest"]
+        tt.review_task(self.db, self.root, task["id"], reviewer="menxia.1", output_digest=digest,
+                       approved=False, evidence="provide missing proof", expected_revision=task["revision"])
+        rejected = self.task()
+        import goal_web
+        import goal_wakeup
+        root = ChannelTasks(self.db).get_task(self.id)
+        row = {"id": self.id, "authorizationDigest": goal_wakeup.authorization_digest(self.db, root),
+               "autoReview": False, "repairLimit": 1}
+        config = self.root / "owner.json"
+        config.write_text(json.dumps({"version": 1, "db": str(self.db), "dataDir": str(self.root), "goals": [row]}))
+        detail = goal_web.dispatch(config, None, {"action": "detail", "id": self.id})
+        step = next(item for item in detail["steps"] if item["key"] == "a")
+        self.assertTrue(step["manualRepairEligible"])
+        self.assertEqual(step["manualRepairRevision"], rejected["revision"])
+
+        result = goal_web.dispatch(config, None, {"action": "request_repair", "id": self.id, "step": "a",
+            "revision": step["manualRepairRevision"], "digest": digest})
+        self.assertEqual(result["state"], "queued")
+        self.assertEqual(result["repairCount"], 1)
+        self.assertEqual([source for source, _ in self.prompts()], ["oc"])
+        queued_detail = goal_web.dispatch(config, None, {"action": "detail", "id": self.id})
+        queued_step = next(item for item in queued_detail["steps"] if item["key"] == "a")
+        self.assertTrue(queued_step["manualRepairPending"])
+        self.assertEqual(goal_wakeup.inspect_goal({"db": str(self.db)}, row, store=ChannelTasks(self.db)), "waiting")
+        with patch.object(goal_wakeup, "advance_goal", return_value={"actions": []}) as advance:
+            goal_web.dispatch(config, None, {"action": "advance", "id": self.id,
+                "revision": queued_detail["status"]["revision"], "plan": queued_detail["planRevision"]})
+        self.assertIs(advance.call_args.kwargs["manual_repair_dispatch"], True)
+
     def test_review_receipt_projection_is_bounded_and_rejects_stale_digest(self):
         import goal_web
         execution = {"outputDigest": "a" * 64, "review": {

@@ -151,6 +151,38 @@ def repair_blocker(store, task, limit):
     return None
 
 
+def manual_repair_due(task, limit):
+    if type(limit) is not int or not 1 <= limit <= 3:
+        return False
+    run = task.get("textExecution") or {}
+    review = run.get("review") or {}
+    method = review.get("method", "model" if review.get("modelEvidence") else "operator")
+    return (task.get("goalStep") is not None and task["state"] == "paused"
+            and run.get("status") == "review_rejected" and run.get("repairRevision") == task["revision"]
+            and review.get("approved") is False and review.get("outputDigest") == run.get("outputDigest")
+            and method == "operator" and not review.get("modelEvidence")
+            and isinstance(review.get("reviewer"), str) and isinstance(review.get("evidence"), str)
+            and bool(review["evidence"].strip()) and len(task.get("textAttemptHistory", [])) < limit)
+
+
+def manual_repair_blocker(store, task, limit):
+    if not manual_repair_due(task, limit):
+        return "manual_repair_not_authorized_or_exhausted"
+    blocker = launch_blocker(store, task)
+    if blocker:
+        return blocker
+    if store._open_attention_for(task["id"]) or store._decision_pending(task["root"]):
+        return "repair_attention_pending"
+    root = store._task_ref(task["root"])
+    goal = root["goalContract"]
+    needed = 1 + sum(1 for node in active_plan_children(store, root)
+                     if node["id"] != task["id"] and node["state"] not in ("completed", "cancelled")
+                     and (not node.get("textExecution") or node["textExecution"].get("status") == "resource_waiting"))
+    if goal["dispatchCount"] + needed > goal["contract"]["maxDispatches"]:
+        return "insufficient_remaining_dispatches"
+    return None
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:

@@ -25,7 +25,7 @@ type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;bran
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
 type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
-  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null}[]
+  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]}}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
 type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
@@ -186,6 +186,22 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         setReviewArtifact(undefined)
         try{await refresh("进度")}catch{/* Preserve a manual refresh path if the detail cannot reload. */}
         if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。"){fail("待审输出版本或授权可能已变化；当前输出已作废，请刷新进度后重新查看。");return}
+        throw e
+      }
+    })
+  }
+  function requestManualRepair(step:Detail["steps"][number]){
+    const receipt=step.reviewReceipt
+    if(!receipt||receipt.method!=="operator"||receipt.decision!=="reject"||step.manualRepairEligible!==true||step.manualRepairRevision==null)return
+    if(!window.confirm("确认请求此步骤返工并重新排队？已拒绝的输出与审查依据会保留，并仅排队一次有界返工尝试；此操作不会调用模型。只有你之后单独选择“推进一轮”时，才会派发模型。"))return
+    run(async()=>{
+      try{
+        const result=await api("request_repair",{step:step.key,revision:step.manualRepairRevision,digest:receipt.outputDigest})
+        if(result.state!=="queued")throw Error("返工请求状态待核对，请刷新当前进度。")
+        await refresh("进度")
+        say("返工已重新排队，原拒绝输出与审查依据已保留；模型不会自动调用。需要时请单独选择“推进一轮”。")
+      }catch(e){
+        try{await refresh("进度")}catch{/* Preserve the original request error; manual refresh remains available. */}
         throw e
       }
     })
@@ -452,6 +468,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
         </section>
         <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
+          {s.manualRepairPending&&<p role="status">返工已排队，但不会派发；需由负责人点击“推进一轮”后才会启动。</p>}
           {s.reviewPending&&<section className="gc-manual-review" aria-label={`待独立审查：${s.label}`}>
             <h4>待人工独立审查</h4><p>仅在你请求时读取绑定当前版本的待审输出；记录回执不会派发或推进后续工作。</p>
             <button type="button" onClick={()=>reviewArtifactFor(s)}>查看待审输出</button>
@@ -477,6 +494,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {s.reviewReceipt.conditions.length?<ul>{s.reviewReceipt.conditions.map((condition,j)=><li key={j}>{condition}</li>)}</ul>:<p>未列出附加条件。</p>}
             {s.reviewReceipt.conditionsTruncated&&<p role="status">显示的条件列表已截断，可能还有未显示要求。</p>}
           </div>}
+          {s.reviewReceipt?.method==="operator"&&s.reviewReceipt.decision==="reject"&&s.manualRepairEligible===true&&s.manualRepairRevision!=null&&<button type="button" onClick={()=>requestManualRepair(s)}>请求返工并重新排队</button>}
         </details>)}</section>
         <section><details><summary>配对手机与通知</summary>
           <p>仅提交设备公钥。普通设备可查询、暂停和恢复。用户设备还可审批、查看成果、操作共享程序和验收。</p>
