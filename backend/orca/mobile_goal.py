@@ -17,6 +17,14 @@ def token(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def event_cursor(value, *, default=None):
+    if value == "":
+        return default
+    if len(value) > 20 or not value.isascii() or not value.isdigit():
+        raise ValueError("invalid event cursor")
+    return int(value)
+
+
 def execute(path, goal_id, digest, command, *, owner=False):
     if not Path(path).is_absolute():
         raise ValueError
@@ -29,16 +37,24 @@ def execute(path, goal_id, digest, command, *, owner=False):
     if wake.authorization_digest(config["db"], root) != digest:
         raise ValueError
     inbox_view = None
+    event_view = None
     if owner and command != "status":
+        action, _, args = command.partition(" ")
         if command == "terminal" or command.startswith("terminal-send "):
             import terminal_session
             return terminal_session.request(config, digest, command)
+        if action in ("sync", "events"):
+            cursor = event_cursor(args, default=None if action == "sync" else 0)
+            event_view = store.mobile_events_since(goal_id, cursor)
+            if action == "events":
+                return event_view
+            command = "status"
         ids = {goal_id, *(t["id"] for t in children)}
         inbox = [item for item in store.attention_queue() if item["task_id"] in ids
                  and item["type"] in ("approval", "question")]
         snapshot = token([digest, root["revision"], goal["digest"], inbox,
                           [(t["id"], t["revision"]) for t in children]])
-        if command == "sync":
+        if action == "sync":
             inbox_view = {"token": snapshot, "items": inbox}
             command = "status"
         if command == "inbox":
@@ -79,7 +95,6 @@ def execute(path, goal_id, digest, command, *, owner=False):
             if engineering:
                 view["deliveryId"] = delivery["deliveryId"] if delivery else None
             return {"token": token([snapshot, view]), **view}
-        action, _, args = command.partition(" ")
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
             if len(payload) > 2048 or not payload.strip() or wake.read_config(path) != config:
@@ -129,7 +144,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
             "remoteStopVerified": False}
     if inbox_view is not None:
         return {"status": status, "inbox": inbox_view, "planRevision": report["planRevision"],
-                "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"]}
+                "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"],
+                "events": event_view}
     return status
 
 
@@ -138,13 +154,25 @@ if __name__ == "__main__":
         if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--owner"):
             raise ValueError
         command = os.environ["SSH_ORIGINAL_COMMAND"]
-        if command == "watch" or (command in ("watch-inbox", "watch-sync", "watch-terminal") and len(sys.argv) == 5):
+        parts = command.split()
+        watch = parts[0] if parts else ""
+        if watch in ("watch", "watch-inbox", "watch-sync", "watch-terminal"):
+            if ((watch == "watch-sync" and len(parts) > 2)
+                    or (watch != "watch-sync" and len(parts) != 1)
+                    or (watch != "watch" and len(sys.argv) != 5)):
+                raise ValueError
+            cursor = event_cursor(parts[1]) if watch == "watch-sync" and len(parts) == 2 else None
             previous = None
             for _ in range(60):
-                result = execute(*sys.argv[1:4], command.removeprefix("watch-") if command != "watch" else "status", owner=len(sys.argv) == 5)
+                action = {"watch": "status", "watch-inbox": "inbox",
+                          "watch-sync": "sync" if cursor is None else f"sync {cursor}",
+                          "watch-terminal": "terminal"}[watch]
+                result = execute(*sys.argv[1:4], action, owner=len(sys.argv) == 5)
                 if result != previous:
                     print(json.dumps(result, ensure_ascii=False), flush=True)
                     previous = result
+                if watch == "watch-sync" and isinstance(result.get("events"), dict):
+                    cursor = result["events"]["cursor"]
                 time.sleep(5)
             sys.exit(0)
         result = execute(*sys.argv[1:4], command, owner=len(sys.argv) == 5)
