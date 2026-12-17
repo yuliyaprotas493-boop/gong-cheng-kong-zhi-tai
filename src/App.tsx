@@ -3961,7 +3961,7 @@ function OrcaGateCard({ gate }: { gate: OrcaGate }) {
 }
 
 // ---------- sessions-live / cost-live 真数据上屏 ----------
-// 直读 orca-trial/sessions-live.json 与 cost-live.json（服务端合并
+// 直读数据目录的 sessions-live.json 与 cost-live.json（服务端合并
 // 进快照）。没读到就明说还没读到，不显假数；数据时刻常显，超 30
 // 分钟明标已过期。编号（sessionId 等）服务端已丢弃，不露给我。
 const SESSION_AGENT_LABEL: Record<string, string> = {
@@ -10803,16 +10803,16 @@ const PLATFORMS: PlatformInfo[] = [
   {
     name: "Claude Code",
     tier: "高端",
-    model: "Sonnet 5 主力（经 ys666 中转，0.125 倍分组）",
+    model: "Sonnet 5 主力（经中转通道，折扣分组）",
     effort: "思考未记录",
     who: "审美与提示词把关（名单里对上的人列在下面）",
-    status: "在用 · 审美把关、提示词、EGI",
-    costBig: "$10.12",
-    costNote: "ys666 余额 · 2026-12-14 查账；12-13 一天花 $43.39",
-    costUsed: "Claude Code 12-13 花 $12.59，单日上限 $3",
-    costUpdated: "2026-12-14 核对",
+    status: "在用 · 审美把关、提示词、研究线",
+    costBig: "未记录",
+    costNote: "示例：接真账后显示中转余额与近期消耗",
+    costUsed: "今日消耗未记录",
+    costUpdated: "待接入自动刷新",
     costBarPct: null,
-    costBarLabel: "总量未记录，进度待接入 · 红线：最多可用 60%",
+    costBarLabel: "总量未记录，进度待接入",
   },
   {
     name: "OpenCode",
@@ -12014,6 +12014,9 @@ function QuotaBoard({
 // 三维（时间窗切换 × 成员记录 × 模型）再补每模型单价/实际花费/订阅。
 // 金额只来自 snap.costs 真实查账读数，查不到明标待核对。
 type CostData = Snapshot["costs"];
+// 费用告警线（占位示例值，不是任何真实预算）：接真账的人按自己的预算改这里，公开仓不写私人财政细则。
+const DAILY_SPEND_ALERT_USD = 100;  // 全站单日总花费超此线 → 红字告警
+const MODEL_DAILY_ALERT_USD = 50;   // 单通道当日消耗超此线 → 红字告警
 type CostWindow = "today" | "week" | "month";
 function costWindowStart(w: CostWindow): number {
   const d = new Date();
@@ -12033,7 +12036,7 @@ function CostOverview({ snap }: { snap: Snapshot }) {
   return (
     <section aria-label="费用总览" className="grp px-5 py-5">
       <div className="wx3-bill-hero"><span>今日实际花费</span><strong>{usdText(c.todaySpentUsd)}</strong></div>
-      <div className="wx3-bill-pair"><div><span>本月实际花费</span><b>{usdText(c.monthSpentUsd)}</b></div><div><span>ys666 余额</span><b>{usdText(c.balanceUsd)}</b></div></div>
+      <div className="wx3-bill-pair"><div><span>本月实际花费</span><b>{usdText(c.monthSpentUsd)}</b></div><div><span>中转余额</span><b>{usdText(c.balanceUsd)}</b></div></div>
       <div className="wx3-bill-fresh"><FreshLine iso={c.checkedAt} label="费用查账时间" /></div>
       <details className="wx3-inline-details"><summary>预算、订阅与统计说明 <span aria-hidden="true">›</span></summary><p className="text-[13px] text-[var(--dim)]">{c.todayNote}。{c.monthNote}。{c.balanceNote}。</p>
       <div className="mt-4">
@@ -12077,19 +12080,16 @@ function CostOverview({ snap }: { snap: Snapshot }) {
 function CostAlerts({ snap }: { snap: Snapshot }) {
   const c: CostData = snap.costs;
   const alerts: { level: "red" | "yellow" | "green"; text: string }[] = [];
+  // 告警线是示例默认：私人财政细则（具体上限、账号档位）不进公开仓，
+  // 接真账者按自己的预算改这两个常量（运行制度 §六：单日超线告警）。
   for (const d of c.daily) {
-    if (d.spentUsd !== null && d.spentUsd > 5)
-      alerts.push({ level: "red", text: `${d.date} 一天花了 $${d.spentUsd.toFixed(2)}，超单日 $5 告警线。${d.note}` });
+    if (d.spentUsd !== null && d.spentUsd > DAILY_SPEND_ALERT_USD)
+      alerts.push({ level: "red", text: `${d.date} 一天花了 $${d.spentUsd.toFixed(2)}，超单日花费告警线 $${DAILY_SPEND_ALERT_USD}。${d.note}` });
   }
-  const claude = c.models.find((m) => m.name.includes("Claude Code"));
-  if (claude?.spentUsd != null && claude.spentUsd > 3)
-    alerts.push({ level: "red", text: `Claude Code ${claude.window}花了 $${claude.spentUsd.toFixed(2)}，超单日上限 $3。` });
-  const preset = c.models.find((m) => m.name.includes("现行预置"));
-  if (preset?.spentUsd != null)
-    alerts.push({
-      level: preset.spentUsd >= 2 ? "red" : preset.spentUsd >= 1.6 ? "yellow" : "green",
-      text: `现行预置钥匙今日约 $${preset.spentUsd.toFixed(3)}，限额 $2${preset.spentUsd >= 2 ? "，已超限" : "，在限额内"}。`,
-    });
+  for (const m of c.models) {
+    if (m.spentUsd !== null && m.spentUsd > MODEL_DAILY_ALERT_USD)
+      alerts.push({ level: "red", text: `${m.name} ${m.window}花了 $${m.spentUsd.toFixed(2)}，超单日花费告警线 $${MODEL_DAILY_ALERT_USD}。` });
+  }
   for (const w of quotaWindows(snap.quota)) {
     if (w.usedPct !== null && w.usedPct >= 90)
       alerts.push({ level: "red", text: `${w.providerLabel} ${w.windowLabel}已用 ${w.usedPct}%，快用完了。` });
@@ -12546,16 +12546,16 @@ function BudgetPanel({
 }) {
   const [section,setSection]=useState("cost");
   const { priceCapOutputUsdPerM, spendCapPct, compliant, banned } = snap.budget;
-  const rawBalance = snap.costs.balanceUsd ?? snap.budget.ys666Usd;
-  const ys666Usd = typeof rawBalance === "number" && Number.isFinite(rawBalance) ? rawBalance : null;
-  const capUsd = ys666Usd !== null ? (ys666Usd * spendCapPct) / 100 : null;
+  const rawBalance = snap.costs.balanceUsd ?? snap.budget.relayUsd;
+  const relayUsd = typeof rawBalance === "number" && Number.isFinite(rawBalance) ? rawBalance : null;
+  const capUsd = relayUsd !== null ? (relayUsd * spendCapPct) / 100 : null;
   const [estimatePct,setEstimatePct]=useState<number|null>(null); const trialPct=estimatePct??spendCapPct;
   return (
     <div>
       <ApprovedTabs label="预算与资源" items={[{"id": "cost", "label": "费用"}, {"id": "budget", "label": "预算"}, {"id": "models", "label": "模型"}, {"id": "rules", "label": "规则"}]} value={section} onChange={setSection}/><div hidden={section!=="cost"}><CostsPanel snap={snap} history={history} onRefreshCosts={onRefreshCosts} refreshing={refreshing} /></div><div hidden={section!=="budget"}>
       <h3 className="mt-7 px-1 sec-title">预算账本（同源）</h3>
       <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        <Plaque value={ys666Usd !== null ? `$${ys666Usd.toFixed(2)}` : "—"} label="ys666 余额" />
+        <Plaque value={relayUsd !== null ? `$${relayUsd.toFixed(2)}` : "—"} label="中转余额" />
         <Plaque
           value={`${spendCapPct}%`}
           label={capUsd !== null ? `可用上限 · $${capUsd.toFixed(2)}` : "可用上限"}
@@ -12577,7 +12577,7 @@ function BudgetPanel({
         <span className="font-semibold tabular-nums text-[var(--text)]">{100 - spendCapPct}%</span>
       </p>
 
-      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={ys666Usd===null?"未知":`$${(ys666Usd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={ys666Usd===null?"未知":`$${(ys666Usd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">仅在本页试算，不改变现行预算，不代表已花费金额。</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
+      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={relayUsd===null?"未知":`$${(relayUsd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={relayUsd===null?"未知":`$${(relayUsd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">仅在本页试算，不改变现行预算，不代表已花费金额。</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
       {snap.ledger.length > 0 && (
         <>
           <h3 className="mt-7 px-1 sec-title">账本</h3>
@@ -13703,8 +13703,7 @@ function RouteLine({ snap, t }: { snap: Snapshot; t: Task }) {
       </p>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
         建议回退链（按规矩算，不是已经派了）：免费模型小弟 → 订阅快档 →
-        最强模型定架构。被滤掉的：输出价超过 $3.5/百万的模型、谷歌反重力；
-        预算上限是所有钱最多用 60%，Claude Code 单日上限 $3。
+        最强模型定架构。被滤掉的模型与平台按接入方自设的价格上限、预算比例和平台规矩算，页面不写死数字。
       </p>
     </div>
   );
@@ -14204,8 +14203,8 @@ const SKILLS: SkillItem[] = [
   { id: "motion-vocab", cn: "动效词汇（另一份）", line: "和动效词汇重名，建议留一份", health: "dup" },
   { id: "muse-active-learning", cn: "主动学习", line: "卡住时自己找办法", health: "ok" },
   { id: "product-review", cn: "产品评审", line: "当产品把应用审一遍", health: "ok" },
-  { id: "second_chance", cn: "示例项目", line: "示例项目的长期管理", health: "nofm" },
-  { id: "serial-novel-1m-v4", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
+  { id: "demo_project", cn: "示例项目", line: "示例项目的长期管理", health: "nofm" },
+  { id: "demo-serial-novel", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
   { id: "shadcn-layouts", cn: "布局排版", line: "把页面布局排对", health: "ok" },
 ];
 const SKILL_STATE_KEY = "u05-skill-state";
@@ -16382,7 +16381,7 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
           <label className="mt-2 block text-sm text-[var(--dim)]">
             预算上限（写进派活指令，超了停并明说）
             <input {...FIELDS.saveRoutine.budget} type="text" aria-label="例程预算上限与单日封顶"
-              placeholder="预算上限+单日封顶，如：单次最多 $1、单日封顶 $3，或只用免费模型" value={form.budget}
+              placeholder="预算上限+单日封顶，如：单次最多 $1、单日封顶 $2，或只用免费模型" value={form.budget}
               onChange={(e) => setForm({ ...form, budget: e.target.value })} className={inputCls} />
             <select aria-label="例程结果去向" value={form.resultTarget}
               onChange={(e) => setForm({ ...form, resultTarget: e.target.value })} className={inputCls}>
@@ -17110,7 +17109,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
 }
 
 // ACP 统一接入面：逐家入口实测（--version 探针），协议本身未通明标，
-// 现行 argv 适配继续用，不推倒。反重力按我的规矩停用不测。
+// 现行 argv 适配继续用，不推倒。未接入本控制台的平台停用不测。
 const ACP_PROVIDERS: { id: string; name: string; note: string }[] = [
   { id: "claude-code", name: "Claude Code", note: "现行 argv 适配在用" },
   { id: "codex", name: "Codex CLI", note: "现行 argv 适配在用" },
@@ -17125,7 +17124,7 @@ const ACP_PROVIDERS: { id: string; name: string; note: string }[] = [
   { id: "glm", name: "GLM API", note: "API 接入，无本地入口" },
   { id: "today", name: "Today", note: "网页/App，无 CLI/API" },
   { id: "orca", name: "Orca", note: "编排服务，按需启停" },
-  { id: "antigravity", name: "谷歌反重力", note: "按你的规矩停用，不测不用" },
+  { id: "antigravity", name: "谷歌反重力", note: "未接入本控制台，停用不测" },
 ];
 function AcpPanel({ snap }: { snap: Snapshot }) {
   const [tab,setTab]=useState("status"); const [selected,setSelected]=useState(""); const [tested,setTested]=useState(false);
@@ -18887,7 +18886,7 @@ export function App() {
               platforms: `${PLATFORMS.length} 个平台 · 等级 · 模型 · 思考程度`,
               disputes: `等验收 ${verifying} 件`,
               replay: `${live.data?.history.length ?? 0} 个以前的时间点`,
-              budget: snap?.costs.balanceUsd != null ? `ys666 还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
+              budget: snap?.costs.balanceUsd != null ? `中转还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
               templates: "填参预览后填入草稿，不直接发",
               daily: "按真实数据生成，结论先行",
               search: "跨聊天任务想法，点跳回原处",
@@ -20479,7 +20478,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onRefreshCosts={() => {
                       refresh.mutate();
                       quickAsk(
-                        "刷新费用真数据：重跑 ~/workspace/goals/second-chance/work/orca-trial/quota.py 更新 quota-live.json，把 MiniMax/GLM 真数据（5小时/本周剩余、窗口已用剩余）与抓取时间经 saveSnapshot 的 quota 字段回写控制台；OpenCode Go/Qoder/ZCode/Kimi 接口已备但登录态加密不提取明文，明标待安全通道。再核对 ys666 余额等其余平台，查不到的明标未记录，不要编造数字。",
+                        "刷新费用真数据：跑 backend/hud/quota.py 更新 quota.json，经 backend/orca/refresh.py 同步 quota-live.json 与 bot-quota-live.json，再用 backend/hud/publish_web.py 发布到页面同源；额度读得到的平台显示 5 小时/本周剩余与抓取时间，读不到的明标待注册或未接通，不要编造数字。",
                       );
                     }}
                   />}]}/>}

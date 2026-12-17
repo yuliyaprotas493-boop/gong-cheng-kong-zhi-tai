@@ -1,0 +1,2 @@
+# vite dev 与 build 的同源发布位。真实运行数据由 backend/hud/publish_web.py
+# 拷到这里, 全目录除本文件外均被 .gitignore 挡住, 不进公开仓。

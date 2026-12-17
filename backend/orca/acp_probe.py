@@ -7,14 +7,14 @@ currentValue, 切不成绝不发 prompt, 不烧订阅) -> session/prompt("只回
 不装 SDK: ACP 是 newline-delimited JSON-RPC 2.0, 手写足够且零依赖
 (官方 SDK agent-client-protocol Apache-2.0 可后换, 协议面一致)。
 权限请求 session/request_permission: 一律选 reject_once / cancelled, 探针不授权任何工具。
-用法: python3 acp_probe.py [--model opencode/subq-savant-1.4-free] [--timeout 120]
+用法: python3 acp_probe.py [--model 你的免费模型别名，或设 OPENCODE_FREE_MODEL] [--timeout 120]
 退出码: 0 全通且收到流式文本; 1 卡在某步 (JSON 里 stage 说明卡哪步)。
 """
 import argparse, json, os, queue, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FREE_DEFAULT = "opencode/subq-savant-1.4-free"
+FREE_DEFAULT = os.environ.get("OPENCODE_FREE_MODEL", "opencode/example-free-model")
 
 
 def find_opencode():

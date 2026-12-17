@@ -23,6 +23,8 @@ def age_zh(ts):
     h = (time.time() - ts) / 3600
     return f"{h:.0f}小时前" if h >= 1 else f"{h*60:.0f}分钟前"
 
+PRICE_CAP_PER_MTOK = 4.0  # 演示价格上限占位值: 接真账按自己的采购价配置, 不写私人细则
+
 def dispatch_for(task, spent, budget=6.0):
     """route进派活: 按任务性质定最低等级, route()选最便宜够用 + 回退链 + 被滤原因。"""
     title, owner = task["title"], task.get("owner", "")
@@ -34,12 +36,12 @@ def dispatch_for(task, spent, budget=6.0):
         tier, need = "limited", ["text"]
     else:
         tier, need = "mid", ["text", "tools"]
-    r = A.route(A.DEFAULT_MODELS, tier, 3.5, need, spent, budget)
+    r = A.route(A.DEFAULT_MODELS, tier, PRICE_CAP_PER_MTOK, need, spent, budget)
     chain = [m["name"] for m in sorted(
         (m for m in A.DEFAULT_MODELS if A.TIER_RANK[m["tier"]] >= A.TIER_RANK[tier]
-         and m["cost_per_mtok"] <= 3.5 and set(need) <= set(m["capabilities"])),
+         and m["cost_per_mtok"] <= PRICE_CAP_PER_MTOK and set(need) <= set(m["capabilities"])),
         key=lambda m: (A.TIER_RANK[m["tier"]], m["cost_per_mtok"]))]
-    filtered = ["输出价>$3.5禁用", "预算最多用60%", "Claude Code单日$3上限"]
+    filtered = ["输出价超自设单价上限禁用", "预算达自设总上限停用", "单通道超各自单日封顶(阈值在配置, 不写死)"]
     if r["model"] and r["model"] != "free-flash":
         filtered.append("免费档等级不够" if tier != "limited" else "免费档能力不够")
     return {"派给": owner or "小弟池", "模型": r["model"], "理由": r["reason"],

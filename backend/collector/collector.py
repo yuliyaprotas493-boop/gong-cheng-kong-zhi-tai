@@ -600,8 +600,9 @@ def quota_block(rate, hits_doc=None):
             b = json.loads(bf.read_text())
             quota["botQuota"] = {"checkedAt": b.get("checkedAt"), "stale": b.get("stale"),
                                  "seats": b.get("seats"), "alerts": b.get("alerts"),
-                                 # 通道类型台账(v2): 每条通道的类型/真测状态/操作入口,
-                                 # 控制台经本节点直读, 不再只有席位换绑视角.
+                                 # 通道类型台账(v2): 每条通道的类型/真测状态/操作入口.
+                                 # 本嵌入节供 SSE sessions 通道消费者; 页面台账卡直读
+                                 # 同源 bot-quota-live.json (backend/hud/publish_web.py 发布).
                                  "channelTypeLabels": b.get("channelTypeLabels"),
                                  "channelTypeNotes": b.get("channelTypeNotes"),
                                  "channelStatusLabels": b.get("channelStatusLabels"),

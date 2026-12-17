@@ -18,7 +18,7 @@
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 
-// 灵光（botbridge）真快照：登录态/会话/产物/派活回执由 bridge 落盘生成。
+// 灵光（botbridge）快照：仓内这份是手写示例（演示形状，非真实运行记录）；真实链路由 bridge 落盘生成，产物属私人数据不入库。
 import { LINGGUANG } from "./lingguang.generated";
 import { DASHBOARD_SNAPSHOT } from "./dashboard.generated";
 const LG = (key: string): Any[] =>
@@ -334,7 +334,8 @@ function buildSnapshot(): Any {
     ],
     messages: [...LG("messages"), ...SNAP_MESSAGES],
     budget: {
-      relayUsd: null, priceCapOutputUsdPerM: 0, spendCapPct: 60,
+      // 预算口径为占位示例值，不是任何人的真实红线；接真账后由使用方自己配置。
+      relayUsd: null, priceCapOutputUsdPerM: 0, spendCapPct: 50,
       compliant: ["示例模型·免费档", "示例模型·订阅档"], banned: ["示例：超价模型不用"],
     },
     roles: [
@@ -462,7 +463,7 @@ function buildSnapshot(): Any {
       { id: "bev-demo-2", ts: minsAgo(23), taskId: "demo-1", step: "示例浏览器步骤：点顶部小按钮", state: "done", url: "https://example.com/", title: "示例页面", note: "示例", screenshot: "" },
     ],
   };
-  // 灵光（botbridge 真快照）合入聊天列表、任务与事件流。
+  // 灵光（botbridge 快照，仓内为示例数据）合入聊天列表、任务与事件流。
   if (LINGGUANG) {
     base.agents = [...base.agents, ...(LINGGUANG.agents || [])];
     base.messages = [...(LINGGUANG.messages || []), ...base.messages];
@@ -592,10 +593,11 @@ export const api: ApiClient = {
       };
     } catch (e) {
       return { ...CHANNEL_LEDGER_EMPTY, wired: false,
-        readError: `没读到通道台账（${e instanceof Error ? e.message : "读取失败"}），bot-quota-live.json 未生成或还是旧版` };
+        readError: `没读到通道台账（${e instanceof Error ? e.message : "读取失败"}），bot-quota-live.json 未生成或未发布同源（跑 backend/hud/publish_web.py）` };
     }
   },
-  // 数据仪表盘：后端 dashboard.py 真采集快照；读不到回内置真快照并标时间。
+  // 数据仪表盘：后端 dashboard.py 真采集快照（publish_web.py 发布同源）；
+  // 读不到回内置示例快照并明标示例——那不是你的机器数据。
   getDashboard: async () => {
     try {
       const r = await fetch("/dashboard-live.json", { cache: "no-store" });
@@ -605,7 +607,7 @@ export const api: ApiClient = {
       return { ...d, wired: true };
     } catch (e) {
       return { ...DASHBOARD_SNAPSHOT, wired: false,
-        readError: `没读到最新采集（${e instanceof Error ? e.message : "读取失败"}），下面是内置快照` };
+        readError: `没读到采集快照（${e instanceof Error ? e.message : "读取失败"}），下面是内置示例数据，不是真实机器信息` };
     }
   },
   getRoutes: () => Promise.resolve({

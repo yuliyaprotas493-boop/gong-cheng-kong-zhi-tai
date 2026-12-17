@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """acp_client 离线测试: 假 ACP agent (本地子进程) 演全链路, 不联网不烧额度。
-跑: python3 -m unittest test_acp_client -v   (在 orca-trial 目录)
+跑: python3 -m unittest test_acp_client -v   (在 backend/orca 目录)
 真探证据见 ACP-REPORT.md / acp-live.json, 本文件只验客户端逻辑。
 """
 import json, sys, tempfile, textwrap, unittest

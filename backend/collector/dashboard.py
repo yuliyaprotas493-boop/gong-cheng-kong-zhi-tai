@@ -32,25 +32,24 @@ CLEAN_LOG = os.path.join(HERE, "..", "data", "dashboard-clean.log")
 CST = timezone(timedelta(hours=8))
 
 # 产物归部映射：(部门, 一级目录名关键词) 顺序即优先级，先命中先归。
+# 部门归类关键词（示例映射）：仓库版只演示形状，不含真实目录名。
+# 接自己机器时把关键词改成自己的工作区前缀即可。
 DEPT_RULES = [
-    ("尚书", ["console-repo-sync", "gong-cheng", "scheduler", "cron", "bot-aggregate",
-              "realtime-search", "agents", "sansheng"]),
-    ("兵部", ["goals", "egi-", "agent-infra", "infra-upgrade", "tools", "system",
-              "opencode-repair", "k3-", "shell-latest"]),
-    ("工部", ["ts-spaces", "spaces", "space-", "visual_grounding", "avatars",
-              "imagine_media", "pw-capture", "push-glass", "chen-xiaomei"]),
-    ("中书", ["proactivity", "notes", "objectives", "u05-fast-console"]),
-    ("门下", ["space-inspections", "openbot-research"]),
-    ("刑部", ["audits"]),
-    ("吏部", ["memory", "custom-skills", "custom-connectors"]),
-    ("礼部", ["research", "your_files", "user", "voice", "email", "xiaodou"]),
-    ("户部", ["cost", "budget", "quota"]),
+    ("尚书", ["demo-scheduler", "scheduler", "cron", "agents-core"]),
+    ("兵部", ["demo-tools", "tools", "infra", "system"]),
+    ("工部", ["demo-console", "console", "spaces", "avatars"]),
+    ("中书", ["demo-plans", "plans", "notes", "objectives"]),
+    ("门下", ["demo-inspect", "inspect"]),
+    ("刑部", ["demo-audits", "audits"]),
+    ("吏部", ["demo-agents", "agents", "memory", "skills", "connectors"]),
+    ("礼部", ["demo-research", "research", "docs", "user", "voice", "email"]),
+    ("户部", ["demo-data", "cost", "budget", "quota"]),
 ]
 DEPT_ORDER = ["中书", "门下", "尚书", "工部", "兵部", "户部", "吏部", "礼部", "刑部", "未归类"]
 
 PRIVACY_RE = re.compile(r"(^\.env($|\.)|credential|secret|\.pem$|\.key$|id_rsa|id_ed25519|\.auth$|token)", re.I)
-IMPORTANT_TOP = {"memory", "goals", "user", "your_files", "notes", "custom-skills",
-                 "custom-connectors", "sansheng-20261215", "proactivity"}
+IMPORTANT_TOP = {"memory", "demo-project", "user", "your_files", "notes", "custom-skills",
+                 "custom-connectors", "demo-plans", "proactivity"}  # 示例目录名，按自己机器改
 # 可清理白名单：目录名/后缀命中才可清，任何一项都不许指向隐私/重要类。
 CLEAN_DIR_NAMES = {"__pycache__", ".vite", ".cache", "tmp"}
 CLEAN_SUFFIXES = (".tmp", ".log")
