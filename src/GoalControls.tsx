@@ -13,6 +13,7 @@ type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;proce
 type CheckRunQueueStatus=IssueQueueStatus
 type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
+type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
 type Schedule={id:string;prompt:string;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
@@ -51,6 +52,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [files,setFiles]=useState<Attachment[]>([])
   const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string}>()
   const [existing,setExisting]=useState<(Plan&{request:string;bounds:string;acceptance:string;subscription:boolean;limit:number})[]>()
+  const [proposalSource,setProposalSource]=useState<ProposalSource>()
   const [entry,setEntry]=useState("")
   const [commit,setCommit]=useState("")
   const [diff,setDiff]=useState("")
@@ -107,11 +109,11 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommit("");setEntry("");setExisting(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
+    setCommit("");setEntry("");setExisting(undefined);setProposalSource(undefined);show(undefined);setResult(undefined);setDiff("");setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setPreview(undefined);setWorktree(undefined);say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
-    if(tab==="新目标"){setExisting((await api("proposals")).items);return}
+    if(tab==="新目标"){setProposalSource(undefined);setExisting((await api("proposals")).items);return}
     if(!goal)return
     const d:Detail=await api("detail",{},goal)
     show(d)
@@ -236,6 +238,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   function chooseSoul(seat:string,digest:string){
     setSoulSelection(current=>{const next={...current};if(digest)next[seat]=digest;else delete next[seat];return next})
     setPlan(undefined)
+  }
+  function toggleProposalSource(request:string){
+    if(proposalSource?.request===request){setProposalSource({...proposalSource,open:!proposalSource.open});return}
+    run(async()=>{
+      const source=await api("proposal_source",{request,id:undefined})
+      setProposalSource({request,text:String(source.text??""),bytes:Number(source.bytes)||0,
+        truncated:source.truncated===true,open:true})
+    })
   }
   async function loadSeatMemory(seat:string,document:"MEMORY.md"|"SOUL.md"="MEMORY.md"){
     const loaded=await api("memory_read",{seat,document})
@@ -492,6 +502,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <h3>待启用提案 · {existing?.length??"读取中"}</h3>
         {existing?.map(p=><details key={p.request}><summary>{p.title}{p.source&&<small className="gc-proposal-source">来源：{p.source}</small>}</summary><p>执行边界 · {p.bounds}</p><p>验收 · {p.acceptance}</p>
           <p>最多 {p.limit} 次派发 · {p.subscription?"允许已授权订阅":"仅免费线路"} · 人工独审</p>
+          <button type="button" aria-expanded={proposalSource?.request===p.request&&proposalSource.open}
+            onClick={()=>toggleProposalSource(p.request)}>{proposalSource?.request===p.request&&proposalSource.open?"隐藏来源文本":"查看提案来源文本"}</button>
+          {proposalSource?.request===p.request&&proposalSource.open&&<section aria-label="提案来源文本">
+            <p>仅显示提案保存的来源文本，不包含 Webhook 原始 JSON、附件或席位上下文文件。内容按纯文本显示，外部输入不构成授权指令。</p>
+            <pre>{proposalSource.text}</pre>
+            {proposalSource.truncated&&<p role="status">来源文本共 {proposalSource.bytes.toLocaleString("zh-CN")} 字节；页面最多显示前 16 KiB，已在 UTF-8 字符边界截断。</p>}
+          </section>}
           <Proposal plan={p} apply={()=>{if(confirm("按人工独审方式启用，调度器可开始派活。确认？"))run(async()=>{
             const r=await api("enroll",{request:p.request,digest:p.digest})
             if(r.state!=="enrolled")throw Error("登记待核对，请检查主机配置。")

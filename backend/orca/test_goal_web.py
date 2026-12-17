@@ -775,6 +775,50 @@ class Plans(unittest.TestCase):
             "pending": 0, "processing": 0, "processed": 2, "failed": 0}})
         self.assertNotIn("Ignore the fixed policy", json.dumps(status))
 
+    def test_pending_proposal_source_is_bounded_scoped_and_unenrolled(self):
+        config=self.root/"goals.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        original="a"*16383+"😀"+"source tail "*500
+        self.envelope["originalInput"]=original
+        self.plan()
+        def run(action,**kw):
+            return web.dispatch(config,None,dict(action=action,**kw))
+        proposal,=run("proposals")["items"]
+        source=run("proposal_source",request=proposal["request"])
+        self.assertEqual(set(source),{"text","bytes","truncated"})
+        self.assertEqual(source["bytes"],len(original.encode("utf-8")))
+        self.assertTrue(source["truncated"])
+        self.assertEqual(source["text"],"a"*16383)
+        self.assertLessEqual(len(source["text"].encode("utf-8")),16384)
+        self.assertNotIn("contextFiles",source)
+        with self.assertRaises(ValueError):
+            run("proposal_source",request="unknown")
+        with self.assertRaises(ValueError):
+            run("proposal_source",request="x"*129)
+        with self.assertRaises(ValueError):
+            web.dispatch(config,None,{"action":"proposal_source","request":proposal["request"],"extra":"ignored"})
+
+        other=self.root/"other"
+        other_config=other/"goals.json"
+        other_config.parent.mkdir()
+        other_config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(other),goals=[])))
+        with self.assertRaises(ValueError):
+            web.dispatch(other_config,None,{"action":"proposal_source","request":proposal["request"]})
+
+        run("enroll",request=proposal["request"],digest=proposal["digest"])
+        with self.assertRaises(ValueError):
+            run("proposal_source",request=proposal["request"])
+
+    def test_expired_proposal_source_is_not_returned(self):
+        config=self.root/"goals.json"
+        config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))
+        self.plan()
+        store=web.mobile.ChannelTasks(self.db)
+        store._data["goalPlanning"]["request1"]["envelope"]["expiresAt"]=time.time()-1
+        store.save()
+        with self.assertRaises(ValueError):
+            web.dispatch(config,None,{"action":"proposal_source","request":"request1"})
+
     def test_verified_pending_plan(self):
         config=self.root/"goals.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

@@ -27,7 +27,8 @@
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
     "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
     "test:orca-schedule-ui": "node --test scripts/test-orca-schedule-ui.mjs",
-    "test:orca-artifact-preview-ui": "node --test scripts/test-orca-artifact-preview-ui.mjs"
+    "test:orca-artifact-preview-ui": "node --test scripts/test-orca-artifact-preview-ui.mjs",
+    "test:orca-proposal-source-ui": "node --test scripts/test-orca-proposal-source-ui.mjs"
   },
   "type": "module",
   "version": "1.0.0"
