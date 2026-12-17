@@ -132,16 +132,32 @@ impl<'a> P<'a> {
     }
     fn num(&mut self) -> Result<J, String> {
         let st = self.i;
-        while self.i < self.b.len()
-            && matches!(self.b[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-        {
-            self.i += 1;
+        if self.b.get(self.i) == Some(&b'-') { self.i += 1; }
+        match self.b.get(self.i) {
+            Some(b'0') => self.i += 1,
+            Some(b'1'..=b'9') => {
+                while self.b.get(self.i).is_some_and(u8::is_ascii_digit) { self.i += 1; }
+            }
+            _ => return Err(format!("数字错误 @{st}")),
         }
-        std::str::from_utf8(&self.b[st..self.i])
+        if self.b.get(self.i) == Some(&b'.') {
+            self.i += 1;
+            let start = self.i;
+            while self.b.get(self.i).is_some_and(u8::is_ascii_digit) { self.i += 1; }
+            if self.i == start { return Err(format!("小数错误 @{st}")); }
+        }
+        if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            self.i += 1;
+            if matches!(self.b.get(self.i), Some(b'+' | b'-')) { self.i += 1; }
+            let start = self.i;
+            while self.b.get(self.i).is_some_and(u8::is_ascii_digit) { self.i += 1; }
+            if self.i == start { return Err(format!("指数错误 @{st}")); }
+        }
+        let n = std::str::from_utf8(&self.b[st..self.i])
             .map_err(|_| "数字编码错误".to_string())?
-            .parse::<f64>()
-            .map(J::Num)
-            .map_err(|_| format!("数字错误 @{st}"))
+            .parse::<f64>().map_err(|_| format!("数字错误 @{st}"))?;
+        if !n.is_finite() { return Err(format!("数字超出范围 @{st}")); }
+        Ok(J::Num(n))
     }
     fn string(&mut self) -> Result<String, String> {
         self.i += 1; // 开引号
@@ -186,14 +202,16 @@ impl<'a> P<'a> {
                             {
                                 self.i += 2;
                                 let lo = h(self)?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) { return Err("无效 Unicode 代理对".into()); }
                                 cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                             }
-                            out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                            out.push(char::from_u32(cp).ok_or("无效 Unicode 标量")?);
                         }
                         _ => return Err("未知转义".into()),
                     }
                 }
                 _ => {
+                    if c < 0x20 { return Err("字符串含未转义控制字符".into()); }
                     // 只解码一个字符(按首字节定长), 不校验整个剩余切片
                     let len = if c < 0x80 {
                         1
@@ -703,6 +721,23 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("用法: console-core <snapshot|translate|selftest> ...");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod strict_json_tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_json() {
+        for input in ["01", "-01", "1.", "1e", "1e+", "1e999", r#""\uD800\u0041""#, r#""\uDC00""#, "\"\n\""] {
+            assert!(parse(input).is_err(), "accepted {input:?}");
+        }
+    }
+    #[test]
+    fn accepts_valid_json() {
+        for input in ["0", "-0", "1.25", "1e+2", r#""\uD83D\uDE00""#] {
+            assert!(parse(input).is_ok(), "rejected {input:?}");
         }
     }
 }
