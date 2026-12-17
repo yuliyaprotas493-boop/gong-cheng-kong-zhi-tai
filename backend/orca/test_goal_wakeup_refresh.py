@@ -32,6 +32,16 @@ class WakeRefreshTests(unittest.TestCase):
         (root / 'model-sources.json').write_text('{}')
         self.assertEqual(self.cycle()['goalId'], 'a')
 
+    def test_quota_update_wakes_waiting_goal_inspection(self):
+        self.config['goals'] = self.config['goals'][:1]
+        self.write()
+        self.cycle(inspect=lambda *_: 'waiting')
+        self.now += 1
+        root = Path(self.config['dataDir'])
+        root.mkdir()
+        (root / 'quota-live.json').write_text('{}')
+        self.assertEqual(self.cycle()['goalId'], 'a')
+
     def test_resume_and_review_policy_change_wake_early(self):
         self.config['goals'] = self.config['goals'][:1]
         self.write()

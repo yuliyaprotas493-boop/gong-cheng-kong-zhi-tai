@@ -37,9 +37,9 @@ def model_id(value):
     return value.strip().casefold()
 
 
-def routes(registry, index, reviewer, author_model):
+def routes(registry, index, reviewer, author_model, *, allow_subscription=False):
     return [b for b in registry["seats"][reviewer]["bindings"] if not cfg.binding_problem(b, index)
-            and index[b["sourceId"]]["funding"] == "free" and model_id(b["model"]) != model_id(author_model)]
+            and mr.goal_funding_allowed(index[b["sourceId"]], allow_subscription) and model_id(b["model"]) != model_id(author_model)]
 
 
 def check_task(store, root, task):
@@ -107,13 +107,14 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
         goal, run, author, prompt = check_task(store, root, task)
+        allow_subscription = gc.allows_subscription(goal["goalContract"]["contract"])
         if not due(task):
             return {"state": run["autoReview"]["status"], "attempted": False}
         _, registry, index, config_revision = cfg.snapshot(root, mr)
         marker = run.get("autoReview")
         if marker is None:
             chosen = next(((seat, action) for seat, action in REVIEWERS
-                           if mr.org.permits(seat, action, author_seat=run["seat"]) and routes(registry, index, seat, author["model"])), None)
+                           if mr.org.permits(seat, action, author_seat=run["seat"]) and routes(registry, index, seat, author["model"], allow_subscription=allow_subscription)), None)
             if chosen is None:
                 return {"state": "review_unconfigured", "attempted": False}
             reviewer, action = chosen
@@ -145,12 +146,14 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
             active, _, _, current_prompt = check_task(fresh, root, current)
             return ((authorization_guard is None or authorization_guard() is True)
                     and current["revision"] == revision and active["revision"] == marker["rootRevision"] and current_prompt == prompt
+                    and gc.allows_subscription(active["goalContract"]["contract"]) == allow_subscription
                     and cfg.snapshot(root, mr)[3] == config_revision)
         if previous and not receipt_path.exists():
             rec = {"state": "missing_receipt"}
         else:
-            rec = mr.run_bound(root, index, routes(registry, index, reviewer, author["model"]), marker["invocation"], prompt,
-                               seat=reviewer, action=action, author=run["seat"], effort="max", factory=factory, before_prompt=authorized)
+            rec = mr.run_bound(root, index, routes(registry, index, reviewer, author["model"], allow_subscription=allow_subscription), marker["invocation"], prompt,
+                               seat=reviewer, action=action, author=run["seat"], effort="max",
+                               allow_subscription=allow_subscription, factory=factory, before_prompt=authorized)
         try:
             fresh = ChannelTasks(db)
             current = fresh.get_task(task_id)
@@ -203,7 +206,8 @@ def prepare_repair(db, root, task_id, *, expected_revision, limit):
             raise BlockedError("review receipt directory or identity changed")
         receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
         prompt = review_prompt(store.text_input(task_id), output, run["outputDigest"])
-        expected = hashlib.sha256(json.dumps([marker["reviewer"], marker["action"], run["seat"], prompt, ["text"], "max", False], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        contract = store.get_task(task["root"])["goalContract"]["contract"]
+        expected = hashlib.sha256(json.dumps([marker["reviewer"], marker["action"], run["seat"], prompt, ["text"], "max", gc.allows_subscription(contract)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
         author = actual_attempt(author_receipt)
         actual = actual_attempt(receipt)

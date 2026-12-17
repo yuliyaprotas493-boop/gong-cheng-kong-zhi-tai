@@ -314,6 +314,36 @@ def agent_capacity(root, agent, limit):
         yield allowed
 
 
+def goal_funding_allowed(source, allow_subscription):
+    """A new autonomous goal may only use an existing mapped subscription.
+    Legacy direct calls retain their separate explicit funding policy.
+    """
+    return (source.get("funding") == "free" or
+            (allow_subscription is True and source.get("funding") == "subscription"
+             and bool(source.get("quotaProvider"))))
+
+
+def goal_bindings(bindings, index, allow_subscription):
+    return [b for b in bindings if goal_funding_allowed(index.get(b["sourceId"], {}), allow_subscription)]
+
+
+def goal_quota_wait(root, index, bindings, allow_subscription):
+    """Conclusive no-send preflight: don't claim a goal solely to wait on quota.
+    This is a hint only; run_bound independently rechecks before sending.
+    """
+    eligible = goal_bindings(bindings, index, allow_subscription)
+    mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
+    if not eligible and allow_subscription:
+        return "no_authorized_route"
+    if not mapped:
+        return None  # legacy unassociated free routes keep their old behavior
+    quota = qe.read_json(Path(root) / "quota-live.json")
+    if all(qe.route_evidence(quota, index[b["sourceId"]]["quotaProvider"], b["model"])["status"] != "quota_ok"
+           for b in mapped):
+        return "no_verified_quota_route"
+    return None
+
+
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None):

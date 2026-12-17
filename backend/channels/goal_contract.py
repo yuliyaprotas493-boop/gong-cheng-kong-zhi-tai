@@ -9,7 +9,7 @@ import math
 import re
 import time
 
-# Text output only: no tool execution, publication or extra paid authorization.
+# Text output only: no tool execution, publication or metered authorization.
 TEXT_ACTIONS = frozenset({"strategy", "plan", "decompose", "research", "document", "communicate"})
 KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
@@ -22,8 +22,10 @@ def digest(value):
 def validate(contract, permits):
     fields = {"requestId", "authorizationRef", "originalInput", "objective", "boundaries",
               "acceptance", "expiresAt", "maxDispatches", "retryDelaySec", "steps"}
-    if not isinstance(contract, dict) or set(contract) != fields:
+    if not isinstance(contract, dict) or not fields <= set(contract) <= fields | {"allowSubscription"}:
         raise ValueError("invalid goal contract fields")
+    if "allowSubscription" in contract and type(contract["allowSubscription"]) is not bool:
+        raise ValueError("explicit boolean subscription authorization required")
     if not isinstance(contract["requestId"], str) or not KEY.fullmatch(contract["requestId"]):
         raise ValueError("invalid request ID")
     for k in ("authorizationRef", "originalInput", "objective", "boundaries", "acceptance"):
@@ -60,6 +62,11 @@ def validate(contract, permits):
         remaining -= ready
     if contract["maxDispatches"] < len(steps):
         raise ValueError("dispatch cap below minimum step count")
+
+
+def allows_subscription(contract):
+    """Legacy contracts are free-only; no implicit authority from route config."""
+    return contract.get("allowSubscription") is True
 
 
 def accepted(task):
