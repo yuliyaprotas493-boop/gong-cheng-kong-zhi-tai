@@ -22,6 +22,7 @@ type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;o
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
 type Schedule={id:string;prompt:string;repository?:string|null;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
+type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;dirty?:boolean;state:string}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
@@ -98,6 +99,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [scheduleStart,setScheduleStart]=useState(()=>{const date=new Date(Date.now()+5*60*1000);date.setSeconds(0,0);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)})
   const [scheduleInterval,setScheduleInterval]=useState("3600")
   const [scheduleCount,setScheduleCount]=useState("1")
+  const [scheduleWorkspaces,setScheduleWorkspaces]=useState<Record<string,ScheduleWorkspace>>({})
   const [preview,setPreview]=useState<ArtifactPreview>()
   const [reviewArtifact,setReviewArtifact]=useState<ManualReviewArtifact>()
   const [reviewerChoice,setReviewerChoice]=useState<Record<string,string>>({})
@@ -236,6 +238,19 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   }
   function resumeSchedule(scheduleId:string){
     run(async()=>{const result=await api("schedule_resume",{id:undefined,scheduleId});await refreshSchedules();say(result.resumed?"周期任务已恢复。暂停期间错过的时槽不会补跑。":"周期任务未恢复：暂停期间所有时槽均已过，任务已完成。")})
+  }
+  function showOrCreateScheduleWorkspace(task:Schedule){
+    run(async()=>{
+      const current:ScheduleWorkspace=await api("schedule_workspace",{id:undefined,scheduleId:task.id,operation:"list"})
+      setScheduleWorkspaces(previous=>({...previous,[task.id]:current}))
+      if(!current.enabled){say(current.state||"本机仓库工作区不可用。");return}
+      if(current.exists){say(`${current.state}：${current.path}`);return}
+      const question=`将从本机配置的 ${task.repository} checkout 创建独立私有工作区。只复制已提交版本，不联网、不执行项目代码/测试、不提交、不发布，也不会登记或派发此周期任务。创建后不会自动覆盖；确认创建？`
+      if(!window.confirm(question))return
+      const created:ScheduleWorkspace=await api("schedule_workspace",{id:undefined,scheduleId:task.id,operation:"create"})
+      setScheduleWorkspaces(previous=>({...previous,[task.id]:created}))
+      say(created.exists?`本机仓库工作区已就绪：${created.path}`:created.state)
+    })
   }
   async function refreshIssueQueue(isCurrent:()=>boolean=()=>true){
     setIssueQueueLoading(true);setIssueQueueError("")
@@ -756,7 +771,20 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {!scheduleList&&<p role="status">正在读取周期任务…</p>}
           {scheduleList?.schedules.map(task=><article key={task.id}>
             <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"活跃":task.state==="paused"?"已暂停":"已停止"}{task.inProgress?" · 正在规划":""}</p>
-            <p>仓库规划范围：{task.repository||"未指定"}（仅作候选范围，不连接仓库）</p>
+            <p>仓库规划范围：{task.repository||"未指定"}（规划输入不会自动连接仓库）</p>
+            {task.repository&&<>
+              <button type="button" onClick={()=>showOrCreateScheduleWorkspace(task)}>查看/创建本机仓库工作区</button>
+            {scheduleWorkspaces[task.id]&&<section role="status" aria-label="本机仓库工作区状态">
+              <p>{scheduleWorkspaces[task.id].state}</p>
+              {scheduleWorkspaces[task.id].repository&&<p>绑定仓库：{scheduleWorkspaces[task.id].repository}</p>}
+              {scheduleWorkspaces[task.id].phase&&<p>阶段：{scheduleWorkspaces[task.id].phase}</p>}
+              {scheduleWorkspaces[task.id].path&&<p>本机路径：<code>{scheduleWorkspaces[task.id].path}</code></p>}
+              {(scheduleWorkspaces[task.id].branch||scheduleWorkspaces[task.id].currentBranch)&&<p>分支：{scheduleWorkspaces[task.id].branch||scheduleWorkspaces[task.id].currentBranch}{scheduleWorkspaces[task.id].currentBranch&&scheduleWorkspaces[task.id].currentBranch!==scheduleWorkspaces[task.id].branch?`（当前 ${scheduleWorkspaces[task.id].currentBranch}）`:""}</p>}
+              {scheduleWorkspaces[task.id].baseCommit&&<p>基线提交：<code>{scheduleWorkspaces[task.id].baseCommit}</code></p>}
+              {scheduleWorkspaces[task.id].head&&<p>当前提交：<code>{scheduleWorkspaces[task.id].head}</code></p>}
+              {scheduleWorkspaces[task.id].dirty&&<p>含本地修改，已保留</p>}
+            </section>}
+            </>}
             <p>下次槽位：{task.nextSlot<task.count?`${task.nextSlot+1} / ${task.count}`:"已无后续槽位"} · 下次尝试：{scheduleDate(task.nextAt)} · 错过槽位：{task.skippedSlots}</p>
             <p>间隔 {task.intervalSeconds} 秒 · 共 {task.count} 次 · 起始 {scheduleDate(task.startAt)}{task.retryAt?" · 重试 "+scheduleDate(task.retryAt):""}</p>
             {task.enabled&&<>
@@ -772,7 +800,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           <h4>创建周期任务</h4>
           <label>固定 prompt<textarea aria-label="固定 prompt" value={schedulePrompt} onChange={e=>setSchedulePrompt(e.target.value)} required rows={3}/></label>
           <label>目标仓库规划范围（可选，OWNER/REPO）<input aria-label="目标仓库规划范围" type="text" value={scheduleRepository} onChange={e=>setScheduleRepository(e.target.value)} placeholder="例如 owner/repo" pattern="[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*"/></label>
-          <p>仅用于限定候选规划范围，不会连接、克隆、读取或写入仓库；周期任务只生成待人工审阅的规划提案，不自动登记或派工。留空表示未指定仓库。</p>
+          <p>用于限定候选规划范围；只有在计划行单独点击“查看/创建本机仓库工作区”时，且本机配置了该仓库来源，才会创建本地副本。周期任务仍只生成待人工审阅的规划提案，不自动登记或派工。留空表示未指定仓库。</p>
           <label>未来起始时间<input aria-label="起始时间" type="datetime-local" value={scheduleStart} onChange={e=>setScheduleStart(e.target.value)} required/></label>
           <label>固定间隔（秒，60–2,592,000）<input aria-label="间隔秒数" type="number" min={60} max={2592000} step={1} value={scheduleInterval} onChange={e=>setScheduleInterval(e.target.value)} required/></label>
           <label>有限次数（1–100）<input aria-label="执行次数" type="number" min={1} max={100} step={1} value={scheduleCount} onChange={e=>setScheduleCount(e.target.value)} required/></label>

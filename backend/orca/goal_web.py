@@ -19,6 +19,7 @@ import goal_planner
 import resource_config
 import goal_intake
 import goal_schedule
+import repository_workspace
 import github_issue_queue
 
 mr = mobile.runner.mr
@@ -294,7 +295,7 @@ def active_goal_status(store, db, registrations, channel, request_id):
 
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
              github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None,
-             linear_issue_policy=None, schedule_registry_path=None):
+             linear_issue_policy=None, schedule_registry_path=None, repository_workspace_source=None):
     cfg = mobile.wake.read_config(path)
     db, data = cfg["db"], Path(cfg["dataDir"])
     action = body["action"]
@@ -330,7 +331,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                          github_review_queue_path=github_review_queue_path,
                          linear_issue_queue_path=linear_issue_queue_path,
                          linear_issue_policy=linear_issue_policy,
-                         schedule_registry_path=schedule_registry_path)
+                         schedule_registry_path=schedule_registry_path,
+                         repository_workspace_source=repository_workspace_source)
         item_id = body["itemId"]
         if not isinstance(item_id, str) or not any(
                 item.get("queue") == queue_name and item.get("id") == item_id
@@ -409,6 +411,17 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         result["enabled"] = (policy is not None and
                              goal_schedule.policy_available(policy, path))
         return result
+    if action == "schedule_workspace":
+        if (schedule_registry_path is None or set(body) != {"action", "scheduleId", "operation"}
+                or body["operation"] not in ("list", "create")):
+            raise ValueError("invalid schedule workspace request")
+        schedules = goal_schedule.list_schedules(schedule_registry_path)["schedules"]
+        selected = next((item for item in schedules if item["id"] == body["scheduleId"]), None)
+        if selected is None or not selected.get("repository"):
+            raise ValueError("schedule with a repository scope is required")
+        return repository_workspace.workspace_for_schedule(
+            data, repository_workspace_source, repository, selected["id"],
+            selected["repository"], body["operation"])
     if action == "schedule_create":
         if schedule_registry_path is None or policy is None:
             raise ValueError("schedule intake unavailable")
@@ -926,7 +939,8 @@ class Handler(BaseHTTPRequestHandler):
                               github_review_queue_path=review_queue_path,
                               linear_issue_queue_path=linear_queue_path,
                               linear_issue_policy=getattr(self.server, "linear_issue_policy", None),
-                              schedule_registry_path=schedule_path)
+                              schedule_registry_path=schedule_path,
+                              repository_workspace_source=getattr(self.server, "repository_workspace_source", None))
             payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception as exc:
             import seat_files
@@ -934,6 +948,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,b'{"error":"memory_conflict"}')
             return self.reply(409,b'{"error":"refresh_required"}')
         self.reply(200,payload)
+
+
+def configured_repository_workspace_source(source_path, repository):
+    if source_path is None:
+        return None
+    if not repository:
+        raise ValueError("--repository-workspace-source requires --repository OWNER/REPO")
+    return repository_workspace.inspect_source(source_path, repository)["root"]
 
 
 def main():
@@ -945,9 +967,12 @@ def main():
     parser.add_argument("--github-reviews",type=Path,help="private policy for reviews on one reviewed delivery")
     parser.add_argument("--linear-issues",type=Path,help="private policy for signed Linear Issue create, optional title/description and status updates, and allowlisted comments")
     parser.add_argument("--repository",help="explicit draft PR destination owner/repo")
+    parser.add_argument("--repository-workspace-source", type=Path,
+                        help="local checkout for explicit schedule workspaces; its GitHub origin must match --repository")
     parser.add_argument("--port",type=int,default=8741)
     args = parser.parse_args()
     cfg = mobile.wake.read_config(args.config)
+    workspace_source = configured_repository_workspace_source(args.repository_workspace_source, args.repository)
     event_secret = os.environ.get("CONSOLE_EVENT_SECRET", "")
     linear_event_secret = os.environ.get("LINEAR_EVENT_SECRET", "")
     if (args.github_issues is not None or args.github_check_runs is not None or args.github_reviews is not None) and len(event_secret) < 32:
@@ -969,6 +994,7 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1",args.port),Handler) as server:
         server.auth = ("Bearer "+key.read_text().strip()).encode()
         server.repository = args.repository
+        server.repository_workspace_source = workspace_source
         server.config = args.config.resolve()
         server.policy = args.intake.resolve() if args.intake else None
         server.github_issue_policy = github_policy
