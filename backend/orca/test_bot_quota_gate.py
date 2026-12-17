@@ -62,6 +62,31 @@ class QuotaEvidence(unittest.TestCase):
         self.assertEqual(qe.route_evidence(q,"qoder","m")["status"],"quota_unknown")
         self.assertEqual(qe.route_evidence(q,"kimi","m")["status"],"quota_unknown")
 
+    def test_reset_windows_expire_at_the_reset_boundary(self):
+        now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        future = now + datetime.timedelta(minutes=5)
+        past = now - datetime.timedelta(seconds=1)
+        q = {"fetched_at": now.isoformat(), "providers": [
+            row("glm", [{"unit":6,"percentage":5,"next_reset_time":future.isoformat()}]),
+            row("opencode-go", [{"window":"weekly","used_pct":5,
+                                  "resets_at":future.isoformat()}]),
+            row("kimi", [{"window":"limit_7d","used_ratio":0.05,
+                          "resets_at":past.isoformat()}]),
+        ]}
+        glm = qe.route_evidence(q, "glm", "m", now)
+        opencode = qe.route_evidence(q, "opencode-go", "m", now)
+        kimi = qe.route_evidence(q, "kimi", "m", now)
+        self.assertEqual(glm["status"], "quota_ok")
+        self.assertEqual(glm["windows"][0]["resetAt"], future.isoformat())
+        self.assertEqual(opencode["status"], "quota_ok")
+        self.assertEqual(opencode["windows"][0]["resetAt"], future.isoformat())
+        self.assertEqual(kimi["status"], "quota_unknown")
+
+    def test_unparseable_reset_metadata_cannot_certify_quota(self):
+        for value in ("tomorrow-ish", "2026-12-18T10:00:00", 10 ** 10000):
+            q = quota(row("glm", [{"unit":6,"percentage":5,"next_reset_time":value}]))
+            self.assertEqual(qe.route_evidence(q, "glm", "m")["status"], "quota_unknown")
+
 
 class QuotaGate(unittest.TestCase):
     def setUp(self):
@@ -125,6 +150,16 @@ class QuotaGate(unittest.TestCase):
             return True
         self.assertEqual(self.run_job(before_prompt=change)["state"],"resource_waiting")
         self.assertFalse(any(m=="session/prompt" for c in self.clients for m,_ in c.calls))
+
+    def test_elapsed_resets_block_every_candidate_before_prompt(self):
+        q = quota(
+            row("opencode-go", [{"window":"weekly","used_pct":5,"resets_at":stamp(-30)}]),
+            row("glm", [{"unit":6,"percentage":5,"next_reset_time":stamp(-30)}]),
+        )
+        mr.atomic_json(self.root / "quota-live.json", q)
+        rec = self.run_job()
+        self.assertEqual(rec["state"], "resource_waiting")
+        self.assertEqual(self.clients, [])
 
     def test_association_ambiguous_rejected(self):
         self.sources[1]["quotaProvider"]="opencode-go"
