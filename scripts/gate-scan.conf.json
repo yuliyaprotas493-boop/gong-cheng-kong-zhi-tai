@@ -1,0 +1,23 @@
+{
+  "_说明": "gate-push-scan.py 的仓内口径：占位符白名单、示例快照日期、闸门自豁免。真实私人项目名严禁写进本文件（本文件随仓发布）：写进仓外私有配置，由环境变量 GATE_SCAN_PRIVATE_CONF 指向，或 --config FILE 显式外接；脚本按层取并集合并，显式配置缺失或解析失败退 2，不会静默回落（门下审查 D1/D4，2026-12-17）。户部/礼部追加条目改私有配置即可，不必改代码。",
+  "private_names": [],
+  "placeholder_path_users": [
+    "demo",
+    "user",
+    "example",
+    "examples",
+    "sample",
+    "samples",
+    "test"
+  ],
+  "snapshot_placeholder_dates": [
+    "2026-01-01",
+    "1970-01-01"
+  ],
+  "self_exempt": [
+    "scripts/gate-push-scan.py",
+    "scripts/gate-dispatch.py",
+    "scripts/gate-complete.py",
+    "scripts/gate-scan.conf.json"
+  ]
+}
