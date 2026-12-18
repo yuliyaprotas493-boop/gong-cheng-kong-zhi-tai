@@ -34,9 +34,10 @@ def bootstrap(db, root, subscription=False, seed=False):
                        minEffort=m["effortOrder"][0], maxEffort=m["effortOrder"][-1])
                   for s in index.values() if mr.goal_funding_allowed(s, subscription)
                   for m in s["models"].values()]
+        reviewer_routes = [r for r in routes if r["platform"] != "AG-UI"]
         marker = root / ".muse-seeded.json"
         if seed and routes and not marker.exists():
-            if len({r["model"].strip().casefold() for r in routes}) < 2:
+            if len({r["model"].strip().casefold() for r in reviewer_routes}) < 2:
                 return {"state": "independent_model_required"}
             with mr.lock(root / ".organization.lock"):
                 sources, current, _ = cfg.read_locked(root, mr)
@@ -44,7 +45,7 @@ def bootstrap(db, root, subscription=False, seed=False):
                     return {"state": "configuration_changed"}
                 for seat, row in current["seats"].items():
                     if not row["bindings"]:
-                        ordered = routes[::-1] if seat == "menxia.1" else routes
+                        ordered = reviewer_routes[::-1] if seat == "menxia.1" else routes
                         row["bindings"] = cfg.validate_routes(ordered, index)
                 mr.atomic_json(root / "organization.json", current)
                 mr.atomic_json(marker, {"at": time.time(), "space": digest(space)})
@@ -52,7 +53,7 @@ def bootstrap(db, root, subscription=False, seed=False):
         eligible = {seat: mr.goal_bindings(row["bindings"], index, subscription)
                     for seat, row in registry["seats"].items()}
         missing = [seat for seat, bindings in eligible.items() if not bindings or any(cfg.binding_problem(b, index) for b in bindings)]
-        reviewers = {r["model"].strip().casefold() for r in eligible["menxia.1"]}
+        reviewers = {r["model"].strip().casefold() for r in eligible["menxia.1"] if r["platform"] != "AG-UI"}
         conflicts = [seat for seat, bindings in eligible.items() if seat != "menxia.1"
                      and any(not reviewers.difference([r["model"].strip().casefold()]) for r in bindings)]
         return dict(state="missing_routes" if missing else "review_conflict" if conflicts else "configured",
