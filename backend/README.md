@@ -3,7 +3,7 @@
 多 Agent 工程控制台的后端脚本集：会话收集、额度读取、Orca 状态、费用归因、
 上下文水位巡检与自动压缩、频道任务树与待我定队列、消息桥、巡检自愈、工具包。
 
-只含代码和示例数据，不含真实记录、密钥、账号。路径、项目名、模型名均为示例，
+只含代码和格式示例，不含真实记录、密钥、账号。路径、项目名、模型名均为格式示例，
 接入时用环境变量改成自己的（清单见 `config.example.json`；脚本实际读环境变量，
 不读该文件）。
 
@@ -62,9 +62,13 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
   推送 hub，最近变化事件（含页面 diff），常驻进程真在跑与否按 `/proc/<pid>/cmdline` 判定。
   状态目录由 `REALTIME_SEARCH_DIR` 指定（默认 `~/workspace/realtime-search`）。
 - `test_realtime_search.py`：读账本、状态分类、事件尾部、陈旧 pid 等 7 项单元测试。
+- `console-approval-plugin.js`：OpenCode v2 审批插件，与逐家 hook
+  （Gemini BeforeTool、MiniMax 无 hook 走 ACP）共用同一收件箱；
+  批准/拒绝真回写，approver 授权名单服务端校验，名单外拒绝。
 
 ### hud/ 额度与消息
 - `quota.py`：经连接器代理只读各厂家额度 → `hud/quota.json`（真实读数，不入仓）。
+  7 家只读，未注册厂家明标 pending 不编数。频道任务树/实时搜查的上屏位置见根目录《功能与真通状态.md》。
 - `bots_map.py` + `bot_quota.py`：通道类型台账（11 条通道，类型/真测状态/操作入口）
   与 BOT 席位额度对照 → `bot-quota-live.json`（`bot-quota/v2`）。额度 stale（>900s）
   不出本轮结论；无额度/未注册与低额度同走换绑建议分支。
@@ -77,6 +81,10 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
 ### orca/ 刷新、巡检、上下文水位
 - `refresh.py [--status|--start-watch|--stop-watch]`：一键刷
   quota→collector→orca→cost→context→接线清单。
+- `snapshot_loop.py [--once|--watch 秒|--start|--stop|--status|--selftest]`：常驻快照
+  重产+发布循环（30s 一轮，只发 console-snapshot.json 到 public/，flock 单实例，
+  心跳 snapshot-loop-live.json）；`refresh.py --start-watch/--stop-watch` 与 collector 同起同停，
+  `--status` 汇总心跳。dist/ 段不在本循环，部署时 publish_web --out dist 或 build 带入。
 - `refresh_orca.py [--db PATH] [--out PATH]`：只读直读 Orca `orchestration.db`
   （`ORCA_DB`）→ `orca-live.json`；服务在跑与否靠进程表实测。工作线为示例值
   （文件头 `LINES`），改成自己的。
@@ -92,6 +100,17 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
   Claude 压缩经包装脚本执行：`CLAUDE_WRAP_SH`（默认 `~/.claude-wrap.sh`，谁接谁配），
   单次硬顶与单日上限在 policy。
 - `cost_refresh.py [--out PATH]`：跑 `scripts/cost_by_person.py` → `cost-live.json`。
+- `cost_amount.py` + `cost_config.example.json`：金额口径层（订阅月费摊销/
+  按量实价/credits 折算/免费记 0），估算明标、待填渠道金额 null 不编；
+  复制示例为数据目录 `cost_config.json` 填自己的实价/月费，`cost_amount.py` 结果并进
+  `cost-live.json.amountAccount`。`cost_ledger.py`/`cost_ccusage.py`/
+  `snapshot_guard.py`：token 真账采集、ccusage 估算层（节流、失败明标）、
+  快照序号守卫。
+- `acp_console_client.py`/`acp_client.py`/`acp_probe.py`：ACP 真会话
+  （OpenCode 免费模型），权限卡落同一 hook 收件箱。
+- `context_guard.py` 水位未知逐条 `unknownReason` 真因（api-error/空会话/
+  窗口未知只有占比等），占比反推与可见下限明标估算。
+- 测试：`test_amount_water.py`、`test_acp_client.py`。
 
 ### channels/ 频道任务树与待我定（新件）
 - `channel_tasks.py`：频道有负责人（lead）与常驻指令；`@成员` 开头路由给该成员，
@@ -126,7 +145,9 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
 ### scripts/ 杂项
 - `cost_by_person.py`：费用按人归因，只认真实账，分不清进 unknown，活动量不换算成钱。
 - `browser_events.py emit|tail|scan-comms`：浏览器任务事件 JSONL。
-- `feishu_bot.py check|send|parse-event`：凭据只从环境变量读。
+- `feishu_bot.py check|send|parse-event`、`feishu_notify.py`/`feishu_bridge.py`：
+  飞书单向通知，凭据只从环境变量读；未绑明标不假发，新卡只发一次
+  去重在控制台侧。
 - `proactive_todo.py`：扫描记忆/快照/守则未完成事项 → 待办 JSON。
 - `skill_writer.py --slug ... --description ... --body-file ...`：技能落盘通道。
 - `voice_local.py probe|tts|stt`：本机 Piper TTS + Vosk STT。
@@ -202,32 +223,3 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
 - `feishu_bot.py`：无飞书应用凭据只报未绑。
 - `context_guard`：gemini/zcode 读不到真实上下文明标 `unsupported`；
   Qoder usage 为 0 时只有比例，note 如实标。
-
-## 2026-12-15 后端补齐（channel/金额/水位/hook/ACP/飞书/额度）
-
-- `channels/channel_tasks.py`：频道任务树 + attention 导出
-  `console-attention.json`（console-attention/v1），前端任务树与待我定直接上屏。
-- `orca/cost_amount.py` + `cost_config.example.json`：金额口径层
-  （订阅月费摊销/按量分型实价/credits 折算/免费记 0），估算明标，
-  待填渠道金额 null 不编；`cost_refresh.py` 并进 `cost-live.json.amountAccount`。
-  复制示例为数据目录 `cost_config.json` 后填自己的实价/月费。
-- `orca/cost_ledger.py` / `cost_ccusage.py` / `snapshot_guard.py`：
-  token 真账采集、ccusage 估算层（节流、失败明标）、快照序号守卫。
-- `orca/context_guard.py`：水位未知逐条 `unknownReason` 真因
-  （api-error/空会话/窗口未知只有占比等），占比反推与可见下限明标估算。
-- `collector/hook_receiver.py` + `install_hooks.py` +
-  `console-approval-plugin.js`：逐家 hook（Gemini BeforeTool、
-  OpenCode v2 插件、MiniMax 无 hook 走 ACP），批准/拒绝真回写；
-  approver 授权名单服务端校验，名单外拒绝。
-- `orca/acp_console_client.py` / `acp_client.py` / `acp_probe.py`：
-  ACP 真会话（OpenCode 免费模型），权限卡落同一 hook 收件箱。
-- `scripts/feishu_notify.py` / `feishu_bridge.py` / `feishu_bot.py`：
-  飞书单向通知，凭据只走环境变量；未绑明标不假发，新卡只发一次去重在控制台侧。
-- `hud/quota.py`：7 家额度只读，凭证走连接器代理，未注册明标 pending 不编数。
-- 测试：`orca/test_amount_water.py`、`orca/test_acp_client.py`、
-  `channels/test_channel_tasks.py`、`collector/test_hook_closed_loop.py`、
-  `collector/test_realtime_search.py`。
-- `collector/realtime_search.py`：读 realtime_watch 账本
-  （`REALTIME_SEARCH_DIR`）→ `realtime-search-live.json`，
-  前端「谁在干」摘要卡与「更多 → 实时搜查」面板上屏：搜查源、最后查时间、
-  变化事件（页面变化带 diff）、失败原因、常驻进程真假。

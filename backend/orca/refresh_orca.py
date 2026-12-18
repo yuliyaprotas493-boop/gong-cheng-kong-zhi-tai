@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 DATA.mkdir(parents=True, exist_ok=True)
 # 示例工作线: key 对应 runs.objective="line:<key> cluster", 改成自己的线名。
-LINES = [("main", "示例项目主线"), ("research", "研究"), ("kernel", "内核"),
+LINES = [("main", "主线"), ("research", "研究"), ("kernel", "内核"),
          ("stream", "流式界面"), ("console", "工程控制台"),
          ("infra", "工具/Orca/通道")]
 

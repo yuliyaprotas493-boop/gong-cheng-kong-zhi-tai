@@ -1,0 +1,96 @@
+/* 大规模1 工部路B（2026-12-18）：会话实时态 / ACP 会话 / Orca 状态与功能 /
+   六条线路 / 事件流区域的剩余交互增补。只增加，不改原 UI：不动布局、色彩、
+   字号、文案与格局；不改 main.tsx / App.tsx / 其他 css。
+   作用域全部靠既有 aria-label 定位（已 grep 核对真实存在于 App.tsx）。
+   已被现有 css 覆盖的不重复：
+   - 事件流：interaction-fixes.css 已有筛选条/标题/行错峰入场、钮 48px+
+     按压、summary 48px、时段柱生长与 reduced-motion，本文件只补错误提示入场。
+   - ACP 接入状态/各家入口钮的按压、ACP 接入视图页签 48px：subpages-
+     interactions.css 已有，本文件只补会话测试表单入场、输入框聚焦环、
+     各家入口行错峰。
+   - 六条线路/Orca 功能整卡入场：theme.css .obs-item 已有，只补卡内行错峰。
+   - Orca 状态点呼吸：theme.css .live-dot 已有，不重复。
+   - 全局 focus-visible 描边：interaction-fixes.css 已有，不重复。
+   按压用独立 scale 属性并 transform:none 替换全局 .97（刑部条件1），不双缩。
+   触控：页签钮内联 minHeight:44，故 48 需 !important（同 interaction-fixes
+   事件流页签先例）；其余钮原已 min-h-[48px] 类或在此补到 48。
+   接入方式：main.tsx render 后立即动态导入本文件（独立 chunk，刑部条件4）。 */
+@keyframes m1b-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes m1b-expand{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes m1b-bar-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+
+/* ---- 会话实时态（App.tsx SessionsLiveCard，三种状态共用此 section） ---- */
+section[aria-label="会话实时态"]{animation:m1b-rise 340ms var(--spring) both}
+section[aria-label="会话实时态"] ul.grp-divide>li{animation:m1b-rise 320ms var(--spring) both}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(2){animation-delay:40ms}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(3){animation-delay:80ms}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(4){animation-delay:120ms}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(5){animation-delay:160ms}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(6){animation-delay:200ms}
+section[aria-label="会话实时态"] ul.grp-divide>li:nth-child(n+7){animation-delay:240ms}
+[aria-label="会话状态"]>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+[aria-label="会话状态"]>button:active{scale:.94;transform:none;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease}
+section[aria-label="会话实时态"] li button{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="会话实时态"] li button:active{scale:.96;opacity:.8;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+
+/* ---- ACP 会话（会话测试表单；接入状态卡与各家入口钮按压已有，不重复） ---- */
+section[aria-label="ACP 接入状态"]>label{animation:m1b-expand 300ms var(--spring) both}
+input[aria-label="ACP 会话输入"]{min-height:48px}/* 聚焦环用全局 focus-visible，不叠加 shadow（刑部条件3） */
+button[aria-label="发送 ACP 会话"]{animation:m1b-expand 300ms var(--spring) 50ms both}
+section[aria-label="ACP 接入状态"] [role="alert"]{animation:m1b-expand 260ms var(--spring) both}
+section[aria-label="各家入口"] button{animation:m1b-rise 320ms var(--spring) both}
+section[aria-label="各家入口"] button:nth-of-type(2){animation-delay:35ms}
+section[aria-label="各家入口"] button:nth-of-type(3){animation-delay:70ms}
+section[aria-label="各家入口"] button:nth-of-type(4){animation-delay:105ms}
+section[aria-label="各家入口"] button:nth-of-type(5){animation-delay:140ms}
+section[aria-label="各家入口"] button:nth-of-type(6){animation-delay:175ms}
+section[aria-label="各家入口"] button:nth-of-type(n+7){animation-delay:210ms}
+
+/* ---- Orca 状态（状态卡无钮：整卡入场 + 六线行错峰） ---- */
+section[aria-label="Orca 状态"]{animation:m1b-rise 340ms var(--spring) both}
+section[aria-label="Orca 状态"] ul>li{animation:m1b-rise 320ms var(--spring) both}
+section[aria-label="Orca 状态"] ul>li:nth-child(2){animation-delay:45ms}
+section[aria-label="Orca 状态"] ul>li:nth-child(3){animation-delay:90ms}
+section[aria-label="Orca 状态"] ul>li:nth-child(4){animation-delay:135ms}
+section[aria-label="Orca 状态"] ul>li:nth-child(5){animation-delay:180ms}
+section[aria-label="Orca 状态"] ul>li:nth-child(6){animation-delay:225ms}
+section[aria-label="Orca 状态"] ul>li:nth-child(n+7){animation-delay:270ms}
+
+/* ---- Orca 功能（整卡入场已有 .obs-item：补页签/统计钮/详情面板） ---- */
+[aria-label="Orca 工作视图"]>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+[aria-label="Orca 工作视图"]>button:active{scale:.94;transform:none;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease}
+section[aria-label="Orca 功能"] .grid>button{min-height:48px;animation:m1b-rise 320ms var(--spring) both;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="Orca 功能"] .grid>button:nth-child(2){animation-delay:45ms}
+section[aria-label="Orca 功能"] .grid>button:nth-child(3){animation-delay:90ms}
+section[aria-label="Orca 功能"] .grid>button:active{scale:.96;opacity:.85;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid){animation:m1b-expand 300ms var(--spring) both}
+section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid)>*{animation:m1b-rise 300ms var(--spring) both}
+section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid)>*:nth-child(2){animation-delay:40ms}
+section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid)>*:nth-child(3){animation-delay:80ms}
+section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid)>*:nth-child(n+4){animation-delay:120ms}
+section[aria-label="Orca 功能"] button:not(.grid>button),section[aria-label="Orca 功能"] a{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="Orca 功能"] button:not(.grid>button):active:not(:disabled),section[aria-label="Orca 功能"] a:active{scale:.98;opacity:.85;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+
+/* ---- 六条线路（整卡入场已有 .obs-item：补线路行错峰/按压/进度条生长） ---- */
+section[aria-label="六条线路"]>div>div{animation:m1b-rise 320ms var(--spring) both}
+section[aria-label="六条线路"]>div>div:nth-child(2){animation-delay:45ms}
+section[aria-label="六条线路"]>div>div:nth-child(3){animation-delay:90ms}
+section[aria-label="六条线路"]>div>div:nth-child(4){animation-delay:135ms}
+section[aria-label="六条线路"]>div>div:nth-child(5){animation-delay:180ms}
+section[aria-label="六条线路"]>div>div:nth-child(6){animation-delay:225ms}
+section[aria-label="六条线路"]>div>div:nth-child(n+7){animation-delay:270ms}
+section[aria-label="六条线路"] button{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="六条线路"] button:active:not(:disabled){scale:.99;opacity:.9;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+button[aria-label^="查看线路"]>div:first-child>span:last-child{display:inline-block;transition:transform 200ms var(--spring),color 160ms ease}
+button[aria-label^="查看线路"]:active>div:first-child>span:last-child{transform:translateX(3px);color:var(--accent)}
+button[aria-label^="查看线路"]>div:nth-child(2)>div{transform-origin:left center;animation:m1b-bar-grow 520ms var(--spring) both}
+
+/* ---- 事件流（主体已被 interaction-fixes.css 覆盖，只补错误提示入场） ---- */
+section[aria-label="事件流"] [role="alert"]{animation:m1b-expand 260ms var(--spring) both}
+
+@media(prefers-reduced-motion:reduce){
+section[aria-label="会话实时态"],section[aria-label="会话实时态"] ul.grp-divide>li,section[aria-label="ACP 接入状态"]>label,button[aria-label="发送 ACP 会话"],section[aria-label="ACP 接入状态"] [role="alert"],section[aria-label="各家入口"] button,section[aria-label="Orca 状态"],section[aria-label="Orca 状态"] ul>li,section[aria-label="Orca 功能"] .grid>button,section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid),section[aria-label="Orca 功能"]>div>div:not([hidden]):not([role="group"]):not(.grid)>*,section[aria-label="六条线路"]>div>div,button[aria-label^="查看线路"]>div:nth-child(2)>div,section[aria-label="事件流"] [role="alert"]{animation:none}
+[aria-label="会话状态"]>button,section[aria-label="会话实时态"] li button,input[aria-label="ACP 会话输入"],[aria-label="Orca 工作视图"]>button,section[aria-label="Orca 功能"] .grid>button,section[aria-label="Orca 功能"] button:not(.grid>button),section[aria-label="Orca 功能"] a,section[aria-label="六条线路"] button,button[aria-label^="查看线路"]>div:first-child>span:last-child{transition:none}
+[aria-label="会话状态"]>button:active,section[aria-label="会话实时态"] li button:active,[aria-label="Orca 工作视图"]>button:active,section[aria-label="Orca 功能"] .grid>button:active,section[aria-label="Orca 功能"] button:not(.grid>button):active:not(:disabled),section[aria-label="Orca 功能"] a:active,section[aria-label="六条线路"] button:active:not(:disabled){scale:1;opacity:1;transition:none}
+button[aria-label^="查看线路"]:active>div:first-child>span:last-child{transform:none}
+}

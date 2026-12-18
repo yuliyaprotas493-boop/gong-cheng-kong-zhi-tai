@@ -55,23 +55,26 @@ import health as health_mod  # noqa: E402  日志轮转 + health-live 聚合
 import snapshot_guard  # noqa: E402  快照 seq/心跳盖章 + 旧 seq 拒收校验
 CONSOLE_WIRE = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/console_wire.py"
 QUEUE_BRIDGE = WORK / "crewvela/queue_bridge.py"
-SESSIONS = HERE / "sessions-live.json"
-QUOTA = HERE / "quota-live.json"
-ORCA = HERE / "orca-live.json"
-INFRA = HERE / "console-infra.json"
-COST = HERE / "cost-live.json"
-CONTEXT = HERE / "context-live.json"
+# 目录对齐 (P1): live 数据与 pidfile 统一在 backend/data (refresh/collector 落盘处),
+# 不再盯 backend/orca 旧目录。CONSOLE_DATA_DIR 可覆盖。
+DATA = Path(os.environ.get("CONSOLE_DATA_DIR", WORK / "data"))
+SESSIONS = DATA / "sessions-live.json"
+QUOTA = DATA / "quota-live.json"
+ORCA = DATA / "orca-live.json"
+INFRA = DATA / "console-infra.json"
+COST = DATA / "cost-live.json"
+CONTEXT = DATA / "context-live.json"
 QUEUE = Path(os.environ.get("CONSOLE_MESSAGES", Path(os.environ.get("CONSOLE_DATA_DIR", WORK / "data")) / "messages.jsonl"))
 OUTBOX_LIVE = Path(os.environ.get("OUTBOX_LIVE") or HERE / "outbox-live.json")  # 发送五态 (send_outbox.py 落盘)
-STATUS = HERE / "watchdog-status.json"
-STATE_FILE = HERE / "watchdog-state.json"
+STATUS = DATA / "watchdog-status.json"
+STATE_FILE = DATA / "watchdog-state.json"
 PENDING_FILE = HERE / "pending-decisions.json"
 MAX_RESTARTS = 5  # 重启预算: 连续自愈失败达此数进 FATAL (Supervisor startretries)
-LOG = HERE / "watchdog-log.jsonl"
-PIDFILE = HERE / ".watchdog.pid"
-COLLECTOR_PIDFILE = HERE / ".collector-watch.pid"
+LOG = DATA / "watchdog-log.jsonl"
+PIDFILE = DATA / ".watchdog.pid"
+COLLECTOR_PIDFILE = DATA / ".collector-watch.pid"
 SSE_PY = HERE / "sse_server.py"
-SSE_PIDFILE = HERE / ".sse.pid"
+SSE_PIDFILE = DATA / ".sse.pid"
 SSE_LOG = HERE / "sse-server.log"
 SSE_HOST = os.environ.get("WATCHDOG_SSE_HOST", "127.0.0.1")
 SSE_PORT = int(os.environ.get("WATCHDOG_SSE_PORT", "8765"))

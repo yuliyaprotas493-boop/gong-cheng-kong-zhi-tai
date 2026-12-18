@@ -6,7 +6,7 @@
 不等 300s 额度轮询; --watch 期间另以 --listen 步长快侦听转写本指纹, 一落盘提前全扫.
 用法: collector.py [--out sessions-live.json] [--watch 秒] [--listen 秒] [--max-age-hours 168]
 """
-import argparse, hashlib, json, os, re, sqlite3, sys, time, stat
+import argparse, fcntl, hashlib, json, os, re, sqlite3, sys, time, stat
 from datetime import datetime
 from collections import Counter
 
@@ -79,10 +79,12 @@ def timestamp_ms(ts):
 def state_from_age(last_ms, completed=False):
     if completed: return "idle", "completion-event"
     if not last_ms: return "unknown", "no-timestamp"
+    # 三档统一口径 (2026-12-18 干活链 P3): collector/Rust/api/App 同一组阈值
+    # 10 分钟内有活动 = running 在干; 10-30 分钟 = unverified 可能卡住; 超 30 = idle 已停。
     age = NOW() - last_ms
-    if age < 120_000: return "running", "activity<2m(inferred)"
-    if age < 1_800_000: return "unverified", "quiet 2-30m(HUD rule)"
-    return "idle", "quiet>30m(HUD rule)"
+    if age <= 600_000: return "running", "activity<=10m(inferred)"
+    if age <= 1_800_000: return "unverified", "quiet 10-30m(可能卡住)"
+    return "idle", "quiet>30m"
 
 def plan_norm(todos):
     if not isinstance(todos, list) or not todos: return None
@@ -644,6 +646,115 @@ def quota_block(rate, hits_doc=None):
     return quota
 
 
+_DEPT_KEYS = ["中书", "门下", "尚书", "太子", "吏部", "户部", "礼部", "兵部", "刑部", "工部"]
+_AGENT_LABEL = {"muse": "Muse子代理", "claude-code": "Claude Code", "codex": "Codex",
+                "opencode": "OpenCode", "qoder": "Qoder", "qoder-cn": "Qoder CN", "zcode": "ZCode"}
+
+def _dept_of(text):
+    # 按在标题中首次出现的位置判部门 (「刑部审…（礼部…）」是刑部, 不是礼部)
+    hits = [(text.find(d), d) for d in _DEPT_KEYS if d in (text or "")]
+    return min(hits)[1] if hits else None
+
+def _muse_title(p):
+    """标题取报告首个一级标题/首行, 不是文件名 (P2)。读不到才用清洗过的文件名。"""
+    try:
+        with p.open(encoding="utf-8", errors="ignore") as f:
+            for _ in range(12):
+                line = f.readline()
+                if not line:
+                    break
+                t = line.strip().lstrip("#").strip()
+                if t and not t.startswith(("---", "```", "|")):
+                    return trunc(t, 120)
+    except OSError:
+        pass
+    return trunc(re.sub(r"[-_]\d{8}.*$", "", p.stem).replace("-", " ").replace("_", " "), 120)
+
+def enrich_session(s, seat_map):
+    """真名/席位/职能 (P2): cwd 落 BOT 档案目录 -> 席位真名; 否则按标题认部门,
+    再不行用通道名。displayName 不许是文件名。"""
+    if s.get("agent") == "muse" and s.get("name"):
+        # 派活登记自带真名/职能, 不许被通道名覆盖 (名册上要看得出是谁)
+        s["seatName"] = s["name"]
+        s["displayName"] = s["name"]
+        s["fn"] = s.get("fn") or "其他职能"
+        return s
+    seat, _ = (bots_map.seat_for_cwd(s.get("cwd"), seat_map) if bots_map else (None, None))
+    dept = _dept_of(f"{s.get('title') or ''} {s.get('sourceFile') or ''}")
+    label = _AGENT_LABEL.get(s.get("agent"), s.get("agent") or "会话")
+    s["seatName"] = seat or dept or label
+    s["fn"] = dept or "其他职能"
+    s["displayName"] = seat or (f"{dept}·{label}" if dept and s.get("agent") != "muse" else (dept or label))
+    return s
+
+def muse_sessions():
+    """Muse 原生子代理真源 = workers-live.json 派活登记(已开始未结束才算在干);
+    工作区报告落盘只作活动证据(state=active, 不进在干人数), 按任务归并去重,
+    排除身份/技能文件, 上限 10 份不挤真会话。"""
+    sessions = []
+    reg = Path(os.environ.get("WORKERS_LIVE", DATA / "workers-live.json"))
+    try:
+        doc = json.loads(reg.read_text()) if reg.exists() else {}
+    except Exception:
+        doc = {}
+    for w in doc.get("workers") or []:
+        if w.get("finishedAt"):
+            continue
+        hb = timestamp_ms(w.get("heartbeatAt") or w.get("startedAt") or "")
+        if not hb or NOW() - hb > 600_000:
+            continue
+        sessions.append({
+            "agent": "muse", "sessionId": f"muse:{w.get('id') or w.get('name')}",
+            "title": w.get("task") or "", "name": w.get("name") or "子代理",
+            "fn": w.get("fn") or "职能未标", "seat": w.get("seat") or 0,
+            "cwd": w.get("cwd") or "", "model": w.get("model") or "Muse",
+            "state": "running", "stateEvidence": "workers-live registry unfinished",
+            "lastActivityAt": iso(hb), "lastActivityMs": hb,
+            "ageSec": max(0, (NOW() - hb) // 1000), "plan": None, "changedFiles": [],
+            "tokens": {"input": 0, "output": 0, "total": 0, "costUsd": 0, "credits": None},
+            "lastTool": None, "pending": [],
+            "jump": {"kind": "none", "command": None, "cwd": w.get("cwd") or "", "verified": False},
+            "quotaHits": [], "sourceFile": str(reg)})
+    ws = Path(os.environ.get("MUSE_WORKSPACE", HOME / "workspace"))
+    if not ws.exists():
+        return sessions, {"ok": bool(sessions), "method": "workers-live registry", "sessions": len(sessions)}
+    cutoff = time.time() - 1800
+    skip = {"console-cloud-latest", "node_modules", ".git", "dist", "your_files", "bots"}
+    found = []
+    for pat in ("*/*.md", "*/*/*.md"):
+        for f in ws.glob(pat):
+            if any(part in skip for part in f.parts) or f.name in ("BOT.md", "SKILL.md", "AGENTS.md", "MEMORY.md"):
+                continue
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            if st.st_mtime >= cutoff and stat.S_ISREG(st.st_mode):
+                found.append((st.st_mtime, f))
+    found.sort(reverse=True)
+    seen = set()
+    for mt, f in found:
+        key = re.sub(r"^(刑部|门下|兵部|工部|礼部|吏部|尚书)?(复审|审查|审|复核)", "", f.stem)
+        if key in seen:
+            continue
+        seen.add(key)
+        last_ms = int(mt * 1000)
+        sessions.append({
+            "agent": "muse-activity", "sessionId": f"activity:{key}",
+            "title": f.stem, "name": "落盘活动", "fn": "职能未标", "seat": 0,
+            "cwd": str(f.parent), "model": "Muse", "state": "active",
+            "stateEvidence": "workspace report activity (not a worker count)",
+            "lastActivityAt": iso(last_ms), "lastActivityMs": last_ms,
+            "ageSec": max(0, (NOW() - last_ms) // 1000), "plan": None, "changedFiles": [],
+            "tokens": {"input": 0, "output": 0, "total": 0, "costUsd": 0, "credits": None},
+            "lastTool": None, "pending": [],
+            "jump": {"kind": "none", "command": None, "cwd": str(f.parent), "verified": False},
+            "quotaHits": [], "sourceFile": str(f)})
+        if len([s for s in sessions if s["agent"] == "muse-activity"]) >= 10:
+            break
+    return sessions, {"ok": True, "method": "workers-live registry + report activity evidence",
+                      "sessions": len(sessions)}
+
 def collect(max_age_h=168):
     sessions, sources = [], {}
     reg = claude_registry()
@@ -682,6 +793,9 @@ def collect(max_age_h=168):
         got, note = db_sessions(agent, db, v2)
         sessions += got
         sources[agent] = {"ok": bool(got), "method": f"sqlite ro poll {db} ({note})", "sessions": len(got)}
+    got, src = muse_sessions()
+    sessions += got
+    sources["muse"] = src
     cards, events = hook_inbox()
     # hook 事件叠加状态(最新一条为准, 5 分钟内)
     by_key = {(s["agent"], s["sessionId"]): s for s in sessions}
@@ -689,6 +803,15 @@ def collect(max_age_h=168):
         s = by_key.get((e.get("agent"), e.get("sessionId")))
         if s and NOW() - (e.get("atMs") or 0) < 300_000 and e.get("state"):
             s["state"], s["stateEvidence"] = e["state"], f"hook event {e.get('event')}"
+    # 去重按 sessionId (P2), 同 id 留最新; 补真名/席位
+    _seat_map = bots_map.load_seat_map() if bots_map else {}
+    _by_id = {}
+    for s in sessions:
+        enrich_session(s, _seat_map)
+        k = (s["agent"], s["sessionId"])
+        if k not in _by_id or s["lastActivityMs"] > _by_id[k]["lastActivityMs"]:
+            _by_id[k] = s
+    sessions = list(_by_id.values())
     sessions.sort(key=lambda s: -s["lastActivityMs"])
     waiting = []
     for s in sessions:
@@ -711,6 +834,10 @@ def collect(max_age_h=168):
             "hookEventsRecent": events[-20:],
             "counts": {"sessions": len(sessions), "waiting": len(waiting),
                        "running": sum(1 for s in sessions if s["state"] == "running"),
+                       "unverified": sum(1 for s in sessions if s["state"] == "unverified"),
+                       "active": sum(1 for s in sessions if s["state"] == "active"),
+                       "idle": sum(1 for s in sessions if s["state"] == "idle"),
+                       "truncated": (sources.get("muse") or {}).get("truncated", 0),
                        "quotaHits": (hits_doc.get("counts") or {}).get("hits", 0),
                        "byAgent": {a: by_agent[a] for a in sources}}}
 
@@ -739,6 +866,96 @@ def tails_changed(snaps):
             return True
     return False
 
+def _atomic_write_json(path, doc):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+def write_feed(feed_path, data):
+    """单链: feed 名册由新会话数据持续生成。running/unverified 真会话原样进名册;
+    active 落盘活动也进名册但明标活动证据 (UNVERIFIED + 「活动·」前缀), 不冒充
+    人名、不进 running 计数; 旧 tasks/events 保留但明标停更, 不冒充现况。"""
+    old = load_json_file(feed_path, {}) or {}
+    tasks = old.get("tasks") if isinstance(old.get("tasks"), list) else []
+    tasks_at = old.get("tasksUpdatedAt") or old.get("updatedAt") or ""
+    note = f"任务池停更于 {tasks_at or '未知'}, 状态未核实(任务链未接通新源)"
+    for t in tasks:
+        if isinstance(t, dict) and t.get("status") in ("RUNNING", "VERIFYING", "MERGING"):
+            cur = str(t.get("statusNote") or "")
+            if "任务池停更" not in cur:
+                t["statusNote"] = (note + ("; " + cur if cur else ""))[:300]
+    agents, used = [], {}
+    for s in data["sessions"]:
+        if s["state"] not in ("running", "unverified", "active"):
+            continue
+        is_active = s["state"] == "active"
+        # 活动条目用任务名加「活动·」前缀, 不冒充人名; 真会话用真名/席位名
+        name = (f"活动·{trunc(s.get('title'), 40) or '落盘活动'}" if is_active
+                else s.get("displayName") or s["agent"])
+        if name in used:  # 同名多路: 附短任务名区分, 去重键仍是 sessionId
+            name = f"{name}·{trunc(s.get('title'), 18) or s['sessionId'][-6:]}"
+        used[name] = 1
+        agents.append({
+            "legion": name, "name": name, "sessionId": s["sessionId"],
+            "role": "活动证据" if is_active else s.get("seatName") or "",
+            "fn": s.get("fn") or "其他职能",
+            "model": s.get("model") or s["agent"], "effort": "",
+            "status": "RUNNING" if s["state"] == "running" else "UNVERIFIED",
+            "task": trunc(s.get("title"), 120) or "",
+            "thinking": ("近30分钟有落盘活动（活动证据，非人数核实）" if is_active
+                         else "正在干活(10分钟内有活动)" if s["state"] == "running"
+                         else "可能卡住(10-30分钟没动静)"),
+            "updatedAt": s["lastActivityAt"], "heartbeat": s["lastActivityAt"], "seat": 0})
+    feed = {**old, "space": old.get("space") or "u05-gong-cheng-kong-zhi-tai",
+            "updated": data["generatedAt"], "updatedAt": data["generatedAt"],
+            "heartbeat": data["generatedAt"], "agents": agents,
+            "tasks": tasks, "tasksUpdatedAt": tasks_at, "tasksStale": True,
+            "dataStatus": {"chain": "collector.py --watch 30 -> sessions-live.json + 本feed",
+                           "generatedAt": data["generatedAt"],
+                           "running": data["counts"]["running"],
+                           "unverified": data["counts"].get("unverified", 0),
+                           "active": data["counts"].get("active", 0),
+                           "countNote": ("running 只认派活登记心跳(10分钟内)与外部真会话 busy;"
+                                         "「活动·」条目是近30分钟落盘活动证据, 不算人数"),
+                           "tasksNote": note}}
+    _atomic_write_json(feed_path, feed)
+    return len(agents)
+
+_WRITER_LOCKS = []  # 持锁 fd 必须活到进程结束, 勿回收
+
+def acquire_single_writer(out):
+    """单写者锁 (P0 真相链): 同一真相链只许一个 collector 写。
+
+    双锁: 数据目录锁 (不管 --out 指向哪, 第二个新 collector 都进不来)
+    + --out 旁锁 (同一目标文件只许一个写者)。拿不到锁立刻大声退出 3,
+    不排队、不抢写——2026-12-18 旧链复活双写 sessions 的教训。
+    锁路径可用 CONSOLE_COLLECTOR_LOCK 覆盖 (自测隔离用)。
+    返回 None 表示拿到; 返回冲突锁路径表示被拒。
+    """
+    override = os.environ.get("CONSOLE_COLLECTOR_LOCK")
+    if override:
+        lock_paths = [Path(override)]
+    else:
+        out_p = Path(out)
+        lock_paths = [DATA / ".collector-single.lock",
+                      out_p.with_name(out_p.name + ".collector.lock")]
+    for lp in lock_paths:
+        try:
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            fd = open(lp, "a+")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return str(lp)
+        try:
+            fd.seek(0); fd.truncate()
+            fd.write(f"{os.getpid()}\n"); fd.flush()
+        except OSError:
+            pass
+        _WRITER_LOCKS.append(fd)
+    return None
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(DATA / "sessions-live.json"))
@@ -746,13 +963,34 @@ def main():
     ap.add_argument("--listen", type=float, default=float(os.environ.get("CONSOLE_LISTEN_SEC", 2)),
                     help="常驻期转写本快侦听步长秒")
     ap.add_argument("--max-age-hours", type=float, default=168)
+    ap.add_argument("--mirror-out", default="", help="同一份数据再原子写一份(仓库 backend/data)")
+    ap.add_argument("--feed-out", default="", help="由新会话持续生成空间 feed 名册(u05-space-feed.json)")
     a = ap.parse_args()
+    conflict = acquire_single_writer(a.out)
+    if conflict:
+        print(f"COLLECTOR-REFUSED 单写者锁已被占 ({conflict}), 已有 collector 在写, "
+              f"本进程退出不抢写。查进程: ps | grep collector.py", flush=True)
+        return 3
     while True:
-        t0 = time.time(); data = collect(a.max_age_hours)
-        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        tmp = a.out + ".tmp"
-        Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1))
-        os.replace(tmp, a.out)
+        t0 = time.time()
+        try:
+            data = collect(a.max_age_hours)
+            _atomic_write_json(a.out, data)
+            if a.mirror_out:
+                _atomic_write_json(a.mirror_out, data)
+            if a.feed_out:
+                write_feed(a.feed_out, data)
+        except Exception as e:  # 失败留痕不静默 (P1/P4): 落 error 文件 + 日志, 常驻继续下一轮
+            err = {"at": iso(NOW()), "error": f"{type(e).__name__}: {e}", "out": a.out}
+            try:
+                _atomic_write_json(str(a.out) + ".error.json", err)
+            except Exception:
+                pass
+            print(f"COLLECTOR-ERROR {err['at']} {err['error']}", flush=True)
+            if not a.watch:
+                raise
+            time.sleep(a.watch)
+            continue
         qh = data["quota"].get("usageLimitHits") or {}
         print(f"{data['generatedAt']} sessions={data['counts']['sessions']} waiting={data['counts']['waiting']} "
               f"running={data['counts']['running']} byAgent={data['counts']['byAgent']} "
@@ -775,4 +1013,4 @@ def main():
                 break
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

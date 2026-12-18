@@ -93,9 +93,8 @@ def main():
         "ledgerRows": len(db_rows) + len(cl_rows),
         "sources": {"agentDb": db_note, "costLedger": cl_note, "comms": act_note},
         "activity": act, "snapshotTotalsForReconciliation": snapshot_totals(),
-        "verdict": ("真账为空/无 who,按人费用现在算不出来;先按 cost-ledger.jsonl 记账,"
-                    "或给 agent.db ledger 加 who/task_id 列。活动量不等于费用。")
-        if not by_person else "byPerson 来自真实账行",
+        "verdict": ("暂无按人账单，活动量不等于费用。")
+        if not by_person else "按人费用来自账单",
     }, ensure_ascii=False, indent=1))
 
 if __name__ == "__main__":

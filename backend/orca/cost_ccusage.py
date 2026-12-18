@@ -196,7 +196,7 @@ def estimate_summary(ledger_path):
         total_cost += r.get("estimatedCostUsd") or 0
         total_tokens += (r.get("tokens") or {}).get("total") or 0
     return {"schema": "cost-estimate/v1", "cost_source": "price_map_estimate",
-            "note": "ccusage 价格表估算, 不是实付; 订阅制以账单为准; 不计入 token 真账合计",
+            "note": "ccusage 价格表估算, 不是实付; 订阅制以账单为准; 不计入 token 合计",
             "ledgerEstimateRows": sum(1 for r in rows
                                       if r.get("kind") == "ccusage-daily-estimate"),
             "countedDayModelRows": len(latest),

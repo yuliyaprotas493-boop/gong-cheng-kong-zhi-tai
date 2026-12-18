@@ -4,11 +4,78 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <!-- 浏览器栏颜色与首帧底色对齐 polish.css 的 --bg，CSS 未到之前
+         不闪白屏；颜色取现行主题值，不改任何界面设计。 -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2ea" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171410" />
+    <style>
+      html { background: #f6f2ea; }
+      @media (prefers-color-scheme: dark) { html { background: #171410; } }
+    </style>
     <link rel="icon" href="data:," />
     <title>工程控制台</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- 首屏骨架（2026-12-18 加载慢急修）：JS 包下载/解析期间先给人看
+         与真界面同格局的占位——米黄底、主区灰条、底栏五项（总览/沟通/
+         任务/动态/更多，56px 高与真底栏一致，切换不跳版）。只占位、
+         无假数字、不可点（pointer-events:none + aria-hidden），React
+         挂载时整段替换。旧版只有居中转圈，底栏要等 JS 执行完才出现，
+         体感是整页没加载出来。 -->
+    <div id="root">
+      <div class="boot-skel" role="status" aria-label="工程控制台加载中">
+        <div class="boot-main" aria-hidden="true">
+          <div class="boot-title"></div>
+          <div class="boot-sub"></div>
+          <div class="boot-card"><span class="boot-ava"></span><span class="boot-lines"><i style="width:42%"></i><i style="width:68%"></i></span></div>
+          <div class="boot-card"><span class="boot-ava"></span><span class="boot-lines"><i style="width:36%"></i><i style="width:58%"></i></span></div>
+          <div class="boot-card"><span class="boot-ava"></span><span class="boot-lines"><i style="width:48%"></i><i style="width:62%"></i></span></div>
+          <div class="boot-card"><span class="boot-ava"></span><span class="boot-lines"><i style="width:33%"></i><i style="width:52%"></i></span></div>
+          <div class="boot-note">加载中…第一次打开或网络慢时可能要几秒</div>
+        </div>
+        <nav class="boot-nav" aria-hidden="true">
+          <span class="boot-tab on"><i></i>总览</span>
+          <span class="boot-tab"><i></i>沟通</span>
+          <span class="boot-tab"><i></i>任务</span>
+          <span class="boot-tab"><i></i>动态</span>
+          <span class="boot-tab"><i></i>更多</span>
+        </nav>
+        <noscript><div class="boot-note">需要启用 JavaScript 才能打开控制台。</div></noscript>
+      </div>
+      <style>
+        .boot-skel{min-height:100dvh;display:flex;flex-direction:column;background:#f6f2ea;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;pointer-events:none}
+        .boot-main{flex:1;width:100%;max-width:768px;margin:0 auto;padding:18px 16px 24px;box-sizing:border-box}
+        .boot-title{width:44%;height:22px;border-radius:6px;background:#e3d9c8}
+        .boot-sub{width:66%;height:13px;border-radius:5px;background:#eae1d2;margin:12px 0 20px}
+        .boot-card{display:flex;align-items:center;gap:12px;background:#fffdf9;border:1px solid #e4ded3;border-radius:14px;padding:14px;margin-bottom:10px}
+        .boot-ava{flex:none;width:40px;height:40px;border-radius:50%;background:#e7dfd2}
+        .boot-lines{flex:1;display:flex;flex-direction:column;gap:8px}
+        .boot-lines i{display:block;height:12px;border-radius:5px;background:#eae1d2}
+        .boot-note{margin-top:18px;text-align:center;font-size:13px;color:#8a7f6f}
+        .boot-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));height:56px;padding-bottom:env(safe-area-inset-bottom);background:#fffdf9;box-shadow:0 -1px 0 #e4ded3}
+        .boot-tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;line-height:14px;font-weight:500;color:#a39884}
+        .boot-tab i{width:24px;height:24px;border-radius:8px;background:#eae1d2}
+        .boot-tab.on{color:#3d362c;font-weight:600}
+        .boot-tab.on i{background:#e3d9c8}
+        @media (min-width:768px){.boot-nav{display:none}}
+        @media (prefers-color-scheme:dark){
+          .boot-skel{background:#171410}.boot-title,.boot-tab.on i{background:#3a332a}
+          .boot-sub,.boot-lines i,.boot-ava,.boot-tab i{background:#2c2620}
+          .boot-card{background:#221e19;border-color:#3a332a}
+          .boot-nav{background:#221e19;box-shadow:0 -1px 0 #3a332a}
+          .boot-note,.boot-tab{color:#8d8172}.boot-tab.on{color:#e8e0d0}
+        }
+      </style>
+      <script>
+        // 埋点三时刻之一：骨架可见（performance.now 以导航开始为原点）。
+        // 另两时刻（底栏可点/真数据渲染）在 src/main.tsx 打同一日志。
+        requestAnimationFrame(function () {
+          var t = Math.round(performance.now());
+          window.__bootMarks = { skeletonVisibleMs: t };
+          console.info("[boot] skeleton-visible " + t + "ms");
+        });
+      </script>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
