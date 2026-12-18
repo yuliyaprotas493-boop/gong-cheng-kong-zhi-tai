@@ -13,6 +13,7 @@ from __future__ import annotations
 import bot_continuity as continuity
 import acp_conversation_store as conversation_store
 import acp_images
+import ag_ui
 import argparse
 import contextlib
 import fcntl
@@ -31,7 +32,7 @@ sys.path.insert(0, str(ROOT / "collector"))
 import organization as org
 import quota_evidence as qe
 
-ADAPTERS = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
+ADAPTERS = {"ag-ui": "AG-UI", "opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
             "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode"}
 ID = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 EFFORT_IDS = {"thought_level", "reasoning_effort", "effort", "thinking"}
@@ -82,6 +83,9 @@ def source_index(raw):
                 raise ValueError("adapter/model aliases cannot identify distinct real credentials")
             adapter_models.add(identity)
             models[m["id"]] = m
+        if s["adapter"] == "ag-ui" and (len(models) != 1 or any(
+                m["effortOrder"] != ["default"] or m["capabilities"] != ["text"] for m in models.values())):
+            raise ValueError("AG-UI requires one fixed text route and default effort")
         index[s["id"]] = {**s, "models": models}
     for source in index.values():
         # All aliases of a declared pool must share the same quota gate.
@@ -260,6 +264,11 @@ def lock(path, nonblocking=False):
 def open_client(source, cwd):
     # Existing host ACP adapters supply their own authenticated process.
     # No arbitrary command, URL, credentials, or auto-login in source config.
+    if source["adapter"] == "ag-ui":
+        try:
+            return ag_ui.Client(source)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            raise PreflightError("ag_ui_route_unavailable") from None
     if source["adapter"] == "codex":
         from dispatch_routes import codex_route
         if not codex_route():
@@ -281,6 +290,10 @@ def discover(index, factory=open_client):
         try:
             with tempfile.TemporaryDirectory(prefix="console-acp-discovery-") as cwd:
                 client = factory(source, cwd)
+                if source["adapter"] == "ag-ui":
+                    row["status"] = "endpoint_configured"
+                    rows.append(row)
+                    continue
                 session = BoundSession(client, cwd).open()
                 ids = option_values(model_option(session.options))
                 row["models"] = [{"id": m, "authorized": m in source["models"]} for m in ids]
@@ -549,18 +562,29 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 root, conversation_id, seat, action, author, source["id"], binding)
                                 if conversation_id is not None else None)
                             with (session_context if session_context is not None else contextlib.nullcontext(None)) as conversation:
-                                key = None if conversation is not None else reuse_key(
+                                external = source["adapter"] == "ag-ui"
+                                if external and (conversation is not None or images):
+                                    raise PreflightError("ag_ui_text_only")
+                                key = None if conversation is not None or external else reuse_key(
                                     root, source, binding, seat=seat, action=action, author=author,
                                     effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
                                 directory_root = continuity.workspace(root, seat) if conversation is None else None
                                 with connect(source, factory, key=key, directory_root=directory_root,
                                              working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
-                                    session = BoundSession(client, cwd).open(
-                                        session_id=conversation.session_id if conversation is not None else None,
-                                        require_resume=conversation is not None, require_image=bool(images))
-                                    if conversation is not None:
-                                        conversation.persist(session.sid)
-                                    level = session.bind(binding, policy, effort)
+                                    if external:
+                                        if (binding["minEffort"] != "default" or binding["maxEffort"] != "default"
+                                                or effort not in ("min", "max", "default")):
+                                            raise PreflightError("effort_outside_bounds")
+                                        session, level = client, "default"
+                                        attempt.update(protocol="ag-ui", runId=client.run, modelVerified=False)
+                                        client.conn.connect()
+                                    else:
+                                        session = BoundSession(client, cwd).open(
+                                            session_id=conversation.session_id if conversation is not None else None,
+                                            require_resume=conversation is not None, require_image=bool(images))
+                                        if conversation is not None:
+                                            conversation.persist(session.sid)
+                                        level = session.bind(binding, policy, effort)
                                     try:
                                         client.cancel_check = cancel_check
                                     except Exception:
@@ -572,7 +596,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         return (confirm(options, model_option, binding["model"])
                                                 and actual in session.allowed_efforts
                                                 and confirm(options, effort_option, actual))
-                                    client.config_guard = guard
+                                    if not external:
+                                        client.config_guard = guard
                                     client.bound_session_id = session.sid
                                     if before_prompt is not None:
                                         try:
@@ -601,8 +626,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     prompt_started = True
                                     prompt_blocks = [{"type": "text", "text": prompt}]
                                     prompt_blocks.extend(image.prompt_block() for image in images)
-                                    reply = client.call("session/prompt", {"sessionId": session.sid,
-                                        "prompt": prompt_blocks}, 180)
+                                    if external:
+                                        reply = client.send(prompt, 180)
+                                        if getattr(client, "failure", None):
+                                            attempt["reason"] = client.failure
+                                    else:
+                                        reply = client.call("session/prompt", {"sessionId": session.sid,
+                                            "prompt": prompt_blocks}, 180)
                                     cancelled, state_check_failed = cancellation_status()
                                     if getattr(client, "cancel_requested", False) or cancelled:
                                         phase = getattr(client, "cancel_phase", None) or "response_race"
@@ -612,6 +642,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             protocol_cancel_error=getattr(client, "cancel_error", None),
                                             state_check_failed=(state_check_failed or
                                                 bool(getattr(client, "cancel_check_failed", False))))
+                                    if external and getattr(client, "failure", None):
+                                        attempt["state"] = "uncertain"
+                                        rec["state"] = "needs_review"
+                                        rec["recoveryReason"] = client.failure
+                                        atomic_json(receipt_path, rec)
+                                        observe(False)
+                                        return rec
                                     attempt["state"] = "response_received"
                                     text = "".join(client.text_parts)
                                     error = reply.get("error") if isinstance(reply, dict) else None

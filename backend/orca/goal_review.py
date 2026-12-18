@@ -39,6 +39,7 @@ def model_id(value):
 
 def routes(registry, index, reviewer, author_model, *, allow_subscription=False):
     return [b for b in registry["seats"][reviewer]["bindings"] if not cfg.binding_problem(b, index)
+            and index[b["sourceId"]]["adapter"] != "ag-ui"
             and mr.goal_funding_allowed(index[b["sourceId"]], allow_subscription) and model_id(b["model"]) != model_id(author_model)]
 
 
