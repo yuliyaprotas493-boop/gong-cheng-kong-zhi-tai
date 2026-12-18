@@ -7,6 +7,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+const FOCUSABLE_SELECTOR = 'a[href],area[href],input:not([type="hidden"]),select,textarea,button,iframe,object,embed,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+
+function getFocusableElements(panel: HTMLElement) {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) =>
+    element.tabIndex >= 0
+    && !element.matches(":disabled")
+    && !element.closest("[hidden], [inert], [aria-hidden='true']")
+    && element.getClientRects().length > 0
+    && window.getComputedStyle(element).visibility !== "hidden",
+  );
+}
+
 export function BottomSheet({ open, title, onClose, children }: {
   open: boolean; title: string; onClose: () => void; children: ReactNode;
 }) {
@@ -22,7 +34,30 @@ export function BottomSheet({ open, title, onClose, children }: {
     if (!open) return;
     setDragY(0);setDragging(false);start.current=null;
     const previous=document.activeElement as HTMLElement|null;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") {e.preventDefault();closeRef.current();} };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = getFocusableElements(panel);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!first || !last) {
+        e.preventDefault();
+        panel.focus();
+      } else if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || active === panel || !panel.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     const frame=requestAnimationFrame(()=>panelRef.current?.focus());
     document.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
