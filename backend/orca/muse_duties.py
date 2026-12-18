@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 import goal_runner as runner
+import bot_continuity
 import public_model_data as evidence
 import resource_config
 from channel_tasks import ChannelTasks
@@ -55,8 +56,27 @@ def collect(root):
         "fetchedAt", "benchmarkUrl", "benchmarkRelease", "benchmarkHash", "pricesUrl", "pricesHash")})
 
 
+def compatible(root, expected, full):
+    sources, registry, _, current = resource_config.snapshot(root, runner.mr)
+    if current == expected:
+        return True
+    if full:
+        return False
+    # Pre-#40 weekly reports predate exactly these three derived action lists.
+    # Reconstruct that digest without weakening any route, pool or profile check.
+    for seat in ("gong.1", "gong.2", "xing.1"):
+        actions = registry["seats"][seat]["actions"]
+        if actions[-1] != ("risk_report" if seat == "xing.1" else "operations_report"):
+            return False
+        actions.pop()
+    return resource_config.revision(sources, registry) == expected
+
+
 def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=collect, tick=runner.tick, full=False):
     db, root = Path(db).resolve(), Path(root).resolve()
+    runner.mr.org.load_or_initialize(root)
+    for seat in runner.mr.org.SEATS:
+        bot_continuity.workspace(root, seat)
     duties = SPACE if full else DUTIES
     week = int(clock() - 4 * 86400) // WEEK
     key = hashlib.sha256(json.dumps([str(db), channel, week]).encode()).hexdigest()[:32]
@@ -72,10 +92,22 @@ def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=colle
             report = fetch(root)
             if resource_config.snapshot(root, runner.mr)[3] != report["revision"]:
                 return dict(state="configuration_changed")
-            runner.mr.atomic_json(path, dict(report=report, space=digest(space), subscription=subscription))
+            runner.mr.atomic_json(path, dict(report=report, space=digest(space), subscription=subscription, full=full))
         saved = json.loads(path.read_text())
         report = saved["report"]
         if saved["space"] != digest(space) or saved["subscription"] != subscription:
+            return dict(state="authorization_changed")
+        mode = saved.get("full")
+        if mode is None:
+            # Original snapshots had no mode. Only the original full goal proves full scope.
+            previous = next((g["contract"] for t in ChannelTasks(db).list_tasks(channel_id=channel)
+                             if (g := t.get("goalContract")) and g["contract"]["requestId"] == "duties-" + key), None)
+            mode = bool(previous and previous["objective"] == "全员岗位巡检")
+        if type(mode) is not bool or (mode and not full):
+            return dict(state="authorization_changed")
+        if mode is False:
+            full, duties = False, DUTIES
+        if not compatible(root, report["revision"], full):
             return dict(state="authorization_changed")
         contract = dict(requestId="duties-" + key, authorizationRef="muse-host-weekly-" + key,
                         originalInput=json.dumps(report, ensure_ascii=False, sort_keys=True),
@@ -91,7 +123,7 @@ def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=colle
             store = ChannelTasks(db)
             return (digest(store.get_channel(channel)) == saved["space"]
                     and store.get_task(goal["id"])["goalContract"]["digest"] == digest(contract)
-                    and resource_config.snapshot(root, runner.mr)[3] == report["revision"]
+                    and compatible(root, report["revision"], full)
                     and clock() < contract["expiresAt"])
 
         if not valid():
