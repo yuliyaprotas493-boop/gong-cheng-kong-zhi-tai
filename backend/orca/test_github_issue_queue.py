@@ -47,12 +47,12 @@ class GitHubIssueQueueTests(unittest.TestCase):
         signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
         return raw, signature
 
-    def signed_check(self, check_id=91, *, summary="Private check summary", app_id=7):
+    def signed_check(self, check_id=91, *, summary="Private check summary", app_id=7, completed_at=None):
         commit = "c" * 40
         event = {"repository": {"full_name": "org/repo"}, "action": "completed",
                  "check_run": {"id": check_id, "head_sha": commit, "conclusion": "failure",
                                "app": {"id": app_id}, "name": "unit tests",
-                               "completed_at": datetime.now(timezone.utc).isoformat(),
+                               "completed_at": (completed_at or datetime.now(timezone.utc)).isoformat(),
                                "output": {"title": "Failed", "summary": summary}}}
         raw = json.dumps(event, separators=(",", ":")).encode()
         signature = "sha256=" + hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
@@ -143,6 +143,30 @@ class GitHubIssueQueueTests(unittest.TestCase):
         wrong_app, wrong_signature = self.signed_check(check_id=92, app_id=8)
         with self.assertRaises(ValueError):
             queue.enqueue(self.root, policy, wrong_app, wrong_signature, self.secret, "check_run")
+
+    def test_stale_check_run_failed_redelivery_is_rejected_without_requeue(self):
+        now = 1_700_000_000
+        policy = {"source": "github", "eventKind": "check_run", "acceptFailedCheckRuns": True,
+                  "repository": "org/repo", "deliveryCommit": "c" * 40, "checkAppId": 7,
+                  "proposalTtlSeconds": 600}
+        completed_at = datetime.fromtimestamp(now - 1, timezone.utc)
+        raw, signature = self.signed_check(completed_at=completed_at)
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret,
+                                       "check_run", now=now), "queued")
+        with patch.object(queue, "RETRY_DELAYS", ()):
+            self.assertTrue(queue.process_one(self.root, policy, self.secret,
+                process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=now))
+        key = queue._identity(policy, raw) + ".json"
+        failed = self.root / "failed" / key
+        self.assertTrue(failed.exists())
+
+        with self.assertRaises(ValueError):
+            queue.enqueue(self.root, policy, raw, signature, self.secret,
+                          "check_run", now=now + 601)
+
+        self.assertTrue(failed.exists())
+        self.assertFalse((self.root / "pending" / key).exists())
+        self.assertEqual(queue.status(self.root)["failed"], 1)
 
     def test_stale_linear_failed_redelivery_is_rejected_without_requeue(self):
         now = 1_700_000_000
