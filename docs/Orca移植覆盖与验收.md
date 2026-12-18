@@ -147,4 +147,4 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 
 移动目标控制 API 的 `plan`/`activate` 现在把缺失的 `memories` 选择明确视为空映射，并拒绝 `null` 或其他非映射值，避免客户端漏传时静默继承策略中的私有 `MEMORY.md` 快照。显式选择仍按原有摘要固定到 plan 与 activate；非移动 UI 的 `goal_intake.process` 调用仍保留策略默认兼容。该边界修复不改变覆盖项分类。
 
-整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 536、collector 42，共 630 项；TypeScript、现有前端合同测试、架构检查和生产构建通过。全仓 `python3 -m compileall -q backend` 与 `git diff --check` 通过；`npm run test:institution-check` 4 项通过。独立 `npm run check:institution` 因 `/home/ubuntu/workspace/infra-upgrade` 缺少四个所需源文件而停止，未运行外部子程序。生产构建保留既有 1,041.93 kB 主 JS chunk 警告。
+整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 536、collector 42，共 630 项；TypeScript、现有前端合同测试、架构检查和生产构建通过。全仓 `python3 -m compileall -q backend` 与 `git diff --check` 通过；`npm run test:institution-check` 4 项通过。独立 `npm run check:institution` 因本机工作区的 `infra-upgrade` 目录缺少四个所需源文件而停止，未运行外部子程序。生产构建保留既有 1,041.93 kB 主 JS chunk 警告。
