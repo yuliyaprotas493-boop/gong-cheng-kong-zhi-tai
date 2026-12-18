@@ -9,6 +9,7 @@ import goal_runner as runner
 import bot_continuity
 import public_model_data as evidence
 import resource_config
+import seat_selection
 from channel_tasks import ChannelTasks
 from channels.goal_contract import digest
 
@@ -76,10 +77,12 @@ def collect(root, *, full=False, subscription=False):
         rows[seat] = []
         for route in profile["bindings"]:
             model = route["model"]
-            score = evidence.candidate(data, seat, route, index.get(route["sourceId"]))
+            source = index.get(route["sourceId"])
+            response = seat_selection.recent_response(root, seat, route, source)
+            score = evidence.candidate(data, seat, route, source, response=response)
             rows[seat].append(dict(model=model, category=evidence.CATEGORIES[seat.split(".")[0]],
                                    quality=score["quality"] if score else None,
-                                   referenceUSD=None if route["platform"] == "AG-UI" else data["openrouter"].get(model),
+                                   referenceUSD=data["openrouter"].get(model) if evidence.named_model(source, response) else None,
                                    configured=not resource_config.binding_problem(route, index)))
             if verified is not None:
                 rows[seat][-1]["selectorVerified"] = (route["sourceId"], model) in verified

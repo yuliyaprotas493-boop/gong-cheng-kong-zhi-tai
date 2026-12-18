@@ -98,21 +98,43 @@ def read_text(stream, thread, run):
     raise StreamError("incomplete_stream")
 
 
+def host_route(source, model, effort):
+    """The host opts a specific existing member into a compatible HTTP endpoint."""
+    path = os.environ["CONSOLE_AG_UI_ROUTES_FILE"]
+    if not os.path.isabs(path):
+        raise ValueError("absolute route file required")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > 262144):
+            raise ValueError("private routes required")
+        route = json.load(handle)[source["id"]]
+    choices = route if isinstance(route, list) else [route]
+    matches = [r for r in choices if isinstance(r, dict) and r.get("model") == model
+               and r.get("funding") == source["funding"] and r.get("effort", "default") == effort
+               and r.get("adapter", "ag-ui") == source["adapter"]
+               and r.get("quotaPool", source["quotaPool"] if source["adapter"] == "ag-ui" else None) == source["quotaPool"]]
+    if len(matches) != 1:
+        raise ValueError("missing or ambiguous route")
+    return matches[0]
+
+
+def can_review(source):
+    if source["adapter"] != "ag-ui":
+        return True
+    try:
+        return host_route(source, next(iter(source["models"])), "default").get("reportsModel") is True
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return False
+
+
 class Client:
-    def __init__(self, source):
-        # A roster edit can select an authorized host route, never supply a URL or token.
-        path = os.environ["CONSOLE_AG_UI_ROUTES_FILE"]
-        if not os.path.isabs(path):
-            raise ValueError("absolute route file required")
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > 262144):
-                raise ValueError("private routes required")
-            route = json.load(handle)[source["id"]]
-        if route["model"] != next(iter(source["models"])) or route["funding"] != source["funding"]:
-            raise ValueError("route mismatch")
+    def __init__(self, source, model=None, effort="default"):
+        self.model = model or next(iter(source["models"]))
+        route = host_route(source, self.model, effort)
+        self.reports_model = route.get("reportsModel") is True
+        self.model_confirmed = False
         url = urlsplit(route["url"])
         if (not url.hostname or url.username is not None or url.password is not None
                 or url.fragment or url.query or url.path.startswith("//")):
@@ -139,6 +161,16 @@ class Client:
     def close(self):
         self.conn.close()
 
+    def checked_events(self, response, check):
+        for event in events(response, check):
+            if event["type"] == "RUN_STARTED":
+                metadata = event.get("metadata")
+                name = metadata.get("model") if isinstance(metadata, dict) else None
+                if (self.reports_model or name is not None) and name != self.model:
+                    raise StreamError("model_identity_mismatch")
+                self.model_confirmed = self.reports_model and name == self.model
+            yield event
+
     def send(self, prompt, timeout):
         deadline = time.monotonic() + timeout
         def check():
@@ -162,9 +194,14 @@ class Client:
             check()
             self.conn.request("POST", self.path, json.dumps(payload).encode(), self.headers)
             with self.conn.getresponse() as response:
+                if response.status == 429:
+                    delay = response.getheader("Retry-After", "")
+                    seconds = int(delay) if len(delay) <= 8 and delay.isascii() and delay.isdecimal() else None
+                    self.failure = "provider_quota"
+                    return {"error":{"code":429, "data":{"retryAfterSeconds":seconds}}}
                 if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
                     raise StreamError("http_or_media_error")
-                self.text_parts.append(read_text(events(response, check), self.sid, self.run))
+                self.text_parts.append(read_text(self.checked_events(response, check), self.sid, self.run))
             return {"result":{"stopReason":"end_turn"}}
         except StreamError as error:
             self.failure = str(error)
