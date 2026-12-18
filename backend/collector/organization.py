@@ -24,8 +24,8 @@ GROUPS = (
     ("hu", "户部", 1, ("budget", "quota")),
     ("li_ritual", "礼部", 1, ("document", "communicate")),
     ("bing", "兵部", 2, ("implement", "research")),
-    ("xing", "刑部", 1, ("verify", "compliance")),
-    ("gong", "工部", 2, ("implement", "build", "deploy")),
+    ("xing", "刑部", 1, ("verify", "compliance", "risk_report")),
+    ("gong", "工部", 2, ("implement", "build", "deploy", "operations_report")),
 )
 SEATS = {f"{key}.{i}": (label, actions) for key, label, count, actions in GROUPS
          for i in range(1, count + 1)}
