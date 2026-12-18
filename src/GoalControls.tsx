@@ -39,7 +39,7 @@ type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLab
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
-type Resources={revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
+type Resources={duties?:{seat:string;configured:boolean;duties:{action:string;state:string;platform?:string;model?:string}[]}[];revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
   seats:{id:string;role:string;workspace:boolean;routes:{platform:string;model:string;status:string;minEffort:string;maxEffort:string}[]}[]}
 type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
@@ -62,6 +62,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
   const [pool,setPool]=useState<Resources>()
+  const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;quality:number|null;cost:number|null}[]}>()
+  const [routeMinimum,setRouteMinimum]=useState("70")
   const [capacity,setCapacity]=useState("0")
   const [error,fail]=useState("")
   const [notice,say]=useState("")
@@ -718,6 +720,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {screen.actions.map(name=><button key={name} onClick={()=>{follow(false);if(confirm("向共享程序发送「"+name+"」？"))run(async()=>{await command("terminal-send "+screen.token+" "+name);display(await command("terminal"));say("输入已写入，请核对程序输出。")})}}>{name}</button>)}
         </>:<p>请先在电脑端为此目标启动共享程序，再点刷新。只能执行宿主预设的操作。</p>}</section>}
       {view==="资源"&&pool&&<>
+        <section><h3>关键岗位职责回执</h3><p>分别查看太子、尚书和门下实际完成过的职责。缺少回执不代表有人值守，近期成功也不保证当前在线。</p>
+          {(pool.duties||[]).map(row=><article key={row.seat}><b>{seatName(row.seat)}</b> · {row.configured?"已配置线路":"未绑定线路"}
+            {row.duties.map(d=><p key={d.action}>{({communicate:"沟通",triage:"分拣",dispatch:"派发",patrol:"巡检",review:"审查",reject:"封驳"} as Record<string,string>)[d.action]} · {d.state==="recent_receipt"?"近期有成功回执 · "+d.platform+" / "+d.model:"未核验"}</p>)}</article>)}
+        </section>
         <section><h3>职能保底</h3><p>{pool.coverage.filter(r=>r.recent.length).length} / {pool.coverage.length} 个职能近 15 分钟有成功回执</p>
           <p>来源 {pool.sourceCount} 个 · 冷却池 {pool.coolingPoolCount}/{pool.poolCount} · 临时并发上限 {pool.agentPool.maxConcurrent}</p>
           <details><summary>临时执行池 · {pool.agentPool.routes.length} 条线路</summary>
@@ -726,8 +732,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           </details>
           {pool.coverage.map(c=><details key={c.department}><summary>{c.department} · {c.recent.length?c.recent.length+" 席近期成功":c.configured.length?"已配置，待核验":"缺少可用绑定"}</summary>
             {pool.seats.filter(s=>s.role===c.department).map(s=><article key={s.id}><b>{seatName(s.id)}</b><p>{s.workspace?"工作目录已建立":"工作目录待初始化"} · 线路 {s.routes.length} 条</p>
+              <details><summary>按能力与成本排序</summary>
+                <p>只对有正式调用回执和可信评测的候选推荐顺序。未评测的线路保留在后面。成本采用统一单位，评测由宿主登记。</p>
+                <label>岗位最低能力分数（0–100）<input type="number" min={0} max={100} value={routeMinimum} onChange={e=>{setRouteMinimum(e.target.value);setRouteProposal(undefined)}}/></label>
+                <button disabled={!routeMinimum||!Number.isInteger(+routeMinimum)||+routeMinimum<0||+routeMinimum>100} onClick={()=>run(async()=>setRouteProposal(await api("route_recommend",{seat:s.id,minimum:+routeMinimum})))}>计算候选顺序</button>
+                {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.eligible?"能力 "+c.quality+"，成本 "+c.cost:"未达标或待评测"}</li>)}</ol>
+                  <button disabled={!routeProposal.candidates.some(c=>c.eligible)} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
+              </details>
               {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
-              {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
+              {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路已返回文本，可在回执中核对。此测试不代表完整能力评测。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
         </section><p>近期成功不保证持续在线。固定席位负责交付，临时执行者不计入保底。</p></>}
       {view==="新目标"&&<>
         <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
