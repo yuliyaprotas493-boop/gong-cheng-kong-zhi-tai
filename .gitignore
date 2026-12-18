@@ -11,7 +11,6 @@ __pycache__/
 # 样例数据在 backend/examples/；发布到页面同源根走 backend/hud/publish_web.py。
 backend/data/*
 !backend/data/.gitkeep
-!backend/data/sansheng-live.json
 backend/hud/quota.json
 backend/orca/quota.json
 backend/hud/messages.jsonl
