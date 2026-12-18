@@ -10,8 +10,8 @@
 //   2. 样式只用 tailwind 类 + 主题 CSS 变量（--surface/--text/--dim/--faint/--surface-alt/--border），
 //      米黄白克制配色；所有可点区域触控区 ≥ 44px；按 390 宽手机屏设计，横向不溢出（页签区横向滚动）。
 //   3. 没有结果时给一句人话「没找到，换个词试试」，不做空白页。
-import { useMemo, useState, type ReactNode } from "react";
-import { bucketOf, dayDiff, parseTime } from "./recordDateBuckets.mjs";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { bucketOf, dayDiff, msUntilNextLocalMidnight, parseTime } from "./recordDateBuckets.mjs";
 
 export type RecordItem = {
   id: string;
@@ -133,7 +133,31 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
   const [stage, setStage] = useState<Stage>("home");
   const [filter, setFilter] = useState<Filter | null>(null);
   const [tab, setTab] = useState("all");
-  const now = useMemo(() => new Date(), []);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const scheduleMidnight = () => {
+      timer = setTimeout(() => {
+        setNow(new Date());
+        scheduleMidnight();
+      }, msUntilNextLocalMidnight(new Date()));
+    };
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer);
+        setNow(new Date());
+        scheduleMidnight();
+      }
+    };
+    scheduleMidnight();
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, []);
 
   const people = useMemo(() => {
     const counter = new Map<string, number>();
