@@ -16887,7 +16887,12 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
         {listQ.isPending ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">读取中…</p>
         ) : listQ.isError || listQ.data?.error ? (
-          <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{listQ.data?.error || "文件列表读取失败，请重试。"}</p>
+          <div className="mt-2 space-y-1">
+            <p role="alert" className="text-[14px] text-[var(--red)]">{listQ.data?.error || "文件列表读取失败，请重试。"}</p>
+            <button type="button" onClick={() => void listQ.refetch()} disabled={listQ.isFetching} className="wx3-text-button w-full text-left disabled:opacity-50">
+              {listQ.isFetching ? "正在重试…" : "重试读取"}
+            </button>
+          </div>
         ) : entries.length === 0 ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">这个目录是空的。</p>
         ) : (
