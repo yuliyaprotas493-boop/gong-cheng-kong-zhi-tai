@@ -151,15 +151,19 @@ class QuotaGate(unittest.TestCase):
         self.assertEqual(rec["state"], "resource_waiting")
         self.assertEqual(self.clients, [])
 
-    def test_no_mapped_fallback_or_billing_permission_no_prompt(self):
+    def test_unmapped_free_fallback_and_subscription_permission(self):
         self.write_quota()
         self.sources[1].pop("quotaProvider")
         self.index=mr.source_index(self.raw)
-        self.assertEqual(self.run_job()["state"],"resource_waiting")
-        self.assertEqual(self.clients,[])
+        result=self.run_job()
+        self.assertEqual(result["state"],"completed")
+        self.assertEqual([c.source["id"] for c in self.clients],["cx"])
         self.sources[1]["quotaProvider"]="glm"; self.sources[1]["funding"]="subscription"
         self.index=mr.source_index(self.raw)
-        self.assertEqual(self.run_job()["state"],"resource_waiting")
+        self.clients.clear()
+        result=mr.run_bound(self.root,self.index,self.bindings,"job-2","task",seat="bing.1",
+                            action="research",factory=self.factory)
+        self.assertEqual(result["state"],"resource_waiting")
         self.assertEqual(self.clients,[])
 
     def test_quota_revoked_during_preflight_no_prompt(self):
