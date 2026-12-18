@@ -27,6 +27,7 @@
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
     "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
     "test:bottom-sheet-focus-ui": "node --test scripts/test-bottom-sheet-focus-ui.mjs",
+    "test:agent-graph-open-ui": "node --test scripts/test-agent-graph-open-ui.mjs",
     "test:comms-event-controls-ui": "node --test scripts/test-comms-event-controls-ui.mjs",
     "test:comms-channel-selection-ui": "node --test scripts/test-comms-channel-selection-ui.mjs",
     "test:task-board-status-filter-ui": "node --test scripts/test-task-board-status-filter-ui.mjs",
