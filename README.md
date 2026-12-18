@@ -222,7 +222,7 @@ npm run build
 - [更新记录.md](更新记录.md)——每次更新改了什么、怎么使用、怎么验证。
 - [docs/通用交接简报.md](docs/通用交接简报.md)——集群通用交接格式：
   不管哪个集群、哪家平台，派活、接力、回报都用这一份八节简报；
-  模板在 docs/交接简报模板.md，校验跑
+  模板在 docs/templates/交接简报模板.md，校验跑
   `node scripts/check-handoff.mjs <简报.md>`。
 
 ## 许可
