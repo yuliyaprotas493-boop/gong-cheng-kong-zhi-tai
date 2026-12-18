@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import time
@@ -111,6 +112,36 @@ def github_pull_request_feedback_time(policy, event, *, now=None):
         raise ValueError("pull-request feedback timestamp is in the future")
     if min(event_at, current) + ttl <= current:
         raise ValueError("pull-request feedback has expired")
+    return event_at
+
+
+def github_issue_update_time(policy, event, *, now=None):
+    """Return the signed issue-edit time only while its proposal TTL is fresh."""
+    issue = event.get("issue") if isinstance(event, dict) else None
+    timestamp = issue.get("updated_at") if isinstance(issue, dict) else None
+    if not isinstance(timestamp, str):
+        raise ValueError("GitHub issue-update timestamp required")
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required")
+        event_at = parsed.timestamp()
+    except (OverflowError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("invalid GitHub issue-update timestamp") from exc
+    current = time.time() if now is None else now
+    ttl = policy.get("proposalTtlSeconds", 3600)
+    if (type(current) not in (int, float) or type(ttl) is not int or not 60 <= ttl <= 604800):
+        raise ValueError("invalid GitHub issue-update TTL or receipt time")
+    try:
+        finite_current = math.isfinite(current)
+    except OverflowError:
+        finite_current = False
+    if not finite_current or current < 0:
+        raise ValueError("invalid GitHub issue-update TTL or receipt time")
+    if event_at > current + 300:
+        raise ValueError("GitHub issue-update timestamp is in the future")
+    if min(event_at, current) + ttl <= current:
+        raise ValueError("GitHub issue update has expired")
     return event_at
 
 
@@ -283,16 +314,8 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                             or isinstance(obj.get("body"), str) and "\x00" in obj["body"]):
                         raise ValueError("invalid edited GitHub issue")
                     github_issue_update_changes(event)
-                    updated_at = obj.get("updated_at")
-                    if not isinstance(updated_at, str):
-                        raise ValueError("GitHub issue-update timestamp required")
-                    try:
-                        parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-                    except ValueError as exc:
-                        raise ValueError("invalid GitHub issue-update timestamp") from exc
                     current = time.time() if now is None else now
-                    if parsed.tzinfo is None or parsed.timestamp() > current + 300:
-                        raise ValueError("invalid GitHub issue-update timestamp")
+                    github_issue_update_time(policy, event, now=current)
                 elif action in ("closed", "reopened"):
                     expected_state = "closed" if action == "closed" else "open"
                     updated_at = obj.get("updated_at")

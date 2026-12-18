@@ -82,6 +82,27 @@ class SignedEvents(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.signed(dict(enabled, eventKind="check_run"), event, event_name="issues")
 
+    def test_github_issue_update_ttl_is_enforced_at_ingress(self):
+        now = 1_800_000_000
+        policy = dict(source="github", repository="org/repo", eventKind="issue",
+                      acceptNewIssues=True, acceptIssueUpdates=True, proposalTtlSeconds=60)
+        secret = "github-issue-update-ttl-secret"
+
+        def verify(updated_at):
+            event = dict(repository=dict(full_name="org/repo"), action="edited",
+                         issue=dict(id=42, number=17, title="Improve reports", body="New details.",
+                                    updated_at=datetime.fromtimestamp(updated_at, timezone.utc).isoformat()),
+                         changes={"title": {"from": "Fix reports"}})
+            raw = json.dumps(event, separators=(",", ":")).encode()
+            signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                      event_name="issues", now=now)
+
+        self.assertEqual(json.loads(verify(now - 59))["issue"]["title"], "Improve reports")
+        for timestamp in (now - 60, now - 600, now + 301):
+            with self.assertRaises(ValueError):
+                verify(timestamp)
+
     def test_linear_expiry(self):
         policy = dict(source="linear", organization="team", eventObjectId="a")
         event = dict(organizationId="team", type="Issue", action="create",
