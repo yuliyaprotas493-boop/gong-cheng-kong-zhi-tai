@@ -95,9 +95,17 @@ def refresh(root, *, fetch=get, now=time.time):
             "benchmarks":len(data["benchmarks"]),"prices":len(data["openrouter"])}
 
 
-def candidate(data, seat, binding, source, *, now=time.time):
-    if source and source.get("adapter") == "ag-ui":
-        return None  # AG-UI does not attest to the endpoint's underlying model.
+def named_model(source, response):
+    if not source:
+        return False
+    if source.get("adapter") == "ag-ui" or (response and response.get("protocol") == "ag-ui"):
+        return bool(response and response.get("modelVerified") is True)
+    return True
+
+
+def candidate(data, seat, binding, source, *, now=time.time, response=None):
+    if not named_model(source, response):
+        return None
     if not isinstance(data,dict) or data.get("version")!=1:
         return None
     fetched=data.get("fetchedAt")

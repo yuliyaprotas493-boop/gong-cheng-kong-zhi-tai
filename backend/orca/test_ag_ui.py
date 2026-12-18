@@ -27,6 +27,11 @@ class ExternalAgent(unittest.TestCase):
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 case.calls.append((self.path, self.headers.get("Authorization"), data))
+                if case.mode == "quota":
+                    self.send_response(429)
+                    self.send_header("Retry-After", "120")
+                    self.end_headers()
+                    return
                 self.send_response(302 if case.mode == "redirect" else 200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Location", "/redirected")
@@ -38,6 +43,8 @@ class ExternalAgent(unittest.TestCase):
                           dict(type="TEXT_MESSAGE_CONTENT", messageId="m", delta="接入"),
                           dict(type="TEXT_MESSAGE_END", messageId="m"),
                           dict(type="RUN_FINISHED", **ids)]
+                if case.mode == "identity":
+                    frames[0]["metadata"] = {"model":"writer"}
                 if case.mode == "chunk":
                     frames[1:-1] = [dict(type="TEXT_MESSAGE_CHUNK", messageId="x", delta="已"),
                                     dict(type="TEXT_MESSAGE_CHUNK", delta="接入")]
@@ -139,3 +146,84 @@ class ExternalAgent(unittest.TestCase):
         report = goal_runner.tick(db, self.root, goal["id"])
         self.assertEqual(report["steps"][0]["state"], "review_required")
         self.assertEqual(len(self.calls), 1)
+
+    def dual(self, **options):
+        from test_model_resources import Fake
+        route = json.loads(self.file.read_text())["agent"]
+        route.update(adapter="opencode", effort="low", quotaPool="pool")
+        route.update(options)
+        self.file.write_text(json.dumps({"agent":route}))
+        source = policy("agent", "opencode", "pool", "writer")
+        index = mr.source_index({"version":1,"sources":[source]})
+        self.native = []
+        def factory(s, cwd):
+            self.native.append(s["id"])
+            return Fake(s)
+        return mr.run_bound(self.root, index, [binding("agent","opencode","writer")],
+                            "dual-" + self.mode, "问题", seat="bing.1", action="research", factory=factory)
+
+    def test_prefer_standard_with_same_member_and_no_replay(self):
+        result = self.dual()
+        self.assertEqual(result["output"], "已接入")
+        attempt, = result["attempts"]
+        self.assertEqual((attempt["sourceId"], attempt["protocol"], attempt["effort"]),
+                         ("agent","ag-ui","low"))
+        self.assertIn("elapsedMs", attempt)
+        self.assertFalse(self.native)
+        self.mode = "truncated"
+        self.assertEqual(self.dual()["state"], "needs_review")
+        self.assertFalse(self.native)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_native_fallback_before_send(self):
+        result = self.dual(url="http://example.org/run")
+        self.assertFalse(self.calls)
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual([a["protocol"] for a in result["attempts"]], ["ag-ui","acp"])
+        self.assertEqual(self.native, ["agent"])
+
+    def test_wrong_pool_or_effort_stays_native(self):
+        for self.mode, options in [("pool",dict(quotaPool="other")), ("effort",dict(effort="high"))]:
+            result = self.dual(**options)
+            self.assertEqual([a["protocol"] for a in result["attempts"]], ["acp"])
+        self.assertFalse(self.calls)
+
+    def test_review_identity_required_and_checked(self):
+        import goal_review
+        doc = json.loads(self.file.read_text())
+        doc["agent"]["reportsModel"] = True
+        self.file.write_text(json.dumps(doc))
+        registry = {"seats":{"menxia.1":{"bindings":[self.route]}}}
+        self.assertEqual(goal_review.routes(registry, self.index, "menxia.1", "writer"), [])
+        self.assertEqual(goal_review.routes(registry, self.index, "menxia.1", "other"), [self.route])
+        for self.mode in ["ok", "identity"]:
+            result = mr.run_bound(self.root, self.index, [self.route], "review-" + self.mode,
+                                  "审查", seat="menxia.1", action="review", author="bing.1")
+            self.assertEqual(result["state"], "completed" if self.mode == "identity" else "needs_review")
+            self.assertEqual(result["attempts"][0]["modelVerified"], self.mode == "identity")
+
+    def test_limit_applies_to_both_protocols(self):
+        self.mode = "quota"
+        self.assertEqual(self.dual()["recoveryReason"], "provider_quota")
+        self.mode = "later"
+        self.assertEqual(self.dual()["state"], "resource_waiting")
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(self.native)
+
+    def test_reported_identity_uses_same_public_ranking(self):
+        import public_model_data as public
+        import resource_config as cfg
+        import seat_selection
+        rev = cfg.change(self.root, mr, cfg.snapshot(self.root, mr)[3],
+                         sources={"version":1,"sources":[self.raw]})
+        cfg.change(self.root, mr, rev, seat="bing.1", bindings=[self.route])
+        doc = json.loads(self.file.read_text())
+        doc["agent"]["reportsModel"] = True
+        self.file.write_text(json.dumps(doc))
+        self.mode = "identity"
+        self.invoke()
+        benchmark = b"model,reasoning,coding,research,data_analysis,long_agentic\nwriter,90,70,50,80,60\n"
+        public.refresh(self.root, fetch=lambda url: benchmark if url == public.BENCH_URL else b'{"data":[]}')
+        row = seat_selection.recommend(self.root, "bing.1")["candidates"][0]
+        self.assertTrue(row["eligible"])
+        self.assertEqual(row["quality"], 70)

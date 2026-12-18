@@ -73,6 +73,29 @@ def probe(root, seat, position, *, expected_revision=None, allow_subscription=Fa
     return {"state":rec["state"],"invocation":rec["invocation"],
             "platform":binding["platform"],"model":binding["model"]}
 
+def recent_response(root, seat, binding, source, now=time.time):
+    recent=False
+    if source:
+        try:
+            import bot_continuity
+            health=json.loads(bot_continuity.evidence(root,seat,binding,source).read_text())
+            invocation=health.get("invocation")
+            if not runtime.identifier(invocation):
+                raise ValueError("no verified seat receipt")
+            rec=json.loads((Path(root)/"resource-receipts"/(invocation+".json")).read_text())
+            responses=[a for a in rec.get("attempts",[]) if a.get("state")=="response_received"]
+            recent=(health["completed"] is True and type(health["at"]) in (int,float)
+                    and 0<=now()-health["at"]<=900 and rec.get("seat")==seat
+                    and rec.get("invocation")==invocation
+                    and (not invocation.startswith("probe-") or str(rec.get("output","")).strip()=="READY")
+                    and rec.get("state")=="completed" and not rec.get("temporary")
+                    and not rec.get("departmentWorker") and len(responses)==1
+                    and all(responses[0].get(k)==binding[k] for k in ("sourceId","platform","model")))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            pass
+    return responses[0] if recent else None
+
+
 def recommend(root, seat, minimum=0, *, now=time.time):
     if seat not in runtime.org.SEATS or type(minimum) is not int or not 0 <= minimum <= 100:
         raise ValueError("invalid role or threshold")
@@ -86,26 +109,9 @@ def recommend(root, seat, minimum=0, *, now=time.time):
     candidates=[]
     for pos,binding in enumerate(routes):
         source=index.get(binding["sourceId"])
-        external=public.candidate(data,seat,binding,source,now=now) if source else None
-        recent=False
-        if source:
-            try:
-                import bot_continuity
-                health=json.loads(bot_continuity.evidence(root,seat,binding,source).read_text())
-                invocation=health.get("invocation")
-                if not runtime.identifier(invocation):
-                    raise ValueError("no verified seat receipt")
-                rec=json.loads((Path(root)/"resource-receipts"/(invocation+".json")).read_text())
-                responses=[a for a in rec.get("attempts",[]) if a.get("state")=="response_received"]
-                recent=(health["completed"] is True and type(health["at"]) in (int,float)
-                        and 0<=now()-health["at"]<=900 and rec.get("seat")==seat
-                        and rec.get("invocation")==invocation
-                        and (not invocation.startswith("probe-") or str(rec.get("output","")).strip()=="READY")
-                        and rec.get("state")=="completed" and not rec.get("temporary")
-                        and not rec.get("departmentWorker") and len(responses)==1
-                        and all(responses[0].get(k)==binding[k] for k in ("sourceId","platform","model")))
-            except (OSError,ValueError,TypeError,KeyError):
-                pass
+        response = recent_response(root, seat, binding, source, now)
+        recent = response is not None
+        external = public.candidate(data, seat, binding, source, now=now, response=response) if source else None
         qualifies=bool(external and recent and external["quality"]>=minimum)
         candidates.append(dict(binding=binding,eligible=qualifies,
             quality=external["quality"] if external else None,
@@ -115,7 +121,7 @@ def recommend(root, seat, minimum=0, *, now=time.time):
     # pricing cannot be inferred from a model name, so unknown price stays
     # unknown and is never silently priced as zero.
     candidates.sort(key=lambda c:(not c["eligible"], -c["quality"] if c["eligible"] else 0,c["position"]))
-    evidence_revision=hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    evidence_revision=hashlib.sha256(json.dumps([data,candidates],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     return {"revision":rev,"evidenceRevision":evidence_revision,"seat":seat,"minimum":minimum,"candidates":candidates}
 
 
