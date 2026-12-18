@@ -50,3 +50,53 @@ img,svg,video,canvas{max-width:100%}
  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
  .chips-scroll,.day-strip{scroll-snap-type:none!important}
 }
+
+/* 沟通页交互增补（2026-12-18）：只增加，不改原有风格/色彩/格局。
+   气泡他人左、自己右（结构已 items-start/end，此处兜底防居中回归）；
+   手机气泡限宽留呼吸边；滑动触控顺畅。 */
+.chat-bubble-other{margin-right:auto}
+.chat-bubble-me{margin-left:auto}
+.chat-bubble{transition:transform 120ms var(--spring)}
+.chat-bubble:active{transform:scale(.985)}
+@media(max-width:767px){
+ .chat-bubble:not(.chat-prose){max-width:82vw}
+ .thin-scroll{touch-action:pan-y;-webkit-overflow-scrolling:touch;scroll-behavior:smooth}
+}
+@media(prefers-reduced-motion:reduce){.chat-bubble{transition:none}.chat-bubble:active{transform:none}}
+
+/* 动态/更多页交互增补（2026-12-18 工部路4）：只增加，不改原有风格/色彩/格局/九宫格。
+   新增：更多页搜索+最近用过、动态状态筛选片+活动新鲜度条。触控≥48px。 */
+.more-tools{display:flex;align-items:center;gap:8px;min-height:52px;margin-bottom:12px;padding:2px 6px 2px 14px;border:1px solid var(--border);border-radius:99px;background:var(--surface)}
+.more-tools-ico{display:grid;place-items:center;color:var(--dim);flex:none}
+.more-search-input{flex:1;min-width:0;min-height:48px;background:transparent;border:0;outline:none;font-size:16px;color:var(--text)}
+.more-search-input::placeholder{color:var(--faint)}
+.more-search-clear{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:99px;color:var(--dim)}
+.more-search-clear:active{background:var(--surface-alt)}
+.more-recent{display:flex;align-items:center;gap:10px;margin-bottom:12px;min-width:0}
+.more-recent-label{flex:none;font-size:13px;font-weight:600;color:var(--dim)}
+.more-recent-chips{display:flex;gap:8px;overflow-x:auto;padding:2px;scrollbar-width:none}
+.more-recent-chips::-webkit-scrollbar{display:none}
+.more-chip{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:48px;padding:8px 16px;border:1px solid var(--border);border-radius:99px;background:var(--surface);color:var(--text);font-size:15px;font-weight:550;transition:transform 120ms var(--spring),background-color 120ms ease}
+.more-chip:active{transform:scale(.96);background:var(--surface-alt)}
+.more-result-count{margin:0 2px 10px;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+.more-empty{padding:44px 16px;text-align:center;color:var(--dim);font-size:15px}
+.more-empty-clear{margin-top:12px;min-height:48px;padding:10px 22px;border-radius:99px;background:var(--surface-alt);color:var(--accent);font-size:15px;font-weight:600}
+.more-empty-clear:active{transform:scale(.97)}
+.dyn-chips{display:flex;gap:8px;overflow-x:auto;margin-top:10px;padding:2px;scrollbar-width:none}
+.dyn-chips::-webkit-scrollbar{display:none}
+.dyn-chip{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:48px;padding:8px 16px;border:1px solid var(--border);border-radius:99px;background:var(--surface);color:var(--dim);font-size:15px;font-weight:550;transition:transform 120ms var(--spring),background-color 120ms ease,color 120ms ease}
+.dyn-chip:active{transform:scale(.96)}
+.dyn-chip.on{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.dyn-chip-n{font-variant-numeric:tabular-nums;opacity:.72;font-size:13px}
+.dyn-result-count{display:flex;align-items:center;gap:10px;margin:8px 2px 0;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+.dyn-clear{min-height:48px;padding:6px 10px;color:var(--accent);font-size:14px;font-weight:600}
+.fresh-track{display:block;height:3px;margin-top:5px;border-radius:99px;background:var(--surface-alt);overflow:hidden}
+.fresh-fill{display:block;height:100%;border-radius:99px;transition:width 400ms var(--spring)}
+.fresh-fill.run{background:var(--green)}
+.fresh-fill.stuck{background:var(--amber)}
+.fresh-fill.stop{background:var(--faint)}
+@media(prefers-reduced-motion:reduce){.more-chip,.dyn-chip,.fresh-fill{transition:none}.more-chip:active,.dyn-chip:active,.more-empty-clear:active{transform:none}}
+/* 路4 修正：compact-layout 的 .chips-scroll>button 把新增片压到44px、搜索框双底色，
+   用更高特异性只恢复新增控件的48px触控与透明底，页签式外观保留。 */
+.wx-main .dyn-chips>button.dyn-chip,.wx-main .more-recent-chips>button.more-chip{min-height:48px!important}
+.wx-main .more-tools input.more-search-input{background:transparent!important;border-radius:0!important;box-shadow:none!important}

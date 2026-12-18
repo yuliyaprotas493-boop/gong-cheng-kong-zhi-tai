@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import "./overview-interactions.css";
 import { BottomSheet } from "./BottomSheet";
 // 工程控制台首页（纯呈现层）：全局数字、当前项目、需要你处理、全局输入、
 // 实时研发动态。数据全走 props，不发请求、不 import App/api。
@@ -31,10 +32,21 @@ const QUICK_ASKS = [
 
 const QUICK_LABELS = ["查待办", "问进度", "查卡点", "下一步"];
 
+function useCountUp(target:number){
+  const [v,setV]=useState(target); const prev=useRef(target);
+  useEffect(()=>{ const from=prev.current; prev.current=target;
+    if(from===target||window.matchMedia("(prefers-reduced-motion: reduce)").matches){setV(target);return;}
+    const t0=performance.now(),dur=600; let raf=0;
+    const tick=(t:number)=>{const k=Math.min(1,(t-t0)/dur);setV(Math.round(from+(target-from)*(1-Math.pow(1-k,3))));if(k<1)raf=requestAnimationFrame(tick);};
+    raf=requestAnimationFrame(tick); return ()=>cancelAnimationFrame(raf);
+  },[target]); return v;
+}
 const clampPct = (pct: number) => Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
 
 function ProgressBar({ pct, label }: { pct: number; label: string }) {
-  const width = clampPct(pct);
+  const target = clampPct(pct);
+  const [width,setWidth]=useState(0);
+  useEffect(()=>{const id=requestAnimationFrame(()=>setWidth(target));return ()=>cancelAnimationFrame(id);},[target]);
   return (
     <div
       role="progressbar"
@@ -46,7 +58,7 @@ function ProgressBar({ pct, label }: { pct: number; label: string }) {
       style={{ background: "var(--border)" }}
     >
       <div
-        className="h-full rounded-full"
+        className="ov-progress-fill h-full rounded-full"
         style={{ width: width + "%", background: "var(--accent)" }}
       />
     </div>
@@ -82,26 +94,27 @@ export function OverviewHome(props: OverviewHomeProps) {
   const [quickMore, setQuickMore] = useState(false);
   const shownProjects = projects.slice(0, 2);
   const shownParallel = parallel.slice(0, 3);
+  const runN=useCountUp(running), waitN=useCountUp(waiting), doneN=useCountUp(done);
 
   return (
     <div className="overview-compact w-full min-w-0 max-w-full space-y-2 text-[var(--text)]">
       {/* 1. 统计条（施工01）：三列等宽、数字上名称下、整区76-90px，不堆小卡 */}
-      <section className="ov-stats w-full min-w-0 rounded-[16px] px-4 py-2.5"
+      <section className="ov-stats ov-card-in w-full min-w-0 rounded-[16px] px-4 py-2.5"
         style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
         <p className="one-line text-[12px]" style={{ color: "var(--faint)" }}>{updatedLabel}</p>
         <div className="mt-1 grid min-w-0 grid-cols-3">
           <div className="min-w-0 text-center">
-            <div className="text-[24px] font-bold leading-7 tabular-nums">{running}</div>
+            <div className="text-[24px] font-bold leading-7 tabular-nums">{runN}</div>
             <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>正在执行</div>
           </div>
           <button type="button" onClick={onNeed}
             aria-label={"等待决定 " + waiting + " 件，查看需要你处理的事"}
             className="min-h-[44px] min-w-0 text-center">
-            <div className="text-[24px] font-bold leading-7 tabular-nums" style={{ color: waiting > 0 ? "var(--accent)" : "var(--text)" }}>{waiting}</div>
+            <div className="text-[24px] font-bold leading-7 tabular-nums" style={{ color: waiting > 0 ? "var(--accent)" : "var(--text)" }}>{waitN}</div>
             <div className="text-[12px] font-medium leading-4" style={{ color: waiting > 0 ? "var(--accent)" : "var(--dim)" }}>等待决定</div>
           </button>
           <div className="min-w-0 text-center">
-            <div className="text-[24px] font-bold leading-7 tabular-nums">{done}</div>
+            <div className="text-[24px] font-bold leading-7 tabular-nums">{doneN}</div>
             <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>已经完成 · 共{total}件</div>
           </div>
         </div>
@@ -130,7 +143,7 @@ export function OverviewHome(props: OverviewHomeProps) {
         <button
           type="button"
           onClick={onNeed}
-          className="flex min-h-[56px] w-full min-w-0 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left"
+          className="ov-press ov-need-pulse flex min-h-[56px] w-full min-w-0 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left"
           style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)" }}
         >
           <div className="min-w-0 flex-1">
@@ -176,13 +189,13 @@ export function OverviewHome(props: OverviewHomeProps) {
       </BottomSheet>
 
       {/* 5. 实时研发动态 */}
-      <details className="w-full min-w-0 rounded-[16px] px-4 py-1"
+      <details className="ov-details w-full min-w-0 rounded-[16px] px-4 py-1"
         style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
         <summary className="flex min-h-[48px] cursor-pointer items-center justify-between gap-3 text-left">
           <span className="one-line min-w-0 text-[13px]" style={{ color: "var(--dim)" }}>
             实时动态 · {liveRunning ? "运行中" : "没在跑"} · 并行{parallel.length}件 · 等验收{reviewCount}件 · 已交付{deliveredCount}件
           </span>
-          <span aria-hidden="true" style={{ color: "var(--faint)" }}>▾</span>
+          <span aria-hidden="true" className="ov-chevron" style={{ color: "var(--faint)" }}>▾</span>
         </summary>
         <button
           type="button"
@@ -239,7 +252,7 @@ export function OverviewHome(props: OverviewHomeProps) {
                       key={item.title + "-" + i}
                       type="button"
                       onClick={item.onOpen}
-                      className="min-h-[48px] w-full min-w-0 rounded-[16px] p-3 text-left"
+                      className="ov-parallel-card min-h-[48px] w-full min-w-0 rounded-[16px] p-3 text-left"
                       style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
                     >
                       <div className="flex min-w-0 items-start justify-between gap-2">

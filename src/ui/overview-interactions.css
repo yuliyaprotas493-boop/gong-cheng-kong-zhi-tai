@@ -1,0 +1,22 @@
+/* 总览页交互增强（只增加，不改原有布局/色彩/字体） */
+.ov-progress-fill{transition:width .8s cubic-bezier(.22,1,.36,1)}
+.ov-press{transition:transform .14s ease,box-shadow .14s ease;-webkit-tap-highlight-color:transparent}
+.ov-press:active{transform:scale(.985)}
+.ov-card-in{animation:ov-in .45s cubic-bezier(.22,1,.36,1) both}
+.ov-card-in:nth-child(2){animation-delay:.05s}
+@keyframes ov-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.ov-need-pulse{animation:ov-need 2.4s ease-in-out infinite}
+@keyframes ov-need{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 4px var(--accent-soft)}}
+.ov-parallel-card{transition:transform .16s ease,border-color .16s ease}
+.ov-parallel-card:active{transform:scale(.98)}
+@media(hover:hover){.ov-parallel-card:hover{transform:translateY(-1px);border-color:var(--accent)}}
+.ov-details>summary{list-style:none}
+.ov-details>summary::-webkit-details-marker{display:none}
+.ov-chevron{transition:transform .25s ease;display:inline-block}
+.ov-details[open ] .ov-chevron{transform:rotate(180deg)}
+.ov-stat-num{font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:reduce){
+  .ov-progress-fill,.ov-press,.ov-parallel-card,.ov-chevron{transition:none}
+  .ov-card-in,.ov-need-pulse{animation:none}
+  .ov-press:active,.ov-parallel-card:active{transform:none}
+}
