@@ -108,6 +108,20 @@ type View =
   | { kind: "room"; room: RoomRef }
   | { kind: "panel"; panel: Panel };
 
+const ROUTE_OWNER_STATE_KEY = "__engineeringConsoleOwner";
+const ROUTE_VIEW_STATE_KEY = "__engineeringConsoleView";
+const routeViewKey = (route: View): string => {
+  switch (route.kind) {
+    case "panel": return `panel:${route.panel}`;
+    case "more-group": return `more-group:${route.group}`;
+    case "task": return `task:${route.id}`;
+    case "bot": return `bot:${route.name}`;
+    case "profile": return `profile:${route.name}`;
+    case "room": return `room:${route.room.id}`;
+    default: return route.kind;
+  }
+};
+
 type Bot = {
   name: string;
   seat: number;
@@ -17928,6 +17942,7 @@ function SitesPage({
 }
 
 export function App() {
+  const routeOwner = useId();
   const queryClient = useQueryClient();
   const [auto, setAuto] = useState(true);
   const [notice, setNotice] = useState("");
@@ -17937,6 +17952,19 @@ export function App() {
       ? { kind: "chat" }
       : { kind: "tasks" },
   );
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const routeIdRef = useRef(0);
+  const nextRouteIdRef = useRef(1);
+  const routeViewsRef = useRef(new Map<number, View>());
+  const routeStackRef = useRef<number[]>([0]);
+  const pendingRouteRef = useRef<{
+    id: number;
+    fromId: number;
+    view: View;
+    routeState: Record<string, unknown>;
+    remainingHomeSubpages: number;
+  } | null>(null);
   const profileOrigin = useRef<View>({ kind: "agents" });
   const roomOrigins = useRef<Map<string,View>>(new Map());
   const detailOrigins = useRef<Map<string, View>>(new Map());
@@ -17998,20 +18026,7 @@ export function App() {
   const sideScrollRef = useRef<HTMLDivElement | null>(null);
   // Each page starts at its top on the phone; conversation pages keep
   // their own stick-to-bottom behaviour instead.
-  const viewKey =
-    view.kind === "panel"
-      ? `panel:${view.panel}`
-      : view.kind === "more-group"
-        ? `more-group:${view.group}`
-      : view.kind === "task"
-        ? `task:${view.id}`
-        : view.kind === "bot"
-          ? `bot:${view.name}`
-          : view.kind === "profile"
-            ? `profile:${view.name}`
-          : view.kind === "room"
-            ? `room:${view.room.id}`
-            : view.kind;
+  const viewKey = routeViewKey(view);
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
   useEffect(() => {
@@ -18331,40 +18346,149 @@ export function App() {
   }, [bots]);
 
   const openBot = (name: string) => {
-    if (view.kind !== "bot") detailOrigins.current.set("bot", view);
-    setView({ kind: "bot", name });
-    // Search text is per-view; a send draft survives switching views.
-    setSearchText("");
-    setComposerError("");
-    setMobileOpen(true);
+    openView({ kind: "bot", name });
   };
   const openView = (v: View, returning = false) => {
     if (scrollRef.current) scrollPosRef.current.set(viewKeyRef.current, scrollRef.current.scrollTop);
     if (!returning && v.kind !== view.kind && !["chat", "decision", "tasks", "agents", "more", "room", "profile"].includes(v.kind)) {
       detailOrigins.current.set(v.kind === "panel" ? `panel:${v.panel}` : v.kind, view);
     }
+    if (routeViewKey(viewRef.current) !== routeViewKey(v)) {
+      const currentId = routeIdRef.current;
+      const stateObject = window.history.state && typeof window.history.state === "object"
+        ? window.history.state as Record<string, unknown>
+        : {};
+      if (returning) {
+        const currentIndex = routeStackRef.current.indexOf(currentId);
+        const previousId = currentIndex > 0 ? routeStackRef.current[currentIndex - 1] : undefined;
+        const previousView = previousId === undefined ? undefined : routeViewsRef.current.get(previousId);
+        if (previousView && routeViewKey(previousView) === routeViewKey(v)) {
+          window.history.back();
+          setSearchText("");
+          setComposerError("");
+          setKindFilter("");
+          setMobileOpen(true);
+          return;
+        }
+        const id = nextRouteIdRef.current++;
+        routeViewsRef.current.set(id, v);
+        routeIdRef.current = id;
+        if (currentIndex >= 0) {
+          routeStackRef.current[currentIndex] = id;
+          routeStackRef.current.splice(currentIndex + 1);
+        } else routeStackRef.current = [id];
+        window.history.replaceState({ ...stateObject, [ROUTE_OWNER_STATE_KEY]: routeOwner, [ROUTE_VIEW_STATE_KEY]: id }, "");
+      } else {
+        const id = nextRouteIdRef.current++;
+        const routeState: Record<string, unknown> = { ...stateObject, [ROUTE_OWNER_STATE_KEY]: routeOwner, [ROUTE_VIEW_STATE_KEY]: id };
+        const activeHomeSubpages = document.querySelectorAll("[data-home-subpage]").length;
+        if (stateObject.consoleDetail !== undefined) {
+          delete routeState.consoleDetail;
+          pendingRouteRef.current = {
+            id,
+            fromId: currentId,
+            view: v,
+            routeState,
+            remainingHomeSubpages: Math.max(1, activeHomeSubpages),
+          };
+          window.history.back();
+          return;
+        }
+        const currentIndex = routeStackRef.current.indexOf(currentId);
+        if (currentIndex >= 0) routeStackRef.current.splice(currentIndex + 1);
+        else routeStackRef.current = [currentId];
+        routeStackRef.current.push(id);
+        routeViewsRef.current.set(id, v);
+        routeIdRef.current = id;
+        window.history.pushState(routeState, "");
+      }
+    }
+    viewRef.current = v;
     setView(v);
     setSearchText("");
     setComposerError("");
     setKindFilter("");
     setMobileOpen(true);
   };
+  useEffect(() => {
+    const stateObject = (state: unknown): Record<string, unknown> =>
+      state && typeof state === "object" ? state as Record<string, unknown> : {};
+    routeViewsRef.current.clear();
+    routeViewsRef.current.set(0, viewRef.current);
+    routeStackRef.current = [0];
+    routeIdRef.current = 0;
+    nextRouteIdRef.current = 1;
+    const current = stateObject(window.history.state);
+    if (current[ROUTE_OWNER_STATE_KEY] !== routeOwner || current[ROUTE_VIEW_STATE_KEY] !== 0) {
+      window.history.replaceState({ ...current, [ROUTE_OWNER_STATE_KEY]: routeOwner, [ROUTE_VIEW_STATE_KEY]: 0 }, "");
+    }
+    const onPop = (event: PopStateEvent) => {
+      const state = stateObject(event.state);
+      if (state[ROUTE_OWNER_STATE_KEY] !== routeOwner || typeof state[ROUTE_VIEW_STATE_KEY] !== "number") return;
+      const id = state[ROUTE_VIEW_STATE_KEY] as number;
+      const pendingRoute = pendingRouteRef.current;
+      if (pendingRoute && id === pendingRoute.fromId) {
+        window.setTimeout(() => {
+          if (pendingRouteRef.current !== pendingRoute) return;
+          const activeHomeSubpages = document.querySelectorAll("[data-home-subpage]").length;
+          if (activeHomeSubpages >= pendingRoute.remainingHomeSubpages) {
+            pendingRouteRef.current = null;
+            return;
+          }
+          pendingRoute.remainingHomeSubpages = activeHomeSubpages;
+          if (activeHomeSubpages > 0) {
+            window.history.back();
+            return;
+          }
+          pendingRouteRef.current = null;
+          const currentIndex = routeStackRef.current.indexOf(id);
+          if (currentIndex >= 0) routeStackRef.current = routeStackRef.current.slice(0, currentIndex + 1);
+          else routeStackRef.current = [id];
+          routeStackRef.current.push(pendingRoute.id);
+          routeViewsRef.current.set(pendingRoute.id, pendingRoute.view);
+          routeIdRef.current = pendingRoute.id;
+          window.history.pushState(pendingRoute.routeState, "");
+          viewRef.current = pendingRoute.view;
+          setView(pendingRoute.view);
+          setSearchText("");
+          setComposerError("");
+          setKindFilter("");
+          setMobileOpen(true);
+        }, 0);
+        return;
+      }
+      const restored = routeViewsRef.current.get(id);
+      if (!restored) {
+        const currentState = stateObject(window.history.state);
+        window.history.replaceState({ ...currentState, [ROUTE_OWNER_STATE_KEY]: routeOwner, [ROUTE_VIEW_STATE_KEY]: routeIdRef.current }, "");
+        return;
+      }
+      if (id === routeIdRef.current) return;
+      const index = routeStackRef.current.indexOf(id);
+      if (index >= 0) routeStackRef.current = routeStackRef.current.slice(0, index + 1);
+      else routeStackRef.current.push(id);
+      routeIdRef.current = id;
+      viewRef.current = restored;
+      setView(restored);
+      setSearchText("");
+      setComposerError("");
+      setKindFilter("");
+      setMobileOpen(true);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [routeOwner]);
   const openChiefInbox = () => {
     if (!chief) return;
-    if (view.kind !== "bot") detailOrigins.current.set("bot", view);
-    setView({ kind: "bot", name: chief.name });
+    openView({ kind: "bot", name: chief.name });
     setBotTabRequest({ tab: "inbox", nonce: Date.now() });
-    setMobileOpen(true);
   };
   const openRoom = (room: RoomRef) => {
     if (view.kind !== "room" || view.room.id !== room.id) {
       const origin=view.kind==="room"?roomOrigins.current.get(view.room.id):undefined;
       if(!(origin?.kind==="room"&&origin.room.id===room.id))roomOrigins.current.set(room.id,view);
     }
-    setView({ kind: "room", room });
-    setSearchText("");
-    setComposerError("");
-    setMobileOpen(true);
+    openView({ kind: "room", room });
   };
   // Single chat with anyone; the chief's single chat is his own
   // full-screen conversation, same as everyone else's.
