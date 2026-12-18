@@ -252,7 +252,7 @@ def collect(state_dir: Path, event_limit: int = 50) -> dict:
         "lastCheckedAt": last_checked,
         "lastCheckedAgeSec": max(0, (read_at - last_checked_ms) // 1000) if last_checked_ms else None,
         "stale": (not daemon.get("running")) or (not last_checked_ms) or ((read_at - last_checked_ms) > 3 * 3600 * 1000),
-        "staleNote": "守护进程未运行或上次检查超3小时, 数据陈旧明标" if ((not daemon.get("running")) or (not last_checked_ms) or ((read_at - last_checked_ms) > 3 * 3600 * 1000)) else "",
+        "staleNote": "数据已过期" if ((not daemon.get("running")) or (not last_checked_ms) or ((read_at - last_checked_ms) > 3 * 3600 * 1000)) else "",
         "sources": sources,
         "events": norm_events,
         "errors": errors,

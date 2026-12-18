@@ -57,17 +57,17 @@ def default_task_ledger_path():
 def load_tasks(path):
     """读任务账本 → ({task_id: task}, 错误说明)。文件不存在/坏了返回 (None, why)。"""
     if path is None:
-        return None, "未配置 CHANNEL_TASKS_DB，任务账本位置未知"
+        return None, "任务记录未连接"
     p = Path(path)
     if not p.is_file():
-        return None, f"任务账本不存在：{p}"
+        return None, f"任务记录不存在：{p}"
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        return None, f"任务账本读不了：{e}"
+        return None, f"任务记录读不了：{e}"
     tasks = data.get("tasks") if isinstance(data, dict) else None
     if not isinstance(tasks, dict):
-        return None, "任务账本形状不对：缺 tasks 对象"
+        return None, "任务记录格式不对"
     return tasks, ""
 
 
@@ -114,7 +114,7 @@ def reconcile(entries, tasks):
                     "task_id": tid, "owner": str(task.get("owner") or ""),
                     "state": str(task.get("state") or ""),
                     "ledgerKey": ledger_key(tid, task.get("owner")),
-                    "why": "任务已终态但无回执，未记分",
+                    "why": "任务已终态但无记录，未记分",
                 })
     summary["unreconciledCount"] = len(summary["unreconciledTasks"])
     return summary

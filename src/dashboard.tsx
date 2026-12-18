@@ -130,7 +130,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       </div>
       <div className="dash-status">
         <b>磁盘 {pct(s.diskHome.used, s.diskHome.total).toFixed(1)}% · 内存 {pct(s.memory.used, s.memory.total).toFixed(0)}%</b>
-        <span className="dash-when">更新 {when}{data.wired ? "" : ""}</span>
+        <span className="dash-when">更新 {when}{data.wired ? "" : " · 上次采集"}</span>
       </div>
       <details>
         <summary className="flex min-h-[44px] items-center text-[13px] font-semibold text-[var(--accent)]">数据说明</summary>
@@ -273,7 +273,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           </div>
         </div>
       ) : (
-        <button type="button" disabled={data.weights.cleanable.count === 0}
+        <button type="button" disabled={data.weights.cleanable.count === 0} title={data.weights.cleanable.count === 0 ? "没有可清理的东西" : undefined}
           className="mt-3 min-h-[48px] w-full rounded-full bg-[var(--accent)] text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-40"
           onClick={() => setConfirming(true)}>
           发令清除可清理类（{fmtBytes(data.weights.cleanable.bytes)}）

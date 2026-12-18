@@ -103,16 +103,16 @@ def butler_patrol(tasks, now=None):
         last = _parse(t.get("lastActivityAt", ""))
         if last is None:
             notes.append({"task": t.get("title", ""), "kind": "unknown",
-                          "text": "读不到最后活动，不冒充在跑"})
+                          "text": "读不到最后活动，状态未知"})
             continue
         age_min = (now - last).total_seconds() / 60
         if age_min < 0:
             notes.append({"task": t.get("title", ""), "kind": "unknown",
-                          "text": "最后活动时间异常，不冒充在跑"})
+                          "text": "最后活动时间异常，状态未知"})
             continue
         if age_min > STUCK_MIN:
             notes.append({"task": t.get("title", ""), "kind": "stuck",
-                          "text": f"{int(age_min)} 分钟无落盘，催活，无果换人"})
+                          "text": f"{int(age_min)} 分钟无进展，催活，无果换人"})
     return notes
 
 

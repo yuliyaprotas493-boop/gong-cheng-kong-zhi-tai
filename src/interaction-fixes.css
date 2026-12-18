@@ -479,3 +479,159 @@ input[type="checkbox"]:active{transform:scale(1.18)}
 .bw-op-row:nth-child(4){animation-delay:120ms}.bw-op-row:nth-child(5){animation-delay:160ms}
 .bw-replay{animation:bw-rise 360ms var(--spring) both}
 @media(prefers-reduced-motion:reduce){.bw-panel,.bw-notice,.bw-frame,.bw-op-row,.bw-replay,.bw-loadbar span{animation:none}.bw-tab,.bw-tab-close,.bw-addr,.bw-open,.bw-btn,.bw-select{transition:none}.bw-tab:active,.bw-tab-close:active,.bw-open:active,.bw-btn:active{transform:none}}
+
+/* 愿景页+平台积分页交互增补（2026-12-18 工部路B）：只增加，不改原有风格/色彩/格局。
+   愿景：导图入场、中心与六枝卡错峰弹入、依赖虚线/标签淡入、节点按压、
+   小节点伪元素只扩进真空区扩触控（不改视觉尺寸；密排例外：目标与
+   流式卡阶段有效纵深未达48px，见下几何注释）、缩放钮按压、详情卡错峰。
+   平台：行错峰入场+按压、logo 按压缩放、在用圆点呼吸、详情展开错峰、
+   详情页签触控≥48px+按压。节点居中靠 translate 工具类，动画只用
+   opacity/scale 独立属性，避免覆盖居中位移。 */
+@keyframes vp-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes vp-card-in{from{opacity:0;scale:.94}to{opacity:1;scale:1}}
+@keyframes vp-fade{from{opacity:0}to{opacity:1}}
+@keyframes vp-dot-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--green) 45%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 0%,transparent)}}
+.vision-stage{animation:vp-rise 360ms var(--spring) both}
+.vision-stage svg{animation:vp-fade 620ms ease 140ms both}
+.vision-dep-label{animation:vp-fade 420ms ease 460ms both}
+.vision-stage>div>button{animation:vp-card-in 460ms var(--spring) 70ms both}
+.vision-stage>div>div{animation:vp-card-in 430ms var(--spring) both;transition:border-color 180ms ease,box-shadow 180ms ease}
+.vision-stage>div>div:nth-of-type(1){animation-delay:120ms}
+.vision-stage>div>div:nth-of-type(2){animation-delay:175ms}
+.vision-stage>div>div:nth-of-type(3){animation-delay:230ms}
+.vision-stage>div>div:nth-of-type(4){animation-delay:285ms}
+.vision-stage>div>div:nth-of-type(5){animation-delay:340ms}
+.vision-stage>div>div:nth-of-type(6){animation-delay:395ms}
+.vision-stage button{transition:scale 120ms var(--spring),background-color 140ms ease,opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+.vision-stage button:active{scale:.96}
+.vision-stage>div>div>button{position:relative}
+/* 热区几何·密排例外（2026-12-18 门下封驳后按(b)闭环：不改布局，伪元素
+   只扩进真空区，绝不压相邻钮视觉区；390 实测卡高120.7/行距135.3，
+   标题高33.5、阶段/目标高20.2且阶段与目标紧贴无间隙，三钮全宽各48
+   需144>行距，几何上做不到全达48）。真空区：标题—阶段间31.2（流式卡
+   16.5）、卡间隙加上下内边距约30.2（目标底至下一卡标题顶）。
+   有效纵深真数（全宽一致，含视觉高）：标题上扩12下扩3=48.5达标；
+   阶段上扩28进标题下真空=48.2达标；目标只下扩16进卡下真空=36.2，
+   未达48，密排例外（上扩会压阶段视觉区，已撤）。流式卡（第4枝）标题
+   副题两行高48.2，上扩12下扩0=60.2达标，让出下真空给阶段上扩16
+   =36.2，未达48，密排例外；此两条依赖枝序，枝序/文案变化须复查。
+   阶段/目标左右各扩2进卡内边距真空。阶段钮 z-index:1 只为压住目标钮
+   布局取整带（命中边界约1px侵入阶段底边），伪元素底边与阶段视觉底边
+   齐平、不压目标视觉区。视觉区零串点经390逐点扫描验证。 */
+.vision-stage>div>div>button::after{content:"";position:absolute;inset:-12px 0 -3px}
+.vision-stage>div>div:nth-of-type(4)>button::after{inset:-12px 0 0}
+.vision-stage>div>div>div>button{position:relative}
+.vision-stage>div>div>div>button:first-child{z-index:1}
+.vision-stage>div>div>div>button:first-child::after{content:"";position:absolute;inset:-28px -2px 0}
+.vision-stage>div>div:nth-of-type(4)>div>button:first-child::after{inset:-16px -2px 0}
+.vision-stage>div>div>div>button:last-child::after{content:"";position:absolute;inset:0 -2px -16px}
+.vision-stage+div button{min-height:48px;animation:vp-rise 340ms var(--spring) both;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+.vision-stage+div button:nth-child(1){animation-delay:200ms}
+.vision-stage+div button:nth-child(2){animation-delay:250ms}
+.vision-stage+div button:nth-child(3){animation-delay:300ms}
+.vision-stage+div button:active{scale:.95;opacity:.8}
+.vp-vision-detail{animation:vp-rise 380ms var(--spring) 220ms both}
+.vp-vision-detail>div>*{animation:vp-rise 320ms var(--spring) both}
+.vp-vision-detail>div>*:nth-child(2){animation-delay:60ms}
+.vp-vision-detail>div>*:nth-child(3){animation-delay:120ms}
+.vp-vision-detail>div>*:nth-child(4){animation-delay:180ms}
+.vp-vision-detail>div>*:nth-child(5){animation-delay:240ms}
+.vp-vision-detail+p{animation:vp-fade 420ms ease 420ms both}
+section:has(>.plat-row){animation:vp-rise 340ms var(--spring) both}
+section:has(>.plat-row):nth-child(2){animation-delay:35ms}
+section:has(>.plat-row):nth-child(3){animation-delay:70ms}
+section:has(>.plat-row):nth-child(4){animation-delay:105ms}
+section:has(>.plat-row):nth-child(5){animation-delay:140ms}
+section:has(>.plat-row):nth-child(6){animation-delay:175ms}
+section:has(>.plat-row):nth-child(7){animation-delay:210ms}
+section:has(>.plat-row):nth-child(8){animation-delay:245ms}
+section:has(>.plat-row):nth-child(9){animation-delay:280ms}
+section:has(>.plat-row):nth-child(n+10){animation-delay:315ms}
+.plat-row{min-height:64px;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.plat-row:active{transform:scale(.99);background:var(--surface-alt)}
+.plat-row .plat-logo{transition:transform 140ms var(--spring)}
+.plat-row:active .plat-logo{transform:scale(.92)}
+.plat-dot.on{animation:vp-dot-pulse 2.2s ease-in-out infinite}
+.vp-plat-detail{animation:vp-rise 320ms var(--spring) both}
+.vp-plat-detail>*{animation:vp-rise 300ms var(--spring) both}
+.vp-plat-detail>*:nth-child(2){animation-delay:55ms}
+.vp-plat-detail>*:nth-child(3){animation-delay:110ms}
+.vp-plat-detail>*:nth-child(4){animation-delay:165ms}
+.vp-plat-detail>*:nth-child(5){animation-delay:220ms}
+.vp-plat-detail [role="group"] button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
+.vp-plat-detail [role="group"] button:active{scale:.96}
+@media(prefers-reduced-motion:reduce){.vision-stage,.vision-stage svg,.vision-dep-label,.vision-stage>div>button,.vision-stage>div>div,.vision-stage+div button,.vp-vision-detail,.vp-vision-detail>div>*,.vp-vision-detail+p,section:has(>.plat-row),.plat-dot.on,.vp-plat-detail,.vp-plat-detail>*{animation:none}.vision-stage>div>div,.vision-stage button,.vision-stage+div button,.plat-row,.plat-row .plat-logo,.vp-plat-detail [role="group"] button{transition:none}.vision-stage button:active,.vision-stage+div button:active,.vp-plat-detail [role="group"] button:active{scale:1}.plat-row:active,.plat-row:active .plat-logo{transform:none}}
+
+/* 回放页+争议/纠纷页交互增补（2026-12-18 工部路C）：只增加，不改原有风格/色彩/格局/文案。
+   作用域靠既有 aria-label 定位（验收状态分类/以前的情况分类/以前的情况与事件流/事件流），
+   不改 App.tsx。入场错峰、触控≥48px+按压（scale 独立属性，不与入场 transform 冲突）、
+   展开淡入上滑、滑杆热区高48px。明标例外：事件流时段柱约24px宽×12柱密排，
+   视觉宽不强改、横向不重叠扩张（防串点），只以伪元素上下扩热区（整柱高82px+上下各10px）；
+   行内姓名/负责/验收小钮视觉不放大，伪元素扩热区至≥48px高。 */
+@keyframes rd-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes rd-expand{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes rd-bar-grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes rd-fill-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+[aria-label="以前的情况与事件流"],div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"],div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"],section[aria-label="事件流"]>[aria-label="事件类型筛选"]{animation:rd-rise 320ms var(--spring) both}
+[aria-label="以前的情况与事件流"]>button,div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"]>button,div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"]>button,section[aria-label="事件流"]>[aria-label="事件类型筛选"]>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
+[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"]>button:active,div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"]>button:active,section[aria-label="事件流"]>[aria-label="事件类型筛选"]>button:active{scale:.94}
+div:has(>[aria-label="验收状态分类"])>h3,div:has(>[aria-label="以前的情况分类"]) section[aria-label="历史位置"],div:has(>[aria-label="以前的情况分类"]) .wx3-history-head,section[aria-label="事件流"]>h3{animation:rd-rise 340ms var(--spring) 40ms both}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div,div:has(>[aria-label="验收状态分类"])>div>.obs-item,div:has(>[aria-label="以前的情况分类"]) .wx3-history>div,section[aria-label="事件流"] .grp-divide>p{animation:rd-rise 340ms var(--spring) both}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(2),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(2),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(2),section[aria-label="事件流"] .grp-divide>p:nth-child(2){animation-delay:45ms}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(3),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(3),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(3),section[aria-label="事件流"] .grp-divide>p:nth-child(3){animation-delay:90ms}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(4),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(4),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(4),section[aria-label="事件流"] .grp-divide>p:nth-child(4){animation-delay:135ms}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(5),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(5),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(5),section[aria-label="事件流"] .grp-divide>p:nth-child(5){animation-delay:180ms}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(6),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(6),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(6),section[aria-label="事件流"] .grp-divide>p:nth-child(6){animation-delay:225ms}
+div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(n+7),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(n+7),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(n+7),section[aria-label="事件流"] .grp-divide>p:nth-child(n+7){animation-delay:270ms}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]{animation:rd-rise 340ms var(--spring) both}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] .obs-item{animation:rd-rise 300ms var(--spring) both}
+div:has(>[aria-label="验收状态分类"]) button,div:has(>[aria-label="以前的情况分类"]) button,section[aria-label="事件流"] button{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active{scale:.98}
+div:has(>[aria-label="验收状态分类"]) button[aria-haspopup="dialog"]:active{background:var(--surface-alt)!important;scale:.99}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]>div>div:first-of-type>button{min-height:48px}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]>div>div:first-of-type>button:active{scale:.94}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] button[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
+div:has(>[aria-label="验收状态分类"]) p.pl-6 button,div:has(>[aria-label="以前的情况分类"]) .obs-item p>button,div:has(>[aria-label="验收状态分类"]) .grp-name-btn{position:relative;min-height:0}
+div:has(>[aria-label="验收状态分类"]) p.pl-6 button::after,div:has(>[aria-label="以前的情况分类"]) .obs-item p>button::after,div:has(>[aria-label="验收状态分类"]) .grp-name-btn::after{content:"";position:absolute;inset:-15px -4px}
+div:has(>[aria-label="验收状态分类"]) .grp-avatar-btn{min-height:48px;min-width:48px}
+div:has(>[aria-label="验收状态分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .obs-collapse.open>div>div{animation:rd-expand 260ms var(--spring) both}
+div:has(>[aria-label="以前的情况分类"]) .hist-range summary,section[aria-label="事件流"] details>summary{min-height:48px!important;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+div:has(>[aria-label="以前的情况分类"]) .hist-range summary:active,section[aria-label="事件流"] details>summary:active{scale:.99;opacity:.7}
+div:has(>[aria-label="以前的情况分类"]) .hist-range details[open]>div,section[aria-label="事件流"] details[open]>p{animation:rd-expand 280ms var(--spring) both}
+section[aria-label="事件流"] details>summary>span{transition:transform 220ms var(--spring)}
+div:has(>[aria-label="以前的情况分类"]) input[type="range"]{min-height:48px;touch-action:pan-y;cursor:pointer}
+div:has(>[aria-label="以前的情况分类"]) input[type="range"]::-webkit-slider-thumb{width:24px;height:24px}
+div:has(>[aria-label="以前的情况分类"]) input[type="range"]::-moz-range-thumb{width:24px;height:24px}
+div:has(>[aria-label="以前的情况分类"]) .bar-fill{transform-origin:left center;animation:rd-fill-grow 500ms var(--spring) both}
+section[aria-label="事件流"] button[aria-label^="筛选 "]{position:relative}
+section[aria-label="事件流"] button[aria-label^="筛选 "]::after{content:"";position:absolute;inset:-10px 0}
+section[aria-label="事件流"] button[aria-label^="筛选 "]>span{transform-origin:center bottom;animation:rd-bar-grow 520ms var(--spring) both;transition:scale 120ms var(--spring)}
+section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:.94}
+section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(2)>span{animation-delay:35ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(3)>span{animation-delay:70ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(4)>span{animation-delay:105ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(5)>span{animation-delay:140ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(6)>span{animation-delay:175ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(n+7)>span{animation-delay:210ms}
+@media(prefers-reduced-motion:reduce){[aria-label="以前的情况与事件流"],div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"],div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"],section[aria-label="事件流"]>[aria-label="事件类型筛选"],div:has(>[aria-label="验收状态分类"])>h3,div:has(>[aria-label="以前的情况分类"]) section[aria-label="历史位置"],div:has(>[aria-label="以前的情况分类"]) .wx3-history-head,section[aria-label="事件流"]>h3,div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div,div:has(>[aria-label="验收状态分类"])>div>.obs-item,div:has(>[aria-label="以前的情况分类"]) .wx3-history>div,section[aria-label="事件流"] .grp-divide>p,div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"],div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] .obs-item,div:has(>[aria-label="验收状态分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .hist-range details[open]>div,section[aria-label="事件流"] details[open]>p,div:has(>[aria-label="以前的情况分类"]) .bar-fill,section[aria-label="事件流"] button[aria-label^="筛选 "]>span{animation:none}[aria-label="以前的情况与事件流"]>button,div:has(>[aria-label="验收状态分类"]) button,div:has(>[aria-label="以前的情况分类"]) button,section[aria-label="事件流"] button,div:has(>[aria-label="以前的情况分类"]) .hist-range summary,section[aria-label="事件流"] details>summary,section[aria-label="事件流"] details>summary>span{transition:none}[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active,section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:1}}
+
+/* 禁用钮说明触屏可见（2026-12-18 工部）：disabled 钮的 title 只有桌面悬停
+   才看得见，触屏无悬停、且 disabled 钮不聚焦不触发 :active，纯 CSS 无
+   「点一下才显」的触发点，故触屏/窄屏直接把 title 以 11px 小字露在钮内
+   第二行。只加小字：不改格局/色彩（继承钮自身字色、降透明度），横向
+   不挤压（小字 width:0+min-width:100% 不参与钮的固有宽度，钮宽与原样
+   一致、邻居不动，小字只在钮内折行），不横溢；
+   纵向钮高随小字增高是露出说明的必然（零位移只能靠浮层，会遮挡/被
+   overflow 容器裁掉，见报告）。例外不露小字：.lc-find-btn 的 title 是
+   功能名非禁用原因（aria-label 已有）；role=switch 是滑钮本体；
+   .icon-pill/.float-btn/.grp-avatar-btn/.tab-btn 是图标/头像/底栏固定
+   高钮（44/56px!important），钮内塞不下说明、且自带扩热区 ::after，
+   禁用原因靠 aria-label/title，不露。其余钮（含内联或类固定高）用
+   height:auto!important 压过固定高，钮随小字长高、小字不溢出钮外压
+   邻居。::after 显式重置 position/inset/height/background 等：自带
+   ::after 的文字钮（如 vision-stage 阶段钮、筛选钮）只换 content 时
+   原绝对定位会留下来把小字变覆盖层（刑部审续3），重置后小字在流内。 */
+@media(hover:none),(max-width:767px){
+ button:disabled[title]:not([title=""]):not(.lc-find-btn):not([role="switch"]):not(.icon-pill):not(.float-btn):not(.grp-avatar-btn):not(.tab-btn){flex-wrap:wrap;height:auto!important;max-height:none!important;min-width:0;max-width:100%}
+ button:disabled[title]:not([title=""]):not(.lc-find-btn):not([role="switch"]):not(.icon-pill):not(.float-btn):not(.grp-avatar-btn):not(.tab-btn)::after{
+  content:attr(title);position:static;inset:auto;height:auto;background:none;
+  border-radius:0;transform:none;display:block;flex:1 1 100%;grid-column:1/-1;
+  width:0;min-width:100%;max-width:100%;contain:inline-size;margin-top:2px;
+  font-size:11px;line-height:1.35;font-weight:400;letter-spacing:0;
+  color:inherit;opacity:.78;white-space:normal;overflow-wrap:anywhere}
+}

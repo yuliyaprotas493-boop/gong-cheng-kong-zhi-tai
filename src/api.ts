@@ -13,8 +13,67 @@
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
+import { LEDGER_LIVE_EMPTY, FILE_INDEX_LIVE_EMPTY, parseLedgerLive, parseFileIndexLive } from "./ui/RustLiveCards";
 
 const now = () => new Date().toISOString();
+// 第二波延后（2026-12-18 加载慢急修）：实时搜查/三省六部/数据仪表盘/
+// 奖惩账本只喂子页与「更多」角标，不喂首屏总览。冷开时它们与 snapshot
+// 齐发抢连接与主线程解析；改为首次读取等 snapshot 先回来再发（snapshot
+// 挂住时 2 秒兜底放行，不被它绑架），首屏带宽先给真数据。只延后首次，
+// 之后的轮询/手动刷新走已放行的闸门不再等；用户抢先点进对应子页时，
+// 该页先显空状态明标、数据随后到。注：原想等 requestIdleCallback，实测
+// 挂载后主线程立刻空闲、闸门只晚 15ms 放行，等于没延后，故改等 snapshot。
+const DEFER_FIRST_FETCH = new Set([
+  "./realtime-search-live.json",
+  "./sansheng-live.json",
+  "./dashboard-live.json",
+  "./score-ledger.json",
+]);
+let firstScreenGate: Promise<void> | null = null;
+let releaseFirstScreenGate: (() => void) | null = null;
+let snapshotSettled = false;
+const waitFirstScreenOnce = () =>
+  snapshotSettled
+    ? Promise.resolve()
+    : (firstScreenGate ??= new Promise<void>((resolve) => {
+        releaseFirstScreenGate = resolve;
+        setTimeout(resolve, 2000);
+      }));
+// 同源数据文件读取统一超时：服务器挂起/慢响应时 4 秒快速降级为空状态，
+// 不让首屏无限停在「读取中…」（开箱无数据文件时 404 本就秒回，超时只兜挂起）。
+// getLiveState 捕获超时后回空快照 + diag 明标「还没接上数据（读取超时…）」，
+// 主区不无限转圈；重试走界面刷新（live.refetch）。
+const fetchJson = async (url: string): Promise<Any> => {
+  if (DEFER_FIRST_FETCH.has(url)) await waitFirstScreenOnce();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError")
+      throw new Error("读取超时（4 秒没回应）");
+    // dev 下数据文件缺失会被 SPA 回退成 index.html，r.json() 抛英文
+    // SyntaxError；上屏只给人话分类，原始报错进 console（刑部开箱条件）。
+    if (e instanceof SyntaxError) {
+      console.warn("[api] 返回的不是数据", url, e);
+      throw new Error("返回的不是数据（数据文件还没生成或被页面回退）");
+    }
+    if (e instanceof TypeError) {
+      console.warn("[api] 连不上数据服务", url, e);
+      throw new Error("连不上数据服务");
+    }
+    throw e;
+  } finally {
+    // snapshot 首回（成功或失败都算）放行第二波闸门。
+    if (url === "./console-snapshot.json") {
+      snapshotSettled = true;
+      releaseFirstScreenGate?.();
+    }
+    clearTimeout(timer);
+  }
+};
 let seq = 1000;
 const nextId = (p: string) => `${p}-${++seq}`;
 const ok = (extra: Any = {}) =>
@@ -121,6 +180,8 @@ function buildSnapshot(): Any {
       amountAccount: { generatedAt: "", estimateNote: "", channels: [], totalsByCurrency: {} },
     },
     browserEvents: [],
+    ledgerLive: LEDGER_LIVE_EMPTY,
+    fileIndexLive: FILE_INDEX_LIVE_EMPTY,
   };
 }
 
@@ -215,9 +276,7 @@ export const api: ApiClient = {
   getLiveState: async () => {
     const base = buildSnapshot();
     try {
-      const r = await fetch("/console-snapshot.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./console-snapshot.json");
       if (d && d.schema === "console-snapshot/v2" && d.firstScreen) {
         const fs = d.firstScreen;
         if (fs.sessionsLive) {
@@ -231,12 +290,49 @@ export const api: ApiClient = {
             verdict: fs.costLive.verdict || base.costLive.verdict,
             ledgerRows: typeof fs.costLive.ledgerRows === "number" ? fs.costLive.ledgerRows : base.costLive.ledgerRows };
         }
+        // 人员列表接真会话 (P2/P3): 真名/席位来自 collector bots_map 映射,
+        // 标题不是文件名; unverified 映射「可能卡住」不丢弃; 去重键 sessionId。
+        const sess = Array.isArray(base.sessionsLive.sessions) ? base.sessionsLive.sessions : [];
+        const seenName = new Map<string, number>();
+        base.agents = sess
+          .filter((s: Any) => s.state === "running" || s.state === "unverified" || s.state === "waiting")
+          .map((s: Any, i: number) => {
+            let name = s.displayName || s.seatName || s.agent || `会话${i + 1}`;
+            const n = (seenName.get(name) ?? 0) + 1;
+            seenName.set(name, n);
+            if (n > 1) name = `${name}·${String(s.title || s.sessionId || n).slice(0, 18)}`;
+            return {
+              legion: name,
+              sessionId: s.sessionId || "",
+              seat: 0,
+              fn: s.fn || "其他职能",
+              model: s.model || s.agent || "",
+              effort: "",
+              status: s.state === "running" ? "RUNNING" : s.state === "unverified" ? "UNVERIFIED" : "WAITING",
+              thinking: s.state === "unverified" ? "可能卡住(10-30分钟没动静)" : "",
+              task: s.title || "",
+              updatedAt: s.lastActivityAt || d.generatedAt || now(),
+            };
+          });
+        base.ledgerLive = parseLedgerLive(fs.ledgerLive);
+        base.fileIndexLive = parseFileIndexLive(fs.fileIndexLive);
         const activeWorking = d.working?.activeWorking ?? base.sessionsLive.counts.running ?? 0;
-        const buildMs = typeof d.buildMs === "number" ? d.buildMs.toFixed(1) : "?";
+        const genMs = typeof d.generatedAtMs === "number" ? d.generatedAtMs
+          : Date.parse(d.generatedAt || "");
+        const ageSec = Number.isFinite(genMs) ? Math.max(0, Math.round((Date.now() - genMs) / 1000)) : null;
+        const unverified = base.sessionsLive.counts.unverified ?? d.working?.sessionsUnverified ?? 0;
+        const truncated = base.sessionsLive.counts.truncated ?? d.working?.sessionsTruncated ?? 0;
+        // 四态明标 (P4): 过期 / 真没人 / 有人在干 (+可能卡住/截断); 读不到与形状不对在下面分支
+        const diag = ageSec !== null && ageSec > 120
+          ? `数据已过期 ${Math.floor(ageSec / 60)} 分钟没更新, 下面不是现况(最后 ${activeWorking} 人在干)`
+          : activeWorking > 0
+            ? `正在干活 ${activeWorking} 人${unverified ? ` · ${unverified} 人可能卡住` : ""}${truncated ? ` · 还有 ${truncated} 个会话没显示` : ""}`
+            : `数据新鲜(${ageSec ?? "?"}秒前), 现在真没人在干${unverified ? ` · ${unverified} 人可能卡住` : ""}`;
+        base.dataStatus = { diag, ageSec, tasksNote: "任务链未接通新源: 任务页为空不等于没活" };
         return {
           snapshot: base, source: "workspace",
           readAt: d.generatedAt || now(), feedMtimeMs: d.generatedAtMs ?? null,
-          diag: `正在干活 ${activeWorking}`,
+          diag,
           decisions: state.decisions,
           history: [{ at: d.generatedAt || now(), heartbeat: d.generatedAt || now(),
             total: base.sessionsLive.counts.sessions ?? 0, done: 0, running: activeWorking,
@@ -244,11 +340,26 @@ export const api: ApiClient = {
             latestEvent: "", messageCount: 0 }],
         };
       }
-    } catch { /* 读不到真快照：下面回空状态 */ }
-    return {
-      snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
-      diag: "未连接：暂无实时数据", decisions: state.decisions, history: [],
-    };
+      base.dataStatus = { diag: "数据形状不对: 快照版本不认, 不是没人在干", ageSec: null,
+        tasksNote: "任务链未接通新源" };
+      return {
+        snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
+        diag: base.dataStatus.diag, decisions: state.decisions, history: [],
+      };
+    } catch (e) {
+      // 文案按错误分(刑部审开箱条件2): 404=还没接数据(开箱空状态);
+      // 5xx/超时/网络失败=数据服务真没回应, 不许也说"不是坏了"。
+      const msg = e instanceof Error ? e.message : "读取失败";
+      const diag = msg === "HTTP 404"
+        ? `还没接上数据(${msg}): 开箱空状态, 不是坏了, 也不是没人在干; 仓库根跑 npm run doctor 看怎么接`
+        : `数据服务没回应/报错(${msg}): 可能没起或坏了, 也不是没人在干; 仓库根跑 npm run doctor 查`;
+      base.dataStatus = { diag,
+        ageSec: null, tasksNote: "任务链未接通新源" };
+      return {
+        snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
+        diag: base.dataStatus.diag, decisions: state.decisions, history: [],
+      };
+    }
   },
   waitLiveEvents: (_a: Any = {}) => Promise.resolve({
     ok: false, latestSeq: 0, events: [], resync: false,
@@ -256,9 +367,7 @@ export const api: ApiClient = {
   }),
   getRealtimeSearch: async () => {
     try {
-      const r = await fetch("/realtime-search-live.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./realtime-search-live.json");
       if (!d || d.schema !== "console-realtime-search/v1") throw new Error("数据形状不对");
       return { ...d, wired: true };
     } catch (e) {
@@ -267,9 +376,7 @@ export const api: ApiClient = {
   },
   getSansheng: async () => {
     try {
-      const r = await fetch("/sansheng-live.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./sansheng-live.json");
       if (!d || d.schema !== "console-sansheng/v1") throw new Error("数据形状不对");
       return { ...d, wired: true };
     } catch (e) {
@@ -278,9 +385,7 @@ export const api: ApiClient = {
   },
   getChannelLedger: async (): Promise<ChannelLedger> => {
     try {
-      const r = await fetch("/bot-quota-live.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./bot-quota-live.json");
       if (!d || d.schema !== "bot-quota/v2") throw new Error("数据形状不对（旧版无 channels 节）");
       return {
         wired: true,
@@ -305,9 +410,7 @@ export const api: ApiClient = {
   },
   getDashboard: async () => {
     try {
-      const r = await fetch("/dashboard-live.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./dashboard-live.json");
       if (!d || d.schema !== "console-dashboard/v1") throw new Error("数据形状不对");
       return { ...d, wired: true };
     } catch (e) {
@@ -482,9 +585,7 @@ export const api: ApiClient = {
   getMemberDiscovery: () => Promise.resolve({ members: [], dailyLimit: 20, chainLimit: 5 }),
   getAwards: async () => {
     try {
-      const r = await fetch("/score-ledger.json", { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const d = await fetchJson("./score-ledger.json");
       if (!d || d.schema !== "console-score-ledger/v1") throw new Error("数据形状不对");
       const auto = (d.entries || []).map((e: Any) => ({
         id: `auto-${e.id}`, botKey: String(e.who || ""), botCn: String(e.who || ""),
