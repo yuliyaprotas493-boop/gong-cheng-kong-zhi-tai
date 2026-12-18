@@ -46,7 +46,7 @@ def coverage(root, runtime, registry, index, now=time.time):
             mapped = any(index[b["sourceId"]].get("quotaProvider") for b in routes)
             for b in routes:
                 source = index[b["sourceId"]]
-                if mapped and not source.get("quotaProvider"):
+                if mapped and not source.get("quotaProvider") and source["funding"] != "free":
                     continue
                 if "text" not in source["models"].get(b["model"], {}).get("capabilities", []):
                     continue

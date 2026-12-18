@@ -159,3 +159,47 @@ class SubscriptionGoal(unittest.TestCase):
             tt.run_task(self.db,self.root,tid,seat="bing.1",action="research",effort="min",
                         expected_revision=task["revision"],allow_subscription=False,factory=self.factory2)
         self.assertEqual(self.sent(),["planner"])
+
+
+class MixedFallback(unittest.TestCase):
+    setUp = fixture.GoalPlannerTests.setUp
+
+    def test_mapped_quota_failure_falls_back_to_unmapped_free(self):
+        sources = [mapped("sub", "mcode", "s-pool", "model-s", "minimax"),
+                   policy("free", "gemini", "f-pool", "free-model")]
+        rev = cfg.snapshot(self.root,mr)[3]
+        for seat in ("muse.1","bing.1","li_ritual.1"):
+            rev = cfg.change(self.root,mr,rev,seat=seat,bindings=[],emergency_revoke=True)
+        rev = cfg.change(self.root,mr,rev,sources={"version":1,"sources":sources})
+        routes = [binding("sub","mcode","model-s"),binding("free","gemini","free-model")]
+        cfg.change(self.root,mr,rev,seat="bing.1",bindings=routes)
+        _, registry, index, _ = cfg.snapshot(self.root,mr)
+        self.assertIsNone(mr.goal_quota_wait(self.root,index,routes,True))
+        sent=[]
+        def factory(source, cwd):
+            sent.append(source["id"])
+            return Fake(source)
+        result=mr.run_bound(self.root,index,routes,"mixed-free","task",seat="bing.1",
+                            action="research",allow_subscription=True,factory=factory)
+        self.assertEqual(result["state"],"completed")
+        self.assertEqual(sent,["free"])
+        self.assertEqual(result["attempts"][-1]["sourceId"],"free")
+
+    def test_mixed_routes_never_retry_after_prompt_uncertainty(self):
+        sources = [mapped("primary", "mcode", "s-pool", "model-s", "minimax", "free"),
+                   policy("backup", "gemini", "f-pool", "free-model")]
+        index = mr.source_index({"version":1,"sources":sources})
+        routes = [binding("primary","mcode","model-s"),binding("backup","gemini","free-model")]
+        mr.atomic_json(self.root/"quota-live.json", {"fetched_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "providers":[{"id":"minimax","models":[{"id":"model-s","remainingPercent":80}]}]})
+        # Bypass quota reader only to isolate the post-send crash fence.
+        from unittest.mock import patch
+        sent=[]
+        def factory(source,cwd):
+            sent.append(source["id"])
+            return Fake(source, {"raise_after_prompt":True})
+        with patch.object(mr.qe,"route_evidence",return_value={"status":"quota_ok"}):
+            result=mr.run_bound(self.root,index,routes,"mixed-uncertain","task",seat="bing.1",
+                                action="research",factory=factory)
+        self.assertEqual(result["state"],"needs_review")
+        self.assertEqual(sent,["primary"])

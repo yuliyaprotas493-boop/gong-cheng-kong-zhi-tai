@@ -369,8 +369,10 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
     mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
     if not eligible:
         return "no_authorized_route"
+    if any(not index[b["sourceId"]].get("quotaProvider") and index[b["sourceId"]]["funding"] == "free" for b in eligible):
+        return None  # a free candidate can still be tried without a quota API
     if not mapped:
-        return None  # legacy unassociated free routes keep their old behavior
+        return None
     quota = qe.read_json(Path(root) / "quota-live.json")
     if all(qe.route_evidence(quota, index[b["sourceId"]]["quotaProvider"], b["model"])["status"] != "quota_ok"
            for b in mapped):
@@ -493,7 +495,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 source = index.get(binding["sourceId"])
                 if not source or source["platform"] != binding["platform"]:
                     continue
-                if quota_gated and not source.get("quotaProvider"):
+                if quota_gated and not source.get("quotaProvider") and source["funding"] != "free":
                     rec["waitingReason"] = "quota_unmapped"
                     continue
                 policy = source["models"].get(binding["model"])
