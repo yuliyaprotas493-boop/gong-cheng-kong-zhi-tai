@@ -11,6 +11,7 @@
 //      米黄白克制配色；所有可点区域触控区 ≥ 44px；按 390 宽手机屏设计，横向不溢出（页签区横向滚动）。
 //   3. 没有结果时给一句人话「没找到，换个词试试」，不做空白页。
 import { useMemo, useState, type ReactNode } from "react";
+import { bucketOf, dayDiff, parseTime } from "./recordDateBuckets.mjs";
 
 export type RecordItem = {
   id: string;
@@ -88,40 +89,6 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-/** 宽松解析时间：ISO / "YYYY-MM-DD HH:mm" / "YYYY-MM-DD" / 时间戳字符串，认不出就返回 null。 */
-function parseTime(value: string): Date | null {
-  const raw = (value ?? "").trim();
-  if (!raw) return null;
-  if (/^\d{10}$/.test(raw)) return new Date(Number(raw) * 1000);
-  if (/^\d{13}$/.test(raw)) return new Date(Number(raw));
-  const hm = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/);
-  if (hm) {
-    return new Date(Number(hm[1]), Number(hm[2]) - 1, Number(hm[3]), Number(hm[4]), Number(hm[5]));
-  }
-  const dm = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (dm) return new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), 0, 0);
-  const parsed = Date.parse(raw);
-  return Number.isNaN(parsed) ? null : new Date(parsed);
-}
-
-function dayDiff(value: string, now: Date): number | null {
-  const d = parseTime(value);
-  if (!d) return null;
-  const a = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const b = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.round((a - b) / 86400000);
-}
-
-/** 今天 / 昨天 / 近7天 / 更早 四档；解析不出时间的算「更早」，保证四档能分完所有记录。 */
-function bucketOf(value: string, now: Date): DateBucket {
-  const diff = dayDiff(value, now);
-  if (diff === null) return "earlier";
-  if (diff <= 0) return "today";
-  if (diff === 1) return "yesterday";
-  if (diff <= 6) return "week";
-  return "earlier";
-}
-
 /** 人话时间：今天给时分，昨天给「昨天」，往年给「12月3日 / 2025年12月3日」。 */
 function humanTime(value: string, now: Date): string {
   const d = parseTime(value);
@@ -181,7 +148,10 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
 
   const bucketCounts = useMemo(() => {
     const counts: Record<DateBucket, number> = { today: 0, yesterday: 0, week: 0, earlier: 0 };
-    for (const it of items) counts[bucketOf(it.time, now)] += 1;
+    for (const it of items) {
+      const bucket = bucketOf(it.time, now);
+      if (bucket !== null) counts[bucket] += 1;
+    }
     return counts;
   }, [items, now]);
 
@@ -391,6 +361,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
             <h2 className="text-[13px] font-semibold text-[var(--dim)]">日期</h2>
           </div>
           <div className="mt-1">
+            <p className="mb-1 text-[12px] text-[var(--faint)]">日期档按今天及过去日期分组；晚于今天的日期不会计入这四档。</p>
             {DATE_BUCKETS.map((b) => (
               <button key={b.key} type="button" onClick={() => pickFilter({ type: "date", bucket: b.key })}
                 className="flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
