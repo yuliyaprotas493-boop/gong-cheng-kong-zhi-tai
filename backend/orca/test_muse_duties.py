@@ -35,3 +35,18 @@ class DutiesTests(unittest.TestCase):
         self.assertEqual({t["owner"] for t in tasks if t["state"] == "completed"},
                          {"hu.1", "li_personnel.1", "shangshu.1"})
         self.assertEqual(self.cycle("space", subscription=True)["state"], "authorization_changed")
+
+    def test_full_space(self):
+        import muse_space as space
+        env = self.env
+        self.assertEqual(space.bootstrap(env.db, env.root)["state"], "missing_routes")
+        self.assertEqual(space.bootstrap(env.db, env.root, seed=True)["state"], "configured")
+        self.assertEqual(len(list((env.root / "bot-workspaces").iterdir())), 14)
+        for _ in range(55):
+            result = space.advance(env.db, env.root, fetch=self.fetch,
+                                   tick=partial(review.gr.tick, factory=env.factory))
+            if not result["actions"]:
+                break
+        self.assertEqual(result["phase"], "waiting_user_acceptance", result["steps"])
+        self.assertEqual(len(result["steps"]), 13)
+        self.fetch.assert_called_once()

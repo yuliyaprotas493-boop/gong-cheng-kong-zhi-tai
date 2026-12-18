@@ -630,7 +630,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             raise ValueError("stale proposal")
         return mobile.wake.activate_plan(path,body["request"],body["digest"],auto_review=False)
     if action == "resources":
+        import muse_space
         status = resource_config.status(data, mr)
+        status["supervisor"] = muse_space.overview(db, data)
         for seat in status["seats"]:
             seat["workspace"] = (data / "bot-workspaces" / seat["id"]).is_dir()
         return status
