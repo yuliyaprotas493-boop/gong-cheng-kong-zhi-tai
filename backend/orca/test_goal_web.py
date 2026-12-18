@@ -290,6 +290,37 @@ class Plans(unittest.TestCase):
         self.assertNotIn(unselected_soul.decode(),json.dumps(context))
         self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
 
+    def test_mobile_goal_api_omission_does_not_inherit_policy_memory_defaults(self):
+        import seat_files
+        config=self.root/"goals.json"
+        cfg=dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])
+        config.write_text(json.dumps(cfg))
+        authorization=dict(self.envelope)
+        original=authorization.pop("originalInput")
+        memory=b"policy memory must not be silently injected into mobile goals"
+        digest=hashlib.sha256(memory).hexdigest()
+        snapshot=seat_files.memory_path(cfg,"work","bing.1",digest)
+        snapshot.write_bytes(memory)
+        snapshot.chmod(0o600)
+        policy=config.with_name("intake.json")
+        policy.write_text(json.dumps(dict(source="mobile",config=str(config.resolve()),channel="work",
+            authorization=authorization,memories={"bing.1":digest})))
+
+        process=web.goal_intake.process
+        def fake_process(path,command,text,**kwargs):
+            return process(path,command,text,factory=self.factory,**kwargs)
+        with patch.object(web.goal_intake,"process",side_effect=fake_process):
+            proposal=web.dispatch(config,policy,{"action":"plan","text":original})
+            enrolled=web.dispatch(config,policy,{"action":"activate","text":original,
+                "digest":proposal["digest"]})
+        store=web.mobile.ChannelTasks(self.db)
+        ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
+        context=json.loads(store.text_input(ids["a"]))["goal"].get("contextFiles",{})
+        self.assertNotIn("bing.1/MEMORY.md",context)
+        self.assertNotIn(memory.decode(),json.dumps(store.export_console()))
+        with self.assertRaises(ValueError):
+            web.dispatch(config,policy,{"action":"plan","text":original,"memories":None})
+
     def test_editable_memory_is_scoped_and_requires_explicit_selection(self):
         config=self.root/"goals.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

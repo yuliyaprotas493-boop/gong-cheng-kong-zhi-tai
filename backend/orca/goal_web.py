@@ -603,7 +603,10 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         if p["config"] != str(path) or p["source"] != "mobile":
             raise ValueError
         command = "plan" if action == "plan" else "activate " + body["digest"]
-        result = goal_intake.process(policy, command, body["text"], memories=body.get("memories"),
+        memories = body.get("memories", {})
+        if not isinstance(memories, dict):
+            raise ValueError("invalid mobile memory selection")
+        result = goal_intake.process(policy, command, body["text"], memories=memories,
                                      souls=body.get("souls"))
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
