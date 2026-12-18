@@ -171,7 +171,7 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
         store = ChannelTasks(db)
         task = store.get_task(task_id)
         author = task.get("textExecution", {}).get("seat")
-        if not any(mr.org.permits(reviewer, a, author_seat=author) for a in ("review", "verify")):
+        if not mr.org.permits(reviewer, "review", author_seat=author):
             raise BlockedError("reviewer is not an independent review seat")
         read_output(root, task)
         if authorization_guard is not None and authorization_guard() is not True:

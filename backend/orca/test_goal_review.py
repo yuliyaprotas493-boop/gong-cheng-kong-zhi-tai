@@ -289,13 +289,12 @@ class GoalReviewTests(unittest.TestCase):
         self.assertEqual(len(self.prompts()),1)
         self.assertNotIn("autoReview",self.task()["textExecution"])
 
-    def test_independent_reviewer_seat_fallback(self):
+    def test_missing_menxia_does_not_delegate_to_other_department(self):
         self.tick()
         rev = cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat="menxia.1",bindings=[], emergency_revoke=True)
         cfg.change(self.root,mr,rev,seat="xing.1",bindings=[binding("gem","gemini","gem-model")])
-        self.tick()
-        self.assertEqual(self.task()["textExecution"]["review"]["reviewer"],"xing.1")
-        self.assertEqual([s for s,_ in self.prompts()],["oc","gem"])
+        self.assertEqual(self.auto(),{"state":"review_unconfigured","attempted":False})
+        self.assertEqual([s for s,_ in self.prompts()],["oc"])
 
     def test_review_resource_fallback_and_backoff(self):
         self.tick()

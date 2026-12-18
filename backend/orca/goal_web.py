@@ -98,8 +98,7 @@ def review_receipt_view(execution):
 def review_candidates(author_seat):
     return [{"id": sid, "label": mr.org.SEATS[sid][0]}
             for sid in mr.org.SEATS
-            if mr.org.permits(sid, "review", author_seat=author_seat)
-            or mr.org.permits(sid, "verify", author_seat=author_seat)]
+            if mr.org.permits(sid, "review", author_seat=author_seat)]
 
 
 def load_github_issue_policy(path, config_path):
@@ -491,6 +490,28 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                                       for seat in mr.org.SEATS},
                           selectedMemories=p.get("memories", {}), selectedSouls=p.get("souls", {}))
         return dict(goals=goals, intake=intake)
+    if action == "route_probe":
+        import seat_selection
+        return seat_selection.probe(data, body["seat"], body["index"],
+                                    expected_revision=body["revision"], allow_subscription=body.get("subscription") is True)
+    if action == "route_assess":
+        import seat_selection
+        _, registry, _, revision = resource_config.snapshot(data,mr)
+        if revision != body["revision"]:
+            raise ValueError("resource snapshot changed")
+        binding=registry["seats"][body["seat"]]["bindings"][body["index"]]
+        seat_selection.assess(data,body["seat"],binding,body["invocation"],
+                              body["quality"],body["cost"])
+        return {"saved":True}
+    if action in ("route_recommend", "route_order"):
+        import seat_selection
+        proposal = seat_selection.recommend(data, body["seat"], body["minimum"])
+        if action == "route_order":
+            if proposal["revision"] != body["revision"]:
+                raise ValueError("resource snapshot changed")
+            seat_selection.apply(data, body["seat"], body["minimum"], body["revision"])
+            return {"saved":True}
+        return proposal
     if action in ("capacity", "promote", "workspace"):
         _, registry, _, revision = resource_config.snapshot(data, mr)
         if revision != body["revision"]:

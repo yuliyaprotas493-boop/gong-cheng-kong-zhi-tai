@@ -233,6 +233,19 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(run("resources")["agentPool"]["maxConcurrent"],3)
 
 
+    def test_route_recommendation_and_version_fence(self):
+        import seat_selection
+        with patch.object(seat_selection,"probe",return_value={"state":"completed","invocation":"probe"}):
+            outcome=web.dispatch(self.file,None,{"action":"route_probe","seat":"bing.1","index":0,"revision":"example"})
+            self.assertEqual(outcome["state"],"completed")
+        proposal=web.dispatch(self.file,None,{"action":"route_recommend","seat":"bing.1","minimum":70})
+        self.assertTrue(proposal["candidates"])
+        self.assertFalse(any(c["eligible"] for c in proposal["candidates"]))
+        with self.assertRaises(ValueError):
+            web.dispatch(self.file,None,{"action":"route_order","seat":"bing.1","minimum":70,"revision":proposal["revision"]})
+
+
+
 class Plans(unittest.TestCase):
     setUp=planner.GoalPlannerTests.setUp
     factory=planner.GoalPlannerTests.factory
@@ -1356,7 +1369,7 @@ class ManualReviewControls(unittest.TestCase):
         self.assertEqual(artifact["goalId"], self.id)
         self.assertEqual(artifact["output"], "reply")
         self.assertEqual(artifact["digest"], task["textExecution"]["outputDigest"])
-        self.assertEqual({row["id"] for row in artifact["reviewers"]}, {"menxia.1", "xing.1"})
+        self.assertEqual({row["id"] for row in artifact["reviewers"]}, {"menxia.1"})
         for bad in (dict(request, digest="0" * 64), dict(request, revision=task["revision"] + 1),
                     dict(request, step="b"), dict(request, unexpected=True)):
             with self.assertRaises(ValueError):
@@ -1385,12 +1398,12 @@ class ManualReviewControls(unittest.TestCase):
         base = {"action": "review_step", "id": self.id, "step": "a",
                 "revision": task["revision"], "digest": task["textExecution"]["outputDigest"],
                 "decision": "reject", "evidence": "缺少要求中的来源依据。"}
-        for bad in (dict(base, reviewer="bing.1"), dict(base, reviewer="menxia.1", decision="conditional"),
+        for bad in (dict(base, reviewer="bing.1"), dict(base, reviewer="xing.1"), dict(base, reviewer="menxia.1", decision="conditional"),
                     dict(base, reviewer="menxia.1", evidence="界" * 6000),
                     dict(base, reviewer=["menxia.1"])):
             with self.assertRaises(ValueError):
                 web.dispatch(config, None, bad)
-        request = dict(base, reviewer="xing.1")
+        request = dict(base, reviewer="menxia.1")
         self.assertEqual(web.dispatch(config, None, request)["state"], "review_rejected")
         self.assertEqual(self.task()["state"], "paused")
 

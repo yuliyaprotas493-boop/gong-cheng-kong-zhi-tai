@@ -26,9 +26,13 @@ def evidence(root, seat, binding, source):
     return Path(root) / "bot-health" / seat / (key + ".json")
 
 
-def observe(runtime, root, seat, binding, source, ok):
+def observe(runtime, root, seat, binding, source, ok, *, action=None, invocation=None):
     path = evidence(root, seat, binding, source)
     runtime.atomic_json(path, {"at": time.time(), "completed": ok})
+    if action and invocation and runtime.identifier(invocation):
+        suffix = hashlib.sha256(json.dumps([action,binding,source],sort_keys=True).encode()).hexdigest()
+        runtime.atomic_json(Path(root) / "bot-duty" / seat / (suffix + ".json"),
+                            {"at":time.time(),"completed":ok,"action":action,"invocation":invocation})
 
 
 def coverage(root, runtime, registry, index, now=time.time):
@@ -42,7 +46,7 @@ def coverage(root, runtime, registry, index, now=time.time):
             mapped = any(index[b["sourceId"]].get("quotaProvider") for b in routes)
             for b in routes:
                 source = index[b["sourceId"]]
-                if mapped and not source.get("quotaProvider"):
+                if mapped and not source.get("quotaProvider") and source["funding"] != "free":
                     continue
                 if "text" not in source["models"].get(b["model"], {}).get("capabilities", []):
                     continue
@@ -158,3 +162,43 @@ def checkout(root, runtime, seat, repo, base):
                 raise ValueError("base changed")
             tree.rename(target)
     return target
+
+
+def duty_status(root, runtime, registry, index, now=time.time):
+    """Role-specific evidence; configured routes and recent work are distinct."""
+    result = []
+    for seat, required in (("prince.1",("communicate","triage")),
+                           ("shangshu.1",("dispatch","patrol")),
+                           ("menxia.1",("review","reject"))):
+        routes = registry["seats"][seat]["bindings"]
+        duties = []
+        for action in required:
+            latest = None
+            for binding in routes:
+                source = index.get(binding["sourceId"])
+                if not source:
+                    continue
+                suffix = hashlib.sha256(json.dumps([action,binding,source],sort_keys=True).encode()).hexdigest()
+                try:
+                    item = json.loads((Path(root)/"bot-duty"/seat/(suffix+".json")).read_text())
+                    if item["action"] != action or item["completed"] is not True or not runtime.identifier(item["invocation"]):
+                        continue
+                    receipt = json.loads((Path(root)/"resource-receipts"/(item["invocation"]+".json")).read_text())
+                    attempts = receipt["attempts"]
+                    actual = attempts[-1]
+                    if (receipt["state"] != "completed" or receipt["seat"] != seat or receipt.get("action") != action
+                            or receipt.get("temporary") or receipt.get("departmentWorker")
+                            or actual["sourceId"] != binding["sourceId"] or actual["model"] != binding["model"]):
+                        continue
+                    age = now()-item["at"]
+                    if not 0 <= age <= 900:
+                        continue
+                    candidate = {"action":action,"state":"recent_receipt","platform":actual["platform"],
+                                 "model":actual["model"],"at":item["at"]}
+                    if latest is None or candidate["at"] > latest["at"]:
+                        latest = candidate
+                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                    continue
+            duties.append(latest or {"action":action,"state":"unverified"})
+        result.append({"seat":seat,"configured":bool(routes),"duties":duties})
+    return result
