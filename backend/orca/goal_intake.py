@@ -94,11 +94,6 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
             policy["memories"] = memories
         if souls is not None:
             policy["souls"] = souls
-    if source == "mobile" and memories is None:
-        # MEMORY snapshots, like SOUL snapshots, require an explicit per-goal
-        # selection; intake policy defaults must not be inherited silently.
-        policy = dict(policy)
-        policy["memories"] = {}
     if source == "mobile" and souls is None:
         # SOUL snapshots are never inherited from intake policy; each plan must
         # carry the explicit UI selection for this goal.

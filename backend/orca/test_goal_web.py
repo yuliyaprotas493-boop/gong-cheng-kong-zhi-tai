@@ -290,39 +290,6 @@ class Plans(unittest.TestCase):
         self.assertNotIn(unselected_soul.decode(),json.dumps(context))
         self.assertNotIn(selected.decode(),json.dumps(store.export_console()))
 
-    def test_mobile_memory_policy_default_is_not_inherited_by_plan_or_activate(self):
-        import seat_files
-        config=self.root/"goals.json"
-        cfg=dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])
-        config.write_text(json.dumps(cfg))
-        authorization=dict(self.envelope)
-        original=authorization.pop("originalInput")
-        memory=b"policy default is only a candidate"
-        sha=hashlib.sha256(memory).hexdigest()
-        snapshot=seat_files.memory_path(cfg,"work","bing.1",sha)
-        snapshot.write_bytes(memory)
-        snapshot.chmod(0o600)
-        policy=config.with_name("intake.json")
-        policy.write_text(json.dumps(dict(source="mobile",config=str(config),channel="work",
-            authorization=authorization,memories={"bing.1":sha})))
-
-        process=web.goal_intake.process
-        def fake_process(path,command,text,**kwargs):
-            return process(path,command,text,factory=self.factory,**kwargs)
-        with patch.object(web.goal_intake,"process",side_effect=fake_process):
-            omitted=web.dispatch(config,policy,{"action":"plan","text":original})
-            self.assertNotIn(memory.decode(),json.dumps(self.clients[0].calls))
-            empty=web.dispatch(config,policy,{"action":"plan","text":original,"memories":{}})
-            self.assertEqual(empty,omitted)
-            enrolled=web.dispatch(config,policy,{"action":"activate","text":original,
-                "digest":omitted["digest"],"memories":{}})
-        self.assertEqual(enrolled["state"],"enrolled")
-        store=web.mobile.ChannelTasks(self.db)
-        ids=store.get_task(enrolled["goalId"])["goalContract"]["stepIds"]
-        context=json.loads(store.text_input(ids["a"]))["goal"].get("contextFiles",{})
-        self.assertNotIn("bing.1/MEMORY.md",context)
-        self.assertNotIn(memory.decode(),json.dumps(store.export_console()))
-
     def test_editable_memory_is_scoped_and_requires_explicit_selection(self):
         config=self.root/"goals.json"
         config.write_text(json.dumps(dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])))

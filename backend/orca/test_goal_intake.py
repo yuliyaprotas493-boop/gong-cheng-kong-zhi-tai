@@ -60,7 +60,7 @@ class Intake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 intake.request(policy,"schedule","job",t)
 
-    def test_explicit_seat_memory_is_pinned_to_next_plan(self):
+    def test_seat_memory_pinned_to_next_plan(self):
         import seat_files
         config = self.root / "enroll.json"
         cfg = dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])
@@ -75,9 +75,8 @@ class Intake(unittest.TestCase):
                       authorization=self.envelope, memories={"bing.1":sha})
         source = self.root / "request.json"
         source.write_text(json.dumps(policy))
-        selected = {"bing.1":sha}
         def request(cmd):
-            return intake.process(source,cmd,original,factory=self.factory,memories=selected)
+            return intake.process(source,cmd,original,factory=self.factory)
         proposal = request("plan")
         self.assertNotIn(memory.decode(), json.dumps([proposal, self.clients[0].calls]))
         self.assertEqual(proposal["contextDigests"],{"bing.1/MEMORY.md":sha})
@@ -91,34 +90,6 @@ class Intake(unittest.TestCase):
         ids = store.get_task(goal)["goalContract"]["stepIds"]
         self.assertEqual(json.loads(store.text_input(ids["a"]))["goal"]["contextFiles"]["bing.1/MEMORY.md"],memory.decode())
         self.assertNotIn(memory.decode(), json.dumps(store.export_console()))
-
-    def test_mobile_memory_policy_default_requires_per_goal_selection(self):
-        import seat_files
-        config = self.root / "enroll.json"
-        cfg = dict(version=1,db=str(self.db),dataDir=str(self.root),goals=[])
-        config.write_text(json.dumps(cfg))
-        original = self.envelope.pop("originalInput")
-        memory = b"policy default must not be inherited"
-        sha = hashlib.sha256(memory).hexdigest()
-        path = seat_files.memory_path(cfg,"work","bing.1",sha)
-        path.write_bytes(memory)
-        path.chmod(0o600)
-        policy = dict(source="mobile",config=str(config),channel="work",
-                      authorization=self.envelope,memories={"bing.1":sha})
-        source = self.root / "request.json"
-        source.write_text(json.dumps(policy))
-        def request(cmd, memories=None):
-            return intake.process(source,cmd,original,factory=self.factory,memories=memories)
-
-        omitted = request("plan")
-        self.assertEqual(omitted["contextDigests"],{})
-        self.assertEqual(request("plan",{}),omitted)
-        goal = request("activate " + omitted["proposalDigest"],{})["goalId"]
-        store = intake.ChannelTasks(self.db)
-        ids = store.get_task(goal)["goalContract"]["stepIds"]
-        context = json.loads(store.text_input(ids["a"]))["goal"].get("contextFiles",{})
-        self.assertNotIn("bing.1/MEMORY.md",context)
-        self.assertNotIn(memory.decode(),json.dumps(store.export_console()))
 
     def test_mobile_file_cannot_change_target_or_replay_different_body(self):
         config = self.root / "enrollment.json"
