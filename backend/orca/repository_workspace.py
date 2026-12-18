@@ -678,6 +678,8 @@ def _complete_workspace(container, record, source, *, inventory=None):
         _assert_same_source(source, latest)
         _git(source["root"], "clone", "--no-hardlinks", "--no-checkout", "--single-branch", "--no-tags",
              "--branch", source["sourceBranch"], "--", str(source["root"]), str(workspace), timeout=120)
+        _git(workspace, "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/remotes/origin/" + source["sourceBranch"])
     branch, refs = _validate_workspace_git(workspace, record, source)
     missing = _missing_tracked_paths(workspace, record)
     _require_workspace_capacity(workspace.parent, source, inventory, missing=missing,
