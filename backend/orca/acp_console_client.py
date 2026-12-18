@@ -6,13 +6,173 @@
 内才生效, 名单外/超时一律 reject_once (不授权). 归档 done/ 留证据.
 用法: acp_console_client.py "<prompt>" [--cwd DIR] [--hold 120]
 输出 JSON: ok/stage/sessionId/streamedText/permissionCards/stopReason."""
-import argparse, hashlib, json, os, queue, subprocess, sys, threading, time
+import argparse, hashlib, json, os, queue, secrets, stat, subprocess, sys, threading, time
+from contextlib import contextmanager
 from pathlib import Path
 
 HOME = Path.home()
 INBOX = Path(os.environ.get("CONSOLE_HOOK_INBOX", Path(os.environ.get("CONSOLE_DATA_DIR", Path(__file__).resolve().parent.parent / "data")) / "hook-inbox"))
 AUTHORIZED = {"用户", "小总", "chief", "频道负责人"}
 FREE_MODEL = os.environ.get("OPENCODE_FREE_MODEL", "opencode/example-free-model")
+MAX_INBOX_RECORD_BYTES = 64 * 1024
+
+def _open_dir_flags():
+    if not getattr(os, "O_DIRECTORY", 0) or not getattr(os, "O_NOFOLLOW", 0):
+        raise OSError("safe hook-inbox access requires O_DIRECTORY and O_NOFOLLOW")
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def _open_private_path(path):
+    """Open a directory path component-by-component without following symlinks."""
+    path = Path(os.path.abspath(os.fspath(path)))
+    parts = path.parts
+    if not path.is_absolute() or len(parts) < 2:
+        raise ValueError("hook-inbox must be a non-root directory")
+    flags = _open_dir_flags()
+    fd = os.open(os.sep, flags)
+    try:
+        for index, part in enumerate(parts[1:]):
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                child = os.open(part, flags, dir_fd=fd)
+            try:
+                info = os.fstat(child)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ValueError("hook-inbox path component is not a directory")
+                if index == len(parts[1:]) - 1:
+                    if info.st_uid != os.geteuid():
+                        raise ValueError("hook-inbox must be owned by the current user")
+                    os.fchmod(child, 0o700)
+            except Exception:
+                os.close(child)
+                raise
+            os.close(fd)
+            fd = child
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+def _open_private_child(parent_fd, name):
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    fd = os.open(name, _open_dir_flags(), dir_fd=parent_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("hook-inbox state directory must be owned by the current user")
+        os.fchmod(fd, 0o700)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+@contextmanager
+def _private_inbox_dirs():
+    """Keep shared hook records private; this is local file safety, not identity auth."""
+    root_fd = _open_private_path(INBOX)
+    dirs = {}
+    try:
+        for name in ("pending", "decisions", "done"):
+            dirs[name] = _open_private_child(root_fd, name)
+        yield dirs
+    finally:
+        for fd in dirs.values():
+            os.close(fd)
+        os.close(root_fd)
+
+def _atomic_json_at(dir_fd, name, value):
+    if not name or "/" in name or name in (".", ".."):
+        raise ValueError("invalid hook-inbox record name")
+    raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    if len(raw) > MAX_INBOX_RECORD_BYTES:
+        raise ValueError("hook-inbox record exceeds size limit")
+    temp = f".{name}.{secrets.token_hex(12)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(temp, flags, 0o600, dir_fd=dir_fd)
+    try:
+        os.fchmod(fd, 0o600)
+        view = memoryview(raw)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write to hook-inbox record")
+            view = view[written:]
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        os.unlink(temp, dir_fd=dir_fd)
+        raise
+    os.close(fd)
+    try:
+        os.replace(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.fsync(dir_fd)
+    except Exception:
+        try:
+            os.unlink(temp, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+def _read_json_at(dir_fd, name):
+    if not name or "/" in name or name in (".", ".."):
+        raise ValueError("invalid hook-inbox record name")
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if not nonblock:
+        raise OSError("safe hook-inbox reads require O_NONBLOCK")
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | nonblock, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_size > MAX_INBOX_RECORD_BYTES):
+            raise ValueError("unsafe hook-inbox decision record")
+        os.fchmod(fd, 0o600)
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, min(8192, MAX_INBOX_RECORD_BYTES + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > MAX_INBOX_RECORD_BYTES:
+                raise ValueError("hook-inbox decision exceeds size limit")
+        value = json.loads(b"".join(chunks).decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("hook-inbox decision must be a JSON object")
+        return value
+    finally:
+        os.close(fd)
+
+def _unlink_at(dir_fd, name):
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+        os.fsync(dir_fd)
+    except FileNotFoundError:
+        pass
+
+def _permission_selection(decision, opts, storage_ready):
+    decision = decision if isinstance(decision, dict) else None
+    approver = (decision or {}).get("approver", "")
+    authorized = bool(storage_ready and isinstance(approver, str)
+                       and approver in AUTHORIZED)
+    kind = (decision or {}).get("kind")
+    if not isinstance(opts, list) or len(opts) > 128:
+        opts = []
+    opts = [option for option in opts
+            if isinstance(option, dict) and isinstance(option.get("kind"), str)
+            and isinstance(option.get("optionId"), str)
+            and 0 < len(option["optionId"]) <= 1024]
+    want = "allow_once" if (authorized and kind == "allow") else \
+           "allow_always" if (authorized and kind == "always") else "reject_once"
+    opt = next((o for o in opts if o.get("kind") == want), None) or \
+          next((o for o in opts if o.get("kind") == "reject_once"), None)
+    outcome = {"outcome": "selected", "optionId": opt["optionId"]} if opt \
+        else {"outcome": "cancelled"}
+    return {"approver": approver, "authorized": authorized, "kind": kind,
+            "option": opt, "outcome": outcome}
 
 def find_opencode():
     cand = HOME / ".opencode/bin/opencode"
@@ -46,35 +206,52 @@ class AcpConsole:
                 "expiresAtMs": now + self.hold * 1000, "answerable": True,
                 "answerHow": f"写 decisions/{rid}.json 即回写 (approver 须在授权名单)",
                 "evidence": "live ACP session/request_permission"}
-        (INBOX / "pending").mkdir(parents=True, exist_ok=True)
-        (INBOX / "pending" / f"{rid}.json").write_text(json.dumps(card, ensure_ascii=False))
-        dec_file = INBOX / "decisions" / f"{rid}.json"
-        decision, deadline = None, time.time() + self.hold
-        while time.time() < deadline:
-            if dec_file.exists():
-                try: decision = json.loads(dec_file.read_text())
-                except Exception: decision = None
-                break
-            time.sleep(0.25)
-        approver = (decision or {}).get("approver", "")
-        authorized = approver in AUTHORIZED
-        kind = (decision or {}).get("kind")
-        want = "allow_once" if (authorized and kind == "allow") else \
-               "allow_always" if (authorized and kind == "always") else "reject_once"
-        opt = next((o for o in opts if o.get("kind") == want), None) or \
-              next((o for o in opts if o.get("kind") == "reject_once"), None)
-        outcome = {"outcome": "selected", "optionId": opt["optionId"]} if opt \
-            else {"outcome": "cancelled"}
-        (INBOX / "done").mkdir(parents=True, exist_ok=True)
-        (INBOX / "done" / f"{rid}.json").write_text(json.dumps(
-            {**card, "decision": decision, "authorized": authorized,
-             "appliedOptionKind": opt.get("kind") if opt else None,
-             "settledAtMs": int(time.time() * 1000)}, ensure_ascii=False))
-        (INBOX / "pending" / f"{rid}.json").unlink(missing_ok=True)
-        self.cards.append({"id": rid, "tool": tool, "decision": kind,
-                           "approver": approver, "authorized": authorized,
-                           "applied": opt.get("kind") if opt else None})
-        self.send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
+        decision, storage_ready = None, False
+        try:
+            with _private_inbox_dirs() as dirs:
+                filename = f"{rid}.json"
+                _atomic_json_at(dirs["pending"], filename, card)
+                deadline = time.time() + self.hold
+                while time.time() < deadline:
+                    try:
+                        decision = _read_json_at(dirs["decisions"], filename)
+                    except FileNotFoundError:
+                        time.sleep(0.25)
+                        continue
+                    except (OSError, ValueError, UnicodeError):
+                        decision = None
+                    break
+                choice = _permission_selection(decision, opts, True)
+                try:
+                    _unlink_at(dirs["pending"], filename)
+                except OSError:
+                    rejected = _permission_selection(None, opts, False)
+                    _atomic_json_at(dirs["done"], filename, {
+                        **card, "decision": None, "authorized": False,
+                        "appliedOptionKind": (rejected["option"].get("kind")
+                                              if rejected["option"] else None),
+                        "settledAtMs": int(time.time() * 1000),
+                        "storageError": "pending_cleanup_failed"})
+                    raise
+                _atomic_json_at(dirs["done"], filename, {
+                    **card, "decision": decision,
+                    "authorized": choice["authorized"],
+                    "appliedOptionKind": (choice["option"].get("kind")
+                                          if choice["option"] else None),
+                    "settledAtMs": int(time.time() * 1000)})
+                storage_ready = True
+        except (OSError, ValueError, TypeError):
+            # Unsafe or unavailable local storage must never become an approval.
+            decision, storage_ready = None, False
+        choice = _permission_selection(decision, opts, storage_ready)
+        self.cards.append({"id": rid, "tool": tool, "decision": choice["kind"],
+                           "approver": choice["approver"],
+                           "authorized": choice["authorized"],
+                           "applied": choice["option"].get("kind")
+                           if choice["option"] else None,
+                           "storageReady": storage_ready})
+        self.send({"jsonrpc": "2.0", "id": m["id"],
+                   "result": {"outcome": choice["outcome"]}})
 
     def call(self, method, params, timeout):
         self._id += 1; rid = self._id
