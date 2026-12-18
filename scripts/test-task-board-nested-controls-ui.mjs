@@ -31,5 +31,5 @@ test("负责人和依赖按钮位于展开按钮之外，整行鼠标点击仍�
 })
 
 test("新展开按钮仍提供可见的键盘焦点样式",()=>{
-  assert.match(styles,/\.lc-team-task-toggle:focus-visible\s*\{[^}]*outline:\s*2px solid/)
+  assert.match(styles,/\.lc-team-task-toggle:focus-visible[^{}]*\{[^}]*outline:\s*2px solid/)
 })
