@@ -17,9 +17,15 @@ def age_seconds(value, now=None):
     if not isinstance(value, str):
         return None
     try:
-        dt = datetime.datetime.fromisoformat(value).astimezone()
-        return (now or datetime.datetime.now(datetime.timezone.utc)).timestamp() - dt.timestamp()
-    except (ValueError, OverflowError, OSError):
+        parsed = datetime.datetime.fromisoformat(value)
+        current = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if (parsed.tzinfo is None or parsed.utcoffset() is None
+                or not isinstance(current, datetime.datetime)
+                or current.tzinfo is None or current.utcoffset() is None):
+            return None
+        return (current.astimezone(datetime.timezone.utc)
+                - parsed.astimezone(datetime.timezone.utc)).total_seconds()
+    except (ValueError, TypeError, OverflowError, OSError):
         return None
 
 

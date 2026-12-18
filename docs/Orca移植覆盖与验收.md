@@ -49,7 +49,7 @@
 |18|丰富预览|部分|控制页按已接受步骤与输出摘要读取成果；前端在线文本预览 allowlist 现与 `seat_files`、手机分块下载器共享同一策略，`.json` 等结构化/源码文本可从 owner `files` 列出、`file` 分块读取，并由移动下载器复核 SHA-256。本机集成测试覆盖未接受时隐藏、接受后读取及客户端保存，前端合同测试覆盖纯文本预览、64 KiB 截断及摘要校验。仍缺真实手机/浏览器与生产宿主链路、真实图片/PDF/Markdown 文件及任务联动预览验收|
 |19|移动模拟器|未证实|缺 Agent 操作模拟器和核验结果|
 |20|听写|未证实|F/App.tsx 两个语音按钮提示尚未接通|
-|21|用量与账户|部分|backend/hud/quota.py 读取额度；backend/collector/quota_evidence.py 对 GLM/OpenCode/Kimi 的明确重置时间做严格解析，已过重置点或格式不支持即 fail closed，阻止该额度证明订阅路由。额度提供方/本地映射不等于账户身份，仍无可信账户 ID，需真实账户切换、免登切换和供应方重置联调；不能把推荐当换绑|
+|21|用量与账户|部分|backend/hud/quota.py 读取额度；backend/collector/quota_evidence.py 对 GLM/OpenCode/Kimi 的明确重置时间与 quota `fetched_at` 做严格时区解析，已过重置点、无时区或格式不支持即 fail closed，阻止该额度证明订阅路由。额度提供方/本地映射不等于账户身份，仍无可信账户 ID，需真实账户切换、免登切换和供应方重置联调；不能把推荐当换绑|
 |22|仓库自动化|部分|`goal_web --intake` 的有限周期计划可选绑定格式校验过的 `OWNER/REPO`；仓库参与幂等身份并作为规划输入，后台仅创建待审提案，已有暂停/恢复/停止控制。新增本机 `--repository-workspace-source`：需与 `--repository` 及计划仓库匹配，UI 显式点击后从本地 checkout 复制已提交 `HEAD` 到私有独立分支；新 clone 禁止标签跟随；creating 工作区可由 owner 显式点“尝试安全续建”，仅恢复经校验的缺失 tracked 路径并完成目标分支。源基线、分支/refs、本地 Git 配置/元数据或工作区状态不匹配时 fail closed 并保留现场；不联网、不运行代码/测试、不提交/发布、不自动覆盖，也不自动登记或派工。仍缺真实 GitHub 拉取、外部工单到工作区关联、实际开发执行闭环及真实宿主/手机验收|
 |23|计算机操作|未证实|缺受控桌面和外部浏览器执行与回执|
 
@@ -109,3 +109,9 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 本机注入时钟测试覆盖过期回收、再次领取、旧/缺失/空令牌拒绝与新持有者成功；另验证 channel bridge checkpoint 必须由持有者写入。
 
 整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 514、collector 42，共 608 项；TypeScript、前端合约测试、架构检查与生产构建通过。生产构建仍提示既有主 JS chunk 1,041.93 kB；本机回归不代表真实多 worker 生产宿主验收。
+
+## 本轮配额 freshness 时区校验增量
+
+`quota_evidence.age_seconds()` 现在只接受明确带时区的 ISO 时间戳，校验时钟也必须带时区；缺失时区的 `fetched_at` 或过期时间不再按主机本地时区猜测，而按无效证据处理。这修补了无时区额度快照被误当作新鲜、继而让额度门控尝试备用订阅路由的风险；稳定 provider/account 身份仍缺失，覆盖分类不变。
+
+回归覆盖无时区时间戳被标记 stale，以及真实 fallback 路径在发送 prompt 前停止。`test_bot_quota_gate` 15 项、`test_quota_hits` 10 项通过；整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 516、collector 42，共 610 项；TypeScript、两组现有前端合约、架构检查与生产构建通过。构建仍提示既有主 JS chunk 1,041.93 kB；本机模拟不替代真实供应方/账户验收。
