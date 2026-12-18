@@ -32,6 +32,7 @@
     "test:comms-channel-selection-ui": "node --test scripts/test-comms-channel-selection-ui.mjs",
     "test:task-board-status-filter-ui": "node --test scripts/test-task-board-status-filter-ui.mjs",
     "test:task-board-nested-controls-ui": "node --test scripts/test-task-board-nested-controls-ui.mjs",
+    "test:task-empty-state-ui": "node --test scripts/test-task-empty-state-ui.mjs",
     "test:member-board-selection-ui": "node --test scripts/test-member-board-selection-ui.mjs",
     "test:work-lens-history-ui": "node --test scripts/test-work-lens-history-ui.mjs",
     "test:queue-strip-read-state-ui": "node --test scripts/test-queue-strip-read-state-ui.mjs",
