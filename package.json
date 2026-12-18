@@ -26,6 +26,7 @@
     "check:institution": "node scripts/check-institution.mjs",
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
     "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
+    "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
     "test:orca-intake-inbox-ui": "node --test scripts/test-orca-intake-inbox-ui.mjs",
     "test:orca-goal-snapshot-selection-ui": "node --test scripts/test-orca-goal-snapshot-selection-ui.mjs",
     "test:orca-schedule-ui": "node --test scripts/test-orca-schedule-ui.mjs",
