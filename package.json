@@ -33,6 +33,7 @@
     "test:task-board-status-filter-ui": "node --test scripts/test-task-board-status-filter-ui.mjs",
     "test:task-board-nested-controls-ui": "node --test scripts/test-task-board-nested-controls-ui.mjs",
     "test:member-board-selection-ui": "node --test scripts/test-member-board-selection-ui.mjs",
+    "test:work-lens-history-ui": "node --test scripts/test-work-lens-history-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
     "test:record-search-recipient-ui": "node --test scripts/test-record-search-recipient-ui.mjs",
     "test:orca-intake-inbox-ui": "node --test scripts/test-orca-intake-inbox-ui.mjs",
