@@ -41,8 +41,8 @@ def read_config(path):
             from goal_engineering import validate
             validate(row["engineering"])
         if "attachments" in row:
-            from seat_files import validate as validate_attachments
-            validate_attachments(row["attachments"])
+            from seat_files import artifact_root, validate as validate_attachments
+            validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
         seen.add(row["id"])
     return raw
 
