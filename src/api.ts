@@ -262,6 +262,13 @@ const SANSHENG_DEMO = {
   patrol: [],
 };
 
+// ---------- 自动记分账本（score-ledger.json） ----------
+// 真链路：执行者回执落盘 backend/data/receipts/ → backend/collector/score_ledger.py
+// 自动记分写 score-ledger.json（含 gate-dispatch.py 拦派活违规的 gate_violation 扣分），
+// backend/orca/refresh.py 每轮刷新、backend/hud/publish_web.py 发布同源。
+// 读不到不编自动分：奖惩榜只回亲授/示例记录并明标未接通。
+const SCORE_LEDGER_URL = "/score-ledger.json";
+
 // ---------- 通道类型台账（bot-quota-live.json v2） ----------
 // 真数据由 backend/hud/bot_quota.py 产出：每条通道标类型（API密钥壳=填key即用/
 // 账号订阅=需登录账号）、当前状态（真测可用/没登录/密钥失效/无额度/待注册/未核验）
@@ -827,7 +834,40 @@ export const api: ApiClient = {
     })),
     dailyLimit: 20, chainLimit: 5,
   }),
-  getAwards: () => Promise.resolve({ awards: state.awards }),
+  // 奖惩榜 = 自动记分账本（回执落盘程序记账，auto:true）+ 你亲授的记录。
+  // 账本读不到时不编自动分，明标未接通（见 readError）。
+  getAwards: async () => {
+    try {
+      const r = await fetch(SCORE_LEDGER_URL, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (!d || d.schema !== "console-score-ledger/v1") throw new Error("数据形状不对");
+      const auto = (d.entries || []).map((e: Any) => ({
+        id: `auto-${e.id}`,
+        botKey: String(e.who || ""),
+        botCn: String(e.who || ""),
+        kind: (Number(e.points) || 0) < 0 ? "deduct" : "points",
+        medal: "",
+        points: Number(e.points) || 0,
+        reason: `自动记分 · ${e.reason || e.rule || e.kind}${e.task_id ? `（${e.task_id}）` : ""}`,
+        createdAt: e.ts || d.generatedAt,
+        auto: true,
+        flags: Array.isArray(e.flags) ? e.flags.map(String) : [],
+      }));
+      return {
+        awards: [...auto, ...state.awards],
+        wired: true, autoCount: auto.length,
+        totals: d.totals || [], rules: d.rules || [],
+      };
+    } catch (e) {
+      return {
+        awards: state.awards, wired: false, autoCount: 0, totals: [], rules: [],
+        readError: `没读到记分账本（${e instanceof Error ? e.message : "读取失败"}），`
+          + "score-ledger.json 未生成或未发布同源（跑 backend/orca/refresh.py + backend/hud/publish_web.py）；"
+          + "自动记分未接通，下面是仓内示例的亲授记录，不是真实记分",
+      };
+    }
+  },
   grantAward: (a: Any) => {
     state.awards = [...state.awards, { id: a.id || nextId("award"), botKey: a.botKey, botCn: a.botCn, kind: a.kind, medal: a.medal || "", points: a.points || 0, reason: a.reason, createdAt: now() }];
     return ok();
