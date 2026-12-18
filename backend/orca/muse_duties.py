@@ -38,8 +38,37 @@ SPACE = (
 )
 
 
-def collect(root):
-    _, registry, index, revision = resource_config.snapshot(root, runner.mr)
+def discover_bound(root, snapshot, subscription, factory=runner.mr.open_client):
+    """Inspect authorized ACP selectors only. Never send a model prompt."""
+    sources, registry, index, revision = snapshot
+    allowed = {}
+    for profile in registry["seats"].values():
+        for binding in runner.mr.goal_bindings(profile["bindings"], index, subscription):
+            if not resource_config.binding_problem(binding, index):
+                allowed.setdefault(binding["sourceId"], set()).add(binding["model"])
+    scoped = {sid: {**index[sid], "models": {m: index[sid]["models"][m] for m in models}}
+              for sid, models in allowed.items()}
+    report = runner.mr.discover(scoped, factory)
+    verified = set()
+    for source in report["sources"]:
+        source["models"] = [m for m in source["models"] if m["authorized"]]
+        verified.update((source["sourceId"], m["id"]) for m in source["models"]
+                        if m.get("effortOrderVerified") is True)
+    report["sourceRevision"] = resource_config.revision(sources, {})
+    report["scope"] = "bound"
+    report["bindingRevision"] = revision
+    with runner.mr.lock(root / ".organization.lock"):
+        current, seats, _ = resource_config.read_locked(root, runner.mr)
+        if resource_config.revision(current, seats) != revision:
+            raise ValueError("configuration changed during discovery")
+        runner.mr.atomic_json(root / "model-resources-live.json", report)
+    return verified
+
+
+def collect(root, *, full=False, subscription=False):
+    snapshot = resource_config.snapshot(root, runner.mr)
+    _, registry, index, revision = snapshot
+    verified = discover_bound(root, snapshot, subscription) if full else None
     evidence.refresh(root)
     data = json.loads((root / "public-model-data.json").read_text())
     rows = {}
@@ -52,6 +81,8 @@ def collect(root):
                                    quality=score["quality"] if score else None,
                                    referenceUSD=data["openrouter"].get(model),
                                    configured=not resource_config.binding_problem(route, index)))
+            if verified is not None:
+                rows[seat][-1]["selectorVerified"] = (route["sourceId"], model) in verified
     return dict(revision=revision, seats=rows, **{key: data[key] for key in (
         "fetchedAt", "benchmarkUrl", "benchmarkRelease", "benchmarkHash", "pricesUrl", "pricesHash")})
 
@@ -72,7 +103,7 @@ def compatible(root, expected, full):
     return resource_config.revision(sources, registry) == expected
 
 
-def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=collect, tick=runner.tick, full=False):
+def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=None, tick=runner.tick, full=False):
     db, root = Path(db).resolve(), Path(root).resolve()
     runner.mr.org.load_or_initialize(root)
     for seat in runner.mr.org.SEATS:
@@ -89,7 +120,7 @@ def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=colle
         if missing or space["lead"] != "muse.1":
             return dict(state="space_incomplete", missing=sorted(missing), museLead=space["lead"] == "muse.1")
         if not path.exists():
-            report = fetch(root)
+            report = fetch(root) if fetch else collect(root, full=full, subscription=subscription)
             if resource_config.snapshot(root, runner.mr)[3] != report["revision"]:
                 return dict(state="configuration_changed")
             runner.mr.atomic_json(path, dict(report=report, space=digest(space), subscription=subscription, full=full))
