@@ -10,7 +10,7 @@ import re
 import time
 
 # Text output only: no tool execution, publication or metered authorization.
-TEXT_ACTIONS = frozenset({"strategy", "plan", "decompose", "research", "document", "communicate"})
+TEXT_ACTIONS = frozenset({"strategy", "plan", "decompose", "research", "document", "communicate", "skills", "budget", "patrol"})
 KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
 

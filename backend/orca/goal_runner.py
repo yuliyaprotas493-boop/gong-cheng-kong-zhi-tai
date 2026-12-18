@@ -171,7 +171,7 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
 
 
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
-         parallelism=1, authorization_guard=None, manual_repair_dispatch=False):
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if type(parallelism) is not int or not 1 <= parallelism <= 4:
         raise ValueError("parallelism must be 1–4")
@@ -193,7 +193,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
         pool_revision = None
-        if parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
+        if not formal_only and parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
             _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
             if not registry["agentPool"]["maxConcurrent"]:
                 pool_revision = None
