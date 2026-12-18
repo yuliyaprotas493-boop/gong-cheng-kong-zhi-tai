@@ -71,6 +71,7 @@ def change(root, runtime, expected, *, seat=None, bindings=None, sources=None, a
     root = Path(root)
     if sum(v is not None for v in (sources, bindings, agent_pool)) != 1:
         raise ValueError("choose one configuration change")
+    org.load_or_initialize(root)
     with runtime.lock(root / ".organization.lock"):
         old_sources, registry, index = read_locked(root, runtime)
         if revision(old_sources, registry) != expected:
