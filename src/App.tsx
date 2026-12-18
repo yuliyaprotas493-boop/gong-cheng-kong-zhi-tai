@@ -8327,23 +8327,72 @@ function MobileTaskCard({
   now,
   bucket,
   decided,
+  bots,
   onOpen,
   onTalk,
   onGoDecision,
   onComposeTask,
+  onChooseDecision,
+  onUndoDecision,
 }: {
   snap: Snapshot;
   t: Task;
   now: number;
   bucket: TaskBucket;
   decided?: boolean;
+  bots: Bot[];
   onOpen: (t: Task) => void;
   onTalk: (t: Task) => void;
   onGoDecision: () => void;
   onComposeTask: (t: Task, verb: string) => void;
+  onChooseDecision: (t: Task, option: string) => Promise<void>;
+  onUndoDecision: (t: Task, option: string) => Promise<void>;
 }) {
   const { displayName } = usePrefsCtx();
   const [open, setOpen] = useState(false);
+  // 新增交互（原 UI 不动）：详情内直接拍板（两步确认+可撤销）、
+  // 分配条换人派（选人→确认→发给总指挥派，不冒充直接改账本）。
+  const [pendingChoice, setPendingChoice] = useState("");
+  const [sentChoice, setSentChoice] = useState("");
+  const [choiceBusy, setChoiceBusy] = useState(false);
+  const [choiceError, setChoiceError] = useState("");
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [pendingAssignee, setPendingAssignee] = useState("");
+  const stages: { id: TaskBucket; label: string }[] = [
+    { id: "gate", label: "待我定" },
+    { id: "waiting", label: "还没开始" },
+    { id: "doing", label: "进行中" },
+    { id: "verify", label: "等验收" },
+    { id: "done", label: "已完成" },
+  ];
+  const stageIdx = stages.findIndex((s) => s.id === bucket);
+  const submitChoice = async () => {
+    if (!pendingChoice || choiceBusy) return;
+    setChoiceBusy(true);
+    setChoiceError("");
+    try {
+      await onChooseDecision(t, pendingChoice);
+      setSentChoice(pendingChoice);
+      setPendingChoice("");
+    } catch (e) {
+      setChoiceError(`没存上：${e instanceof Error ? e.message : "网络或服务异常"}。决定还没生效，再点一次。`);
+    } finally {
+      setChoiceBusy(false);
+    }
+  };
+  const undoChoice = async () => {
+    if (!sentChoice || choiceBusy) return;
+    setChoiceBusy(true);
+    setChoiceError("");
+    try {
+      await onUndoDecision(t, sentChoice);
+      setSentChoice("");
+    } catch (e) {
+      setChoiceError(`撤销没成：${e instanceof Error ? e.message : "网络或服务异常"}。决定还在。`);
+    } finally {
+      setChoiceBusy(false);
+    }
+  };
   const stale = taskStale(t, now);
   const lastMs = parseTime(t.lastActivityAt);
   const statusWord = decided
@@ -8417,6 +8466,68 @@ function MobileTaskCard({
             <p className="text-[var(--text)]">{story.progress}</p>
             <p className={story.hers ? "font-semibold text-[var(--accent)]" : "text-[var(--dim)]"}>{story.decision}</p>
           </div> ); })()}
+          <div aria-label={`现在到哪一步：${stages[stageIdx]?.label ?? statusWord}`} className="flex items-center gap-1 pt-1">
+            {stages.map((s, i) => (
+              <span key={s.id} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                <span aria-hidden="true" className="h-1.5 w-full rounded-full" style={{ background: i <= stageIdx ? "var(--accent)" : "var(--surface-alt)" }} />
+                <span className={`whitespace-nowrap text-[11px] leading-4 ${i === stageIdx ? "font-bold text-[var(--accent)]" : "text-[var(--faint)]"}`}>{s.label}</span>
+              </span>
+            ))}
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] px-3.5 py-3">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] leading-6">
+              <span className="text-[var(--dim)]">负责</span>
+              <b className="text-[var(--text)]">{t.owner ? displayName(t.owner) : "还没派人"}</b>
+              {t.reviewer && <><span aria-hidden="true" className="text-[var(--faint)]">→</span><span className="text-[var(--dim)]">验收</span><b className="text-[var(--text)]">{displayName(t.reviewer)}</b></>}
+              <button type="button" aria-expanded={assignOpen} aria-label={`${t.owner ? "换人派" : "派给谁"}：${plainTaskTitle(t)}`} onClick={() => { setAssignOpen((v) => !v); setPendingAssignee(""); }} className="ml-auto flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[14px] font-medium text-[var(--text)]">
+                {assignOpen ? "收起" : t.owner ? "换人派" : "派给谁"}
+              </button>
+            </div>
+            {assignOpen && (
+              <div className="mt-1">
+                <div className="flex flex-wrap gap-2" role="group" aria-label="选派给谁">
+                  {bots.filter((b) => b.name !== t.owner).slice(0, 12).map((b) => (
+                    <button key={b.name} type="button" aria-pressed={pendingAssignee === b.name} aria-label={`拟派给${displayName(b.name)}${b.fn ? `，${b.fn}` : ""}${b.running ? "，正在干" : b.stale ? "，可能卡住" : ""}`} onClick={() => setPendingAssignee(b.name)} className={`flex min-h-[48px] items-center gap-1.5 rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === b.name ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>
+                      <span aria-hidden="true" style={{ color: b.running ? "var(--green, #2e9e5b)" : b.stale ? "var(--amber, #c98a1b)" : "var(--faint)" }}>●</span>
+                      {displayName(b.name)}{b.fn ? <span className="text-[12px] opacity-70">{b.fn}</span> : null}
+                    </button>
+                  ))}
+                  <button type="button" aria-pressed={pendingAssignee === "__chief__"} aria-label="交给负责人定派给谁" onClick={() => setPendingAssignee("__chief__")} className={`flex min-h-[48px] items-center rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === "__chief__" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>交给负责人定</button>
+                </div>
+                {pendingAssignee && (
+                  <button type="button" aria-label={pendingAssignee === "__chief__" ? "确认：交给负责人定派给谁" : `确认派给${displayName(pendingAssignee)}`} onClick={() => { setOpen(false); onComposeTask(t, pendingAssignee === "__chief__" ? "这件派给谁由负责人定，定了告诉我派给了谁、什么时候交。" : `把这件${t.owner ? `从${displayName(t.owner)}改派` : "派"}给${displayName(pendingAssignee)}，交接清楚：做到什么样、什么时候交，派完回我一句。`); }} className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-5 py-3 text-[16px] font-medium text-[var(--on-accent)]">
+                    {pendingAssignee === "__chief__" ? "确认：交给负责人定" : `确认派给${displayName(pendingAssignee)}`}
+                  </button>
+                )}
+                <p className="mt-1.5 text-[12px] leading-5 text-[var(--faint)]">确认后发给总指挥去派，派完负责人才会变。</p>
+              </div>
+            )}
+          </div>
+          {bucket === "gate" && !decided && (
+            <div aria-label="直接拍板" className="rounded-2xl ring-1 ring-[var(--accent)] px-3.5 py-3">
+              {sentChoice ? (
+                <>
+                  <p className="text-[15px] font-medium text-[var(--text)]">已定：{sentChoice}。存好了，也发给总指挥了。</p>
+                  <button type="button" disabled={choiceBusy} aria-label={`撤销决定：${sentChoice}（${plainTaskTitle(t)}）`} onClick={() => void undoChoice()} className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60">{choiceBusy ? "撤销中…" : "点错了，撤销"}</button>
+                </>
+              ) : pendingChoice ? (
+                <>
+                  <p className="text-[15px] font-medium text-[var(--text)]">拟提交：{pendingChoice}。点了确认才生效。</p>
+                  <div className="mt-2 flex gap-2">
+                    <button type="button" disabled={choiceBusy} aria-label={`确认提交决定：${pendingChoice}`} onClick={() => void submitChoice()} className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-5 py-3 text-[16px] font-medium text-[var(--on-accent)] disabled:opacity-60">{choiceBusy ? "保存中…" : "确认提交"}</button>
+                    <button type="button" disabled={choiceBusy} aria-label="再想想，先不提交" onClick={() => setPendingChoice("")} className="flex min-h-[52px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-[16px] font-medium text-[var(--text)] disabled:opacity-60">再想想</button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {[{ value: "就按这个做", label: "批准 · 就按这个做" }, { value: "先别做", label: "先别做" }, { value: "先放着，我再想想", label: "先放着" }, { value: "交给负责人定", label: "交给负责人定" }].map((o) => (
+                    <button key={o.value} type="button" aria-label={`决定：${o.label}（${plainTaskTitle(t)}）`} onClick={() => setPendingChoice(o.value)} className={`flex min-h-[52px] flex-1 items-center justify-center whitespace-nowrap rounded-full px-4 py-3 text-[15px] font-medium ${o.value === "就按这个做" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"}`}>{o.label}</button>
+                  ))}
+                </div>
+              )}
+              {choiceError && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{choiceError}</p>}
+            </div>
+          )}
           <details className="compact-detail"><summary>派发与模型规则</summary><RouteLine snap={snap} t={t} /></details>
           {t.acceptance && (
             <div>
@@ -8465,7 +8576,7 @@ function MobileTaskCard({
   );
 }
 
-const mobileTaskListState:{bucket:TaskBucket|"all";query:string;caps:Record<string,number>}={bucket:"all",query:"",caps:{}};
+const mobileTaskListState:{bucket:TaskBucket|"all";query:string;caps:Record<string,number>;owner:string}={bucket:"all",query:"",caps:{},owner:""};
 let mobileLensMode: LensMode = "list";
 function MobileTasks({
   snap,
@@ -8500,7 +8611,8 @@ function MobileTasks({
   const [bucket, setBucket] = useState<TaskBucket | "all">(()=>mobileTaskListState.bucket);
   const [query, setQuery] = useState(()=>mobileTaskListState.query);
   const [caps, setCaps] = useState<Record<string, number>>(()=>mobileTaskListState.caps);
-  useEffect(()=>{Object.assign(mobileTaskListState,{bucket,query,caps});},[bucket,query,caps]);
+  const [ownerFilter, setOwnerFilter] = useState(()=>mobileTaskListState.owner);
+  useEffect(()=>{Object.assign(mobileTaskListState,{bucket,query,caps,owner:ownerFilter});},[bucket,query,caps,ownerFilter]);
   const bucketOf = (t: Task): TaskBucket => {
     if (t.status === "待拍板" && !decidedHidden.has(t.id)) return "gate";
     const g = taskGroup(t, now);
@@ -8511,10 +8623,17 @@ function MobileTasks({
   };
   const q = query.trim().toLowerCase();
   const matches = (t: Task) =>
-    !q ||
-    `${plainTaskTitle(t)} ${t.title} ${t.owner ? displayName(t.owner) : ""}`
-      .toLowerCase()
-      .includes(q);
+    (!ownerFilter || (t.owner || "__none__") === ownerFilter) &&
+    (!q ||
+      `${plainTaskTitle(t)} ${t.title} ${t.owner ? displayName(t.owner) : ""}`
+        .toLowerCase()
+        .includes(q));
+  // 新增：按人看分配——谁手上有几件、谁还没派，一点只看他的。
+  const ownerCounts = (() => {
+    const m = new Map<string, number>();
+    for (const t of snap.tasks) if (bucketOf(t) !== "done") m.set(t.owner || "__none__", (m.get(t.owner || "__none__") ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  })();
   const byActivity = (list: Task[]) =>
     [...list].sort(
       (x, y) =>
@@ -8584,6 +8703,16 @@ function MobileTasks({
               </button>
             ))}
         </div>
+        {ownerCounts.length > 1 && (
+          <div className="chips-scroll mt-1 flex gap-2 overflow-x-auto pb-0.5" role="group" aria-label="按负责人筛选任务">
+            <button type="button" aria-pressed={!ownerFilter} aria-label="看所有人的任务" onClick={() => setOwnerFilter("")} className={`flex min-h-[48px] shrink-0 items-center whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ${!ownerFilter ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}>所有人</button>
+            {ownerCounts.map(([owner, n]) => (
+              <button key={owner} type="button" aria-pressed={ownerFilter === owner} aria-label={`只看${owner === "__none__" ? "还没派人" : displayName(owner)}手上的任务，共 ${n} 件`} onClick={() => setOwnerFilter(ownerFilter === owner ? "" : owner)} className={`flex min-h-[48px] shrink-0 items-center whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ${ownerFilter === owner ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}>
+                {owner === "__none__" ? "还没派人" : displayName(owner)} {n}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <div className="space-y-3">
         {visibleGroups.map((g) => {
@@ -8608,10 +8737,13 @@ function MobileTasks({
                     now={now}
                     bucket={g.id}
                     decided={decidedHidden.has(t.id)}
+                    bots={bots}
                     onOpen={onOpenTask}
                     onTalk={onTalkTask}
                     onGoDecision={onGoDecision}
                     onComposeTask={onComposeTask}
+                    onChooseDecision={onChooseDecision}
+                    onUndoDecision={onUndoDecision}
                   />
                 ))}
                 {list.length > shown.length && (
@@ -8669,7 +8801,7 @@ function MobileTasks({
               <button
                 type="button"
                 aria-label="清除任务搜索和状态筛选"
-                onClick={() => { setQuery(""); setBucket("all"); }}
+                onClick={() => { setQuery(""); setBucket("all"); setOwnerFilter(""); }}
                 className="mt-2 min-h-[48px] rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-medium text-[var(--text)]"
               >
                 清除筛选
@@ -9152,6 +9284,9 @@ function MobileAgents({
   const [backTab,setBackTab]=useState("run");
   const [onlyRunning, setOnlyRunning] = useState(false);
   const [showAllStuck, setShowAllStuck] = useState(false);
+  // 2026-12-18 增补（只增加）：状态筛选片 + 最近活动优先，原列表/群行原样。
+  const [statusFilter, setStatusFilter] = useState<"" | "running" | "stuck" | "idle">("");
+  const [sortRecent, setSortRecent] = useState(false);
   // 首屏汇总口径（与下面列表同一套三档，buildBots 算好）：10 分钟内
   // 有活动 = 在干；10–30 分钟 = 可能卡住；超 30 分钟/没记录 = 已停，
   // 不算在干。等验收 = VERIFYING 任务件数。
@@ -9167,10 +9302,18 @@ function MobileAgents({
   // Member lists fold by default: first screen is one row per cluster
   // （群名 + 人数 + 在干活几人）, tap to see the people.
   const q = query.trim().toLowerCase();
+  const statusOf = (b: Bot) => b.running ? "running" : b.stale ? "stuck" : "idle";
   const matches = (b: Bot) =>
     (!onlyRunning || b.running) &&
+    (!statusFilter || statusOf(b) === statusFilter) &&
     (!q || `${displayName(b.name)} ${b.fn}`.toLowerCase().includes(q));
   const clusters = clusterGroups(bots.filter(matches), fnOrder);
+  const flatBots = clusters.flatMap((c) => c.bots);
+  const shownBots = sortRecent
+    ? [...flatBots].sort((a, b) => (parseTime(b.last) ?? 0) - (parseTime(a.last) ?? 0))
+    : flatBots;
+  const filtering = Boolean(q || onlyRunning || statusFilter || sortRecent);
+  const clearFilters = () => { setQuery(""); setOnlyRunning(false); setStatusFilter(""); setSortRecent(false); };
   const row = (b: Bot) => {
     const line = b.running && b.task
       ? `正在干活：${cleanRecordText(b.task)}`
@@ -9213,6 +9356,15 @@ function MobileAgents({
             {fnLabel(b.fn)} · {line}
           </span>
           {b.last && <span className="compact-meta block">最近活动 {listTimeLabel(b.last)}</span>}
+          {(() => {
+            const lastMs = parseTime(b.last);
+            if (lastMs === null) return null;
+            const ageMin = Math.max(0, (now - lastMs) / 60000);
+            const pct = ageMin <= 10 ? 100 - ageMin * 3 : ageMin <= 30 ? 70 - (ageMin - 10) * 2 : Math.max(8, 30 - (ageMin - 30) / 6);
+            return <span aria-hidden="true" className="fresh-track"><span
+              className={`fresh-fill ${ageMin <= 10 ? "run" : ageMin <= 30 ? "stuck" : "stop"}`}
+              style={{ width: `${pct}%` }} /></span>;
+          })()}
         </span>
       </button>
     );
@@ -9341,10 +9493,16 @@ function MobileAgents({
           onChange={(e) => setQuery(e.target.value)}
           className="min-h-[48px] min-w-0 flex-1 bg-[var(--surface)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
         />
+        {query && (
+          <button type="button" aria-label="清空找人" onClick={() => setQuery("")}
+            className="grid h-12 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
+            <Icon d={ICON.x} size={18} />
+          </button>
+        )}
         <button
           type="button"
           aria-pressed={onlyRunning}
-          onClick={() => setOnlyRunning((v) => !v)}
+          onClick={() => { setOnlyRunning((v) => !v); setStatusFilter(""); }}
           className={`flex min-h-[48px] shrink-0 items-center whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium ${
             onlyRunning
               ? "bg-[var(--accent)] text-[var(--on-accent)]"
@@ -9354,9 +9512,31 @@ function MobileAgents({
           只看在干活的
         </button>
       </div>
+      <div className="chips-scroll dyn-chips" role="group" aria-label="按状态筛选">
+        {([
+          ["", "全部", bots.length],
+          ["running", "在干", bots.filter((b) => statusOf(b) === "running").length],
+          ["stuck", "可能卡住", bots.filter((b) => statusOf(b) === "stuck").length],
+          ["idle", "待命", bots.filter((b) => statusOf(b) === "idle").length],
+        ] as const).map(([id, label, count]) => (
+          <button key={label} type="button" aria-pressed={statusFilter === id && !onlyRunning}
+            onClick={() => { setStatusFilter(id); setOnlyRunning(false); }}
+            className={`dyn-chip ${statusFilter === id && !onlyRunning ? "on" : ""}`}>
+            {label}<span className="dyn-chip-n">{count}</span>
+          </button>
+        ))}
+        <button type="button" aria-pressed={sortRecent} onClick={() => setSortRecent((v) => !v)}
+          className={`dyn-chip ${sortRecent ? "on" : ""}`}>最近活动优先</button>
+      </div>
+      {filtering && (
+        <p role="status" className="dyn-result-count">
+          显示 {shownBots.length} 人
+          <button type="button" onClick={clearFilters} className="dyn-clear">清除筛选</button>
+        </p>
+      )}
       <div className="grp grp-divide mt-3">
-        {q || onlyRunning
-          ? clusters.flatMap((c) => c.bots).map(row)
+        {filtering
+          ? shownBots.map(row)
           : clusters.map((c) => {
           const room = rooms.find((r) => r.id === `cluster:${c.fn}`);
           const pv = groupPreview(c.bots, room, displayName);
@@ -9386,9 +9566,12 @@ function MobileAgents({
           );
         })}
         {clusters.length === 0 && (
-          <p className="py-10 text-center text-[15px] text-[var(--dim)]">
-            没有这样的人。
-          </p>
+          <div className="py-10 text-center">
+            <p className="text-[15px] text-[var(--dim)]">没有这样的人。</p>
+            {filtering && <button type="button" onClick={clearFilters}
+              className="mt-3 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-5 text-[15px] font-medium text-[var(--accent)]">
+              清除筛选，看全部</button>}
+          </div>
         )}
       </div>
     </div>
@@ -17659,9 +17842,56 @@ type MoreItem = {
 };
 
 // Retain the existing two-column grid. Group entries navigate, never expand in place.
+// 2026-12-18 增补（只增加）：顶部搜索过滤 + 最近用过快捷行，卡片与网格原样。
+const MORE_RECENT_KEY = "more-recent-v1";
 function MorePage({ items }: { items: MoreItem[] }) {
-  return <div className="more-grid">{items.map((item, i) => (
-    <button key={item.label} type="button" aria-label={`打开${item.label}`} onClick={item.run}
+  const [query, setQuery] = useState("");
+  const [recent, setRecent] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MORE_RECENT_KEY) ?? "[]");
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+    } catch { return []; }
+  });
+  const runItem = (item: MoreItem) => {
+    setRecent((prev) => {
+      const next = [item.label, ...prev.filter((l) => l !== item.label)].slice(0, 6);
+      try { localStorage.setItem(MORE_RECENT_KEY, JSON.stringify(next)); } catch { /* 存不下不挡打开 */ }
+      return next;
+    });
+    item.run();
+  };
+  const q = query.trim().toLowerCase();
+  const shown = q ? items.filter((it) => `${it.label} ${it.meta}`.toLowerCase().includes(q)) : items;
+  const recentItems = q ? [] : recent.flatMap((l) => items.filter((it) => it.label === l));
+  return <div>
+    <div className="more-tools">
+      <span aria-hidden="true" className="more-tools-ico"><Icon d={ICON.search} size={20} /></span>
+      <input type="search" inputMode="search" aria-label="搜索功能" placeholder="搜索功能"
+        value={query} onChange={(e) => setQuery(e.target.value)} className="more-search-input" />
+      {query && <button type="button" aria-label="清空搜索" onClick={() => setQuery("")} className="more-search-clear">
+        <Icon d={ICON.x} size={18} /></button>}
+    </div>
+    {recentItems.length > 0 && (
+      <div className="more-recent" aria-label="最近用过">
+        <span className="more-recent-label">最近用过</span>
+        <span className="chips-scroll more-recent-chips">
+          {recentItems.map((item) => (
+            <button key={item.label} type="button" aria-label={`打开${item.label}`}
+              onClick={() => runItem(item)} className="more-chip">
+              <Icon d={item.icon} size={16} />{item.label}
+            </button>
+          ))}
+        </span>
+      </div>
+    )}
+    {q && <p role="status" className="more-result-count">找到 {shown.length} 个功能</p>}
+    {shown.length === 0 ? (
+      <div className="more-empty">
+        <p>没有这个功能，换个词试试。</p>
+        <button type="button" onClick={() => setQuery("")} className="more-empty-clear">清除搜索</button>
+      </div>
+    ) : <div className="more-grid">{shown.map((item, i) => (
+    <button key={item.label} type="button" aria-label={`打开${item.label}`} onClick={() => runItem(item)}
       style={{ "--lc-i": i } as React.CSSProperties} className="more-card">
       <span className="more-card-top">
         <span aria-hidden="true" className="more-card-ico"><Icon d={item.icon} size={26} /></span>
@@ -17672,7 +17902,8 @@ function MorePage({ items }: { items: MoreItem[] }) {
         {item.meta && <span className="more-card-meta">{item.meta.split(/(\d[\d,.]*)/g).map((part, k) => /^\d/.test(part) ? <span key={k} className="more-card-num">{part}</span> : part)}</span>}
       </span>
     </button>
-  ))}</div>;
+  ))}</div>}
+  </div>;
 }
 
 type SettingsRow = {

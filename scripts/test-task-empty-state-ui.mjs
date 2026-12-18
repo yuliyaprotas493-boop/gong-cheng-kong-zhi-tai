@@ -19,7 +19,7 @@ test("桌面和手机任务页均能说明空列表由筛选造成", () => {
 test("清除操作会还原两端的搜索词和状态筛选，并满足触控尺寸", () => {
   assert.equal((source.match(/aria-label="清除任务搜索和状态筛选"/g) ?? []).length, 2)
   assert.match(desktopPage, /onClick=\{\(\) => \{ setQuery\(""\); setFilter\(""\); \}\}/)
-  assert.match(mobilePage, /onClick=\{\(\) => \{ setQuery\(""\); setBucket\("all"\); \}\}/)
+  assert.match(mobilePage, /onClick=\{\(\) => \{ setQuery\(""\); setBucket\("all"\); setOwnerFilter\(""\); \}\}/)
   assert.match(desktopPage, /min-h-\[44px\][\s\S]*?>\s*清除筛选\s*<\/button>/)
   assert.match(mobilePage, /min-h-\[48px\][\s\S]*?>\s*清除筛选\s*<\/button>/)
 })
