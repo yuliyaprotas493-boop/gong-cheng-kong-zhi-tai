@@ -162,6 +162,7 @@ def status(root, runtime, *, now=time.time, configuration=None):
               "routes": route_states(record["bindings"])} for sid, record in registry["seats"].items()]
     pool = registry["agentPool"]
     return {"schema": "console-resource-status/v1", "generatedAt": now(), "revision": rev,
+            "duties": continuity.duty_status(root, runtime, registry, index, now),
             "coverage": continuity.coverage(root, runtime, registry, index, now), "seatCount": len(seats), "sourceCount": len(index), "poolCount": len(pools),
             "coolingPoolCount": sum(p["status"] == "cooling" for p in pools.values()),
             "catalogFresh": bool(observed), "billingVerified": False, "promptVerified": False, "seats": seats,

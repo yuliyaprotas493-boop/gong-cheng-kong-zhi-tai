@@ -94,3 +94,26 @@ class PrivateTrees(unittest.TestCase):
         self.assertEqual([p.read_text() for p in paths],["bing.1","bing.2"])
         self.assertEqual((self.repo / "src/a.py").read_text(),"old\n")
         self.assertFalse(self.git("status","--porcelain"))
+
+
+class DutyReceipts(unittest.TestCase):
+    setUp = fixture.GoalPlannerTests.setUp
+
+    def test_actual_role_action_and_tamper(self):
+        rev = cfg.snapshot(self.root, mr)[3]
+        route = binding("oc","opencode","oc/model")
+        cfg.change(self.root,mr,rev,seat="prince.1",bindings=[route])
+        _, registry, index, _ = cfg.snapshot(self.root,mr)
+        def report():
+            return next(row for row in cfg.status(self.root,mr)["duties"] if row["seat"]=="prince.1")
+        self.assertEqual([d["state"] for d in report()["duties"]],["unverified","unverified"])
+        mr.run_bound(self.root,index,[route],"duty-test","test",seat="prince.1",action="triage",factory=lambda s,c:Fake(s))
+        row=report()
+        self.assertEqual(row["duties"][0]["state"],"unverified")
+        self.assertEqual(row["duties"][1]["state"],"recent_receipt")
+        self.assertEqual(row["duties"][1]["model"],"oc/model")
+        receipt=self.root/"resource-receipts"/"duty-test.json"
+        data=__import__("json").loads(receipt.read_text())
+        data["departmentWorker"]="temporary"
+        receipt.write_text(__import__("json").dumps(data))
+        self.assertEqual(report()["duties"][1]["state"],"unverified")

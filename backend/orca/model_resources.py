@@ -436,7 +436,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 return rec
         else:
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
-                   "state": "resource_waiting", "attempts": []}
+                   "state": "resource_waiting", "action": action, "attempts": []}
         rec["state"] = "resource_waiting"
         if temporary is not None:
             rec["temporary"] = temporary
@@ -533,7 +533,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         def observe(ok):
                             if temporary is None and not worker_id:
                                 try:
-                                    continuity.observe(sys.modules[__name__], root, seat, binding, source, ok)
+                                    continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=action, invocation=invocation)
                                 except OSError:
                                     pass  # Never replay a prompt after a health write fails.
                         prompt_started = False

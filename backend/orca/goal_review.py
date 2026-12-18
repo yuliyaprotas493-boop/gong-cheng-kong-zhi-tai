@@ -113,7 +113,7 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
         _, registry, index, config_revision = cfg.snapshot(root, mr)
         marker = run.get("autoReview")
         if marker is None:
-            chosen = next(((seat, action) for seat, action in REVIEWERS
+            chosen = next(((seat, action) for seat, action in REVIEWERS if seat == "menxia.1"
                            if mr.org.permits(seat, action, author_seat=run["seat"]) and routes(registry, index, seat, author["model"], allow_subscription=allow_subscription)), None)
             if chosen is None:
                 return {"state": "review_unconfigured", "attempted": False}
