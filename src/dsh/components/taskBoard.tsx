@@ -2,7 +2,7 @@
 // src/client/components/taskBoard.tsx, commit 3bf5525, version 0.78.2.
 // Apache License 2.0 — see ../LICENSE and ../README.md for the exact
 // adaptation log (host-API import substitutions and data-layer wiring).
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactElement } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from 'react'
 import { IconChecklistOutlineRegular, IconUserOutlineRegular, IconUsersOutlineRegular, StateDot } from '../host-primitives'
 import type { AgentForest, AgentNode } from '../agentTree'
 import { BRAND_HUE, familyHue } from '../agentTree'
@@ -296,13 +296,6 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
     toggleOpen(row)
   }
 
-  const rowKeyDown = (row: WorkRow) => (ev: ReactKeyboardEvent) => {
-    if (ev.target !== ev.currentTarget) return
-    if (ev.key !== 'Enter' && ev.key !== ' ') return
-    ev.preventDefault()
-    toggleOpen(row)
-  }
-
   const renderOpenSections = (row: WorkRow, hue: string, desc: string | undefined): ReactElement => {
     const ownerId = ownerSessionId(row)
     const detail = ownerId !== undefined ? props.detailOf(ownerId)?.detail : undefined
@@ -373,22 +366,25 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
         className={rowClass(row)}
         style={memberStyle(hue)}
         data-task={row.key}
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
         onClick={rowClick(row)}
-        onKeyDown={rowKeyDown(row)}
         onMouseEnter={() => { hoverOwner(row) }}
         onMouseLeave={() => { hoverOwner(null) }}
       >
         <div className="lc-team-task-head">
-          <span className="lc-member-icon" style={memberStyle(hue)}>
-            <IconUserOutlineRegular size={13} />
-          </span>
-          <StateDot state={row.dot} size={9} />
-          <b className="lc-team-task-subject lc-team-task-subject-clamp" title={`${row.subject} · ${node.id}`}>{row.subject}</b>
-          <span className="lc-agents-badge">{t(`fleet.task.${row.status}`)}</span>
-          <span className="lc-team-task-chevron"><IconChevronDown size={11} /></span>
+          <button
+            type="button"
+            className="lc-team-task-toggle"
+            aria-expanded={open}
+            onClick={() => { toggleOpen(row) }}
+          >
+            <span className="lc-member-icon" style={memberStyle(hue)}>
+              <IconUserOutlineRegular size={13} />
+            </span>
+            <StateDot state={row.dot} size={9} />
+            <b className="lc-team-task-subject lc-team-task-subject-clamp" title={`${row.subject} · ${node.id}`}>{row.subject}</b>
+            <span className="lc-agents-badge">{t(`fleet.task.${row.status}`)}</span>
+            <span className="lc-team-task-chevron"><IconChevronDown size={11} /></span>
+          </button>
         </div>
         {open ? (
           renderOpenSections(row, hue, brief)
@@ -415,24 +411,28 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
         className={rowClass(row)}
         style={hue !== '' ? memberStyle(hue) : undefined}
         data-task={task.id}
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
         onClick={rowClick(row)}
-        onKeyDown={rowKeyDown(row)}
         onMouseEnter={() => { hoverOwner(row) }}
         onMouseLeave={() => { hoverOwner(null) }}
       >
         <div className="lc-team-task-head">
-          <StateDot state={row.dot} size={9} />
-          <b className="lc-team-task-subject">{task.subject}</b>
-          {task.status === 'pending'
-            ? (
-              <span className={'lc-agents-badge' + (task.ready ? ' lc-agents-badge-on' : '')}>
-                {t(task.ready ? 'fleet.taskReady' : 'fleet.taskBlocked')}
-              </span>
-            )
-            : null}
+          <button
+            type="button"
+            className="lc-team-task-toggle"
+            aria-expanded={open}
+            onClick={() => { toggleOpen(row) }}
+          >
+            <StateDot state={row.dot} size={9} />
+            <b className="lc-team-task-subject">{task.subject}</b>
+            {task.status === 'pending'
+              ? (
+                <span className={'lc-agents-badge' + (task.ready ? ' lc-agents-badge-on' : '')}>
+                  {t(task.ready ? 'fleet.taskReady' : 'fleet.taskBlocked')}
+                </span>
+              )
+              : null}
+            <span className="lc-team-task-chevron"><IconChevronDown size={11} /></span>
+          </button>
           {task.ownerName !== undefined ? (
             <button
               type="button"
@@ -443,7 +443,6 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
               {task.ownerName}
             </button>
           ) : <span className="lc-agents-badge">{t('fleet.taskUnowned')}</span>}
-          <span className="lc-team-task-chevron"><IconChevronDown size={11} /></span>
         </div>
         {open ? (
           renderOpenSections(row, hue, task.description === '' ? undefined : task.description)
