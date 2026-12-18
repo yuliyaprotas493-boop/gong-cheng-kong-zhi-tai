@@ -53,6 +53,29 @@ class SignedEvents(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.signed(policy, bad_event)
 
+    def test_github_issue_status_ttl_is_enforced_at_ingress(self):
+        now = 1_800_000_000
+        policy = dict(source="github", repository="org/repo", eventKind="issue",
+                      acceptNewIssues=True, proposalTtlSeconds=60)
+        secret = "github-issue-status-ttl-secret"
+
+        def verify(action, event_at):
+            state = "closed" if action == "closed" else "open"
+            event = dict(repository=dict(full_name="org/repo"), action=action,
+                         issue=dict(id=42, number=17, title="Fix reports", body="Details", state=state,
+                                    updated_at=datetime.fromtimestamp(event_at, timezone.utc).isoformat()))
+            raw = json.dumps(event, separators=(",", ":")).encode()
+            signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                      event_name="issues", now=now)
+
+        for action in ("closed", "reopened"):
+            self.assertEqual(json.loads(verify(action, now - 59))["action"], action)
+            self.assertEqual(json.loads(verify(action, now + 300))["action"], action)
+            for timestamp in (now - 60, now - 600, now + 301):
+                with self.assertRaises(ValueError):
+                    verify(action, timestamp)
+
     def test_github_issue_updates_require_opt_in_and_real_title_or_body_changes(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
         issue = dict(id=42, number=17, title="Improve reports", body="New details.",
