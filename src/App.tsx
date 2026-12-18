@@ -487,9 +487,9 @@ function assignCnNames(keys: string[], chiefKey: string): Map<string, string> {
   if (chiefKey) out.set(chiefKey, "小总");
   // A key that already is a human-friendly Chinese name (灵光, 小总) is a
   // display name, not an internal workstation code: never rename it.
-  // Placeholders (示例甲) still get a friendly name.
+  // Placeholder names still get a friendly name.
   const isDisplayName = (s: string) =>
-    /^[\u4e00-\u9fa5]{2,6}$/.test(s) && !s.startsWith("示例");
+    /^[\u4e00-\u9fa5]{2,6}$/.test(s) ;
   let i = 0;
   for (const key of keys) {
     if (!key || key === "我" || out.has(key)) continue;
@@ -1056,7 +1056,7 @@ const FILE_TYPE_LABEL: Record<string, string> = {
   md: "Markdown 文件", markdown: "Markdown 文件", zip: "压缩包", rar: "压缩包",
   "7z": "压缩包", tar: "压缩包", gz: "压缩包", pdf: "PDF 文件",
   doc: "Word 文件", docx: "Word 文件", xls: "表格文件", xlsx: "表格文件",
-  ppt: "演示文件", pptx: "演示文件", txt: "文本文件", csv: "表格文件",
+  ppt: "幻灯片文件", pptx: "幻灯片文件", txt: "文本文件", csv: "表格文件",
   json: "数据文件", jsonl: "数据文件", ts: "代码文件", tsx: "代码文件",
   js: "代码文件", jsx: "代码文件", css: "样式文件", html: "网页文件",
   htm: "网页文件", png: "图片", jpg: "图片", jpeg: "图片", gif: "图片",
@@ -1234,7 +1234,7 @@ function LongPressMenu({
         toggleReaction(msgKey, emoji);
         onClose();
       }}
-      className={`grid h-12 w-12 shrink-0 place-items-center rounded-full text-[26px] leading-none ${
+      className={`grp-react-btn grid h-12 w-12 shrink-0 place-items-center rounded-full text-[26px] leading-none ${
         current === emoji ? "bg-[var(--hover)] ring-2 ring-[var(--text)]" : ""
       }`}
     >
@@ -1250,7 +1250,7 @@ function LongPressMenu({
       type="button"
       aria-label={label}
       onClick={run}
-      className="flex min-h-[56px] w-full items-center gap-4 px-5 py-3 text-left text-[17px] text-[var(--text)] hover:bg-[var(--surface-alt)]"
+      className="grp-menu-row flex min-h-[56px] w-full items-center gap-4 px-5 py-3 text-left text-[17px] text-[var(--text)] hover:bg-[var(--surface-alt)]"
     >
       <Icon d={icon} size={22} />
       <span className="flex-1">{label}</span>
@@ -1354,6 +1354,7 @@ function ChatBubble({
   const { rest, files } = useMemo(() => extractFiles(text), [text]);
   const { reactions, toggleReaction } = useContext(MsgActionsContext);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pressing, setPressing] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState({x: 160, y: 200});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startXY = useRef<{ x: number; y: number } | null>(null);
@@ -1365,9 +1366,12 @@ function ChatBubble({
   const clearTimer = () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    setPressing(false);
   };
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const openMenu = () => {
+    setPressing(false);
+    try { navigator.vibrate?.(10); } catch { /* 无震动硬件时静默 */ }
     setMenuAnchor(startXY.current ?? {x: window.innerWidth / 2, y: window.innerHeight / 3});
     openedAt.current = Date.now();
     setMenuOpen(true);
@@ -1377,7 +1381,7 @@ function ChatBubble({
       {rest && (
         <div className="relative max-w-full">
           <div
-            className={`chat-bubble ${prose ? "chat-prose" : mine ? "chat-bubble-me" : "chat-bubble-other"} max-w-full rounded-[20px] px-4 py-3 text-left ${prose ? "select-text" : "select-none [-webkit-touch-callout:none]"} ${
+            className={`chat-bubble grp-bubble ${pressing ? "grp-pressing" : ""} ${menuOpen ? "grp-menu-open" : ""} ${prose ? "chat-prose" : mine ? "chat-bubble-me" : "chat-bubble-other"} max-w-full rounded-[20px] px-4 py-3 text-left ${prose ? "select-text" : "select-none [-webkit-touch-callout:none]"} ${
               mine
                 ? "bg-[var(--bubble-me)] text-[var(--on-bubble-me)]"
                 : "bg-[var(--bubble-other)] text-[var(--text)]"
@@ -1386,6 +1390,7 @@ function ChatBubble({
               if (e.button !== 0 || (e.target as HTMLElement).closest("button,a,input,textarea")) return;
               startXY.current = { x: e.clientX, y: e.clientY };
               clearTimer();
+              setPressing(true);
               timer.current = setTimeout(openMenu, 450);
             }}
             onPointerMove={(e) => {
@@ -1422,7 +1427,7 @@ function ChatBubble({
               type="button"
               aria-label={`取消反应 ${reaction}`}
               onClick={() => toggleReaction(key, reaction)}
-              className={`absolute -bottom-3 grid h-8 min-w-8 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[15px] leading-none shadow-[0_4px_14px_rgba(0,0,0,0.14)] ${
+              className={`grp-reaction-pin absolute -bottom-3 grid h-8 min-w-8 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[15px] leading-none shadow-[0_4px_14px_rgba(0,0,0,0.14)] ${
                 mine ? "right-2" : "left-2"
               }`}
             >
@@ -1613,7 +1618,7 @@ function MessageRow({
           type="button"
           aria-label={`打开 ${displayName(m.from)} 的对话`}
           onClick={() => onBot(m.from)}
-          className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-start justify-items-start"
+          className="grp-avatar-btn grid min-h-[44px] min-w-[44px] shrink-0 place-items-start justify-items-start"
         >
           <Avatar name={m.from} chief={isChief(m.from, m.fn)} size={36} />
         </button>
@@ -1621,7 +1626,7 @@ function MessageRow({
       <div className="min-w-0 max-w-[78%] sm:max-w-[68%]">
         {!continued && (
           <p className="mb-1 px-1 text-[13px] font-medium leading-4 text-[var(--dim)]">
-            <button type="button" onClick={() => onBot(m.from)} className="min-h-0 hover:underline">
+            <button type="button" onClick={() => onBot(m.from)} className="grp-name-btn min-h-0 hover:underline">
               {displayName(m.from)}
             </button>
           </p>
@@ -2369,22 +2374,22 @@ function TaskFields({ t, now }: { t: Task; now: number }) {
         ? `${clockText(t.lastActivityAt)} · ${activityText(t, now)}`
         : "无活动记录",
     },
-    { label: "分支", value: t.branch || "还没接上，看不到", mono: !!t.branch },
-    { label: "单独的工作间", value: t.worktree || "还没接上，看不到", mono: !!t.worktree },
+    { label: "分支", value: t.branch || "暂无", mono: !!t.branch },
+    { label: "单独的工作间", value: t.worktree || "暂无", mono: !!t.worktree },
     {
       label: "改过的文件",
       value:
         t.filesModified.length > 0
           ? `${t.filesModified.length} 个文件`
-          : "还没接上，看不到",
+          : "暂无",
     },
-    { label: "改动大概", value: t.diffSummary || "还没接上，看不到" },
-    { label: "预览", value: t.previewUrl || "还没接上，看不到", mono: !!t.previewUrl },
+    { label: "改动大概", value: t.diffSummary || "暂无" },
+    { label: "预览", value: t.previewUrl || "暂无", mono: !!t.previewUrl },
   ];
   return (
     <div className="space-y-1.5">
       {rows.slice(0,2).map(r=><DetailLine key={r.label} label={r.label} value={r.value}/>)}
-      <div className="grp p-3 space-y-2" aria-label="任务技术证据"><div className="flex justify-between"><b>技术证据</b><span className="wx3-meta">{rows.slice(2).filter(r=>r.value!=="还没接上，看不到").length}/5 项有记录</span></div><div className="grid grid-cols-2 gap-2">{rows.slice(2).map(r=><button type="button" key={r.label} aria-pressed={selected===r.label} onClick={()=>setSelected(r.label)} className="min-h-[48px] border border-[var(--border)] rounded-lg p-2 text-left text-sm"><span style={{color:r.value==="还没接上，看不到"?"var(--dim)":"var(--accent)"}}>{r.value==="还没接上，看不到"?"○":"●"}</span> {r.label}</button>)}</div><p className="wx3-meta">有记录不等于已经验收</p></div><BottomSheet open={!!selected} title={selected||"技术证据"} onClose={()=>setSelected("")}><div className="space-y-3"><p className="break-all">{rows.find(r=>r.label===selected)?.value}</p>{selected==="改过的文件"&&t.filesModified.map((f,i)=><CopyPathRow key={`${f}-${i}`} path={f}/>)}{rows.find(r=>r.label===selected)?.mono&&<CopyPathRow path={rows.find(r=>r.label===selected)!.value}/>}</div></BottomSheet>
+      <div className="grp p-3 space-y-2" aria-label="任务详情"><div className="flex justify-between"><b>详情</b><span className="wx3-meta">{rows.slice(2).filter(r=>r.value!=="暂无").length}/5 项有记录</span></div><div className="grid grid-cols-2 gap-2">{rows.slice(2).map(r=><button type="button" key={r.label} aria-pressed={selected===r.label} onClick={()=>setSelected(r.label)} className="min-h-[48px] border border-[var(--border)] rounded-lg p-2 text-left text-sm"><span style={{color:r.value==="暂无"?"var(--dim)":"var(--accent)"}}>{r.value==="暂无"?"○":"●"}</span> {r.label}</button>)}</div></div><BottomSheet open={!!selected} title={selected||"技术证据"} onClose={()=>setSelected("")}><div className="space-y-3"><p className="break-all">{rows.find(r=>r.label===selected)?.value}</p>{selected==="改过的文件"&&t.filesModified.map((f,i)=><CopyPathRow key={`${f}-${i}`} path={f}/>)}{rows.find(r=>r.label===selected)?.mono&&<CopyPathRow path={rows.find(r=>r.label===selected)!.value}/>}</div></BottomSheet>
       {taskStale(t, now) && (
         <p className="text-sm font-medium text-[var(--amber)]">
           记着在做，但{t.lastActivityAt ? "最后动静已超过半小时" : "一直没有动静记录"}
@@ -2435,12 +2440,12 @@ function OrcaSourceLine({ snap }: { snap: Snapshot }) {
         style={{ background: live ? "var(--green)" : "var(--faint)" }}
       />
       <span className={expired ? "text-[var(--faint)]" : ""}>
-        看的是真实记录
+        
         {!snap.orca.connected
-          ? " · Orca 还没接上：分支、工作间、改动、预览暂时看不到"
+          ? " · 分支、工作间、改动、预览暂无"
           : expired
-            ? ` · Orca 快照已过期（停在 ${clockText(snap.orca.readAt)}，${ageText(age ?? 0)}），服务未启动（按需启停，闲时不开是正常），里面的活不算在跑`
-            : ` · Orca 已接上，里面有 ${snap.orca.tasks.length} 件活（聊天页能看）${age !== null ? ` · 数据 ${ageText(age)}` : ""}`}
+            ? ` · 数据已过期（停在 ${clockText(snap.orca.readAt)}，${ageText(age ?? 0)}），暂未运行`
+            : ` · Orca 已连接，里面有 ${snap.orca.tasks.length} 件活（聊天页能看）${age !== null ? ` · 数据 ${ageText(age)}` : ""}`}
       </span>
     </p>
   );
@@ -3294,7 +3299,7 @@ function DecisionPage({
             <span className="font-normal tabular-nums text-[var(--faint)]">{stalled.length}</span>
           </h3>
           <p className="mt-0.5 text-[13px] text-[var(--dim)]">
-            记着在做、但超过 10 分钟没动静的，按可能卡住算；超 30 分钟是旧记录，不冒充正在做。
+            记着在做、但超过 10 分钟没动静的，按可能卡住算；超 30 分钟是旧记录。
           </p>
           <div className="mt-1 divide-y divide-[var(--border)]">{stalled.map((t) => row(t))}</div>
         </section>
@@ -3683,7 +3688,7 @@ function TaskChatCard({
 }) {
   const [open, setOpen] = useState(false);
   const stale = taskStale(t, now);
-  const notConnected = "还没接上，看不到";
+  const notConnected = "暂无";
   const detailRows: { label: string; value: string }[] = [
     { label: "谁在做", value: t.owner || "还没定" },
     ...(t.dependsOn.length > 0
@@ -3771,7 +3776,7 @@ function TaskChatCard({
           ))}
           {!snap.orca.connected && (
             <p className="text-sm leading-6 text-[var(--dim)]">
-              Orca 还没接上，所以分支、工作间、改动这些暂时看不到，不瞎编。
+              分支、工作间、改动暂无记录。
             </p>
           )}
           <div className="flex gap-2 pt-1">
@@ -4052,7 +4057,7 @@ function LiveFreshLine({ iso, label }: { iso: string; label: string }) {
 
 // 谁在干页顶部：会话实时态 + 真上下文水位。有 context-live 就按
 // 真水位一行一条（已归档折叠不占首屏，闲着的折叠靠后）；只有
-// sessions-live 时明标水位还没接上，只显示累计用量不冒充上下文。
+// sessions-live 时明标水位未连接，只显示累计用量不冒充上下文。
 function SessionsLiveCard({ snap }: { snap: Snapshot }) {
   const live = snap.sessionsLive;
   const ctx = snap.contextLive;
@@ -4061,10 +4066,10 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
     return (
       <section aria-label="会话实时态" className="grp px-5 py-4">
         <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
-          会话实时态和上下文水位都还没读到
+          暂无会话数据
         </p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          sessions-live.json / context-live.json 还没接上或读不到，下面的人数是按活动记录算的，水位数字不编造。
+          下面按活动记录统计人数。
         </p>
       </section>
     );
@@ -4185,8 +4190,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
         <LiveFreshLine iso={live.generatedAt} label="会话数据" />
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--amber)]">
-        上下文水位还没接上（context-live.json
-        读不到），下面是会话累计用量，不是当前上下文，也算不出占比。自动压缩策略在上面定好，后端接上就按策略处置，不再只提醒不处置。
+        上下文水位暂无数据，下面是会话累计用量。
       </p>
       <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${live.sessions.length}`},{id:"running",label:`运行 ${live.sessions.filter(s=>s.state==="running").length}`},{id:"waiting",label:`等待 ${live.sessions.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${idle.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{live.sessions.filter(s=>sessionTab==="all"||(sessionTab==="other"?!["running","waiting","idle"].includes(s.state):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
     </section>
@@ -4202,10 +4206,10 @@ function CostLiveCard({ snap }: { snap: Snapshot }) {
     return (
       <section aria-label="按人费用" className="grp px-5 py-4">
         <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">
-          按人费用还没读到
+          按人费用
         </h3>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          cost-live.json 还没接上或读不到，下面是按模型算的账。
+          暂无按人费用，下面是按模型费用。
         </p>
       </section>
     );
@@ -4214,7 +4218,7 @@ function CostLiveCard({ snap }: { snap: Snapshot }) {
   return (
     <section aria-label="按人费用" className="grp px-5 py-4">
       <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">
-        {live.byPerson.length > 0 ? "按人费用（真账）" : "按人费用还没账"}
+        "按人费用"
       </h3>
       <div className="mt-1">
         <LiveFreshLine iso={live.generatedAt} label="费用数据" />
@@ -4243,8 +4247,8 @@ function CostLiveCard({ snap }: { snap: Snapshot }) {
             </p>
           )}
           <p className="mt-1 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
-            真账 {live.ledgerRows} 行 · 活动量共 {live.activity.totalMessages}{" "}
-            条消息（活动量不等于费用，不拿它算钱）
+            共 {live.ledgerRows} 笔 · 活动量共 {live.activity.totalMessages}{" "}
+            条消息
           </p>
           {topActivity.length > 0 && (
             <ul className="grp-divide mt-2 border-t border-[var(--border)]">
@@ -4371,7 +4375,7 @@ function OrcaStatusCard({ snap }: { snap: Snapshot }) {
 // Institution (工程制度.md, 2026-12-14): six fixed lines, Orca as the
 // execution layer, git standards visible, everything inside the chat
 // feed as folded cards. Every number here is a real reading (task pool,
-// Orca's own db, git itself); anything not connected says 还没接上.
+// Orca's own db, git itself); anything not connected says 未连接.
 type GitRepo = Snapshot["git"]["repos"][number];
 
 const LINES: {
@@ -4382,10 +4386,10 @@ const LINES: {
   gitNote: string;
 }[] = [
   {
-    id: "demo-project",
-    name: "示例主线",
+    id: "main-project",
+    name: "主线",
     desc: "游戏本体",
-    gitKey: "demo-project-copy",
+    gitKey: "main-project-copy",
     gitNote: "工作副本还不是 git 仓，建仓前按制度用文件租约加备份，建仓后再迁 Orca 的单独工作间。",
   },
   { id: "egi", name: "表达智能", desc: "模型自己创造交互", gitKey: "", gitNote: "" },
@@ -4408,7 +4412,7 @@ const LINES: {
     id: "infra",
     name: "基础设施",
     desc: "Orca、工具和通道",
-    gitKey: "infra-demo",
+    gitKey: "infra",
     gitNote: "",
   },
 ];
@@ -4470,7 +4474,7 @@ function DetailLine({ label, value }: { label: string; value: string }) {
 }
 
 function gitShort(repo: GitRepo | undefined): string {
-  if (!repo) return "Git 状态还没读到";
+  if (!repo) return "暂无";
   if (!repo.exists) return "目录读不到";
   if (!repo.isRepo) return "还不是 git 仓";
   const dirty =
@@ -4545,7 +4549,7 @@ function LinesSection({
                       value={
                         repo
                           ? `${repo.name}（${repo.pathLabel}）：${gitShort(repo)}`
-                          : "还没读到，刷新后会从 git 本身读"
+                          : "暂无"
                       }
                     />
                     {repo?.isRepo && repo.lastCommit && (
@@ -4558,7 +4562,7 @@ function LinesSection({
                 ) : (
                   <DetailLine
                     label="Git 状态"
-                    value="这条线还没登记 git 仓，分支和工作间暂时看不到，不瞎编"
+                    value="暂无仓库记录"
                   />
                 )}
               </div>
@@ -4589,7 +4593,7 @@ function LinesSection({
                 </div>
               ) : (
                 <p className="mt-2 text-[15px] leading-6 text-[var(--dim)]">
-                  这条线还没登记任务进来。新活派出去时按制度登记到这条线，就会出现在这一行下面。
+                  暂无任务。
                 </p>
               )}
             </HomeSubpage>}</div>
@@ -4599,7 +4603,7 @@ function LinesSection({
           <FoldRow
             title="还没分线的旧任务"
             badge={`${unassigned.length} 件`}
-            summary={`以前的 ${unassigned.length} 件任务还没按线路登记，我不按标题猜它们属于哪条线。`}
+            summary={`${unassigned.length} 件任务还没分线。`}
           >
             <p className="text-[15px] leading-6 text-[var(--dim)]">
               这些任务都在任务页里，状态照常看。以后新派的活会登记到线，旧的由总指挥逐步补登记。
@@ -4661,7 +4665,7 @@ function OrcaFeaturesSection({
       ? "Orca 服务现在开着"
       : orca.serverRunning === false
         ? "Orca 服务现在没开，这是正常的：按需启停，派活前才起，闲时不占内存"
-        : "Orca 服务开没开还没探到";
+        : "未连接";
   return (
     <section
       aria-label="Orca 功能"
@@ -4670,13 +4674,13 @@ function OrcaFeaturesSection({
       <h2 className="text-base font-semibold text-[var(--text)]">Orca 功能</h2>
       <p className="mt-1 text-sm leading-5 text-[var(--dim)]">
         {orca.connected
-          ? `已接上${orca.readAt ? `，数据读于 ${clockText(orca.readAt)}` : ""}。${serverText}。`
+          ? `已连接${orca.readAt ? `，数据读于 ${clockText(orca.readAt)}` : ""}。${serverText}。`
           : "Orca 是干活的执行层，控制台是给你看的这一层。"}
       </p>
       <div className="mt-2 space-y-3"><ApprovedTabs label="Orca 工作视图" items={[{"id": "0", "label": "编排"}, {"id": "1", "label": "工作间"}, {"id": "2", "label": "差异"}, {"id": "3", "label": "终端"}, {"id": "4", "label": "预览"}, {"id": "5", "label": "状态"}]} value={section} onChange={setSection}/><div className="grid grid-cols-3 gap-2 text-center text-sm"><button className="min-h-[48px]" onClick={()=>setSection("1")}><b className="block text-lg">{worktrees.length||(!orca.connected?"—":0)}</b>工作间</button><button className="min-h-[48px]" onClick={()=>setSection("2")}><b className="block text-lg">{withDiff.length||(!orca.connected?"—":0)}</b>有差异任务</button><button className="min-h-[48px]" onClick={()=>setSection("4")}><b className="block text-lg">{previews.length}</b>预览</button></div>
         <ApprovedOrcaDetail active={section==="0"}
           title="编排派活"
-          badge={orca.connected ? "已接上" : "还没接上"}
+          badge={orca.connected ? "已连接" : "未连接"}
           summary={
             orca.connected
               ? `${orca.runCount >= 0 ? `${orca.runCount} 个 Run，` : ""}${orca.tasks.length} 件活${openGates > 0 ? `，${openGates} 件等你定` : "，没有等你定的"}。`
@@ -4686,7 +4690,7 @@ function OrcaFeaturesSection({
           <div className="space-y-1.5">
             <DetailLine
               label="怎么派"
-              value="一条线一个 Run，任务带先后依赖；干活的人做完用 worker_done 回报：结论、改了哪些文件、验证证据、没做完的"
+              value="一条线一个任务组，任务带先后依赖；做完回报结论和改动。"
             />
             <DetailLine
               label="决策门"
@@ -4756,7 +4760,7 @@ function OrcaFeaturesSection({
                 />
               ))}
           </div>
-          <div className="grp-divide">{withDiff.map(t=><button key={t.id} className="min-h-[48px] w-full text-left text-[var(--accent)]" onClick={()=>setDiffId(t.id)}>{t.title||t.id} · 查看真实差异 ›</button>)}</div><BottomSheet open={!!diffId} title="文件差异" onClose={()=>setDiffId("")}><pre className="whitespace-pre-wrap break-all text-xs leading-5">{withDiff.find(t=>t.id===diffId)?.diffText||"无差异记录"}</pre></BottomSheet>
+          <div className="grp-divide">{withDiff.map(t=><button key={t.id} className="min-h-[48px] w-full text-left text-[var(--accent)]" onClick={()=>setDiffId(t.id)}>{t.title||t.id} · 查看差异 ›</button>)}</div><BottomSheet open={!!diffId} title="文件差异" onClose={()=>setDiffId("")}><pre className="whitespace-pre-wrap break-all text-xs leading-5">{withDiff.find(t=>t.id===diffId)?.diffText||"无差异记录"}</pre></BottomSheet>
           <button
             type="button"
             aria-label="给 Orca 的改动写批注"
@@ -4790,7 +4794,7 @@ function OrcaFeaturesSection({
           summary={
             previews.length > 0
               ? `${previews.length} 件任务带预览地址，点开任务就能看。`
-              : "现在没有任务带预览地址；Orca 服务版没有浏览器窗格，有真实地址时会出现在这里。"
+              : "暂无预览。"
           }
         >
           {previews.length > 0 ? (
@@ -4810,13 +4814,13 @@ function OrcaFeaturesSection({
           ) : (
             <DetailLine
               label="以后"
-              value="有真实预览地址的任务会自动出现在这里"
+              value="有预览地址的任务会出现在这里"
             />
           )}
         </ApprovedOrcaDetail>
         <ApprovedOrcaDetail active={section==="5"}
           title="状态出口"
-          badge={orca.connected ? "已接上" : "还没接上"}
+          badge={orca.connected ? "已连接" : "未连接"}
           summary={`${serverText}。`}
         >
           <div className="space-y-1.5">
@@ -4879,7 +4883,7 @@ function GitSection({ snap }: { snap: Snapshot }) {
         本身读的{snap.git.readAt ? `（${clockText(snap.git.readAt)}）` : ""}。
       </p>
       <ApprovedTabs label="Git 状态分类" value={gitTab} onChange={setGitTab} items={[{id:"branch",label:"分支"},{id:"work",label:"工作间"},{id:"maint",label:"维护"}]}/>
-      {gitTab==="branch"&&<div className="space-y-3">{gitRepos.map(r=><div key={r.key} style={{borderBottom:"1px solid var(--border)",padding:"10px 0"}}><b>{r.name}</b><p className="wx3-meta">当前分支：{r.branch||"未记录"}</p>{r.branches.map(b=><div key={b} style={{display:"flex",alignItems:"center",gap:8,padding:"5px 0"}}><span style={{width:8,height:8,borderRadius:8,background:b===r.branch?"var(--accent)":"var(--dim)"}}/><span style={{flex:1,overflowWrap:"anywhere"}}>{b}</span><small>{b===r.branch?"当前":r.unmerged.includes(b)?"待合并":"未列入待合并"}</small></div>)}</div>)}<p className="wx3-meta">仅展示真实分支状态；没有提交父子关系，不绘制虚假拓扑。</p>          <div className="space-y-1.5">
+      {gitTab==="branch"&&<div className="space-y-3">{gitRepos.map(r=><div key={r.key} style={{borderBottom:"1px solid var(--border)",padding:"10px 0"}}><b>{r.name}</b><p className="wx3-meta">当前分支：{r.branch||"未记录"}</p>{r.branches.map(b=><div key={b} style={{display:"flex",alignItems:"center",gap:8,padding:"5px 0"}}><span style={{width:8,height:8,borderRadius:8,background:b===r.branch?"var(--accent)":"var(--dim)"}}/><span style={{flex:1,overflowWrap:"anywhere"}}>{b}</span><small>{b===r.branch?"当前":r.unmerged.includes(b)?"待合并":"未列入待合并"}</small></div>)}</div>)}          <div className="space-y-1.5">
             {repos.map((r) => (
               <DetailLine
                 key={r.key}
@@ -4933,8 +4937,8 @@ function GitSection({ snap }: { snap: Snapshot }) {
               value="合并前留备份（打包或分支）；正式线、副本、测试站分清，副本只作参照不能直接改"
             />
             <DetailLine
-              label="还没接上"
-              value="备份清单还没接进控制台，这里不编造有没有备份"
+              label="未连接"
+              value="暂无备份记录"
             />
           </div>
         <h3>清理规则</h3>          <DetailLine
@@ -4960,8 +4964,8 @@ function InstitutionSection({ snap }: { snap: Snapshot }) {
       <h2 className="text-base font-semibold text-[var(--text)]">工程制度</h2>
       <p className="mt-1 text-[15px] leading-6 text-[var(--dim)]">
         {text
-          ? `多集群约定工作规范全文，刚从制度文件读的${snap.institution.readAt ? `（${clockText(snap.institution.readAt)}）` : ""}。点开一节看一节。`
-          : "制度文件还读不到，这里不拿摘要冒充全文。"}
+          ? `工作规范${snap.institution.readAt ? `（${clockText(snap.institution.readAt)}）` : ""}。`
+          : "暂无制度文件。"}
       </p>
       {parts.length > 0 && (
         <div className="mt-2">
@@ -5630,7 +5634,7 @@ function HandoffFold({
   return (
     <div className="obs-panel mt-2 space-y-2.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
       <p className="text-sm leading-6 text-[var(--dim)]">
-        独立会话交接：实现的人把资料卡发给审查的人，审查发现再发回。换人先看卡再接手；发送走消息队列真通道，记录留痕可撤销。
+        独立会话交接：实现的人把资料卡发给审查的人，审查发现再发回。换人先看卡再接手；发送走消息队列，记录可撤销。
       </p>
       <div className="flex items-center justify-between gap-2"><span className="font-medium">交接记录 {handoffs.length} 条</span><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setSection("edit")}>新建交接 ›</button></div>
       <BottomSheet open={section==="edit"||section==="preview"} title={section==="preview"?"核对交接资料":"编辑交接资料"} onClose={()=>setSection("history")}>
@@ -6811,16 +6815,44 @@ function RoomView({
                     (continued ? (
                       <span aria-hidden="true" className="w-9 shrink-0" />
                     ) : (
-                      <Avatar
-                        name={m.fromKind === "chief" ? chief?.name ?? "总指挥" : m.fromKey}
-                        chief={m.fromKind === "chief"}
-                        size={36}
-                      />
+                      <button
+                        type="button"
+                        aria-label={`跟${m.fromCn}单聊`}
+                        onClick={() => {
+                          if (m.fromKind === "chief") { onChiefChat(); return; }
+                          const b = botByKey.get(m.fromKey);
+                          const mem = members.find((x) => x.key === m.fromKey);
+                          if (b) onOpenRoom(singleRoomRef(b, displayName));
+                          else if (mem) onOpenRoom({ id: `single:${mem.key}`, kind: "single", title: mem.cn, members: [mem] });
+                        }}
+                        className="grp-avatar-btn relative grid w-9 shrink-0 place-items-start justify-items-start"
+                      >
+                        <Avatar
+                          name={m.fromKind === "chief" ? chief?.name ?? "总指挥" : m.fromKey}
+                          chief={m.fromKind === "chief"}
+                          size={36}
+                        />
+                      </button>
                     ))}
                   <div className="min-w-0 max-w-[78%] sm:max-w-[68%]">
                     {!continued && (
                       <p className="mb-1 px-1 text-[13px] font-medium leading-4 text-[var(--dim)]">
-                        {group ? m.fromCn : title}
+                        {group ? (
+                          <button
+                            type="button"
+                            aria-label={`跟${m.fromCn}单聊`}
+                            onClick={() => {
+                              if (m.fromKind === "chief") { onChiefChat(); return; }
+                              const b = botByKey.get(m.fromKey);
+                              const mem = members.find((x) => x.key === m.fromKey);
+                              if (b) onOpenRoom(singleRoomRef(b, displayName));
+                              else if (mem) onOpenRoom({ id: `single:${mem.key}`, kind: "single", title: mem.cn, members: [mem] });
+                            }}
+                            className="grp-name-btn min-h-0 hover:underline"
+                          >
+                            {m.fromCn}
+                          </button>
+                        ) : title}
                         {leadMember
                           ? m.fromKey === leadMember.key
                             ? " · 群负责人"
@@ -6891,7 +6923,7 @@ function RoomView({
           return (
             <section aria-label="手机发件箱" className="grp mt-4 px-4 py-3">
               <p className="text-[15px] font-semibold text-[var(--text)]">手机发件箱 {items.length} 条</p>
-              <p className="text-[13px] leading-5 text-[var(--dim)]">离线落盘在手机里，五态流转：排队中、发送中、已送到、失败待重送、死信。恢复后自动串行重送，幂等 id 只到一次；试满 {OUTBOX_MAX_ATTEMPTS} 次进死信，你重投、改或撤。</p>
+              <p className="text-[13px] leading-5 text-[var(--dim)]">离线存在手机里：排队中、发送中、已送到、失败待重送。恢复后自动串行重送，幂等 id 只到一次；试满 {OUTBOX_MAX_ATTEMPTS} 次进死信，你重投、改或撤。</p>
               {items.map((x) => (
                 <div key={x.id} className="mt-2 flex flex-wrap items-center gap-2">
                   <span className="min-w-0 flex-1 text-[14px] leading-5 text-[var(--text)]">
@@ -6966,7 +6998,7 @@ function RoomView({
                 if (lastUser?.replyMode === "sequential")
                   return `按顺序回复进行中：${lastUser.mentions.map((k, i) => `${i + 1}. ${members.find((m) => m.key === k)?.cn ?? k}`).join(" → ")}，轮到谁答谁的回复先出现…`;
                 if (lastUser?.replyMode === "parallel")
-                  return `并行只读问答进行中：${lastUser.mentions.map((k) => members.find((m) => m.key === k)?.cn ?? k).join("、")} 各自独立作答（只读），结果对照呈现…`;
+                  return `并行问答中：${lastUser.mentions.map((k) => members.find((m) => m.key === k)?.cn ?? k).join("、")} 各自作答…`;
                 return "正在处理，回复会直接出现在这里…";
               })()}
             </p>
@@ -7113,7 +7145,7 @@ function RoomView({
                   ? "还没选人。"
                   : replyMode === "sequential"
                     ? `发送预览：按顺序 ${replyMembers.map((k, i) => `${i + 1}. ${members.find((m) => m.key === k)?.cn ?? ""}`).join(" → ")}，后一位看得到前一位的回答。`
-                    : `发送预览：${replyMembers.map((k) => members.find((m) => m.key === k)?.cn ?? "").join("、")} 并行只读问答，互不可见、只读不改文件，结果对照呈现。`}
+                    : `发送预览：${replyMembers.map((k) => members.find((m) => m.key === k)?.cn ?? "").join("、")} 并行问答。`}
                 {replyMembers.length > 0 && replyMembers.length < 2 ? " 还差 1 位。" : ""}
               </p>
             </div>
@@ -7198,7 +7230,7 @@ function RoomView({
                 type="button"
                 aria-label="语音输入"
                 onClick={() =>
-                  setVoiceNote("语音还没接通，先打字发，我照样收到。")
+                  setVoiceNote("语音暂不可用，先打字发。")
                 }
                 className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--bubble-other)]"
               >
@@ -7491,7 +7523,7 @@ function ChatHome({
         waiting={waiting}
         done={done}
         total={snap.tasks.length}
-        updatedLabel={`${source === "workspace" ? "全局工作状态 · 最新情况" : "全局工作状态 · 存下来的情况（示例数据明标）"}${heartbeatAge !== null ? ` · ${ageText(heartbeatAge)}更新` : ""}`}
+        updatedLabel={`全局工作状态${heartbeatAge !== null ? ` · ${ageText(heartbeatAge)}更新` : ""}`}
         projects={overviewProjects}
         needCount={waiting}
         needTitle={firstGate ? plainTaskTitle(firstGate) : waiting > 0 ? "有事等你拍板" : ""}
@@ -7558,7 +7590,7 @@ function ChatHome({
           </p>
           <p className="one-line mt-0.5 text-[14px] leading-5 text-[var(--dim)]">
             {summaryLine}
-            {snap.orca.connected ? "" : " · Orca 还没接上"}
+            {snap.orca.connected ? "" : ""}
           </p>
         </div>
       </div>
@@ -7712,10 +7744,10 @@ function ChatHome({
       />
       <div style={{borderRadius:8, overflow:"hidden", background:"var(--surface)"}}>
         <QueueStrip />
-        <div style={{borderBottom:"1px solid var(--border)"}}><HomePageRow title="AI 主动提醒" value={waiting ? `${waiting} 件待决定` : undefined} onClick={() => setHomeDetail("reminder")} /></div>
+        <div style={{borderBottom:"1px solid var(--border)"}}><HomePageRow title="主动提醒" value={waiting ? `${waiting} 件待决定` : undefined} onClick={() => setHomeDetail("reminder")} /></div>
         <HomePageRow title="全部能力" onClick={() => setHomeDetail("capabilities")} />
       </div>
-      {homeDetail === "reminder" && <HomeSubpage title="AI 主动提醒" onClose={closeHomeDetail}>
+      {homeDetail === "reminder" && <HomeSubpage title="主动提醒" onClose={closeHomeDetail}>
         <ProactiveCard snap={snap} now={now} decidedHidden={decidedHidden} standalone
           onGoDecision={() => {closeHomeDetail();onGoDecision();}} onGoTasks={() => {closeHomeDetail();onGoTasks();}}
           onGoPanel={p => {closeHomeDetail();onGoPanel(p);}} onQuickAsk={t => {closeHomeDetail();onQuickAsk(t);}} />
@@ -7821,7 +7853,7 @@ function ChatHome({
       <MobileFold
         id="hook-orca-features"
         title="Orca 功能"
-        value={snap.orca.connected ? "已接上，逐项看" : "还没接上"}
+        value={snap.orca.connected ? "已连接" : "未连接"}
         open={openSections.has("hook-orca-features")}
         onToggle={() => toggleSection("hook-orca-features")}
       >
@@ -7831,7 +7863,7 @@ function ChatHome({
       <MobileFold
         id="hook-git"
         title="Git 标准"
-        value={`${snap.git.repos.filter((r) => r.isRepo).length} 个仓的真实状态`}
+        value={`${snap.git.repos.filter((r) => r.isRepo).length} 个仓`}
         open={openSections.has("hook-git")}
         onToggle={() => toggleSection("hook-git")}
       >
@@ -8015,7 +8047,7 @@ function InfraTodoSection({ snap, onGoDecision }: { snap: Snapshot; onGoDecision
                   </span>
                 ) : (
                   <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[12px] font-semibold text-[var(--dim)]">
-                    等你定，不自动派
+                    等你定
                   </span>
                 ))}
             </p>
@@ -8107,7 +8139,7 @@ function InfraDecisionItem({ title }: { title: string }) {
     <section aria-label={`等你定：${title}`} className="grp px-5 py-4">
       <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">{title}</p>
       <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-        这件等你定，不自动派。你定了才动。
+        这件等你定。你定了才动。
       </p>
       {chosen ? (
         <DecidedRow
@@ -8155,8 +8187,8 @@ function EvolutionSection({ snap }: { snap: Snapshot }) {
     return null;
   const kinds=[...new Set<string>(evo.recent.map(r=>r.kind))];const sums=kinds.map(k=>({k,total:evo.recent.filter(r=>r.kind===k).reduce((a,r)=>a+r.points,0)}));const max=Math.max(1,...sums.map(x=>Math.abs(x.total)));
   return (
-    <section aria-label="进化账本" className="grp compact-ledger">
-      <h3 className="sec-title">进化账本</h3>
+    <section aria-label="进化记录" className="grp compact-ledger">
+      <h3 className="sec-title">进化记录</h3>
       <InfraFresh snap={snap} />
       {evo.scores.length > 0 && (
         <div className="micro-ledger-scores" aria-label="积分汇总">
@@ -8165,7 +8197,7 @@ function EvolutionSection({ snap }: { snap: Snapshot }) {
           ))}
         </div>
       )}
-      <div className="micro-ledger-tabs" role="group" aria-label="账本分类">
+      <div className="micro-ledger-tabs" role="group" aria-label="分类">
         <button type="button" aria-pressed={ledgerTab === "records"} onClick={() => setLedgerTab("records")}>积分记录 <small>{evo.recent.length}</small></button>
         <button type="button" aria-pressed={ledgerTab === "rules"} onClick={() => setLedgerTab("rules")}>纠错规则 <small>{rules.length}</small></button>
       </div>
@@ -8556,7 +8588,7 @@ function MobileTaskCard({
           )}
           {t.evidence && (
             <div>
-              <p className="text-[13px] font-semibold text-[var(--faint)]">实际完成了什么 · 证据</p>
+              <p className="text-[13px] font-semibold text-[var(--faint)]">完成了什么</p>
               <ExpandableText text={cleanRecordText(t.evidence)} />
             </div>
           )}
@@ -8872,7 +8904,6 @@ type RealtimeData = {
   schema: string;
   generatedAt: string;
   stateDir?: string;
-  demo?: boolean;
   wired?: boolean;
   readError?: string;
   daemon: { running: boolean; pid: number | null; startedAt?: string; logAgeSec?: number | null };
@@ -8924,7 +8955,7 @@ function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:Sans
     <HomePageRow title={title} value={resources?"席位 · 线路 · 并发":"计划 · 待办 · 成果 · 终端"} onClick={()=>setOpen(true)}/>
     {open&&<HomeSubpage title={title} onClose={()=>setOpen(false)}>
       <Suspense fallback={<p>正在打开…</p>}><GoalControls resources={resources}/></Suspense>
-      {snapshot&&!snapshot.demo&&<div className="grp p-4"><GoalRuntimePanel runtime={normalizeGoalRuntime(snapshot.goalRuntime,snapshot.generatedAt)}/></div>}
+      {snapshot&&<div className="grp p-4"><GoalRuntimePanel runtime={normalizeGoalRuntime(snapshot.goalRuntime,snapshot.generatedAt)}/></div>}
     </HomeSubpage>}
   </div>
 }
@@ -8932,7 +8963,7 @@ function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:Sans
 // 数据来自后端 sansheng.py 快照；「更多 → 三省六部」看角色/流转/封驳/管家巡检。
 type SanshengData = {
   goalRuntime?:unknown; resources?:unknown;
-  schema: string; generatedAt: string; demo?: boolean; wired?: boolean;
+  schema: string; generatedAt: string; wired?: boolean;
   readError?: string; stuckMin?: number;
   roles: { role: string; duty: string; who: string }[];
   departments: { dept: string; duty: string; who: string }[];
@@ -8953,13 +8984,13 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
   if (!data) return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
-      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">流转数据还没读到，不编造。</p>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">暂无流转数据。</p>
     </section>);
   return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <div className="flex items-baseline gap-2">
         <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">三省六部</p>
-        {data.demo && <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--red)]">示例</span>}
+        
         <button type="button" onClick={onRefresh} disabled={refreshing}
           className={`ss-refresh shrink-0 text-[13px] font-medium text-[var(--dim)]${refreshing?" ss-refreshing":""}`}>{refreshing ? "刷新中" : "刷新"}</button>
       </div>
@@ -8967,8 +8998,8 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
         太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
         
       </p>
-      {!data.demo&&resources.state==="configured"&&<p className="wx3-meta">已绑定 {resources.boundSeatCount} 席 · 来源 {resources.sourceCount} 个 · 冷却池 {resources.coolingPoolCount} 个 · 临时并发上限 {resources.agentLimit}</p>}
-      {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
+      {resources.state==="configured"&&<p className="wx3-meta">已绑定 {resources.boundSeatCount} 席 · 来源 {resources.sourceCount} 个 · 冷却池 {resources.coolingPoolCount} 个 · 临时并发上限 {resources.agentLimit}</p>}
+      {data.readError && <details className="wx4-disclosure"><summary>读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
       <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
       {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" className={`ss-stage${stage===st.key?" ss-stage-on":""}`} aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,animationDelay:`${i*60}ms`,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b key={st.count} className="ss-count" style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" className="ss-arrow" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1,animationDelay:`${i*180}ms`}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
@@ -8984,7 +9015,7 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
         <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{r.task}：{r.reason}</p>))}
       </>}{tab==="patrol"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">尚书管家巡检</p>
       {data.patrol.length === 0
-        ? <p className="mt-1 text-[14px] text-[var(--dim)]">执行中任务落盘正常，无卡住（{data.stuckMin ?? 30} 分钟无落盘催活）。</p>
+        ? <p className="mt-1 text-[14px] text-[var(--dim)]">没有卡住的任务。</p>
         : data.patrol.map((n, i) => (
             <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
 </>}{tab==="roles"&&<div>      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
@@ -9019,7 +9050,7 @@ function RealtimeSearchCard({
       <section aria-label="实时搜查" className="grp px-5 py-4">
         <p className="text-[17px] font-bold leading-6 text-[var(--text)]">实时搜查</p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          搜查源和变化事件还没读到，不编造。
+          暂无搜查数据。
         </p>
       </section>
     );
@@ -9042,11 +9073,7 @@ function RealtimeSearchCard({
           <span aria-hidden="true" className="rt-daemon-dot">●</span>
           {data.daemon.running ? "常驻在跑" : "常驻没在跑"}
         </span>
-        {data.demo && (
-          <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[12px] font-medium text-[var(--amber)]">
-            示例
-          </span>
-        )}
+
       </div>
       <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
         {c.sources} 个源 · 最后查 {rtChecked(data.lastCheckedAt ?? "", now)} ·{" "}
@@ -9118,7 +9145,7 @@ function RealtimeSearchPanel({
 }) {
   const [tab,setTab]=useState("sources"); const [filter,setFilter]=useState("all"); const [source,setSource]=useState("");
   // 2026-12-18 增补（只增加）：刷新动作真结束（或快照生成时间变了）才报
-  // 「已刷新」，不拿点击冒充刷新成功；示例数据也只报已刷新不报新数据。
+  // 「已刷新」，不拿点击冒充刷新成功；没新数据也只报已刷新。
   const [justUpdated,setJustUpdated]=useState(false);
   const prevGen=useRef<string|undefined>(undefined);
   const wasRefreshing=useRef(false);
@@ -9139,7 +9166,7 @@ function RealtimeSearchPanel({
       <section aria-label="实时搜查" className="grp px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">实时搜查</p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          搜查源和变化事件还没读到。后端 realtime_search.py 产出快照后这里自动显示。
+          还没读到搜查数据，稍后再看。
         </p>
       </section>
     );
@@ -9166,12 +9193,12 @@ function RealtimeSearchPanel({
               {data.pending ? ` · ${data.pending} 条待插件取走` : ""}
               {data.seq ? ` · 事件序号到 ${data.seq}` : ""}
             </p>
-            {data.demo && (
+            {!data.wired && (
               <p
                 role="status"
                 className="mt-1 text-[13px] leading-5 text-[var(--amber)]"
               >
-                示例数据 · 未连接实时搜查快照
+                暂无实时数据
               </p>
             )}
             {data.readError && <details className="wx4-disclosure"><summary>查看连接失败原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
@@ -9194,11 +9221,11 @@ function RealtimeSearchPanel({
       {tab==="sources"&&<section aria-label="搜查源" className="grp px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">搜查源</p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          每个源的最后查时间、状态、条目数；失败带原因，不拿旧数充新数。
+          每个源的最后查时间、状态和条目数。
         </p>
         {data.sources.length === 0 ? (
           <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
-            还没有搜查源。realtime_watch 的 sources.json 里加源后这里会出现。
+            还没有搜查源。
           </p>
         ) : (
           <div><ApprovedTabs label="监控状态筛选" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"bad",label:"异常"},{id:"unknown",label:"未知"}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>{data.sources.filter(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status))).map((s,si)=>{const rtCls=s.stale?"rt-stale":s.status==="error"?"rt-error":s.status==="ok"?"rt-ok":s.status==="nochange"?"rt-nochange":"rt-never";const freshPct=s.lastCheckedAgeSec===null||!s.interval?0:Math.max(4,Math.min(100,100*(1-s.lastCheckedAgeSec/(3*s.interval))));return <button key={s.url} type="button" onClick={()=>setSource(s.url)} aria-label={`监控源 ${s.name}`} aria-pressed={source===s.url} className={`rt-source-card ${rtCls}`} style={{minHeight:76,textAlign:"left",border:"1px solid var(--border)",borderRadius:10,padding:10,animationDelay:`${Math.min(si,8)*55}ms`}}><span style={{color:s.status==="error"?"var(--red)":s.stale?"var(--amber)":s.status==="ok"?"var(--green)":"var(--dim)"}}><span aria-hidden="true" className="rt-dot">●</span> {s.stale?"可能过期":rtStatus(s.status).text}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{s.name}</b><span className="rt-source-meta">{rtChecked(s.lastCheckedAt,now)}</span><span aria-hidden="true" className="rt-fresh"><span className={`rt-fresh-fill ${rtCls}`} style={{width:`${freshPct}%`}}/></span></button>;})}</div>{!data.sources.some(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status)))&&<p className="wx3-meta">此分类没有监控源。</p>}{data.sources.filter(s=>s.url===source).map(s=><HomeSubpage key={s.url} title={s.name} onClose={()=>setSource("")} nested><section className="grp px-4 py-3"><DetailLine label="状态" value={rtStatus(s.status).text}/><DetailLine label="最后检查" value={rtChecked(s.lastCheckedAt,now)}/><DetailLine label="间隔（秒）" value={String(s.interval??"未知")}/><DetailLine label="条目" value={String(s.items??"未知")}/><DetailLine label="连续失败" value={String(s.fails??"未知")}/>{s.hub&&<DetailLine label="推送 hub" value={s.hub}/>}<DetailLine label="错误" value={s.lastError||"未记录"}/>{s.stale&&<p>超过三个间隔没查，可能卡住。</p>}</section></HomeSubpage>)}</div>
@@ -9208,7 +9235,7 @@ function RealtimeSearchPanel({
       {tab==="events"&&<section aria-label="变化事件" className="grp px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">变化事件</p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          最近的在前，带来源、时间和改动摘要；页面变化可展开看 diff。
+          最近的在前。
         </p>
         {data.events.length === 0 ? (
           <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
@@ -9268,7 +9295,7 @@ function RealtimeSearchPanel({
       {tab==="errors" && (
         <section aria-label="搜查错误" className="grp px-5 py-4">
           <p className="text-[17px] font-semibold text-[var(--text)]">失败的源</p>
-          {data.errors.length===0&&<p className="wx3-meta">快照未记录失败源。</p>}<ul className="grp-divide mt-2 border-t border-[var(--border)]">
+          {data.errors.length===0&&<p className="wx3-meta">没有失败的源。</p>}<ul className="grp-divide mt-2 border-t border-[var(--border)]">
             {data.errors.map((e, i) => (
               <li key={`${e.source}-${i}`} className="rt-error-row py-2 text-[14px] leading-6" style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}>
                 <span className="font-semibold text-[var(--text)]">{e.source}</span>
@@ -9438,8 +9465,8 @@ function MobileAgents({
           className="mt-0.5 text-[13px] leading-5 tabular-nums text-[var(--dim)]"
         >
           {dataMs !== null
-            ? `数据更新 ${clockText(new Date(dataMs).toISOString())} · ${ageText(now - dataMs)} · ${pushMode === "live" ? "SSE 实时推送中" : pushMode === "off" ? "自动更新已关" : "SSE 没接上，20 秒轮询兜底（巡检在拉起）"}`
-            : `数据更新时间未知 · ${pushMode === "live" ? "SSE 实时推送中" : pushMode === "off" ? "自动更新已关" : "SSE 没接上，20 秒轮询兜底（巡检在拉起）"}`}
+            ? `数据更新 ${clockText(new Date(dataMs).toISOString())} · ${ageText(now - dataMs)} · ${pushMode === "live" ? "实时更新中" : pushMode === "off" ? "自动更新已关" : "20 秒刷新一次"}`
+            : `数据更新时间未知 · ${pushMode === "live" ? "实时更新中" : pushMode === "off" ? "自动更新已关" : "20 秒刷新一次"}`}
         </p>
         {stuckBots.length > 0 && (
           <div className="grp-divide mt-2 border-t border-[var(--border)]">
@@ -9892,7 +9919,7 @@ function HonorsPanel({
             <p>贡献：想法记录每条 +1，最多算 120。</p>
             <p>你亲授的勋章和加分另算，扣分只扣分、可能降级。</p>
             <p>等级：主干 180 分起 · 骨干 110 · 干将 60 · 帮手 25 · 新手。</p>
-            <p>自动勋章按真实记录发：首交付、交付能手、顶梁章、严把关、想法多、想法王。</p>
+            <p>自动勋章：首交付、交付能手、顶梁章、严把关、想法多、想法王。</p>
           </div>
         )}
         <div className="grp-divide">
@@ -9901,13 +9928,15 @@ function HonorsPanel({
             const medalCount = r.autoMedals.length + r.medals.length;
             return (
               <div key={r.bot.name}>
-                <div className={`rank-row flex items-center ${i < 3 ? "top3" : ""} ${i === 0 ? "top1" : ""}`}>
+                <div className={`rank-row aw-rank-row flex items-center ${i < 3 ? "top3" : ""} ${i === 0 ? "top1" : ""}`} style={{ animationDelay: `${Math.min(i, 9) * 55}ms` }}>
                   <span
                     aria-label={`第 ${i + 1} 名`}
-                    className="rank-no"
+                    className="rank-no aw-rank-no"
+                    style={{ animationDelay: `${Math.min(i, 9) * 55 + 120}ms` }}
                   >
                     {i + 1}
                   </span>
+                  <span aria-hidden="true" className="aw-score-bar"><span className="aw-score-fill" style={{ width: `${Math.max(0, Math.min(100, (r.total / Math.max(1, rows[0]?.total ?? 1)) * 100))}%`, animationDelay: `${Math.min(i, 9) * 55 + 160}ms` }} /></span>
                   <Avatar
                     name={r.bot.name}
                     running={r.bot.running}
@@ -9936,7 +9965,7 @@ function HonorsPanel({
                       {fnLabel(r.bot.fn)} · 做完 {r.doneCount} 件 · 记录 {r.bot.count} 条
                     </span>
                   </button>
-                  <span className="rank-score"><b>{r.total}</b><span>分</span></span>
+                  <span className="rank-score aw-rank-score" style={{ animationDelay: `${Math.min(i, 9) * 55 + 200}ms` }}><b>{r.total}</b><span>分</span></span>
                   <button
                     type="button"
                     aria-label={`给${displayName(r.bot.name)}授奖或扣分`}
@@ -9950,7 +9979,7 @@ function HonorsPanel({
                 {isOpen && (
                   <BottomSheet open={true} title={`${displayName(r.bot.name)} · 积分明细`} onClose={()=>setExpanded("")}><div className="obs-panel space-y-3 py-3">
                     <div className="text-3xl font-semibold tabular-nums">{r.total} <span className="text-sm">分</span></div>
-                    {[["交付",r.delivery],["质量",r.quality],["贡献",r.contribution],["亲授净分",r.granted]].map(([label,value])=><div key={label}><div className="flex justify-between text-sm"><span>{label}</span><span className="tabular-nums">{value}</span></div><div className="h-2 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full rounded-full" style={{background:Number(value)<0?"var(--red)":"var(--accent)",width:`${Math.abs(Number(value))/Math.max(1,r.delivery,r.quality,r.contribution,Math.abs(r.granted))*100}%`,transition:"width 220ms"}}/></div></div>)}
+                    {[["交付",r.delivery],["质量",r.quality],["贡献",r.contribution],["亲授净分",r.granted]].map(([label,value])=><div key={label}><div className="flex justify-between text-sm"><span>{label}</span><span className="tabular-nums">{value}</span></div><div className="h-2 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="aw-detail-fill h-full rounded-full" style={{background:Number(value)<0?"var(--red)":"var(--accent)",width:`${Math.abs(Number(value))/Math.max(1,r.delivery,r.quality,r.contribution,Math.abs(r.granted))*100}%`,transition:"width 220ms"}}/></div></div>)}
                     {awards.filter(a=>a.botKey===r.bot.name).length>0&&<div className="space-y-1 border-t border-[var(--border)] pt-2"><b className="text-sm">亲授积分变动</b>{awards.filter(a=>a.botKey===r.bot.name).map(a=><div key={a.id} className="flex justify-between gap-2 text-sm"><span className="min-w-0 break-words">{clockText(a.createdAt)} · {a.reason}</span><span className="tabular-nums shrink-0">{a.points>0?"+":""}{a.points}</span></div>)}</div>}
                     <p className="text-[14px] leading-6 text-[var(--dim)]">
                       交付 {r.delivery} 分 · 质量 {r.quality} 分 · 贡献 {r.contribution} 分
@@ -10193,7 +10222,7 @@ className="medal-chip flex items-center gap-2.5"
           </span>
         </div>
         {score && !score.wired && score.readError ? (
-          <p className="px-4 pb-1 text-[13px] leading-6 text-[var(--dim)]">自动记分未接通：{score.readError}</p>
+          <p className="px-4 pb-1 text-[13px] leading-6 text-[var(--dim)]">自动记分暂不可用：{score.readError}</p>
         ) : null}
         {awards.length === 0 ? (
           <p className="px-4 pb-5 pt-1 text-[15px] leading-7 text-[var(--dim)]">
@@ -10201,11 +10230,11 @@ className="medal-chip flex items-center gap-2.5"
           </p>
         ) : (
           <div className="grp-divide pb-2">
-            {awards.map((a) => {
+            {awards.map((a, ai) => {
               const m = a.kind === "medal" ? grantMedalOf(a.medal) : undefined;
               const when = parseTime(a.createdAt);
               return (
-                <div key={a.id} className="flex items-center gap-2.5 px-4 py-2">
+                <div key={a.id} className="aw-record-row flex items-center gap-2.5 px-4 py-2" style={{ animationDelay: `${Math.min(ai, 9) * 45}ms` }}>
                   {a.kind === "medal" ? (
                     <MedalCoin char={m?.char ?? "章"} name={m?.name ?? "勋章"} granted size={36} />
                   ) : (
@@ -10264,7 +10293,7 @@ function DisputesPanel({ snap, onBot }: { snap: Snapshot; onBot: (name: string) 
   );
   return (
     <div>
-      <ApprovedTabs label="验收状态分类" value={status} onChange={setStatus} items={[{id:"VERIFYING",label:`待验收 ${verifying.filter(t=>t.status==="VERIFYING").length}`},{id:"FAILED",label:`失败 ${verifying.filter(t=>t.status==="FAILED").length}`},{id:"BLOCKED",label:`等前置 ${snap.tasks.filter(t=>t.status==="BLOCKED").length}`},{id:"records",label:`复核 ${flagged.length}`}]}/><p className="wx3-meta">已完成不等于验收通过；没有独立通过证据不计算通过率。</p>
+      <ApprovedTabs label="验收状态分类" value={status} onChange={setStatus} items={[{id:"VERIFYING",label:`待验收 ${verifying.filter(t=>t.status==="VERIFYING").length}`},{id:"FAILED",label:`失败 ${verifying.filter(t=>t.status==="FAILED").length}`},{id:"BLOCKED",label:`等前置 ${snap.tasks.filter(t=>t.status==="BLOCKED").length}`},{id:"records",label:`复核 ${flagged.length}`}]}/>
       {status!=="records" && (
         <>
           <h3 className="mt-7 text-base font-semibold text-[var(--text)]">等裁决的任务</h3>
@@ -10274,7 +10303,7 @@ function DisputesPanel({ snap, onBot }: { snap: Snapshot; onBot: (name: string) 
                 <p className="text-[16px] font-bold leading-6 text-[var(--text)]">{plainTaskTitle(t)}</p>
                 <p className="verdict wait mt-0.5">结论：{t.status === "FAILED" ? "没通过，等裁决" : t.status==="BLOCKED"?"等待前置任务":"等验收过关"}</p>
                 {t.evidence && (
-                  <ApprovedDetail title="查看验收证据"><ExpandableText text={t.evidence}/></ApprovedDetail>
+                  <ApprovedDetail title="查看验收"><ExpandableText text={t.evidence}/></ApprovedDetail>
                 )}
                 <p className="mt-1 pl-6 text-[13px] text-[var(--dim)]">
                   {t.owner && (
@@ -10298,7 +10327,7 @@ function DisputesPanel({ snap, onBot }: { snap: Snapshot; onBot: (name: string) 
       )}
       {status!=="records"&&!snap.tasks.some(t=>t.status===status)&&<p className="wx3-meta">此状态暂无任务</p>}{status==="records"&&<><h3 className="mt-7 text-base font-semibold text-[var(--text)]">复核 / 裁决记录</h3>
       {flagged.length === 0 ? (
-        <p className="py-8 text-center text-sm text-[var(--dim)]">快照里没有复核相关记录。</p>
+        <p className="py-8 text-center text-sm text-[var(--dim)]">暂无复核记录。</p>
       ) : (
         <div>
           {flagged.slice(0, 60).map((m) => (
@@ -10382,10 +10411,10 @@ function ReplayPanel({
   let lastDay = "";
   return (
     <div>
-      <ApprovedTabs label="历史回放分类" value={replayTab} onChange={v=>{setPlaying(false);setReplayTab(v);}} items={[{id:"snap",label:"任务快照"},{id:"events",label:"事件回放"}]}/>
+      <ApprovedTabs label="历史回放分类" value={replayTab} onChange={v=>{setPlaying(false);setReplayTab(v);}} items={[{id:"snap",label:"当时情况"},{id:"events",label:"事件回放"}]}/>
       {replayTab==="snap"&&<>
-      {selectedSnapshot&&<section className="grp px-4 py-3" aria-label="历史快照滑块"><p className="text-sm text-[var(--dim)]">{clockText(selectedSnapshot.at)}</p><p className="text-[24px] font-semibold tabular-nums">{selectedSnapshot.done} / {selectedSnapshot.total}</p><p className="text-sm text-[var(--dim)]">在做 {selectedSnapshot.running} · 等待 {selectedSnapshot.blocked}</p><input type="range" aria-label="任务快照位置" min={0} max={Math.max(0,hist.length-1)} value={hist.length-1-snapshotIndex} onChange={e=>setSnapPos(hist.length-1-Number(e.target.value))} className="w-full accent-[var(--accent)]"/><p className="text-sm text-[var(--dim)]">{hist.length-snapshotIndex} / {hist.length} 条</p></section>}
-      <div className="grp wx3-history-head"><span className="wx3-meta">最近一次 {last ? clockText(last.at) : "暂无"}</span><b>{last ? sentence(last) : "还没有历史记录"}</b><span className="wx3-meta">{history.length} 条快照 · {ranges.length} 段变化</span></div>
+      {selectedSnapshot&&<section className="grp px-4 py-3" aria-label="历史位置"><p className="text-sm text-[var(--dim)]">{clockText(selectedSnapshot.at)}</p><p className="text-[24px] font-semibold tabular-nums">{selectedSnapshot.done} / {selectedSnapshot.total}</p><p className="text-sm text-[var(--dim)]">在做 {selectedSnapshot.running} · 等待 {selectedSnapshot.blocked}</p><input type="range" aria-label="当时情况位置" min={0} max={Math.max(0,hist.length-1)} value={hist.length-1-snapshotIndex} onChange={e=>setSnapPos(hist.length-1-Number(e.target.value))} className="w-full accent-[var(--accent)]"/><p className="text-sm text-[var(--dim)]">{hist.length-snapshotIndex} / {hist.length} 条</p></section>}
+      <div className="grp wx3-history-head"><span className="wx3-meta">最近一次 {last ? clockText(last.at) : "暂无"}</span><b>{last ? sentence(last) : "还没有历史记录"}</b><span className="wx3-meta">{history.length} 条记录 · {ranges.length} 段变化</span></div>
       {ranges.length > 0 && (
         <section aria-label="以前的时间点" className="wx3-history mt-2">
           {ranges.slice(0, more).map((r) => {
@@ -10403,7 +10432,7 @@ function ReplayPanel({
                   </p>
                   {r.items.length > 1 && (
                     <details>
-                      <summary>展开这 {r.items.length} 条原始快照</summary>
+                      <summary>展开这 {r.items.length} 条原始记录</summary>
                       <div>
                         {r.items.map((h, i) => (
                           <ActivityRow key={`${h.at}-${i}`} time={h.at}
@@ -10603,7 +10632,7 @@ function TemplatesPanel({
     <div className="space-y-3">
       <div className="compact-section-head"><span>任务模板</span><span className="compact-meta">{templates.length} 个</span></div>
       <p className="compact-meta">使用模板只填入{targetLabel}草稿，不直接发送。</p>
-      <details className="compact-detail compact-help"><summary>如何使用模板</summary><p>带 {"{{占位符}}"} 的模板先填参数、预览，再填草稿。聊天中也可长按消息收藏为模板。设计借鉴 CrewVela（MIT）。</p></details>
+      <details className="compact-detail compact-help"><summary>如何使用模板</summary><p>带 {"{{占位符}}"} 的模板先填参数、预览，再填草稿。聊天中也可长按消息收藏为模板。</p></details>
       {notice && <p role="status" className="px-1 text-sm font-medium text-[var(--text)]">{notice}</p>}
       {error && <p role="alert" className="px-1 text-sm text-[var(--red)]">{error}</p>}
       <div className="micro-search-field"><Icon d={ICON.search} size={18}/><input aria-label="搜索模板" placeholder="搜索模板" value={templateSearch} onChange={e=>setTemplateSearch(e.target.value)}/>{templateSearch && <button type="button" aria-label="清空模板搜索" onClick={()=>setTemplateSearch("")}>×</button>}</div>
@@ -10992,7 +11021,7 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
       api.saveFeishu({ groupName: group.trim(), responderCn, draft: draftText }),
     onSuccess: () => {
       setError("");
-      setNotice(bound ? "存好了。" : "存好了。还没绑定，绑好之前不会往飞书发任何东西。");
+      setNotice(bound ? "存好了。" : "存好了。还没绑定。");
       queryClient.invalidateQueries({ queryKey: ["feishu"] });
     },
     onError: (e) => setError(e instanceof Error ? e.message : "没存上，再试一次。"),
@@ -11021,7 +11050,7 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
             <span style={{ color: feishuQ.isError ? "var(--red)" : bound ? "var(--accent)" : "var(--dim)", fontSize: 14 }}>{feishuQ.isError ? "查询失败" : feishuQ.isPending ? "查询中" : bound ? "已绑定" : "未绑定"}　›</span>
           </summary>
           <div style={{ ...lineStyle, padding: "10px 14px", fontSize: 13, color: "var(--dim)", lineHeight: 1.65 }}>
-            <p>{bound ? "凭据齐了，可以往飞书群发消息。群里提问进现有消息队列，由负责回复的人答，回复回飞书；断网恢复只到一次，不重复。" : "还没连通，不假装已绑定。只接飞书一条通道，不扩其他聊天软件。凭据齐不齐只显状态，绝不显值。"}</p>
+            <p>{bound ? "已绑定，可以往飞书群发消息。" : "未绑定。"}</p>
             {!feishuQ.isPending && !feishuQ.isError && <div style={{ marginTop: 8 }}>{[["应用编号", saved?.hasAppId], ["应用密钥", saved?.hasAppSecret], ["群编号", saved?.hasChatId]].map(([label, ready]) => <div key={String(label)} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}><span>{label}</span><span>{ready ? "已注入" : "未注入"}</span></div>)}</div>}
           </div>
         </details>
@@ -11051,7 +11080,7 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-[15px] leading-6 text-[var(--dim)]">
           <li>在飞书开放平台建一个企业自建应用，开启机器人能力，拿到应用编号和密钥。</li>
           <li>把机器人拉进要提问的飞书群，取到群编号；群名填到下面。</li>
-          <li>三样凭据存安全保管，由宿主注入环境（FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_CHAT_ID），不写进文件和页面。</li>
+          <li>凭据存放在安全保管中。</li>
           <li>事件订阅二选一：长连接常驻进程，或公网回调转发进控制台消息队列。收到的提问进现有队列状态机，不另建一套待我定。</li>
           <li>负责回复的人在下面选好（按中文名）；绑好后这里能直接发测试消息到群里。</li>
         </ol>
@@ -11067,7 +11096,7 @@ function FeishuPanel({ bots, chiefName }: { bots: Bot[]; chiefName: string }) {
 // nodes per branch, dashed cross-line dependencies. Drag to pan, pinch
 // or +/- to zoom, tap any node for its detail card. Platform and cost
 // data are the recorded facts from the brief (2026-12-14); anything not
-// recorded says 未记录 / 待接入自动刷新 — numbers are never invented.
+// recorded says 未记录 / 未连接 — numbers are never invented.
 
 type PlatformInfo = {
   name: string;
@@ -11092,11 +11121,11 @@ const PLATFORMS: PlatformInfo[] = [
     who: "小总（总指挥）",
     status: "在用 · 总指挥调度、派活、汇总",
     costBig: "未记录",
-    costNote: "订阅内额度还没接入自动刷新",
+    costNote: "额度暂未自动刷新",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Codex CLI",
@@ -11108,9 +11137,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "Plus 剩余额度百分比未记录",
     costUsed: "近 24 小时消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Claude Code",
@@ -11120,11 +11149,11 @@ const PLATFORMS: PlatformInfo[] = [
     who: "审美与提示词把关（名单里对上的人列在下面）",
     status: "在用 · 审美把关、提示词、研究线",
     costBig: "未记录",
-    costNote: "示例：接真账后显示中转余额与近期消耗",
+    costNote: "接上账单后显示余额",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "总量未记录，进度待接入",
+    costBarLabel: "暂无",
   },
   {
     name: "OpenCode",
@@ -11136,9 +11165,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未公布",
     costNote: "免费共用每日额度数量官方未公布；Go 共用池 5 小时 / 周 / 月窗口",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "DeepSeek",
@@ -11150,9 +11179,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "跟 OpenCode 免费共用每日额度，单独剩多少未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Qoder 国际版",
@@ -11164,9 +11193,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "Credits 剩余未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Qoder CN",
@@ -11178,9 +11207,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "Credits 剩余未记录；升级价 Pro 59 / Pro+ 169 / Ultra 559 元每月，未买",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "ZCode",
@@ -11192,9 +11221,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "7 天体验，剩余额度未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "MiniMax Code",
@@ -11206,9 +11235,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "订阅内具体剩余额度未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "GLM API",
@@ -11216,13 +11245,13 @@ const PLATFORMS: PlatformInfo[] = [
     model: "glm-5.3 直连",
     effort: "思考未记录",
     who: "按需直连调用（名单里对上的人列在下面）",
-    status: "在用 · 密钥已存安全保管并实测通",
+    status: "已连接",
     costBig: "未记录",
     costNote: "订阅内具体剩余额度未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Gemini CLI",
@@ -11234,9 +11263,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "API Key 剩余额度未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Today",
@@ -11248,9 +11277,9 @@ const PLATFORMS: PlatformInfo[] = [
     costBig: "未记录",
     costNote: "免费额度剩多少未记录",
     costUsed: "今日消耗未记录",
-    costUpdated: "待接入自动刷新",
+    costUpdated: "未连接",
     costBarPct: null,
-    costBarLabel: "额度待接入",
+    costBarLabel: "暂无额度",
   },
   {
     name: "Orca",
@@ -11272,8 +11301,8 @@ const VISION_LINES: Record<
   string,
   { vision: string; stage: string; next: string; platform: string; sStage: string; sNext: string }
 > = {
-  "demo-project": {
-    vision: "通用开放世界小说运行时，模型原生表达、宿主退到不可见",
+  "main-project": {
+    vision: "通用开放世界小说运行时，模型原生表达、界面退到不可见",
     stage: "测试站持续迭代，创角闭环与表达自主权在攻",
     sStage: "创角闭环在攻",
     sNext: "真机验收",
@@ -11309,7 +11338,7 @@ const VISION_LINES: Record<
     stage: "聊天式 + Orca 融入，愿景导图与平台费用补齐中",
     sStage: "导图平台费用",
     sNext: "自动刷新接通",
-    next: "真数据自动刷新全接通",
+    next: "数据自动刷新",
     platform: "DeepSeek / Claude Code",
   },
   infra: {
@@ -11329,7 +11358,7 @@ const VISION_LINES: Record<
 // Zoom controls live below the stage in normal flow — never overlaid,
 // never cut off.
 const VISION_LAYOUT: Record<string, { col: 0 | 1; row: 0 | 1 | 2 }> = {
-  "demo-project": { col: 0, row: 0 },
+  "main-project": { col: 0, row: 0 },
   egi: { col: 0, row: 1 },
   stream: { col: 0, row: 2 },
   k3: { col: 1, row: 0 },
@@ -11342,8 +11371,8 @@ const VISION_COL_X = [98, 292];
 const VISION_ROW_Y = [146, 294, 442];
 const VISION_DEPS: { from: string; to: string; label: string; lx: number; ly: number }[] = [
   { from: "k3", to: "egi", label: "内核供表达", lx: 195, ly: 220 },
-  { from: "egi", to: "demo-project", label: "表达进游戏", lx: 98, ly: 220 },
-  { from: "stream", to: "demo-project", label: "流式进游戏", lx: 195, ly: 368 },
+  { from: "egi", to: "main-project", label: "表达进游戏", lx: 98, ly: 220 },
+  { from: "stream", to: "main-project", label: "流式进游戏", lx: 195, ly: 368 },
   { from: "infra", to: "console", label: "数据供控制台", lx: 292, ly: 368 },
 ];
 
@@ -11379,7 +11408,7 @@ function VisionMap({
   const centreDetail = useMemo<VisionDetail>(() => {
     const done = snap.tasks.filter((t) => t.status === "DONE").length;
     return [
-      { label: "总愿景", value: "通用开放世界小说运行时，模型原生表达、宿主退到不可见" },
+      { label: "总愿景", value: "通用开放世界小说运行时，模型原生表达、界面退到不可见" },
       { label: "进度", value: `任务做完 ${done}/${snap.tasks.length} 件` },
       { label: "负责人", value: "小总（总指挥）" },
       { label: "平台模型", value: "Muse · Muse Spark" },
@@ -11454,10 +11483,10 @@ function VisionMap({
   const byId = new Map(branches.map((b) => [b.id, b]));
   const selTitle =
     selected === "centre"
-      ? "示例项目"
+      ? "主线项目"
       : (byId.get(selected)?.title ??
         branches.flatMap((b) => b.children).find((c) => c.id === selected)?.title ??
-        "示例项目");
+        "主线项目");
   const selDetail =
     selected === "centre"
       ? centreDetail
@@ -11589,7 +11618,7 @@ function VisionMap({
           ))}
           <button
             type="button"
-            aria-label="看节点详情：示例项目总愿景"
+            aria-label="看节点详情：主线项目总愿景"
             aria-pressed={selected === "centre"}
             onClick={() => pick("centre")}
             className="absolute z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-2xl ring-1 ring-[var(--accent)] bg-[var(--accent)] px-2 text-center text-[var(--on-accent)] shadow-sm"
@@ -11600,7 +11629,7 @@ function VisionMap({
               height: `${(54 / VISION_H) * 100}%`,
             }}
           >
-            <span className="vision-centre-title block font-bold leading-tight">示例项目</span>
+            <span className="vision-centre-title block font-bold leading-tight">主线项目</span>
             <span className="vision-centre-sub block leading-tight opacity-90">
               通用开放世界小说运行时
             </span>
@@ -11736,9 +11765,9 @@ function PlatformsPanel({ bots, snap }: { bots: Bot[]; snap: Snapshot }) {
           const lane = provider?.lanes[0];
           const remain = lane?.remain5hPct ?? null;
           const quotaText = provider
-            ? quotaSummaryLine(snap, p.name).replace(/^真额度：/, "")
+            ? quotaSummaryLine(snap, p.name).replace(/^额度：/, "")
             : pending
-              ? "还没接上"
+              ? "未连接"
               : "没记录";
           const isOpen = open === p.name;
           const logo = PLATFORM_LOGO[p.name];
@@ -11807,12 +11836,12 @@ function quotaSummaryLine(snap: Snapshot, platformName: string): string {
   if (provider) {
     const lane = provider.lanes[0];
     if (lane)
-      return `真额度：5小时剩余 ${lane.remain5hPct ?? "未记录"}% · 本周剩余 ${lane.remainWeekPct ?? "未记录"}%`;
+      return `额度：5小时剩余 ${lane.remain5hPct ?? "未记录"}% · 本周剩余 ${lane.remainWeekPct ?? "未记录"}%`;
     const week = provider.windows.find((w) => w.label === "周窗") ?? provider.windows[0];
     if (week)
-      return `真额度：${week.label}剩余 ${week.remaining ?? "未记录"}/${week.total ?? "未记录"}（已用 ${week.usedPct ?? "未记录"}%）`;
+      return `额度：${week.label}剩余 ${week.remaining ?? "未记录"}/${week.total ?? "未记录"}（已用 ${week.usedPct ?? "未记录"}%）`;
   }
-  if (pending) return `额度还没接上：${pending.note}`;
+  if (pending) return `额度未连接：${pending.note}`;
   return "";
 }
 // Agent HUD（jazzenchen/agent-hud-open，Apache-2.0）额度看板移植：
@@ -11953,10 +11982,10 @@ function QuotaRing({
           {unknown ? "—" : `${remainPct}%`}
         </span>
         <span className="block text-[11px] leading-4 text-[var(--dim)]">
-          {pending ? "还没接上" : unknown?"未获取":"剩余"}
+          {pending ? "未连接" : unknown?"未获取":"剩余"}
         </span>
       </span>
-    </button>{open&&<HomeSubpage title="额度详情" nested onClose={()=>setOpen(false)}><section className="grp p-4 space-y-3"><p className="font-semibold">{label}</p><DetailLine label="数据状态" value={pending?"尚未接通":unknown?"未取得剩余额度":"已有额度记录"}/><DetailLine label="来源" value={source||"未登记"}/><DetailLine label="更新时间" value={updated||"未知"}/><DetailLine label="重置" value={reset||"未知"}/><p className="wx3-meta">{detail||"未提供进一步说明"}</p></section></HomeSubpage>}</>
+    </button>{open&&<HomeSubpage title="额度详情" nested onClose={()=>setOpen(false)}><section className="grp p-4 space-y-3"><p className="font-semibold">{label}</p><DetailLine label="数据状态" value={pending?"未连接":unknown?"未取得剩余额度":"已有额度记录"}/><DetailLine label="来源" value={source||"未登记"}/><DetailLine label="更新时间" value={updated||"未知"}/><DetailLine label="重置" value={reset||"未知"}/><p className="wx3-meta">{detail||"未提供进一步说明"}</p></section></HomeSubpage>}</>
   );
 }
 
@@ -12040,7 +12069,7 @@ function ActivityHeatmap({ snap, history }: { snap: Snapshot; history: HistoryPo
         )}
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-        深浅是当天控制台真实记录条数（快照节点 + 互发消息 + 事件），点格子看当天。没有记录的日子就是空格。
+        点格子看当天。
       </p>
       <div className="relative mt-4">
         <div className="grid grid-cols-[repeat(15,minmax(0,1fr))] gap-[3px]" aria-hidden="true">
@@ -12071,7 +12100,7 @@ function ActivityHeatmap({ snap, history }: { snap: Snapshot; history: HistoryPo
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--dim)]">
         <span aria-live="polite" className="font-medium text-[var(--text)]">
           {pickedCell
-            ? `${pickedCell.date.getMonth() + 1}月${pickedCell.date.getDate()}日：${pickedCell.total} 条（快照 ${pickedCell.snaps} · 消息 ${pickedCell.msgs} · 事件 ${pickedCell.events}）`
+            ? `${pickedCell.date.getMonth() + 1}月${pickedCell.date.getDate()}日：${pickedCell.total} 条（记录 ${pickedCell.snaps} · 消息 ${pickedCell.msgs} · 事件 ${pickedCell.events}）`
             : "点一个格子看当天条数"}
         </span>
         <span className="ml-auto flex items-center gap-1" aria-hidden="true">
@@ -12106,6 +12135,7 @@ function resetCountdown(resetAt: string, now: number): string {
 // 需登录账号）、当前真测状态、操作入口（去哪登录/填key/换钥匙）。只上真读到的行；
 // 读不到明标未接通，不编通道状态。席位换绑告警仍看上方额度圆环与 quota 节原样。
 const LEDGER_STATUS_TONE: Record<string, string> = {
+  可用: "var(--green)",
   真测可用: "var(--green)",
   没登录: "var(--red)",
   密钥失效: "var(--red)",
@@ -12127,24 +12157,24 @@ function ChannelLedgerCard() {
       <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="text-[17px] font-semibold text-[var(--text)]">通道类型台账</span>
         <span className="text-[13px] text-[var(--dim)]">
-          API密钥壳＝填key即用 · 账号订阅＝需登录账号；状态取本轮真读与真测台账较新者
+          API密钥壳填key即用 · 账号订阅需登录
         </span>
       </p>
       {q.isPending && !led && (
-        <p className="mt-2 text-[13px] text-[var(--dim)]">正在读取 bot-quota-live.json…</p>
+        <p className="mt-2 text-[13px] text-[var(--dim)]">正在读取…</p>
       )}
       {led && !led.wired && (
         <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--dim)]">
-          {led.readError || "没读到通道台账"}。这里不放假通道状态，等 bot_quota.py v2 产出。
+          暂无通道数据。
         </p>
       )}
       {led?.wired && led.stale && (
         <p className="mt-2 text-[13px] leading-5 text-[var(--amber)]">
-          本轮额度数据陈旧：{led.staleReason || "未给出原因"}；通道类型与真测口径仍有效，本轮席位判定不作数。
+          数据已过期。
         </p>
       )}
       {led?.wired && led.channels.length === 0 && (
-        <p className="mt-2 text-[13px] text-[var(--dim)]">台账没有通道行，等工部补录。</p>
+        <p className="mt-2 text-[13px] text-[var(--dim)]">暂无通道。</p>
       )}
       {led?.wired && led.channels.length > 0 && (
         <ul className="grp-divide mt-2">
@@ -12235,20 +12265,20 @@ function QuotaBoard({
         <h3 className="sec-title flex-1">额度圆环</h3>
         <button
           type="button"
-          aria-label="刷新真额度"
+          aria-label="刷新额度"
           disabled={refreshing}
           onClick={onRefreshCosts}
           className="flex min-h-[48px] items-center gap-2 rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-50"
         >
           <Icon d={ICON.refresh} size={16} />
-          {refreshing ? "正在刷新…" : "刷新真额度"}
+          {refreshing ? "正在刷新…" : "刷新额度"}
         </button>
       </div>
       <FreshLine iso={q.fetchedAt} label="额度抓取时间" />
       {byProvider.length === 0 && (
         <section aria-label="额度总览" className="grp px-5 py-5">
           <p className="text-[15px] leading-6 text-[var(--text)]">
-            还没抓到真额度，点刷新请小总重跑 quota.py 回写。
+            暂无额度，点刷新重试。
           </p>
         </section>
       )}
@@ -12263,7 +12293,7 @@ function QuotaBoard({
         return (
           <section
             key={p.provider}
-            aria-label={`${p.label} 真额度`}
+            aria-label={`${p.label} 额度`}
             className="grp px-5 py-5"
             style={{
               background: `radial-gradient(110% 150% at 90% -30%, ${pTone.glow} 0%, transparent 55%), var(--surface)`,
@@ -12272,7 +12302,7 @@ function QuotaBoard({
             <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span className="text-[19px] font-semibold text-[var(--text)]">{p.label}</span>
               <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-semibold text-[var(--on-accent)]">
-                真数据
+                已连接
               </span>
               <span className="text-[13px] text-[var(--dim)]">
                 {p.lanes[0]?.model
@@ -12289,7 +12319,7 @@ function QuotaBoard({
                   <QuotaRing
                     remainPct={w.remainPct}
                     usedPct={w.usedPct}
-                    source={q.source||"quota-live.json"} detail={w.detail} updated={fetched} reset={w.resetText}
+                    source={q.source||"未记录"} detail={w.detail} updated={fetched} reset={w.resetText}
                     label={`${p.label} ${w.windowLabel}剩余 ${w.remainPct==null?"未记录":w.remainPct+"%"}`}
                   />
                   <p className="mt-2 text-[15px] font-semibold text-[var(--text)]">
@@ -12311,10 +12341,10 @@ function QuotaBoard({
 
       {/* 待接入：灰色虚线圆环占位 */}
       {q.pending.length > 0 && (
-        <section aria-label="额度待接入的平台" className="grp px-5 py-5">
-          <p className="text-[17px] font-semibold text-[var(--text)]">还没接上</p>
+        <section aria-label="暂无额度的平台" className="grp px-5 py-5">
+          <p className="text-[17px] font-semibold text-[var(--text)]">未连接</p>
           <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-            接口已备，登录态加密不提取明文，等安全通道接通再显真数。
+            暂无额度。
           </p>
           <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-5">
             {q.pending.map((p) => (
@@ -12323,8 +12353,8 @@ function QuotaBoard({
                   remainPct={null}
                   usedPct={null}
                   pending
-                  detail={p.note} source={q.source||"quota-live.json"} updated={fetched}
-                  label={`${p.label} 额度还没接上`}
+                  detail={p.note} source={q.source||"未记录"} updated={fetched}
+                  label={`${p.label} 额度未连接`}
                 />
                 <p className="mt-2 text-[15px] font-semibold text-[var(--text)]">{p.label}</p>
                 <p className="text-[13px] leading-5 text-[var(--dim)]">{p.note}</p>
@@ -12336,8 +12366,8 @@ function QuotaBoard({
       {/* 通道类型台账：类型/真测状态/操作入口（bot_quota.py v2 产出） */}
       <ChannelLedgerCard />
       <p className="px-1 text-[13px] leading-5 text-[var(--faint)]">
-        额度来源：{q.source || "quota-live.json"}
-        {fetched ? ` · 抓取于 ${fetched}` : " · 还没抓到真数据"}
+        额度来源：{q.source || "未记录"}
+        {fetched ? ` · 抓取于 ${fetched}` : " · 暂无数据"}
         。用量三维统计（时间 × 成员 × 模型）移植自 DS-Bot（Fei-Craft/DS-Bot，Apache-2.0），
         它只有 Token 无金额，费用层是我们补的；额度圆环与热力图移植自 Agent HUD
         （jazzenchen/agent-hud-open，Apache-2.0）。
@@ -12351,7 +12381,7 @@ function QuotaBoard({
 // 三维（时间窗切换 × 成员记录 × 模型）再补每模型单价/实际花费/订阅。
 // 金额只来自 snap.costs 真实查账读数，查不到明标待核对。
 type CostData = Snapshot["costs"];
-// 费用告警线（占位示例值，不是任何真实预算）：接真账的人按自己的预算改这里，公开仓不写私人财政细则。
+// 费用告警线（默认值，不是任何真实预算）：接真账的人按自己的预算改这里，公开仓不写私人财政细则。
 const DAILY_SPEND_ALERT_USD = 100;  // 全站单日总花费超此线 → 红字告警
 const MODEL_DAILY_ALERT_USD = 50;   // 单通道当日消耗超此线 → 红字告警
 type CostWindow = "today" | "week" | "month";
@@ -12417,7 +12447,7 @@ function CostOverview({ snap }: { snap: Snapshot }) {
 function CostAlerts({ snap }: { snap: Snapshot }) {
   const c: CostData = snap.costs;
   const alerts: { level: "red" | "yellow" | "green"; text: string }[] = [];
-  // 告警线是示例默认：私人财政细则（具体上限、账号档位）不进公开仓，
+  // 告警线是默认口径：私人财政细则（具体上限、账号档位）不进公开仓，
   // 接真账者按自己的预算改这两个常量（运行制度 §六：单日超线告警）。
   for (const d of c.daily) {
     if (d.spentUsd !== null && d.spentUsd > DAILY_SPEND_ALERT_USD)
@@ -12464,7 +12494,7 @@ function DailyTrend({ snap, win }: { snap: Snapshot; win: CostWindow }) {
       <h3 className="text-[17px] font-semibold text-[var(--text)]">按天花费</h3>
       {rows.length === 0 ? (
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          这个时间窗里还没有查账记录，待核对，不编数。
+          这段时间暂无账单记录。
         </p>
       ) : (
         <div className="mt-3 space-y-3">
@@ -12614,7 +12644,7 @@ function ModelCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
                   {recs !== null && (
                     <DetailLine
                       label="窗口内记录"
-                      value={`${recs} 条（控制台真实记录，非费用）`}
+                      value={`${recs} 条`}
                     />
                   )}
                   {m.detail && <DetailLine label="说明" value={m.detail} />}
@@ -12651,7 +12681,7 @@ function MemberCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
     <section aria-label="按成员统计" className="grp px-5 py-5">
       <h3 className="text-[17px] font-semibold text-[var(--text)]">按成员（谁在用、用什么模型）</h3>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        DS-Bot 式按 Bot 统计：条数是窗口内真实想法记录，是活动量不是费用。按人费用真账见上面「按人费用」卡，不拿记录数冒充花费。
+        条数是活动量，不是费用。
       </p>
       {rows.length === 0 ? (
         <p className="mt-3 text-[14px] leading-6 text-[var(--dim)]">这个时间窗里还没有记录。</p>
@@ -12724,9 +12754,9 @@ function CostsPanel({
       <CostOverview snap={snap} />
       <div className="flex compact-tabs" role="group" aria-label="费用时间窗切换">{winChip("today", "今日")}{winChip("week", "本周")}{winChip("month", "本月")}</div>
       <div className="cost-hero" aria-label="费用总览">
-        <div><b>{typeof snap.costs.balanceUsd === "number" && Number.isFinite(snap.costs.balanceUsd) ? `$${snap.costs.balanceUsd.toFixed(2)}` : "未接入"}</b><span>剩余额度（中转余额）</span></div>
-        <div><b>{snap.quota.providers.length} 家</b><span>已接真数据</span></div>
-        <div><b>{snap.quota.pending.length} 家</b><span>待接入，不显假数</span></div>
+        <div><b>{typeof snap.costs.balanceUsd === "number" && Number.isFinite(snap.costs.balanceUsd) ? `$${snap.costs.balanceUsd.toFixed(2)}` : "暂无"}</b><span>剩余额度（中转余额）</span></div>
+        <div><b>{snap.quota.providers.length} 家</b><span>已连接</span></div>
+        <div><b>{snap.quota.pending.length} 家</b><span>未连接</span></div>
       </div>
       <CostAlerts snap={snap} />
       <ApprovedTabs label="费用分类" value={costTab} onChange={setCostTab} items={[{id:"bill",label:"账单"},{id:"quota",label:"额度"},{id:"model",label:"模型"},{id:"member",label:"成员"}]}/>
@@ -12827,7 +12857,7 @@ function CostsPanel({
                   onClick={onRefreshCosts}
                   className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-medium text-[var(--text)] disabled:opacity-50"
                 >
-                  待接入自动刷新 · 点这里请小总核对
+                  未连接 · 点这里请小总核对
                 </button>
               )}
             </div></details>
@@ -12835,7 +12865,7 @@ function CostsPanel({
         })}
       </div>
       </>}
-      {costTab==="bill"&&<section className="grp"><ApprovedDetail title="真账逐条与记账"><CostLedgerSection snap={snap}/></ApprovedDetail></section>}
+      {costTab==="bill"&&<section className="grp"><ApprovedDetail title="账单明细"><CostLedgerSection snap={snap}/></ApprovedDetail></section>}
             <details className="grp px-5 py-2">
         <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--accent)]">数据来源与抓取时间</summary>
       <section aria-label="额度抓取时间与来源" className="pb-3">
@@ -12846,16 +12876,16 @@ function CostsPanel({
           <FreshLine iso={snap.quota.fetchedAt} label="额度抓取时间" />
         </div>
         <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-          来源：{snap.quota.source || "未记录"} · 已接真数据：
+          来源：{snap.quota.source || "未记录"} · 已连接：
           {snap.quota.providers.map((p) => p.label || p.provider).join("、") ||
-            "还没接上"}
+            "未连接"}
         </p>
         <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
           {snap.quota.pending.length > 0
-            ? `待接入 ${snap.quota.pending.length} 家：${snap.quota.pending
+            ? `未连接 ${snap.quota.pending.length} 家：${snap.quota.pending
                 .map((p) => p.label || p.provider)
-                .join("、")}（接口已备、待安全通道，不显假数）`
-            : "待接入：没有未接平台的记录。"}
+                .join("、")}`
+            : "全部已连接。"}
         </p>
         <div className="mt-2 border-t border-[var(--border)] pt-2">
           <FreshLine iso={snap.costs.checkedAt} label="费用查账时间" />
@@ -12890,7 +12920,7 @@ function BudgetPanel({
   return (
     <div>
       <ApprovedTabs label="预算与资源" items={[{"id": "cost", "label": "费用"}, {"id": "budget", "label": "预算"}, {"id": "models", "label": "模型"}, {"id": "rules", "label": "规则"}]} value={section} onChange={setSection}/><div hidden={section!=="cost"}><CostsPanel snap={snap} history={history} onRefreshCosts={onRefreshCosts} refreshing={refreshing} /></div><div hidden={section!=="budget"}>
-      <h3 className="mt-7 px-1 sec-title">预算账本（同源）</h3>
+      <h3 className="mt-7 px-1 sec-title">预算</h3>
       <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
         <Plaque value={relayUsd !== null ? `$${relayUsd.toFixed(2)}` : "—"} label="中转余额" />
         <Plaque
@@ -12914,10 +12944,10 @@ function BudgetPanel({
         <span className="font-semibold tabular-nums text-[var(--text)]">{100 - spendCapPct}%</span>
       </p>
 
-      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={relayUsd===null?"未知":`$${(relayUsd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={relayUsd===null?"未知":`$${(relayUsd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">仅在本页试算，不改变现行预算，不代表已花费金额。</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
+      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={relayUsd===null?"未知":`$${(relayUsd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={relayUsd===null?"未知":`$${(relayUsd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">试算，不改变预算。</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
       {snap.ledger.length > 0 && (
         <>
-          <h3 className="mt-7 px-1 sec-title">账本</h3>
+          <h3 className="mt-7 px-1 sec-title">流水</h3>
           <div className="grp grp-divide mt-3 px-5">
             {snap.ledger.map((row) => (
               <div key={row.item} className="py-2.5 text-sm sm:flex sm:flex-wrap sm:items-baseline sm:gap-x-3">
@@ -13353,7 +13383,7 @@ const INDEX_NAMED = [
   { name: "README.md 三区说明", path: "work/agents/README.md", zone: "三区入口" },
   { name: "BASIC-INFO.md", path: "work/agents/BASIC-INFO.md", zone: "三区入口" },
   { name: "COMMON-RULES.md 共同守则", path: "work/agents/shared/COMMON-RULES.md", zone: "共同工作区" },
-  { name: "CURRENT.md 快照入口（历史登记）", path: "work/agents/shared/CURRENT.md", zone: "共同工作区" },
+  { name: "CURRENT.md 入口", path: "work/agents/shared/CURRENT.md", zone: "共同工作区" },
   { name: "ARCH-LOG.md 架构日志（人读）", path: "work/agents/shared/ARCH-LOG.md", zone: "共同工作区" },
   { name: "arch-log.json 架构日志（机器读）", path: "work/agents/shared/arch-log.json", zone: "共同工作区" },
   { name: "产物区登记 INDEX.md", path: "work/agents/shared/artifacts/INDEX.md", zone: "共同工作区 · 产物" },
@@ -13400,21 +13430,21 @@ function ArchLogPanel() {
       {/* 现行版本卡 */}
       <section aria-label="现行版本" className="grp px-5 py-5">
         <p className="text-[13px] font-medium text-[var(--dim)]">
-          当前工程快照 · 以读取结果为准
+          当前工程情况
         </p>
         <p className="mt-1 text-[28px] font-bold leading-9 tracking-tight text-[var(--text)]">
-          {currentQ.isPending?"读取中…":currentQ.data?.text&&!currentQ.data.error?"已读取快照内容":"当前版本待核对"}
+          {currentQ.isPending?"读取中…":currentQ.data?.text&&!currentQ.data.error?"已读取":"暂无内容"}
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           历史登记不等于当前部署版本。
         </p>
-        {currentQ.data?.text&&!currentQ.data.error&&<ApprovedDetail title="查看当前快照原文"><pre className="whitespace-pre-wrap break-all text-sm">{currentQ.data.text}</pre>{currentQ.data.truncated&&<p>内容已截断</p>}</ApprovedDetail>}
+        {currentQ.data?.text&&!currentQ.data.error&&<ApprovedDetail title="查看原文"><pre className="whitespace-pre-wrap break-all text-sm">{currentQ.data.text}</pre>{currentQ.data.truncated&&<p>内容已截断</p>}</ApprovedDetail>}
         <details className="mt-2">
           <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--accent)]">派活前先读的三份文件（路径在里面）</summary>
         <ol className="mt-1 space-y-2.5">
           {[
             ["1", "共同守则", "work/agents/shared/COMMON-RULES.md"],
-            ["2", "现行快照", "work/agents/shared/CURRENT.md"],
+            ["2", "当前情况", "work/agents/shared/CURRENT.md"],
             ["3", "自己单独工作区 AGENTS.md → 任务书（在总索引按编号/关键词查）", ""],
           ].map(([n, label, path]) => (
             <li key={n} className="flex items-start gap-3">
@@ -13451,7 +13481,7 @@ function ArchLogPanel() {
         </div>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           取东西先查索引，不用各区翻目录。人读 INDEX.md，机器读
-          index.json；文件有增减重跑 build-index.py 更新。以下分区与类型分布是内置历史归档，不能当成当前索引。
+          历史归档。
         </p>
         <div className="mt-2">
           <FreshLine iso="2026-12-14T11:42:00+00:00" label="历史索引生成时间" />
@@ -13505,7 +13535,7 @@ function ArchLogPanel() {
           />
         </div>
         <p className="mt-4 text-[13px] leading-5 text-[var(--dim)]">
-          全量条目在 index.json 文件里，页面只显汇总和日志条目，不直接打开本地文件。查全量：复制上面的路径，在工作区 grep
+          页面只显汇总。
           关键词。
         </p>
         </div>
@@ -13513,7 +13543,7 @@ function ArchLogPanel() {
 
       {/* 搜索 + 筛选 */}
       <section aria-label="日志时间线">
-        <h3 className="sec-title px-1">历史日志时间线</h3><p className="wx3-meta">内置历史登记 · 不代表服务器当前全量</p>
+        <h3 className="sec-title px-1">历史日志时间线</h3><p className="wx3-meta">历史登记</p>
         <p className="px-1 pt-1 text-[14px] leading-6 text-[var(--dim)]">
           版本更新、架构归档、制度变更倒序记在这里，旧东西替代了什么写清楚。
         </p>
@@ -13682,7 +13712,7 @@ function ArchLogPanel() {
           </div>
         )}
         <p className="px-1 pt-4 text-[13px] leading-5 text-[var(--dim)]">
-          日志更新到 2026-12-14。版本再更新时先改现行快照，旧内容移进这本日志。
+          日志更新到 2026-12-14。版本再更新时先改当前情况，旧内容移进这本日志。
         </p>
       </section>
     </div>
@@ -13771,7 +13801,7 @@ function ProactiveCard({
       .map((t) => ({
         key: `infra-decide-${t.title}`,
         label: `等你定：${t.title}`,
-        detail: "这件不自动派，你定了才动。点开去待我定选。",
+        detail: "点开去待我定选。",
         run: onGoDecision,
       })),
     ...(infra.freeCount > 0
@@ -13816,11 +13846,11 @@ function ProactiveCard({
       run: onGoDecision,
     })),
     ...infra.reminder.quotaAlerts
-      .filter((a) => a.includes("还没接上"))
+      .filter((a) => a.includes("未连接"))
       .map((a) => ({
         key: `infra-quota-${a}`,
-        label: `额度还没接上：${a.replace(" 额度还没接上", "")}`,
-        detail: "接口已备，登录态加密不提取明文，等安全通道；不显示假的 0。",
+        label: `额度未连接：${a.replace(" 额度未连接", "")}`,
+        detail: "未连接。",
         run: () => onGoPanel("budget"),
       })),
     ...snap.opportunities.slice(0, 3).map((o, i) => ({
@@ -14022,7 +14052,7 @@ function QuotaAlertItem({
 function IndexReminderCard() {
   const { hidden, justDecided, decide, undo } = useDecisionsCtx();
   const chosen=justDecided[INDEX_DECISION_KEY]??"";
-  return <section aria-label="索引条数提醒" className="grp px-4 py-3"><h3 className="font-semibold">索引核对</h3><p className="wx3-meta">当前核对结果未接入 · 不把历史差异当成现行告警。</p><DetailLine label="当前记录数量" value="未知"/><DetailLine label="实际索引数量" value="未知"/><p className="wx3-meta">历史登记及其决定继续保留在日志中。</p>{chosen&&<DecidedRow option={chosen} onUndo={()=>undo({key:INDEX_DECISION_KEY,title:"索引条数提醒",option:chosen,messageText:`历史索引提醒决定撤销：${chosen}`})}/>}<CopyPathRow path="work/agents/index.json" label="索引原始文件"/></section>;
+  return <section aria-label="索引条数提醒" className="grp px-4 py-3"><h3 className="font-semibold">索引核对</h3><p className="wx3-meta">暂无核对结果。</p><DetailLine label="当前记录数量" value="未知"/><DetailLine label="实际索引数量" value="未知"/><p className="wx3-meta">历史登记及其决定继续保留在日志中。</p>{chosen&&<DecidedRow option={chosen} onUndo={()=>undo({key:INDEX_DECISION_KEY,title:"索引条数提醒",option:chosen,messageText:`历史索引提醒决定撤销：${chosen}`})}/>}<CopyPathRow path="work/agents/index.json" label="索引原始文件"/></section>;
 
 }
 
@@ -14046,7 +14076,7 @@ function RouteLine({ snap, t }: { snap: Snapshot; t: Task }) {
   );
 }
 
-// 浏览器任务卡（browser-use 式一步一行）：事件源还没接上，明标不编步骤；
+// 浏览器任务卡（browser-use 式一步一行）：事件源未连接，明标不编步骤；
 // 撞验证的两个选项可以直接发给总指挥。
 // Authorized component #39: shared browser-event replay, read-only and evidence-bound.
 function BrowserExecutionReplay({ events }: { events: Snapshot["browserEvents"] }) {
@@ -14072,7 +14102,7 @@ function BrowserExecutionReplay({ events }: { events: Snapshot["browserEvents"] 
   const found = selected===null ? -1 : list.findIndex((e,i)=>keyOf(e,i)===selected);
   const pos = found>=0 ? found : Math.max(0,list.length-1);
   const current = list[pos];
-  const demo = !!current && (/demo/i.test(String(current.id??"")) || String(current.step??"").includes("示例") || String(current.note??"").includes("示例"));
+  
   const word = (s:string) => ({running:"执行中",done:"本步完成",timeout:"超时",waiting_user:"等待接管",failed:"失败",idle_unknown:"闲置 · 结果未知"} as Record<string,string>)[s] ?? (s || "状态未知");
   const tone = (s:string) => s==="failed"||s==="timeout"||s==="waiting_user" ? "var(--red)" : s==="done" ? "var(--green)" : "var(--dim)";
   const time = (s:string) => { const n=Date.parse(s);return Number.isFinite(n)?new Date(n).toLocaleString("zh-CN",{hour12:false,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"}):s||"时间未记录"; };
@@ -14089,14 +14119,14 @@ function BrowserExecutionReplay({ events }: { events: Snapshot["browserEvents"] 
   let imageSrc = "";
   if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(raw)) imageSrc=raw;
   else if (/^https?:\/\//i.test(raw)) {try{const u=new URL(raw);if(u.origin===window.location.origin && !u.username && !u.password && /\.(png|jpe?g|webp|gif)$/i.test(u.pathname))imageSrc=u.href;}catch{/* unsupported reference */}}
-  if(!current) return <div aria-label="浏览器执行轨迹"><p className="text-[14px] leading-6 text-[var(--dim)]">暂无浏览器步骤记录。事件源可能尚未接入，不生成模拟画面或执行结果。</p></div>;
+  if(!current) return <div aria-label="浏览器执行轨迹"><p className="text-[14px] leading-6 text-[var(--dim)]">暂无浏览器步骤记录。</p></div>;
   const flagged = list.filter(e=>["failed","timeout","waiting_user"].includes(e.state)).length;
   return <div aria-label="浏览器执行轨迹" className="space-y-3 min-w-0">
-    <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--dim)]"><span>{demo?"示例事件 · 非实时":"已记录事件 · 回放"}</span><span className="ml-auto tabular-nums">{groups.length} 个任务 · {list.length} 步</span></div>
+    <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--dim)]"><span>"回放"</span><span className="ml-auto tabular-nums">{groups.length} 个任务 · {list.length} 步</span></div>
     {groups.length>1 && <select aria-label="选择回放任务" value={group.id} onChange={e=>{setTask(e.target.value);setSelected(null);setPlaying(false);}} className="min-h-[44px] w-full min-w-0 rounded-xl bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">{groups.map(g=><option key={g.id} value={g.id}>{g.list[g.list.length-1]?.title||g.id} · {g.list.length}步</option>)}</select>}
     <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
       <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2"><span aria-hidden="true" className="text-[var(--dim)]">◎</span><span className="min-w-0 flex-1 break-all text-[12px] text-[var(--dim)]">{current.url||"地址未记录"}</span><span className="shrink-0 text-[11px]" style={{color:tone(current.state)}}>{word(current.state)}</span></div>
-      {imageSrc && failedImage!==imageSrc ? <img key={imageSrc} src={imageSrc} alt={`步骤 ${pos+1} 的已记录截图`} onError={()=>setFailedImage(imageSrc)} referrerPolicy="no-referrer" className="block max-h-[320px] w-full object-contain bg-[var(--surface-alt)]"/> : <div className="flex min-h-[108px] flex-col items-center justify-center gap-1 bg-[var(--surface-alt)] px-4 py-5 text-center"><span aria-hidden="true" className="text-[24px] text-[var(--dim)]">▧</span><span className="text-[13px] text-[var(--dim)]">{!raw?"本步没有截图记录":failedImage===imageSrc&&imageSrc?"截图加载失败":"截图仅有引用，未提供可预览资源"}</span><span className="text-[11px] text-[var(--faint)]">不使用重建画面冒充实际页面</span></div>}
+      {imageSrc && failedImage!==imageSrc ? <img key={imageSrc} src={imageSrc} alt={`步骤 ${pos+1} 的已记录截图`} onError={()=>setFailedImage(imageSrc)} referrerPolicy="no-referrer" className="block max-h-[320px] w-full object-contain bg-[var(--surface-alt)]"/> : <div className="flex min-h-[108px] flex-col items-center justify-center gap-1 bg-[var(--surface-alt)] px-4 py-5 text-center"><span aria-hidden="true" className="text-[24px] text-[var(--dim)]">▧</span><span className="text-[13px] text-[var(--dim)]">{!raw?"本步没有截图记录":failedImage===imageSrc&&imageSrc?"截图加载失败":"暂无截图"}</span></div>}
       <div className="space-y-1 px-3 py-3"><p className="break-words text-[15px] font-semibold text-[var(--text)]">{current.step||"步骤未记录"}</p>{current.title&&<p className="break-words text-[13px] text-[var(--dim)]">{current.title}</p>}<p className="tabular-nums text-[12px] text-[var(--dim)]">{time(current.ts)}</p>{current.note&&<p className="whitespace-pre-wrap break-words text-[13px] leading-5 text-[var(--dim)]">{current.note}</p>}{raw&&!raw.startsWith("data:")&&<p className="break-all text-[12px] text-[var(--dim)]">截图来源：{raw}</p>}</div>
     </div>
     <div className="space-y-1" aria-label="轨迹回放控制">
@@ -14108,7 +14138,7 @@ function BrowserExecutionReplay({ events }: { events: Snapshot["browserEvents"] 
         <button type="button" aria-label="下一步浏览器轨迹" disabled={pos>=list.length-1} onClick={()=>jump(pos+1)} className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--surface-alt)] px-2 text-[14px] disabled:opacity-40">下一步 ›</button>
         <select aria-label="回放速度" value={speed} onChange={e=>setSpeed(Number(e.target.value))} className="min-h-[44px] rounded-xl bg-[var(--surface-alt)] px-1 text-[13px]"><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option></select>
       </div>
-      <p className="text-[11px] text-[var(--faint)]">按记录顺序回放，播放间隔不代表实际执行耗时。</p>
+      <p className="text-[11px] text-[var(--faint)]">按记录顺序回放。</p>
     </div>
     <div className="flex items-center justify-between text-[13px]"><span className="font-semibold">完整步骤</span><button type="button" className="min-h-[44px] text-[var(--accent)]" onClick={()=>{const i=list.findIndex(e=>["failed","timeout","waiting_user"].includes(e.state));if(i>=0)jump(i);}} disabled={!flagged}>定位异常</button></div>
     <div aria-label="浏览器步骤时间轴" className="max-h-[290px] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border)]" style={{scrollbarWidth:"thin"}}>
@@ -14505,7 +14535,7 @@ function MemoryPanel() {
   const [tab,setTab]=useState("current"); const [idx,setIdx]=useState(0); const e=ARCH_LOG_ENTRIES[Math.min(idx,ARCH_LOG_ENTRIES.length-1)];
   const currentQ=useQuery({queryKey:["work-file","agents/shared/CURRENT.md"],queryFn:()=>api.readWorkFile({path:"agents/shared/CURRENT.md"})});
   const file=currentQ.data;
-  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">现行快照</h3><p className="wx3-meta">来源：共享工作区 CURRENT.md · 不使用写死的版本号</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert">当前快照未能读取：{file?.error||"服务异常"}</p>:file?.text?<><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容</p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="现行快照 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">已登记的历史变更 · 内置归档，不代表当前服务器全量数据</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span>›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
+  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">当前情况</h3><p className="wx3-meta">来源：CURRENT.md</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert">当前情况读取失败：{file?.error||"服务异常"}</p>:file?.text?<><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容</p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="当前情况 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">历史变更记录</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span>›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
 
 }
 
@@ -14518,7 +14548,7 @@ type SkillItem = {
   health: "ok" | "nofm" | "dup";
 };
 const SKILLS: SkillItem[] = [
-  { id: "agent_dispatch_integrity", cn: "派活交接把关", line: "派活前核对交接包、回执和真实进度", health: "nofm" },
+  { id: "agent_dispatch_integrity", cn: "派活交接把关", line: "派活前核对交接和进度", health: "nofm" },
   { id: "cangjie-skill", cn: "蒸书成技能", line: "把一本书拆成可执行的技能包", health: "ok" },
   { id: "daily-life-skills", cn: "日常生活", line: "邮件、日历、快递、账单等日常事", health: "nofm" },
   { id: "animate", cn: "做动画", line: "从零做一个动画", health: "ok" },
@@ -14535,13 +14565,13 @@ const SKILLS: SkillItem[] = [
   { id: "remove-animations", cn: "删动画", line: "删掉没用的动画", health: "ok" },
   { id: "review-animations", cn: "审动画", line: "按高标准审动画", health: "ok" },
   { id: "find-skills", cn: "找技能", line: "找现成技能来装", health: "ok" },
-  { id: "live_change_verification", cn: "改动实测", line: "改完真跑一遍验", health: "nofm" },
+  { id: "live_change_verification", cn: "改动验证", line: "改完验证一遍", health: "nofm" },
   { id: "model_cost_routing_preflight", cn: "花钱预检", line: "派活前查钱和上限", health: "nofm" },
   { id: "motion-vocab", cn: "动效词汇（另一份）", line: "和动效词汇重名，建议留一份", health: "dup" },
   { id: "muse-active-learning", cn: "主动学习", line: "卡住时自己找办法", health: "ok" },
   { id: "product-review", cn: "产品评审", line: "当产品把应用审一遍", health: "ok" },
-  { id: "demo_project", cn: "示例项目", line: "示例项目的长期管理", health: "nofm" },
-  { id: "demo-serial-novel", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
+  { id: "main-project", cn: "主线项目", line: "主线项目的长期管理", health: "nofm" },
+  { id: "serial-novel", cn: "长篇小说", line: "百万字连载写作", health: "ok" },
   { id: "shadcn-layouts", cn: "布局排版", line: "把页面布局排对", health: "ok" },
 ];
 const SKILL_STATE_KEY = "u05-skill-state";
@@ -14603,7 +14633,7 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
   return (
     <div className="space-y-5">
       <div className="compact-section-head"><span>技能目录</span><span className="compact-meta">{SKILLS.length} 个</span></div>
-      <section className="grp p-3 space-y-2" aria-label="技能健康检查"><p className="wx3-meta">内置目录检查 · 实际使用频率未接入</p><div className="flex h-3 rounded-full overflow-hidden">{["ok","nofm","dup"].map((h,i)=><span key={h} style={{flex:SKILLS.filter(s=>s.health===h).length,background:["var(--green)","var(--amber)","var(--red)"][i]}}/>)}</div><ApprovedTabs label="技能健康筛选" value={health} onChange={setHealth} items={[{id:"all",label:"全部"},...[["ok","正常"],["nofm","缺说明头"],["dup","重名条目"]].map(([id,label])=>({id,label:`${label} ${SKILLS.filter(s=>s.health===id).length}`}))]}/></section>
+      <section className="grp p-3 space-y-2" aria-label="技能健康检查"><div className="flex h-3 rounded-full overflow-hidden">{["ok","nofm","dup"].map((h,i)=><span key={h} style={{flex:SKILLS.filter(s=>s.health===h).length,background:["var(--green)","var(--amber)","var(--red)"][i]}}/>)}</div><ApprovedTabs label="技能健康筛选" value={health} onChange={setHealth} items={[{id:"all",label:"全部"},...[["ok","正常"],["nofm","缺说明头"],["dup","重名条目"]].map(([id,label])=>({id,label:`${label} ${SKILLS.filter(s=>s.health===id).length}`}))]}/></section>
       <details className="compact-detail compact-help"><summary>使用说明与检查结果</summary><p>黄点：缺说明头（5 个）；红点：重名（1 组）。归档只是收起，随时恢复，永不删除。</p></details>
       <input
         type="search"
@@ -14637,7 +14667,7 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
       </div>
       {filter === "久未用" && shown.length === 0 ? (
         <p className="py-10 text-center text-[15px] leading-6 text-[var(--dim)]">
-          使用记录还没接到这一页，久未用的先判不出来，不乱标。
+          暂无使用记录。
         </p>
       ) : shown.length === 0 ? (
         <p className="py-10 text-center text-[15px] text-[var(--dim)]">
@@ -14661,17 +14691,17 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
           })}
         </div>
       )}
-                {selectedSkill && (() => { const s = selectedSkill; return <HomeSubpage title={s.cn} onClose={() => setOpenSkill(null)}><div className="grp px-4 py-4 space-y-3"><p className="text-[17px] font-semibold">{s.cn}</p><p className="text-sm text-[var(--dim)]">{lifeOf(s)} · 使用记录未接入</p><p>{s.line}</p><p className="compact-meta">{s.id}{s.health === "nofm" ? " · 缺说明头" : s.health === "dup" ? " · 和另一份重名" : ""}</p>
+                {selectedSkill && (() => { const s = selectedSkill; return <HomeSubpage title={s.cn} onClose={() => setOpenSkill(null)}><div className="grp px-4 py-4 space-y-3"><p className="text-[17px] font-semibold">{s.cn}</p><p className="text-sm text-[var(--dim)]">{lifeOf(s)} · 暂无使用记录</p><p>{s.line}</p><p className="compact-meta">{s.id}{s.health === "nofm" ? " · 缺说明头" : s.health === "dup" ? " · 和另一份重名" : ""}</p>
                   <div className="compact-actions">
                     <button type="button" aria-pressed={state.pinned.includes(s.id)} aria-label={`${state.pinned.includes(s.id) ? "取消钉住" : "钉住"}技能 ${s.cn}`} onClick={() => save({...state, pinned: toggleIn(state.pinned, s.id)})} className="compact-action">{state.pinned.includes(s.id) ? "取消钉住" : "钉住"}</button>
                     <button type="button" aria-label={`${state.archived.includes(s.id) ? "恢复" : "归档"}技能 ${s.cn}`} onClick={() => save({...state, archived: toggleIn(state.archived, s.id)})} className="compact-action">{state.archived.includes(s.id) ? "恢复" : "归档"}</button>
                   </div></div></HomeSubpage>; })()}
-      <div className="grp"><HomePageRow title="新技能" onClick={() => setSkillPage("new")} /><HomePageRow title="技能落盘与装新技能" onClick={() => setSkillPage("disk")} /></div>
+      <div className="grp"><HomePageRow title="新技能" onClick={() => setSkillPage("new")} /><HomePageRow title="装新技能" onClick={() => setSkillPage("disk")} /></div>
       {skillPage === "new" && <HomeSubpage title="新技能" onClose={() => setSkillPage(null)}>
       <section aria-label="新技能" className="grp px-5 py-5">
         <h3 className="text-[17px] font-semibold text-[var(--text)]">新技能</h3>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          一句话说清这个技能干什么，发给总指挥确认后存；也可以在页尾「技能落盘与装新技能」里直接写文件落盘。
+          一句话说清这个技能干什么，发给总指挥确认后存；也可以在页尾「装新技能」里直接装。
         </p>
         <input
           type="text"
@@ -14715,7 +14745,7 @@ function SkillsPanel({ onAsk }: { onAsk: (text: string) => void }) {
         </button>
       </section></HomeSubpage>}
       {/* 技能落盘/装新技能是低频管理，折叠到页尾，技能目录回首屏 */}
-      {skillPage === "disk" && <HomeSubpage title="技能落盘与装新技能" onClose={() => setSkillPage(null)}><SkillDiskSection /></HomeSubpage>}
+      {skillPage === "disk" && <HomeSubpage title="装新技能" onClose={() => setSkillPage(null)}><SkillDiskSection /></HomeSubpage>}
     </div>
   );
 }
@@ -14752,7 +14782,7 @@ function EvalPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
     .sort((a, b) => b.done + b.report - (a.done + a.report) || b.total - a.total);
   const value=(r:typeof rows[number])=>metric==="done"?r.done:metric==="report"?r.report:r.total;
   const ranked=[...rows].sort((a,b)=>value(b)-value(a)); const peak=Math.max(1,...ranked.map(value)); const chosen=ranked.find(r=>r.model===selected)||ranked[0];
-  return <div className="space-y-3"><section aria-label="模型评测榜" className="grp px-4 py-3"><h3 className="text-[17px] font-semibold">模型活动分析</h3><p className="wx3-meta">按快照内 {snap.messages.length} 条记录统计 · 不代表质量评分</p><ApprovedTabs label="模型活动指标" value={metric} onChange={setMetric} items={[{id:"done",label:"交活"},{id:"report",label:"汇报"},{id:"total",label:"记录量"}]}/>{ranked.length?ranked.map(r=><button type="button" key={r.model} aria-pressed={chosen?.model===r.model} onClick={()=>setSelected(r.model)} style={{width:"100%",padding:"10px 0",textAlign:"left"}}><span style={{display:"flex",justifyContent:"space-between",gap:8}}><span>{r.model}</span><b>{value(r)}</b></span><span style={{display:"block",height:9,background:"var(--surface-alt)",borderRadius:4,overflow:"hidden",marginTop:5}}><span style={{display:"block",height:"100%",width:`${value(r)/peak*100}%`,background:chosen?.model===r.model?"var(--accent)":"var(--dim)",transition:"width .18s ease"}}/></span></button>):<p className="wx3-meta">没有带模型名的记录。</p>}{chosen&&<div className="border-t border-[var(--border)] pt-3"><b>{chosen.model}</b><DetailLine label="交活 / 汇报 / 记录" value={`${chosen.done} / ${chosen.report} / ${chosen.total}`}/><DetailLine label="记录中使用人数 / 名单人数" value={`${chosen.people} / ${chosen.roster}`}/><DetailLine label="质量评分" value="尚无独立质量评测数据"/>{chosen.total<5&&<p className="wx3-meta">样本少，仅供参考</p>}</div>}</section><FreshLine iso={snap.updated} label="记录数据时间"/></div>;
+  return <div className="space-y-3"><section aria-label="模型评测榜" className="grp px-4 py-3"><h3 className="text-[17px] font-semibold">模型活动分析</h3><p className="wx3-meta">按 {snap.messages.length} 条记录统计</p><ApprovedTabs label="模型活动指标" value={metric} onChange={setMetric} items={[{id:"done",label:"交活"},{id:"report",label:"汇报"},{id:"total",label:"记录量"}]}/>{ranked.length?ranked.map(r=><button type="button" key={r.model} aria-pressed={chosen?.model===r.model} onClick={()=>setSelected(r.model)} style={{width:"100%",padding:"10px 0",textAlign:"left"}}><span style={{display:"flex",justifyContent:"space-between",gap:8}}><span>{r.model}</span><b>{value(r)}</b></span><span style={{display:"block",height:9,background:"var(--surface-alt)",borderRadius:4,overflow:"hidden",marginTop:5}}><span style={{display:"block",height:"100%",width:`${value(r)/peak*100}%`,background:chosen?.model===r.model?"var(--accent)":"var(--dim)",transition:"width .18s ease"}}/></span></button>):<p className="wx3-meta">没有带模型名的记录。</p>}{chosen&&<div className="border-t border-[var(--border)] pt-3"><b>{chosen.model}</b><DetailLine label="交活 / 汇报 / 记录" value={`${chosen.done} / ${chosen.report} / ${chosen.total}`}/><DetailLine label="记录中使用人数 / 名单人数" value={`${chosen.people} / ${chosen.roster}`}/><DetailLine label="质量评分" value="暂无"/>{chosen.total<5&&<p className="wx3-meta">样本较少</p>}</div>}</section><FreshLine iso={snap.updated} label="记录数据时间"/></div>;
 
 }
 
@@ -14760,7 +14790,7 @@ function EvalPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
 // ---------- 上下文水位 / 自动压缩 / 压缩审批 ----------
 // 真水位只认 context-live.json 的 contextTokens（当前上下文）和
 // usedPct（窗口占比）；cumulativeTokens 是累计用量，单独小字显示，
-// 永不冒充水位。context-live 读不到就明标还没接上，不编数字、
+// 永不冒充水位。context-live 读不到就明标未连接，不编数字、
 // 不拿累计过线干提醒。
 const fmtTokens = (n: number): string =>
   n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, "")} 万` : String(n);
@@ -14841,11 +14871,11 @@ function ContextWaterLine({
                 : "";
   const [showSource,setShowSource]=useState(false);
   return <span style={{display:"inline-flex",maxWidth:"100%",minWidth:0,alignItems:"center",gap:10,flexWrap:"wrap"}}>
-    <span style={{position:"relative",width:54,height:54,display:"grid",placeItems:"center",flexShrink:0,borderRadius:"50%",background:pct>=0?`conic-gradient(${s.overLine?"var(--amber)":"var(--accent)"} ${pct}%, var(--border) 0)` : "var(--border)"}} aria-label={pct>=0?`上下文占用 ${pct}%`:"上下文占比未知"}>
+    <span className={`cw-ring${s.overLine?" cw-over":""}`} style={{position:"relative",width:54,height:54,display:"grid",placeItems:"center",flexShrink:0,borderRadius:"50%",background:pct>=0?`conic-gradient(${s.overLine?"var(--amber)":"var(--accent)"} ${pct}%, var(--border) 0)` : "var(--border)"}} aria-label={pct>=0?`上下文占用 ${pct}%`:"上下文占比未知"}>
       <span style={{width:43,height:43,display:"grid",placeItems:"center",borderRadius:"50%",background:"var(--surface)",fontSize:12,fontWeight:600}}>{pct>=0?`${Math.round(pct)}%`:"未知"}</span>
     </span>
-    <span style={{flex:"1 1 120px",minWidth:0,fontSize:13,lineHeight:1.6}}><span style={{display:"block",fontWeight:600}}>{s.contextTokens>=0?`${fmtTokens(s.contextTokens)}${s.windowTokens>0?` / ${fmtTokens(s.windowTokens)}`:""} token`:"当前上下文无读数"}</span><span style={{display:"block",color:"var(--dim)"}}>{reference?"同平台参考，非本人 · ":""}{s.contextEstimated?"占比反推估算":pct<0?"占比未知":"会话读数"}{actionText?` · ${actionText}`:""}</span><button type="button" onClick={()=>setShowSource(true)} style={{fontSize:12,minHeight:36,color:"var(--accent)"}}>用量与压缩详情 ›</button></span>
-    {showSource&&<BottomSheet open title="上下文用量与压缩记录" onClose={()=>setShowSource(false)}><div className="space-y-3 text-sm text-[var(--text)]"><p>当前上下文：{s.contextTokens>=0?`${fmtTokens(s.contextTokens)} token`:"无读数"}</p><p>窗口：{s.windowTokens>0?fmtTokens(s.windowTokens):"未知"} · 占比：{pct>=0?`${pct}%`:"未知"}</p><p>{reference?"同平台最近会话参考，不代表当前成员本人。":""}{s.contextEstimated?"占比反推估算，不是精确计数。":"会话数据，以所属会话口径为准。"}</p>{actionText&&<p>{actionText}</p>}{s.unknownReason&&<p>没读数原因：{s.unknownReason}</p>}{s.fallbackLowerBound>0&&<p>可见下限约 {fmtTokens(s.fallbackLowerBound)} token（不作占比）</p>}{last&&(last.beforeTokens>0||last.afterTokens>0)&&<p>上次压缩 {fmtTokens(last.beforeTokens)} → {fmtTokens(last.afterTokens)} token {last.at?clockText(last.at):""}</p>}{s.cumulativeTokens>0&&<p>累计用量 {fmtTokens(s.cumulativeTokens)} token</p>}{s.actionNote&&<p>{s.actionNote}</p>}</div></BottomSheet>}
+    <span style={{flex:"1 1 120px",minWidth:0,fontSize:13,lineHeight:1.6}}><span style={{display:"block",fontWeight:600}}>{s.contextTokens>=0?`${fmtTokens(s.contextTokens)}${s.windowTokens>0?` / ${fmtTokens(s.windowTokens)}`:""} token`:"当前上下文无读数"}</span><span style={{display:"block",color:"var(--dim)"}}>{reference?"同平台参考，非本人 · ":""}{s.contextEstimated?"占比反推估算":pct<0?"占比未知":"会话读数"}{actionText?` · ${actionText}`:""}</span><button type="button" className="cw-detail-btn" onClick={()=>setShowSource(true)} style={{fontSize:12,minHeight:36,color:"var(--accent)"}}>用量与压缩详情 ›</button></span>
+    {showSource&&<BottomSheet open title="上下文用量与压缩记录" onClose={()=>setShowSource(false)}><div className="space-y-3 text-sm text-[var(--text)]"><p>当前上下文：{s.contextTokens>=0?`${fmtTokens(s.contextTokens)} token`:"无读数"}</p><p>窗口：{s.windowTokens>0?fmtTokens(s.windowTokens):"未知"} · 占比：{pct>=0?`${pct}%`:"未知"}</p><p>{reference?"同平台最近会话参考。":""}{s.contextEstimated?"占比为估算。":""}</p>{actionText&&<p>{actionText}</p>}{s.unknownReason&&<p>没读数原因：{s.unknownReason}</p>}{s.fallbackLowerBound>0&&<p>可见下限约 {fmtTokens(s.fallbackLowerBound)} token（不作占比）</p>}{last&&(last.beforeTokens>0||last.afterTokens>0)&&<p>上次压缩 {fmtTokens(last.beforeTokens)} → {fmtTokens(last.afterTokens)} token {last.at?clockText(last.at):""}</p>}{s.cumulativeTokens>0&&<p>累计用量 {fmtTokens(s.cumulativeTokens)} token</p>}{s.actionNote&&<p>{s.actionNote}</p>}</div></BottomSheet>}
   </span>;
 }
 
@@ -14882,8 +14912,8 @@ function ContextPolicyCard({ snap }: { snap: Snapshot }) {
       setError("");
       setNotice(
         r.synced
-          ? "已保存并同步到后端，统筹已收到，按这份策略盯水位。"
-          : `已存控制台，后端还没同步（${r.syncError || "宿主文件写不了"}），先不算生效；统筹已收到消息去落盘。`,
+          ? "已保存。"
+          : `已保存，待同步。`,
       );
       await queryClient.invalidateQueries({ queryKey: ["context-control"] });
       await queryClient.invalidateQueries({ queryKey: ["live"] });
@@ -14898,14 +14928,14 @@ function ContextPolicyCard({ snap }: { snap: Snapshot }) {
   const savedUnsynced =
     !!controlQ.data?.policy && !controlQ.data.policySynced && !dirty;
   const statusLine = savedUnsynced
-    ? `上次保存还没同步到后端（${controlQ.data?.policySyncError || "宿主文件写不了"}），先不算生效，统筹已收到消息去落盘。`
+    ? `上次保存待同步。`
     : controlQ.data?.policy
-      ? "已同步到后端，统筹按这份策略盯水位；过线自动处置，需要你拍板的进待我定。"
+      ? "已保存。过线自动处置，需要你拍板的进待我定。"
       : hostPolicy
-        ? "这是后端当前策略。改了点保存，写回后端并通知统筹。"
-        : "默认自动开。水位数据还没接上，策略先定好；保存会写给后端并通知统筹，接上就按这份处置。";
+        ? "改了点保存。"
+        : "默认自动开。水位未连接。";
   return (
-    <section aria-label="自动压缩策略" className="grp px-5 py-4">
+    <section aria-label="自动压缩策略" className="grp px-5 py-4 cw-policy">
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-[17px] font-semibold text-[var(--text)]">
           自动压缩
@@ -15026,7 +15056,7 @@ function ContextLogCard({ snap }: { snap: Snapshot }) {
       ?.title ||
     "";
   return (
-    <section aria-label="最近压缩记录" className="grp px-5 py-4">
+    <section aria-label="最近压缩记录" className="grp px-5 py-4 cw-log">
       <p className="text-[17px] font-semibold text-[var(--text)]">
         最近压缩记录
       </p>
@@ -15034,8 +15064,8 @@ function ContextLogCard({ snap }: { snap: Snapshot }) {
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           还没有压缩记录。
           {snap.contextLive.generatedAt
-            ? "后端处置后会在这里留痕：谁、何时、压前压后多少、自动还是批准。"
-            : "水位数据还没接上，后端处置后会在这里留痕。"}
+            ? "暂无记录。"
+            : "水位未连接。"}
         </p>
       ) : (
         <><div className="space-y-3 py-3">{entry&&<><div className="text-sm text-[var(--dim)]">{eventLabel(entry)} · {entry.at?clockText(entry.at):"未知时间"}</div>{entry.event==="compacted"&&entry.beforeTokens>0&&entry.afterTokens>=0?<><div className="text-2xl font-semibold tabular-nums">{fmtTokens(entry.beforeTokens-entry.afterTokens)} token 净释放</div>{[["压缩前",entry.beforeTokens],["压缩后",entry.afterTokens]].map(([label,v])=><div key={label}><div className="flex justify-between text-sm"><span>{label}</span><span>{fmtTokens(Number(v))}</span></div><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${Number(v)/Math.max(entry.beforeTokens,entry.afterTokens,1)*100}%`,transition:"width 200ms"}}/></div></div>)}</>:<p className="text-sm text-[var(--dim)]">没有可核实的实际压缩前后值</p>}<input aria-label="压缩历史回放" type="range" min={0} max={Math.max(0,log.length-1)} value={Math.min(selected,log.length-1)} onChange={e=>setSelected(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="flex justify-between text-xs text-[var(--dim)]"><span>最新</span><span>{Math.min(selected+1,log.length)} / {log.length}</span><span>较早</span></div></>}</div><ul className="grp-divide mt-1">
@@ -15044,7 +15074,7 @@ function ContextLogCard({ snap }: { snap: Snapshot }) {
               key={`${e.at}-${e.agent}-${i}`}
               className="py-2 text-[14px] leading-6 text-[var(--dim)]"
             >
-              <button type="button" className="block w-full text-left" onClick={()=>setSelected(i)}>{e.agent ? (
+              <button type="button" className="block w-full text-left cw-log-row" onClick={()=>setSelected(i)}>{e.agent ? (
                 <span className="font-semibold text-[var(--text)]">
                   {sessionAgentLabel(e.agent)}
                 </span>
@@ -15141,10 +15171,10 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
               当前上下文 {fmtTokens(a.contextTokens)} token
               {a.estAfterTokens > 0
                 ? `，预计压后约 ${fmtTokens(a.estAfterTokens)} token${saved > 0 ? `（省 ${fmtTokens(saved)}）` : ""}`
-                : "，压后多少后端没给预计"}
+                : ""}
               。统筹也可以直接批，你点了立刻执行。
             </p>
-            {a.contextTokens>0&&a.estAfterTokens>0&&<div className="my-3 space-y-2"><div className="flex justify-between text-sm"><span>预计保留 {fmtTokens(a.estAfterTokens)}</span><span>预计释放 {fmtTokens(saved)}</span></div><div className="h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]"><div className="h-full bg-[var(--accent)]" style={{width:`${Math.min(100,a.estAfterTokens/a.contextTokens*100)}%`}}/></div><p className="text-xs text-[var(--dim)]">预计值，不代表实际压缩结果</p></div>}
+            {a.contextTokens>0&&a.estAfterTokens>0&&<div className="my-3 space-y-2"><div className="flex justify-between text-sm"><span>预计保留 {fmtTokens(a.estAfterTokens)}</span><span>预计释放 {fmtTokens(saved)}</span></div><div className="h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]"><div className="h-full bg-[var(--accent)]" style={{width:`${Math.min(100,a.estAfterTokens/a.contextTokens*100)}%`}}/></div><p className="text-xs text-[var(--dim)]">预计值</p></div>}
             {(a.note || a.estCostUsd > 0) && (
               <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
                 {a.note ? `为什么要你批：${a.note}` : ""}
@@ -15163,8 +15193,8 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
               <p role="status" className="mt-2 text-[14px] font-medium leading-6 text-[var(--text)]">
                 已批准，等统筹执行。
                 {synced
-                  ? "决定已同步到后端。"
-                  : "决定已存控制台，后端还没同步，已通知统筹按这条执行。"}
+                  ? "已保存。"
+                  : "已保存，待同步。"}
               </p>
             ) : decision === "skip" ? (
               <p role="status" className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
@@ -15302,7 +15332,7 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
               原指令：{t.acceptance ? cleanRecordText(t.acceptance) : "数据源没给原指令，未知"}
             </p>
             <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-              卡住原因：{t.statusNote ? cleanRecordText(t.statusNote) : "数据源没给，未知，不编"}
+              卡住原因：{t.statusNote ? cleanRecordText(t.statusNote) : "暂无说明"}
             </p>
             <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">{waitsOf(t)}</p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -15379,7 +15409,7 @@ function AgentMsgSection({ bots }: { bots: Bot[] }) {
         id: `am-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         fromCn, toCn, text: text.trim(), replyTo, channel, allowMetered,
       });
-      setNotice(out.gated ? `闸门拦下：${out.gated}` : `已入队：${fromCn} → ${toCn}，等投递回执。`);
+      setNotice(out.gated ? `闸门拦下：${out.gated}` : `已入队：${fromCn} → ${toCn}，等投递。`);
       setText(""); setReplyTo("");
       await queryClient.invalidateQueries({ queryKey: ["agent-msg-queue"] });
       await queryClient.invalidateQueries({ queryKey: ["queue-board"] });
@@ -15404,7 +15434,7 @@ function AgentMsgSection({ bots }: { bots: Bot[] }) {
     <section aria-label="队员互发" className="grp mb-3 px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">队员互发</h3>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        成员发现、主动发问、回执都在这。免费/订阅优先；非免费要显式放行，单日 {discQ.data?.dailyLimit ?? 20} 条、单链 {discQ.data?.chainLimit ?? 5} 层上限，超限进待我定。
+        成员互发记录。单日 {discQ.data?.dailyLimit ?? 20} 条、单链 {discQ.data?.chainLimit ?? 5} 层上限，超限进待我定。
       </p>
       <HomePageRow title="成员发现" value={`${discQ.data?.members.length??0} 人`} onClick={()=>setDiscover(true)}/>{discover&&<HomeSubpage title="成员发现" onClose={()=>setDiscover(false)} nested>
         <div className="grp-divide">
@@ -15424,7 +15454,7 @@ function AgentMsgSection({ bots }: { bots: Bot[] }) {
             </div>
           ))}
           {(discQ.data?.members.length ?? 0) === 0 && (
-            <p className="py-2 text-[14px] text-[var(--dim)]">成员名单还没读到，未知，不编。</p>
+            <p className="py-2 text-[14px] text-[var(--dim)]">暂无成员名单。</p>
           )}
         </div>
       </HomeSubpage>}
@@ -15472,7 +15502,7 @@ function AgentMsgSection({ bots }: { bots: Bot[] }) {
             </p>
             <p style={{maxWidth:"90%",padding:"10px 12px",borderRadius:8,background:"var(--surface-alt)",whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{e.text}</p>
             <p className="mt-0.5 text-[13px] text-[var(--dim)]">
-              {clockText(e.createdAt)} · 回执：{receiptOf(e)}
+              {clockText(e.createdAt)} · 状态：{receiptOf(e)}
             </p>
             <button type="button" className="min-h-[44px] text-sm" aria-label={`消息操作 ${e.id}`} onClick={()=>setAction(e.id)}>•••</button>{action===e.id&&<HomeSubpage title="消息操作" onClose={()=>setAction("")} nested><div className="space-y-2">
               {!e.readAt && e.status !== "cancelled" && (
@@ -15579,7 +15609,7 @@ function EventsPanel() {
     <section aria-label="事件流" className="grp px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">事件流</h3>
       <div className="wx3-event-top"><span className="wx3-meta">已读 {seen.length} 条{gap ? " · 已全量重拉" : ""}</span><button type="button" onClick={() => void pull(cursor)} className="wx3-text-button">刷新记录</button></div>
-      <details className="wx3-inline-details"><summary>来源与同步详情 <span aria-hidden="true">›</span></summary><p className="wx3-meta">当前游标 {cursor}。记录来自控制台自己的落盘动作，宿主侧事件源还未接入；断线回来按序号补齐。</p></details>
+      <details className="wx3-inline-details"><summary>同步详情 <span aria-hidden="true">›</span></summary><p className="wx3-meta">当前游标 {cursor}。断线后自动补齐。</p></details>
       {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
       <ApprovedTabs label="事件类型筛选" value={kind} onChange={v=>{setKind(v);setHour("");}} items={[{id:"all",label:"全部"},...types.map(k=>({id:k,label:k}))]}/>{bins.length>0&&<div><p className="wx3-meta">最近有记录的时段（本地时间）</p><div style={{display:"flex",alignItems:"end",gap:4,height:82}}>{bins.map(h=><button key={h} type="button" aria-label={`筛选 ${h}`} aria-pressed={hour===h} onClick={()=>setHour(hour===h?"":h)} style={{flex:1,minWidth:0,height:"100%",display:"flex",flexDirection:"column",justifyContent:"end"}}><small>{scoped.filter(e=>bucket(e)===h).length}</small><span style={{display:"block",background:hour===h?"var(--accent)":"var(--dim)",height:`${Math.max(5,scoped.filter(e=>bucket(e)===h).length/peak*52)}px`,borderRadius:3}}/><small style={{fontSize:10}}>{h.slice(-5,-3)}</small></button>)}</div>{hour&&<button type="button" onClick={()=>setHour("")} className="wx3-text-button">{hour} × 清除时段</button>}</div>}
       <div className="grp-divide mt-2">
@@ -15645,7 +15675,7 @@ function MemoryAuditPanel() {
           </section></HomeSubpage>}</div>
         ))}
         {!auditQ.isPending && (auditQ.data?.entries??[]).filter(e=>filter==="all"||e.action===filter).length === 0 && (
-          <p className="py-2 text-[14px] text-[var(--dim)]">还没有记忆变更记录，不编造。总指挥改记忆时回写审计后这里才有。</p>
+          <p className="py-2 text-[14px] text-[var(--dim)]">暂无记忆变更记录。</p>
         )}
       </div>
       <details className="wx4-disclosure"><summary>记忆审计说明<span aria-hidden="true">›</span></summary><div className="wx4-detail">      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
@@ -15709,7 +15739,7 @@ function ScreenshotAsk({ bots }: { bots: Bot[] }) {
         imageBase64: dataUrl.split(",")[1] ?? "",
         mimeType: "image/png", redacted,
       });
-      setNotice(`已真投递入队给 ${toCn}（${out.entry.status === "queued" ? "排队等投递" : out.entry.status}），回执在队列和互发区看。`);
+      setNotice(`已发送给 ${toCn}，在队列查看。`);
       setNote("");
     } catch (e) {
       setError(`没发出去：${e instanceof Error ? e.message : "服务异常"}`);
@@ -15719,7 +15749,7 @@ function ScreenshotAsk({ bots }: { bots: Bot[] }) {
     <section aria-label="截屏提问" className="grp mb-3 px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">截屏提问</h3>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        网页形态做不到真截当前页，明标：用上传图片圈选涂黑的等价入口。在图上拖动涂黑敏感处，确认后走现有消息队列真投递真回执。
+        上传图片后拖动涂黑敏感处，确认后发送。
       </p>
       <label className="mt-2 flex min-h-[48px] cursor-pointer items-center rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
         选图片
@@ -15773,7 +15803,7 @@ function RemotePanel() {
   return (
     <section aria-label="远程直连" className="grp px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">远程直连</h3>
-      <p className="wx4-status">尚未直连</p><div aria-label="设备连接状态" style={{display:"flex",alignItems:"center",justifyContent:"center",gap:16,padding:"12px 0"}}><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▯</span>手机</div><span style={{flex:1,borderTop:"2px dashed var(--dim)",maxWidth:120,textAlign:"center",color:"var(--dim)"}}>未连接</span><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▣</span>电脑</div></div><ol className="space-y-2 text-sm"><li>1. {out?"已返回配对码（非连接成功）":"生成配对码"}</li><li>2. 电脑端确认授权 · 未核实</li><li>3. 加密通道 · 尚未接通</li></ol>
+      <p className="wx4-status">未连接</p><div aria-label="设备连接状态" style={{display:"flex",alignItems:"center",justifyContent:"center",gap:16,padding:"12px 0"}}><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▯</span>手机</div><span style={{flex:1,borderTop:"2px dashed var(--dim)",maxWidth:120,textAlign:"center",color:"var(--dim)"}}>未连接</span><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▣</span>电脑</div></div><ol className="space-y-2 text-sm"><li>1. {out?"已返回配对码（非连接成功）":"生成配对码"}</li><li>2. 电脑端确认授权 · 未核实</li><li>3. 加密通道 · 未连接</li></ol>
       <div className="mt-2 flex flex-wrap gap-2">
         <input aria-label="要配对的设备名" value={device} onChange={(e) => setDevice(e.target.value)}
           placeholder="设备名，如家里电脑" {...FIELDS.createPairingCode.device}
@@ -15790,7 +15820,7 @@ function RemotePanel() {
         </p>
       )}
       <details className="wx4-disclosure"><summary>配对条件与连接说明<span aria-hidden="true">›</span></summary><div className="wx4-detail">      <p className="mt-0.5 text-[14px] leading-5 text-[var(--dim)]">
-        状态：待配对，未接。手机直连电脑/家里设备的加密通道还没通，不拿轮询冒充直连。所需条件：电脑或家里设备装配对端、扫码确认授权，之后才建 WebRTC 加密直连与增量同步；断线恢复靠事件流游标补齐。
+        状态：待配对。扫码确认后连接。
       </p>
 </div></details>
       {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
@@ -15839,7 +15869,7 @@ function FileTransferSection({ bots, initialPath = "" }: { bots: Bot[]; initialP
     <section aria-label="文件互发评审" className="grp mt-3 px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">文件互发评审</h3>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        发送/接收/评审意见落盘留痕，文件定位可查。写操作与隔离规矩冲突处先评审明标：跨工作区真传输未放开，文件本体在共享工作区只读看，不擅自任意写。
+        发送和评审都有记录。
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <select aria-label="文件发送人" value={fromCn} onChange={(e) => setFromCn(e.target.value)}
@@ -15897,7 +15927,7 @@ function FileTransferSection({ bots, initialPath = "" }: { bots: Bot[]; initialP
 const PATROL_LINE_CN: Record<string, string> = {
   collector: "收集器", quota: "额度", orca: "Orca", infra: "基础设施",
   cost: "费用", context: "上下文压缩", queue: "消息队列", backup: "备份",
-  sse: "SSE 实时推送",
+  sse: "实时更新",
 };
 function PatrolCard({ snap, pushMode }: { snap: Snapshot; pushMode?: "live" | "fallback" | "off" }) {
   const [filter,setFilter]=useState("all"); const [selected,setSelected]=useState("");
@@ -15909,7 +15939,7 @@ function PatrolCard({ snap, pushMode }: { snap: Snapshot; pushMode?: "live" | "f
       <p className="text-[17px] font-bold leading-6 text-[var(--text)]">巡检</p>
       {patrol.lines.length === 0 ? (
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          巡检状态还没读到，不编造。SSE 推送{pushMode === "live" ? "正在推" : "没接上，20 秒轮询兜底"}。
+          暂无巡检记录。{pushMode === "live" ? "实时更新中" : "20 秒刷新一次"}。
         </p>
       ) : (
         <>
@@ -15923,12 +15953,12 @@ function PatrolCard({ snap, pushMode }: { snap: Snapshot; pushMode?: "live" | "f
               : ""}
           </p>
           <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-            SSE 实时推送：
+            实时更新：
             {sseLine
               ? sseLine.ok
-                ? `巡检判定正常${pushMode === "live" ? "，正在推" : pushMode === "off" ? "，自动更新关着" : "，页面还没连上，轮询兜底"}`
-                : `巡检判定异常${sseLine.lastError ? `（${sseLine.lastError}）` : ""}，正在拉起，页面先轮询兜底`
-              : "巡检里还没这条线，页面先轮询兜底"}
+                ? `正常${pushMode === "live" ? "，实时更新中" : pushMode === "off" ? "，自动更新已关" : "，20 秒刷新一次"}`
+                : `异常${sseLine.lastError ? `（${sseLine.lastError}）` : ""}，20 秒刷新一次`
+              : "暂无巡检记录，20 秒刷新一次"}
           </p>
           <ApprovedTabs label="巡检筛选" value={filter} onChange={setFilter} items={[{id:"all",label:`全部 ${patrol.lines.length}`},{id:"bad",label:`异常 ${bad.length}`}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:10}}>{patrol.lines.filter(l=>filter==="all"||!l.ok).map(l=><button key={l.key} type="button" aria-label={`巡检 ${PATROL_LINE_CN[l.key]??l.key}`} onClick={()=>setSelected(l.key)} style={{border:"1px solid var(--border)",borderRadius:10,minHeight:64,padding:10,textAlign:"left"}}><span style={{color:l.ok?"var(--green)":"var(--red)"}}>● {l.ok?"正常":"异常"}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{PATROL_LINE_CN[l.key]??l.key}</b></button>)}</div>{filter==="bad"&&!bad.length&&<p className="wx3-meta">本轮未记录异常。</p>}{patrol.lines.filter(l=>l.key===selected).map(l=><HomeSubpage key={l.key} title={PATROL_LINE_CN[l.key]??l.key} onClose={()=>setSelected("")} nested><section className="grp px-4 py-3"><DetailLine label="巡检判定" value={l.ok?"正常":"异常"}/><DetailLine label="最后判定" value={patrol.at?clockText(patrol.at):"未知"}/><DetailLine label="错误" value={l.lastError||"未记录"}/><DetailLine label="本轮恢复" value={patrol.healed.includes(l.key)?"已拉起":"未记录"}/></section></HomeSubpage>)}
         </>
@@ -16025,13 +16055,13 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
               ? "已取消"
               : "已投递";
   const btn =
-    "flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50";
-  const entryRow = (e: QueueEntry) => (
-    <li key={e.id} className="py-2.5">
+    "q-op flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50";
+  const entryRow = (e: QueueEntry, qi = 0) => (
+    <li key={e.id} className={`q-row q-st-${e.status} py-2.5`} style={{ animationDelay: `${Math.min(qi, 8) * 45}ms` }}>
       <p className="flex flex-wrap items-baseline gap-x-2 text-[14px] leading-6">
         <span className="shrink-0 font-semibold text-[var(--text)]">{e.from} → {e.to}</span>
         <span
-          className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-semibold ${
+          className={`q-badge shrink-0 rounded-full px-2 py-0.5 text-[12px] font-semibold ${
             e.status === "failed" || e.status === "dead"
               ? "bg-[var(--accent-soft)] text-[var(--red)]"
               : e.status === "paused"
@@ -16053,10 +16083,10 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
           <p className="text-[13px] leading-5 text-[var(--dim)]">{e.error}</p>
         </details>
       )}
-      <div style={{display:"flex",gap:4,alignItems:"center",marginTop:8}} aria-label={`投递状态：${statusWord(e)}`}>
-        {(["提交","排队","投递","结果"] as const).map((stage,i)=>{const step=e.status==="queued"||e.status==="paused"?1:e.status==="sending"?2:3; return <span key={stage} style={{flex:1,minWidth:0,display:"grid",gap:4,textAlign:"center",fontSize:11,color:i===step?"var(--text)":"var(--dim)"}}><span style={{height:4,borderRadius:2,background:i<=step?(e.status==="failed"||e.status==="dead"?"var(--amber)":"var(--accent)"):"var(--border)"}}/>{stage}</span>})}
+      <div className="q-flow" style={{display:"flex",gap:4,alignItems:"center",marginTop:8}} aria-label={`投递状态：${statusWord(e)}`}>
+        {(["提交","排队","投递","结果"] as const).map((stage,i)=>{const step=e.status==="queued"||e.status==="paused"?1:e.status==="sending"?2:3; return <span key={stage} className={`q-stage${i===step?" q-stage-now":""}${i<step?" q-stage-done":""}`} style={{flex:1,minWidth:0,display:"grid",gap:4,textAlign:"center",fontSize:11,color:i===step?"var(--text)":"var(--dim)"}}><span className="q-seg" style={{height:4,borderRadius:2,background:i<=step?(e.status==="failed"||e.status==="dead"?"var(--amber)":"var(--accent)"):"var(--border)",animationDelay:`${i*90}ms`}}/>{stage}</span>})}
       </div>
-      {(["queued","paused","failed","dead"].includes(e.status))&&<button type="button" aria-label={`管理给${e.to}的消息`} onClick={()=>setQueueMenu(e.id)} className="mt-2 text-[14px] text-[var(--accent)] min-h-[36px]">更多操作 ···</button>}
+      {(["queued","paused","failed","dead"].includes(e.status))&&<button type="button" aria-label={`管理给${e.to}的消息`} onClick={()=>setQueueMenu(e.id)} className="q-more mt-2 text-[14px] text-[var(--accent)] min-h-[36px]">更多操作 ···</button>}
       {queueMenu===e.id&&<BottomSheet open title={`消息操作 · ${e.to}`} onClose={()=>setQueueMenu("")}><p className="text-sm text-[var(--dim)]">{statusWord(e)}</p>      <div className="mt-2 flex flex-wrap gap-2">
         {(e.status === "failed" || e.status === "dead") && (
           <>
@@ -16099,17 +16129,17 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
     </li>
   );
   return (
-    <section aria-label="消息队列" className="grp px-5 py-4">
+    <section aria-label="消息队列" className="q-board grp px-5 py-4">
       <p className="text-[17px] font-bold leading-6 text-[var(--text)]">派活消息送到没有</p>
       {queueQ.isPending ? (
         <p className="mt-1 text-[14px] text-[var(--dim)]">读取队列中…</p>
       ) : queueQ.isError ? (
         <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">
-          队列读不到，条数先不报，不编造。
+          队列暂无数据。
         </p>
       ) : (
         <>
-          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
+          <p className="q-counts mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[14px] leading-6 tabular-nums text-[var(--dim)]">
             <span>在跑 <b className="text-[var(--text)]">{data?.running ?? 0}</b></span>
             <span>排队中 <b className="text-[var(--text)]">{data?.queued ?? 0}</b></span>
             <span>发送中 <b className="text-[var(--text)]">{data?.sending ?? 0}</b></span>
@@ -16122,9 +16152,9 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
           {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
           {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
           <ApprovedTabs label="消息队列分类" value={queueTab} onChange={v=>{setQueueTab(v);setQueueMenu("");}} items={[{id:"active",label:`进行中 ${active.length}`},{id:"error",label:`异常 ${needsCheck.length+dead.length}`},{id:"history",label:`历史 ${history.length}`}]} />
-          {queueTab==="active" && (active.length===0?<p className="py-4 text-sm text-[var(--dim)]">没有在跑或排队的消息。</p>:[...lanes.entries()].map(([to,list])=><div key={to} className="mt-2 border-t border-[var(--border)] pt-2"><p className="flex items-center gap-2">{botByCn.get(to)&&<Avatar name={botByCn.get(to)!.name} running={botByCn.get(to)!.running} size={32}/>}<b>{to}</b><span className="text-sm text-[var(--dim)]">{list.length} 条</span></p><ul className="grp-divide">{list.map(entryRow)}</ul></div>))}
-          {queueTab==="error"&&<><p className="py-2 text-sm text-[var(--dim)]">统筹负责核对未确认投递的消息。{needsCheck.length+dead.length===0?"暂无异常。":"未确认前不当作成功。"}</p><ul className="grp-divide">{[...needsCheck,...dead].map(entryRow)}</ul></>}
-          {queueTab==="history"&&<>{history.length===0?<p className="py-4 text-sm text-[var(--dim)]">暂无历史消息。</p>:<ul className="grp-divide">{history.map(entryRow)}</ul>}</>}
+          {queueTab==="active" && (active.length===0?<p className="py-4 text-sm text-[var(--dim)]">没有在跑或排队的消息。</p>:[...lanes.entries()].map(([to,list],li)=><div key={to} className="q-lane mt-2 border-t border-[var(--border)] pt-2" style={{animationDelay:`${Math.min(li,6)*60}ms`}}><p className="flex items-center gap-2">{botByCn.get(to)&&<Avatar name={botByCn.get(to)!.name} running={botByCn.get(to)!.running} size={32}/>}<b>{to}</b><span className="text-sm text-[var(--dim)]">{list.length} 条</span></p><ul className="q-pane grp-divide">{list.map(entryRow)}</ul></div>))}
+          {queueTab==="error"&&<><p className="py-2 text-sm text-[var(--dim)]">统筹负责核对未确认投递的消息。{needsCheck.length+dead.length===0?"暂无异常。":"未确认前不当作成功。"}</p><ul className="q-pane grp-divide">{[...needsCheck,...dead].map(entryRow)}</ul></>}
+          {queueTab==="history"&&<>{history.length===0?<p className="py-4 text-sm text-[var(--dim)]">暂无历史消息。</p>:<ul className="q-pane grp-divide">{history.map(entryRow)}</ul>}</>}
 
         </>
       )}
@@ -16179,7 +16209,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
     },
     onError: (e) => {
       setNotice("");
-      setError(`没批成：${e instanceof Error ? e.message : "服务异常"}。卡还在，没假装已批。`);
+      setError(`没批成：${e instanceof Error ? e.message : "服务异常"}。请重试。`);
     },
   });
   const hookCards = approvalsQ.data?.cards ?? [];
@@ -16614,7 +16644,7 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
     }
   };
   return (
-    <section aria-label={`${botCn}的例程`} className="grp px-5 py-4">
+    <section aria-label={`${botCn}的例程`} className="grp px-5 py-4 routine-sec">
       <p className="flex flex-wrap items-baseline gap-x-2">
         <span className="text-[17px] font-semibold text-[var(--text)]">例程</span>
         <span className="text-[13px] text-[var(--dim)]">
@@ -16625,20 +16655,20 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
       {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
       {routines.length === 0 && editing === null && (
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          还没有例程。建一条定时的活，到点自动派给{botCn}，不用总指挥一直盯；新建默认关，你开了才跑。
+          还没有例程。新建后开启才会运行。
         </p>
       )}
-      {routines.length>0&&<div aria-label="例程计划时间分布" style={{padding:"10px 0"}}><p className="wx3-meta">每日 / 每周固定时间（北京时间）；间隔例程在列表显示</p><div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"var(--dim)"}}>{[0,6,12,18,24].map(h=><span key={h}>{h}</span>)}</div>{routines.filter(r=>r.scheduleKind!=="interval"&&/^\d{2}:\d{2}$/.test(r.timeOfDay)).map(r=>{const [h,m]=r.timeOfDay.split(":").map(Number);return <div key={r.id} style={{display:"flex",alignItems:"center",gap:8}}><span style={{width:72,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:12}}>{r.title}</span><span style={{position:"relative",height:18,flex:1,borderBottom:"1px solid var(--border)"}}><span title={scheduleWord(r)} style={{position:"absolute",left:`${Math.min(100,(h+m/60)/24*100)}%`,width:8,height:14,background:r.enabled?"var(--accent)":"var(--dim)",borderRadius:3}}/></span></div>;})}</div>}
+      {routines.length>0&&<div aria-label="例程计划时间分布" className="routine-timeline" style={{padding:"10px 0"}}><p className="wx3-meta">每日 / 每周固定时间（北京时间）；间隔例程在列表显示</p><div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"var(--dim)"}}>{[0,6,12,18,24].map(h=><span key={h}>{h}</span>)}</div>{routines.filter(r=>r.scheduleKind!=="interval"&&/^\d{2}:\d{2}$/.test(r.timeOfDay)).map(r=>{const [h,m]=r.timeOfDay.split(":").map(Number);return <div key={r.id} style={{display:"flex",alignItems:"center",gap:8}}><span style={{width:72,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:12}}>{r.title}</span><span style={{position:"relative",height:18,flex:1,borderBottom:"1px solid var(--border)"}}><span title={scheduleWord(r)} style={{position:"absolute",left:`${Math.min(100,(h+m/60)/24*100)}%`,width:8,height:14,background:r.enabled?"var(--accent)":"var(--dim)",borderRadius:3}} className={`routine-marker${r.enabled?" routine-marker-on":""}`}/></span></div>;})}</div>}
       <ul className="grp-divide mt-1">
-        {routines.map((r) => (
-          <li key={r.id} className="py-3">
+        {routines.map((r, ri) => (
+          <li key={r.id} className="py-3 routine-row" style={{ animationDelay: `${Math.min(ri, 8) * 55}ms` }}>
             <p className="flex flex-wrap items-baseline gap-x-2 text-[15px] leading-6">
               <span className="font-semibold text-[var(--text)]">{r.title}</span>
-              <span className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${r.enabled ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+              <span className={`routine-badge ${r.enabled ? "routine-badge-on" : "routine-badge-off"} rounded-full px-2 py-0.5 text-[12px] font-semibold ${r.enabled ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                 {r.enabled ? "开着" : "关着"}
               </span>
               {r.missed && (
-                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--red)]">
+                <span className="routine-missed rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--red)]">
                   漏跑了，下次巡检补跑
                 </span>
               )}
@@ -16655,10 +16685,10 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" aria-label={`${r.enabled ? "暂停" : "启用"}例程 ${r.title}`}
-                disabled={toggle.isPending} onClick={() => toggle.mutate(r)} role="switch" aria-checked={r.enabled} className={btn}>
+                disabled={toggle.isPending} onClick={() => toggle.mutate(r)} role="switch" aria-checked={r.enabled} className={`${btn} routine-btn routine-switch`}>
                 {r.enabled ? "暂停" : "启用"}
               </button>
-              <button type="button" aria-label={`管理例程 ${r.title}`} onClick={()=>setMenu(r.id)} className={btn}>更多</button>
+              <button type="button" aria-label={`管理例程 ${r.title}`} onClick={()=>setMenu(r.id)} className={`${btn} routine-btn`}>更多</button>
               {menu===r.id&&<HomeSubpage title={`管理例程 ${r.title}`} nested onClose={()=>{setMenu("");setConfirmDelete("");}}><div className="grp px-4 py-3 space-y-2"><p>{r.instruction}</p><p className="wx3-meta">{scheduleWord(r)}</p><button type="button" aria-label={`立即跑一次例程 ${r.title}`}
                 disabled={runNow.isPending} onClick={() => runNow.mutate(r.id)} className={btn}>
                 立即跑一次
@@ -16702,7 +16732,7 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
               <button key={kind} type="button" aria-pressed={form.scheduleKind === kind}
                 aria-label={`例程节奏：${label}`}
                 onClick={() => setForm({ ...form, scheduleKind: kind })}
-                className={`flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+                className={`routine-chip flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
                   form.scheduleKind === kind ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
                 }`}>
                 {label}
@@ -16748,7 +16778,7 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
               <option value="">结果去向：聊天流留标记</option>
               <option value="profile">结果去向：只进档案页</option>
             </select>
-            <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">执行在聊天流留标记；结果去向失效（队员不在了）时派活会明标失败，不假装跑了。</p>
+            <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">执行在聊天流留标记；队员不在时派活会提示失败。</p>
           </label>
           <label className="mt-3 flex min-h-[48px] items-center gap-3 text-[15px] text-[var(--text)]">
             <input type="checkbox" aria-label="保存后立即启用例程" checked={form.enabled}
@@ -16775,7 +16805,7 @@ function RoutinesSection({ botKey, botCn }: { botKey: string; botCn: string }) {
         </div></HomeSubpage>
       ) : (
         <button type="button" aria-label={`给${botCn}新建例程`} onClick={() => startEdit(null)}
-          className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
+          className="routine-new mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
           新建例程
         </button>
       )}
@@ -16887,8 +16917,8 @@ function ProfilePage({
     onSuccess: (r) =>
       setCompressNotice(
         r.entry.status === "delivered"
-          ? "压缩指令已投递，等他回报压了多少。还没压完，不冒充已压缩。"
-          : "压缩指令已入队等投递，还没压，不冒充已压缩。",
+          ? "压缩中，等他回报。"
+          : "已排队，等投递。",
       ),
     onError: (e) =>
       setCompressNotice(`压缩指令没发出去：${e instanceof Error ? e.message : "服务异常"}。`),
@@ -16980,7 +17010,7 @@ function ProfilePage({
             </div>
             <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
               同平台（{sessionAgentLabel(waterContext.agent)}）最近会话
-              {waterContext.title ? `「${waterContext.title}」` : ""}的真实上下文，不是{cn}本人的精确值。自动压缩在「谁在干」顶部定策略，统筹负责处置。
+              {waterContext.title ? `「${waterContext.title}」` : ""}的上下文。
             </p>
           </>
         ) : waterSession ? (
@@ -16989,13 +17019,13 @@ function ProfilePage({
               <WaterLine total={waterSession.tokens.total} />
             </div>
             <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
-              上下文水位还没接上。同平台（{sessionAgentLabel(waterSession.agent)}）最近会话
-              {waterSession.title ? `「${waterSession.title}」` : ""}只有累计用量，不是{cn}的当前上下文，占比算不出，不编百分比。
+              上下文水位未连接。同平台（{sessionAgentLabel(waterSession.agent)}）最近会话
+              {waterSession.title ? `「${waterSession.title}」` : ""}只有累计用量。
             </p>
           </>
         ) : (
           <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-            水位未知：同平台最近会话没读到数，不编造。
+            水位暂无数据。
           </p>
         )}
         <button type="button" aria-label={`一键压缩${cn}的上下文`} disabled={compress.isPending}
@@ -17008,7 +17038,7 @@ function ProfilePage({
         )}
       </section></HomeSubpage>}{profilePane==="档案配置" && <HomeSubpage title={profilePane} dirty={dirty} onClose={()=>setProfilePane("")}><section className="grp px-4 py-3">
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          改了存好，之后派活就按这份档案交代（职责、模型、思考程度、线路、技能、记忆）。备用模型先登记，不自动切换。空着 = 用记录里的值。
+          改了存好，之后派活按这份档案。
         </p>
         {profileQ.isPending ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">读取档案中…</p>
@@ -17043,7 +17073,7 @@ function ProfilePage({
             </div>
             <div className="flex flex-wrap gap-3">
               <label className={`${labelCls} min-w-[150px] flex-1`}>
-                备用模型（先登记，不自动切）
+                备用模型
                 <input {...FIELDS.saveMemberProfile.backupModel} type="text" aria-label={`${cn}的备用模型`}
                   placeholder="主模型不行时换哪个" value={cur.backupModel}
                   onChange={(e) => patch({ backupModel: e.target.value })} className={inputCls} />
@@ -17130,7 +17160,7 @@ function ProfilePage({
             ))}
           </ul>
         ) : (
-          <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">还没有亲授奖惩记录，基础分按真实交付算。</p>
+          <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">还没有亲授奖惩记录。</p>
         )}
         {myTasks.length > 0 && (
           <ul className="grp-divide mt-2 border-t border-[var(--border)]">
@@ -17163,6 +17193,10 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
   const fileListRef = useRef<HTMLDivElement>(null);
   const filePreviewRef = useRef<HTMLElement>(null);
   const [lastFile, setLastFile] = useState("");
+  const [fileQuery, setFileQuery] = useState("");
+  const [fileKind, setFileKind] = useState<"all" | "dir" | "file">("all");
+  const [pathCopied, setPathCopied] = useState<"" | "ok" | "fail">("");
+  useEffect(() => { setFileQuery(""); setFileKind("all"); }, [dir]);
   useEffect(() => { if (openPath) filePreviewRef.current?.scrollIntoView({block:"start"}); else if (lastFile) { const rows = fileListRef.current?.querySelectorAll<HTMLButtonElement>("button[data-file-path]"); Array.from(rows ?? []).find(b => b.dataset.filePath === lastFile)?.scrollIntoView({block:"nearest"}); } }, [openPath, lastFile]);
   const listQ = useQuery({
     queryKey: ["work-files", dir],
@@ -17174,6 +17208,9 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
     enabled: !!openPath,
   });
   const entries = listQ.data?.entries ?? [];
+  const shownEntries = entries.filter((e) =>
+    (fileKind === "all" || (fileKind === "dir" ? e.isDir : !e.isDir)) &&
+    e.name.toLowerCase().includes(fileQuery.trim().toLowerCase()));
   const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
   const sizeWord = (n: number) =>
     n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
@@ -17184,6 +17221,23 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
     <div className="space-y-3">
       <div ref={fileListRef} hidden={!!openPath}><section aria-label="工作区文件" className="grp wx3-file-list">
         <div className="wx3-file-crumb"><span>工作区文件</span><span className="wx3-meta">只读</span></div><nav aria-label="文件目录" className="wx3-crumbs"><button type="button" onClick={() => {setDir("");setLastFile("");}}>根目录</button>{dir.split("/").filter(Boolean).map((part,i,parts)=><span key={i}> / <button type="button" onClick={()=>{setDir(parts.slice(0,i+1).join("/"));setLastFile("");}}>{part}</button></span>)}</nav>
+        <div className="file-tools">
+          <span className="file-tools-ico" aria-hidden="true"><Icon d={ICON.search} size={18} /></span>
+          <input type="search" aria-label="在本目录找文件" placeholder="在本目录找文件" value={fileQuery}
+            onChange={(e) => setFileQuery(e.target.value)} className="file-tools-input" />
+          {fileQuery && (
+            <button type="button" aria-label="清空文件搜索" onClick={() => setFileQuery("")} className="file-tools-clear">
+              <Icon d={ICON.x} size={16} />
+            </button>
+          )}
+        </div>
+        <div className="file-chips" role="group" aria-label="按类型看文件">
+          {([["all", "全部", entries.length], ["dir", "文件夹", entries.filter((e) => e.isDir).length], ["file", "文件", entries.filter((e) => !e.isDir).length]] as const).map(([k, label, n]) => (
+            <button key={k} type="button" aria-pressed={fileKind === k} onClick={() => setFileKind(k)}
+              className={`file-chip${fileKind === k ? " on" : ""}`}>{label}<span className="file-chip-n">{n}</span></button>
+          ))}
+          {(fileQuery || fileKind !== "all") && <span className="file-result-count" role="status">{shownEntries.length} / {entries.length} 项</span>}
+        </div>
         {dir && (
           <button type="button" aria-label="返回上级目录"
             onClick={() => { setDir(parent); setOpenPath(""); }}
@@ -17202,18 +17256,24 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
           </div>
         ) : entries.length === 0 ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">这个目录是空的。</p>
+        ) : shownEntries.length === 0 ? (
+          <div className="file-empty">
+            <p>没找到合条件的文件。</p>
+            <button type="button" className="file-empty-clear" onClick={() => { setFileQuery(""); setFileKind("all"); }}>看全部</button>
+          </div>
         ) : (
           <ul className="grp-divide mt-1">
-            {entries.map((e) => (
+            {shownEntries.map((e, i) => (
               <li key={e.path}>
                 <button
                   type="button"
                   aria-label={e.isDir ? `打开文件夹 ${e.name}` : `预览文件 ${e.name}`}
                   data-file-path={e.path}
+                  style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}
                   onClick={() => (e.isDir ? (setDir(e.path), setOpenPath(""), setLastFile("")) : (setLastFile(e.path), setOpenPath(e.path)))}
-                  className="file-row flex w-full items-center gap-3 text-left"
+                  className="file-row file-row-in flex w-full items-center gap-3 text-left"
                 >
-                  <span className="type-tile" aria-hidden="true">
+                  <span className="type-tile file-tile" aria-hidden="true">
                     {e.isDir ? "夹" : (e.name.split(".").pop() || "文").slice(0, 3).toUpperCase()}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -17222,7 +17282,7 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
                       {e.isDir ? "文件夹" : sizeWord(e.size)} · {listTimeLabel(new Date(e.mtimeMs).toISOString())}
                     </span>
                   </span>
-                  <span className="shrink-0 text-[var(--faint)]"><Icon d={ICON.chevRight} size={16} /></span>
+                  <span className="file-chev shrink-0 text-[var(--faint)]"><Icon d={ICON.chevRight} size={16} /></span>
                 </button>
               </li>
             ))}
@@ -17230,22 +17290,22 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
         )}
       </section><section className="grp mt-3"><ApprovedDetail title="文件互发评审"><FileTransferSection bots={bots}/></ApprovedDetail></section></div>
       {openPath && (
-        <section ref={filePreviewRef} aria-label="文件预览" className="grp wx3-file-preview"><button type="button" aria-label="关闭文件预览" onClick={() => setOpenPath("")} className="wx3-back-row">‹ 返回文件列表</button>
-          <div className="flex items-center gap-2"><p className="min-w-0 flex-1 break-all text-[16px] font-semibold leading-6 text-[var(--text)]">{openPath.split("/").pop() || openPath}</p><button type="button" aria-label="发给智能体评审" className="min-h-[44px] shrink-0 text-sm text-[var(--accent)]" onClick={()=>setFileReview(true)}>发起评审 ›</button></div>{fileReview&&<HomeSubpage title="文件评审" onClose={()=>setFileReview(false)}><FileTransferSection bots={bots} initialPath={openPath}/></HomeSubpage>}<details className="compact-detail"><summary>完整路径</summary><p className="break-all">{openPath}</p></details>
+        <section ref={filePreviewRef} aria-label="文件预览" className="grp wx3-file-preview file-preview-in"><button type="button" aria-label="关闭文件预览" onClick={() => setOpenPath("")} className="wx3-back-row file-back">‹ 返回文件列表</button>
+          <div className="flex items-center gap-2"><p className="min-w-0 flex-1 break-all text-[16px] font-semibold leading-6 text-[var(--text)]">{openPath.split("/").pop() || openPath}</p><button type="button" aria-label="复制文件路径" className="file-copy-btn min-h-[48px] shrink-0 text-sm text-[var(--accent)]" onClick={async () => { try { await navigator.clipboard.writeText(openPath); setPathCopied("ok"); } catch { setPathCopied("fail"); } setTimeout(() => setPathCopied(""), 1800); }}>{pathCopied === "ok" ? "已复制 ✓" : pathCopied === "fail" ? "复制没成" : "复制路径"}</button><button type="button" aria-label="发给智能体评审" className="min-h-[48px] shrink-0 text-sm text-[var(--accent)]" onClick={()=>setFileReview(true)}>发起评审 ›</button></div>{fileReview&&<HomeSubpage title="文件评审" onClose={()=>setFileReview(false)}><FileTransferSection bots={bots} initialPath={openPath}/></HomeSubpage>}<details className="compact-detail"><summary>完整路径</summary><p className="break-all">{openPath}</p></details>
           {readQ.isPending ? (
             <p className="mt-1 text-[14px] text-[var(--dim)]">读取中…</p>
           ) : readQ.isError || file?.error ? (
             <p role="alert" className="mt-1 text-[14px] leading-6 text-[var(--red)]">{file?.error || "文件读取失败，请返回重试。"}</p>
           ) : binaryLike ? (
             <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-              这是二进制文件（{sizeWord(file?.size ?? 0)}），只读预览不打开，免得满屏乱码。
+              二进制文件（{sizeWord(file?.size ?? 0)}），暂无预览。
             </p>
           ) : (
             <>
               <p className="mt-0.5 text-[13px] tabular-nums text-[var(--dim)]">
                 {sizeWord(file?.size ?? 0)}{file?.truncated ? " · 太长，只显示前 60000 字" : ""}
               </p>
-              <pre className="mt-2 max-h-[60dvh] overflow-auto whitespace-pre-wrap break-all rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[13px] leading-6 text-[var(--text)]">
+              <pre className="file-pre mt-2 max-h-[60dvh] overflow-auto whitespace-pre-wrap break-all rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[13px] leading-6 text-[var(--text)]">
                 {file?.text ?? ""}
               </pre>
             </>
@@ -17279,7 +17339,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
       if (!w) throw new Error("页面还没打开");
       fn(w); ok = true;
     } catch (e) {
-      detail = "跨站页面浏览器不让控制台直接操控（同源限制），操控没成，不假装成功。负责人真操控要走宿主浏览器事件源/外部打开。";
+      detail = "这个页面不能在控制台内操控，请外部打开。";
       setNotice(detail);
     }
     try {
@@ -17294,6 +17354,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
   const [activeId, setActiveId] = useState(1);
   const [address, setAddress] = useState("");
   const [frameKey, setFrameKey] = useState(0);
+  const [frameLoading, setFrameLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
   const go = () => {
@@ -17311,19 +17372,20 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
     }
     setNotice("");
     setTabs((cur) => cur.map((t) => (t.id === activeId ? { ...t, url } : t)));
+    setFrameLoading(true);
     setFrameKey((k) => k + 1);
   };
   return (
     <div className="space-y-3">
-      <section aria-label="浏览器只看面" className="grp px-5 py-4">
+      <section aria-label="浏览器只看面" className="grp bw-panel px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">浏览器</p>
         <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="浏览器标签">
           {tabs.map((t, i) => (
             <span key={t.id} className="flex items-center gap-1">
               <button type="button" aria-pressed={t.id === activeId}
                 aria-label={`切换到标签 ${i + 1}${t.url ? `：${t.url}` : ""}`}
-                onClick={() => { setActiveId(t.id); setAddress(t.url); }}
-                className={`flex min-h-[48px] max-w-[180px] items-center rounded-full px-4 py-2 text-[13px] font-semibold ${
+                onClick={() => { setActiveId(t.id); setAddress(t.url); setFrameLoading(!!t.url); }}
+                className={`bw-tab flex min-h-[48px] max-w-[180px] items-center rounded-full px-4 py-2 text-[13px] font-semibold ${
                   t.id === activeId ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
                 }`}>
                 <span className="one-line">{t.url ? t.url.replace(/^https?:\/\//, "") : `标签 ${i + 1}`}</span>
@@ -17338,7 +17400,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
                       setAddress(next[0].url);
                     }
                   }}
-                  className="grid h-12 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--dim)]">
+                  className="bw-tab-close grid h-12 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--dim)]">
                   <Icon d={ICON.x} size={16} />
                 </button>
               )}
@@ -17351,7 +17413,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
               setActiveId(id);
               setAddress("");
             }}
-            className="flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+            className="bw-btn flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
             + 新标签
           </button>
         </div>
@@ -17359,22 +17421,22 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
           <input type="url" inputMode="url" aria-label="浏览器地址栏" placeholder="填网址，比如 example.com"
             value={address} onChange={(e) => setAddress(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") go(); }}
-            className="min-h-[52px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
+            className="bw-addr min-h-[52px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
           <button type="button" aria-label="打开这个网址" onClick={go}
-            className="flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-2.5 text-[15px] font-semibold text-[var(--on-accent)]">
+            className="bw-open flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-2.5 text-[15px] font-semibold text-[var(--on-accent)]">
             打开
           </button>
         </div>
-        {notice && <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{notice}</p>}
+        {notice && <p role="alert" className="bw-notice mt-2 text-[14px] text-[var(--red)]">{notice}</p>}
         {active?.url ? (
           <>
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" aria-label="刷新当前页" onClick={() => setFrameKey((k) => k + 1)}
-                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+              <button type="button" aria-label="刷新当前页" aria-busy={frameLoading} onClick={() => { setFrameLoading(true); setFrameKey((k) => k + 1); }}
+                className="bw-btn flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
                 刷新
               </button>
               <a href={active.url} target="_blank" rel="noreferrer" aria-label="在外部打开当前页"
-                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+                className="bw-btn flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
                 外部打开
               </a>
               <button type="button" aria-label="复制当前地址"
@@ -17383,17 +17445,19 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
                     .then(() => setNotice("地址复制好了。"))
                     .catch(() => setNotice("复制没成，长按地址栏手动复制。"));
                 }}
-                className="flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
+                className="bw-btn flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
                 复制地址
               </button>
             </div>
+            {frameLoading && <div aria-hidden="true" className="bw-loadbar"><span /></div>}
             <iframe
+              onLoad={() => setFrameLoading(false)}
               ref={frameRef}
               key={`${active.id}-${frameKey}`}
               title={`浏览器只看：${active.url}`}
               src={active.url}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-              className="mt-3 h-[55dvh] w-full rounded-[24px] border border-[var(--border)] bg-white"
+              className="bw-frame mt-3 h-[55dvh] w-full rounded-[24px] border border-[var(--border)] bg-white"
             />
             <p className="mt-1.5 text-[13px] leading-5 text-[var(--dim)]">
               白屏多半是站点不让内嵌，点外部打开看。页面里的点击输入不回传控制台。
@@ -17403,11 +17467,11 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
           <p className="mt-3 text-[14px] leading-6 text-[var(--dim)]">填个网址点打开，就能在这里看。</p>
         )}
         <div className="mt-3"><ApprovedTabs label="浏览器工作区" items={[{"id": "web", "label": "操控"}, {"id": "auth", "label": "授权"}, {"id": "ops", "label": "记录"}]} value={section} onChange={setSection}/><div className="mt-2 flex items-center gap-2 text-sm"><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2">{actor} · {canControl?"已授权":"未授权"}</span><span aria-hidden="true">→</span><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2">{active?.url?"网页已指定":"未打开网页"}</span></div><div hidden={section!=="web"}>        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          多标签、地址栏、当前页标题/URL/步骤/截图真上屏，能看能停。操控：我、Muse（小总）、负责人和负责人授权的人可直接操作（点按/输入/滚动/填表），谁操作留痕；未授权只能看。跨站页面受浏览器同源限制，控制台内嵌面操控不到时会明说失败，不假装成功，真操控走宿主浏览器事件源。有些站点不让内嵌，会白屏——点外部打开。
+          多标签、地址栏，能看能停。有些站点不让内嵌，会白屏——点外部打开。
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <select aria-label="谁在操控浏览器" value={actor} onChange={(e) => setActor(e.target.value)}
-            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+            className="bw-select min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
             <option value="我">我（我）</option>
             <option value="小总">小总（Muse）</option>
             {bots.map((b) => <option key={b.name} value={displayName(b.name)}>{displayName(b.name)}</option>)}
@@ -17416,18 +17480,18 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
         </div>
         <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="浏览器操控">
           <button type="button" aria-label="向上滚动当前页" onClick={() => void control("向上滚动", (w) => w.scrollBy(0, -400))}
-            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">上滚</button>
+            className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">上滚</button>
           <button type="button" aria-label="向下滚动当前页" onClick={() => void control("向下滚动", (w) => w.scrollBy(0, 400))}
-            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">下滚</button>
+            className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">下滚</button>
           <button type="button" aria-label="点按当前页中心" onClick={() => void control("点按中心", (w) => { const el = w.document.elementFromPoint(w.innerWidth / 2, w.innerHeight / 2) as HTMLElement | null; if (!el) throw new Error("中心没元素"); el.click(); })}
-            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">点中心</button>
+            className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">点中心</button>
           <button type="button" aria-label="停止加载当前页" onClick={() => void control("停止加载", (w) => w.stop())}
-            className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">停</button>
+            className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">停</button>
         </div>
         <div className="mt-2 flex gap-2">
           <input aria-label="往当前页输入文字" value={typeText} onChange={(e) => setTypeText(e.target.value)}
             placeholder="输入/填表文字" {...FIELDS.recordBrowserOp.detail}
-            className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
+            className="bw-addr min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
           <button type="button" aria-label="把文字填进当前页焦点框"
             onClick={() => void control("输入填表", (w) => { const el = w.document.activeElement as HTMLInputElement | null; if (!el || !("value" in el)) throw new Error("当前页没有焦点输入框"); el.value = typeText; el.dispatchEvent(new Event("input", { bubbles: true })); })}
             className="min-h-[48px] shrink-0 rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">填入</button>
@@ -17439,24 +17503,24 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
                 <span className="flex-1 text-[14px] text-[var(--text)]">{x.name}<span className="text-[13px] text-[var(--dim)]"> · {x.grantedBy} 授权</span></span>
                 <button type="button" aria-label={`收回${x.name}的操控授权`}
                   onClick={()=>setAuthPending({name:x.name,grant:false})}
-                  className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--red)]">收回</button>
+                  className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--red)]">收回</button>
               </div>
             ))}
           </div>
           <div className="mt-2 flex flex-wrap gap-2">
             <select aria-label="授权给谁操控" value={grantName} onChange={(e) => setGrantName(e.target.value)}
-              className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
+              className="bw-select min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[14px] text-[var(--text)]">
               <option value="">授权给…</option>
               {bots.map((b) => <option key={b.name} value={displayName(b.name)}>{displayName(b.name)}</option>)}
             </select>
             <button type="button" aria-label="确认授权操控"
               onClick={() => { if (!grantName) { setNotice("先选授权给谁。"); return; } setAuthPending({name:grantName,grant:true}); }}
-              className="min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">授权</button>
+              className="bw-open min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">授权</button>
           </div>
 </div><div hidden={section!=="ops"}>{(ctrlQ.data?.ops.length ?? 0) > 0 ? (
             <div className="grp-divide mt-2">
               {(ctrlQ.data?.ops ?? []).map((o) => (
-                <p key={o.id} className="py-1.5 text-[13px] leading-5 text-[var(--dim)]">
+                <p key={o.id} className="bw-op-row py-1.5 text-[13px] leading-5 text-[var(--dim)]">
                   {clockText(o.createdAt)} · {o.actor} {o.op} · {o.ok ? "成了" : "没成"}
                 </p>
               ))}
@@ -17465,7 +17529,7 @@ function BrowserPanel({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
       </section>
       <BottomSheet open={!!authPending} title="核对浏览器权限" onClose={()=>setAuthPending(null)}>{authPending&&<div className="space-y-3 py-3"><DetailLine label="操作者" value={actor}/><DetailLine label="对象" value={authPending.name}/><DetailLine label="变更" value={authPending.grant?"授予操控权限":"收回操控权限"}/><p className="text-sm text-[var(--dim)]">保留原有服务端授权检查和同源限制。</p><button className="min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{const a=authPending;setAuthPending(null);void api.setBrowserAuth({...a,grantedBy:actor}).then(()=>queryClient.invalidateQueries({queryKey:["browser-control"]})).catch(e=>setNotice(e instanceof Error?e.message:"授权未完成"))}}>确认变更</button></div>}</BottomSheet>
       <ScreenshotAsk bots={bots} />
-      <section aria-label="浏览器任务事件" className="grp px-4 py-3">
+      <section aria-label="浏览器任务事件" className="grp bw-replay px-4 py-3">
         <p className="mb-3 text-[17px] font-semibold text-[var(--text)]">浏览器任务回放</p>
         <BrowserExecutionReplay events={snap.browserEvents}/>
       </section>
@@ -17489,7 +17553,7 @@ const ACP_PROVIDERS: { id: string; name: string; note: string }[] = [
   { id: "glm", name: "GLM API", note: "API 接入，无本地入口" },
   { id: "today", name: "Today", note: "网页/App，无 CLI/API" },
   { id: "orca", name: "Orca", note: "编排服务，按需启停" },
-  { id: "antigravity", name: "谷歌反重力", note: "未接入本控制台，停用不测" },
+  { id: "antigravity", name: "谷歌反重力", note: "未启用" },
 ];
 function AcpPanel({ snap }: { snap: Snapshot }) {
   const [tab,setTab]=useState("status"); const [selected,setSelected]=useState(""); const [tested,setTested]=useState(false);
@@ -17528,10 +17592,10 @@ function AcpPanel({ snap }: { snap: Snapshot }) {
         <p className="text-[17px] font-semibold text-[var(--text)]">ACP 统一接入</p>
         <p className="mt-1 text-[13px] tabular-nums text-[var(--dim)]">
           {probeQ.isPending
-            ? "正在逐家实测入口…"
+            ? "正在检测…"
             : probeQ.isError
-              ? "入口实测没跑成，下面只标已知口径，不编造。"
-              : `实测于 ${probeQ.data?.probedAt ? listTimeLabel(probeQ.data.probedAt) : "刚刚"}`}
+              ? "暂无结果。"
+              : `检测于 ${probeQ.data?.probedAt ? listTimeLabel(probeQ.data.probedAt) : "刚刚"}`}
         </p>
         {tab==="test"&&<><label className="mt-3 block text-[13px] text-[var(--dim)]">
           发一句给 OpenCode（ACP 真会话）
@@ -17554,17 +17618,17 @@ function AcpPanel({ snap }: { snap: Snapshot }) {
           </p>
         )}
         {acpError && <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{acpError}</p>}
-        </>}{tab==="status"&&<><button type="button" aria-label="重新实测各家入口" disabled={probeQ.isFetching}
+        </>}{tab==="status"&&<><button type="button" aria-label="重新检测" disabled={probeQ.isFetching}
           onClick={() => void probeQ.refetch()}
           className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50">
-          重新实测
+          重新检测
         </button>
         <details className="wx4-disclosure"><summary>接入方式与限制<span aria-hidden="true">›</span></summary><div className="wx4-detail">        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-          OpenCode 已接真 ACP 会话（免费模型，权限卡进待我定同一套；示例壳未接真进程，发送只回明标）；其余各家下面是入口实测，现行 argv 适配继续用，协议逐家接通再切。
+          OpenCode 已连接；其余各家状态如下。
         </p>
 </div></details></>}
       </section>
-      {tab==="status"&&<section aria-label="各家入口" className="grp px-4 py-3"><div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,alignItems:"center"}}><b>平台</b><small>入口</small><small>协议</small>{ACP_PROVIDERS.map(p=>{const probe=probed.get(p.id);return <button key={p.id} type="button" onClick={()=>setSelected(p.id)} style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,textAlign:"left",minHeight:48,alignItems:"center",borderTop:"1px solid var(--border)"}}><span>{p.name}</span><small>{p.id==="antigravity"?"停用":probe?probe.found?"已发现":"未发现":"未测"}</small><small>{p.id==="opencode"&&tested?"本次成功":p.id==="antigravity"?"停用":p.id==="opencode"?"待实测":"未接通"}</small></button>;})}</div>{ACP_PROVIDERS.filter(p=>p.id===selected).map(p=><HomeSubpage key={p.id} title={p.name} onClose={()=>setSelected("")} nested><section className="grp px-4 py-3"><p>{p.note}</p><DetailLine label="入口版本" value={probed.get(p.id)?.version||"未知"}/><DetailLine label="会话数" value={String(sessionsByAgent.get(p.id)??"未记录")}/><DetailLine label="协议" value={p.id==="opencode"&&tested?"本次测试成功":p.id==="opencode"?"适配存在，当前未验证":"未接通或停用"}/></section></HomeSubpage>)}</section>}
+      {tab==="status"&&<section aria-label="各家入口" className="grp px-4 py-3"><div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,alignItems:"center"}}><b>平台</b><small>入口</small><small>协议</small>{ACP_PROVIDERS.map(p=>{const probe=probed.get(p.id);return <button key={p.id} type="button" onClick={()=>setSelected(p.id)} style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,textAlign:"left",minHeight:48,alignItems:"center",borderTop:"1px solid var(--border)"}}><span>{p.name}</span><small>{p.id==="antigravity"?"停用":probe?probe.found?"已发现":"未发现":"未测"}</small><small>{p.id==="opencode"&&tested?"本次成功":p.id==="antigravity"?"停用":p.id==="opencode"?"未连接":"未连接"}</small></button>;})}</div>{ACP_PROVIDERS.filter(p=>p.id===selected).map(p=><HomeSubpage key={p.id} title={p.name} onClose={()=>setSelected("")} nested><section className="grp px-4 py-3"><p>{p.note}</p><DetailLine label="入口版本" value={probed.get(p.id)?.version||"未知"}/><DetailLine label="会话数" value={String(sessionsByAgent.get(p.id)??"未记录")}/><DetailLine label="协议" value={p.id==="opencode"&&tested?"本次测试成功":p.id==="opencode"?"未连接":"未连接"}/></section></HomeSubpage>)}</section>}
 
     </div>
   );
@@ -17605,10 +17669,10 @@ function SkillDiskSection() {
   const inputCls =
     "mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]";
   return (
-    <section aria-label="技能落盘" className="grp px-5 py-4">
-      <p className="text-[17px] font-semibold text-[var(--text)]">技能落盘（文件为准）</p>
+    <section aria-label="装新技能" className="grp px-5 py-4">
+      <p className="text-[17px] font-semibold text-[var(--text)]">装新技能</p>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        下面是技能目录里真实在的技能：启用 = 文件在，停用 = 文件改名收起，卸下 = 移到回收区不真删。装新的直接写文件，覆盖先备份可回滚。
+        启用、停用、卸下都在这里操作。
       </p>
       {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
       {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
@@ -17708,7 +17772,7 @@ function SkillDiskSection() {
                 return;
               }
               if (form.body.trim().length < 20) {
-                setError("正文太短，至少 20 字，不落盘空技能。");
+                setError("正文太短，至少 20 字，内容太短。");
                 return;
               }
               op.mutate({ op: "install", slug: form.slug.trim(), name: form.name, description: form.description, body: form.body });
@@ -17750,7 +17814,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
     mutationFn: (args: Parameters<typeof api.recordCost>[0]) => api.recordCost(args),
     onSuccess: () => {
       setError("");
-      setNotice("记上了，账本已追加一行，汇总随之更新。");
+      setNotice("记上了。");
       queryClient.invalidateQueries({ queryKey: ["live"] });
     },
     onError: (e) => {
@@ -17768,11 +17832,11 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
   const aa = live.amountAccount;
   return (
     <div className="mt-3 border-t border-[var(--border)] pt-3">
-      <ApprovedTabs label="真实费用账本" items={[{"id": "rows", "label": "流水"}, {"id": "est", "label": "摊销估算"}]} value={section} onChange={setSection}/><div hidden={section!=="est"}>{aa && aa.channels.length > 0 && (
+      <ApprovedTabs label="费用流水" items={[{"id": "rows", "label": "流水"}, {"id": "est", "label": "摊销估算"}]} value={section} onChange={setSection}/><div hidden={section!=="est"}>{aa && aa.channels.length > 0 && (
         <div className="mb-3">
           <p className="text-[15px] font-semibold text-[var(--text)]">金额口径（摊销估算）</p>
           <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-            {aa.estimateNote || "订阅按月费摊销、按量按实价、免费记 0；估算不是账单实付，待填不编。"}
+            {aa.estimateNote || "订阅按月费摊销、按量按实价、免费记 0；估算不是实付。"}
           </p>
           <ul className="grp-divide mt-1">
             {aa.channels.map((c) => (
@@ -17802,15 +17866,15 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
         </div>
       )}
       </div><div hidden={section!=="rows"}>
-      <div className="flex items-center justify-between gap-2"><p className="text-[15px] font-semibold text-[var(--text)]">真账逐条与记账</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setRecordOpen(true)}>+ 记账</button></div>
+      <div className="flex items-center justify-between gap-2"><p className="text-[15px] font-semibold text-[var(--text)]">账单明细</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setRecordOpen(true)}>+ 记账</button></div>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-        账本在 work/cost-ledger.jsonl，每行一笔真账（时间/队员/模型/渠道/金额/任务）。今后队列和适配器每次调用都 append 一行；订阅和免费记额度消耗，不硬折成钱；分不清归属进 unknown，不摊派。记错了记一笔负数冲正，不改历史。
+        订阅和免费只记用量。记错了用负数冲正。
       </p>
       <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set<string>(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set<string>(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
       {days.length>0&&<div className="mt-3 space-y-2"><div className="flex justify-between gap-2 text-sm"><b>按日净额</b><button onClick={()=>setDayFilter("")} className="text-[var(--accent)] min-h-[44px]">{dayFilter?"清除日期筛选":"全部日期"}</button></div><div className="flex overflow-x-auto gap-2 pb-2">{days.map(d=><button key={d.day} aria-pressed={dayFilter===d.day} onClick={()=>setDayFilter(dayFilter===d.day?"":d.day)} className="flex min-w-[66px] flex-col items-center justify-end gap-1 rounded-lg border p-1" style={{borderColor:dayFilter===d.day?"var(--accent)":"var(--border)"}}><span className="text-xs tabular-nums">${d.sum.toFixed(2)}</span><span className="flex h-16 w-5 items-end rounded-sm bg-[var(--surface-alt)]"><span className="block w-full rounded-sm" style={{height:`${Math.abs(d.sum)/Math.max(.01,...days.map(x=>Math.abs(x.sum)))*100}%`,background:d.sum<0?"var(--red)":"var(--accent)"}}/></span><span className="text-xs">{d.day==="未知日期"?d.day:d.day.slice(5)}</span></button>)}</div><p className="text-xs text-[var(--dim)]">仅显示有记录的日期，负数为净冲正，未记录日期不补零。</p></div>}
-      {dayFilter&&<p className="wx3-meta">日期：{dayFilter} <button type="button" className="min-h-[44px] underline" onClick={()=>setDayFilter("")}>清除日期</button></p>}<p className="mt-3 text-sm text-[var(--dim)]">当前筛选的账本金额（不含未折算的额度）</p><div className="text-2xl font-semibold tabular-nums">{filteredRows.length?`$${filteredRows.reduce((v,{r})=>v+r.usd,0).toFixed(2)}`:"暂无匹配记录"}</div>
+      {dayFilter&&<p className="wx3-meta">日期：{dayFilter} <button type="button" className="min-h-[44px] underline" onClick={()=>setDayFilter("")}>清除日期</button></p>}<p className="mt-3 text-sm text-[var(--dim)]">当前筛选金额</p><div className="text-2xl font-semibold tabular-nums">{filteredRows.length?`$${filteredRows.reduce((v,{r})=>v+r.usd,0).toFixed(2)}`:"暂无匹配记录"}</div>
       <div className="grp-divide mt-2">{[...filteredRows].reverse().map(({r,i})=><button key={i} onClick={()=>setSelectedRow(r)} className="flex min-h-[52px] w-full items-center gap-2 py-2 text-left"><span className="min-w-0 flex-1"><b className="block break-words">{r.who||"归属不明"}</b><span className="text-sm text-[var(--dim)]">{r.model||"未记录模型"} · {r.channel||"未记录渠道"} · {r.ts?listTimeLabel(r.ts):"未知时间"}</span></span><span className="tabular-nums">${r.usd.toFixed(2)} ›</span></button>)}</div>
-      {filteredRows.length===0&&<p className="text-sm text-[var(--dim)]">暂无匹配流水，不代表实际费用为零。</p>}
+      {filteredRows.length===0&&<p className="text-sm text-[var(--dim)]">暂无匹配流水。</p>}
       <BottomSheet open={selectedRow!==null} title="账单详情" onClose={()=>setSelectedRow(null)}>{selectedRow!==null&&(()=>{const r=selectedRow;return <div className="space-y-3 py-3"><div className="text-3xl tabular-nums">${r.usd.toFixed(2)}</div>{[["成员",r.who],["模型",r.model],["渠道",r.channel],["时间",r.ts],["任务",r.taskId],["备注",r.note]].map(([k,v])=><DetailLine key={k} label={k} value={v||"未记录"}/>)}{r.usd>0&&<button className="min-h-[48px] text-[var(--accent)]" onClick={()=>{setForm({who:r.who||"",model:r.model||"",channel:["metered","subscription","free","preset"].includes(r.channel)?r.channel as typeof form.channel:"metered",costUsd:String(-r.usd),taskId:r.taskId||"",note:"冲正依据："});setSelectedRow(null);setRecordOpen(true)}}>准备负数冲正</button>}</div>})()}</BottomSheet>
       <BottomSheet open={recordOpen} title="新增账目 / 冲正" onClose={()=>setRecordOpen(false)}>
       <div className="mt-3 space-y-2">
@@ -17859,7 +17923,7 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
         </div>
         {notice && <p role="status" className="text-[14px] font-medium text-[var(--text)]">{notice}</p>}
         {error && <p role="alert" className="text-[14px] text-[var(--red)]">{error}</p>}
-        <button type="button" aria-label="记一笔真账" disabled={record.isPending}
+        <button type="button" aria-label="记一笔" disabled={record.isPending}
           onClick={() => {
             const usd = Number(form.costUsd);
             if (form.costUsd.trim() === "" || !Number.isFinite(usd)) {
@@ -18203,7 +18267,7 @@ function SitesPage({
                   </span>
                 </button>
                 {expanded && (
-                  <HomeSubpage title={line.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-3"><p>{line.desc}</p><p className="text-xl font-semibold">{done} / {tasks.length} 件完成</p><div style={{height:8,borderRadius:4,background:"var(--surface-alt)",overflow:"hidden"}}><div style={{height:"100%",background:"var(--accent)",width:`${tasks.length?done/tasks.length*100:0}%`}}/></div><ApprovedTabs label="项目详情分类" value={projectTab} onChange={setProjectTab} items={[{id:"tasks",label:"任务"},{id:"repo",label:"仓库"},{id:"deploy",label:"部署与验收"}]}/>{projectTab==="tasks"&&<>{tasks.map(t=><DetailLine key={t.id} label={plainTaskTitle(t)} value={t.status}/>)}{!tasks.length&&<p className="wx3-meta">没有已关联任务</p>}</>}{projectTab==="repo"&&(repo?<><DetailLine label="仓库位置" value={repo.pathLabel}/><GitSection snap={{...snap,git:{...snap.git,repos:[repo]}}}/></>:<p>{line.gitNote||"还没登记 git 仓。"}</p>)}{projectTab==="deploy"&&<><DetailLine label="最近提交（不是部署证明）" value={repo?.lastCommit||"未记录"}/><p className="wx3-meta">部署状态未接入独立证据，不把提交或任务完成当成上线。</p>{tasks.filter(t=>t.status==="VERIFYING"||t.status==="FAILED").map(t=><details key={t.id}><summary>{plainTaskTitle(t)} · {t.status}</summary><p>{t.evidence||"暂无验收证据"}</p></details>)}</>}                    <div className="flex flex-wrap gap-2 pt-1">
+                  <HomeSubpage title={line.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-3"><p>{line.desc}</p><p className="text-xl font-semibold">{done} / {tasks.length} 件完成</p><div style={{height:8,borderRadius:4,background:"var(--surface-alt)",overflow:"hidden"}}><div style={{height:"100%",background:"var(--accent)",width:`${tasks.length?done/tasks.length*100:0}%`}}/></div><ApprovedTabs label="项目详情分类" value={projectTab} onChange={setProjectTab} items={[{id:"tasks",label:"任务"},{id:"repo",label:"仓库"},{id:"deploy",label:"部署与验收"}]}/>{projectTab==="tasks"&&<>{tasks.map(t=><DetailLine key={t.id} label={plainTaskTitle(t)} value={t.status}/>)}{!tasks.length&&<p className="wx3-meta">没有已关联任务</p>}</>}{projectTab==="repo"&&(repo?<><DetailLine label="仓库位置" value={repo.pathLabel}/><GitSection snap={{...snap,git:{...snap.git,repos:[repo]}}}/></>:<p>{line.gitNote||"还没登记 git 仓。"}</p>)}{projectTab==="deploy"&&<><DetailLine label="最近提交" value={repo?.lastCommit||"未记录"}/><p className="wx3-meta">暂无部署记录。</p>{tasks.filter(t=>t.status==="VERIFYING"||t.status==="FAILED").map(t=><details key={t.id}><summary>{plainTaskTitle(t)} · {t.status}</summary><p>{t.evidence||"暂无验收证据"}</p></details>)}</>}                    <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
                         onClick={()=>{setOpen("");onTasks();}}
@@ -18449,7 +18513,7 @@ export function App() {
     refetchIntervalInBackground: false,
   });
   // 实时搜查：后端 realtime_search.py 读 realtime_watch 账本后写快照；
-  // 30 秒一轮与搜查器自身节奏相当，读不到时 api 层回示例并明标。
+  // 30 秒一轮与搜查器自身节奏相当，读不到时 api 层回空状态。
   const realtimeQ = useQuery({
     queryKey: ["realtime-search"],
     queryFn: () => api.getRealtimeSearch({}),
@@ -19428,19 +19492,19 @@ export function App() {
               replay: `${live.data?.history.length ?? 0} 个以前的时间点`,
               budget: snap?.costs.balanceUsd != null ? `中转还剩 $${snap.costs.balanceUsd.toFixed(2)} · 每模型费用明细` : "每模型费用明细",
               templates: "填参预览后填入草稿，不直接发",
-              daily: "按真实数据生成，结论先行",
+              daily: "结论先行",
               search: "跨聊天任务想法，点跳回原处",
               feishu: "未绑定 · 绑定步骤和测试草稿",
               archlog: "现行 v1.3.164 RC6 · 总索引 528 条",
               memory: "新说法在上，旧说法已作废",
-              skills: "落盘真状态 · 装卸启停可回滚",
-              eval: "按真实记录算，样本少明标",
+              skills: "装卸启停",
+              eval: "按记录统计",
               browser: "只看面 · 任务步骤真事件",
-              acp: "逐家入口实测 · 协议未通明标",
-              files: "共享工作区只读浏览 · 互发评审",
+              acp: "入口状态",
+              files: "共享工作区 · 互发评审",
               events: "游标补齐 · 每行标数据源与时刻",
               memaudit: "谁改了记忆 · 可查可撤",
-              remote: "待配对未接 · 不冒充直连",
+              remote: "待配对",
             }[view.panel]
           : "";
 
@@ -19754,19 +19818,19 @@ export function App() {
       meta: snap?.costs.balanceUsd != null ? `$${snap.costs.balanceUsd.toFixed(2)}` : "",
     },
     { id: "templates", label: "任务模板", icon: ICON.tmpl, meta: "填参填草稿" },
-    { id: "daily", label: "日报", icon: ICON.daily2, meta: "真实数据生成" },
+    { id: "daily", label: "日报", icon: ICON.daily2, meta: "" },
     { id: "search", label: "历史搜索", icon: ICON.hsearch, meta: "跳回原处" },
     { id: "feishu", label: "飞书提问", icon: ICON.feishu2, meta: "未绑定" },
     { id: "archlog", label: "日志", icon: ICON.list, meta: "总索引 528 条" },
     { id: "memory", label: "记忆时间线", icon: ICON.clock, meta: "新说法替代旧说法" },
     { id: "skills", label: "技能库", icon: ICON.star, meta: "25 个 · 5 缺说明头" },
-    { id: "eval", label: "评测榜", icon: ICON.chart, meta: "按真实记录算" },
+    { id: "eval", label: "评测榜", icon: ICON.chart, meta: "按记录算" },
     { id: "browser", label: "浏览器", icon: ICON.site, meta: "只看 · 任务事件" },
-    { id: "acp", label: "ACP 接入", icon: ICON.platform, meta: "逐家入口实测" },
-    { id: "files", label: "文件", icon: ICON.folder, meta: "工作区只读 · 互发评审" },
+    { id: "acp", label: "ACP 接入", icon: ICON.platform, meta: "入口状态" },
+    { id: "files", label: "文件", icon: ICON.folder, meta: "工作区 · 互发评审" },
     { id: "events", label: "事件流", icon: ICON.list, meta: "游标补齐不漏不重" },
     { id: "memaudit", label: "记忆审计", icon: ICON.clock, meta: "谁改了记忆可查可撤" },
-    { id: "remote", label: "远程直连", icon: ICON.site, meta: "待配对未接明标" },
+    { id: "remote", label: "远程直连", icon: ICON.site, meta: "待配对" },
   ];
 
   return (
@@ -20230,7 +20294,7 @@ export function App() {
               className={`h-2 w-2 shrink-0 rounded-full ${fresh ? "live-dot bg-[var(--green)]" : "bg-[var(--faint)]"}`}
             />
             <span className="min-w-0 flex-1 truncate">
-              {source === "workspace" ? "看的是最新情况" : "看的是存下来的情况"}
+              {source === "workspace" ? "" : ""}
               {heartbeatAge !== null ? ` · 最后更新 ${ageText(heartbeatAge)}` : ""}
             </span>
             <button
@@ -20350,7 +20414,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 aria-label="数据从哪来"
                 onClick={() => {
                   setNotice(
-                    `${source === "workspace" ? "看的是最新情况" : "看的是存下来的情况"}${heartbeatAge !== null ? `，最后更新 ${ageText(heartbeatAge)}` : ""}。数字都来自任务池和真实记录，查不到的明标未记录。`,
+                    `${source === "workspace" ? "" : ""}${heartbeatAge !== null ? `，最后更新 ${ageText(heartbeatAge)}` : ""}。`,
                   );
                   setNoticeAction(null);
                 }}
@@ -20822,7 +20886,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   chiefCn={chiefDisplay}
                   query={settingsQuery}
                   setQuery={setSettingsQuery}
-                  footer={`${source === "workspace" ? "看的是最新情况" : "看的是存下来的情况"}${heartbeatAge !== null ? ` · 最后更新 ${ageText(heartbeatAge)}` : ""} · ${bots.length} 个人 · ${runningBots} 个正在干活${staleBots ? ` · ${staleBots} 个人可能卡住` : ""}。通知和语音还没接通，点开会明说，不假装能用。`}
+                  footer={`${heartbeatAge !== null ? `最后更新 ${ageText(heartbeatAge)} · ` : ""}${bots.length} 个人 · ${runningBots} 个正在干活${staleBots ? ` · ${staleBots} 个人可能卡住` : ""}`}
                   groups={[
                     [
                       {
@@ -20851,7 +20915,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                         meta:
                           snap.costs.balanceUsd != null
                             ? `$${snap.costs.balanceUsd.toFixed(2)}`
-                            : "真额度",
+                            : "额度",
                         run: () => openView({ kind: "panel", panel: "budget" }),
                       },
                       {
@@ -20872,9 +20936,9 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                       {
                         label: "通知",
                         icon: ICON.bell,
-                        meta: "未接通",
+                        meta: "未连接",
                         run: () => {
-                          setNotice("通知还没接通。有等你拍板的事，待我定里会标出来。");
+                          setNotice("通知未开启。等你拍板的事在「待我定」里。");
                           setNoticeAction({
                             label: "看待我定",
                             run: () => openView({ kind: "decision" }),
@@ -20884,16 +20948,16 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                       {
                         label: "语音",
                         icon: ICON.wave,
-                        meta: "未接通",
+                        meta: "未连接",
                         run: () => {
-                          setNotice("语音还没接通，先打字发，我照样收到。");
+                          setNotice("语音暂不可用，先打字发。");
                           setNoticeAction(null);
                         },
                       },
                       {
                         label: "安全防护",
                         icon: ICON.shield,
-                        meta: "队列真状态",
+                        meta: "队列状态",
                         run: () => openView({ kind: "chat" }),
                       },
                       {
@@ -20922,7 +20986,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                       {
                         label: "日报",
                         icon: ICON.daily2,
-                        meta: "真实数据",
+                        meta: "",
                         run: () => openView({ kind: "panel", panel: "daily" }),
                       },
                       {
@@ -21020,7 +21084,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onRefreshCosts={() => {
                       refresh.mutate();
                       quickAsk(
-                        "刷新费用真数据：跑 backend/hud/quota.py 更新 quota.json，经 backend/orca/refresh.py 同步 quota-live.json 与 bot-quota-live.json，再用 backend/hud/publish_web.py 发布到页面同源；额度读得到的平台显示 5 小时/本周剩余与抓取时间，读不到的明标待注册或未接通，不要编造数字。",
+                        "刷新费用和额度数据。",
                       );
                     }}
                   />}]}/>}
@@ -21299,7 +21363,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     type="button"
                     aria-label="语音输入"
                     onClick={() => {
-                      setNotice("语音还没接通，先打字发，我照样收到。");
+                      setNotice("语音暂不可用，先打字发。");
                       setNoticeAction(null);
                     }}
                     className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--bubble-other)]"
