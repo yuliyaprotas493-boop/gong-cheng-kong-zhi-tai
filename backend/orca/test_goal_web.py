@@ -238,11 +238,12 @@ class OwnerApi(unittest.TestCase):
         with patch.object(seat_selection,"probe",return_value={"state":"completed","invocation":"probe"}):
             outcome=web.dispatch(self.file,None,{"action":"route_probe","seat":"bing.1","index":0,"revision":"example"})
             self.assertEqual(outcome["state"],"completed")
-        proposal=web.dispatch(self.file,None,{"action":"route_recommend","seat":"bing.1","minimum":70})
+        with patch("public_model_data.refresh",side_effect=OSError("offline")):
+            proposal=web.dispatch(self.file,None,{"action":"route_recommend","seat":"bing.1","minimum":70})
         self.assertTrue(proposal["candidates"])
         self.assertFalse(any(c["eligible"] for c in proposal["candidates"]))
         with self.assertRaises(ValueError):
-            web.dispatch(self.file,None,{"action":"route_order","seat":"bing.1","minimum":70,"revision":proposal["revision"]})
+            web.dispatch(self.file,None,{"action":"route_order","seat":"bing.1","minimum":70,"revision":proposal["revision"],"evidenceRevision":proposal["evidenceRevision"]})
 
 
 
