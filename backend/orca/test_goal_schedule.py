@@ -503,6 +503,16 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(workspace_created[0], 200)
         self.assertTrue(workspace_created[1]["exists"])
         self.assertTrue(Path(workspace_created[1]["path"], "README.md").is_file())
+        workspace_container = Path(workspace_created[1]["path"]).parent
+        workspace_record = web.repository_workspace._read_record(workspace_container)
+        workspace_record["phase"] = "creating"
+        web.repository_workspace._write_record(workspace_container, workspace_record)
+        recovery_request = {"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
+                            "operation": "recover"}
+        self.assertEqual(send(recovery_request, auth="")[0], 403)
+        recovered_workspace = send(recovery_request)
+        self.assertEqual(recovered_workspace[0], 200, recovered_workspace[1])
+        self.assertEqual(recovered_workspace[1]["phase"], "ready")
         repeated_workspace = send({"action": "schedule_workspace", "scheduleId": created["schedule"]["id"],
                                    "operation": "create"})
         self.assertEqual(repeated_workspace[1]["path"], workspace_created[1]["path"])

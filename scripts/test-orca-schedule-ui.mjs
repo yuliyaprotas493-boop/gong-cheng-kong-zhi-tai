@@ -63,6 +63,13 @@ test("仓库工作区仅对绑定仓库提供显式查看/创建入口",()=>{
   assert.match(source,/scheduleWorkspaces\[task\.id\]\.baseCommit/)
 })
 
+test("仅 creating 且 recoveryAvailable 时显示显式安全续建入口并请求 recover",()=>{
+  assert.match(source,/phase\?:string;recoveryAvailable\?:boolean/)
+  assert.match(source,/phase==="creating"&&scheduleWorkspaces\[task\.id\]\.recoveryAvailable===true&&<button type="button" disabled=\{busy\} onClick=\{\(\)=>recoverScheduleWorkspace\(task\)\}>尝试安全续建<\/button>/)
+  assert.match(source,/api\("schedule_workspace",\{id:undefined,scheduleId:task\.id,operation:"recover"\}\)/)
+  assert.match(source,/current\?\.phase!=="creating"\|\|current\.recoveryAvailable!==true\)return/)
+})
+
 test("创建在确认后发请求，停止也经过确认并刷新状态",()=>{
   assert.match(source,/const question=`将创建周期任务：[\s\S]*目标仓库规划范围：[\s\S]*if\(!window\.confirm\(question\)\)return[\s\S]*api\("schedule_create"/)
   assert.match(source,/if\(!window\.confirm\("停止此周期任务？[\s\S]*api\("schedule_disable"/)

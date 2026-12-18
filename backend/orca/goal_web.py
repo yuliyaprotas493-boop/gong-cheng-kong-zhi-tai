@@ -414,7 +414,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return result
     if action == "schedule_workspace":
         if (schedule_registry_path is None or set(body) != {"action", "scheduleId", "operation"}
-                or body["operation"] not in ("list", "create")):
+                or body["operation"] not in ("list", "create", "recover")):
             raise ValueError("invalid schedule workspace request")
         schedules = goal_schedule.list_schedules(schedule_registry_path)["schedules"]
         selected = next((item for item in schedules if item["id"] == body["scheduleId"]), None)

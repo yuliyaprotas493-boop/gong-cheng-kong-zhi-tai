@@ -38,13 +38,13 @@ def _env(home):
             "GIT_OPTIONAL_LOCKS": "0"}
 
 
-def _git(cwd, *args, timeout=30, check=True):
+def _git(cwd, *args, timeout=30, check=True, data=None):
     cwd = Path(cwd)
     try:
         result = subprocess.run(
             ["git", "--literal-pathspecs", "--no-replace-objects",
              "-c", "core.hooksPath=/dev/null", *args], cwd=cwd,
-            env=_env(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=_env(cwd), input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WorkspaceError("Git workspace operation failed") from exc
@@ -265,13 +265,289 @@ def _matches_source(record, source, schedule_id, repository, container):
             and record["branch"] == "orca/schedule-" + schedule_id[:16])
 
 
+def _assert_same_source(before, after):
+    fields = ("sourceIdentity", "gitDirIdentity", "baseCommit", "sourceBranch")
+    if any(before[field] != after[field] for field in fields):
+        raise WorkspaceError("source repository changed during workspace recovery")
+
+
+def _config_values(workspace, key):
+    result = _git(workspace, "config", "--local", "--null", "--get-all", key, check=False)
+    if result.returncode not in (0, 1):
+        raise WorkspaceError("workspace Git configuration cannot be read")
+    return [value for value in result.stdout.split(b"\0") if value]
+
+
+def _validate_workspace_git(workspace, record, source):
+    if workspace.is_symlink() or not workspace.is_dir():
+        raise WorkspaceError("partial workspace path is missing or unsafe")
+    info = workspace.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022):
+        raise WorkspaceError("partial workspace must remain an owner-controlled directory")
+    git_dir = workspace / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        raise WorkspaceError("partial workspace Git directory is missing or unsafe")
+    git_info = git_dir.lstat()
+    config_path = git_dir / "config"
+    alternates = git_dir / "objects" / "info" / "alternates"
+    head_path = git_dir / "HEAD"
+    index_path = git_dir / "index"
+    try:
+        config_info = config_path.lstat()
+        head_info = head_path.lstat()
+    except OSError as exc:
+        raise WorkspaceError("partial workspace Git metadata is missing or unsafe") from exc
+    if (not stat.S_ISDIR(git_info.st_mode) or git_info.st_uid != os.geteuid()
+            or not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != os.geteuid()
+            or config_info.st_mode & 0o022
+            or not stat.S_ISREG(head_info.st_mode) or head_info.st_uid != os.geteuid()
+            or head_info.st_mode & 0o022
+            or alternates.exists() or alternates.is_symlink()):
+        raise WorkspaceError("partial workspace Git metadata is unsafe")
+    if index_path.exists() or index_path.is_symlink():
+        index_info = index_path.lstat()
+        if (not stat.S_ISREG(index_info.st_mode) or index_info.st_uid != os.geteuid()
+                or index_info.st_mode & 0o022):
+            raise WorkspaceError("partial workspace Git index is unsafe")
+    refs_dir = git_dir / "refs"
+    if refs_dir.exists() or refs_dir.is_symlink():
+        if refs_dir.is_symlink() or not refs_dir.is_dir():
+            raise WorkspaceError("partial workspace Git refs directory is unsafe")
+        for current, directories, files in os.walk(refs_dir, followlinks=False):
+            for name in directories:
+                info = (Path(current) / name).lstat()
+                if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+                        or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+                    raise WorkspaceError("partial workspace Git refs contain an unsafe directory")
+            for name in files:
+                info = (Path(current) / name).lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o022):
+                    raise WorkspaceError("partial workspace Git refs contain an unsafe file")
+    packed_refs = git_dir / "packed-refs"
+    if packed_refs.exists() or packed_refs.is_symlink():
+        packed_info = packed_refs.lstat()
+        if (not stat.S_ISREG(packed_info.st_mode) or packed_info.st_uid != os.geteuid()
+                or packed_info.st_mode & 0o022):
+            raise WorkspaceError("partial workspace packed refs are unsafe")
+    common = _git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.decode().strip()
+    if Path(common).resolve(strict=True) != git_dir.resolve(strict=True):
+        raise WorkspaceError("shared Git directories are not supported for recovery")
+    top = _git(workspace, "rev-parse", "--show-toplevel").stdout.decode().strip()
+    if Path(top).resolve(strict=True) != workspace.resolve(strict=True):
+        raise WorkspaceError("partial workspace root changed")
+
+    keys = {line.casefold() for line in _git(
+        workspace, "config", "--local", "--name-only", "--list").stdout.decode("utf-8", "strict").splitlines()}
+    source_branch_key = record["sourceBranch"].casefold()
+    allowed_keys = {"core.repositoryformatversion", "core.filemode", "core.bare",
+                    "core.logallrefupdates", "core.hookspath", "core.fsmonitor",
+                    "remote.origin.url", "remote.origin.fetch", "remote.origin.tagopt",
+                    "branch." + source_branch_key + ".remote",
+                    "branch." + source_branch_key + ".merge", "extensions.objectformat"}
+    if keys - allowed_keys:
+        raise WorkspaceError("partial workspace Git configuration contains unexpected keys")
+
+    def config_is(key, expected, *, required=False):
+        values = _config_values(workspace, key)
+        allowed_values = {value.encode("utf-8") for value in expected}
+        if (required and not values) or (values and (len(values) != 1 or values[0] not in allowed_values)):
+            raise WorkspaceError("partial workspace Git configuration differs from the expected clone")
+
+    config_is("core.repositoryformatversion", ("0", "1"), required=True)
+    config_is("core.filemode", ("true", "false"), required=True)
+    config_is("core.bare", ("false",), required=True)
+    config_is("core.logallrefupdates", ("true", "false"), required=True)
+    config_is("core.hooksPath", (os.devnull,))
+    config_is("core.fsmonitor", ("false",))
+    config_is("extensions.objectformat", ("sha1", "sha256"))
+    object_format = _config_values(workspace, "extensions.objectformat")
+    if ((len(record["baseCommit"]) == 64 and object_format != [b"sha256"])
+            or (len(record["baseCommit"]) == 40 and object_format not in ([], [b"sha1"]))):
+        raise WorkspaceError("partial workspace Git object format differs from its recorded base")
+    config_is("remote.origin.url", (str(source["root"]), source["origin"]), required=True)
+    config_is("remote.origin.fetch",
+              ("+refs/heads/" + record["sourceBranch"] + ":refs/remotes/origin/" + record["sourceBranch"],),
+              required=True)
+    config_is("remote.origin.tagopt", ("--no-tags",))
+    config_is("branch." + record["sourceBranch"] + ".remote", ("origin",), required=True)
+    config_is("branch." + record["sourceBranch"] + ".merge",
+              ("refs/heads/" + record["sourceBranch"],), required=True)
+
+    remotes = _git(workspace, "remote").stdout.decode("utf-8", "strict").splitlines()
+    if remotes != ["origin"]:
+        raise WorkspaceError("partial workspace has unexpected Git remotes")
+    origin_values = _config_values(workspace, "remote.origin.url")
+    allowed_origins = {str(source["root"]).encode("utf-8"), source["origin"].encode("utf-8")}
+    if len(origin_values) != 1 or origin_values[0] not in allowed_origins:
+        raise WorkspaceError("partial workspace origin no longer matches the configured repository")
+    if _config_values(workspace, "remote.origin.pushurl"):
+        raise WorkspaceError("partial workspace has an unexpected push URL")
+
+    head = _git(workspace, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
+    if head != record["baseCommit"]:
+        raise WorkspaceError("partial workspace HEAD differs from its recorded base")
+    branch_result = _git(workspace, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if branch_result.returncode not in (0, 1):
+        raise WorkspaceError("partial workspace branch state cannot be verified")
+    branch = branch_result.stdout.decode("utf-8", "strict").strip() if branch_result.returncode == 0 else None
+    if branch not in (None, record["sourceBranch"], record["branch"]):
+        raise WorkspaceError("partial workspace is on an unexpected branch")
+    refs_output = _git(workspace, "for-each-ref", "--format=%(refname) %(objectname)").stdout
+    refs = {}
+    for line in refs_output.decode("utf-8", "strict").splitlines():
+        name, separator, commit = line.partition(" ")
+        if not separator or name in refs:
+            raise WorkspaceError("partial workspace references are ambiguous")
+        refs[name] = commit
+    source_head = "refs/heads/" + record["sourceBranch"]
+    remote_head = "refs/remotes/origin/" + record["sourceBranch"]
+    remote_default = refs.get("refs/remotes/origin/HEAD")
+    remote_head_symbolic = _git(workspace, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False)
+    if (remote_head_symbolic.returncode != 0
+            or remote_head_symbolic.stdout.decode("utf-8", "strict").strip() != remote_head):
+        raise WorkspaceError("partial workspace origin HEAD no longer matches its source branch")
+    branch_refs = {source_head, remote_head}
+    if record["branch"] in {name.removeprefix("refs/heads/") for name in refs}:
+        branch_refs.add("refs/heads/" + record["branch"])
+    tag_refs = {name for name in refs if name.startswith("refs/tags/")}
+    accepted_refs = branch_refs | tag_refs
+    if "refs/remotes/origin/HEAD" in refs:
+        accepted_refs.add("refs/remotes/origin/HEAD")
+    source_branches = _git(source["root"], "for-each-ref", "--format=%(objectname)", "refs/heads").stdout
+    source_branch_heads = set(source_branches.decode("ascii", "strict").splitlines())
+    source_tags_output = _git(source["root"], "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags").stdout
+    source_tags = {}
+    for line in source_tags_output.decode("utf-8", "strict").splitlines():
+        name, separator, object_id = line.partition(" ")
+        if not separator:
+            raise WorkspaceError("source tag references are ambiguous")
+        source_tags[name] = object_id
+    if (set(refs) - accepted_refs or source_head not in refs or remote_head not in refs
+            or "refs/remotes/origin/HEAD" not in refs
+            or refs[source_head] != record["baseCommit"] or refs[remote_head] != record["baseCommit"]
+            or (record["branch"] in {name.removeprefix("refs/heads/") for name in refs}
+                and refs["refs/heads/" + record["branch"]] != record["baseCommit"])
+            or (remote_default is not None and remote_default not in source_branch_heads)
+            or any(name not in source_tags or source_tags[name] != refs[name] for name in tag_refs)
+            or "--no-tags" in [value.decode("utf-8", "strict")
+                               for value in _config_values(workspace, "remote.origin.tagopt")]
+            and tag_refs):
+        raise WorkspaceError("partial workspace Git references differ from its recorded base")
+    return branch, refs
+
+
+def _missing_tracked_paths(workspace, record):
+    index_flags = _git(workspace, "ls-files", "-v", "-z").stdout
+    if any(not entry.startswith(b"H ") for entry in index_flags.split(b"\0") if entry):
+        raise WorkspaceError("partial workspace index contains hidden or assumed-unchanged paths")
+    status = _git(workspace, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                  "--ignored=matching").stdout
+    entries = [entry for entry in status.split(b"\0") if entry]
+    staged_deletions = []
+    for entry in entries:
+        if len(entry) < 4 or entry[:2] not in (b"D ", b" D"):
+            raise WorkspaceError("partial workspace contains changes or extra files; contents were preserved")
+        raw_path = entry[3:]
+        if not raw_path:
+            raise WorkspaceError("partial workspace deletion path is invalid")
+        if entry[:2] == b"D ":
+            staged_deletions.append(raw_path)
+
+    tracked = {path for path in _git(workspace, "ls-tree", "-r", "--name-only", "-z", "HEAD").stdout.split(b"\0") if path}
+    if any(path not in tracked for path in (entry[3:] for entry in entries)):
+        raise WorkspaceError("partial workspace deletion does not match the recorded commit")
+    missing = []
+    for entry in entries:
+        raw_path = entry[3:]
+        relative = os.fsdecode(raw_path)
+        parts = relative.split("/")
+        if relative.startswith("/") or any(part in ("", ".", "..") for part in parts):
+            raise WorkspaceError("partial workspace path is invalid")
+        current = Path(workspace)
+        absent = False
+        for index, part in enumerate(parts):
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                absent = True
+                break
+            if index < len(parts) - 1 and (stat.S_ISLNK(info.st_mode)
+                                           or not stat.S_ISDIR(info.st_mode)
+                                           or info.st_uid != os.geteuid()):
+                raise WorkspaceError("partial workspace contains an unsafe parent path")
+        if not absent:
+            raise WorkspaceError("deleted tracked path still exists; contents were preserved")
+        missing.append(raw_path)
+    if staged_deletions:
+        # In a fresh --no-checkout clone, Git stages absent tree paths as deletions.
+        # Reset only after confirming every such path is still absent.
+        _git(workspace, "reset", "--mixed", "HEAD")
+        status = _git(workspace, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                      "--ignored=matching").stdout
+        entries = [entry for entry in status.split(b"\0") if entry]
+        if any(len(entry) < 4 or entry[:2] != b" D" or entry[3:] not in tracked for entry in entries):
+            raise WorkspaceError("partial workspace index could not be safely restored")
+    return missing
+
+
+def _complete_workspace(container, record, source):
+    if (record["baseCommit"] != source["baseCommit"]
+            or record["sourceBranch"] != source["sourceBranch"]):
+        raise WorkspaceError("source repository no longer matches the interrupted workspace baseline")
+    workspace = Path(record["workspace"])
+    if workspace.is_symlink():
+        raise WorkspaceError("partial workspace path is a symlink")
+    if not workspace.exists():
+        latest = inspect_source(source["root"], source["repository"])
+        _assert_same_source(source, latest)
+        _git(source["root"], "clone", "--no-hardlinks", "--no-checkout", "--single-branch", "--no-tags",
+             "--branch", source["sourceBranch"], "--", str(source["root"]), str(workspace), timeout=120)
+    branch, refs = _validate_workspace_git(workspace, record, source)
+    missing = _missing_tracked_paths(workspace, record)
+    os.chmod(workspace, 0o700)
+    _git(workspace, "config", "--local", "core.hooksPath", os.devnull)
+    _git(workspace, "config", "--local", "core.fsmonitor", "false")
+    _git(workspace, "remote", "set-url", "origin", source["origin"])
+
+    if missing:
+        _git(workspace, "restore", "--worktree", "--source=HEAD", "--pathspec-from-file=-",
+             "--pathspec-file-nul", data=b"\0".join(missing) + b"\0")
+    target_ref = "refs/heads/" + record["branch"]
+    if target_ref in refs:
+        if branch != record["branch"]:
+            _git(workspace, "switch", record["branch"])
+    else:
+        if branch not in (None, record["sourceBranch"]):
+            raise WorkspaceError("partial workspace branch cannot be resumed safely")
+        if branch is not None:
+            _git(workspace, "checkout", "--detach", record["baseCommit"])
+        _git(workspace, "switch", "--create", record["branch"])
+
+    head = _git(workspace, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
+    current_branch = _git(workspace, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.decode().strip()
+    if head != record["baseCommit"] or current_branch != record["branch"]:
+        raise WorkspaceError("recovered workspace differs from its recorded base")
+    if _git(workspace, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+            "--ignored=matching").stdout:
+        raise WorkspaceError("recovered workspace is not clean; contents were preserved")
+    latest = inspect_source(source["root"], source["repository"])
+    _assert_same_source(source, latest)
+    record["phase"] = "ready"
+    _write_record(container, record)
+    return _view(container, record)
+
+
 def _view(container, record):
     workspace = Path(record["workspace"])
     result = {"enabled": True, "exists": True, "repository": record["repository"],
               "path": str(workspace), "baseCommit": record["baseCommit"],
               "branch": record["branch"], "phase": record["phase"]}
     if record["phase"] != "ready":
-        result["state"] = "创建中断，目录已保留；不会自动覆盖"
+        result["recoveryAvailable"] = True
+        result["state"] = "创建中断，目录已保留；可显式尝试安全续建"
         return result
     if workspace.is_symlink() or not workspace.is_dir():
         result["state"] = "工作区目录缺失或类型异常，保留记录待核对"
@@ -345,43 +621,38 @@ def create_workspace(data_dir, repo_path, repository, schedule_id, *, now=None):
                   "phase": "creating", "createdAt": time.time() if now is None else now}
         _write_record(container, record)
         try:
-            latest = inspect_source(repo_path, repository)
-            if (latest["sourceIdentity"] != source["sourceIdentity"]
-                    or latest["gitDirIdentity"] != source["gitDirIdentity"]
-                    or latest["baseCommit"] != source["baseCommit"]
-                    or latest["sourceBranch"] != source["sourceBranch"]):
-                raise WorkspaceError("source repository changed before workspace creation")
-            _git(source["root"], "clone", "--no-hardlinks", "--no-checkout", "--single-branch",
-                 "--branch", source["sourceBranch"], "--", str(source["root"]), str(workspace), timeout=120)
-            os.chmod(workspace, 0o700)
-            local_config = _git(workspace, "config", "--local", "--name-only", "--list").stdout.decode().splitlines()
-            unsafe_prefixes = ("filter.", "include.", "url.", "credential.")
-            unsafe_exact = {"core.sshcommand", "core.hooksPath".casefold(), "core.fsmonitor"}
-            if any(key.casefold().startswith(unsafe_prefixes) or key.casefold() in unsafe_exact
-                   for key in local_config):
-                raise WorkspaceError("cloned Git configuration contains executable or redirect rules")
-            _git(workspace, "config", "--local", "core.hooksPath", os.devnull)
-            _git(workspace, "config", "--local", "core.fsmonitor", "false")
-            available = _git(workspace, "cat-file", "-e", source["baseCommit"] + "^{commit}", check=False)
-            if available.returncode:
-                raise WorkspaceError("configured source commit was not included in the clone")
-            _git(workspace, "remote", "set-url", "origin", source["origin"])
-            _git(workspace, "-c", "core.fsmonitor=false", "checkout", "--detach", source["baseCommit"])
-            _git(workspace, "-c", "core.fsmonitor=false", "switch", "--create", record["branch"])
-            if _git(workspace, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip() != source["baseCommit"]:
-                raise WorkspaceError("created workspace did not match its recorded base commit")
-            record["phase"] = "ready"
-            _write_record(container, record)
+            return _complete_workspace(container, record, source)
         except BaseException as exc:
             if isinstance(exc, WorkspaceError):
                 raise
             raise WorkspaceError("workspace creation failed; partial files were preserved") from exc
-        return _view(container, record)
+
+
+def recover_workspace(data_dir, repo_path, repository, schedule_id):
+    if not isinstance(schedule_id, str) or not re.fullmatch(r"[0-9a-f]{64}", schedule_id):
+        raise WorkspaceError("valid schedule ID required")
+    source = inspect_source(repo_path, repository)
+    manager = Path(data_dir) / ".orca-repository-workspaces"
+    if not manager.exists() and not manager.is_symlink():
+        raise WorkspaceError("no interrupted workspace is available to recover")
+    manager = _manager(data_dir)
+    _assert_separate(manager, source["root"])
+    container = manager / schedule_id
+    if not container.exists() and not container.is_symlink():
+        raise WorkspaceError("no interrupted workspace is available to recover")
+    container = _private_dir(container)
+    with _lock(manager, schedule_id):
+        record = _read_record(container)
+        if not _matches_source(record, source, schedule_id, repository, container):
+            raise WorkspaceError("workspace record no longer matches its configured repository")
+        if record["phase"] == "ready":
+            return _view(container, record)
+        return _complete_workspace(container, record, source)
 
 
 def workspace_for_schedule(data_dir, repo_path, configured_repository, schedule_id,
                            requested_repository, operation):
-    if operation not in ("list", "create"):
+    if operation not in ("list", "create", "recover"):
         raise WorkspaceError("unsupported repository workspace operation")
     if repo_path is None or configured_repository is None:
         return {"enabled": False, "exists": False, "state": "本机尚未配置可信仓库来源"}
@@ -390,4 +661,6 @@ def workspace_for_schedule(data_dir, repo_path, configured_repository, schedule_
         return {"enabled": False, "exists": False, "state": "计划仓库与本机已配置的唯一仓库不匹配"}
     if operation == "create":
         return create_workspace(data_dir, repo_path, configured_repository, schedule_id)
+    if operation == "recover":
+        return recover_workspace(data_dir, repo_path, configured_repository, schedule_id)
     return list_workspace(data_dir, repo_path, configured_repository, schedule_id)
