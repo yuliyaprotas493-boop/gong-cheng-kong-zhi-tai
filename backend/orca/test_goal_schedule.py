@@ -418,7 +418,9 @@ class ScheduleTests(unittest.TestCase):
 
     def test_workspace_source_startup_argument_requires_and_validates_repository(self):
         source = self.root / "workspace-source"
+        # 同 test_repository_workspace：owner-controlled 0o700，chmod 免疫 umask
         source.mkdir()
+        os.chmod(source, 0o700)
         for args in (("init", "-b", "main"), ("config", "user.name", "Workspace Fixture"),
                      ("config", "user.email", "workspace@example.invalid"),
                      ("remote", "add", "origin", "https://github.com/acme/ledger.git")):
@@ -443,6 +445,7 @@ class ScheduleTests(unittest.TestCase):
         registry = schedule.registry_path(self.root)
         source = self.root / "repository-source"
         source.mkdir()
+        os.chmod(source, 0o700)
         for args in (("init", "-b", "main"), ("config", "user.name", "Schedule Fixture"),
                      ("config", "user.email", "schedule@example.invalid"),
                      ("remote", "add", "origin", "https://github.com/acme/ledger.git")):

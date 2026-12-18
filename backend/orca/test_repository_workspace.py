@@ -12,10 +12,15 @@ import repository_workspace as workspace
 
 class RepositoryWorkspaceTests(unittest.TestCase):
     def setUp(self):
+        self.old_umask = os.umask(0o077)  # 免疫宿主机 umask 007
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.source = self.root / "source"
+        # 0o700：inspect_source 要求属主可控目录（无 group/other 写位）。mkdir 的
+        # mode 会被 umask 削位，先建再 chmod 才能真正确定权限，测试不受宿主机
+        # umask（如 007 会造出 0770）影响。
         self.source.mkdir()
+        os.chmod(self.source, 0o700)
         self.data = self.root / "data"
         self.data.mkdir(mode=0o700)
         self.git(self.source, "init", "-b", "main")
@@ -28,6 +33,7 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         self.schedule_id = "a" * 64
 
     def tearDown(self):
+        os.umask(self.old_umask)
         self.temp.cleanup()
 
     @staticmethod

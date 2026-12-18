@@ -664,6 +664,16 @@ def _missing_tracked_paths(workspace, record):
 
 
 def _complete_workspace(container, record, source, *, inventory=None):
+    # 宿主机 umask 可能为 007，git clone/config/restore 建出的文件带 group 写位，
+    # 会被 owner-controlled 检查误拒。施工期间收紧 umask，结束恢复。
+    old_umask = os.umask(0o077)
+    try:
+        return _complete_workspace_inner(container, record, source, inventory=inventory)
+    finally:
+        os.umask(old_umask)
+
+
+def _complete_workspace_inner(container, record, source, *, inventory=None):
     if (record["baseCommit"] != source["baseCommit"]
             or record["sourceBranch"] != source["sourceBranch"]):
         raise WorkspaceError("source repository no longer matches the interrupted workspace baseline")
@@ -678,6 +688,14 @@ def _complete_workspace(container, record, source, *, inventory=None):
         _assert_same_source(source, latest)
         _git(source["root"], "clone", "--no-hardlinks", "--no-checkout", "--single-branch", "--no-tags",
              "--branch", source["sourceBranch"], "--", str(source["root"]), str(workspace), timeout=120)
+        # git clone 按宿主机 umask 建目录（umask 007 时为 0770/0660，带 group
+        # 写位），会被 _validate_workspace_git 的 owner-controlled 检查误拒。
+        # 只在自己刚 clone 完时收紧权限；恢复路径不改权限，unsafe 仍照常拒绝。
+        os.chmod(workspace, 0o700)
+        for current, directories, files in os.walk(workspace / ".git"):
+            os.chmod(current, 0o700)
+            for name in files:
+                os.chmod(Path(current) / name, 0o600)
         _git(workspace, "symbolic-ref", "refs/remotes/origin/HEAD",
              "refs/remotes/origin/" + source["sourceBranch"])
     branch, refs = _validate_workspace_git(workspace, record, source)
