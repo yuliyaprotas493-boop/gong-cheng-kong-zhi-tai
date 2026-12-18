@@ -129,3 +129,9 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 `test_repository_workspace` 新增回归覆盖高压缩率大 blob、过多文件/目录、创建与续建时预算重验、可用磁盘空间不足和 inode 不足；本机 fake Git 仓库验证拒绝路径不会展开目标文件或标记为 `ready`。这不是实际 GitHub 拉取、生产主机或手机端验收。
 
 `test_repository_workspace` 19 项、`test_goal_schedule` 17 项通过；整链 `bash scripts/verify-goal-chain.sh` 实际通过：channels 52、Orca 523、collector 42，共 617 项；TypeScript、两组前端合约、架构检查和生产构建通过。构建保留既有主 JS chunk 1,041.93 kB 警告。
+
+## 本轮移动端每目标记忆显式选择修复
+
+核对确认：移动端新目标页会把 intake policy 中的 `memories` 默认预选并随 plan/activate 发送；若请求省略 `memories`，后端也会继承该默认值。这与 #15“每个新目标必须由用户显式选择快照”的合同不一致。现已修正为：移动端省略或传空选择均不注入 policy 默认记忆；UI 新建/换作用域时默认不选，用户明确选择的快照在相同作用域刷新时仅于仍可选情况下保留；plan 与 activate 使用同一选择。policy 中配置的记忆仍可作为候选快照显示，不代表本次目标已选择。覆盖分类保持完整 0/23、部分 13/23、未证实 10/23。
+
+`python3 -m unittest test_goal_intake test_goal_web` 34 项通过；`npm run test:orca-goal-snapshot-selection-ui` 5 项通过。整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 528、collector 42，共 622 项；TypeScript、架构检查和生产构建通过。构建保留既有主 JS chunk 1,041.93 kB 警告。本机回归不替代真实手机及生产宿主验收。
