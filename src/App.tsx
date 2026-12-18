@@ -2578,6 +2578,7 @@ function TasksPage({
     (counts.get("FAILED") ?? 0) +
     snap.tasks.filter((t) => taskStale(t, now)).length;
   const q = query.trim().toLowerCase();
+  const hasActiveFilter = filter !== "" || q !== "";
   const matches = (t: Task) =>
     (!filter ||
       (filter === "待拍板"
@@ -2699,7 +2700,21 @@ function TasksPage({
       <section aria-label="任务列表" className="mt-3">
         <div className="space-y-1.5">{activeList.map(card)}</div>
         {activeList.length === 0 && pinnedList.length === 0 && doneList.length === 0 && (
-          <p className="py-12 text-center text-sm text-[var(--dim)]">没有符合的任务。</p>
+          <div className="py-12 text-center">
+            <p role="status" className="text-sm text-[var(--dim)]">
+              {hasActiveFilter ? "当前筛选没有符合的任务。" : "没有符合的任务。"}
+            </p>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                aria-label="清除任务搜索和状态筛选"
+                onClick={() => { setQuery(""); setFilter(""); }}
+                className="mt-2 min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+              >
+                清除筛选
+              </button>
+            )}
+          </div>
         )}
         {doneList.length > 0 &&
           (filter === "DONE" || showDone ? (
@@ -8646,9 +8661,21 @@ function MobileTasks({
         </div>
       </details>
         {!anyShown && (
-          <p className="py-12 text-center text-[15px] text-[var(--dim)]">
-            {q ? "没有这样的任务，换个词看看。" : "这里没有任务。"}
-          </p>
+          <div className="py-12 text-center">
+            <p role="status" className="text-[15px] text-[var(--dim)]">
+              {q || bucket !== "all" ? "当前筛选没有符合的任务。" : "这里没有任务。"}
+            </p>
+            {(q || bucket !== "all") && (
+              <button
+                type="button"
+                aria-label="清除任务搜索和状态筛选"
+                onClick={() => { setQuery(""); setBucket("all"); }}
+                className="mt-2 min-h-[48px] rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+              >
+                清除筛选
+              </button>
+            )}
+          </div>
         )}
       </div>
       </>}
