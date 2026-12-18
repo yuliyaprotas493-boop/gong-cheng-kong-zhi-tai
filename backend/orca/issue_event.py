@@ -365,8 +365,10 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     except ValueError as exc:
                         raise ValueError("invalid issue status timestamp") from exc
                     current = time.time() if now is None else now
-                    if parsed.tzinfo is None or parsed.timestamp() > current + 300:
+                    if parsed.tzinfo is None:
                         raise ValueError("invalid issue status timestamp")
+                    github_event_freshness(policy, parsed.timestamp(), now=current,
+                                          event_kind="GitHub issue status event")
                 else:
                     raise ValueError("unsupported issue action")
             elif event.get("action") != "opened":
