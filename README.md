@@ -94,6 +94,10 @@ npm run build
 构建前先确认 `npm run dev` 能正常跑，构建失败的排查见
 [常见问题.md](常见问题.md)。
 
+### GitHub Pages 自动发布
+
+合并到 `main` 后，`.github/workflows/deploy-pages.yml` 会使用 `bun.lock` 安装依赖、构建并检查 `dist/`，再把构建产物部署到 GitHub Pages；Pull Request 只运行构建检查。仓库的 Pages 发布来源需设为 **GitHub Actions**，不要使用 `main` 根目录的 legacy 发布。
+
 ## 数据：示例数据与接真数据
 
 公开仓开箱是**示例数据**：成员、任务、消息都是占位的，
