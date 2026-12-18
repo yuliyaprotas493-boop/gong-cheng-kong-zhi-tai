@@ -112,7 +112,7 @@ function highlight(text: string, query: string): ReactNode {
   while (idx !== -1) {
     if (idx > from) out.push(text.slice(from, idx));
     out.push(
-      <mark key={key++} style={{ background: "#f3e5c3", color: "#4a3f2a", borderRadius: 3, padding: "0 1px" }}>
+      <mark key={key++} className="rs-mark" style={{ background: "#f3e5c3", color: "#4a3f2a", borderRadius: 3, padding: "0 1px" }}>
         {text.slice(idx, idx + needle.length)}
       </mark>,
     );
@@ -269,8 +269,8 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
     <div className="w-full min-w-0 overflow-hidden">
       {/* 顶部搜索框：有字才出「取消」 */}
       <div className="flex items-center gap-2">
-        <div className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3">
-          <span className="shrink-0 text-[var(--faint)]">
+        <div className="rs-box flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3">
+          <span className="rs-ico shrink-0 text-[var(--faint)]">
             <Glyph name="search" size={16} />
           </span>
           <input
@@ -283,6 +283,10 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
             aria-label="搜索记录"
             className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
           />
+          {query ? (
+            <button type="button" aria-label="清空关键词" onClick={() => setQuery("")}
+              className="rs-clear -mr-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[18px] leading-none text-[var(--faint)]">×</button>
+          ) : null}
         </div>
         {query || filter || tab !== "all" ? (
           <button type="button" onClick={resetAll} aria-label="清空搜索与筛选" className={cell + " shrink-0 text-[var(--dim)] active:bg-[var(--surface-alt)]"}>重置</button>
@@ -294,44 +298,44 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
         <section className="mt-2">
           <h2 className="text-[13px] font-semibold text-[var(--dim)]">搜索指定内容</h2>
           <div className="mt-2 grid grid-cols-3 gap-2">
-            <button type="button" onClick={() => setStage("people")}
-              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            <button type="button" onClick={() => setStage("people")} style={{ animationDelay: "0ms" }}
+              className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="users" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">群成员</span>
             </button>
-            <button type="button" onClick={() => setStage("date")}
-              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            <button type="button" onClick={() => setStage("date")} style={{ animationDelay: "45ms" }}
+              className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="calendar" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">日期</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "media" })}
-              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            <button type="button" onClick={() => pickFilter({ type: "media" })} style={{ animationDelay: "90ms" }}
+              className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="image" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">图片与视频</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "file" })}
-              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            <button type="button" onClick={() => pickFilter({ type: "file" })} style={{ animationDelay: "135ms" }}
+              className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="file" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">文件</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "link" })}
-              className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            <button type="button" onClick={() => pickFilter({ type: "link" })} style={{ animationDelay: "180ms" }}
+              className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="link" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">链接</span>
             </button>
-            {kinds.map((k) => (
-              <button key={k.name} type="button" onClick={() => pickFilter({ type: "record", name: k.name })}
-                className="flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
+            {kinds.map((k, ki) => (
+              <button key={k.name} type="button" onClick={() => pickFilter({ type: "record", name: k.name })} style={{ animationDelay: `${Math.min(5 + ki, 10) * 45}ms` }}
+                className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                   <Glyph name="kind" />
                 </span>
@@ -359,9 +363,9 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
             {people.length === 0 ? (
               <p className="py-6 text-center text-[13px] text-[var(--faint)]">没有可搜的成员</p>
             ) : (
-              people.map((p) => (
-                <button key={p.name} type="button" onClick={() => pickFilter({ type: "person", name: p.name })}
-                  className="flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
+              people.map((p, pi) => (
+                <button key={p.name} type="button" onClick={() => pickFilter({ type: "person", name: p.name })} style={{ animationDelay: `${Math.min(pi, 10) * 40}ms` }}
+                  className="rs-row flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--surface-alt)]">
                     {renderAvatar(p.name)}
                   </span>
@@ -386,9 +390,9 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
           </div>
           <div className="mt-1">
             <p className="mb-1 text-[12px] text-[var(--faint)]">日期档按今天及过去日期分组；晚于今天的日期不会计入这四档。</p>
-            {DATE_BUCKETS.map((b) => (
-              <button key={b.key} type="button" onClick={() => pickFilter({ type: "date", bucket: b.key })}
-                className="flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
+            {DATE_BUCKETS.map((b, bi) => (
+              <button key={b.key} type="button" onClick={() => pickFilter({ type: "date", bucket: b.key })} style={{ animationDelay: `${bi * 40}ms` }}
+                className="rs-row flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
                 <span className="min-w-0 flex-1 truncate text-[15px] text-[var(--text)]">{b.label}</span>
                 <span className="shrink-0 text-[12px] text-[var(--faint)]">{bucketCounts[b.key]} 条</span>
               </button>
@@ -401,11 +405,11 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
       {searching ? (
         <section className="mt-3">
           <div className="flex items-center gap-2">
-            <div className="-mx-3 flex min-w-0 flex-1 gap-2 overflow-x-auto px-3 pb-1">
+            <div className="rs-tabs -mx-3 flex min-w-0 flex-1 gap-2 overflow-x-auto px-3 pb-1">
               {tabs.map((t) => (
                 <button key={t.key} type="button" onClick={() => setTab(t.key)}
                   aria-pressed={tab === t.key}
-                  className={cell + " shrink-0 whitespace-nowrap " + (tab === t.key
+                  className={cell + " rs-tab shrink-0 whitespace-nowrap " + (tab === t.key
                     ? "bg-[var(--text)] text-[var(--surface)]"
                     : "bg-[var(--surface-alt)] text-[var(--dim)] active:opacity-70")}>
                   {t.label}
@@ -418,19 +422,19 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
               <button type="button" className="micro-filter-token" aria-label={`取消筛选：${filterLabel}`} onClick={() => setFilter(null)}><span>{filterLabel}</span><span aria-hidden="true">×</span></button>
             </div>
           ) : null}
-          <p role="status" className="micro-search-count">{results.length} 条结果</p>
+          <p key={results.length} role="status" className="micro-search-count rs-count">{results.length} 条结果</p>
           {results.length === 0 ? (
-            <p className="py-10 text-center text-[14px] text-[var(--faint)]">没找到，换个词试试</p>
+            <p className="rs-empty py-10 text-center text-[14px] text-[var(--faint)]">没找到，换个词试试</p>
           ) : (
             <div className="mt-1">
-              {results.map((it) => {
+              {results.map((it, ri) => {
                 const sender = displayName(it.from);
                 const recipient = it.to && it.to !== it.from ? displayName(it.to) : "";
                 const name = recipient ? `${sender} → ${recipient}` : sender;
                 const summary = truncate(cleanText(it.text ?? "") || kindLabel(it.kind));
                 return (
-                  <button key={it.id} type="button" onClick={() => onPick(it.id)}
-                    className="flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 py-2 text-left active:bg-[var(--surface-alt)]">
+                  <button key={it.id} type="button" onClick={() => onPick(it.id)} style={{ animationDelay: `${Math.min(ri, 10) * 40}ms` }}
+                    className="rs-row flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 py-2 text-left active:bg-[var(--surface-alt)]">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--surface-alt)]">
                       {renderAvatar(it.from)}
                     </span>

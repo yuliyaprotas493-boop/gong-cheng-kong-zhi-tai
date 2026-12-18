@@ -54,7 +54,7 @@ export function plainApproval(input: {
     return {
       title: `${who}想改一个文件`,
       what: "他要修改工作区里的文件(改哪、改什么在下面折叠区)。",
-      why: "改文件是落盘动作, 按制度要你或负责人点头。",
+      why: "改文件要你或负责人点头。",
       options: [
         { label: "准他改", effect: "文件立刻改, 活继续", action: "allow" },
         { label: "不准改", effect: "文件不动, 他另想办法", action: "deny" },

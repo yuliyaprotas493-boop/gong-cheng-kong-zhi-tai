@@ -235,3 +235,247 @@ button[aria-label*="技能 "][aria-pressed="true"]{box-shadow:0 2px 10px color-m
 .approve-raw[open] summary::after{transform:rotate(90deg)}
 .approve-raw[open]>div{animation:approve-rise 280ms var(--spring) both}
 @media(prefers-reduced-motion:reduce){.approve-card,.approve-raw[open]>div{animation:none}.approve-act,.approve-opt,.approve-chip,.approve-opt .approve-effect,.approve-consequence,.approve-expand,.approve-raw summary::after{transition:none}.approve-act:active:not(:disabled),.approve-opt:active,.approve-chip:active,.approve-opt:active .approve-effect{transform:none}}
+
+/* 设置页交互增补（2026-12-18 工部路2）：只增加，不改原有风格/色彩/格局。
+   分组卡错峰入场、行按压+箭头右移+图标微缩、搜索胶囊聚焦、空状态淡入；
+   开关（role=switch）背景/滑钮过渡+按压，复选框 accent 与按压。触控尺寸原样。 */
+@keyframes set-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.wx3-settings>.grp{animation:set-rise 340ms var(--spring) both}
+.wx3-settings>.grp:nth-child(2){animation-delay:45ms}
+.wx3-settings>.grp:nth-child(3){animation-delay:90ms}
+.wx3-settings>.grp:nth-child(4){animation-delay:135ms}
+.wx3-settings>.grp:nth-child(n+5){animation-delay:180ms}
+.wx3-settings .settings-row{transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.wx3-settings .settings-row:active:not(:disabled){transform:scale(.99)}
+.wx3-settings .settings-row .s-ico{transition:transform 140ms var(--spring)}
+.wx3-settings .settings-row:active:not(:disabled) .s-ico{transform:scale(.92)}
+.wx3-settings .settings-row>span:last-child{transition:transform 160ms var(--spring),color 140ms ease}
+.wx3-settings .settings-row:active:not(:disabled)>span:last-child{transform:translateX(3px)}
+.wx3-settings .wx-bottom-search{transition:box-shadow 180ms ease,border-color 180ms ease}
+.wx3-settings .wx-bottom-search:focus-within{box-shadow:0 4px 18px color-mix(in srgb,var(--accent) 18%,transparent)}
+.wx3-settings>p{animation:set-rise 300ms var(--spring) both}
+[role="switch"]{transition:background-color 220ms ease,transform 120ms var(--spring),opacity 140ms ease;-webkit-tap-highlight-color:transparent}
+[role="switch"]:active:not(:disabled){transform:scale(.94)}
+[role="switch"]>span{transition:transform 220ms var(--spring),background-color 220ms ease}
+[role="switch"][aria-checked="true"]>span{box-shadow:0 1px 4px color-mix(in srgb,var(--accent) 40%,transparent)}
+input[type="checkbox"]{accent-color:var(--accent);transition:transform 120ms var(--spring);-webkit-tap-highlight-color:transparent}
+input[type="checkbox"]:active{transform:scale(1.18)}
+@media(prefers-reduced-motion:reduce){.wx3-settings>.grp,.wx3-settings>p{animation:none}.wx3-settings .settings-row,.wx3-settings .settings-row .s-ico,.wx3-settings .settings-row>span:last-child,.wx3-settings .wx-bottom-search,[role="switch"],[role="switch"]>span,input[type="checkbox"]{transition:none}.wx3-settings .settings-row:active:not(:disabled),.wx3-settings .settings-row:active:not(:disabled) .s-ico,.wx3-settings .settings-row:active:not(:disabled)>span:last-child,[role="switch"]:active:not(:disabled),input[type="checkbox"]:active{transform:none}}
+
+/* 群聊页交互增补（2026-12-18 工部路1）：只增加，不改原有风格/色彩/格局。
+   成员头像触控（按压微缩+光圈、伪元素扩触控区不占布局、群头像/名字点开单聊）、
+   群成员行与群行按压反馈、消息长按蓄力浮起+菜单入场+反应/菜单行按压。 */
+.grp-avatar-btn{position:relative;-webkit-tap-highlight-color:transparent}
+.grp-avatar-btn::after{content:"";position:absolute;inset:-6px}
+.grp-avatar-btn .wx-avatar{transition:transform 140ms var(--spring),box-shadow 160ms ease}
+.grp-avatar-btn:active .wx-avatar{transform:scale(.9);box-shadow:0 0 0 3px var(--accent-soft)}
+.grp-name-btn{transition:opacity 120ms ease,color 120ms ease;-webkit-tap-highlight-color:transparent}
+.grp-name-btn:active{opacity:.55;color:var(--accent)}
+.compact-member-summary{transition:background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.compact-member-summary:active{background:var(--surface-alt)}
+.compact-member-summary .wx-avatar{transition:transform 140ms var(--spring)}
+.compact-member-summary:active .wx-avatar{transform:scale(.92)}
+.compact-member .compact-chevron{transition:transform 220ms var(--spring)}
+.group-row .group-face{transition:transform 140ms var(--spring)}
+.group-row:active .group-face{transform:scale(.93)}
+@keyframes grp-hold{0%{transform:scale(.985);box-shadow:0 1px 4px rgba(0,0,0,.08)}100%{transform:scale(.962);box-shadow:0 10px 28px -6px rgba(0,0,0,.28)}}
+.chat-bubble.grp-pressing{animation:grp-hold 450ms cubic-bezier(.22,1,.36,1) forwards}
+.chat-bubble.grp-menu-open{transform:scale(.985);box-shadow:0 10px 28px -6px rgba(0,0,0,.28)}
+@keyframes grp-menu-fade{from{opacity:0}to{opacity:1}}
+@keyframes grp-pop-in{from{opacity:0;transform:translateY(10px) scale(.96)}to{opacity:1;transform:none}}
+.wx-message-menu{animation:grp-menu-fade 160ms ease both}
+.wx5-message-pop{animation:grp-pop-in 240ms var(--spring) both;transform-origin:top center}
+.grp-react-btn{transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.grp-react-btn:active{transform:scale(1.22);background:var(--hover)}
+.grp-menu-row{transition:background-color 120ms ease,transform 120ms var(--spring);-webkit-tap-highlight-color:transparent}
+.grp-menu-row:active{background:var(--surface-alt);transform:scale(.985)}
+.grp-reaction-pin{transition:transform 120ms var(--spring);-webkit-tap-highlight-color:transparent}
+.grp-reaction-pin:active{transform:scale(1.18)}
+@media(prefers-reduced-motion:reduce){.chat-bubble.grp-pressing,.wx-message-menu,.wx5-message-pop{animation:none}.chat-bubble.grp-menu-open{transform:none}.grp-avatar-btn .wx-avatar,.grp-name-btn,.compact-member-summary,.compact-member-summary .wx-avatar,.compact-member .compact-chevron,.group-row .group-face,.grp-react-btn,.grp-menu-row,.grp-reaction-pin{transition:none}.grp-avatar-btn:active .wx-avatar,.compact-member-summary:active .wx-avatar,.group-row:active .group-face,.grp-react-btn:active,.grp-menu-row:active,.grp-reaction-pin:active{transform:none}}
+
+/* 文件浏览页交互增补（2026-12-18 工部路4）：只增加，不改原有风格/色彩/格局/底栏。
+   新增：本目录搜索胶囊+类型筛选片、文件行错峰入场+按压+箭头前移、
+   面包屑/返回触控放大、预览滑入+复制路径反馈、正文滚动惯性。触控≥48px。 */
+@keyframes file-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes file-preview-in{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
+@keyframes file-pop{0%{transform:scale(1.14)}100%{transform:scale(1)}}
+.file-tools{display:flex;align-items:center;gap:8px;min-height:52px;margin:0 14px 10px;padding:2px 6px 2px 14px;border:1px solid var(--border);border-radius:99px;background:var(--surface)}
+.file-tools-ico{display:grid;place-items:center;color:var(--dim);flex:none}
+.file-tools-input{flex:1;min-width:0;min-height:48px;background:transparent;border:0;outline:none;font-size:16px;color:var(--text)}
+.file-tools-input::placeholder{color:var(--faint)}
+.file-tools-clear{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:99px;color:var(--dim)}
+.file-tools-clear:active{background:var(--surface-alt)}
+.wx-main .file-tools input.file-tools-input{background:transparent!important;border-radius:0!important;box-shadow:none!important}
+.file-chips{display:flex;align-items:center;gap:8px;overflow-x:auto;margin:0 14px 6px;padding:2px;scrollbar-width:none}
+.file-chips::-webkit-scrollbar{display:none}
+.file-chip{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:48px;padding:8px 16px;border:1px solid var(--border);border-radius:99px;background:var(--surface);color:var(--dim);font-size:15px;font-weight:550;transition:transform 120ms var(--spring),background-color 120ms ease,color 120ms ease}
+.file-chip:active{transform:scale(.96)}
+.file-chip.on{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.file-chip-n{font-variant-numeric:tabular-nums;opacity:.72;font-size:13px}
+.file-result-count{flex:none;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+.file-empty{padding:36px 16px;text-align:center;color:var(--dim);font-size:15px}
+.file-empty-clear{margin-top:12px;min-height:48px;padding:10px 22px;border-radius:99px;background:var(--surface-alt);color:var(--accent);font-size:15px;font-weight:600;transition:transform 120ms var(--spring)}
+.file-empty-clear:active{transform:scale(.97)}
+.file-row-in{animation:file-rise 320ms var(--spring) both;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.file-row-in:active{transform:scale(.99);background:var(--surface-alt)}
+.file-row-in .file-tile{transition:transform 140ms var(--spring)}
+.file-row-in:active .file-tile{transform:scale(1.08)}
+.file-row-in .file-chev{transition:transform 160ms var(--spring)}
+.file-row-in:active .file-chev{transform:translateX(3px)}
+.wx3-file-list .wx3-crumbs button{min-height:48px;padding:6px 4px;border-radius:8px;transition:transform 120ms var(--spring),background-color 120ms ease}
+.wx3-file-list .wx3-crumbs button:active{transform:scale(.96);background:var(--surface-alt)}
+.wx3-file-list .wx3-back-row{min-height:48px;transition:transform 120ms var(--spring),background-color 120ms ease}
+.wx3-file-list .wx3-back-row:active{background:var(--surface-alt)}
+.file-preview-in{animation:file-preview-in 320ms var(--spring) both}
+.file-back{transition:background-color 120ms ease}
+.file-back:active{background:var(--surface-alt)}
+.file-copy-btn{transition:transform 120ms var(--spring),opacity 120ms ease}
+.file-copy-btn:active{transform:scale(.94);opacity:.7}
+.file-pre{touch-action:pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){.file-row-in,.file-preview-in{animation:none}.file-chip,.file-empty-clear,.file-row-in,.file-row-in .file-tile,.file-row-in .file-chev,.wx3-file-list .wx3-crumbs button,.wx3-file-list .wx3-back-row,.file-back,.file-copy-btn{transition:none}.file-chip:active,.file-empty-clear:active,.file-row-in:active,.file-row-in:active .file-tile,.file-row-in:active .file-chev,.wx3-file-list .wx3-crumbs button:active,.file-copy-btn:active{transform:none}.file-pre{scroll-behavior:auto}}
+
+/* 奖惩榜页交互增补（2026-12-18 工部路3）：只增加，不改原有风格/色彩/格局。
+   名次行错峰入场、前三名次弹跳、总分相对分数条生长、分数弹入、
+   明细四条生长、奖惩记录行错峰、行内按钮按压反馈。触控尺寸原样。 */
+@keyframes aw-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes aw-rank-pop{0%{opacity:0;transform:scale(.4)}60%{opacity:1;transform:scale(1.18)}100%{opacity:1;transform:scale(1)}}
+@keyframes aw-score-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes aw-score-in{0%{opacity:0;transform:translateY(4px) scale(.92)}100%{opacity:1;transform:none}}
+.aw-rank-row{position:relative;animation:aw-rise 380ms var(--spring) both}
+.aw-rank-row .aw-rank-no{display:inline-block}
+.aw-rank-row.top3 .aw-rank-no{animation:aw-rank-pop 460ms var(--spring) both}
+.aw-rank-row.top1 .aw-rank-no{animation:aw-rank-pop 560ms var(--spring) both}
+.aw-score-bar{position:absolute;left:12px;right:12px;bottom:2px;height:3px;border-radius:99px;background:var(--surface-alt);overflow:hidden;pointer-events:none}
+.aw-score-fill{display:block;height:100%;border-radius:99px;background:var(--accent);opacity:.55;transform-origin:left center;animation:aw-score-grow 750ms cubic-bezier(.22,1,.36,1) both;transition:width 600ms cubic-bezier(.22,1,.36,1)}
+.aw-rank-row.top3 .aw-score-fill{opacity:.9}
+.aw-rank-score{display:inline-block;animation:aw-score-in 420ms var(--spring) both}
+.aw-rank-row>button{transition:opacity 120ms ease,transform 120ms var(--spring);-webkit-tap-highlight-color:transparent}
+.aw-rank-row>button:active{opacity:.72;transform:scale(.99)}
+.aw-detail-fill{transform-origin:left center;animation:aw-score-grow 650ms cubic-bezier(.22,1,.36,1) both}
+.aw-record-row{animation:aw-rise 340ms var(--spring) both}
+@media(prefers-reduced-motion:reduce){.aw-rank-row,.aw-rank-row.top3 .aw-rank-no,.aw-rank-row.top1 .aw-rank-no,.aw-score-fill,.aw-rank-score,.aw-detail-fill,.aw-record-row{animation:none}.aw-score-fill,.aw-rank-row>button{transition:none}.aw-rank-row>button:active{transform:none}}
+
+/* 搜索页交互增补（2026-12-18 工部路5）：只增加，不改原有风格/色彩/格局。
+   搜索框聚焦描边+图标变色、清空×钮、分类格/成员/日期/结果行错峰入场+按压、
+   页签按压与选中柔影、结果计数弹跳、高亮词入场、空状态淡入。 */
+@keyframes rs-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes rs-pop{0%{transform:scale(1.14)}100%{transform:scale(1)}}
+@keyframes rs-mark-in{from{opacity:.25}to{opacity:1}}
+.rs-box{transition:border-color 160ms ease,box-shadow 160ms ease,background-color 160ms ease}
+.rs-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.rs-ico{transition:color 160ms ease,transform 160ms var(--spring)}
+.rs-box:focus-within .rs-ico{color:var(--accent);transform:scale(1.1)}
+.rs-clear{transition:transform 120ms var(--spring),background-color 140ms ease,color 140ms ease;-webkit-tap-highlight-color:transparent;animation:rs-pop 220ms var(--spring)}
+.rs-clear:active{transform:scale(.88);background:var(--surface);color:var(--dim)}
+.rs-cell{animation:rs-rise 340ms var(--spring) both;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.rs-cell:active{transform:scale(.95)}
+.rs-row{animation:rs-rise 320ms var(--spring) both;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.rs-row:active{transform:scale(.985)}
+.rs-tabs{scroll-behavior:smooth;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.rs-tabs::-webkit-scrollbar{display:none}
+.rs-tab{transition:transform 120ms var(--spring),background-color 160ms ease,color 160ms ease,box-shadow 160ms ease;-webkit-tap-highlight-color:transparent}
+.rs-tab:active{transform:scale(.94)}
+.rs-tab[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--text) 28%,transparent)}
+.rs-count{animation:rs-pop 260ms var(--spring);transform-origin:left center}
+.rs-empty{animation:rs-rise 300ms var(--spring) both}
+.rs-mark{animation:rs-mark-in 240ms ease both}
+@media(prefers-reduced-motion:reduce){.rs-cell,.rs-row,.rs-clear,.rs-count,.rs-empty,.rs-mark{animation:none}.rs-box,.rs-ico,.rs-clear,.rs-cell,.rs-row,.rs-tab{transition:none}.rs-cell:active,.rs-row:active,.rs-tab:active,.rs-clear:active,.rs-box:focus-within .rs-ico{transform:none}.rs-tabs{scroll-behavior:auto}}
+
+/* 上下文水位页交互增补（2026-12-18 工部路2）：只增加，不改原有风格/色彩/格局。
+   水位环入场弹入、过线呼吸光圈、详情按钮按压、策略/记录卡错峰入场、
+   策略开关与保存按压、阈值滑杆触控放大、记录行按压与选中柔影。 */
+@keyframes cw-ring-in{0%{opacity:0;transform:scale(.72)}60%{opacity:1;transform:scale(1.06)}100%{opacity:1;transform:scale(1)}}
+@keyframes cw-over-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--amber) 42%,transparent)}50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--amber) 0%,transparent)}}
+@keyframes cw-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.cw-ring{animation:cw-ring-in 480ms var(--spring) both}
+.cw-ring.cw-over{animation:cw-ring-in 480ms var(--spring) both,cw-over-pulse 1.8s ease-in-out 520ms infinite}
+.cw-detail-btn{transition:transform 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+.cw-detail-btn:active{transform:scale(.94);opacity:.7}
+.cw-policy{animation:cw-rise 360ms var(--spring) both}
+.cw-log{animation:cw-rise 360ms var(--spring) 70ms both}
+.cw-policy button{transition:transform 120ms var(--spring),opacity 120ms ease,background-color 160ms ease;-webkit-tap-highlight-color:transparent}
+.cw-policy button:active:not(:disabled){transform:scale(.95)}
+.cw-policy input[type="range"]{min-height:48px;touch-action:pan-y;cursor:pointer}
+.cw-policy input[type="range"]::-webkit-slider-thumb{width:26px;height:26px}
+.cw-log-row{min-height:48px;border-radius:10px;padding:2px 6px;margin:0 -6px;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.cw-log-row:active{transform:scale(.985);background:var(--surface-alt)}
+@media(prefers-reduced-motion:reduce){.cw-ring,.cw-ring.cw-over,.cw-policy,.cw-log{animation:none}.cw-detail-btn,.cw-policy button,.cw-log-row{transition:none}.cw-detail-btn:active,.cw-policy button:active:not(:disabled),.cw-log-row:active{transform:none}}
+
+/* 队列页交互增补（2026-12-18 工部路3）：只增加，不改原有风格/色彩/格局。
+   条目错峰入场+按压、状态徽标呼吸点（越异常跳越急）、投递进度段生长+
+   当前段流动、计数弹入、分道错峰、更多操作/操作按钮按压、页签内容淡入。 */
+@keyframes q-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes q-dot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
+@keyframes q-seg-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes q-flow-now{0%,100%{opacity:1}50%{opacity:.45}}
+@keyframes q-count-in{0%{opacity:0;transform:translateY(4px) scale(.94)}100%{opacity:1;transform:none}}
+.q-board{animation:q-rise 320ms var(--spring) both}
+.q-counts b{display:inline-block;animation:q-count-in 420ms var(--spring) both}
+.q-counts span:nth-child(2) b{animation-delay:50ms}.q-counts span:nth-child(3) b{animation-delay:100ms}
+.q-counts span:nth-child(4) b{animation-delay:150ms}.q-counts span:nth-child(5) b{animation-delay:200ms}
+.q-counts span:nth-child(6) b{animation-delay:250ms}
+.q-lane{animation:q-rise 340ms var(--spring) both}
+.q-row{animation:q-rise 330ms var(--spring) both;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.q-row:active{transform:scale(.99);background:var(--surface-alt)}
+.q-badge{display:inline-flex;align-items:center;gap:5px}
+.q-badge::before{content:"";width:6px;height:6px;border-radius:99px;background:currentColor;flex:none}
+.q-st-sending .q-badge::before,.q-st-queued .q-badge::before{animation:q-dot 1.6s ease-in-out infinite}
+.q-st-failed .q-badge::before,.q-st-dead .q-badge::before{animation:q-dot .9s ease-in-out infinite}
+.q-st-paused .q-badge::before{opacity:.5}
+.q-seg{transform-origin:left center;animation:q-seg-grow 520ms cubic-bezier(.22,1,.36,1) both}
+.q-stage-now .q-seg{animation:q-seg-grow 520ms cubic-bezier(.22,1,.36,1) both,q-flow-now 1.5s ease-in-out 560ms infinite}
+.q-st-failed .q-stage-now .q-seg,.q-st-dead .q-stage-now .q-seg{animation:q-seg-grow 520ms cubic-bezier(.22,1,.36,1) both,q-flow-now .9s ease-in-out 560ms infinite}
+.q-stage{transition:color 200ms ease}
+.q-more{transition:transform 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+.q-more:active{transform:scale(.94);opacity:.65}
+.q-op{transition:transform 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
+.q-op:active{transform:scale(.95);opacity:.75}
+.q-pane{animation:q-rise 260ms var(--spring) both}
+@media(prefers-reduced-motion:reduce){.q-board,.q-counts b,.q-lane,.q-row,.q-badge::before,.q-seg,.q-stage-now .q-seg,.q-pane{animation:none}.q-row,.q-stage,.q-more,.q-op{transition:none}.q-row:active,.q-more:active,.q-op:active{transform:none}}
+
+/* 例程页交互增补（2026-12-18 工部路6）：只增加，不改原有风格/色彩/格局。
+   例程行错峰入场、时间分布标记弹入+开着呼吸、状态徽标、按钮/节奏片按压反馈。触控原尺寸不动。 */
+@keyframes routine-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes routine-marker-in{from{opacity:0;transform:scaleY(.2)}to{opacity:1;transform:none}}
+@keyframes routine-breathe{0%,100%{opacity:1}50%{opacity:.45}}
+.routine-sec .routine-row{animation:routine-rise 360ms var(--spring) both}
+.routine-timeline{animation:routine-rise 360ms var(--spring) both}
+.routine-marker{transform-origin:center bottom;animation:routine-marker-in 480ms var(--spring) both}
+.routine-marker-on{animation:routine-marker-in 480ms var(--spring) both,routine-breathe 2.4s ease-in-out 600ms infinite}
+.routine-badge-on{box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent)}
+.routine-missed{animation:routine-breathe 1.4s ease-in-out infinite}
+.routine-btn,.routine-chip,.routine-new{transition:transform 120ms var(--spring),background-color 160ms ease,color 160ms ease,box-shadow 160ms ease,opacity 160ms ease;-webkit-tap-highlight-color:transparent}
+.routine-btn:active:not(:disabled),.routine-chip:active,.routine-new:active{transform:scale(.96)}
+.routine-chip[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
+.routine-switch[aria-checked="true"]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 40%,transparent)}
+@media(prefers-reduced-motion:reduce){.routine-sec .routine-row,.routine-timeline,.routine-marker,.routine-marker-on,.routine-missed{animation:none}.routine-btn,.routine-chip,.routine-new{transition:none}.routine-btn:active:not(:disabled),.routine-chip:active,.routine-new:active{transform:none}}
+
+/* 浏览器页交互增补（2026-12-18 工部路1）：只增加，不改原有风格/色彩/格局。
+   标签按压+选中柔影、地址栏聚焦描边、按钮按压、页面加载进度条、
+   iframe 入场淡入、提示入场、记录行错峰、回放区入场。触控尺寸原样。 */
+@keyframes bw-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes bw-frame-in{from{opacity:0;transform:scale(.99)}to{opacity:1;transform:none}}
+@keyframes bw-load-slide{0%{transform:translateX(-110%)}55%{transform:translateX(60%)}100%{transform:translateX(320%)}}
+.bw-panel{animation:bw-rise 340ms var(--spring) both}
+.bw-tab{transition:transform 120ms var(--spring),background-color 160ms ease,color 160ms ease,box-shadow 160ms ease;-webkit-tap-highlight-color:transparent}
+.bw-tab:active{transform:scale(.94)}
+.bw-tab[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--text) 28%,transparent)}
+.bw-tab-close{transition:transform 120ms var(--spring),background-color 140ms ease,color 140ms ease;-webkit-tap-highlight-color:transparent}
+.bw-tab-close:active{transform:scale(.88);color:var(--red)}
+.bw-addr{transition:box-shadow 160ms ease,background-color 160ms ease}
+.bw-addr:focus{box-shadow:0 0 0 3px var(--accent-soft)}
+.bw-open,.bw-btn{transition:transform 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.bw-open:active{transform:scale(.95);opacity:.85}
+.bw-btn:active{transform:scale(.95)}
+.bw-btn[aria-busy="true"]{opacity:.6}
+.bw-select{transition:box-shadow 160ms ease}
+.bw-select:focus{box-shadow:0 0 0 3px var(--accent-soft);outline:none}
+.bw-notice{animation:bw-rise 260ms var(--spring) both}
+.bw-loadbar{height:3px;margin-top:12px;border-radius:99px;background:var(--surface-alt);overflow:hidden}
+.bw-loadbar span{display:block;width:32%;height:100%;border-radius:99px;background:var(--accent);animation:bw-load-slide 1.1s ease-in-out infinite}
+.bw-frame{animation:bw-frame-in 380ms var(--spring) both}
+.bw-op-row{animation:bw-rise 300ms var(--spring) both}
+.bw-op-row:nth-child(2){animation-delay:40ms}.bw-op-row:nth-child(3){animation-delay:80ms}
+.bw-op-row:nth-child(4){animation-delay:120ms}.bw-op-row:nth-child(5){animation-delay:160ms}
+.bw-replay{animation:bw-rise 360ms var(--spring) both}
+@media(prefers-reduced-motion:reduce){.bw-panel,.bw-notice,.bw-frame,.bw-op-row,.bw-replay,.bw-loadbar span{animation:none}.bw-tab,.bw-tab-close,.bw-addr,.bw-open,.bw-btn,.bw-select{transition:none}.bw-tab:active,.bw-tab-close:active,.bw-open:active,.bw-btn:active{transform:none}}

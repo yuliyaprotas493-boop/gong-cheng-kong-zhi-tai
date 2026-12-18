@@ -1,4 +1,4 @@
-import {useState,useEffect,useRef} from "react"
+import {useState,useEffect,useRef,type KeyboardEvent} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
@@ -50,7 +50,7 @@ const intakeFileAccept="text/*,"+intakeFileExtensions.map(ext=>"."+ext).join(","
 const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
-const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
+const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待确认",unchecked:"待确认",quota_low:"额度偏低",read_failed:"读取失败"}
 function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
   if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
   return <section><h3>{plan.title}</h3>{plan.source&&<p>{plan.source}</p>}{plan.steps.map((s,i)=><p key={i}>{i+1}. {s.label} · {s.dependencies} 项依赖<br/>{s.text}</p>)}
@@ -125,6 +125,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [handoffSeat,setHandoffSeat]=useState<Record<string,string>>({})
   const [handoffEvidence,setHandoffEvidence]=useState<Record<string,string>>({})
   const [worktrees,setWorktrees]=useState<Record<string,Worktree>>({})
+  const [stepFilter,setStepFilter]=useState<"all"|"attention"|"pending"|"accepted">("all")
+  const [openSteps,setOpenSteps]=useState<Record<string,boolean>>({})
+  const [dragSlot,setDragSlot]=useState("")
+  const terminalRef=useRef<HTMLPreElement>(null)
   const key=useRef("")
   const pending=useRef(false)
   const packet=useRef("")
@@ -140,7 +144,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
       }
-      throw Error(response.status===409?"未确认操作。请刷新核对最新状态、权限和服务登记。":"控制服务未接入，请核对访问入口。")
+      throw Error(response.status===409?"未确认，请刷新重试。":"未连接。")
     }
     return response.json()
   }
@@ -152,7 +156,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -191,7 +195,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       }catch(e){
         setReviewArtifact(undefined)
         try{await refresh("进度")}catch{/* Preserve the refresh button if the current detail cannot reload. */}
-        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。")throw Error("待审步骤或授权可能已变化；当前输出已作废，进度已刷新，请重新查看。")
+        if(e instanceof Error&&e.message==="未确认，请刷新重试。")throw Error("待审步骤或授权可能已变化；当前输出已作废，进度已刷新，请重新查看。")
         throw e
       }
     })
@@ -203,18 +207,18 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     if(!reviewer||!artifact.reviewers.some(seat=>seat.id===reviewer)){fail("请选择可用的独立审查席位。");return}
     if(!evidence.trim()||new TextEncoder().encode(evidence).length>16384){fail("审查依据不能为空，且不得超过 16 KiB UTF-8。");return}
     const verdict=decision==="approve"?"通过":"拒绝"
-    if(!window.confirm(`确认记录「${verdict}」？这会写入人工审查回执；不会派发、推进或启动后续工作。`))return
+    if(!window.confirm(`确认记录「${verdict}」？`))return
     run(async()=>{
       try{
         const result=await api("review_step",{step:step.key,revision:artifact.revision,digest:artifact.digest,reviewer,decision,evidence})
         if(result.state!=="review_recorded"&&result.state!=="review_rejected")throw Error("审查结果待核对，请刷新当前进度。")
         setReviewArtifact(undefined)
         await refresh("进度")
-        say(decision==="approve"?"已记录人工通过回执，当前进度已刷新。":"已记录人工拒绝回执，当前进度已刷新。")
+        say(decision==="approve"?"已记录通过。":"已记录拒绝。")
       }catch(e){
         setReviewArtifact(undefined)
         try{await refresh("进度")}catch{/* Preserve a manual refresh path if the detail cannot reload. */}
-        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。"){fail("待审输出版本或授权可能已变化；当前输出已作废，请刷新进度后重新查看。");return}
+        if(e instanceof Error&&e.message==="未确认，请刷新重试。"){fail("待审输出版本或授权可能已变化；当前输出已作废，请刷新进度后重新查看。");return}
         throw e
       }
     })
@@ -228,7 +232,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         const result=await api("request_repair",{step:step.key,revision:step.manualRepairRevision,digest:receipt.outputDigest})
         if(result.state!=="queued")throw Error("返工请求状态待核对，请刷新当前进度。")
         await refresh("进度")
-        say("返工已重新排队，原拒绝输出与审查依据已保留；模型不会自动调用。需要时请单独选择“推进一轮”。")
+        say("返工已重新排队。")
       }catch(e){
         try{await refresh("进度")}catch{/* Preserve the original request error; manual refresh remains available. */}
         throw e
@@ -248,7 +252,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         say(`已提交「${step.label}」的负责人转交，状态已刷新。`)
       }catch(e){
         try{await refresh("进度")}catch{/* Preserve a manual refresh path if current detail cannot reload. */}
-        if(e instanceof Error&&e.message==="未确认操作。请刷新核对最新状态、权限和服务登记。"){fail("步骤状态或授权可能已变化；未自动重试。已尝试刷新，请核对最新进度后再决定是否操作。");return}
+        if(e instanceof Error&&e.message==="未确认，请刷新重试。"){fail("步骤状态或授权可能已变化；未自动重试。已尝试刷新，请核对最新进度后再决定是否操作。");return}
         throw e
       }
     })
@@ -383,6 +387,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     return ()=>clearInterval(timer)
   },[following,id])
   useEffect(()=>{
+    if(following&&screen)terminalRef.current?.scrollTo({top:terminalRef.current.scrollHeight})
+  },[following,screen])
+  useEffect(()=>{
     if(view!=="新目标"||!index)return
     let active=true
     intakeInboxActive.current=true
@@ -483,7 +490,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     else setMemoryEditors(current=>{const next={...current};delete next[seat];return next})
     const latest:Index=await api("list")
     setIndex(latest)
-    say((isSoul?"SOUL.md":"MEMORY.md")+" 已保存，快照选项已刷新。快照不会自动选择；如需本次使用，请手动选择。")
+    say((isSoul?"SOUL.md":"MEMORY.md")+" 已保存。")
   }
   function addIntakeFile(slot:string,selected:FileList|null){
     if(!selected?.length)return
@@ -520,7 +527,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",headers:{Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("图片上传失败；未发送计划请求，请重试。")
     const data=await response.json(),attachment=data?.attachment
-    if(!attachment||!/^[0-9a-f]{32}$/.test(attachment.id)||attachment.mimeType!==file.type||attachment.bytes!==file.size)throw Error("图片上传回执无效；未发送计划请求，请重试。")
+    if(!attachment||!/^[0-9a-f]{32}$/.test(attachment.id)||attachment.mimeType!==file.type||attachment.bytes!==file.size)throw Error("图片上传失败，请重试。")
     return attachment.id
   }
   function configure(action:string,args:Record<string,unknown>,message:string){
@@ -556,37 +563,55 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const url=URL.createObjectURL(blob)
     const a=document.createElement("a");a.href=url;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
   }
+  const attentionStates=["review_required","review_rejected","reconciliation_required","approval_or_ancestor","goal_dependency_unverified","goal_expired","goal_dispatch_limit","failed"]
+  const stepGroup=(state:string)=>state==="accepted"?"accepted":attentionStates.includes(state)?"attention":"pending"
+  function navKeys(e:KeyboardEvent<HTMLElement>){
+    if(!["ArrowRight","ArrowDown","ArrowLeft","ArrowUp","Home","End"].includes(e.key))return
+    const buttons=[...e.currentTarget.querySelectorAll("button")]
+    const current=buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if(current<0)return
+    e.preventDefault()
+    const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:(current+(e.key==="ArrowRight"||e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length
+    buttons[next]?.focus()
+  }
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
   const intake=index?.intake
   const visibleIntakeItems=filterIntakeItems(intakeInbox?.items||[],intakeFilter)
-  return <div className="goal-controls">
-    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  return <div className="goal-controls" aria-busy={busy}>
+    {error&&<p role="alert" className="gc-banner"><span>{error}</span><button type="button" aria-label="关闭错误提示" onClick={()=>fail("")}>关闭</button></p>}
+    {notice&&<p role="status" className="gc-banner"><span>{notice}</span><button type="button" aria-label="关闭提示" onClick={()=>say("")}>关闭</button></p>}
+    {busy&&<p role="status" className="gc-busy">正在处理…</p>}
     {!index?<section><h3>连接工作主机</h3>
-      <p>连接后可查看真实目标、处理审批、核对交付和接续终端。</p>
+      <p>连接后可查看目标、处理审批和接续终端。</p>
       {localHost?<form onSubmit={e=>{e.preventDefault();key.current=String(new FormData(e.currentTarget).get("key")).trim();run(()=>load())}}>
-        <label>主机控制密钥<input type="password" required name="key" autoComplete="off" placeholder="仅在本页使用"/></label>
-        <button className="primary" disabled={busy}>连接主机</button>
-      </form>:<p>当前为静态入口。请通过主机本地服务或 SSH 转发打开控制台。</p>}
-      <details><summary>怎样连接？</summary><p>由宿主开启控制服务，使用该服务的本机地址打开页面。手机可通过可信 SSH 隧道访问。关闭此页后需重新连接。</p><code>python3 backend/orca/goal_web.py CONFIG</code></details>
+        <label>主机控制密钥<input type="password" required name="key" autoComplete="off" autoCapitalize="none" autoCorrect="off" enterKeyHint="go" placeholder="仅在本页使用"/></label>
+        <button className="primary" disabled={busy}>{busy?"正在连接…":"连接主机"}</button>
+      </form>:<p>未连接。</p>}
+      
     </section>:<fieldset disabled={busy}>
       <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button onClick={()=>run(()=>load())}>刷新</button><button onClick={()=>{clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""}}>断开</button></div>
-      <nav>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} aria-pressed={view===t} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
+      <nav aria-label="目标指挥台视图" onKeyDown={navKeys}>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} type="button" aria-current={view===t?"page":undefined} className={view===t?"primary":undefined} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
       {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
       {view==="进度"&&d&&<>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
-          <progress value={accepted} max={d.steps.length||1}/><p>已审 {accepted}/{d.steps.length} 步 · 派发 {d.status.dispatchCount}/{d.maxDispatches} 次</p>
+          <progress aria-label="已审步骤进度" value={accepted} max={d.steps.length||1}/><p>已审 {accepted}/{d.steps.length} 步（{d.steps.length?Math.round(accepted/d.steps.length*100):0}%） · 派发 {d.status.dispatchCount}/{d.maxDispatches} 次</p>
           <p>截止 {new Date(d.expiresAt*1000).toLocaleString("zh-CN",{hour12:false})} · 并发 {d.lanes}</p>
           <details><summary>执行边界与验收要求</summary><p>{d.bounds}</p><p>{d.acceptance}</p><p>{d.autoReview?"自动独审":"人工独审"} · 最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription?"允许已授权订阅":"仅免费线路"}</p></details>
           {["ready","waiting","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button className="primary" onClick={()=>{
             if(confirm("按当前授权推进一轮，包括就绪的派发、独审或交付。"+(d.subscription?"可能使用订阅额度。":"仅使用免费线路。")))run(async()=>{
               const r=await api("advance",{revision:d.status.revision,plan:d.planRevision})
               await refresh()
-              say(!r.states.length?"当前没有可推进的步骤。":r.states.includes("requires_recheck")?"部分步骤需要核对，请查看回执。":r.states.includes("resource_waiting")?"正在等待可用线路。":"已处理 "+r.states.length+" 项动作，请核对最新进度。")
+              say(!r.states.length?"当前没有可推进的步骤。":r.states.includes("requires_recheck")?"部分步骤需要核对。":r.states.includes("resource_waiting")?"正在等待可用线路。":"已处理 "+r.states.length+" 项动作，请核对最新进度。")
             })
           }}>推进一轮</button>}
           {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
         </section>
-        <section><h3>部门分工</h3>{d.steps.map((s,i)=><details key={s.key}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
+        <section><div className="gc-row"><h3>部门分工</h3><button type="button" onClick={()=>setOpenSteps(Object.fromEntries(d.steps.map(step=>[step.key,true])))}>全部展开</button><button type="button" onClick={()=>setOpenSteps({})}>全部收起</button></div>
+          <div className="gc-filter" role="group" aria-label="按状态筛选步骤">
+            {([["all","全部"],["attention","需关注"],["pending","待推进"],["accepted","已接受"]] as const).map(([filter,label])=><button key={filter} type="button" aria-pressed={stepFilter===filter} onClick={()=>setStepFilter(filter)}>{label} {filter==="all"?d.steps.length:d.steps.filter(step=>stepGroup(step.state)===filter).length}</button>)}
+          </div>
+          {stepFilter!=="all"&&!d.steps.some(step=>stepGroup(step.state)===stepFilter)&&<p role="status">当前筛选下没有步骤。<button type="button" onClick={()=>setStepFilter("all")}>查看全部步骤</button></p>}
+          {d.steps.map((s,i)=>stepFilter==="all"||stepGroup(s.state)===stepFilter?<details key={s.key} open={!!openSteps[s.key]} onToggle={e=>{const open=e.currentTarget.open;setOpenSteps(current=>current[s.key]===open?current:{...current,[s.key]:open})}}><summary>{i+1}. {s.label} · {stepLabel[s.state]||"待核对"}</summary><p>{s.text}</p><p>{s.deps.length?"依赖步骤 "+s.deps.join("、"):"可独立开始"} · 返工 {s.repairs} 次 {s.delivery?" · 补丁已登记":""}{s.review?" · 有独审记录":""}</p>
           {s.manualRepairPending&&<p role="status">返工已排队，但不会派发；需由负责人点击“推进一轮”后才会启动。</p>}
           {s.handoffEligible===true&&<section className="gc-manual-review" aria-label={`步骤负责人转交：${s.label}`}>
             <h4>转交负责人</h4><p>仅更改此步骤的负责人，不会推进步骤或派发工作。</p>
@@ -600,10 +625,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             </>}
           </section>}
           {s.reviewPending&&<section className="gc-manual-review" aria-label={`待独立审查：${s.label}`}>
-            <h4>待人工独立审查</h4><p>仅在你请求时读取绑定当前版本的待审输出；记录回执不会派发或推进后续工作。</p>
+            <h4>待人工独立审查</h4><p></p>
             <button type="button" onClick={()=>reviewArtifactFor(s)}>查看待审输出</button>
           {reviewArtifact?.goalId===id&&reviewArtifact.step===s.key&&reviewArtifact.revision===s.reviewRevision&&reviewArtifact.digest===s.reviewDigest&&<>
-              <p>以下为当前绑定版本的完整输出，按纯文本显示。</p><pre>{reviewArtifact.output}</pre>
+              <p></p><pre>{reviewArtifact.output}</pre>
               {!reviewArtifact.reviewers.length?<p role="status">当前没有可用的独立审查席位，请稍后刷新进度再查看。</p>:<>
                 <label>独立审查席位<select aria-label="选择独立审查席位" value={reviewerChoice[s.key]||""} onChange={e=>setReviewerChoice(current=>({...current,[s.key]:e.target.value}))}>
                   {reviewArtifact.reviewers.map(seat=><option key={seat.id} value={seat.id}>{seat.label}</option>)}
@@ -615,7 +640,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               </>}
             </>}
           </section>}
-          {s.reviewReceipt&&<div className="gc-review-receipt" aria-label="独立审查回执">
+          {s.reviewReceipt&&<div className="gc-review-receipt" aria-label="独立审查">
             <p><strong>独立审查：{s.reviewReceipt.decision==="conditional"?"待满足条件":s.reviewReceipt.approved?"已通过":"未通过"}</strong> · {s.reviewReceipt.decision==="conditional"?"有条件结论":s.reviewReceipt.decision==="reject"?"拒绝":"通过"}</p>
             <p>审查者：{seatName(s.reviewReceipt.reviewer)} · {s.reviewReceipt.method==="model"?"模型审查":"操作员审查"}</p>
             <p><strong>审查依据</strong></p><p className="gc-review-text">{s.reviewReceipt.evidence||"（未提供文字依据）"}</p>
@@ -625,16 +650,16 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             {s.reviewReceipt.conditionsTruncated&&<p role="status">显示的条件列表已截断，可能还有未显示要求。</p>}
           </div>}
           {s.reviewReceipt?.method==="operator"&&s.reviewReceipt.decision==="reject"&&s.manualRepairEligible===true&&s.manualRepairRevision!=null&&<button type="button" onClick={()=>requestManualRepair(s)}>请求返工并重新排队</button>}
-        </details>)}</section>
+        </details>:null)}</section>
         <section><details><summary>配对手机与通知</summary>
-          <p>仅提交设备公钥。普通设备可查询、暂停和恢复。用户设备还可审批、查看成果、操作共享程序和验收。</p>
+          <p></p>
           <form onChange={()=>setEntry("")} onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);run(async()=>setEntry((await api("pair",{publicKey:form.get("pub"),owner:form.has("owner")})).entry))}}>
             <textarea required name="pub" placeholder="ssh-ed25519 开头的设备公钥"/>
             <label><input type="checkbox" name="owner"/>这是我本人的设备</label><button>生成配对配置</button>
           </form>
-          {entry&&<><p>尚未安装。请在可信主机核对后添加到专用账户。</p><pre>{entry}</pre></>}
-          <p>连接后可用手机提醒客户端接收待办和状态变化，客户端需保持运行。</p>
-          <code>python3 mobile_notify.py PROFILE</code>
+          {entry&&<><p>尚未安装。</p><pre>{entry}</pre></>}
+          <p></p>
+          
         </details></section>
         {!d.engineering&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={reason} onChange={e=>write(e.target.value)}/>
           <button onClick={()=>run(async()=>setPlan(await api("revision")))}>查看已有提案</button>
@@ -648,8 +673,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {item.type==="approval"?<>
             <button className="primary" onClick={()=>act("approve "+d.inbox.token+" "+item.id,"同意「"+item.title+"」列出的全部事项？")}>全部同意</button>
             <button onClick={()=>act("reject "+d.inbox.token+" "+item.id,"拒绝本次申请的全部事项？")}>拒绝</button>
-            <button onClick={()=>say("已保留待办，尚未授权。请先与负责人沟通。")}>暂缓决定</button>
-          </>:<form onSubmit={e=>{e.preventDefault();const answer=String(new FormData(e.currentTarget).get("answer")).trim();if(answer)act("answer "+d.inbox.token+" "+item.id+" "+answer,"将这条回复写入目标账本？")}}>
+            <button onClick={()=>say("已保留待办。")}>暂缓决定</button>
+          </>:<form onSubmit={e=>{e.preventDefault();const answer=String(new FormData(e.currentTarget).get("answer")).trim();if(answer)act("answer "+d.inbox.token+" "+item.id+" "+answer,"提交这条回复？")}}>
             <textarea name="answer" required maxLength={2048} placeholder="填写回复"/><button className="primary">提交回复</button></form>}
         </article>)}</section>}
       {view==="成果"&&d&&result&&<>
@@ -678,12 +703,12 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                     {deliveryId? <>
                       <button type="button" onClick={()=>run(async()=>{const r=await command("diff "+deliveryId);setDiffs(current=>({...current,[deliveryId]:r.diff}))})}>查看此交付补丁差异</button>
                       {diffs[deliveryId]&&<pre>{diffs[deliveryId]}</pre>}
-                      <button type="button" disabled={delivery.state!=="delivery_recorded"} onClick={()=>run(async()=>{const r=await api("bundle",{delivery:deliveryId});setCommits(current=>({...current,[deliveryId]:r.commit}));say("已在席位工作区生成 Git 包，提交 "+r.commit+"。只应用已审补丁，不代表项目测试或发布。")})}>为此交付生成本地提交包</button>
-                      {commits[deliveryId]&&<p>本地提交：<code>{commits[deliveryId]}</code> · <span>只应用已审补丁，不代表项目测试或发布。</span></p>}
-                      {commits[deliveryId]&&d.repository&&<button type="button" onClick={()=>{if(confirm("将已审补丁提交 "+commits[deliveryId]+" 推送至已有仓库范围 "+d.repository+" 并创建草稿 PR？不会自动发布。"))run(async()=>{const r=await api("draft",{delivery:deliveryId,repository:d.repository,commit:commits[deliveryId]});setDraftUrls(current=>({...current,[deliveryId]:r.url}));say("草稿 PR 已创建并核对；未发布。")})}}>确认创建此交付草稿 PR</button>}
+                      <button type="button" disabled={delivery.state!=="delivery_recorded"} onClick={()=>run(async()=>{const r=await api("bundle",{delivery:deliveryId});setCommits(current=>({...current,[deliveryId]:r.commit}));say("已在席位工作区生成 Git 包，提交 "+r.commit+"。")})}>为此交付生成本地提交包</button>
+                      {commits[deliveryId]&&<p>本地提交：<code>{commits[deliveryId]}</code> · <span></span></p>}
+                      {commits[deliveryId]&&d.repository&&<button type="button" onClick={()=>{if(confirm("将已审补丁提交 "+commits[deliveryId]+" 推送至已有仓库范围 "+d.repository+" 并创建草稿 PR？不会自动发布。"))run(async()=>{const r=await api("draft",{delivery:deliveryId,repository:d.repository,commit:commits[deliveryId]});setDraftUrls(current=>({...current,[deliveryId]:r.url}));say("草稿 PR 已创建。")})}}>确认创建此交付草稿 PR</button>}
                       {draftUrls[deliveryId]&&<p>草稿 PR：<a href={draftUrls[deliveryId]} target="_blank" rel="noopener noreferrer">{draftUrls[deliveryId]}</a></p>}
                       <section aria-label={`隔离工作树：${delivery.step}`}>
-                        <h4>此交付隔离 Git 工作树</h4><p>只应用已审补丁；不代表项目测试通过，也不会自动发布。</p>
+                        <h4>此交付隔离 Git 工作树</h4><p></p>
                         {worktree?.exists?<><p role="status">{worktree.state||"工作树状态待核对"}</p><p>分支 <code>{worktree.branch}</code></p><p>路径 <code>{worktree.path}</code></p>
                           {worktree.candidateIntact||worktree.canRemove?<button type="button" onClick={()=>worktreeAction(deliveryId,"remove")}>{worktree.candidateIntact?"安全回收工作树":"完成安全回收"}</button>:<p>状态不完整或检测到额外内容；为保留数据，已禁用回收。</p>}
                         </>:<><p>此交付尚无隔离工作树。</p><button type="button" className="primary" disabled={delivery.state!=="delivery_recorded"} onClick={()=>worktreeAction(deliveryId,"create")}>为此交付创建工作树</button></>}
@@ -716,54 +741,56 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           </article>}</section>
       </>}
       {view==="终端"&&<section><h3>共享程序</h3>
-        {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre className="gc-terminal">{screen.text||"等待程序输出"}</pre>
+        {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre ref={terminalRef} className="gc-terminal" tabIndex={0} aria-label="共享程序输出">{screen.text||"等待程序输出"}</pre>
           <button aria-pressed={following} onClick={()=>follow(!following)}>{following?"停止跟踪":"跟踪输出"}</button>
+          <button type="button" onClick={()=>{const el=terminalRef.current;if(el)el.scrollTo({top:el.scrollHeight,behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})}}>回到最新输出</button>
+          <button type="button" onClick={()=>{if(!navigator.clipboard){fail("当前浏览器不支持复制，请长按输出手动复制。");return}navigator.clipboard.writeText(screen.text).then(()=>say("终端输出已复制。"),()=>fail("复制失败，请长按输出手动复制。"))}}>复制输出</button>
           {screen.actions.map(name=><button key={name} onClick={()=>{follow(false);if(confirm("向共享程序发送「"+name+"」？"))run(async()=>{await command("terminal-send "+screen.token+" "+name);display(await command("terminal"));say("输入已写入，请核对程序输出。")})}}>{name}</button>)}
-        </>:<p>请先在电脑端为此目标启动共享程序，再点刷新。只能执行宿主预设的操作。</p>}</section>}
+        </>:<p>请先在电脑端启动共享程序，再点刷新。</p>}</section>}
       {view==="资源"&&pool&&<>
         {pool.supervisor&&<section><h3>Muse 空间巡检</h3>
           <p>{patrolLabels[pool.supervisor.state]||"待核对"} · 已复核 {pool.supervisor.done} / {pool.supervisor.total} 项</p>
           {pool.supervisor.checkedAt&&<p>最近检查 {new Date(pool.supervisor.checkedAt*1000).toLocaleString()}</p>}
           {pool.supervisor.missing.length>0&&<p>缺少线路的岗位：{pool.supervisor.missing.map(s=>seatName(s)).join("、")}</p>}
         </section>}
-        <section><h3>关键岗位职责回执</h3><p>分别查看太子、尚书和门下实际完成过的职责。缺少回执不代表有人值守，近期成功也不保证当前在线。</p>
+        <section><h3>关键岗位</h3>
           {(pool.duties||[]).map(row=><article key={row.seat}><b>{seatName(row.seat)}</b> · {row.configured?"已配置线路":"未绑定线路"}
-            {row.duties.map(d=><p key={d.action}>{({communicate:"沟通",triage:"分拣",dispatch:"派发",patrol:"巡检",review:"审查",reject:"封驳"} as Record<string,string>)[d.action]} · {d.state==="recent_receipt"?"近期有成功回执 · "+d.platform+" / "+d.model:"未核验"}</p>)}</article>)}
+            {row.duties.map(d=><p key={d.action}>{({communicate:"沟通",triage:"分拣",dispatch:"派发",patrol:"巡检",review:"审查",reject:"封驳"} as Record<string,string>)[d.action]} · {d.state==="recent_receipt"?"近期完成 · "+d.platform+" / "+d.model:"未确认"}</p>)}</article>)}
         </section>
-        <section><h3>职能保底</h3><p>{pool.coverage.filter(r=>r.recent.length).length} / {pool.coverage.length} 个职能近 15 分钟有成功回执</p>
+        <section><h3>职能保底</h3><p>{pool.coverage.filter(r=>r.recent.length).length} / {pool.coverage.length} 个职能近 15 分钟有完成记录</p>
           <p>来源 {pool.sourceCount} 个 · 冷却池 {pool.coolingPoolCount}/{pool.poolCount} · 临时并发上限 {pool.agentPool.maxConcurrent}</p>
           <details><summary>临时执行池 · {pool.agentPool.routes.length} 条线路</summary>
             <label>并发上限（0 至 50）<input type="number" min={0} max={50} value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
             <button disabled={!capacity||!Number.isInteger(+capacity)||+capacity<0||+capacity>50||+capacity===pool.agentPool.maxConcurrent} onClick={()=>configure("capacity",{limit:+capacity},"新的并发上限为 "+capacity+"。不会中断已经发出的调用，确认保存？")}>保存上限</button>
           </details>
-          {pool.coverage.map(c=><details key={c.department}><summary>{c.department} · {c.recent.length?c.recent.length+" 席近期成功":c.configured.length?"已配置，待核验":"缺少可用绑定"}</summary>
+          {pool.coverage.map(c=><details key={c.department}><summary>{c.department} · {c.recent.length?c.recent.length+" 席近期成功":c.configured.length?"已配置，待确认":"缺少可用绑定"}</summary>
             {pool.seats.filter(s=>s.role===c.department).map(s=><article key={s.id}><b>{seatName(s.id)}</b><p>{s.workspace?"工作目录已建立":"工作目录待初始化"} · 线路 {s.routes.length} 条</p>
               <details><summary>公开评测与参考价格</summary>
-                <p>依据 LiveBench 岗位相关任务分数与本席位近期调用回执排序。缺少精确模型或回执的线路保留在后面。OpenRouter 报价仅为参考，不作为实际成本排序。</p>
+                <p>按评测分数和近期记录排序。</p>
                 <button onClick={()=>run(async()=>{const r=await api("route_refresh_evidence");setRouteProposal(undefined);say("公开数据已更新，评测版本 "+r.benchmarkRelease)})}>更新公开评测与报价</button>
                 <label>岗位最低能力分数（0–100）<input type="number" min={0} max={100} value={routeMinimum} onChange={e=>{setRouteMinimum(e.target.value);setRouteProposal(undefined)}}/></label>
                 <button disabled={!routeMinimum||!Number.isInteger(+routeMinimum)||+routeMinimum<0||+routeMinimum>100} onClick={()=>run(async()=>setRouteProposal(await api("route_recommend",{seat:s.id,minimum:+routeMinimum})))}>计算候选顺序</button>
-                {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.quality===null?"未找到精确评测":"LiveBench "+c.quality+" 分"} · {c.recent?"近期有调用回执":"近期未验证"} · {c.price?"OpenRouter 参考每百万输入 $"+c.price.inputUSD+" / 输出 $"+c.price.outputUSD:"实际价格待核实"}{c.provenance&&<p>评测类别 {c.provenance.category} · 版本 {c.provenance.release} · <a href={c.provenance.benchmark} target="_blank" rel="noreferrer">查看来源</a>{c.provenance.priceSource&&<> · <a href={c.provenance.priceSource} target="_blank" rel="noreferrer">查看报价</a></>}</p>}</li>)}</ol>
+                {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.quality===null?"未找到精确评测":"LiveBench "+c.quality+" 分"} · {c.recent?"近期有记录":"暂无记录"} · {c.price?"OpenRouter 参考每百万输入 $"+c.price.inputUSD+" / 输出 $"+c.price.outputUSD:"暂无价格"}{c.provenance&&<p>评测类别 {c.provenance.category} · 版本 {c.provenance.release} · <a href={c.provenance.benchmark} target="_blank" rel="noreferrer">查看来源</a>{c.provenance.priceSource&&<> · <a href={c.provenance.priceSource} target="_blank" rel="noreferrer">查看报价</a></>}</p>}</li>)}</ol>
                   <button disabled={!routeProposal.candidates.some(c=>c.eligible)} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision,evidenceRevision:routeProposal.evidenceRevision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
               </details>
               {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
-              {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路已返回文本，可在回执中核对。此测试不代表完整能力评测。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
-        </section><p>近期成功不保证持续在线。固定席位负责交付，临时执行者不计入保底。</p></>}
+              {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路可用。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
+        </section></>}
       {view==="新目标"&&<>
         <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
           <div className="gc-row"><h3 id="gc-intake-inbox-title">外部工单收件箱 · {intakeInbox?.items.length??"读取中"}</h3>
             <button type="button" onClick={()=>void refreshIntakeInbox()} disabled={intakeInboxLoading} aria-label="刷新外部工单收件箱">{intakeInboxLoading?"正在刷新…":"刷新"}</button></div>
-          <p>汇总本机 GitHub Issue、Issue 状态变更、Check Run、PR 反馈和 Linear 接收队列；只显示有限摘要，来源链接须通过固定 HTTPS 主机与路径校验，不返回 webhook 正文或签名。GitHub/Linear 状态仅表示收到并验签的事件，不轮询外部状态，也不保证是当前状态；关联提案仅为只读查看，不代表外部状态同步，也不会自动更改本机目标阶段。队列处理只生成待审提案，不自动启用或派工；已手动启用且授权匹配的本机目标可显示阶段并跳转查看。</p>
+          <p>外部工单汇总。</p>
           {intakeInboxError&&<p role="alert">{intakeInboxError}</p>}
           {!intakeInboxError&&intakeInboxLoading&&!intakeInbox&&<p role="status">正在读取外部工单…</p>}
-          {intakeInbox?.enabled===false&&<p>本机尚未启用外部工单队列。</p>}
-          {intakeInbox?.enabled===true&&intakeInbox.items.length===0&&<p>当前没有可安全摘要化的外部队列记录。</p>}
+          {intakeInbox?.enabled===false&&<p>未启用。</p>}
+          {intakeInbox?.enabled===true&&intakeInbox.items.length===0&&<p>暂无记录。</p>}
           {intakeInbox?.enabled===true&&intakeInbox.items.length>0&&<>
             <div role="group" aria-label="外部工单收件箱筛选">
-              {([ ["all","全部"],["github","GitHub 工单"],["linear","Linear 工单"],["other","其他事件"] ] as [IntakeFilter,string][]).map(([filter,label])=><button key={filter} type="button" aria-pressed={intakeFilter===filter} onClick={()=>setIntakeFilter(filter)}>{label}</button>)}
+              {([ ["all","全部"],["github","GitHub 工单"],["linear","Linear 工单"],["other","其他事件"] ] as [IntakeFilter,string][]).map(([filter,label])=><button key={filter} type="button" aria-pressed={intakeFilter===filter} onClick={()=>setIntakeFilter(filter)}>{label} {filterIntakeItems(intakeInbox.items,filter).length}</button>)}
             </div>
-            <p role="status">显示 {visibleIntakeItems.length} / {intakeInbox.items.length} 条已返回记录。筛选仅作用于当前返回的收件项，不会请求更早事件。</p>
-            {visibleIntakeItems.length===0?<p role="status">当前筛选类别没有收件项；可切换筛选查看已返回记录。</p>:<ol aria-label="最近外部工单">
+            <p role="status">显示 {visibleIntakeItems.length} / {intakeInbox.items.length} 条。</p>
+            {visibleIntakeItems.length===0?<p role="status">此分类暂无记录。</p>:<ol aria-label="最近外部工单">
             {visibleIntakeItems.map(item=>{
               const date=item.receivedAt===null?undefined:new Date(item.receivedAt*1000)
               const timestamp=date&&Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{hour12:false}):"时间未知"
@@ -783,11 +810,11 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 {item.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[item.ticketStatus]||"未知"}</p>}
                 {item.kind==="linear_issue_status"&&item.workflowStatus&&<p>Linear 工作流状态：{item.workflowStatus}</p>}
                 {ticketKind&&<>
-                  <button type="button" aria-expanded={Boolean(history)} disabled={ticketHistoryLoading[item.id]} onClick={()=>history?setTicketHistories(current=>{const next={...current};delete next[item.id];return next}):void loadTicketHistory(item)}>{ticketHistoryLoading[item.id]?"正在读取本机回执…":history?"收起本机回执时间线":"查看本机回执时间线"}</button>
+                  <button type="button" aria-expanded={Boolean(history)} disabled={ticketHistoryLoading[item.id]} onClick={()=>history?setTicketHistories(current=>{const next={...current};delete next[item.id];return next}):void loadTicketHistory(item)}>{ticketHistoryLoading[item.id]?"正在读取…":history?"收起记录":"查看记录"}</button>
                   {ticketHistoryErrors[item.id]&&<p role="alert">{ticketHistoryErrors[item.id]}</p>}
-                  {history&&<section aria-label="本机工单回执时间线">
-                    <p>本机已接收的有限回执记录；不查询或同步外部工单的当前状态。</p>
-                    {!history.events.length&&<p>没有可显示的本机回执。</p>}
+                  {history&&<section aria-label="工单记录">
+                    
+                    {!history.events.length&&<p>暂无记录。</p>}
                     <ol>{history.events.map((event,i)=>{
                       const received=event.receivedAt===null?undefined:new Date(event.receivedAt*1000)
                       const when=received&&Number.isFinite(received.getTime())?received.toLocaleString("zh-CN",{hour12:false}):"时间未知"
@@ -801,20 +828,20 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                         {event.url&&<p><a href={event.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}
                       </li>
                     })}</ol>
-                    {history.events.length>=history.limit&&<p role="note">仅显示最近 {history.limit} 条本机回执。</p>}
+                    {history.events.length>=history.limit&&<p role="note">仅显示最近 {history.limit} 条。</p>}
                   </section>}
                 </>}
-                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看同一 GitHub Issue 最近已处理的创建或内容更新提案（如仍在记录窗口内；只读关联，不同步外部状态或自动更改本机阶段）":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看同一 Linear Issue 的关联提案（仅供人工审核；状态回执不会同步或自动变更）":"查看关联提案"}</a></p>}
-                {linkedGoal&&<p>本机目标阶段：{phaseLabel[linkedGoal.phase]} · <button type="button" onClick={()=>change("进度",linkedGoal.id)}>查看目标进度</button></p>}
+                {linkedProposal&&<p><a href={`#proposal-${linkedProposal}`} onClick={()=>document.getElementById(`proposal-${linkedProposal}`)?.setAttribute("open","")}>{item.source==="github"&&item.kind==="issue_status"&&item.relatedProposalRequest?"查看关联提案":item.source==="linear"&&item.kind==="linear_issue_status"&&item.relatedProposalRequest?"查看关联提案":"查看关联提案"}</a></p>}
+                {linkedGoal&&<p>目标阶段：{phaseLabel[linkedGoal.phase]} · <button type="button" onClick={()=>change("进度",linkedGoal.id)}>查看目标进度</button></p>}
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}
           </ol>}
           </>}
-          {intakeInbox?.enabled===true&&intakeInbox.items.length>=intakeInbox.limit&&<p role="note">仅显示最近 {intakeInbox.limit} 条；可查看下方各队列的完整状态计数。</p>}
+          {intakeInbox?.enabled===true&&intakeInbox.items.length>=intakeInbox.limit&&<p role="note">仅显示最近 {intakeInbox.limit} 条。</p>}
         </section>
         <section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">
           <div className="gc-row"><h3 id="gc-issue-queue-title">GitHub Issue 队列</h3><button type="button" onClick={()=>void refreshIssueQueue()} disabled={issueQueueLoading} aria-label="刷新 GitHub Issue 队列状态">{issueQueueLoading?"正在刷新…":"刷新"}</button></div>
-          <p>队列接收新建 Issue；普通 Issue 评论仅在策略显式启用并配置数字用户 ID allowlist 后接收，不接收 PR 评论。评论正文作为不可信候选输入，只生成待人工审核提案，不自动登记或派工。</p>
+          <p></p>
           {issueQueueError&&<p role="alert">{issueQueueError}</p>}
           {!issueQueueError&&issueQueueLoading&&!issueQueue&&<p role="status">正在读取队列状态…</p>}
           {issueQueue?.enabled===false&&<p>本机 Issue 队列未启用。</p>}
@@ -898,13 +925,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         </section>
         <section aria-labelledby="gc-schedules-title">
           <div className="gc-row"><h3 id="gc-schedules-title">Orca 周期任务</h3><button type="button" onClick={()=>void refreshSchedules()}>刷新周期任务</button></div>
-          <p>每个时槽只创建待审规划提案，不自动登记/派工；worker 不在线时不会执行，错过的时槽不补跑。暂停只阻止未来未认领时槽，不会取消进行中的任务；恢复沿用原时间表，暂停期间错过的时槽不补跑。停止会阻止未认领的未来槽位，但不会撤回当前已认领规划或既有提案。</p>
+          <p>到点生成待审提案。</p>
           {scheduleError&&<p role="alert">{scheduleError}</p>}
           {scheduleList?.enabled===false&&<p>周期任务入口未启用；已有任务仍会显示，创建不可用。</p>}
           {!scheduleList&&<p role="status">正在读取周期任务…</p>}
           {scheduleList?.schedules.map(task=><article key={task.id}>
             <strong>{task.prompt}</strong><p>状态：{task.state} · {task.enabled?"活跃":task.state==="paused"?"已暂停":"已停止"}{task.inProgress?" · 正在规划":""}</p>
-            <p>仓库规划范围：{task.repository||"未指定"}（规划输入不会自动连接仓库）</p>
+            <p>仓库：{task.repository||"未指定"}</p>
             {task.repository&&<>
               <button type="button" onClick={()=>showOrCreateScheduleWorkspace(task)}>查看/创建本机仓库工作区</button>
             {scheduleWorkspaces[task.id]&&<section role="status" aria-label="本机仓库工作区状态">
@@ -934,17 +961,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           <h4>创建周期任务</h4>
           <label>固定 prompt<textarea aria-label="固定 prompt" value={schedulePrompt} onChange={e=>setSchedulePrompt(e.target.value)} required rows={3}/></label>
           <label>目标仓库规划范围（可选，OWNER/REPO）<input aria-label="目标仓库规划范围" type="text" value={scheduleRepository} onChange={e=>setScheduleRepository(e.target.value)} placeholder="例如 owner/repo" pattern="[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*"/></label>
-          <p>用于限定候选规划范围；只有在计划行单独点击“查看/创建本机仓库工作区”时，且本机配置了该仓库来源，才会创建本地副本。周期任务仍只生成待人工审阅的规划提案，不自动登记或派工。留空表示未指定仓库。</p>
+          <p>可选。留空表示未指定仓库。</p>
           <label>未来起始时间<input aria-label="起始时间" type="datetime-local" value={scheduleStart} onChange={e=>setScheduleStart(e.target.value)} required/></label>
           <label>固定间隔（秒，60–2,592,000）<input aria-label="间隔秒数" type="number" min={60} max={2592000} step={1} value={scheduleInterval} onChange={e=>setScheduleInterval(e.target.value)} required/></label>
           <label>有限次数（1–100）<input aria-label="执行次数" type="number" min={1} max={100} step={1} value={scheduleCount} onChange={e=>setScheduleCount(e.target.value)} required/></label>
           <button type="button" className="primary" disabled={!scheduleList?.enabled||!schedulePrompt.trim()} onClick={()=>void createSchedule()}>确认创建周期任务</button>
         </section>
         <h3>交给 Muse 规划</h3>
-        {!intake?<p>宿主未设置新目标入口。请在启动控制服务时指定手机派活策略。</p>:<>
+        {!intake?<p>未设置新目标入口。</p>:<>
           <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
           <details><summary>席位记忆与 SOUL.md · MEMORY 已选 {Object.keys(memorySelection).length}，SOUL 已选 {Object.keys(soulSelection).length}</summary>
-            <p>仅显示当前频道的已保存记忆。选中后才会作为本次目标上下文；不选则不注入。</p>
+            <p>选中后用于本次目标。</p>
             {!intake.memoryChoices.length&&<p>此频道暂无可选记忆。完成目标最终验收后，可在成果中保存步骤为席位记忆。</p>}
             {Array.from(new Set([...(intake.memorySeats||[]),...intake.memoryChoices.map(memory=>memory.seat),...(intake.soulChoices||[]).map(choice=>choice.seat)])).map(seat=>{
               const choices=intake.memoryChoices.filter(memory=>memory.seat===seat)
@@ -952,14 +979,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               return <details key={seat}><summary>{seatName(seat)} · MEMORY {memorySelection[seat]?"已选择":"未选择"} · SOUL {soulSelection[seat]?"已选择":"未选择"}</summary>
                 <section className="gc-memory-editor" aria-label={seatName(seat)+"当前记忆编辑器"}>
                   <h4>编辑当前席位记忆</h4>
-                  <p>读取当前 MEMORY.md 后可编辑并保存。保存只生成可选快照，不会自动选择或注入到新目标。</p>
+                  <p>编辑后保存。</p>
                     {!memoryEditors[seat]?.loaded
                     ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>读取当前记忆</button>
                     :<>
                       <textarea aria-label={seatName(seat)+"记忆内容"} rows={8} value={memoryEditors[seat].content} onChange={e=>setMemoryEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
                       <p>{memoryBytes.toLocaleString("zh-CN")} / 65,536 字节{memoryBytes>65536?"，超过上限，无法保存。":""}</p>
                       <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>重新加载当前记忆</button>
-                      <button type="button" disabled={busy||memoryBytes>65536} onClick={()=>run(()=>saveSeatMemory(seat))}>保存记忆快照</button>
+                      <button type="button" disabled={busy||memoryBytes>65536} onClick={()=>run(()=>saveSeatMemory(seat))}>保存记忆</button>
                     </>}
                 </section>
                 <label className="gc-memory-choice"><input type="radio" name={"memory-"+seat} checked={!memorySelection[seat]} onChange={()=>chooseMemory(seat,"")}/><span>本次不复用</span></label>
@@ -969,14 +996,14 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 </label>)}
                 <section className="gc-memory-editor gc-soul-editor" aria-label={seatName(seat)+"当前 SOUL.md 编辑器"}>
                   <h4>编辑用户管理的席位 SOUL.md</h4>
-                  <p>这是你管理的普通席位文本，不是授权或系统身份配置。只有明确选择 SOUL 快照才会注入；不选择时不注入，选择仅限本次目标。</p>
+                  <p>选中后用于本次目标。</p>
                   {!soulEditors[seat]?.loaded
                     ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>读取当前 SOUL.md</button>
                     :<>
                       <textarea aria-label={seatName(seat)+" SOUL.md 内容"} rows={8} value={soulEditors[seat].content} onChange={e=>setSoulEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
                       <p>{new TextEncoder().encode(soulEditors[seat].content).byteLength.toLocaleString("zh-CN")} / 65,536 字节{new TextEncoder().encode(soulEditors[seat].content).byteLength>65536?"，超过上限，无法保存。":""}</p>
                       <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>重新加载当前 SOUL.md</button>
-                      <button type="button" disabled={busy||new TextEncoder().encode(soulEditors[seat].content).byteLength>65536} onClick={()=>run(()=>saveSeatMemory(seat,"SOUL.md"))}>保存 SOUL.md 快照</button>
+                      <button type="button" disabled={busy||new TextEncoder().encode(soulEditors[seat].content).byteLength>65536} onClick={()=>run(()=>saveSeatMemory(seat,"SOUL.md"))}>保存 SOUL.md</button>
                     </>}
                 </section>
                 <label className="gc-memory-choice"><input type="radio" name={"soul-"+seat} checked={!soulSelection[seat]} onChange={()=>chooseSoul(seat,"")}/><span>本次不注入 SOUL.md</span></label>
@@ -986,24 +1013,24 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 </label>)}
               </details>
             })}
-            {intake.memoriesTruncated&&<p role="status">记忆快照列表已截断，只能选择当前列出的候选快照；未显示的快照不能选择。</p>}
-            {intake.soulsTruncated&&<p role="status">SOUL 快照列表已截断，只能选择当前列出的内容；请核对后再选择。</p>}
+            {intake.memoriesTruncated&&<p role="status">列表已截断。</p>}
+            {intake.soulsTruncated&&<p role="status">列表已截断。</p>}
           </details>
           {intake.imagesEnabled===true&&<section aria-label="目标图片输入">
             <label><input type="checkbox" checked={imageOptIn} onChange={e=>{setImageOptIn(e.target.checked);setPlan(undefined);imageIds.current=[];packet.current="";if(!e.target.checked)setImageFiles([])}}/>明确选择将图片用于本目标后续步骤</label>
-            <p>这些图片不会发送给 Muse 规划模型，但会在之后派发时提供给本目标的每个步骤，并由当时获授权且支持图像的 provider 接收；无合适图像线路时任务等待，不自动扩大授权。</p>
+            <p>图片用于本目标各步骤。</p>
             {imageOptIn&&<><label>选择 PNG/JPEG 图片（最多 4 张）<input type="file" accept={goalImageAccept} multiple onChange={e=>{try{addGoalImages(e.currentTarget.files)}catch(error){fail(error instanceof Error?error.message:"图片无效。")}e.currentTarget.value=""}}/></label>
               <p>单张不超过 4 MiB，合计不超过 8 MiB。</p><ul>{imageFiles.map((file,i)=><li key={i}>{file.name} · {file.size} 字节 <button type="button" onClick={()=>removeGoalImage(i)}>移除图片</button></li>)}</ul></>}
           </section>}
           <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
-          {intake.slots?.map(slot=><div key={slot} className="gc-file-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addIntakeFile(slot,e.dataTransfer.files)}}>
+          {intake.slots?.map(slot=><div key={slot} className={"gc-file-drop"+(dragSlot===slot?" gc-drag-over":"")} onDragOver={e=>{e.preventDefault();setDragSlot(slot)}} onDragLeave={()=>setDragSlot("")} onDrop={e=>{e.preventDefault();setDragSlot("");addIntakeFile(slot,e.dataTransfer.files)}}>
             <label>{slot}<input type="file" accept={intakeFileAccept} onChange={e=>addIntakeFile(slot,e.currentTarget.files)}/></label>
             <p>拖放或选择 UTF-8 文本/代码文件 · 单个文件不超过 64 KiB</p>
-            {uploads[slot]&&<small>{uploads[slot].name} · {uploads[slot].size} 字节</small>}
+            {uploads[slot]&&<small role="status">已选择 {uploads[slot].name} · {uploads[slot].size} 字节</small>}
           </div>)}
           <button className="primary" disabled={!original.trim()} onClick={()=>{
             if(imageFiles.length&&!imageOptIn){fail("请先明确选择图片用途。");return}
-            if(imageFiles.length&&!window.confirm("确认上传所选图片并用于本目标之后派发？图片不会发送给 Muse 规划模型，但后续会提供给本目标每个步骤的获授权且支持图像的 provider；无合适图像线路时任务等待，不自动扩大授权。"))return
+            if(imageFiles.length&&!window.confirm("确认上传所选图片？"))return
             run(async()=>{
             const texts:Record<string,string>={}
             for(const slot of intake.slots||[]){
@@ -1022,10 +1049,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             setPlan(await api("plan",{text:packet.current,memories:memorySelection,souls:soulSelection}))
           })}}>生成计划提案</button>
           {plan&&<Proposal plan={plan} apply={()=>{
-            if(imageIds.current.length&&!window.confirm("确认并启用？后续每个步骤派发时，图片都会提供给当时获授权且支持图像的 provider；没有合适图像线路时任务等待，不会自动扩大授权。"))return
+            if(imageIds.current.length&&!window.confirm("确认并启用？"))return
             run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}}/>}
         </>}</section></>}
     </fieldset>}
-    {busy&&<p role="status">正在核对主机回执…</p>}
   </div>
 }

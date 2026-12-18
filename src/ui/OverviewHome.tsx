@@ -8,7 +8,7 @@ export type OverviewProject = { name: string; done: number; total: number; pct: 
 export type OverviewParallel = { title: string; owner: string; note: string; pct: number; barLabel: string; onOpen: () => void };
 export type OverviewHomeProps = {
   running: number; waiting: number; done: number; total: number;
-  updatedLabel: string; // 如「最新情况 · 2分钟前更新」或示例明标
+  updatedLabel: string; // 如「最新情况 · 2分钟前更新」或未连接说明
   projects: OverviewProject[]; // 当前项目，最多显2条
   needCount: number;
   needTitle: string; // 第一件需要她处理的事标题，无则空串

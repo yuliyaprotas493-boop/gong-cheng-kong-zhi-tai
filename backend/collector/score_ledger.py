@@ -245,7 +245,7 @@ def build_ledger(receipts_dir: Path, root: Path, tasks=None, task_ledger_why="")
     rec = reconcile(entries, tasks)
     rec["taskLedgerWhy"] = task_ledger_why
     return {
-        "schema": SCHEMA, "generatedAt": now_iso(), "demo": False,
+        "schema": SCHEMA, "generatedAt": now_iso(),
         "source": str(receipts_dir),
         "rules": RULES,
         "counts": {"entries": len(entries), "skipped": len(skipped),
