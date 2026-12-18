@@ -100,3 +100,57 @@ img,svg,video,canvas{max-width:100%}
    用更高特异性只恢复新增控件的48px触控与透明底，页签式外观保留。 */
 .wx-main .dyn-chips>button.dyn-chip,.wx-main .more-recent-chips>button.more-chip{min-height:48px!important}
 .wx-main .more-tools input.more-search-input{background:transparent!important;border-radius:0!important;box-shadow:none!important}
+
+/* 队员档案页交互增补（2026-12-18 工部路3）：只增加，不改原UI/色彩/格局。
+   档案卡展开入场、功能行与快捷链接触控反馈、能力名片（技能点选）按压与选中弹跳。 */
+@keyframes profile-card-in{from{opacity:0;transform:translateY(10px) scale(.995)}to{opacity:1;transform:none}}
+.wx-profile>section{animation:profile-card-in 320ms var(--spring) both}
+.wx-profile>section:nth-child(2){animation-delay:60ms}
+.wx-profile .wx-profile-link{transition:background-color 120ms ease,transform 120ms var(--spring)}
+.wx-profile .wx-profile-link:active{transform:scale(.985)}
+.wx-profile .wx-profile-link:after{transition:transform 160ms var(--spring)}
+.wx-profile .wx-profile-link:active:after{transform:translateX(3px)}
+.wx-profile>section>button[aria-haspopup="dialog"]{transition:background-color 120ms ease}
+.wx-profile>section>button[aria-haspopup="dialog"]:active{background:var(--surface-alt)}
+.wx-profile>section>button[aria-haspopup="dialog"]>span:last-child{transition:transform 160ms var(--spring)}
+.wx-profile>section>button[aria-haspopup="dialog"]:active>span:last-child{transform:translateX(3px)}
+button[aria-label*="技能 "]{transition:transform 140ms var(--spring),background-color 140ms ease,color 140ms ease}
+button[aria-label*="技能 "]:active{transform:scale(.94)}
+button[aria-label*="技能 "][aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
+@media(prefers-reduced-motion:reduce){.wx-profile>section{animation:none}.wx-profile .wx-profile-link,.wx-profile .wx-profile-link:after,.wx-profile>section>button[aria-haspopup="dialog"]>span:last-child,button[aria-label*="技能 "]{transition:none}.wx-profile .wx-profile-link:active,.wx-profile .wx-profile-link:active:after,.wx-profile>section>button[aria-haspopup="dialog"]:active>span:last-child,button[aria-label*="技能 "]:active{transform:none}}
+
+/* 费用额度页交互增补（2026-12-18 工部路1）：只增加，不改原有风格/色彩/格局。
+   额度条入场生长动画；通道台账行触控展开（详情折叠、箭头旋转）。触控≥48px。 */
+@keyframes quotaBarGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.quota-bar-track{display:block;height:6px;margin-top:8px;border-radius:99px;background:var(--surface-alt);overflow:hidden}
+.quota-bar-fill{display:block;height:100%;border-radius:99px;transform-origin:left center;animation:quotaBarGrow 800ms cubic-bezier(.22,1,.36,1) both;transition:width 600ms cubic-bezier(.22,1,.36,1)}
+.ledger-row-head{display:block;width:100%;min-height:48px;padding:8px 0;text-align:left;transition:transform 120ms var(--spring)}
+.ledger-row-head:active{transform:scale(.99)}
+.ledger-chev{margin-left:auto;padding-left:8px;color:var(--faint);font-size:18px;line-height:1;transition:transform 240ms var(--spring)}
+.ledger-chev.open{transform:rotate(90deg)}
+.ledger-detail{display:grid;grid-template-rows:0fr;transition:grid-template-rows 280ms cubic-bezier(.22,1,.36,1)}
+.ledger-detail.open{grid-template-rows:1fr}
+.ledger-detail-inner{overflow:hidden;min-height:0}
+.ledger-detail.open .ledger-detail-inner{padding-bottom:10px}
+@media(prefers-reduced-motion:reduce){.quota-bar-fill{animation:none;transition:none}.ledger-row-head,.ledger-chev,.ledger-detail{transition:none}.ledger-row-head:active{transform:none}}
+
+/* 三省六部页交互增补（2026-12-18 工部路2）：只增加，不改原有风格/色彩/格局。
+   流转阶段卡入场错峰+按压、箭头流动提示方向、计数变化弹跳、
+   任务行入场、席位行触控反馈、刷新中脉冲。 */
+@keyframes ss-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes ss-nudge{from{transform:translateX(0);opacity:.45}to{transform:translateX(3px);opacity:1}}
+@keyframes ss-pop{0%{transform:scale(1.25)}100%{transform:scale(1)}}
+@keyframes ss-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.ss-stage{animation:ss-rise 360ms var(--spring) both;transition:transform 120ms var(--spring),background-color 160ms ease,color 160ms ease,box-shadow 160ms ease}
+.ss-stage:active{transform:scale(.96)}
+.ss-stage-on{box-shadow:0 0 0 2px var(--accent-soft)}
+.ss-arrow{display:inline-block;animation:ss-nudge 700ms ease-in-out infinite alternate}
+.ss-count{display:inline-block;animation:ss-pop 260ms var(--spring)}
+.ss-task-row{animation:ss-rise 320ms var(--spring) both;border-radius:10px;transition:background-color 120ms ease}
+.ss-task-row:active{background:var(--surface-alt)}
+.ss-seat-row{animation:ss-rise 320ms var(--spring) both;border-radius:10px;transition:transform 120ms var(--spring),background-color 120ms ease;-webkit-tap-highlight-color:transparent}
+.ss-seat-row:active{transform:scale(.99);background:var(--surface-alt)}
+.ss-refresh{transition:transform 120ms var(--spring)}
+.ss-refresh:active{transform:scale(.92)}
+.ss-refreshing{animation:ss-pulse 900ms ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.ss-stage,.ss-arrow,.ss-count,.ss-task-row,.ss-seat-row,.ss-refreshing{animation:none}.ss-stage,.ss-seat-row,.ss-refresh{transition:none}.ss-stage:active,.ss-seat-row:active,.ss-refresh:active{transform:none}}

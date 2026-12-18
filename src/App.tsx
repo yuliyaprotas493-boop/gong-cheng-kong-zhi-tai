@@ -8942,7 +8942,7 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
         <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">三省六部</p>
         {data.demo && <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--red)]">示例</span>}
         <button type="button" onClick={onRefresh} disabled={refreshing}
-          className="shrink-0 text-[13px] font-medium text-[var(--dim)]">{refreshing ? "刷新中" : "刷新"}</button>
+          className={`ss-refresh shrink-0 text-[13px] font-medium text-[var(--dim)]${refreshing?" ss-refreshing":""}`}>{refreshing ? "刷新中" : "刷新"}</button>
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
         太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
@@ -8951,11 +8951,11 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
       {!data.demo&&resources.state==="configured"&&<p className="wx3-meta">已绑定 {resources.boundSeatCount} 席 · 来源 {resources.sourceCount} 个 · 冷却池 {resources.coolingPoolCount} 个 · 临时并发上限 {resources.agentLimit}</p>}
       {data.readError && <details className="wx4-disclosure"><summary>快照读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
       <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
-      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
+      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" className={`ss-stage${stage===st.key?" ss-stage-on":""}`} aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,animationDelay:`${i*60}ms`,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b key={st.count} className="ss-count" style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" className="ss-arrow" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1,animationDelay:`${i*180}ms`}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
       {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无任务。</p>}
-      {data.tasks.filter(t=>!stage||t.stage===stage).map((t) => (
-        <div key={t.id} className="mt-2 text-[14px] leading-6">
+      {data.tasks.filter(t=>!stage||t.stage===stage).map((t,ti) => (
+        <div key={t.id} className="ss-task-row mt-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(ti,8)*45}ms`}}>
           <span className="font-medium text-[var(--text)]">{t.title}</span>
           <span className="text-[var(--dim)]"> · {SS_STAGE[t.stage] ?? t.stage} · {t.dept} · {t.who}</span>
         </div>))}
@@ -8969,15 +8969,15 @@ function SanshengPanel({ data, onRefresh, refreshing }: {
         : data.patrol.map((n, i) => (
             <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
 </>}{tab==="roles"&&<div>      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
-      {data.roles.map((r) => (
-        <div key={r.role} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
+      {data.roles.map((r,ri) => (
+        <div key={r.role} className="ss-seat-row mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(ri,8)*45}ms`}}>
           <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{r.role}</span>
           <span className="min-w-[52%] flex-1 text-[var(--dim)]">{r.duty}</span>
           <span className="w-full pl-14 text-[var(--dim)]">{r.who}</span>
         </div>))}
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">六部专长</p>
-      {data.departments.map((d) => (
-        <div key={d.dept} className="mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6">
+      {data.departments.map((d,di) => (
+        <div key={d.dept} className="ss-seat-row mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(di,8)*45}ms`}}>
           <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{d.dept}</span>
           <span className="min-w-[52%] flex-1 text-[var(--dim)]">{d.duty}</span>
           <span className="w-full pl-14 text-[var(--dim)]">{d.who}</span>
@@ -11728,7 +11728,7 @@ function PlatformsPanel({ bots, snap }: { bots: Bot[]; snap: Snapshot }) {
                 <span aria-hidden="true" className={`chevron shrink-0 text-[var(--faint)] ${isOpen ? "open" : ""}`}>›</span>
               </button>
               {isOpen && (
-                <HomeSubpage title={p.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-2"><p className="text-base font-semibold">{p.name} · {state}</p><ApprovedTabs label="平台详情分类" value={detailTab} onChange={setDetailTab} items={[{id:"model",label:"平台"},{id:"quota",label:"额度"},{id:"people",label:"成员"}]}/>{detailTab==="model"&&<>{rest&&<p>{rest}</p>}<DetailLine label="模型" value={p.model}/><DetailLine label="思考" value={p.effort}/></>}{detailTab==="quota"&&<>{remain!==null&&<div style={{height:12,background:"var(--surface-alt)",borderRadius:6,overflow:"hidden"}}><div style={{height:"100%",width:`${Math.max(0,Math.min(100,remain))}%`,background:"var(--accent)"}}/></div>}<DetailLine label="额度" value={quotaText}/>{pending&&<p className="wx3-meta">{pending.note}</p>}</>}{detailTab==="people"&&<>{users.length?users.map(b=><DetailLine key={b.name} label={displayName(b.name)} value={b.running?"运行中":"未运行"}/>):<DetailLine label="登记用途" value={p.who}/>}</>}</section></HomeSubpage>
+                <HomeSubpage title={p.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-2"><p className="text-base font-semibold">{p.name} · {state}</p><ApprovedTabs label="平台详情分类" value={detailTab} onChange={setDetailTab} items={[{id:"model",label:"平台"},{id:"quota",label:"额度"},{id:"people",label:"成员"}]}/>{detailTab==="model"&&<>{rest&&<p>{rest}</p>}<DetailLine label="模型" value={p.model}/><DetailLine label="思考" value={p.effort}/></>}{detailTab==="quota"&&<>{remain!==null&&<div style={{height:12,background:"var(--surface-alt)",borderRadius:6,overflow:"hidden"}}><div className="quota-bar-fill" style={{height:"100%",width:`${Math.max(0,Math.min(100,remain))}%`,background:"var(--accent)"}}/></div>}<DetailLine label="额度" value={quotaText}/>{pending&&<p className="wx3-meta">{pending.note}</p>}</>}{detailTab==="people"&&<>{users.length?users.map(b=><DetailLine key={b.name} label={displayName(b.name)} value={b.running?"运行中":"未运行"}/>):<DetailLine label="登记用途" value={p.who}/>}</>}</section></HomeSubpage>
               )}
             </section>
           );
@@ -12078,6 +12078,7 @@ function ChannelLedgerCard() {
     refetchInterval: 60000,
   });
   const led = q.data;
+  const [openRow, setOpenRow] = useState<string>("");
   const tone = (s: string) => LEDGER_STATUS_TONE[s] ?? "var(--dim)";
   return (
     <section aria-label="通道类型台账" className="grp px-5 py-5">
@@ -12106,7 +12107,14 @@ function ChannelLedgerCard() {
       {led?.wired && led.channels.length > 0 && (
         <ul className="grp-divide mt-2">
           {led.channels.map((c) => (
-            <li key={c.provider} className="py-3">
+            <li key={c.provider} className="py-1">
+              <button
+                type="button"
+                className="ledger-row-head"
+                aria-expanded={openRow === c.provider}
+                aria-label={`${c.label} 通道详情${openRow === c.provider ? "收起" : "展开"}`}
+                onClick={() => setOpenRow(openRow === c.provider ? "" : c.provider)}
+              >
               <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span className="text-[15px] font-semibold text-[var(--text)]">{c.label}</span>
                 <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs text-[var(--dim)]">
@@ -12123,7 +12131,22 @@ function ChannelLedgerCard() {
                     周剩 {c.weekRemainPct}%
                   </span>
                 )}
+                <span aria-hidden="true" className={`ledger-chev${openRow === c.provider ? " open" : ""}`}>›</span>
               </p>
+              {c.weekRemainPct !== null && (
+                <span className="quota-bar-track" aria-hidden="true">
+                  <span
+                    className="quota-bar-fill"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, c.weekRemainPct))}%`,
+                      background: tone(c.statusLabel),
+                    }}
+                  />
+                </span>
+              )}
+              </button>
+              <div className={`ledger-detail${openRow === c.provider ? " open" : ""}`}>
+                <div className="ledger-detail-inner">
               <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
                 登录：{c.action.login || "未记录"} · 填key：{c.action.fillKey || "未记录"} ·
                 换钥匙：{c.action.rotateKey || "未记录"}
@@ -12135,6 +12158,8 @@ function ChannelLedgerCard() {
                   {c.note ? ` · ${c.note}` : ""}
                 </p>
               )}
+                </div>
+              </div>
             </li>
           ))}
         </ul>
