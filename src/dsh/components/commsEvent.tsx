@@ -62,7 +62,7 @@ export function CommsEvent(props: CommsEventProps): ReactElement {
         type="button"
         className="lc-comms-hit"
         aria-expanded={props.open}
-        aria-controls={detailIdOf(row.key)}
+        aria-controls={props.open ? detailIdOf(row.key) : undefined}
         onClick={props.onToggle}
       >
         <span className="lc-comms-event-head">
