@@ -692,7 +692,8 @@ class Plans(unittest.TestCase):
         raw2,sig2=signed(comment2)
         expired_raw,expired_sig=signed(expired_comment)
         edited,edited_sig=signed(comment1,"edited")
-        outside,outsider_sig=signed(dict(comment1,user=dict(id=88)))
+        outside,outsider_sig=signed(dict(comment1,user=dict(id=88),
+            created_at=datetime.fromtimestamp(now-901,timezone.utc).isoformat()))
         pr,pr_sig=signed(comment1,target=dict(issue,pull_request=dict(url="https://api.github.com/repos/org/repo/pulls/12")))
 
         original=web.goal_intake.process
@@ -702,12 +703,11 @@ class Plans(unittest.TestCase):
             self.assertEqual(send(raw1,sig1),(202,{"accepted":True}))
             self.assertEqual(send(raw1,sig1),(202,{"accepted":True}))
             self.assertEqual(send(raw2,sig2),(202,{"accepted":True}))
-            self.assertEqual(send(expired_raw,expired_sig),(202,{"accepted":True}))
+            self.assertEqual(send(expired_raw,expired_sig)[0],403)
             self.assertEqual(send(edited,edited_sig),(200,{"accepted":False,"ignored":True}))
             self.assertEqual(send(outside,outsider_sig),(200,{"accepted":False,"ignored":True}))
             self.assertEqual(send(pr,pr_sig),(200,{"accepted":False,"ignored":True}))
             self.assertEqual(send(raw1,sig1,"issues")[0],403)
-            self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now))
             self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now))
             self.assertTrue(web.github_issue_queue.process_one(queue_path,checked,secret,now=now))
             self.assertEqual(send(raw1,sig1),(202,{"accepted":True}))
@@ -723,7 +723,7 @@ class Plans(unittest.TestCase):
         queue_status=web.dispatch(config,None,{"action":"issue_queue_status"},
                                   github_issue_queue_path=queue_path)
         self.assertEqual(queue_status,{"enabled":True,"counts":{
-            "pending":0,"processing":0,"processed":2,"failed":1}})
+            "pending":0,"processing":0,"processed":2,"failed":0}})
 
     def test_linear_issue_webhook_is_signed_idempotent_and_reviewable(self):
         config=self.root/"linear-web.json"

@@ -103,6 +103,32 @@ class SignedEvents(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(timestamp)
 
+    def test_github_issue_comment_ttl_is_enforced_at_ingress(self):
+        now = 1_800_000_000
+        policy = dict(source="github", repository="org/repo", eventKind="issue",
+                      acceptNewIssues=True, acceptIssueComments=True, issueCommenterIds=[19],
+                      proposalTtlSeconds=60)
+        secret = "github-issue-comment-ttl-secret"
+
+        def verify(created_at, author_id=19, allow_ignored=False):
+            event = dict(repository=dict(full_name="org/repo"), action="created",
+                         issue=dict(id=42, number=17, title="Fix reports"),
+                         comment=dict(id=83, body="Please clarify the report.", user=dict(id=author_id),
+                                      created_at=datetime.fromtimestamp(created_at, timezone.utc).isoformat()))
+            raw = json.dumps(event, separators=(",", ":")).encode()
+            signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            result = issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                        event_name="issue_comment", now=now, allow_ignored=allow_ignored)
+            return result, event
+
+        fresh, _ = verify(now - 59)
+        self.assertIn("Please clarify the report.", fresh)
+        for timestamp in (now - 60, now - 901, now + 301):
+            with self.assertRaises(ValueError):
+                verify(timestamp)
+        ignored, event = verify(now - 901, author_id=88, allow_ignored=True)
+        self.assertEqual(json.loads(ignored), event)
+
     def test_linear_expiry(self):
         policy = dict(source="linear", organization="team", eventObjectId="a")
         event = dict(organizationId="team", type="Issue", action="create",
