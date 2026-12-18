@@ -22,7 +22,7 @@ type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;o
 type ReviewableProposal=Plan&{request:string;reviewDisposition:"pending"|"dismissed";bounds:string;acceptance:string;subscription:boolean;limit:number}
 type Schedule={id:string;prompt:string;repository?:string|null;startAt:number;intervalSeconds:number;count:number;enabled:boolean;state:string;nextSlot:number|null;skippedSlots:number;inProgress:boolean;nextAt:number|null;retryAt:number|null;createdAt:number;lastProposalAt:number|null}
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
-type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;dirty?:boolean;state:string}
+type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;recoveryAvailable?:boolean;dirty?:boolean;state:string}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;imagesEnabled?:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
@@ -275,6 +275,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       const created:ScheduleWorkspace=await api("schedule_workspace",{id:undefined,scheduleId:task.id,operation:"create"})
       setScheduleWorkspaces(previous=>({...previous,[task.id]:created}))
       say(created.exists?`本机仓库工作区已就绪：${created.path}`:created.state)
+    })
+  }
+  function recoverScheduleWorkspace(task:Schedule){
+    const current=scheduleWorkspaces[task.id]
+    if(current?.phase!=="creating"||current.recoveryAvailable!==true)return
+    run(async()=>{
+      const recovered:ScheduleWorkspace=await api("schedule_workspace",{id:undefined,scheduleId:task.id,operation:"recover"})
+      setScheduleWorkspaces(previous=>({...previous,[task.id]:recovered}))
+      say(recovered.exists?`本机仓库工作区已就绪：${recovered.path}`:recovered.state)
     })
   }
   async function refreshIssueQueue(isCurrent:()=>boolean=()=>true){
@@ -840,6 +849,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
               <p>{scheduleWorkspaces[task.id].state}</p>
               {scheduleWorkspaces[task.id].repository&&<p>绑定仓库：{scheduleWorkspaces[task.id].repository}</p>}
               {scheduleWorkspaces[task.id].phase&&<p>阶段：{scheduleWorkspaces[task.id].phase}</p>}
+              {scheduleWorkspaces[task.id].phase==="creating"&&scheduleWorkspaces[task.id].recoveryAvailable===true&&<button type="button" disabled={busy} onClick={()=>recoverScheduleWorkspace(task)}>尝试安全续建</button>}
               {scheduleWorkspaces[task.id].path&&<p>本机路径：<code>{scheduleWorkspaces[task.id].path}</code></p>}
               {(scheduleWorkspaces[task.id].branch||scheduleWorkspaces[task.id].currentBranch)&&<p>分支：{scheduleWorkspaces[task.id].branch||scheduleWorkspaces[task.id].currentBranch}{scheduleWorkspaces[task.id].currentBranch&&scheduleWorkspaces[task.id].currentBranch!==scheduleWorkspaces[task.id].branch?`（当前 ${scheduleWorkspaces[task.id].currentBranch}）`:""}</p>}
               {scheduleWorkspaces[task.id].baseCommit&&<p>基线提交：<code>{scheduleWorkspaces[task.id].baseCommit}</code></p>}

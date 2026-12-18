@@ -7,7 +7,7 @@
 ## 当前执行目标
 50% 是历史里程碑，核心能力以尽量全部移植为目标。上述数字只作历史参照。沿用控制台自己的界面与交互，不引入 Orca 前端。手机远程控制为必做项，配对、撤权、通知、状态查询、暂停、恢复、回复、独审和验收必须分别留证。
 一个部门一个责任 BOT，掌握本部门上下文、派工、汇总和交付。中书、兵部、工部原双席位在兼容期按部门归组，保留历史身份和回执，不能把两个席位算作两个部门。临时 Agent 仅领取有界并行子任务，沿用部门授权与预算，完成或超时后释放，禁止代替部门审批、自审或最终验收。Muse 统筹，门下独审，用户最终决定。
-上述比例按各功能组等权计算；本轮只将 #18 从未证实调整为部分覆盖，没有新增完整覆盖项。
+上述比例按各功能组等权计算；本轮为 #22 的部分覆盖补入中断后的 owner 显式安全续建，没有改变分类或新增完整覆盖项。
 核心清单包含原序号 1–8、10、11、14、15、16、18、21、22、23。16、18 只移植附件传递、成果读取能力。4 与 5 一起验收远程运行及手机接管。23 仅限明确授权的隔离执行。其余设计模式、界面插件、分屏、快速跳转、模拟器和听写保留在历史对照，不纳入首轮核心目标。每项分开记录源码、隔离验证、宿主联调及用户验收。
 
 ## 集成版本进展
@@ -50,7 +50,7 @@
 |19|移动模拟器|未证实|缺 Agent 操作模拟器和核验结果|
 |20|听写|未证实|F/App.tsx 两个语音按钮提示尚未接通|
 |21|用量与账户|部分|backend/hud/quota.py 读取额度；backend/collector/quota_evidence.py 对 GLM/OpenCode/Kimi 的明确重置时间做严格解析，已过重置点或格式不支持即 fail closed，阻止该额度证明订阅路由。额度提供方/本地映射不等于账户身份，仍无可信账户 ID，需真实账户切换、免登切换和供应方重置联调；不能把推荐当换绑|
-|22|仓库自动化|部分|`goal_web --intake` 的有限周期计划可选绑定格式校验过的 `OWNER/REPO`；仓库参与幂等身份并作为规划输入，后台仅创建待审提案，已有暂停/恢复/停止控制。新增本机 `--repository-workspace-source`：需与 `--repository` 及计划仓库匹配，UI 显式点击后从本地 checkout 复制已提交 `HEAD` 到私有独立分支；不联网、不运行代码/测试、不提交/发布、不自动覆盖，也不自动登记或派工。仍缺真实 GitHub 拉取、外部工单到工作区关联、实际开发执行闭环及真实宿主/手机验收|
+|22|仓库自动化|部分|`goal_web --intake` 的有限周期计划可选绑定格式校验过的 `OWNER/REPO`；仓库参与幂等身份并作为规划输入，后台仅创建待审提案，已有暂停/恢复/停止控制。新增本机 `--repository-workspace-source`：需与 `--repository` 及计划仓库匹配，UI 显式点击后从本地 checkout 复制已提交 `HEAD` 到私有独立分支；新 clone 禁止标签跟随；creating 工作区可由 owner 显式点“尝试安全续建”，仅恢复经校验的缺失 tracked 路径并完成目标分支。源基线、分支/refs、本地 Git 配置/元数据或工作区状态不匹配时 fail closed 并保留现场；不联网、不运行代码/测试、不提交/发布、不自动覆盖，也不自动登记或派工。仍缺真实 GitHub 拉取、外部工单到工作区关联、实际开发执行闭环及真实宿主/手机验收|
 |23|计算机操作|未证实|缺受控桌面和外部浏览器执行与回执|
 
 ## 直接连接与验证
@@ -95,3 +95,9 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 `model_resources.py run-text` 默认行为不变；只有显式提供 `--conversation-id` 与该席位唯一的 `--source-id` 时才恢复同一 ACP provider session。会话别名按席位、动作及作者作用域隔离，并固定来源和模型 binding；首次调用要求 provider 在 `initialize.agentCapabilities.sessionCapabilities.resume` 声明能力，随后调用 `session/resume` 并使用持久私有工作目录。映射保存 opaque session ID 与 scope/binding 摘要，不保存 prompt 或 transcript，也不重放历史；没有 resume 能力、来源/模型绑定改变、状态文件损坏或 provider 不认识会话时停止在 prompt 之前。ACP `session/resume` 是可选方法，声明方式与“不重放历史”语义见[官方初始化与会话能力说明](https://agentclientprotocol.com/protocol/v1/initialization.md)及[官方 Session Setup](https://agentclientprotocol.com/protocol/v1/session-setup.md)；实现没有使用会重放历史的 `session/load`。
 
 验收使用本机 fake provider，并通过独立 Python 进程分别执行两次调用，确认第二次恢复同一 session ID 和工作目录，只发送当次 prompt；覆盖未声明能力、未知 session、绑定变化、损坏映射、席位/动作隔离、并发锁和默认新建 session 路径。此结果不证明任何真实 provider 支持/保留 session，也不替代生产主机、手机或真实模型联调；矩阵总数仍为完整 0/23、部分 12/23、未证实 11/23。Cloudflare Worker/Queue 仍未实现、未接通。
+
+## 本轮周期仓库工作区安全续建增量
+
+周期任务的本机工作区若停留在 `creating`，owner 状态接口会明确标出 `recoveryAvailable`；新目标页只在该标记为真时显示“尝试安全续建”，必须由用户显式点击。续建绑定记录中的仓库、源 checkout 与 Git 元数据身份、基线提交和源分支；仅对确认缺失的已跟踪路径执行恢复。新增 clone 使用本机源且不联网、不跟随标签。若源基线改变、额外 refs/配置、Git 元数据链接、未跟踪文件或本地修改等情况无法证明安全，操作停止并保留工作区；ready 工作区上的重复 recover 不覆盖用户改动。
+
+本机临时 Git 回归覆盖 checkout 中断后恢复与幂等、owner API 认证、源版本变化、文件和 Git 配置/refs 篡改拒绝，以及异常权限保持。`test_repository_workspace` 14 项、`test_goal_schedule` 17 项及 `node scripts/test-orca-schedule-ui.mjs` 8 项通过。最终整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 513、collector 42，共 607 项；TypeScript、架构检查及生产构建均通过，构建保留既有主 JS chunk 1,041.93 kB 警告。此验证不代表真实 GitHub 拉取、生产主机、浏览器或手机验收；Cloudflare Worker/Queue 仍未实现、未接通。

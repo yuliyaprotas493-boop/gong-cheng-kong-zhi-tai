@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repository_workspace as workspace
@@ -34,6 +35,19 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         return subprocess.run(["git", "-C", str(path), *args], check=check,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
+    def interrupt_creation(self, command):
+        original = workspace._git
+
+        def interrupted(cwd, *args, **kwargs):
+            if args[:len(command)] == command:
+                raise workspace.WorkspaceError("simulated checkout interruption")
+            return original(cwd, *args, **kwargs)
+
+        with patch.object(workspace, "_git", side_effect=interrupted):
+            with self.assertRaisesRegex(ValueError, "simulated checkout interruption"):
+                workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        return self.data / ".orca-repository-workspaces" / self.schedule_id / "workspace"
+
     def test_creates_private_independent_clone_and_reuses_it_without_overwrite(self):
         source_head = self.git(self.source, "rev-parse", "HEAD").stdout.decode().strip()
         created = workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id, now=10)
@@ -59,6 +73,107 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         self.assertEqual((target / "README.md").read_text(encoding="utf-8"), "user changes stay\n")
         self.assertEqual(workspace.list_workspace(self.data, self.source, "acme/ledger", self.schedule_id)["path"],
                          str(target))
+
+    def test_recovers_interrupted_checkout_and_repeated_recovery_is_idempotent(self):
+        self.git(self.source, "tag", "v1")
+        target = self.interrupt_creation(("restore",))
+        self.assertFalse((target / "README.md").exists())
+        record = workspace._read_record(target.parent)
+        self.assertEqual(record["phase"], "creating")
+        interrupted_status = self.git(target, "status", "--porcelain=v1").stdout.decode()
+        self.assertIn("README.md", interrupted_status)
+
+        recovered = workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(recovered["phase"], "ready")
+        self.assertEqual(recovered["currentBranch"], "orca/schedule-" + self.schedule_id[:16])
+        self.assertFalse(recovered["dirty"])
+        self.assertEqual((target / "README.md").read_text(encoding="utf-8"), "workspace fixture\n")
+        saved_record = (target.parent / "record.json").read_bytes()
+        repeated = workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(repeated, recovered)
+        self.assertEqual((target.parent / "record.json").read_bytes(), saved_record)
+
+    def test_recovery_rejects_changed_source_and_preserves_interrupted_workspace(self):
+        target = self.interrupt_creation(("restore",))
+        record_before = (target.parent / "record.json").read_bytes()
+        status_before = self.git(target, "status", "--porcelain=v1", "-z").stdout
+        (self.source / "later.txt").write_text("new source version\n", encoding="utf-8")
+        self.git(self.source, "add", "later.txt")
+        self.git(self.source, "commit", "-m", "source advanced")
+
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual((target.parent / "record.json").read_bytes(), record_before)
+        self.assertEqual(self.git(target, "status", "--porcelain=v1", "-z").stdout, status_before)
+        self.assertFalse((target / "README.md").exists())
+
+    def test_recovery_rejects_tampering_and_preserves_user_content(self):
+        target = self.interrupt_creation(("restore",))
+        sentinel = target / "README.md"
+        sentinel.write_text("user content to preserve\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "changes or extra files"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "user content to preserve\n")
+        self.assertEqual(workspace._read_record(target.parent)["phase"], "creating")
+
+    def test_recovery_rejects_git_config_symlink_before_using_it(self):
+        target = self.interrupt_creation(("restore",))
+        config = target / ".git" / "config"
+        external = self.root / "external-git-config"
+        external.write_text("[core]\n\tfsmonitor = touch " + str(self.root / "unexpected-marker") + "\n",
+                            encoding="utf-8")
+        config.unlink()
+        config.symlink_to(external)
+
+        with self.assertRaisesRegex(ValueError, "metadata is unsafe"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertFalse((self.root / "unexpected-marker").exists())
+        self.assertTrue(external.is_file())
+
+    def test_recovery_rejects_git_head_symlink_without_touching_external_file(self):
+        target = self.interrupt_creation(("restore",))
+        head = target / ".git" / "HEAD"
+        external = self.root / "external-head"
+        external.write_text("ref: refs/heads/main\n", encoding="utf-8")
+        head.unlink()
+        head.symlink_to(external)
+
+        with self.assertRaisesRegex(ValueError, "Git metadata is unsafe"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(external.read_text(encoding="utf-8"), "ref: refs/heads/main\n")
+
+    def test_recovery_rejects_unexpected_git_configuration_and_refs(self):
+        target = self.interrupt_creation(("restore",))
+        self.git(target, "config", "--local", "core.ignorecase", "true")
+        with self.assertRaisesRegex(ValueError, "unexpected keys"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.git(target, "config", "--local", "--unset", "core.ignorecase")
+        base = self.git(target, "rev-parse", "HEAD").stdout.decode().strip()
+        self.git(target, "update-ref", "refs/heads/unexpected", base)
+        with self.assertRaisesRegex(ValueError, "references differ"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(self.git(target, "rev-parse", "refs/heads/unexpected").stdout.decode().strip(), base)
+
+    def test_recovery_rejects_skip_worktree_index_flags(self):
+        target = self.interrupt_creation(("restore",))
+        self.git(target, "update-index", "--skip-worktree", "README.md")
+        with self.assertRaisesRegex(ValueError, "hidden or assumed-unchanged"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+
+    def test_recovery_does_not_change_permissions_when_rejecting_unsafe_workspace(self):
+        target = self.interrupt_creation(("restore",))
+        target.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "owner-controlled directory"):
+            workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o777)
+
+    def test_recovery_on_ready_workspace_never_overwrites_user_changes(self):
+        created = workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        target = Path(created["path"])
+        (target / "README.md").write_text("later user work\n", encoding="utf-8")
+        recovered = workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertTrue(recovered["dirty"])
+        self.assertEqual((target / "README.md").read_text(encoding="utf-8"), "later user work\n")
 
     def test_rejects_mismatched_remote_symlink_and_schedule_identity(self):
         with self.assertRaisesRegex(ValueError, "origin does not match"):
