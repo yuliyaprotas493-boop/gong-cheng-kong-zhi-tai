@@ -148,3 +148,7 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 移动目标控制 API 的 `plan`/`activate` 现在把缺失的 `memories` 选择明确视为空映射，并拒绝 `null` 或其他非映射值，避免客户端漏传时静默继承策略中的私有 `MEMORY.md` 快照。显式选择仍按原有摘要固定到 plan 与 activate；非移动 UI 的 `goal_intake.process` 调用仍保留策略默认兼容。该边界修复不改变覆盖项分类。
 
 整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 536、collector 42，共 630 项；TypeScript、现有前端合同测试、架构检查和生产构建通过。全仓 `python3 -m compileall -q backend` 与 `git diff --check` 通过；`npm run test:institution-check` 4 项通过。独立 `npm run check:institution` 因本机工作区的 `infra-upgrade` 目录缺少四个所需源文件而停止，未运行外部子程序。生产构建保留既有 1,041.93 kB 主 JS chunk 警告。
+
+## 本轮 ACP 控制台权限回执文件安全
+
+`acp_console_client.py` 写入权限卡与完成回执时，现逐级拒绝符号链接、将收件箱及状态目录设为当前用户私有权限；记录以 0600 临时文件原子替换。决定文件使用不跟随链接、非阻塞的文件描述符读取，校验所有者、普通文件类型、硬链接数和 64 KiB 大小上限；畸形 provider 选项、路径/内容不安全或存储失败时只拒绝/取消授权。9 项本机测试覆盖宽松 umask、目录及决定文件 symlink/FIFO/硬链接、超限和损坏决定、畸形选项、清理失败后的拒绝回执，以及正常批准往返。本地 `approver` 名称仍依赖控制台决定文件的写入者，不构成同一操作系统用户进程间的独立身份认证；本机回归未启动真实 ACP provider，也未进行宿主/手机验收，覆盖分类数不变。
