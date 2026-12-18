@@ -553,6 +553,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
                 key={key}
                 type="button"
                 className={'lc-gran-btn' + (status === key ? ' lc-gran-on' : '')}
+                aria-pressed={status === key}
                 onClick={() => { setStatus(key) }}
               >
                 {key === 'all' ? t('fleet.filter.all') : t(`fleet.taskCol.${key}`)}

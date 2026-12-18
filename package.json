@@ -28,6 +28,7 @@
     "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
     "test:bottom-sheet-focus-ui": "node --test scripts/test-bottom-sheet-focus-ui.mjs",
     "test:comms-event-controls-ui": "node --test scripts/test-comms-event-controls-ui.mjs",
+    "test:task-board-status-filter-ui": "node --test scripts/test-task-board-status-filter-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
     "test:record-search-recipient-ui": "node --test scripts/test-record-search-recipient-ui.mjs",
     "test:orca-intake-inbox-ui": "node --test scripts/test-orca-intake-inbox-ui.mjs",
