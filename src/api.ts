@@ -852,12 +852,14 @@ export const api: ApiClient = {
         reason: `自动记分 · ${e.reason || e.rule || e.kind}${e.task_id ? `（${e.task_id}）` : ""}`,
         createdAt: e.ts || d.generatedAt,
         auto: true,
+        ledgerKey: String(e.ledgerKey || ""), taskState: String(e.taskState || ""),
         flags: Array.isArray(e.flags) ? e.flags.map(String) : [],
       }));
       return {
         awards: [...auto, ...state.awards],
         wired: true, autoCount: auto.length,
         totals: d.totals || [], rules: d.rules || [],
+        reconcile: d.reconcile || null,
       };
     } catch (e) {
       return {

@@ -45,6 +45,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ledger_unify import default_task_ledger_path, load_tasks, reconcile  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
@@ -204,7 +207,7 @@ def entry_from(r: dict, rel: str, raw: bytes, root: Path):
     return entry
 
 
-def build_ledger(receipts_dir: Path, root: Path):
+def build_ledger(receipts_dir: Path, root: Path, tasks=None, task_ledger_why=""):
     entries, skipped = [], []
     files = sorted(receipts_dir.glob("*")) if receipts_dir.is_dir() else []
     for p in files:
@@ -238,12 +241,18 @@ def build_ledger(receipts_dir: Path, root: Path):
         if e["ts"] > t["lastAt"]:
             t["lastAt"] = e["ts"]
     total_rows = sorted(totals.values(), key=lambda t: (-t["points"], t["who"]))
+    # 双账本对账：记分条目与任务账本按 ledgerKey=task_id|seat 对齐（ledger_unify 唯一口径）
+    rec = reconcile(entries, tasks)
+    rec["taskLedgerWhy"] = task_ledger_why
     return {
         "schema": SCHEMA, "generatedAt": now_iso(), "demo": False,
         "source": str(receipts_dir),
         "rules": RULES,
         "counts": {"entries": len(entries), "skipped": len(skipped),
-                   "penalties": sum(1 for e in entries if e["points"] < 0)},
+                   "penalties": sum(1 for e in entries if e["points"] < 0),
+                   "reconciled": rec["matched"],
+                   "unreconciledTasks": rec["unreconciledCount"]},
+        "reconcile": rec,
         "entries": entries,
         "totals": total_rows,
         "skipped": skipped,
@@ -317,6 +326,21 @@ def _selftest():
         doc3 = build_ledger(rd, root)
         src1 = [e for e in doc3["entries"] if e["source"] == "receipts/r1.json"]
         checks.append(("同回执只留当前分", len(src1) == 1 and src1[0]["points"] == -2))
+        # 双账本对账：T1 completed 对齐、T9 无回执明列、查无任务打 flag
+        tasks = {"T1": {"id": "T1", "owner": "工部", "state": "completed"},
+                 "T9": {"id": "T9", "owner": "兵部", "state": "completed"}}
+        doc4 = build_ledger(rd, root, tasks)
+        checks.append(("对账匹配补taskState/owner", any(
+            e["taskState"] == "completed" and e["owner"] == "工部"
+            and e["ledgerKey"] == "T1|工部" for e in doc4["entries"])))
+        checks.append(("终态无回执明列", doc4["reconcile"]["unreconciledCount"] == 1
+                       and doc4["reconcile"]["unreconciledTasks"][0]["task_id"] == "T9"))
+        doc5 = build_ledger(rd, root, {})
+        checks.append(("查无任务打flag", any("task_not_in_ledger" in e["flags"]
+                                            for e in doc5["entries"] if e["kind"] == "receipt")))
+        doc6 = build_ledger(rd, root, None, "未配置")
+        checks.append(("账本不可用明标不误报", doc6["reconcile"]["taskLedgerAvailable"] is False
+                       and all("task_not_in_ledger" not in e["flags"] for e in doc6["entries"])))
         for name, good in checks:
             print(f"[自测] {name} → {'PASS' if good else 'FAIL'}")
             ok = ok and good
@@ -330,12 +354,16 @@ def main(argv=None):
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--root", default=str(BACKEND.parent),
                     help="证据存在性核对的根（默认仓库根）")
+    ap.add_argument("--task-ledger", default=None,
+                    help="任务账本 channel-tasks.json 路径（默认 env CHANNEL_TASKS_DB）")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return _selftest()
-    doc = build_ledger(Path(args.receipts), Path(args.root))
+    tl_path = Path(args.task_ledger) if args.task_ledger else default_task_ledger_path()
+    tasks, tl_why = load_tasks(tl_path)
+    doc = build_ledger(Path(args.receipts), Path(args.root), tasks, tl_why)
     if args.dry_run:
         print(json.dumps(doc, ensure_ascii=False, indent=1))
         return 0
