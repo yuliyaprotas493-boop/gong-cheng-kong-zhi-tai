@@ -77,8 +77,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [commits,setCommits]=useState<Record<string,string>>({})
   const [diffs,setDiffs]=useState<Record<string,string>>({})
   const [draftUrls,setDraftUrls]=useState<Record<string,string>>({})
-  const [screen,display]=useState<{text:string;actions:string[];token:string;truncated:boolean}>()
+  const [screen,display]=useState<{text:string;actions:string[];token:string;truncated:boolean;contextReply?:{sequence:number;text:string}}>()
   const [following,follow]=useState(false)
+  const [terminalContext,setTerminalContext]=useState("")
   const [original,setOriginal]=useState("")
   const [uploads,upload]=useState<Record<string,File>>({})
   const [imageOptIn,setImageOptIn]=useState(false)
@@ -149,7 +150,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{setBusy(false);pending.current=false}
   }
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);write("");setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);setTerminalContext("");write("");setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});say("");fail("")
   }
   async function refresh(tab=view,goal=id){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -715,6 +716,18 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       {view==="终端"&&<section><h3>共享程序</h3>
         {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre className="gc-terminal">{screen.text||"等待程序输出"}</pre>
           <button aria-pressed={following} onClick={()=>follow(!following)}>{following?"停止跟踪":"跟踪输出"}</button>
+          <details><summary>传递上下文</summary><p>发送给当前共享程序，程序需要支持上下文接口。断线后请刷新确认，不会自动重发。</p>
+            <textarea aria-label="终端上下文" value={terminalContext} onChange={e=>setTerminalContext(e.target.value)} placeholder="输入需要传递的文本" rows={5}/>
+            <button disabled={!terminalContext.trim()||new TextEncoder().encode(terminalContext).length>16384} onClick={()=>{
+              follow(false)
+              if(confirm("向当前共享程序发送这些内容？"))run(async()=>{
+                const reply=await command("terminal-context "+screen.token+" "+terminalContext)
+                if(!reply.contextSent)throw Error("未确认发送，请刷新核对。")
+                setTerminalContext("");display(await command("terminal"));say("上下文已送达，请刷新查看程序回复。")
+              })
+            }}>发送上下文</button>
+            {screen.contextReply&&<><p>程序回复</p><pre>{screen.contextReply.text}</pre></>}
+          </details>
           {screen.actions.map(name=><button key={name} onClick={()=>{follow(false);if(confirm("向共享程序发送「"+name+"」？"))run(async()=>{await command("terminal-send "+screen.token+" "+name);display(await command("terminal"));say("输入已写入，请核对程序输出。")})}}>{name}</button>)}
         </>:<p>请先在电脑端为此目标启动共享程序，再点刷新。只能执行宿主预设的操作。</p>}</section>}
       {view==="资源"&&pool&&<>
