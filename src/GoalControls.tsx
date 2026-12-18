@@ -125,6 +125,8 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const key=useRef("")
   const pending=useRef(false)
   const packet=useRef("")
+  const intakeInboxRequest=useRef(0)
+  const intakeInboxActive=useRef(false)
   useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url)},[preview])
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
@@ -329,12 +331,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{if(isCurrent())setLinearIssueQueueLoading(false)}
   }
   async function refreshIntakeInbox(isCurrent:()=>boolean=()=>true){
+    const request=++intakeInboxRequest.current
+    const current=()=>intakeInboxActive.current&&request===intakeInboxRequest.current&&isCurrent()
+    if(!current())return
     setIntakeInboxLoading(true);setIntakeInboxError("")
     try{
       const inbox:IntakeInbox=await api("intake_inbox",{id:undefined})
-      if(isCurrent())setIntakeInbox(inbox)
-    }catch(e){if(isCurrent())setIntakeInboxError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
-    finally{if(isCurrent())setIntakeInboxLoading(false)}
+      if(current())setIntakeInbox(inbox)
+    }catch(e){if(current())setIntakeInboxError(e instanceof Error?e.message:"连接中断，请刷新核对。")}
+    finally{if(current())setIntakeInboxLoading(false)}
   }
   async function loadTicketHistory(item:IntakeEvent){
     setTicketHistoryLoading(current=>({...current,[item.id]:true}))
@@ -377,17 +382,19 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   useEffect(()=>{
     if(view!=="新目标"||!index)return
     let active=true
+    intakeInboxActive.current=true
     void refreshIssueQueue(()=>active)
     void refreshCheckRunQueue(()=>active)
     void refreshReviewQueue(()=>active)
     void refreshLinearIssueQueue(()=>active)
     void refreshIntakeInbox(()=>active)
     void refreshSchedules()
-    return ()=>{active=false}
+    return ()=>{active=false;intakeInboxActive.current=false;intakeInboxRequest.current++;setIntakeInboxLoading(false);setIntakeInboxError("")}
   },[view,index])
   function change(tab:View,goal=id){
     if(tab===view&&goal===id)return
     const startsNewGoal=tab==="新目标"&&view!=="新目标"
+    if(view==="新目标"&&tab!=="新目标"){intakeInboxActive.current=false;intakeInboxRequest.current++;setIntakeInboxLoading(false);setIntakeInboxError("")}
     clear()
     if(startsNewGoal){setMemorySelection({});setSoulSelection({})}
     setView(tab);select(goal);run(()=>refresh(tab,goal))

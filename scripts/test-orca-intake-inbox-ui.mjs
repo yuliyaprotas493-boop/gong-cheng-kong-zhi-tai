@@ -135,3 +135,22 @@ test("收件箱支持本地互斥分类筛选、可访问状态与空筛选提�
   assert.match(ui,/api\("intake_inbox",\{id:undefined\}\)/)
   assert.doesNotMatch(ui,/api\("intake_inbox",\{[^}]*filter/)
 })
+
+test("收件箱响应仅允许当前页的最新请求写入状态，切页同步作废旧请求",()=>{
+  const refresh=ui.match(/async function refreshIntakeInbox\(isCurrent:[\s\S]*?\n  }/)?.[0]||""
+  const effect=ui.match(/useEffect\(\(\)=>\{\n    if\(view!=="新目标"\|\|!index\)return[\s\S]*?\n  \},\[view,index\]\)/)?.[0]||""
+  assert.match(ui,/const intakeInboxRequest=useRef\(0\)/)
+  assert.match(ui,/const intakeInboxActive=useRef\(false\)/)
+  assert.match(refresh,/const request=\+\+intakeInboxRequest\.current/)
+  assert.match(refresh,/const current=\(\)=>intakeInboxActive\.current&&request===intakeInboxRequest\.current&&isCurrent\(\)/)
+  assert.match(refresh,/if\(current\(\)\)setIntakeInbox\(inbox\)/)
+  assert.match(refresh,/if\(current\(\)\)setIntakeInboxError/)
+  assert.match(refresh,/if\(current\(\)\)setIntakeInboxLoading\(false\)/)
+  assert.match(effect,/intakeInboxActive\.current=true/)
+  assert.match(effect,/void refreshIntakeInbox\(\(\)=>active\)/)
+  assert.match(effect,/active=false;intakeInboxActive\.current=false;intakeInboxRequest\.current\+\+;setIntakeInboxLoading\(false\);setIntakeInboxError\(""\)/)
+  const change=ui.match(/function change\(tab:View,goal=id\)\{[\s\S]*?\n  }/)?.[0]||""
+  assert.match(change,/if\(view==="新目标"&&tab!=="新目标"\)\{intakeInboxActive\.current=false;intakeInboxRequest\.current\+\+;setIntakeInboxLoading\(false\);setIntakeInboxError\(""\)\}/)
+  assert.ok(change.indexOf("intakeInboxActive.current=false")<change.indexOf("clear()"),"切页时必须在清理与状态提交前同步作废请求")
+  assert.match(ui,/onClick=\{\(\)=>void refreshIntakeInbox\(\)\}/)
+})
