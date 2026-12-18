@@ -138,7 +138,8 @@ class BridgeClaimTests(unittest.TestCase):
     def test_projection_updates_owner_revision_and_is_idempotent(self):
         self.bridge.import_channel_tasks()
         self.bridge.set_priority(self.id, 8)
-        self.machine.record_step(self.id, "keep", {"value": 1})
+        claimed = self.claim()
+        self.machine.record_step(self.id, "keep", {"value": 1}, lease_token=claimed["lease_token"])
         ChannelTasks(self.db).reassign(self.id, "gong.1")
         self.assertEqual(self.bridge.import_channel_tasks()["synced"], [self.id])
         node = self.machine.get(self.id)

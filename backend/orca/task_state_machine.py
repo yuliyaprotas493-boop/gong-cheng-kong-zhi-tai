@@ -11,8 +11,8 @@
           已有任务不新建; 步骤检查点 record_step 落盘, 续跑时
           has_step 命中就跳过已做完的副作用; active 任务带租约
           (lease_token + heartbeat), 崩溃后 recover() 把租约过期
-          的 active 放回 waiting 重跑, 旧 worker 拿旧租约令牌
-          complete/fail 会被 fencing 拒绝, 不会双写终态。
+          的 active 放回 waiting 重跑; complete/fail/wait_external/checkpoint
+          写入必须携带当前租约令牌, 旧 worker 或缺令牌调用均被 fencing 拒绝。
 
 与 channel_tasks.py 对接: ChannelTaskBridge 把频道任务树镜像进本
 状态机 (queued->waiting/queue, running->active, waiting->waiting/
@@ -207,9 +207,10 @@ class TaskStateMachine:
                 if t.get("parent_id") == task_id and t["state"] not in TERMINAL]
 
     def _check_lease(self, task, lease_token):
-        if lease_token is not None and task.get("lease_token") != lease_token:
+        if (not isinstance(lease_token, str) or not lease_token
+                or task.get("lease_token") != lease_token):
             raise ConflictError(
-                f"task {task['id']}: stale lease token (fencing); "
+                f"task {task['id']}: current lease token required (fencing); "
                 f"the task was recovered/re-claimed by someone else")
 
     # -- create / delegate ----------------------------------------------
@@ -468,10 +469,11 @@ class TaskStateMachine:
                          "all subtasks done; parent ready")
 
     # -- DBOS 式检查点去重 -------------------------------------------------
-    def record_step(self, task_id, step_key, result=None):
-        """记一步已完成 (落盘)。重复记同一步返回已有结果不覆盖。"""
+    def record_step(self, task_id, step_key, result=None, lease_token=None):
+        """Current lease holder records one completed step; duplicates never overwrite."""
         with self._lock:
             task = self._ref(task_id)
+            self._check_lease(task, lease_token)
             if step_key in task["steps"]:
                 return {"step": step_key, "result": task["steps"][step_key]["result"],
                         "deduplicated": True}
