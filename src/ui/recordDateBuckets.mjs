@@ -1,6 +1,16 @@
 /** @typedef {"today" | "yesterday" | "week" | "earlier"} DateBucket */
 
 /**
+ * 毫秒数至下一次本地日界，按本地日历推进以兼容夏令时切换。
+ * @param {Date} now
+ * @returns {number}
+ */
+export function msUntilNextLocalMidnight(now) {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
+/**
  * 宽松解析时间：ISO / "YYYY-MM-DD HH:mm" / "YYYY-MM-DD" / 时间戳字符串，认不出就返回 null。
  * @param {string} value
  * @returns {Date | null}
