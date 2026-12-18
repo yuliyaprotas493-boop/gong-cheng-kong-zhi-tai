@@ -61,8 +61,8 @@ npm run dev
 | --- | --- |
 | 页面长相、布局、按钮、气泡、底栏 | `src/App.tsx`（全部页面都在这一个文件里） |
 | 颜色、字号、雾面、圆角 | `src/theme.css`（最上面 `:root` 里的颜色变量） |
-| 示例数据（成员、任务、消息） | `src/api.ts` |
-| 接真数据 | `src/api.ts`：把每个函数换成自己的 `fetch`，返回形状照示例字段 |
+| 数据接口（空状态/接真数据） | `src/api.ts` |
+| 接真数据 | `src/api.ts`：把每个函数换成自己的 `fetch`，返回形状照现有字段 |
 | 一屏高度布局 | `src/onescreen.tsx` |
 | Markdown 渲染 | `src/markdown.tsx` |
 | 头像小人 | `src/dsbot/`（上游 Apache-2.0，许可证在里面） |

@@ -300,18 +300,23 @@ fn has_secret_shape(text: &str) -> bool {
     if lower.contains("enc:v2:") {
         return true;
     }
+    let lbytes = lower.as_bytes();
     for pat in ["sk-", "bearer "] {
         let mut from = 0;
         while let Some(pos) = lower[from..].find(pat) {
-            let tail = &text[from + pos + pat.len()..];
-            let run = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                .count();
-            if run >= 16 {
-                return true;
+            let abs = from + pos;
+            let boundary_ok = abs == 0 || !lbytes[abs - 1].is_ascii_alphanumeric();
+            if boundary_ok {
+                let tail = &text[abs + pat.len()..];
+                let run = tail
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .count();
+                if run >= 16 {
+                    return true;
+                }
             }
-            from += pos + pat.len();
+            from = abs + pat.len();
         }
     }
     for key in ["api_key", "api-key", "apikey", "secret", "password", "access_token"] {
@@ -347,15 +352,132 @@ fn now_ms() -> u128 {
         .map(|d| d.as_millis())
         .unwrap_or(0)
 }
+fn iso_utc_from_secs(secs: u64) -> String {
+    // Civil-from-days algorithm (Howard Hinnant), zero dependencies
+    let z = (secs / 86400) as i64 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let rem = secs % 86400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     fs::write(&tmp, text).map_err(|e| format!("写临时文件失败: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| format!("原子落盘失败: {e}"))
 }
 
-// ---------- snapshot: 一次读全, 校验, 出紧凑总快照 ----------
+// ---------- 实时进程扫描 (/proc, 零依赖, 毫秒级) ----------
+#[derive(Debug, Clone)]
+struct LiveProc {
+    pid: u32,
+    agent: String,
+    kind: String, // "worker" | "daemon"
+    comm: String,
+}
+
+fn classify_agent_proc(comm: &str, cmdline_parts: &[String]) -> Option<(&'static str, &'static str)> {
+    let c = comm.trim().to_ascii_lowercase();
+    // 排除自身及常见外壳/过滤工具
+    if matches!(
+        c.as_str(),
+        "console-core" | "grep" | "rg" | "ps" | "timeout" | "bash" | "sh" | "zsh" | "fish"
+    ) {
+        return None;
+    }
+    let bin = cmdline_parts
+        .first()
+        .map(|s| {
+            Path::new(s)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    let joined = cmdline_parts.join(" ").to_ascii_lowercase();
+    let is_daemon = joined.contains(" serve") || joined.contains("--service") || joined.contains("daemon");
+
+    if c == "agy" || bin == "agy" || c == "antigravity" || bin == "antigravity" {
+        return Some(("agy", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "claude" || bin == "claude" || joined.contains("@anthropic-ai/claude-code") {
+        return Some(("claude-code", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "codex" || bin == "codex" || joined.contains("@openai/codex") {
+        return Some(("codex", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "opencode" || bin == "opencode" {
+        return Some(("opencode", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "qoder" || bin == "qoder" {
+        return Some(("qoder", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "zcode" || bin == "zcode" {
+        return Some(("zcode", if is_daemon { "daemon" } else { "worker" }));
+    }
+    if c == "gemini" || bin == "gemini" {
+        return Some(("gemini", if is_daemon { "daemon" } else { "worker" }));
+    }
+    None
+}
+
+fn scan_live_processes() -> Vec<LiveProc> {
+    let mut out = Vec::new();
+    let rd = match fs::read_dir("/proc") {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+    let my_pid = std::process::id();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let pid: u32 = match name.to_string_lossy().parse() {
+            Ok(p) if p != my_pid => p,
+            _ => continue,
+        };
+        let p = entry.path();
+        let comm = match fs::read_to_string(p.join("comm")) {
+            Ok(s) => s.trim().to_string(),
+            Err(_) => continue,
+        };
+        let cmd_bytes = fs::read(p.join("cmdline")).unwrap_or_default();
+        if cmd_bytes.is_empty() {
+            continue;
+        }
+        let parts: Vec<String> = cmd_bytes
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .take(8)
+            .map(|s| String::from_utf8_lossy(s).to_string())
+            .collect();
+        if let Some((agent, kind)) = classify_agent_proc(&comm, &parts) {
+            out.push(LiveProc {
+                pid,
+                agent: agent.to_string(),
+                kind: kind.to_string(),
+                comm,
+            });
+        }
+    }
+    out.sort_by_key(|p| p.pid);
+    out
+}
+
+// ---------- snapshot: 一次读全, 校验, 接真实运行态, 出紧凑总快照 ----------
 fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     let t0 = std::time::Instant::now();
+    let gen_ms = now_ms();
+    let gen_iso = iso_utc_from_secs((gen_ms / 1000) as u64);
+
     let mut files: Vec<PathBuf> = Vec::new();
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -370,6 +492,11 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     let mut sections = Vec::new();
     let mut all_ok = true;
     let mut total_bytes: u64 = 0;
+
+    let mut sessions_doc: Option<J> = None;
+    let mut context_doc: Option<J> = None;
+    let mut cost_doc: Option<J> = None;
+
     for p in &files {
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
         let meta = fs::metadata(p).ok();
@@ -395,6 +522,13 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
                                         c.insert(k.clone(), n);
                                     }
                                 }
+                            }
+                            if name == "sessions-live.json" {
+                                sessions_doc = Some(v);
+                            } else if name == "context-live.json" {
+                                context_doc = Some(v);
+                            } else if name == "cost-live.json" {
+                                cost_doc = Some(v);
                             }
                             (true, c, String::new())
                         }
@@ -422,12 +556,182 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
             ("error", s(&err)),
         ]));
     }
+
+    // 实时进程扫描 + sessions-live 聚合 => 真实正在干活计数
+    let live_procs = scan_live_processes();
+    let mut live_workers_by_agent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut live_workers = 0usize;
+    let mut live_daemons = 0usize;
+    for lp in &live_procs {
+        if lp.kind == "worker" {
+            live_workers += 1;
+            *live_workers_by_agent.entry(lp.agent.clone()).or_insert(0) += 1;
+        } else {
+            live_daemons += 1;
+        }
+    }
+
+    let mut sessions_total = 0usize;
+    let mut sessions_running = 0usize;
+    let mut sessions_waiting = 0usize;
+    let mut sessions_idle = 0usize;
+    let mut sessions_error = 0usize;
+    let mut sessions_running_by_agent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sessions_by_agent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut compact_sessions: Vec<J> = Vec::new();
+    let mut waiting_for_you: Vec<J> = Vec::new();
+    let mut sessions_gen_at = String::new();
+
+    if let Some(ref sd) = sessions_doc {
+        sessions_gen_at = sd.get("generatedAt").map(|v| v.as_str().to_string()).unwrap_or_default();
+        if let Some(J::Arr(wfy)) = sd.get("waitingForYou") {
+            waiting_for_you = wfy.clone();
+        }
+        if let Some(J::Arr(arr)) = sd.get("sessions") {
+            sessions_total = arr.len();
+            for item in arr {
+                let agent = item.get("agent").map(|v| v.as_str()).unwrap_or("unknown");
+                let state = item.get("state").map(|v| v.as_str()).unwrap_or("idle");
+                *sessions_by_agent.entry(agent.to_string()).or_insert(0) += 1;
+                match state {
+                    "running" => {
+                        sessions_running += 1;
+                        *sessions_running_by_agent.entry(agent.to_string()).or_insert(0) += 1;
+                    }
+                    "waiting" => sessions_waiting += 1,
+                    "error" => sessions_error += 1,
+                    _ => sessions_idle += 1,
+                }
+                // 紧凑投影供前端首屏直读（丢弃 sessionId / sourceFile）
+                if compact_sessions.len() < 40 {
+                    compact_sessions.push(obj(vec![
+                        ("agent", s(agent)),
+                        ("title", item.get("title").cloned().unwrap_or(J::Null)),
+                        ("model", item.get("model").cloned().unwrap_or(J::Null)),
+                        ("state", s(state)),
+                        ("lastActivityAt", item.get("lastActivityAt").cloned().unwrap_or(J::Null)),
+                        ("tokens", item.get("tokens").cloned().unwrap_or(J::Null)),
+                    ]));
+                }
+            }
+        }
+    }
+    if sessions_waiting == 0 && !waiting_for_you.is_empty() {
+        sessions_waiting = waiting_for_you.len();
+    }
+
+    // 合并口径：按 agent 取 max(会话running, /proc 活worker)，不重复计也不漏计
+    let mut all_agents: BTreeMap<String, usize> = BTreeMap::new();
+    for (a, n) in &sessions_running_by_agent {
+        all_agents.insert(a.clone(), *n);
+    }
+    for (a, n) in &live_workers_by_agent {
+        let entry = all_agents.entry(a.clone()).or_insert(0);
+        if *n > *entry {
+            *entry = *n;
+        }
+    }
+    let active_working: usize = all_agents.values().sum();
+
+    // 把 /proc 里正在干活但 sessions-live 没覆盖到的 worker 补进首屏 sessions 列表顶部
+    let mut live_session_rows: Vec<J> = Vec::new();
+    for lp in &live_procs {
+        if lp.kind == "worker" {
+            live_session_rows.push(obj(vec![
+                ("agent", s(&lp.agent)),
+                ("title", s(&format!("实时进程 {} (pid {})", lp.comm, lp.pid))),
+                ("model", s("")),
+                ("state", s("running")),
+                ("lastActivityAt", s(&gen_iso)),
+                ("tokens", obj(vec![("total", J::Num(0.0))])),
+            ]));
+        }
+    }
+    live_session_rows.extend(compact_sessions);
+
+    let mut by_agent_arr: Vec<J> = Vec::new();
+    for (a, n) in &sessions_by_agent {
+        by_agent_arr.push(obj(vec![("agent", s(a)), ("count", J::Num(*n as f64))]));
+    }
+    for (a, n) in &live_workers_by_agent {
+        if !sessions_by_agent.contains_key(a) {
+            by_agent_arr.push(obj(vec![("agent", s(a)), ("count", J::Num(*n as f64))]));
+        }
+    }
+
+    let procs_j: Vec<J> = live_procs
+        .iter()
+        .map(|lp| {
+            obj(vec![
+                ("pid", J::Num(lp.pid as f64)),
+                ("agent", s(&lp.agent)),
+                ("kind", s(&lp.kind)),
+                ("comm", s(&lp.comm)),
+            ])
+        })
+        .collect();
+
+    let working_j = obj(vec![
+        ("activeWorking", J::Num(active_working as f64)),
+        ("sessionsRunning", J::Num(sessions_running as f64)),
+        ("sessionsWaiting", J::Num(sessions_waiting as f64)),
+        ("sessionsIdle", J::Num(sessions_idle as f64)),
+        ("sessionsError", J::Num(sessions_error as f64)),
+        ("sessionsTotal", J::Num(sessions_total as f64)),
+        ("liveWorkers", J::Num(live_workers as f64)),
+        ("liveDaemons", J::Num(live_daemons as f64)),
+        ("liveProcesses", J::Arr(procs_j)),
+        ("measuredAt", s(&gen_iso)),
+    ]);
+
+    let first_screen_sessions = obj(vec![
+        ("generatedAt", s(if sessions_gen_at.is_empty() { &gen_iso } else { &sessions_gen_at })),
+        ("counts", obj(vec![
+            ("sessions", J::Num((sessions_total + live_workers) as f64)),
+            ("running", J::Num(active_working as f64)),
+            ("waiting", J::Num(sessions_waiting as f64)),
+        ])),
+        ("byAgent", J::Arr(by_agent_arr)),
+        ("waitingForYou", J::Arr(waiting_for_you)),
+        ("sessions", J::Arr(live_session_rows)),
+    ]);
+
+    let first_screen_context = match &context_doc {
+        Some(cd) => obj(vec![
+            ("generatedAt", cd.get("generatedAt").cloned().unwrap_or_else(|| s(&gen_iso))),
+            ("counts", cd.get("counts").cloned().unwrap_or(J::Null)),
+            ("policy", cd.get("policy").cloned().unwrap_or(J::Null)),
+            ("approvals", cd.get("approvals").cloned().unwrap_or_else(|| J::Arr(vec![]))),
+            ("log", cd.get("log").cloned().unwrap_or_else(|| J::Arr(vec![]))),
+        ]),
+        None => J::Null,
+    };
+
+    let first_screen_cost = match &cost_doc {
+        Some(cd) => obj(vec![
+            ("generatedAt", cd.get("generatedAt").cloned().unwrap_or_else(|| s(&gen_iso))),
+            ("verdict", cd.get("verdict").cloned().unwrap_or_else(|| s(""))),
+            ("ledgerRows", cd.get("ledgerRows").cloned().unwrap_or(J::Num(0.0))),
+            ("unknownCostUsd", cd.get("unknownCostUsd").cloned().unwrap_or(J::Num(0.0))),
+            ("byPersonCostUsd", cd.get("byPersonCostUsd").cloned().unwrap_or(J::Null)),
+        ]),
+        None => J::Null,
+    };
+
     let snap = obj(vec![
-        ("generatedAtMs", J::Num(now_ms() as f64)),
+        ("schema", s("console-snapshot/v2")),
+        ("generatedAt", s(&gen_iso)),
+        ("generatedAtMs", J::Num(gen_ms as f64)),
         ("engine", s("console-core-rust")),
         ("ok", J::Bool(all_ok)),
         ("fileCount", J::Num(files.len() as f64)),
         ("totalBytes", J::Num(total_bytes as f64)),
+        ("working", working_j),
+        ("firstScreen", obj(vec![
+            ("sessionsLive", first_screen_sessions),
+            ("contextLive", first_screen_context),
+            ("costLive", first_screen_cost),
+        ])),
         ("sections", J::Arr(sections)),
     ]);
     let text = to_string(&snap);
@@ -606,6 +910,7 @@ fn selftest() -> bool {
     check("json-roundtrip", parse(&to_string(&v)).unwrap() == v);
     check("json-reject", parse("{bad").is_err());
     check("secret-sk", has_secret_shape("key sk-abcdefghijklmnop1234"));
+    check("secret-task-no-fp", !has_secret_shape(r#"{"title":"TASK-gemini-creation-beauty-20261218"}"#));
     check("secret-clean", !has_secret_shape(r#"{"task":"改按钮","n":3}"#));
     let cards = parse(
         r#"[{"id":"1","agent":"OpenCode","kind":"permission","toolName":"shell","summary":"shell"},
@@ -630,12 +935,43 @@ fn selftest() -> bool {
     // snapshot: 临时目录真跑
     let dir = env::temp_dir().join(format!("console-core-test-{}", now_ms()));
     let _ = fs::create_dir_all(&dir);
-    fs::write(dir.join("sessions-live.json"), r#"{"bots":[1,2],"tasks":[1]}"#).unwrap();
-    fs::write(dir.join("cost-live.json"), r#"{"rows":[]}"#).unwrap();
+    fs::write(
+        dir.join("sessions-live.json"),
+        r#"{"generatedAt":"1970-01-01T00:00:00Z","sessions":[{"agent":"claude-code","state":"running","title":"t1"},{"agent":"codex","state":"idle","title":"t2"}],"waitingForYou":[]}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("cost-live.json"), r#"{"rows":[],"verdict":"ok"}"#).unwrap();
     let outp = dir.join("console-snapshot.json");
     let (snap, sok) = snapshot(&dir, &outp);
+    check("iso-utc", iso_utc_from_secs(0) == "1970-01-01T00:00:00Z");
+    check(
+        "proc-classify-worker",
+        classify_agent_proc("agy", &["/usr/local/bin/agy".into(), "-p".into()])
+            == Some(("agy", "worker")),
+    );
+    check(
+        "proc-classify-daemon",
+        classify_agent_proc("opencode", &["opencode".into(), "serve".into(), "--service".into()])
+            == Some(("opencode", "daemon")),
+    );
+    check(
+        "proc-classify-ignore",
+        classify_agent_proc("grep", &["grep".into(), "agy".into()]).is_none(),
+    );
     check("snapshot-ok", sok && outp.exists());
     check("snapshot-count", snap.get("fileCount") == Some(&J::Num(2.0)));
+    check(
+        "snapshot-schema",
+        snap.get("schema").map(|v| v.as_str()) == Some("console-snapshot/v2"),
+    );
+    let sess_running = snap
+        .get("working")
+        .and_then(|w| w.get("sessionsRunning"))
+        .and_then(|n| match n {
+            J::Num(x) => Some(*x as usize),
+            _ => None,
+        });
+    check("snapshot-working-sessions", sess_running == Some(1));
     let _ = fs::remove_dir_all(&dir);
     ok
 }

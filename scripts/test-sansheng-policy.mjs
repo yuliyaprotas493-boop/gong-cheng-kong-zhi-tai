@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {normalizeOrganizationSnapshot,unavailableOrganization,resourceSummary,ledgerHasEvidence} from "../src/sanshengPolicy.ts";
 
-const snapshot = {schema:"console-sansheng/v1",demo:false,roles:[],departments:[],stages:[{key:"done",count:1}],tasks:[{id:"one"}],rejections:[],patrol:[]};
+const snapshot = {schema:"console-sansheng/v1",roles:[],departments:[],stages:[{key:"done",count:1}],tasks:[{id:"one"}],rejections:[],patrol:[]};
 
 test("missing or invalid ledger has no inferred counts or tasks",()=>{
   for(const ledgerStatus of ["missing","invalid","unknown"]){
@@ -15,9 +15,8 @@ test("loaded ledger preserves actual zero and existing records",()=>{
   assert.equal(value.stages[0].count,0);assert.equal(ledgerHasEvidence(value.ledgerStatus),true);
   assert.equal(normalizeOrganizationSnapshot(snapshot).ledgerStatus,"legacy");
 });
-test("demonstrations stay marked and unavailable does not fabricate a demonstration",()=>{
-  assert.equal(normalizeOrganizationSnapshot({...snapshot,demo:true}).ledgerStatus,"demo");
-  const missing=unavailableOrganization("not connected");assert.equal(missing.demo,false);assert.equal(missing.wired,false);assert.equal(missing.ledgerStatus,"unknown");assert.deepEqual(missing.tasks,[]);
+test("unavailable does not fabricate records",()=>{
+  const missing=unavailableOrganization("not connected");assert.equal(missing.wired,false);assert.equal(missing.ledgerStatus,"unknown");assert.deepEqual(missing.tasks,[]);
 });
 test("only aggregate resource fields are exposed and verification cannot be promoted",()=>{
   const value=resourceSummary({state:"configured",sourceCount:2,poolCount:1,coolingPoolCount:0,boundSeatCount:12,agentLimit:30,agentRouteCount:5,catalogFresh:true,promptVerified:true,billingVerified:true,sourceId:"secret"});
