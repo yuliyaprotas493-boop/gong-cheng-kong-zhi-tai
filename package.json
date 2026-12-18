@@ -36,6 +36,7 @@
     "test:work-lens-history-ui": "node --test scripts/test-work-lens-history-ui.mjs",
     "test:queue-strip-read-state-ui": "node --test scripts/test-queue-strip-read-state-ui.mjs",
     "test:app-view-history-ui": "node --test scripts/test-app-view-history-ui.mjs",
+    "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
     "test:record-search-recipient-ui": "node --test scripts/test-record-search-recipient-ui.mjs",
     "test:orca-intake-inbox-ui": "node --test scripts/test-orca-intake-inbox-ui.mjs",
