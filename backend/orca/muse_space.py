@@ -34,7 +34,7 @@ def bootstrap(db, root, subscription=False, seed=False):
                        minEffort=m["effortOrder"][0], maxEffort=m["effortOrder"][-1])
                   for s in index.values() if mr.goal_funding_allowed(s, subscription)
                   for m in s["models"].values()]
-        reviewer_routes = [r for r in routes if r["platform"] != "AG-UI"]
+        reviewer_routes = [r for r in routes if mr.ag_ui.can_review(index[r["sourceId"]])]
         marker = root / ".muse-seeded.json"
         if seed and routes and not marker.exists():
             if len({r["model"].strip().casefold() for r in reviewer_routes}) < 2:
@@ -53,7 +53,7 @@ def bootstrap(db, root, subscription=False, seed=False):
         eligible = {seat: mr.goal_bindings(row["bindings"], index, subscription)
                     for seat, row in registry["seats"].items()}
         missing = [seat for seat, bindings in eligible.items() if not bindings or any(cfg.binding_problem(b, index) for b in bindings)]
-        reviewers = {r["model"].strip().casefold() for r in eligible["menxia.1"] if r["platform"] != "AG-UI"}
+        reviewers = {r["model"].strip().casefold() for r in eligible["menxia.1"] if mr.ag_ui.can_review(index[r["sourceId"]])}
         conflicts = [seat for seat, bindings in eligible.items() if seat != "menxia.1"
                      and any(not reviewers.difference([r["model"].strip().casefold()]) for r in bindings)]
         return dict(state="missing_routes" if missing else "review_conflict" if conflicts else "configured",

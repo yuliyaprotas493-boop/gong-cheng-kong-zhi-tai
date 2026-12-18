@@ -393,6 +393,25 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
     return None
 
 
+def transport_candidates(bindings, index, effort, native_only=False, review=False):
+    """Preserve member order. Prefer the same authorized member over AG-UI."""
+    for binding in bindings:
+        source = index.get(binding["sourceId"])
+        if (source and not native_only and source["adapter"] != "ag-ui"
+                and os.environ.get("CONSOLE_AG_UI_ROUTES_FILE")):
+            try:
+                order = source["models"][binding["model"]]["effortOrder"]
+                lo, hi = order.index(binding["minEffort"]), order.index(binding["maxEffort"])
+                level = order[lo] if effort == "min" else order[hi] if effort == "max" else effort
+                if level in order[lo:hi+1]:
+                    route = ag_ui.host_route(source, binding["model"], level)
+                    if not review or route.get("reportsModel") is True:
+                        yield binding, level
+            except (OSError, KeyError, ValueError, TypeError, RecursionError):
+                pass
+        yield binding, None
+
+
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
@@ -506,7 +525,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
             if not probe and temporary is None and not worker_id and len(bindings) > 1:
                 bindings = continuity.prefer_healthy(root, seat, bindings, index, now)
-            for binding in bindings:
+            candidates = transport_candidates(bindings, index, effort, bool(images or conversation_id),
+                                              action in ("review", "reject", "verify", "compliance"))
+            for binding, bridge_level in candidates:
                 cancelled, state_check_failed = cancellation_status()
                 if cancelled:
                     return record_cancellation("before_provider", state_check_failed=state_check_failed)
@@ -546,12 +567,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                             if observed["status"] != "quota_ok":
                                 rec["waitingReason"] = observed["status"]
                                 continue
-                        attempt = {"sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
+                        external = bridge_level is not None or source["adapter"] == "ag-ui"
+                        attempt = {"protocol": "ag-ui" if external else "acp", "sourceId": source["id"], "platform": source["platform"], "model": binding["model"], "quotaPool": pool}
                         rec.pop("waitingReason", None)
                         rec["attempts"].append(attempt)
                         atomic_json(receipt_path, rec)
                         def observe(ok):
-                            if temporary is None and not worker_id:
+                            if temporary is None and not worker_id and (bridge_level is None or prompt_started):
                                 try:
                                     continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=None if probe else action, invocation=invocation)
                                 except OSError:
@@ -562,20 +584,27 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 root, conversation_id, seat, action, author, source["id"], binding)
                                 if conversation_id is not None else None)
                             with (session_context if session_context is not None else contextlib.nullcontext(None)) as conversation:
-                                external = source["adapter"] == "ag-ui"
                                 if external and (conversation is not None or images):
                                     raise PreflightError("ag_ui_text_only")
                                 key = None if conversation is not None or external else reuse_key(
                                     root, source, binding, seat=seat, action=action, author=author,
                                     effort=effort, enabled=not worker_id and factory is open_client and source["adapter"] != "codex", temporary=temporary)
                                 directory_root = continuity.workspace(root, seat) if conversation is None else None
-                                with connect(source, factory, key=key, directory_root=directory_root,
+                                def bridge_factory(current, cwd):
+                                    if current["adapter"] == "codex":
+                                        from dispatch_routes import codex_route
+                                        if not codex_route():
+                                            raise PreflightError("codex_gateway_unverified")
+                                    return ag_ui.Client(current, binding["model"], bridge_level)
+                                with connect(source, bridge_factory if bridge_level is not None else factory, key=key, directory_root=directory_root,
                                              working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
                                     if external:
-                                        if (binding["minEffort"] != "default" or binding["maxEffort"] != "default"
+                                        if action in ("review", "reject", "verify", "compliance") and not client.reports_model:
+                                            raise PreflightError("model_identity_required")
+                                        if bridge_level is None and (binding["minEffort"] != "default" or binding["maxEffort"] != "default"
                                                 or effort not in ("min", "max", "default")):
                                             raise PreflightError("effort_outside_bounds")
-                                        session, level = client, "default"
+                                        session, level = client, bridge_level or "default"
                                         attempt.update(protocol="ag-ui", runId=client.run, modelVerified=False)
                                         client.conn.connect()
                                     else:
@@ -626,13 +655,16 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     prompt_started = True
                                     prompt_blocks = [{"type": "text", "text": prompt}]
                                     prompt_blocks.extend(image.prompt_block() for image in images)
+                                    started = time.monotonic()
                                     if external:
                                         reply = client.send(prompt, 180)
+                                        attempt["modelVerified"] = client.model_confirmed
                                         if getattr(client, "failure", None):
                                             attempt["reason"] = client.failure
                                     else:
                                         reply = client.call("session/prompt", {"sessionId": session.sid,
                                             "prompt": prompt_blocks}, 180)
+                                    attempt["elapsedMs"] = int((time.monotonic() - started) * 1000)
                                     cancelled, state_check_failed = cancellation_status()
                                     if getattr(client, "cancel_requested", False) or cancelled:
                                         phase = getattr(client, "cancel_phase", None) or "response_race"
@@ -643,6 +675,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             state_check_failed=(state_check_failed or
                                                 bool(getattr(client, "cancel_check_failed", False))))
                                     if external and getattr(client, "failure", None):
+                                        delay = quota_delay(reply.get("error"))
+                                        if delay is not None:
+                                            atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                                         attempt["state"] = "uncertain"
                                         rec["state"] = "needs_review"
                                         rec["recoveryReason"] = client.failure
