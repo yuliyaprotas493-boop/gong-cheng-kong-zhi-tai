@@ -24,11 +24,18 @@ test("应用内返回复用上一条历史记录，根页面不额外插入退�
 
 test("从嵌套详情弹层跳转时逐层返回，尊重取消确认后再写入目标路由", () => {
   assert.match(app, /const activeHomeSubpages = document\.querySelectorAll\("\[data-home-subpage\]"\)\.length/)
-  assert.match(app, /remainingHomeSubpages: Math\.max\(1, activeHomeSubpages\)/)
+  assert.match(app, /remainingHomeSubpages: activeHomeSubpages/)
+  assert.match(app, /if \(stateObject\.consoleDetail !== undefined\) \{\s*delete routeState\.consoleDetail;\s*if \(activeHomeSubpages > 0\) \{/)
   assert.match(app, /if \(activeHomeSubpages >= pendingRoute\.remainingHomeSubpages\) \{\s*pendingRouteRef\.current = null;\s*return;/)
   assert.match(app, /pendingRoute\.remainingHomeSubpages = activeHomeSubpages;\s*if \(activeHomeSubpages > 0\) \{\s*window\.history\.back\(\)/)
   assert.match(app, /window\.history\.pushState\(pendingRoute\.routeState, ""\);\s*viewRef\.current = pendingRoute\.view;\s*setView\(pendingRoute\.view\)/)
   assert.doesNotMatch(app, /window\.history\.go\(/)
+})
+
+test("刷新或前进遇到未挂载的详情标记时清理，避免吞掉后续导航", () => {
+  assert.match(app, /const staleDetailMarker = current\.consoleDetail !== undefined;\s*if \(staleDetailMarker\) delete current\.consoleDetail;/)
+  assert.match(app, /if \(state\.consoleDetail !== undefined && document\.querySelectorAll\("\[data-home-subpage\]"\)\.length === 0\) \{\s*const cleanState = \{ \.\.\.state \};\s*delete cleanState\.consoleDetail;\s*window\.history\.replaceState\(cleanState, ""\);/)
+  assert.match(app, /if \(stateObject\.consoleDetail !== undefined\) \{\s*delete routeState\.consoleDetail;\s*if \(activeHomeSubpages > 0\)/)
 })
 
 test("个人、总指挥和群聊页面都经统一路由入口记录历史", () => {
