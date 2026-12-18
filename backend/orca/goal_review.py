@@ -39,7 +39,7 @@ def model_id(value):
 
 def routes(registry, index, reviewer, author_model, *, allow_subscription=False):
     return [b for b in registry["seats"][reviewer]["bindings"] if not cfg.binding_problem(b, index)
-            and index[b["sourceId"]]["adapter"] != "ag-ui"
+            and mr.ag_ui.can_review(index[b["sourceId"]])
             and mr.goal_funding_allowed(index[b["sourceId"]], allow_subscription) and model_id(b["model"]) != model_id(author_model)]
 
 
@@ -170,6 +170,9 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
             else:
                 try:
                     actual = actual_attempt(rec)
+                    if any(a.get("state") == "response_received" and a.get("protocol") == "ag-ui"
+                           and a.get("modelVerified") is not True for a in rec["attempts"]):
+                        raise ValueError("missing reviewer model identity")
                     verdict = decision(rec.get("output"))
                     if model_id(actual["model"]) == model_id(author["model"]):
                         raise ValueError("reviewer model identity equals author model")
