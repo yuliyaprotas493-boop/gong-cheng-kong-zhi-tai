@@ -440,6 +440,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
                    "state": "resource_waiting", "action": action, "attempts": []}
         rec["state"] = "resource_waiting"
+        probe = invocation.startswith("probe-")
+        if probe:
+            rec["purpose"] = "route_probe"
         if temporary is not None:
             rec["temporary"] = temporary
         if worker_id:
@@ -488,6 +491,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 atomic_json(receipt_path, rec)
                 return rec
             quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
+            if not probe and temporary is None and not worker_id and len(bindings) > 1:
+                bindings = continuity.prefer_healthy(root, seat, bindings, index, now)
             for binding in bindings:
                 cancelled, state_check_failed = cancellation_status()
                 if cancelled:
@@ -535,7 +540,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                         def observe(ok):
                             if temporary is None and not worker_id:
                                 try:
-                                    continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=action, invocation=invocation)
+                                    continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=None if probe else action, invocation=invocation)
                                 except OSError:
                                     pass  # Never replay a prompt after a health write fails.
                         prompt_started = False
@@ -615,6 +620,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                                     result = reply.get("result") if isinstance(reply, dict) else None
                                     rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
+                                    if probe and rec["state"] == "completed" and text.strip() != "READY":
+                                        rec["state"] = "needs_review"
+                                        rec["recoveryReason"] = "probe_response_mismatch"
                                     rec["output"] = text
                                     if isinstance(result, dict):
                                         attempt["stopReason"] = result.get("stopReason")

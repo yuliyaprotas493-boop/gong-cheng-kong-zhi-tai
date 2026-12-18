@@ -99,6 +99,8 @@ def recommend(root, seat, minimum=0, *, now=time.time):
                 responses=[a for a in rec.get("attempts",[]) if a.get("state")=="response_received"]
                 recent=(health["completed"] is True and type(health["at"]) in (int,float)
                         and 0<=now()-health["at"]<=900 and rec.get("seat")==seat
+                        and rec.get("invocation")==invocation
+                        and (not invocation.startswith("probe-") or str(rec.get("output","")).strip()=="READY")
                         and rec.get("state")=="completed" and not rec.get("temporary")
                         and not rec.get("departmentWorker") and len(responses)==1
                         and all(responses[0].get(k)==binding[k] for k in ("sourceId","platform","model")))
