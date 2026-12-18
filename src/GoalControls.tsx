@@ -386,6 +386,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     return ()=>{active=false}
   },[view,index])
   function change(tab:View,goal=id){
+    if(tab===view&&goal===id)return
     const startsNewGoal=tab==="新目标"&&view!=="新目标"
     clear()
     if(startsNewGoal){setMemorySelection({});setSoulSelection({})}
