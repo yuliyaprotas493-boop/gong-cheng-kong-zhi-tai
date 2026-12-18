@@ -233,6 +233,19 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(run("resources")["agentPool"]["maxConcurrent"],3)
 
 
+    def test_route_recommendation_and_version_fence(self):
+        import seat_selection
+        with patch.object(seat_selection,"probe",return_value={"state":"completed","invocation":"probe"}):
+            outcome=web.dispatch(self.file,None,{"action":"route_probe","seat":"bing.1","index":0,"revision":"example"})
+            self.assertEqual(outcome["state"],"completed")
+        proposal=web.dispatch(self.file,None,{"action":"route_recommend","seat":"bing.1","minimum":70})
+        self.assertTrue(proposal["candidates"])
+        self.assertFalse(any(c["eligible"] for c in proposal["candidates"]))
+        with self.assertRaises(ValueError):
+            web.dispatch(self.file,None,{"action":"route_order","seat":"bing.1","minimum":70,"revision":proposal["revision"]})
+
+
+
 class Plans(unittest.TestCase):
     setUp=planner.GoalPlannerTests.setUp
     factory=planner.GoalPlannerTests.factory
