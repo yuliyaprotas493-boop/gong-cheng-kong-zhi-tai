@@ -139,7 +139,7 @@ class Conversation:
     def __init__(self, root, conversation_id, seat, action, author, source, binding):
         if not isinstance(conversation_id, str) or not ALIAS_RE.fullmatch(conversation_id):
             raise StoreError("conversation_id_invalid")
-        self.root = Path(root).resolve()
+        self.root = Path(os.path.abspath(os.fspath(root)))
         self.scope_digest = _digest([conversation_id, seat, action, author])
         self.binding_digest = _digest([source, binding])
         self.session_root = self.root / "acp-conversations"
@@ -154,6 +154,12 @@ class Conversation:
 
     def __enter__(self):
         try:
+            try:
+                resolved_root = self.root.resolve(strict=False)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise StoreError("conversation_storage_unsafe") from exc
+            if resolved_root != self.root:
+                raise StoreError("conversation_storage_unsafe")
             self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
             _safe_root(self.root)
             self.session_root.mkdir(parents=True, mode=0o700, exist_ok=True)

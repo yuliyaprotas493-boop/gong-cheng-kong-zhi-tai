@@ -245,6 +245,30 @@ class SessionResumeTests(unittest.TestCase):
             session.__enter__()
         self.assertEqual(unsafe.exception.stage, "conversation_storage_unsafe")
 
+    def test_symlinked_data_root_is_rejected_before_writing_to_target(self):
+        target = self.root / "private-target"
+        target.mkdir(mode=0o700)
+        alias = self.root / "root-link"
+        alias.symlink_to(target, target_is_directory=True)
+        session = Conversation(alias, "alias", "bing.1", "research", None,
+                               "oc", source_binding())
+        with self.assertRaises(StoreError) as unsafe:
+            session.__enter__()
+        self.assertEqual(unsafe.exception.stage, "conversation_storage_unsafe")
+        self.assertFalse((target / "acp-conversations").exists())
+
+    def test_symlinked_data_root_ancestor_is_rejected_before_directory_creation(self):
+        target_parent = self.root / "private-parent"
+        target_parent.mkdir(mode=0o700)
+        alias_parent = self.root / "parent-link"
+        alias_parent.symlink_to(target_parent, target_is_directory=True)
+        session = Conversation(alias_parent / "data", "alias", "bing.1", "research", None,
+                               "oc", source_binding())
+        with self.assertRaises(StoreError) as unsafe:
+            session.__enter__()
+        self.assertEqual(unsafe.exception.stage, "conversation_storage_unsafe")
+        self.assertFalse((target_parent / "data").exists())
+
     def test_default_calls_keep_fresh_sessions_without_resume(self):
         _child_run(self.root, self.state_path, "ordinary-one", use_conversation=False)
         _child_run(self.root, self.state_path, "ordinary-two", use_conversation=False)
