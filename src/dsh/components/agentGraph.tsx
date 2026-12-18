@@ -220,7 +220,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
                       on={lit !== null && lit.has(node.id)}
                       pinned={pinnedId === node.id}
                       onHover={onHover}
-                      onOpen={open}
+                      onOpen={props.onOpen}
                       onSelect={select}
                       onKeyOpen={keyOpen(node.id)}
                       memberName={teammateNameOf(team, node)}
@@ -251,7 +251,7 @@ interface CardProps {
   on: boolean
   pinned: boolean
   onHover: (id: string | null) => void
-  onOpen: (id: string) => void
+  onOpen?: (id: string) => void
   onSelect?: (id: string) => void
   onKeyOpen: (ev: KeyboardEvent) => void
   memberName?: string
@@ -268,25 +268,26 @@ function AgentCard(props: CardProps): ReactElement {
   const meta: string[] = []
   if (node.durationMs !== null) meta.push(`活跃跨度 ${fmtDurationCompact(node.durationMs)}`)
   const selectable = props.onSelect !== undefined
+  const interactive = selectable || props.onOpen !== undefined
   const cls = 'lc-agent-card animate-lc-agent-in motion-reduce:animate-none'
     + (node.isCurrent ? ' lc-agent-self' : '')
     + (props.hovered ? ' lc-agent-hover' : '')
     + (props.on ? ' lc-agent-on' : '')
     + (props.pinned ? ' lc-agent-pinned' : '')
-    + (selectable || !node.isCurrent ? ' lc-agent-clickable' : '')
+    + (interactive ? ' lc-agent-clickable' : '')
   return (
     <div
       className={cls}
       style={{ left: x - width / 2, top: y, width, ...memberStyle(props.hue), '--lc-i': Math.min(props.index, STAGGER_CAP) } as CSSProperties}
       data-agent={node.id}
-      role={selectable || !node.isCurrent ? 'button' : undefined}
-      tabIndex={selectable || !node.isCurrent ? 0 : undefined}
+      role={interactive ? 'button' : undefined}
+      tabIndex={interactive ? 0 : undefined}
       aria-pressed={selectable ? props.pinned : undefined}
-      onClick={() => {
+      onClick={interactive ? () => {
         if (props.onSelect !== undefined) props.onSelect(node.id)
-        else props.onOpen(node.id)
-      }}
-      onKeyDown={props.onKeyOpen}
+        else props.onOpen?.(node.id)
+      } : undefined}
+      onKeyDown={interactive ? props.onKeyOpen : undefined}
       onMouseEnter={() => { props.onHover(node.id) }}
       onMouseLeave={() => { props.onHover(null) }}
       onFocus={() => { props.onHover(node.id) }}

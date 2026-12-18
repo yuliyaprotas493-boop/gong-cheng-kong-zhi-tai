@@ -7255,15 +7255,35 @@ function QueueStrip() {
   });
   const entries = queueQ.data?.entries ?? [];
   const [open, setOpen] = useState(false);
-  if (entries.length === 0) return null;
+  const countSummary = `在跑 ${queueQ.data?.running ?? 0} · 排队 ${queueQ.data?.queued ?? 0}${(queueQ.data?.failed ?? 0) > 0 ? ` · 失败 ${queueQ.data?.failed}` : ""}`;
+  const summary = queueQ.data
+    ? `${countSummary}${queueQ.isError ? " · 更新失败" : ""}`
+    : queueQ.isFetching
+      ? "读取中…"
+      : queueQ.isError
+        ? "读取失败"
+        : "读取中…";
+  if (queueQ.isSuccess && entries.length === 0 && !open) return null;
   const latest = entries.slice(0, 3);
   
   return (
     <section aria-label="消息队列" style={{borderBottom:"1px solid var(--border)"}}>
-      <HomePageRow title="消息队列" value={`在跑 ${queueQ.data?.running ?? 0} · 排队 ${queueQ.data?.queued ?? 0}${(queueQ.data?.failed ?? 0) > 0 ? ` · 失败 ${queueQ.data?.failed}` : ""}`} onClick={() => setOpen(true)} />
+      <HomePageRow title="消息队列" value={summary} onClick={() => setOpen(true)} />
       {open && <HomeSubpage title="消息队列" onClose={() => setOpen(false)}>
-      <p className="text-sm text-[var(--dim)]">在跑 {queueQ.data?.running ?? 0} · 排队中 {queueQ.data?.queued ?? 0} · 已暂停 {queueQ.data?.paused ?? 0} · 失败 {queueQ.data?.failed ?? 0}</p>
-      <div className="grp grp-divide">
+      {!queueQ.data ? queueQ.isFetching || queueQ.isPending ? (
+        <p role="status" className="text-sm text-[var(--dim)]">正在读取消息队列…</p>
+      ) : queueQ.isError ? (
+        <div className="space-y-3">
+          <p role="alert" className="text-sm text-[var(--red)]">消息队列读取失败，无法确认当前状态。</p>
+          <button type="button" onClick={() => void queueQ.refetch()} disabled={queueQ.isFetching} className="min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] disabled:opacity-50">重试读取</button>
+        </div>
+      ) : null : <>
+      {queueQ.isError && <div role="alert" className="space-y-2 text-sm text-[var(--red)]">
+        <p>更新失败，以下为最近一次读取的队列状态。</p>
+        <button type="button" onClick={() => void queueQ.refetch()} disabled={queueQ.isFetching} className="min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] disabled:opacity-50">重试读取</button>
+      </div>}
+      <p className="text-sm text-[var(--dim)]">在跑 {queueQ.data.running ?? 0} · 排队中 {queueQ.data.queued ?? 0} · 已暂停 {queueQ.data.paused ?? 0} · 失败 {queueQ.data.failed ?? 0}</p>
+      {latest.length === 0 ? <p className="py-4 text-sm text-[var(--dim)]">暂无消息队列记录。</p> : <div className="grp grp-divide">
         {latest.map((e) => (
           <p key={e.id} className="flex flex-wrap items-center gap-2 px-4 py-3 text-[14px] leading-5 text-[var(--dim)]">
             <span className="min-w-0 flex-1 break-words">
@@ -7294,7 +7314,8 @@ function QueueStrip() {
             )}
           </p>
         ))}
-      </div>
+      </div>}
+      </>}
       </HomeSubpage>}
     </section>
   );
