@@ -79,7 +79,7 @@ def collect(root, *, full=False, subscription=False):
             score = evidence.candidate(data, seat, route, index.get(route["sourceId"]))
             rows[seat].append(dict(model=model, category=evidence.CATEGORIES[seat.split(".")[0]],
                                    quality=score["quality"] if score else None,
-                                   referenceUSD=data["openrouter"].get(model),
+                                   referenceUSD=None if route["platform"] == "AG-UI" else data["openrouter"].get(model),
                                    configured=not resource_config.binding_problem(route, index)))
             if verified is not None:
                 rows[seat][-1]["selectorVerified"] = (route["sourceId"], model) in verified

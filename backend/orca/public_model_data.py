@@ -96,6 +96,8 @@ def refresh(root, *, fetch=get, now=time.time):
 
 
 def candidate(data, seat, binding, source, *, now=time.time):
+    if source and source.get("adapter") == "ag-ui":
+        return None  # AG-UI does not attest to the endpoint's underlying model.
     if not isinstance(data,dict) or data.get("version")!=1:
         return None
     fetched=data.get("fetchedAt")
