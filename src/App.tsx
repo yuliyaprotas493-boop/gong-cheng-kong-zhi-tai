@@ -9535,12 +9535,14 @@ function HonorsPanel({
   bots,
   chief,
   awards,
+  score,
   onBot,
 }: {
   snap: Snapshot;
   bots: Bot[];
   chief: Bot | null;
   awards: Award[];
+  score?: { wired: boolean; autoCount: number; readError?: string } | null;
   onBot: (name: string) => void;
 }) {
   const { displayName } = usePrefsCtx();
@@ -9955,14 +9957,19 @@ className="medal-chip flex items-center gap-2.5"
         </button>
       </section></BottomSheet>
 
-      {/* 奖惩记录 */}
+      {/* 奖惩记录：自动记分账本（回执落盘程序记账）+ 亲授记录。 */}
       <section aria-label="奖惩记录" className="grp">
         <div className="flex items-baseline gap-2 px-4 pb-1 pt-4">
           <h3 className="sec-title">奖惩记录</h3>
           <span className="text-sm text-[var(--dim)]">
-            {awards.length > 0 ? `你亲授的 ${awards.length} 条` : "还没有你亲授的"}
+            {awards.length > 0
+              ? `亲授 ${awards.filter((a) => !a.auto).length} 条 · 自动记分 ${awards.filter((a) => a.auto).length} 条`
+              : "还没有你亲授的"}
           </span>
         </div>
+        {score && !score.wired && score.readError ? (
+          <p className="px-4 pb-1 text-[13px] leading-6 text-[var(--dim)]">自动记分未接通：{score.readError}</p>
+        ) : null}
         {awards.length === 0 ? (
           <p className="px-4 pb-5 pt-1 text-[15px] leading-7 text-[var(--dim)]">
             谁干得好，就在上面给他授一枚章；没做好扣分也行，只扣分、不羞辱。授过的都记在这里。
@@ -18611,6 +18618,9 @@ export function App() {
     refetchIntervalInBackground: false,
   });
   const awards = awardsQ.data?.awards ?? [];
+  const scoreMeta = awardsQ.data
+    ? { wired: !!awardsQ.data.wired, autoCount: awardsQ.data.autoCount ?? 0, readError: awardsQ.data.readError ?? "" }
+    : null;
   const honorRows = useMemo(
     () => (snap ? computeHonors(bots, snap, awards) : []),
     [snap, bots, awards],
@@ -20675,6 +20685,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     bots={bots}
                     chief={chief}
                     awards={awards}
+                    score={scoreMeta}
                     onBot={openBot}
                   />
                 )}

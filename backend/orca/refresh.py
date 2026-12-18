@@ -11,6 +11,7 @@
   bot-quota-live.json <- ../hud/bot_quota.py BOT额度只读对照与候选
   quota-hit-live.json <- collector 实时溢出台账
   rollover-live.json  <- rollover.py 会话迁移提案
+  score-ledger.json   <- ../collector/score_ledger.py 回执落盘自动记分（奖惩榜源）
   console-wire.json <- 接线清单
 数据目录: 环境变量 CONSOLE_DATA_DIR, 默认 backend/data/。
 
@@ -42,6 +43,7 @@ REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
 REALTIME_SEARCH = BACKEND / "collector/realtime_search.py"
 SANSHENG = BACKEND / "collector/sansheng.py"
+SCORE_LEDGER = BACKEND / "collector/score_ledger.py"
 ROLLOVER = HERE / "rollover.py"
 CONTEXT_LIVE = DATA / "context-live.json"
 COST_LIVE = DATA / "cost-live.json"
@@ -52,6 +54,7 @@ REALTIME_LIVE = DATA / "realtime-search-live.json"
 BOT_QUOTA_LIVE = DATA / "bot-quota-live.json"
 QUOTA_HIT_LIVE = DATA / "quota-hit-live.json"
 ROLLOVER_LIVE = DATA / "rollover-live.json"
+SCORE_LEDGER_LIVE = DATA / "score-ledger.json"
 WIRE = DATA / "console-wire.json"
 PIDFILE = DATA / ".collector-watch.pid"
 LOGFILE = DATA / "collector-watch.log"
@@ -214,11 +217,17 @@ def console_wire(steps_ok):
         rv_info["injected"] = (rv.get("counts") or {}).get("injected")
         rv_info["secretHits"] = secret_scan(ROLLOVER_LIVE)  # 提案含会话标题/cwd/错误文本, 同过密钥闸
         ok = ok and rv_info["secretHits"] == 0
+    sc_info, sc = file_info(SCORE_LEDGER_LIVE, "generatedAt")
+    if sc:
+        sc_info["counts"] = sc.get("counts")
+        sc_info["entries"] = len(sc.get("entries") or [])
+        sc_info["secretHits"] = secret_scan(SCORE_LEDGER_LIVE)  # 记分理由含错误文本, 同过密钥闸
+        ok = ok and sc_info["secretHits"] == 0
     files = {"sessions-live.json": s_info, "quota-live.json": q_info,
              "orca-live.json": o_info, "cost-live.json": c_info,
              "context-live.json": x_info, "realtime-search-live.json": rt_info,
              "bot-quota-live.json": bq_info, "quota-hit-live.json": qh_info,
-             "rollover-live.json": rv_info}
+             "rollover-live.json": rv_info, "score-ledger.json": sc_info}
     for name, info in files.items():
         fresh = info.get("exists") and info.get("parseOk") and info.get("mtimeAgeSec", 1e9) < 600
         info["fresh"] = bool(fresh)
@@ -228,9 +237,9 @@ def console_wire(steps_ok):
     manifest = {"schema": "console-wire/v1", "wiredAt": now_iso(), "ok": ok,
                 "collectorWatchPid": daemon_pid(), "files": files,
                 "note": "控制台读数据目录 sessions-live/quota-live/orca-live/cost-live/context-live/"
-                        "realtime-search-live/bot-quota-live/quota-hit-live/rollover-live; "
+                        "realtime-search-live/bot-quota-live/quota-hit-live/rollover-live/score-ledger; "
                         "collector --watch 常驻自刷 sessions (quota 节嵌 quota-live、bot-quota-live、"
-                        "quota-hit-live 与 rollover-live), 其余靠 refresh.py 一键刷。"}
+                        "quota-hit-live 与 rollover-live), 记分随 refresh 刷, 其余靠 refresh.py 一键刷。"}
     tmp = Path(str(WIRE) + ".tmp")
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     os.replace(tmp, WIRE)
@@ -270,10 +279,13 @@ def status():
     rv_info, rv = file_info(ROLLOVER_LIVE, "updatedAt")
     if rv:
         rv_info["counts"] = rv.get("counts")
+    sc_info, sc = file_info(SCORE_LEDGER_LIVE, "generatedAt")
+    if sc:
+        sc_info["counts"] = sc.get("counts")
     return {"at": now_iso(), "collectorWatchPid": daemon_pid(),
             "sessions": s_info, "quota": q_info, "orca": o_info, "cost": c_info,
             "context": x_info, "realtimeSearch": rt_info, "botQuota": bq_info,
-            "quotaHit": qh_info, "rollover": rv_info}
+            "quotaHit": qh_info, "rollover": rv_info, "scoreLedger": sc_info}
 
 def refresh():
     steps = []
@@ -350,6 +362,13 @@ def refresh():
         steps.append(run_step("sansheng", [sys.executable, str(SANSHENG)]))
     else:
         steps.append({"step": "sansheng", "ok": True, "skipped": "sansheng.py 不在",
+                      "out": "", "err": ""})
+    # 7b) score: 执行者回执落盘 -> 自动记分账本 score-ledger.json (奖惩榜真数据源,
+    #     含 gate-dispatch 拦截的 gate_violation 扣分; 无回执也写空账本, 供前端明标口径)
+    if SCORE_LEDGER.exists():
+        steps.append(run_step("score", [sys.executable, str(SCORE_LEDGER)]))
+    else:
+        steps.append({"step": "score", "ok": True, "skipped": "score_ledger.py 不在",
                       "out": "", "err": ""})
     # 8) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
