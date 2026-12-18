@@ -155,6 +155,12 @@ class AcpClient:
         self.permission_requests = 0
         self.config_guard = None
         self.bound_session_id = None
+        self.cancel_check = None
+        self.cancel_requested = False
+        self.cancel_sent = False
+        self.cancel_check_failed = False
+        self.cancel_phase = None
+        self.cancel_error = None
         self.config_violation = False
         self.stderr_tail = []
         threading.Thread(target=self._reader, daemon=True).start()
@@ -180,8 +186,39 @@ class AcpClient:
         self.p.stdin.write(json.dumps(obj) + "\n")
         self.p.stdin.flush()
 
+    def _cancelled(self):
+        if not callable(self.cancel_check):
+            return False
+        try:
+            result = self.cancel_check()
+        except Exception:
+            self.cancel_check_failed = True
+            return True
+        if type(result) is not bool:
+            self.cancel_check_failed = True
+            return True
+        return result
+
+    def _request_session_cancel(self, session_id):
+        self.cancel_requested = True
+        self.cancel_phase = "in_flight"
+        if not session_id or session_id != self.bound_session_id:
+            self.cancel_error = "session_binding_mismatch"
+            return
+        try:
+            self.send({"jsonrpc": "2.0", "method": "session/cancel",
+                       "params": {"sessionId": session_id}})
+            self.cancel_sent = True
+        except Exception:
+            self.cancel_error = "send_failed"
+
     def call(self, method, params, timeout):
         """发请求等同 id 响应; 途中通知/反向请求就地处理。超时/EOF 返回 None。"""
+        if method == "session/prompt" and self._cancelled():
+            self.cancel_requested = True
+            self.cancel_phase = "before_prompt"
+            return {"error": {"code": -32800,
+                               "message": "local task cancellation requested"}}
         self._id += 1
         rid = self._id
         try:
@@ -191,10 +228,14 @@ class AcpClient:
             return None
         deadline = time.time() + timeout
         while time.time() < deadline:
+            if method == "session/prompt" and self._cancelled():
+                self._request_session_cancel(params.get("sessionId"))
+                return {"error": {"code": -32800,
+                                   "message": "local task cancellation requested"}}
             try:
-                ln = self.q.get(timeout=max(0.1, deadline - time.time()))
+                ln = self.q.get(timeout=min(0.2, max(0.01, deadline - time.time())))
             except queue.Empty:
-                break
+                continue
             if ln is None:  # 子进程 stdout 关闭
                 return None
             try:
