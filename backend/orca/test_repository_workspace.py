@@ -74,6 +74,25 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         self.assertEqual(workspace.list_workspace(self.data, self.source, "acme/ledger", self.schedule_id)["path"],
                          str(target))
 
+    def test_creation_sets_origin_head_if_clone_did_not_create_it(self):
+        original = workspace._git
+
+        def clone_without_origin_head(cwd, *args, **kwargs):
+            result = original(cwd, *args, **kwargs)
+            if args and args[0] == "clone":
+                target = Path(args[-1])
+                self.git(target, "symbolic-ref", "--delete",
+                         "refs/remotes/origin/HEAD", check=False)
+            return result
+
+        with patch.object(workspace, "_git", side_effect=clone_without_origin_head):
+            created = workspace.create_workspace(
+                self.data, self.source, "acme/ledger", self.schedule_id)
+        target = Path(created["path"])
+        self.assertEqual(
+            self.git(target, "symbolic-ref", "refs/remotes/origin/HEAD").stdout.decode().strip(),
+            "refs/remotes/origin/main")
+
     def test_recovers_interrupted_checkout_and_repeated_recovery_is_idempotent(self):
         self.git(self.source, "tag", "v1")
         target = self.interrupt_creation(("restore",))
