@@ -335,11 +335,25 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     }catch(e){setTicketHistoryErrors(current=>({...current,[item.id]:e instanceof Error?e.message:"连接中断，请刷新核对。"}))}
     finally{setTicketHistoryLoading(current=>({...current,[item.id]:false}))}
   }
+  function sameScope(left?:Record<string,string>,right?:Record<string,string>){
+    const a=left||{},b=right||{}
+    return Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([seat,scope])=>b[seat]===scope)
+  }
   async function load(tab=view){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
-    setMemorySelection(list.intake?.selectedMemories||{})
-    setSoulSelection({})
+    const sameMemoryScope=sameScope(index?.intake?.memoryScopes,list.intake?.memoryScopes)
+    const availableMemories=new Set((list.intake?.memoryChoices||[]).map(choice=>choice.seat+":"+choice.sha256))
+    setMemorySelection(current=>{
+      if(!sameMemoryScope)return {}
+      return Object.fromEntries(Object.entries(current).filter(([seat,digest])=>availableMemories.has(seat+":"+digest)))
+    })
+    const sameSoulScope=sameScope(index?.intake?.soulScopes,list.intake?.soulScopes)
+    const availableSouls=new Set((list.intake?.soulChoices||[]).map(choice=>choice.seat+":"+choice.sha256))
+    setSoulSelection(current=>{
+      if(!sameSoulScope)return {}
+      return Object.fromEntries(Object.entries(current).filter(([seat,digest])=>availableSouls.has(seat+":"+digest)))
+    })
     setMemoryEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.memoryScopes?.[seat]===editor.scope)))
     setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
     setIndex(list);select(goal?.id||"")
@@ -362,7 +376,10 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     return ()=>{active=false}
   },[view,index])
   function change(tab:View,goal=id){
-    clear();setView(tab);select(goal);run(()=>refresh(tab,goal))
+    const startsNewGoal=tab==="新目标"&&view!=="新目标"
+    clear()
+    if(startsNewGoal){setMemorySelection({});setSoulSelection({})}
+    setView(tab);select(goal);run(()=>refresh(tab,goal))
   }
   function act(cmd:string,question:string){
     if(!window.confirm(question))return
@@ -530,7 +547,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       </form>:<p>当前为静态入口。请通过主机本地服务或 SSH 转发打开控制台。</p>}
       <details><summary>怎样连接？</summary><p>由宿主开启控制服务，使用该服务的本机地址打开页面。手机可通过可信 SSH 隧道访问。关闭此页后需重新连接。</p><code>python3 backend/orca/goal_web.py CONFIG</code></details>
     </section>:<fieldset disabled={busy}>
-      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button onClick={()=>run(()=>load())}>刷新</button><button onClick={()=>{clear();key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""}}>断开</button></div>
+      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button onClick={()=>run(()=>load())}>刷新</button><button onClick={()=>{clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""}}>断开</button></div>
       <nav>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} aria-pressed={view===t} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
       {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
       {view==="进度"&&d&&<>
@@ -924,7 +941,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 </label>)}
               </details>
             })}
-            {intake.memoriesTruncated&&<p role="status">记忆列表已截断，只能选择当前列出的内容；当前策略已选记忆仍保留。</p>}
+            {intake.memoriesTruncated&&<p role="status">记忆快照列表已截断，只能选择当前列出的候选快照；未显示的快照不能选择。</p>}
             {intake.soulsTruncated&&<p role="status">SOUL 快照列表已截断，只能选择当前列出的内容；请核对后再选择。</p>}
           </details>
           {intake.imagesEnabled===true&&<section aria-label="目标图片输入">
