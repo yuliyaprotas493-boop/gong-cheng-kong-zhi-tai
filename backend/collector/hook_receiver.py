@@ -13,7 +13,7 @@
 决策文件格式: {"kind":"allow|deny|always|answer|approve_plan|keep_planning|leave",
                "message":"可选", "answers":{"<问题>":{"selected":[".."],"custom":".."}}, "acceptEdits":false}
 """
-import json, os, sys, time, hashlib
+import json, os, sys, time, secrets
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +31,10 @@ def atomic_write(p, obj):
 
 GEMINI_HOLD_TOOLS = {"run_shell_command", "write_file", "replace"}
 GEMINI_EDIT_TOOLS = {"write_file", "replace"}
+
+def new_request_id():
+    """Return an opaque, per-invocation ID for an approval decision path."""
+    return secrets.token_hex(16)
 
 def log_event(agent, sid, event, state, now, cwd):
     INBOX.mkdir(parents=True, exist_ok=True)
@@ -81,7 +85,7 @@ def gemini_before_tool(payload, sid, now):
                                       or "--approval-mode=auto_edit" in cmd):
         return 0
     hold = float(os.environ.get("CONSOLE_HOOK_HOLD_SEC", "300"))
-    rid = hashlib.sha256(f"gemini\0{sid}\0{now}\0{tool}".encode()).hexdigest()[:16]
+    rid = new_request_id()
     card = {"id": rid, "kind": "permission", "agent": "gemini", "sessionId": sid,
             "toolName": tool,
             "summary": inp.get("command") or inp.get("file_path") or inp.get("path") or tool,
@@ -132,7 +136,7 @@ def main():
         return 0  # HUD 标 unanswerable: 不拦截, 回原客户端
     inp = payload.get("tool_input") or payload.get("toolInput") or {}
     kind = "question" if tool == "AskUserQuestion" else "plan" if tool == "ExitPlanMode" else "permission"
-    rid = hashlib.sha256(f"{agent}\0{sid}\0{now}\0{tool}".encode()).hexdigest()[:16]
+    rid = new_request_id()
     hold = float(os.environ.get("CONSOLE_HOOK_HOLD_SEC", "300"))
     card = {"id": rid, "kind": kind, "agent": agent, "sessionId": sid, "toolName": tool,
             "summary": ((inp.get("questions") or [{}])[0].get("question") if kind == "question"
