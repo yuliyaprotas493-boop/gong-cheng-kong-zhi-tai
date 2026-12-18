@@ -39,7 +39,7 @@ function Ring({ parts, centerTop, centerBottom, size = 168 }: {
   const r = 70, c = 2 * Math.PI * r;
   let acc = 0;
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }} role="img"
+    <div className="dash-ring relative shrink-0" style={{ width: size, height: size }} role="img"
       aria-label={parts.map((p) => `${p.label} ${pct(p.value, total).toFixed(1)}%`).join("，")}>
       <svg viewBox="0 0 168 168" width={size} height={size} className="-rotate-90">
         <circle cx="84" cy="84" r={r} fill="none" stroke="var(--border)" strokeWidth="20" opacity="0.45" />
@@ -47,6 +47,8 @@ function Ring({ parts, centerTop, centerBottom, size = 168 }: {
           const frac = p.value / total;
           const el = (
             <circle key={p.label} cx="84" cy="84" r={r} fill="none" stroke={p.color}
+              className="dash-seg"
+              style={{ "--dash-a": Math.max(frac * c - 2, 0), "--dash-c": c } as import("react").CSSProperties}
               strokeWidth="20" strokeDasharray={`${Math.max(frac * c - 2, 0)} ${c}`}
               strokeDashoffset={-acc * c} />
           );
@@ -62,9 +64,9 @@ function Ring({ parts, centerTop, centerBottom, size = 168 }: {
   );
 }
 
-function Bar({ label, sub, value, total, color, valueLabel, onClick }: {
+function Bar({ label, sub, value, total, color, valueLabel, onClick, delay = 0 }: {
   label: string; sub: string; value: number; total: number; color: string; valueLabel?: string;
-  onClick?: () => void;
+  onClick?: () => void; delay?: number;
 }) {
   const inner = (<>
       <div className="flex items-baseline gap-2">
@@ -73,13 +75,13 @@ function Bar({ label, sub, value, total, color, valueLabel, onClick }: {
         <span className="w-14 text-right text-[12px] text-[var(--dim)]">{pct(value, total).toFixed(1)}%</span>
       </div>
       <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--border)]/40">
-        <div className="h-full rounded-full" style={{ width: `${Math.max(pct(value, total), 0.6)}%`, background: color }} />
+        <div className="dash-bar-fill h-full rounded-full" style={{ width: `${Math.max(pct(value, total), 0.6)}%`, background: color, animationDelay: `${delay}ms` }} />
       </div>
       {sub && <p className="mt-0.5 text-[12px] leading-4 text-[var(--dim)]">{sub}</p>}
     </>);
   return onClick ? (
     <button type="button" onClick={onClick} aria-label={`看 ${label} 详情`}
-      className="block min-h-[48px] w-full py-1.5 text-left active:opacity-70">{inner}</button>
+      className="dash-row block min-h-[48px] w-full py-1.5 text-left">{inner}</button>
   ) : (
     <div className="py-1.5">{inner}</div>
   );
@@ -122,7 +124,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       <div className="flex items-center gap-2">
         <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">数据仪表盘</p>
         <button type="button" onClick={onRefresh} disabled={refreshing}
-          className="min-h-[48px] rounded-full px-4 text-[14px] font-semibold text-[var(--accent)]">
+          className={`dash-refresh min-h-[48px] rounded-full px-4 text-[14px] font-semibold text-[var(--accent)]${refreshing ? " dash-refreshing" : ""}`}>
           {refreshing ? "读取中" : "刷新"}
         </button>
       </div>
@@ -147,10 +149,10 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           parts={[{ label: "磁盘已用", value: s.diskHome.used, color: PALETTE[0] },
                   { label: "磁盘空闲", value: s.diskHome.free, color: PALETTE[7] }]} />
         <div className="min-w-[180px] flex-1">
-          <Bar label="CPU" valueLabel={`${s.cpuPercent}%`} sub={`${s.cpuCores} 核，负载 ${s.loadAvg.join(" / ")}`} value={s.cpuPercent} total={100} color={PALETTE[1]} />
-          <Bar label="内存" sub={`可用 ${fmtBytes(s.memory.available)}，交换区已用 ${fmtBytes(s.memory.swapUsed)}`}
+          <Bar delay={0} label="CPU" valueLabel={`${s.cpuPercent}%`} sub={`${s.cpuCores} 核，负载 ${s.loadAvg.join(" / ")}`} value={s.cpuPercent} total={100} color={PALETTE[1]} />
+          <Bar delay={70} label="内存" sub={`可用 ${fmtBytes(s.memory.available)}，交换区已用 ${fmtBytes(s.memory.swapUsed)}`}
             value={s.memory.used} total={s.memory.total} color={PALETTE[2]} />
-          <Bar label="系统盘" sub="根目录所在盘" value={s.diskRoot.used} total={s.diskRoot.total} color={PALETTE[4]} />
+          <Bar delay={140} label="系统盘" sub="根目录所在盘" value={s.diskRoot.used} total={s.diskRoot.total} color={PALETTE[4]} />
         </div>
       </div>
 
@@ -160,7 +162,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       <div className="mt-1">
         {top.map((r, i) => (
           <Bar key={r.name} label={r.name} value={r.bytes} total={data.workspaceTotalBytes}
-            color={PALETTE[i % PALETTE.length]}
+            color={PALETTE[i % PALETTE.length]} delay={i * 50}
             onClick={() => setSheet({ kind: "workspace", name: r.name })}
             sub={`${r.dept} · ${r.files.toLocaleString()} 个文件${r.nodeModulesBytes > 1e6 ? ` · 其中 node_modules ${fmtBytes(r.nodeModulesBytes)}` : ""}${r.complete ? "" : " · 没扫完，这是下限"} · 点看详情`} />
         ))}
@@ -184,7 +186,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           {data.departments.map((d, i) => (
             <button type="button" key={d.dept} onClick={() => setSheet({ kind: "dept", dept: d.dept })}
               aria-label={`看 ${d.dept} 产物详情`}
-              className="flex min-h-[48px] w-full items-center gap-2 py-1 text-left active:opacity-70">
+              className="dash-row flex min-h-[48px] w-full items-center gap-2 py-1 text-left">
               <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: PALETTE[i % PALETTE.length] }} />
               <span className="w-14 text-[14px] text-[var(--text)]">{d.dept}</span>
               <span className="flex-1 text-[13px] font-semibold text-[var(--text)]">{fmtBytes(d.bytes)}</span>
@@ -206,8 +208,8 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       {/* 信息权重等级 */}
       <p className="mt-4 text-[15px] font-bold text-[var(--text)]">信息权重等级</p>
       <div className="mt-2 grid gap-2">
-        {WEIGHT_META.map((w) => (
-          <div key={w.key} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+        {WEIGHT_META.map((w, wi) => (
+          <div key={w.key} className="dash-card rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" style={{ animationDelay: `${wi * 70}ms` }}>
             <div className="flex items-baseline gap-2">
               <span className="flex-1 text-[15px] font-semibold text-[var(--text)]">{w.label}</span>
               <span className="text-[15px] font-bold text-[var(--text)]">{fmtBytes(data.weights[w.key].bytes)}</span>

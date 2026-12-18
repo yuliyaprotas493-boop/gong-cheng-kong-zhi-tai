@@ -297,7 +297,7 @@ function DecidedRow({
             )
             .finally(() => setUndoing(false));
         }}
-        className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60"
+        className="approve-act mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60"
       >
         {undoing ? "撤销中…" : "点错了，撤销"}
       </button>
@@ -3481,10 +3481,18 @@ function DecisionOptionCard({
   ];
   const [answer, setAnswer] = useState("");
   const [more, setMore] = useState(false);
+  // 后果预览：手指碰到/聚焦选项先展开「点了会怎样」，不改变点选流程。
+  const [preview, setPreview] = useState("");
+  const effectOf = (v: string) =>
+    v === "就按这个做"
+      ? "点了会怎样：先核对一次，确认后存好并发给总指挥，他按这个接着干。"
+      : v === "先别做"
+        ? "点了会怎样：先核对一次，确认后这件事停下，他换办法或等指示。"
+        : "点了会怎样：先核对一次，确认后先搁置，其他活不受影响，你想好了再定。";
   const quick = options.slice(0, 2);
   const rest = options.slice(2);
   return (
-    <div className="decision-card obs-item bg-[var(--surface)] ring-1 ring-[var(--accent)]">
+    <div className="decision-card approve-card obs-item bg-[var(--surface)] ring-1 ring-[var(--accent)]">
       <div className="flex items-center gap-2.5">
         <Avatar name={chiefName} chief size={36} />
         <p className="min-w-0 flex-1 text-[15px] font-semibold text-[var(--text)]">
@@ -3514,7 +3522,7 @@ function DecisionOptionCard({
             aria-label={`撤销决定：${sent}（${plainTaskTitle(t)}）`}
             disabled={undoing}
             onClick={() => void undo()}
-            className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60"
+            className="approve-act mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-60"
           >
             {undoing ? "撤销中…" : "点错了，撤销"}
           </button>
@@ -3534,7 +3542,10 @@ function DecisionOptionCard({
                 aria-label={`决定：${option.label}（${plainTaskTitle(t)}）`}
                 disabled={!!sending}
                 onClick={() => setPendingChoice(option.value)}
-                className={`flex min-h-[52px] flex-1 items-center justify-center rounded-full px-5 py-3 text-center text-[16px] font-medium disabled:opacity-60 ${
+                onFocus={() => setPreview(effectOf(option.value))}
+                onMouseEnter={() => setPreview(effectOf(option.value))}
+                onTouchStart={() => setPreview(effectOf(option.value))}
+                className={`approve-act flex min-h-[52px] flex-1 items-center justify-center rounded-full px-5 py-3 text-center text-[16px] font-medium disabled:opacity-60 ${
                   sending === option.value
                     ? "bg-[var(--accent)] text-[var(--on-accent)]"
                     : option.value === "就按这个做"
@@ -3546,6 +3557,11 @@ function DecisionOptionCard({
               </button>
             ))}
           </div>
+          <div className={`approve-consequence ${preview ? "open" : ""}`} aria-live="polite">
+            <div className="approve-consequence-inner">
+              <p className="text-[13px] leading-5 text-[var(--dim)]">{preview}</p>
+            </div>
+          </div>
           <button
             type="button"
             aria-expanded={more}
@@ -3555,8 +3571,8 @@ function DecisionOptionCard({
             {more ? "收起" : "其他回答"}
             <span aria-hidden="true" className={`chevron ${more ? "open" : ""}`}>▾</span>
           </button>
-          {more && (
-          <div className="obs-item space-y-2">
+          <div className={`approve-expand ${more ? "open" : ""}`} aria-hidden={!more} inert={!more}>
+          <div className="approve-expand-inner obs-item space-y-2">
             {rest.map((option) => (
               <button
                 key={option.value}
@@ -3564,7 +3580,10 @@ function DecisionOptionCard({
                 aria-label={`决定：${option.label}（${plainTaskTitle(t)}）`}
                 disabled={!!sending}
                 onClick={() => setPendingChoice(option.value)}
-                className={`flex min-h-[56px] w-full items-center justify-center rounded-full px-5 py-3 text-center text-[16px] font-medium disabled:opacity-60 ${
+                onFocus={() => setPreview(effectOf(option.value))}
+                onMouseEnter={() => setPreview(effectOf(option.value))}
+                onTouchStart={() => setPreview(effectOf(option.value))}
+                className={`approve-act flex min-h-[56px] w-full items-center justify-center rounded-full px-5 py-3 text-center text-[16px] font-medium disabled:opacity-60 ${
                   sending === option.value
                     ? "bg-[var(--accent)] text-[var(--on-accent)]"
                     : option.value === "就按这个做"
@@ -3596,7 +3615,7 @@ function DecisionOptionCard({
                 type="submit"
                 aria-label={`提交回答（${plainTaskTitle(t)}）`}
                 disabled={!!sending || !answer.trim()}
-                className="flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                className="approve-act flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
               >
                 回答
               </button>
@@ -3606,12 +3625,12 @@ function DecisionOptionCard({
               aria-label={`回会话里聊这件事（${plainTaskTitle(t)}）`}
               disabled={!!sending}
               onClick={() => onWriteOwn(t)}
-              className="flex min-h-[56px] w-full items-center justify-center rounded-full bg-[var(--surface)] px-5 py-3 text-center text-[16px] font-medium text-[var(--dim)] ring-1 ring-[var(--border)] disabled:opacity-60"
+              className="approve-act flex min-h-[56px] w-full items-center justify-center rounded-full bg-[var(--surface)] px-5 py-3 text-center text-[16px] font-medium text-[var(--dim)] ring-1 ring-[var(--border)] disabled:opacity-60"
             >
               回会话里聊这件事…
             </button>
           </div>
-          )}
+          </div>
           {error && (
             <p role="alert" className="mt-2 text-sm text-[var(--red)]">
               {error}
@@ -3628,21 +3647,21 @@ function DecisionOptionCard({
       >
         {showDetail ? "收起细节" : "看细节"}
       </button>
-      {pendingChoice && <HomeSubpage title="核对任务决定" nested onClose={()=>{if(!sending)setPendingChoice("")}}><section className="grp p-4 space-y-3"><p className="font-semibold">{plainTaskTitle(t)}</p><p>拟提交：{pendingChoice}</p><p className="wx3-meta">{t.owner?`负责人：${displayName(t.owner)}`:"负责人未记录"}</p>{t.acceptance&&<MarkdownText text={cleanRecordText(t.acceptance)}/>}{t.evidence&&<MarkdownText text={cleanRecordText(t.evidence)}/>}<button type="button" disabled={!!sending||!!sent} className="min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={async()=>{if(await choose(pendingChoice))setPendingChoice("")}}>确认提交决定</button>{error&&<p role="alert">{error}</p>}</section></HomeSubpage>}
-      {showDetail && (
-          <div className="obs-item space-y-2 border-t border-[var(--border)] pt-3 text-[15px] leading-6 text-[var(--dim)]">
+      {pendingChoice && <HomeSubpage title="核对任务决定" nested onClose={()=>{if(!sending)setPendingChoice("")}}><section className="grp p-4 space-y-3"><p className="font-semibold">{plainTaskTitle(t)}</p><p>拟提交：{pendingChoice}</p><p className="wx3-meta">{t.owner?`负责人：${displayName(t.owner)}`:"负责人未记录"}</p>{t.acceptance&&<MarkdownText text={cleanRecordText(t.acceptance)}/>}{t.evidence&&<MarkdownText text={cleanRecordText(t.evidence)}/>}<button type="button" disabled={!!sending||!!sent} className="approve-act min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={async()=>{if(await choose(pendingChoice))setPendingChoice("")}}>确认提交决定</button>{error&&<p role="alert">{error}</p>}</section></HomeSubpage>}
+      <div className={`approve-expand ${showDetail ? "open" : ""}`} aria-hidden={!showDetail} inert={!showDetail}>
+          <div className="approve-expand-inner obs-item space-y-2 border-t border-[var(--border)] pt-3 text-[15px] leading-6 text-[var(--dim)]">
             {t.acceptance && <p>要定的是：{cleanRecordText(t.acceptance)}</p>}
             {t.evidence && <p>已经做到哪了：{cleanRecordText(t.evidence)}</p>}
             <button
               type="button"
               aria-label={`打开完整页：${plainTaskTitle(t)}`}
               onClick={() => onOpen(t)}
-              className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[15px] font-medium text-[var(--text)]"
+              className="approve-act flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[15px] font-medium text-[var(--text)]"
             >
               打开完整页
             </button>
           </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -9016,10 +9035,11 @@ function RealtimeSearchCard({
         <span
           className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium ${
             data.daemon.running
-              ? "bg-[var(--surface-alt)] text-[var(--green)]"
+              ? "rt-daemon-running bg-[var(--surface-alt)] text-[var(--green)]"
               : "bg-[var(--accent-soft)] text-[var(--red)]"
           }`}
         >
+          <span aria-hidden="true" className="rt-daemon-dot">●</span>
           {data.daemon.running ? "常驻在跑" : "常驻没在跑"}
         </span>
         {data.demo && (
@@ -9035,12 +9055,13 @@ function RealtimeSearchCard({
       </p>
       {data.sources.length > 0 && (
         <ul className="grp-divide mt-2 border-t border-[var(--border)]">
-          {data.sources.slice(0, 5).map((s) => {
+          {data.sources.slice(0, 5).map((s, si) => {
             const st = rtStatus(s.status);
             return (
               <li
                 key={s.url}
-                className="flex items-baseline gap-2 py-1.5 text-[14px] leading-5"
+                className="rt-card-row flex items-baseline gap-2 py-1.5 text-[14px] leading-5"
+                style={{ animationDelay: `${Math.min(si, 8) * 45}ms` }}
               >
                 <span className="one-line min-w-0 flex-1 font-medium text-[var(--text)]">
                   {s.name}
@@ -9078,7 +9099,7 @@ function RealtimeSearchCard({
       <button
         type="button"
         onClick={onOpen}
-        className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 text-[15px] font-medium text-[var(--accent)]"
+        className="rt-open-btn mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 text-[15px] font-medium text-[var(--accent)]"
       >
         看全部搜查源和变化
       </button>
@@ -9096,6 +9117,23 @@ function RealtimeSearchPanel({
   refreshing: boolean;
 }) {
   const [tab,setTab]=useState("sources"); const [filter,setFilter]=useState("all"); const [source,setSource]=useState("");
+  // 2026-12-18 增补（只增加）：刷新动作真结束（或快照生成时间变了）才报
+  // 「已刷新」，不拿点击冒充刷新成功；示例数据也只报已刷新不报新数据。
+  const [justUpdated,setJustUpdated]=useState(false);
+  const prevGen=useRef<string|undefined>(undefined);
+  const wasRefreshing=useRef(false);
+  useEffect(()=>{
+    const g=data?.generatedAt;
+    const genChanged=Boolean(g&&prevGen.current&&prevGen.current!==g);
+    const refreshDone=wasRefreshing.current&&!refreshing;
+    prevGen.current=g;
+    wasRefreshing.current=refreshing;
+    if(genChanged||refreshDone){
+      setJustUpdated(true);
+      const t=setTimeout(()=>setJustUpdated(false),3200);
+      return ()=>clearTimeout(t);
+    }
+  },[data?.generatedAt,refreshing]);
   if (!data) {
     return (
       <section aria-label="实时搜查" className="grp px-5 py-4">
@@ -9141,10 +9179,13 @@ function RealtimeSearchPanel({
           <button
             type="button"
             aria-label="刷新实时搜查"
+            aria-busy={refreshing || undefined}
+            disabled={refreshing}
             onClick={onRefresh}
-            className="flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--accent)]"
+            className={`rt-refresh flex min-h-[48px] shrink-0 items-center rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--accent)]${refreshing ? " rt-refreshing" : ""}${justUpdated && !refreshing ? " rt-updated" : ""}`}
           >
-            {refreshing ? "刷新中" : "刷新"}
+            <span aria-hidden="true" className="rt-refresh-ico">↻</span>
+            {refreshing ? "刷新中" : justUpdated ? "已刷新" : "刷新"}
           </button>
         </div>
       </section>
@@ -9160,7 +9201,7 @@ function RealtimeSearchPanel({
             还没有搜查源。realtime_watch 的 sources.json 里加源后这里会出现。
           </p>
         ) : (
-          <div><ApprovedTabs label="监控状态筛选" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"bad",label:"异常"},{id:"unknown",label:"未知"}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>{data.sources.filter(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status))).map(s=><button key={s.url} type="button" onClick={()=>setSource(s.url)} aria-label={`监控源 ${s.name}`} style={{minHeight:76,textAlign:"left",border:"1px solid var(--border)",borderRadius:10,padding:10}}><span style={{color:s.status==="error"?"var(--red)":s.stale?"var(--amber)":s.status==="ok"?"var(--green)":"var(--dim)"}}>● {s.stale?"可能过期":rtStatus(s.status).text}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{s.name}</b></button>)}</div>{!data.sources.some(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status)))&&<p className="wx3-meta">此分类没有监控源。</p>}{data.sources.filter(s=>s.url===source).map(s=><HomeSubpage key={s.url} title={s.name} onClose={()=>setSource("")} nested><section className="grp px-4 py-3"><DetailLine label="状态" value={rtStatus(s.status).text}/><DetailLine label="最后检查" value={rtChecked(s.lastCheckedAt,now)}/><DetailLine label="间隔（秒）" value={String(s.interval??"未知")}/><DetailLine label="条目" value={String(s.items??"未知")}/><DetailLine label="连续失败" value={String(s.fails??"未知")}/>{s.hub&&<DetailLine label="推送 hub" value={s.hub}/>}<DetailLine label="错误" value={s.lastError||"未记录"}/>{s.stale&&<p>超过三个间隔没查，可能卡住。</p>}</section></HomeSubpage>)}</div>
+          <div><ApprovedTabs label="监控状态筛选" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"bad",label:"异常"},{id:"unknown",label:"未知"}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>{data.sources.filter(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status))).map((s,si)=>{const rtCls=s.stale?"rt-stale":s.status==="error"?"rt-error":s.status==="ok"?"rt-ok":s.status==="nochange"?"rt-nochange":"rt-never";const freshPct=s.lastCheckedAgeSec===null||!s.interval?0:Math.max(4,Math.min(100,100*(1-s.lastCheckedAgeSec/(3*s.interval))));return <button key={s.url} type="button" onClick={()=>setSource(s.url)} aria-label={`监控源 ${s.name}`} aria-pressed={source===s.url} className={`rt-source-card ${rtCls}`} style={{minHeight:76,textAlign:"left",border:"1px solid var(--border)",borderRadius:10,padding:10,animationDelay:`${Math.min(si,8)*55}ms`}}><span style={{color:s.status==="error"?"var(--red)":s.stale?"var(--amber)":s.status==="ok"?"var(--green)":"var(--dim)"}}><span aria-hidden="true" className="rt-dot">●</span> {s.stale?"可能过期":rtStatus(s.status).text}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{s.name}</b><span className="rt-source-meta">{rtChecked(s.lastCheckedAt,now)}</span><span aria-hidden="true" className="rt-fresh"><span className={`rt-fresh-fill ${rtCls}`} style={{width:`${freshPct}%`}}/></span></button>;})}</div>{!data.sources.some(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status)))&&<p className="wx3-meta">此分类没有监控源。</p>}{data.sources.filter(s=>s.url===source).map(s=><HomeSubpage key={s.url} title={s.name} onClose={()=>setSource("")} nested><section className="grp px-4 py-3"><DetailLine label="状态" value={rtStatus(s.status).text}/><DetailLine label="最后检查" value={rtChecked(s.lastCheckedAt,now)}/><DetailLine label="间隔（秒）" value={String(s.interval??"未知")}/><DetailLine label="条目" value={String(s.items??"未知")}/><DetailLine label="连续失败" value={String(s.fails??"未知")}/>{s.hub&&<DetailLine label="推送 hub" value={s.hub}/>}<DetailLine label="错误" value={s.lastError||"未记录"}/>{s.stale&&<p>超过三个间隔没查，可能卡住。</p>}</section></HomeSubpage>)}</div>
         )}
       </section>}
 
@@ -9175,10 +9216,11 @@ function RealtimeSearchPanel({
           </p>
         ) : (
           <ol className="mt-2 border-t border-[var(--border)]">
-            {[...data.events].reverse().map((e) => (
+            {[...data.events].reverse().map((e, ei) => (
               <li
                 key={`${e.seq}-${e.source}-${e.at}`}
-                className="border-b border-[var(--border)] py-2.5 last:border-b-0"
+                className="rt-event-row border-b border-[var(--border)] py-2.5 last:border-b-0"
+                style={{ animationDelay: `${Math.min(ei, 8) * 45}ms` }}
               >
                 <div className="flex items-baseline gap-2">
                   <span className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-[var(--text)]">
@@ -9228,7 +9270,7 @@ function RealtimeSearchPanel({
           <p className="text-[17px] font-semibold text-[var(--text)]">失败的源</p>
           {data.errors.length===0&&<p className="wx3-meta">快照未记录失败源。</p>}<ul className="grp-divide mt-2 border-t border-[var(--border)]">
             {data.errors.map((e, i) => (
-              <li key={`${e.source}-${i}`} className="py-2 text-[14px] leading-6">
+              <li key={`${e.source}-${i}`} className="rt-error-row py-2 text-[14px] leading-6" style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}>
                 <span className="font-semibold text-[var(--text)]">{e.source}</span>
                 <span className="text-[var(--red)]"> · {e.error}</span>
               </li>
@@ -15089,7 +15131,7 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
           <section
             key={a.id}
             aria-label={`压缩审批：${sessionAgentLabel(a.agent)}`}
-            className="grp px-5 py-4"
+            className="grp approve-card px-5 py-4"
           >
             <p className="text-[16px] font-semibold leading-6 text-[var(--text)]">
               压缩审批：{sessionAgentLabel(a.agent)}
@@ -15135,7 +15177,7 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
                   aria-label={`批准压缩${sessionAgentLabel(a.agent)}的会话`}
                   disabled={!!busy}
                   onClick={() => setPending({id:a.id,decision:"approve"})}
-                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                  className="approve-act flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
                 >
                   {busy === `${a.id}-approve` ? "批准中…" : "批准压缩"}
                 </button>
@@ -15144,13 +15186,13 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
                   aria-label={`先别压缩${sessionAgentLabel(a.agent)}的会话`}
                   disabled={!!busy}
                   onClick={() => setPending({id:a.id,decision:"skip"})}
-                  className="flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
+                  className="approve-act flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
                 >
                   {busy === `${a.id}-skip` ? "保存中…" : "先别做"}
                 </button>
               </div>
             )}
-            <BottomSheet open={pending?.id===a.id} title="核对压缩决定" onClose={()=>setPending(null)}><div className="space-y-3 py-3"><DetailLine label="会话" value={a.title||sessionAgentLabel(a.agent)}/><DetailLine label="决定" value={pending?.decision==="approve"?"批准压缩":"先别做"}/><DetailLine label="预计压缩后" value={a.estAfterTokens>0?fmtTokens(a.estAfterTokens):"未知"}/><button disabled={!!busy||!!decision} className="min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{if(pending&&pending.id===a.id&&!decision){const op=pending.decision;setPending(null);void decide(a,op)}}}>确认决定</button></div></BottomSheet>
+            <BottomSheet open={pending?.id===a.id} title="核对压缩决定" onClose={()=>setPending(null)}><div className="space-y-3 py-3"><DetailLine label="会话" value={a.title||sessionAgentLabel(a.agent)}/><DetailLine label="决定" value={pending?.decision==="approve"?"批准压缩":"先别做"}/><DetailLine label="预计压缩后" value={a.estAfterTokens>0?fmtTokens(a.estAfterTokens):"未知"}/><button disabled={!!busy||!!decision} className="approve-act min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{if(pending&&pending.id===a.id&&!decision){const op=pending.decision;setPending(null);void decide(a,op)}}}>确认决定</button></div></BottomSheet>
           </section>
         );
       })}
@@ -16103,6 +16145,9 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
   const [error, setError] = useState(""); const [category,setCategory]=useState("all"); const [pending,setPending]=useState<Parameters<typeof api.decideApproval>[0]|null>(null);
   const [notice, setNotice] = useState("");
   const [answers, setAnswers] = useState<Record<string, Record<string, { selected: string[]; custom: string }>>>({});
+  // 后果预览：碰到/聚焦处置按钮先展开「点了会怎样」，点选流程不变。
+  const [preview, setPreview] = useState<Record<string, string>>({});
+  const showPreview = (id: string, text: string) => setPreview((cur) => ({ ...cur, [id]: text }));
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const approvalsQ = useQuery({
     queryKey: ["approvals"],
@@ -16149,11 +16194,11 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
   const kindWord = (k: string) =>
     k === "question" ? "提问" : k === "plan" ? "计划审批" : "权限审批";
   const primaryBtn =
-    "flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50";
+    "approve-act flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-50";
   const plainBtn =
-    "flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50";
+    "approve-act flex min-h-[52px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)] disabled:opacity-50";
   const cardShell = (key: string, head: ReactNode, body: ReactNode) => (
-    <li key={key} className="py-3">
+    <li key={key} className="approve-card py-3">
       {head}
       {body}
     </li>
@@ -16229,7 +16274,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
                           : [...(myAnswers[q.question]?.selected ?? []), o],
                       })
                     }
-                    className={`flex min-h-[48px] items-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+                    className={`approve-chip flex min-h-[48px] items-center rounded-full px-4 py-2 text-[14px] font-semibold ${
                       on ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
                     }`}
                   >
@@ -16262,16 +16307,25 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
         <div className="mt-2.5 flex flex-wrap gap-2">
           {c.kind === "permission" && !c.partial && (
             <button type="button" aria-label={`批准${sessionAgentLabel(c.agent)}的权限申请`} disabled={decide.isPending}
+              onFocus={() => showPreview(c.id, "点了会怎样：先核对一次，确认后立刻放行，他接着干。")}
+              onMouseEnter={() => showPreview(c.id, "点了会怎样：先核对一次，确认后立刻放行，他接着干。")}
+              onTouchStart={() => showPreview(c.id, "点了会怎样：先核对一次，确认后立刻放行，他接着干。")}
               onClick={() => setPending({ cardId: c.id, kind: "allow", approver, message: "", answers: {}, partial: c.partial })}
               className={primaryBtn}>批准</button>
           )}
           {c.kind === "plan" && !c.partial && (
             <button type="button" aria-label="批准这个计划" disabled={decide.isPending}
+              onFocus={() => showPreview(c.id, "点了会怎样：先核对一次，确认后他按这个计划开工。")}
+              onMouseEnter={() => showPreview(c.id, "点了会怎样：先核对一次，确认后他按这个计划开工。")}
+              onTouchStart={() => showPreview(c.id, "点了会怎样：先核对一次，确认后他按这个计划开工。")}
               onClick={() => setPending({ cardId: c.id, kind: "approve_plan", approver, message: "", answers: {}, partial: c.partial })}
               className={primaryBtn}>批准计划</button>
           )}
           {c.kind === "question" && !c.partial && (
             <button type="button" aria-label="提交答案" disabled={decide.isPending}
+              onFocus={() => showPreview(c.id, "点了会怎样：先核对一次，确认后答案回写给他，他按答案接着干。")}
+              onMouseEnter={() => showPreview(c.id, "点了会怎样：先核对一次，确认后答案回写给他，他按答案接着干。")}
+              onTouchStart={() => showPreview(c.id, "点了会怎样：先核对一次，确认后答案回写给他，他按答案接着干。")}
               onClick={() => {
                 const filled = Object.fromEntries(
                   c.questions.map((q) => [q.question, myAnswers[q.question] ?? { selected: [], custom: "" }]),
@@ -16289,13 +16343,24 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
           )}
           {c.kind === "plan" ? (
             <button type="button" aria-label="退回继续规划" disabled={decide.isPending}
+              onFocus={() => showPreview(c.id, "点了会怎样：先核对一次，确认后计划退回，他改完再交。")}
+              onMouseEnter={() => showPreview(c.id, "点了会怎样：先核对一次，确认后计划退回，他改完再交。")}
+              onTouchStart={() => showPreview(c.id, "点了会怎样：先核对一次，确认后计划退回，他改完再交。")}
               onClick={() => setPending({ cardId: c.id, kind: "keep_planning", approver, message: reason, answers: {}, partial: c.partial })}
               className={plainBtn}>继续规划</button>
           ) : (
             <button type="button" aria-label={`拒绝${sessionAgentLabel(c.agent)}的申请`} disabled={decide.isPending}
+              onFocus={() => showPreview(c.id, "点了会怎样：先核对一次，确认后不放行，他换办法或等指示。")}
+              onMouseEnter={() => showPreview(c.id, "点了会怎样：先核对一次，确认后不放行，他换办法或等指示。")}
+              onTouchStart={() => showPreview(c.id, "点了会怎样：先核对一次，确认后不放行，他换办法或等指示。")}
               onClick={() => setPending({ cardId: c.id, kind: "deny", approver, message: reason, answers: {}, partial: c.partial })}
               className={plainBtn}>拒绝</button>
           )}
+        </div>
+        <div className={`approve-consequence ${preview[c.id] ? "open" : ""}`} aria-live="polite">
+          <div className="approve-consequence-inner">
+            <p className="text-[13px] leading-5 text-[var(--dim)]">{preview[c.id] ?? ""}</p>
+          </div>
         </div>
       </>,
     );
@@ -16330,7 +16395,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
               aria-pressed={approverMode === mode}
               aria-label={`以${label}的名义处置`}
               onClick={() => setApproverMode(mode)}
-              className={`flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
+              className={`approve-chip flex min-h-[48px] flex-1 items-center justify-center rounded-full px-4 py-2 text-[14px] font-semibold ${
                 approverMode === mode ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"
               }`}
             >
@@ -16389,14 +16454,14 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
                           setError(`没记上：${e instanceof Error ? e.message : "服务异常"}。卡还在。`),
                         )
                       }
-                      className={`flex min-h-[52px] flex-col items-start justify-center rounded-2xl px-4 py-2 text-left ${oi === 0 ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"}`}
+                      className={`approve-opt flex min-h-[52px] flex-col items-start justify-center rounded-2xl px-4 py-2 text-left ${oi === 0 ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"}`}
                     >
                       <span className="text-[15px] font-semibold leading-5">{o.label}</span>
-                      <span className={`text-[13px] leading-5 ${oi === 0 ? "opacity-80" : "text-[var(--dim)]"}`}>{o.effect}</span>
+                      <span className={`approve-effect text-[13px] leading-5 ${oi === 0 ? "opacity-80" : "text-[var(--dim)]"}`}>{o.effect}</span>
                     </button>
                   ))}
                 </div>
-                <details className="mt-2">
+                <details className="approve-raw mt-2">
                   <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-medium text-[var(--dim)]">
                     看原文（不用看也能批）
                   </summary>

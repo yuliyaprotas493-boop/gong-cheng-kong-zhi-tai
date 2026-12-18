@@ -154,3 +154,84 @@ button[aria-label*="技能 "][aria-pressed="true"]{box-shadow:0 2px 10px color-m
 .ss-refresh:active{transform:scale(.92)}
 .ss-refreshing{animation:ss-pulse 900ms ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){.ss-stage,.ss-arrow,.ss-count,.ss-task-row,.ss-seat-row,.ss-refreshing{animation:none}.ss-stage,.ss-seat-row,.ss-refresh{transition:none}.ss-stage:active,.ss-seat-row:active,.ss-refresh:active{transform:none}}
+
+/* 仪表盘页交互增补（2026-12-18 工部路1）：只增加，不改原有风格/色彩/格局。
+   环图入场扫开、条形入场生长（错峰）、权重卡入场+触控、行触控反馈、刷新脉冲。 */
+@keyframes dash-ring-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+@keyframes dash-seg-in{from{stroke-dasharray:0 var(--dash-c)}to{stroke-dasharray:var(--dash-a) var(--dash-c)}}
+@keyframes dash-bar-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes dash-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes dash-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.dash-ring{animation:dash-ring-in 520ms cubic-bezier(.22,1,.36,1) both}
+.dash-seg{animation:dash-seg-in 900ms cubic-bezier(.22,1,.36,1) both;transition:stroke-dasharray 700ms cubic-bezier(.22,1,.36,1),stroke-dashoffset 700ms cubic-bezier(.22,1,.36,1)}
+.dash-bar-fill{transform-origin:left center;animation:dash-bar-grow 800ms cubic-bezier(.22,1,.36,1) both;transition:width 600ms cubic-bezier(.22,1,.36,1)}
+.dash-card{animation:dash-rise 420ms cubic-bezier(.22,1,.36,1) both;transition:transform 140ms var(--spring),box-shadow 140ms ease;-webkit-tap-highlight-color:transparent}
+.dash-card:active{transform:scale(.985)}
+@media(hover:hover){.dash-card:hover{transform:translateY(-1px);box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 14%,transparent)}}
+.dash-row{border-radius:10px;transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.dash-row:active{transform:scale(.99);background:var(--surface-alt)}
+.dash-refresh{transition:transform 120ms var(--spring)}
+.dash-refresh:active{transform:scale(.92)}
+.dash-refreshing{animation:dash-pulse 900ms ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.dash-ring,.dash-seg,.dash-bar-fill,.dash-card,.dash-refreshing{animation:none}.dash-seg,.dash-bar-fill,.dash-card,.dash-row,.dash-refresh{transition:none}.dash-card:active,.dash-row:active,.dash-refresh:active{transform:none}.dash-card:hover{transform:none}}
+
+/* 实时搜查页交互增补（2026-12-18 工部路2）：只增加，不改原有风格/色彩/格局。
+   源卡错峰入场+按压、状态点呼吸（正常绿/过期琥珀/失败红）、新鲜度条生长、
+   刷新转圈+禁用+已更新反馈、事件/失败行入场、摘要卡行错峰。触控≥48px。 */
+@keyframes rt-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes rt-breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
+@keyframes rt-spin{to{transform:rotate(360deg)}}
+@keyframes rt-pop{0%{transform:scale(1.12)}100%{transform:scale(1)}}
+.rt-source-card{animation:rt-rise 360ms var(--spring) both;background:var(--surface);transition:transform 120ms var(--spring),background-color 140ms ease,box-shadow 160ms ease;-webkit-tap-highlight-color:transparent}
+.rt-source-card:active{transform:scale(.965);background:var(--surface-alt)}
+.rt-source-card[aria-pressed="true"]{box-shadow:0 0 0 2px var(--accent-soft)}
+.rt-dot{display:inline-block}
+.rt-source-card.rt-ok .rt-dot,.rt-source-card.rt-nochange .rt-dot{animation:rt-breathe 2.4s ease-in-out infinite}
+.rt-source-card.rt-stale .rt-dot{animation:rt-breathe 1.4s ease-in-out infinite}
+.rt-source-card.rt-error .rt-dot{animation:rt-breathe 1s ease-in-out infinite}
+.rt-source-meta{display:block;margin-top:3px;font-size:12px;line-height:16px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-fresh{display:block;height:3px;margin-top:7px;border-radius:99px;background:var(--surface-alt);overflow:hidden}
+.rt-fresh-fill{display:block;height:100%;border-radius:99px;transform-origin:left center;animation:rt-fresh-grow 700ms cubic-bezier(.22,1,.36,1) both;transition:width 600ms cubic-bezier(.22,1,.36,1)}
+@keyframes rt-fresh-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.rt-fresh-fill.rt-ok{background:var(--green)}
+.rt-fresh-fill.rt-nochange{background:var(--faint)}
+.rt-fresh-fill.rt-stale{background:var(--amber)}
+.rt-fresh-fill.rt-error{background:var(--red)}
+.rt-fresh-fill.rt-never{background:var(--faint)}
+.rt-refresh{gap:6px;transition:transform 120ms var(--spring),opacity 140ms ease;-webkit-tap-highlight-color:transparent}
+.rt-refresh:active{transform:scale(.94)}
+.rt-refresh:disabled{opacity:.75}
+.rt-refresh-ico{display:inline-block;font-size:16px;line-height:1}
+.rt-refreshing .rt-refresh-ico{animation:rt-spin 800ms linear infinite}
+.rt-updated{animation:rt-pop 300ms var(--spring)}
+.rt-event-row,.rt-error-row,.rt-card-row{animation:rt-rise 320ms var(--spring) both}
+.rt-event-row a{transition:opacity 120ms ease}
+.rt-event-row a:active{opacity:.55}
+.rt-daemon-dot{display:inline-block;margin-right:5px}
+.rt-daemon-running .rt-daemon-dot{animation:rt-breathe 2.4s ease-in-out infinite}
+.rt-open-btn{transition:transform 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+.rt-open-btn:active{transform:scale(.98);background:var(--accent-soft)}
+@media(prefers-reduced-motion:reduce){.rt-source-card,.rt-dot,.rt-fresh-fill,.rt-refreshing .rt-refresh-ico,.rt-updated,.rt-event-row,.rt-error-row,.rt-card-row,.rt-daemon-running .rt-daemon-dot{animation:none}.rt-source-card,.rt-fresh-fill,.rt-refresh,.rt-event-row a,.rt-open-btn{transition:none}.rt-source-card:active,.rt-refresh:active,.rt-open-btn:active{transform:none}}
+
+/* 待我定/审批卡交互增补（2026-12-18 工部路3）：只增加，不改原有风格/色彩/格局。
+   选项按钮按压反馈、后果说明展开动画、其他回答/细节/原文展开动画、卡片入场。触控≥48px（原尺寸不动）。 */
+@keyframes approve-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.approve-card{animation:approve-rise 360ms var(--spring) both}
+.approve-act,.approve-opt,.approve-chip{transition:transform 120ms var(--spring),background-color 160ms ease,color 160ms ease,box-shadow 160ms ease,opacity 160ms ease;-webkit-tap-highlight-color:transparent}
+.approve-act:active:not(:disabled),.approve-opt:active,.approve-chip:active{transform:scale(.97)}
+.approve-chip[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
+.approve-opt .approve-effect{transition:opacity 160ms ease,transform 160ms var(--spring)}
+.approve-opt:active .approve-effect,.approve-opt:focus-visible .approve-effect{opacity:1;transform:translateY(1px)}
+.approve-consequence{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows 280ms var(--spring),opacity 200ms ease}
+.approve-consequence.open{grid-template-rows:1fr;opacity:1}
+.approve-consequence-inner{overflow:hidden;min-height:0}
+.approve-consequence.open .approve-consequence-inner{padding-top:8px}
+.approve-expand{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows 300ms var(--spring),opacity 220ms ease}
+.approve-expand.open{grid-template-rows:1fr;opacity:1}
+.approve-expand-inner{overflow:hidden;min-height:0}
+.approve-raw summary{list-style:none}
+.approve-raw summary::-webkit-details-marker{display:none}
+.approve-raw summary::after{content:"›";margin-left:auto;padding-left:8px;color:var(--faint);font-size:18px;line-height:1;transition:transform 240ms var(--spring)}
+.approve-raw[open] summary::after{transform:rotate(90deg)}
+.approve-raw[open]>div{animation:approve-rise 280ms var(--spring) both}
+@media(prefers-reduced-motion:reduce){.approve-card,.approve-raw[open]>div{animation:none}.approve-act,.approve-opt,.approve-chip,.approve-opt .approve-effect,.approve-consequence,.approve-expand,.approve-raw summary::after{transition:none}.approve-act:active:not(:disabled),.approve-opt:active,.approve-chip:active,.approve-opt:active .approve-effect{transform:none}}
