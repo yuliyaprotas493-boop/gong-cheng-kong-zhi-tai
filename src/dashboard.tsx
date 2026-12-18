@@ -1,6 +1,6 @@
 // 各工作空间数据仪表盘（2026-12-15 绽令）：大环图 + 分类卡片，像存储空间图。
 // 数据来自 backend/collector/dashboard.py 真采集快照（/proc、statvfs、
-// workspace 文件大小），api 层读不到 live 时回内置示例快照并标采集时间。
+// workspace 文件大小），api 层读不到 live 时回空状态。
 // 清除只发令不冒充已清：空间版不能删文件，指令落账由统筹跑
 // dashboard.py --clean-list 核对后 --clean --yes 执行；隐私/重要类无按钮。
 import { useState } from "react";
@@ -9,7 +9,7 @@ import { VirtualList } from "./ui/VirtualList";
 
 export type DashboardData = {
   schema: string; generatedAt: string; source: string; scanSeconds: number;
-  scanComplete: boolean; demo?: boolean; wired?: boolean; readError?: string;
+  scanComplete: boolean; wired?: boolean; readError?: string;
   server: {
     cpuPercent: number; cpuCores: number; loadAvg: number[];
     memory: { total: number; used: number; available: number; swapTotal: number; swapUsed: number };
@@ -109,7 +109,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
     return (
       <section aria-label="数据仪表盘" className="grp px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">数据仪表盘</p>
-        <p className="mt-1 text-[14px] text-[var(--dim)]">正在读采集快照，稍等一下。</p>
+        <p className="mt-1 text-[14px] text-[var(--dim)]">正在读取，稍等一下。</p>
       </section>
     );
   }
@@ -130,13 +130,13 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       </div>
       <div className="dash-status">
         <b>磁盘 {pct(s.diskHome.used, s.diskHome.total).toFixed(1)}% · 内存 {pct(s.memory.used, s.memory.total).toFixed(0)}%</b>
-        <span className="dash-when">更新 {when}{data.wired ? "" : " · 内置快照"}</span>
+        <span className="dash-when">更新 {when}{data.wired ? "" : ""}</span>
       </div>
       <details>
         <summary className="flex min-h-[44px] items-center text-[13px] font-semibold text-[var(--accent)]">数据说明</summary>
         <p className="text-[12px] leading-5 text-[var(--dim)]">
-          统筹在盯这台机器和各工作空间占了多少地方，不用你管。真数据，采集于 {when}（扫了 {data.scanSeconds} 秒{data.scanComplete ? "，扫全了" : "，没扫全，未扫完的标了下限"}）。
-          {data.wired ? "读的是最新采集快照。" : "读的是内置上次采集快照，不是此刻实时值。"}
+          统筹在盯这台机器和各工作空间占了多少地方，不用你管。采集于 {when}（扫了 {data.scanSeconds} 秒{data.scanComplete ? "，扫全了" : "，没扫全，未扫完的标了下限"}）。
+          {data.wired ? "" : "上次采集的数据。"}
           {data.readError ? ` ${data.readError}` : ""}
         </p>
       </details>
@@ -201,7 +201,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           {data.deptRules.map((r) => (
             <p key={r.dept}>{r.dept}：{r.keywords.join("、")}</p>
           ))}
-          <p>没命中的归「未归类」。规则在 backend/collector/dashboard.py 的 DEPT_RULES，改一处重采即可。</p>
+          <p>没命中的归「未归类」。</p>
         </div>
       </details>
 
@@ -223,7 +223,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       {/* 发令清除 */}
       <p className="mt-6 text-[15px] font-bold text-[var(--text)]">可清理</p>
       <p className="clean-total">{fmtBytes(data.weights.cleanable.bytes)}</p>
-      <p className="text-[12.5px] leading-5 text-[var(--dim)]">{data.weights.cleanable.count.toLocaleString()} 个文件 · {data.cleanable.whitelist}。{data.cleanChannel}。</p>
+      <p className="text-[12.5px] leading-5 text-[var(--dim)]">{data.weights.cleanable.count.toLocaleString()} 个文件。</p>
       <div className="mt-2">
         {data.cleanable.items.slice(0, 8).map((i, idx, arr) => {
           const dir = i.path.includes("/") ? i.path.slice(0, i.path.lastIndexOf("/")) : "";
@@ -255,13 +255,13 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
           <p className="text-[14px] leading-6 text-[var(--text)]">
             确认发令清除可清理类共 {fmtBytes(data.weights.cleanable.bytes)}（{data.weights.cleanable.count.toLocaleString()} 个文件）？
-            只清白名单垃圾，隐私和重要保留不动。点了不是马上删：指令落账，统筹先核对清单再执行并留日志。
+            只清白名单垃圾，隐私和重要保留不动。确认后先核对清单再执行。
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" className="min-h-[48px] flex-1 rounded-full bg-[var(--accent)] text-[15px] font-semibold text-[var(--on-accent)]"
               onClick={() => {
                 onOrder(`发令清除数据仪表盘可清理类：共 ${fmtBytes(data.weights.cleanable.bytes)}、${data.weights.cleanable.count} 个文件（采集于 ${when}）。只清白名单（缓存目录内文件、超过7天旧日志/临时文件），隐私与重要保留绝不动。执行前先跑 backend/collector/dashboard.py --clean-list 核对清单，再 --clean --yes，留日志，完成后回报释放了多少。`);
-                setOrdered("已发令，指令已落账。还没真清——统筹核对清单后执行，清完回报释放了多少。");
+                setOrdered("已发令，等待执行。");
                 setConfirming(false);
               }}>
               确认发令清除
@@ -280,8 +280,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         </button>
       )}
       <p className="mt-3 text-[12px] leading-5 text-[var(--dim)]">
-        数据来源：{data.source}。重新采集：统筹跑 backend/collector/dashboard.py。
-        点任意目录或部门，底部抽屉看详情；长清单只画看得见的行，滑起来不卡。
+        点任意目录或部门看详情。
       </p>
       <BottomSheet open={sheet !== null}
         title={sheet?.kind === "dept" ? `${sheet.dept}的产物`

@@ -337,7 +337,7 @@ export function DshFleet(props: DshFleetProps): ReactElement {
     'fleet.comms.detail.settledNote': '回报类记录（汇报 / 交活 / 发现）',
     'fleet.comms.empty': '还没有往来记录',
     'footer': `数据来自通信流水与任务池 · 已载入 ${props.messages.length} 条往来记录（流水共 ${props.totalMessages} 条，含传话副本）`
-      + (props.commSource === 'stored' ? ' · 当前为快照' : props.commSource === 'workspace' ? ' · 直读工作区' : '')
+      + (props.commSource === 'stored' ? '' : props.commSource === 'workspace' ? '' : '')
       + ' · 记录条数与活跃跨度按流水实算，无 token/成本数据不显示',
     ...Object.fromEntries(CATS.map(c => [`cat.${c.key}`, fnLabel(c.key)])),
   })), [props.messages.length, props.totalMessages, props.commSource])
