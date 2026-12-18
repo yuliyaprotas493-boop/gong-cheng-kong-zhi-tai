@@ -180,6 +180,16 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
                                 "reportDigest": hashlib.sha256(rec["output"].encode()).hexdigest(), "familyVerified": False}
                     row = fresh.record_text_review(task_id, reviewer=reviewer, output_digest=run["outputDigest"],
                         approved=verdict["decision"] == "approve", evidence=verdict["evidence"], expected_revision=revision, model_evidence=evidence)
+                    if reviewer == "menxia.1":
+                        for binding in registry["seats"][reviewer]["bindings"]:
+                            if all(binding[k] == actual[k] for k in ("sourceId", "platform", "model")):
+                                try:
+                                    for duty in (("review", "reject") if verdict["decision"] == "reject" else ("review",)):
+                                        mr.continuity.record_duty(mr, root, reviewer, binding, index[binding["sourceId"]],
+                                                                  duty, marker["invocation"], True, verdict["decision"])
+                                except OSError:
+                                    pass  # The ledger is already committed. Never replay a review.
+                                break
                     return {"state": row["textExecution"]["status"], "attempted": True, "decision": verdict["decision"]}
             save_marker(fresh, current, marker)
             return {"state": marker["status"], "attempted": True}

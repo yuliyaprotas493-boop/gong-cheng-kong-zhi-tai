@@ -26,13 +26,34 @@ def evidence(root, seat, binding, source):
     return Path(root) / "bot-health" / seat / (key + ".json")
 
 
+def prefer_healthy(root, seat, bindings, index, now):
+    """Keep host order except for recent failures on this exact seat and route."""
+    checked = now()
+    def failed(binding):
+        source = index.get(binding["sourceId"])
+        if not source:
+            return False
+        try:
+            health = json.loads(evidence(root, seat, binding, source).read_text())
+            return (health["completed"] is False and type(health["at"]) in (int, float)
+                    and 0 <= checked - health["at"] < 300)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    return sorted(bindings, key=failed)
+
+
 def observe(runtime, root, seat, binding, source, ok, *, action=None, invocation=None):
     path = evidence(root, seat, binding, source)
     runtime.atomic_json(path, {"at": time.time(), "completed": ok, "invocation": invocation})
+    if seat != "menxia.1":
+        record_duty(runtime, root, seat, binding, source, action, invocation, ok)
+
+
+def record_duty(runtime, root, seat, binding, source, action, invocation, ok, decision=None):
     if action and invocation and runtime.identifier(invocation):
         suffix = hashlib.sha256(json.dumps([action,binding,source],sort_keys=True).encode()).hexdigest()
         runtime.atomic_json(Path(root) / "bot-duty" / seat / (suffix + ".json"),
-                            {"at":time.time(),"completed":ok,"action":action,"invocation":invocation})
+                            {"at":time.time(),"completed":ok,"action":action,"invocation":invocation,"decision":decision})
 
 
 def coverage(root, runtime, registry, index, now=time.time):
@@ -56,6 +77,12 @@ def coverage(root, runtime, registry, index, now=time.time):
                     proof = json.loads(evidence(root, seat, b, source).read_text())
                     if proof["completed"] is not True or not 0 <= now() - proof["at"] <= 900:
                         continue
+                    invocation = proof.get("invocation")
+                    if runtime.identifier(invocation) and invocation.startswith("probe-"):
+                        probe = json.loads((Path(root)/"resource-receipts"/(invocation+".json")).read_text())
+                        if (probe["state"] != "completed" or probe["seat"] != seat
+                                or probe["invocation"] != invocation or str(probe["output"]).strip() != "READY"):
+                            continue
                     pool = Path(root) / "resource-pools" / (source["quotaPool"] + ".json")
                     if pool.exists() and json.loads(pool.read_text())["until"] > now():
                         continue
@@ -183,12 +210,22 @@ def duty_status(root, runtime, registry, index, now=time.time):
                     item = json.loads((Path(root)/"bot-duty"/seat/(suffix+".json")).read_text())
                     if item["action"] != action or item["completed"] is not True or not runtime.identifier(item["invocation"]):
                         continue
+                    if item["invocation"].startswith("probe-"):
+                        continue
                     receipt = json.loads((Path(root)/"resource-receipts"/(item["invocation"]+".json")).read_text())
+                    if seat == "menxia.1":
+                        decision = item.get("decision")
+                        if (decision not in ("approve", "conditional", "reject")
+                                or (action == "reject" and decision != "reject")
+                                or json.loads(receipt["output"])["decision"] != decision):
+                            continue
                     attempts = receipt["attempts"]
                     actual = attempts[-1]
-                    if (receipt["state"] != "completed" or receipt["seat"] != seat or receipt.get("action") != action
+                    if (receipt.get("purpose") == "route_probe" or receipt.get("invocation") != item["invocation"]
+                            or receipt["state"] != "completed" or receipt["seat"] != seat or receipt.get("action") != ("review" if seat == "menxia.1" else action)
                             or receipt.get("temporary") or receipt.get("departmentWorker")
-                            or actual["sourceId"] != binding["sourceId"] or actual["model"] != binding["model"]):
+                            or actual["state"] != "response_received" or actual.get("stopReason") != "end_turn"
+                            or any(actual[k] != binding[k] for k in ("sourceId", "platform", "model"))):
                         continue
                     age = now()-item["at"]
                     if not 0 <= age <= 900:
@@ -197,7 +234,7 @@ def duty_status(root, runtime, registry, index, now=time.time):
                                  "model":actual["model"],"at":item["at"]}
                     if latest is None or candidate["at"] > latest["at"]:
                         latest = candidate
-                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
                     continue
             duties.append(latest or {"action":action,"state":"unverified"})
         result.append({"seat":seat,"configured":bool(routes),"duties":duties})
