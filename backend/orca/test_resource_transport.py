@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import acp_client
 import model_resources as mr
@@ -29,6 +30,10 @@ for line in sys.stdin:
         else:effort=p["value"]
         r={"configOptions":opts()}
     elif method=="session/prompt":
+        if mode=="over-limit":
+            output({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"result-too-long"}}}})
+            output({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+            continue
         if mode=="hang":
             ready,_,_=select.select([sys.stdin],[],[],2.0)
             if ready:
@@ -81,6 +86,14 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(r["state"],"needs_review")
         self.assertEqual([c["method"] for c in calls].count("session/prompt"),1)
         self.assertTrue(any(c.get("method")=="session/cancel" and c["params"]["sessionId"]=="s1" for c in calls))
+
+    def test_stream_text_overflow_is_needs_review_not_success_or_user_cancel(self):
+        with patch.object(acp_client, "MAX_ACP_RESPONSE_BYTES", 3):
+            r,calls=self.run_transport("over-limit")
+        self.assertEqual(r["state"],"needs_review")
+        self.assertEqual(r["output"],"")
+        self.assertEqual([c["method"] for c in calls].count("session/prompt"),1)
+        self.assertNotIn("cancellation",r)
 
     def test_live_task_cancellation_sends_bound_session_cancel_and_discards_late_output(self):
         r,calls=self.run_transport("hang",cancel_after="prompt")

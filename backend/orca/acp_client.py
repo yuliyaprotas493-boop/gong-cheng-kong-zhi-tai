@@ -40,6 +40,12 @@ HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 PROMPT_TEXT = "只回复 ok 两个字母, 不要调用任何工具。"
 CHEAP_HINTS = ("free", "flash", "mini", "lite", "haiku", "nano", "small")
+# Bound per-process buffering and per-prompt output; exceeding any limit aborts the transport.
+MAX_ACP_FRAME_CHARS = 256 * 1024
+MAX_ACP_QUEUED_MESSAGES = 16
+MAX_ACP_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_ACP_UPDATES = 8192
+MAX_ACP_STDERR_LINE_CHARS = 8192
 
 
 def _which(*cands):
@@ -149,9 +155,13 @@ class AcpClient:
                                   stderr=subprocess.PIPE, text=True,
                                   bufsize=1, env=full_env,
                                   cwd=cwd or str(HERE))
-        self.q = queue.Queue()
+        self.q = queue.Queue(maxsize=MAX_ACP_QUEUED_MESSAGES)
         self.updates = []
         self.text_parts = []
+        self.response_text_bytes = 0
+        self.response_update_count = 0
+        self._reader_error = None
+        self._reader_done = threading.Event()
         self.permission_requests = 0
         self.config_guard = None
         self.bound_session_id = None
@@ -169,16 +179,35 @@ class AcpClient:
 
     def _reader(self):
         try:
-            for ln in self.p.stdout:
-                self.q.put(ln)
+            while True:
+                ln = self.p.stdout.readline(MAX_ACP_FRAME_CHARS + 1)
+                if not ln:
+                    break
+                if len(ln) > MAX_ACP_FRAME_CHARS:
+                    self._reader_error = "ACP JSON-RPC frame exceeded limit"
+                    break
+                try:
+                    self.q.put_nowait(ln)
+                except queue.Full:
+                    self._reader_error = "ACP response queue exceeded limit"
+                    break
         except Exception:
-            pass
-        self.q.put(None)  # EOF 哨兵
+            self._reader_error = "ACP stdout reader failed"
+        finally:
+            self._reader_done.set()
+            try:
+                self.q.put_nowait(None)  # EOF 哨兵; 不得阻塞 reader
+            except queue.Full:
+                pass
 
     def _err_reader(self):
         try:
-            for ln in self.p.stderr:
-                self.stderr_tail = (self.stderr_tail + [ln.rstrip()])[-8:]
+            while True:
+                ln = self.p.stderr.readline(MAX_ACP_STDERR_LINE_CHARS + 1)
+                if not ln:
+                    break
+                self.stderr_tail = (self.stderr_tail +
+                                    [ln[:MAX_ACP_STDERR_LINE_CHARS].rstrip()])[-8:]
         except Exception:
             pass
 
@@ -212,6 +241,24 @@ class AcpClient:
         except Exception:
             self.cancel_error = "send_failed"
 
+    def _stream_limit_failure(self, method, params):
+        """Stop a provider that exceeded a local response bound, not a user cancel."""
+        reason = self._reader_error or "ACP response exceeded limit"
+        if method == "session/prompt":
+            session_id = params.get("sessionId") if isinstance(params, dict) else None
+            if session_id and session_id == self.bound_session_id:
+                try:
+                    self.send({"jsonrpc": "2.0", "method": "session/cancel",
+                               "params": {"sessionId": session_id}})
+                except Exception:
+                    pass
+        try:
+            if self.p.poll() is None:
+                self.p.terminate()
+        except Exception:
+            pass
+        return {"error": {"code": -32002, "message": reason}}
+
     def call(self, method, params, timeout):
         """发请求等同 id 响应; 途中通知/反向请求就地处理。超时/EOF 返回 None。"""
         if method == "session/prompt" and self._cancelled():
@@ -219,6 +266,11 @@ class AcpClient:
             self.cancel_phase = "before_prompt"
             return {"error": {"code": -32800,
                                "message": "local task cancellation requested"}}
+        if method == "session/prompt":
+            self.response_text_bytes = 0
+            self.response_update_count = 0
+        if self._reader_error:
+            return self._stream_limit_failure(method, params)
         self._id += 1
         rid = self._id
         try:
@@ -232,11 +284,19 @@ class AcpClient:
                 self._request_session_cancel(params.get("sessionId"))
                 return {"error": {"code": -32800,
                                    "message": "local task cancellation requested"}}
+            if self._reader_error:
+                return self._stream_limit_failure(method, params)
             try:
                 ln = self.q.get(timeout=min(0.2, max(0.01, deadline - time.time())))
             except queue.Empty:
+                if self._reader_error:
+                    return self._stream_limit_failure(method, params)
+                if self._reader_done.is_set():
+                    return None
                 continue
             if ln is None:  # 子进程 stdout 关闭
+                if self._reader_error:
+                    return self._stream_limit_failure(method, params)
                 return None
             try:
                 m = json.loads(ln)
@@ -245,6 +305,8 @@ class AcpClient:
             if not isinstance(m, dict):
                 continue
             if m.get("id") == rid and ("result" in m or "error" in m):
+                if self._reader_error:
+                    return self._stream_limit_failure(method, params)
                 return m
             if m.get("method") == "session/update":
                 update_params = m.get("params") or {}
@@ -256,6 +318,10 @@ class AcpClient:
                 if not isinstance(upd, dict):
                     continue
                 kind = upd.get("sessionUpdate")
+                self.response_update_count += 1
+                if self.response_update_count > MAX_ACP_UPDATES:
+                    self._reader_error = "ACP session update count exceeded limit"
+                    return self._stream_limit_failure(method, params)
                 self.updates.append(kind)
                 if kind == "config_option_update" and self.config_guard is not None:
                     try:
@@ -271,8 +337,16 @@ class AcpClient:
                             pass
                         return {"error": {"code": -32000, "message": "bound model or effort violated"}}
                 if kind == "agent_message_chunk":
-                    self.text_parts.append(
-                        ((upd.get("content") or {}).get("text")) or "")
+                    content = upd.get("content") or {}
+                    chunk = content.get("text") if isinstance(content, dict) else ""
+                    if not isinstance(chunk, str):
+                        chunk = ""
+                    chunk_bytes = len(chunk.encode("utf-8"))
+                    if self.response_text_bytes + chunk_bytes > MAX_ACP_RESPONSE_BYTES:
+                        self._reader_error = "ACP response text exceeded byte limit"
+                        return self._stream_limit_failure(method, params)
+                    self.response_text_bytes += chunk_bytes
+                    self.text_parts.append(chunk)
             elif m.get("method") == "session/request_permission" and "id" in m:
                 self.permission_requests += 1
                 opts = (m.get("params") or {}).get("options") or []

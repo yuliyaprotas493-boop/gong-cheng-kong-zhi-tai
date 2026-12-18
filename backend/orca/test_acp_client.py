@@ -3,8 +3,9 @@
 跑: python3 -m unittest test_acp_client -v   (在 backend/orca 目录)
 真探证据见 ACP-REPORT.md / acp-live.json, 本文件只验客户端逻辑。
 """
-import json, sys, tempfile, textwrap, unittest
+import json, sys, tempfile, textwrap, time, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acp_client as ac
@@ -36,6 +37,10 @@ FAKE = textwrap.dedent("""
             else:
                 send({"jsonrpc": "2.0", "id": mid, "result": {
                     "sessionId": "s1", "configOptions": [model]}})
+                if mode == "queue-flood":
+                    for i in range(10000):
+                        send({"jsonrpc": "2.0", "method": "unrelated",
+                              "params": {"sequence": i}})
         elif meth == "session/set_config_option":
             if mode == "switch-fail":
                 send({"jsonrpc": "2.0", "id": mid, "error":
@@ -45,6 +50,26 @@ FAKE = textwrap.dedent("""
                 send({"jsonrpc": "2.0", "id": mid, "result":
                       {"configOptions": [model]}})
         elif meth == "session/prompt":
+            if mode in ("unicode-boundary", "unicode-over", "update-flood",
+                        "frame-over"):
+                if mode in ("unicode-boundary", "unicode-over"):
+                    text = "你好" if mode == "unicode-boundary" else "你好!"
+                    send({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": "s1", "update": {
+                              "sessionUpdate": "agent_message_chunk",
+                              "content": {"type": "text", "text": text}}}})
+                elif mode == "update-flood":
+                    for i in range(4):
+                        send({"jsonrpc": "2.0", "method": "session/update",
+                              "params": {"sessionId": "s1", "update": {
+                                  "sessionUpdate": "tool_call_update",
+                                  "content": {"sequence": i}}}})
+                else:
+                    send({"jsonrpc": "2.0", "method": "unrelated",
+                          "params": {"padding": "x" * 1024}})
+                send({"jsonrpc": "2.0", "id": mid,
+                      "result": {"stopReason": "end_turn"}})
+                continue
             # 先反向要权限 (客户端必须拒绝), 再流式回 ok
             send({"jsonrpc": "2.0", "id": 99,
                   "method": "session/request_permission",
@@ -141,6 +166,94 @@ class TestProbeFlow(unittest.TestCase):
         names = [p.name for p in ac.providers()]
         self.assertEqual(names, ["opencode", "gemini", "qoder-cn",
                                  "mcode", "codex", "claude"])
+
+
+class TestAcpResponseLimits(unittest.TestCase):
+    def open_client(self, mode):
+        temp = tempfile.TemporaryDirectory()
+        script = Path(temp.name) / "fake_acp.py"
+        script.write_text(FAKE)
+        client = ac.AcpClient([sys.executable, str(script), mode], cwd=temp.name)
+        return client, temp
+
+    def initialize(self, client):
+        init = client.call("initialize", {"protocolVersion": 1}, 5)
+        self.assertNotIn("error", init or {})
+
+    def prompt(self, client):
+        client.bound_session_id = "s1"
+        return client.call("session/prompt", {"sessionId": "s1", "prompt": []}, 5)
+
+    def test_utf8_text_at_exact_byte_limit_is_accepted(self):
+        with patch.object(ac, "MAX_ACP_RESPONSE_BYTES", 6):
+            client, temp = self.open_client("unicode-boundary")
+            try:
+                self.initialize(client)
+                reply = self.prompt(client)
+                self.assertEqual(reply["result"]["stopReason"], "end_turn")
+                self.assertEqual("".join(client.text_parts), "你好")
+                self.assertEqual(client.response_text_bytes, 6)
+                self.assertFalse(client.cancel_requested)
+            finally:
+                client.close()
+                temp.cleanup()
+
+    def test_utf8_text_over_limit_fails_without_becoming_user_cancel(self):
+        with patch.object(ac, "MAX_ACP_RESPONSE_BYTES", 6):
+            client, temp = self.open_client("unicode-over")
+            try:
+                self.initialize(client)
+                reply = self.prompt(client)
+                self.assertIn("byte limit", reply["error"]["message"])
+                self.assertEqual(client.text_parts, [])
+                self.assertFalse(client.cancel_requested)
+            finally:
+                client.close()
+                temp.cleanup()
+
+    def test_update_count_overflow_fails_closed(self):
+        with patch.object(ac, "MAX_ACP_UPDATES", 2):
+            client, temp = self.open_client("update-flood")
+            try:
+                self.initialize(client)
+                reply = self.prompt(client)
+                self.assertIn("update count", reply["error"]["message"])
+                self.assertEqual(len(client.updates), 2)
+                self.assertFalse(client.cancel_requested)
+            finally:
+                client.close()
+                temp.cleanup()
+
+    def test_oversized_json_rpc_frame_fails_closed(self):
+        with patch.object(ac, "MAX_ACP_FRAME_CHARS", 512):
+            client, temp = self.open_client("frame-over")
+            try:
+                self.initialize(client)
+                reply = self.prompt(client)
+                self.assertIn("frame exceeded", reply["error"]["message"])
+                self.assertFalse(client.cancel_requested)
+            finally:
+                client.close()
+                temp.cleanup()
+
+    def test_response_queue_overflow_remains_bounded_and_fails_closed(self):
+        with patch.object(ac, "MAX_ACP_QUEUED_MESSAGES", 1):
+            client, temp = self.open_client("queue-flood")
+            try:
+                self.initialize(client)
+                session_reply = client.call("session/new", {"cwd": temp.name}, 5)
+                deadline = time.time() + 3
+                while client._reader_error is None and time.time() < deadline:
+                    time.sleep(0.01)
+                self.assertIn("queue exceeded", client._reader_error or "")
+                self.assertLessEqual(client.q.qsize(), 1)
+                if not (isinstance(session_reply, dict) and session_reply.get("error")):
+                    reply = self.prompt(client)
+                    self.assertIn("queue exceeded", reply["error"]["message"])
+                self.assertFalse(client.cancel_requested)
+            finally:
+                client.close()
+                temp.cleanup()
 
 
 if __name__ == "__main__":

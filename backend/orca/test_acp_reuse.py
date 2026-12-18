@@ -97,6 +97,14 @@ class ReuseTests(unittest.TestCase):
             c.mark_reusable()
         self.assertTrue(self.clients[0].closed)
 
+    def test_stream_limit_error_prevents_reuse(self):
+        with self.pool.lease('a', {}, self.factory) as (c, cwd):
+            c.call('initialize', {'version': 1}, 30)
+            c.call('session/new', {'cwd': cwd}, 30)
+            c._reader_error = 'ACP response queue exceeded limit'
+            c.mark_reusable()
+        self.assertTrue(self.clients[0].closed)
+
     def test_active_leases_never_share_client(self):
         with self.pool.lease('a', {}, self.factory) as (a, _):
             with self.pool.lease('a', {}, self.factory) as (b, _):
