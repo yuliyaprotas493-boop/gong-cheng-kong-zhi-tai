@@ -428,7 +428,8 @@ class Plans(unittest.TestCase):
         process=web.goal_intake.process
         def fake_process(path,command,text,**kwargs):
             return process(path,command,text,factory=self.factory,now=now,**kwargs)
-        issue=dict(id=73,number=12,title="Fix reports",body="Keep the output readable.")
+        issue=dict(id=73,number=12,title="Fix reports",body="Keep the output readable.",
+                   created_at=datetime.fromtimestamp(now,timezone.utc).isoformat())
         raw,signature=signed(issue)
         with patch.object(web.goal_intake,"process",side_effect=fake_process):
             self.assertEqual(send(raw,signature),(202,{"accepted":True}))

@@ -26,10 +26,11 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.secret = "s" * 48
         queue.initialize(self.root)
 
-    def signed(self, issue_id, number=None, title="Private issue title", url=None):
+    def signed(self, issue_id, number=None, title="Private issue title", url=None, created_at=None):
         event = {"repository": {"full_name": "org/repo"}, "action": "opened",
                  "issue": {"id": issue_id, "number": number or issue_id,
                            "title": title, "body": "Private issue body",
+                           "created_at": created_at or datetime.now(timezone.utc).isoformat(),
                            "html_url": url if url is not None else
                            f"https://github.com/org/repo/issues/{number or issue_id}"}}
         raw = json.dumps(event, separators=(",", ":")).encode()
@@ -223,6 +224,28 @@ class GitHubIssueQueueTests(unittest.TestCase):
         self.assertFalse((self.root / "pending" / key).exists())
         self.assertEqual(queue.status(self.root)["failed"], 1)
 
+    def test_stale_github_issue_failed_redelivery_is_rejected_without_requeue(self):
+        now = 1_700_000_000
+        policy = {"source": "github", "eventKind": "issue", "acceptNewIssues": True,
+                  "proposalTtlSeconds": 600, "repository": "org/repo"}
+        created_at = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+        raw, signature = self.signed(82, created_at=created_at)
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret,
+                                       "issues", now=now), "queued")
+        with patch.object(queue, "RETRY_DELAYS", ()):
+            self.assertTrue(queue.process_one(self.root, policy, self.secret,
+                process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=now))
+        key = queue._identity(policy, raw) + ".json"
+        failed = self.root / "failed" / key
+        self.assertTrue(failed.exists())
+
+        with self.assertRaises(ValueError):
+            queue.enqueue(self.root, policy, raw, signature, self.secret, "issues", now=now + 601)
+
+        self.assertTrue(failed.exists())
+        self.assertFalse((self.root / "pending" / key).exists())
+        self.assertEqual(queue.status(self.root)["failed"], 1)
+
     def test_stale_github_issue_comment_failed_redelivery_is_rejected_without_requeue(self):
         now = 1_700_000_000
         policy = {"source": "github", "eventKind": "issue", "acceptNewIssues": True,
@@ -347,7 +370,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
     def test_recent_inbox_returns_only_bounded_safe_summary_for_active_and_finished_events(self):
         raw, signature = self.signed(93, 12, title="<b>Fix reports</b>\n" + "x" * 200)
         self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature,
-                                       self.secret, "issues", now=123.5), "queued")
+                                       self.secret, "issues"), "queued")
         item, = queue.recent(self.root, "github_issues", "github")
         self.assertEqual(item["status"], "pending")
         self.assertEqual(item["kind"], "issue")
@@ -390,7 +413,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
         for index, url in enumerate(unsafe):
             raw, signature = self.signed(200 + index, number=12, url=url)
             self.assertEqual(queue.enqueue(self.root, self.policy, raw, signature,
-                                           self.secret, "issues", now=200 + index), "queued")
+                                           self.secret, "issues"), "queued")
         rows = queue.recent(self.root, "github_issues", "github", limit=len(unsafe))
         self.assertEqual(len(rows), len(unsafe))
         self.assertTrue(all(row["url"] == "" for row in rows))
@@ -424,7 +447,7 @@ class GitHubIssueQueueTests(unittest.TestCase):
 
     def test_recent_inbox_shows_processing_and_failed_states_without_payload(self):
         raw, signature = self.signed(94, 14, title="Needs review")
-        queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues", now=125)
+        queue.enqueue(self.root, self.policy, raw, signature, self.secret, "issues")
         pending = next((self.root / "pending").glob("*.json"))
         active = self.root / "processing" / pending.name
         pending.replace(active)

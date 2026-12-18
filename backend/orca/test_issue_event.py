@@ -103,6 +103,33 @@ class SignedEvents(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(timestamp)
 
+    def test_github_issue_opened_ttl_is_enforced_at_ingress(self):
+        now = 1_800_000_000
+        policy = dict(source="github", repository="org/repo", eventKind="issue",
+                      acceptNewIssues=True, proposalTtlSeconds=60)
+        secret = "github-issue-opened-ttl-secret"
+
+        def verify(created_at):
+            issue = dict(id=42, number=17, title="Fix reports", body="Details")
+            if created_at is not None:
+                issue["created_at"] = created_at
+            event = dict(repository=dict(full_name="org/repo"), action="opened",
+                         issue=issue)
+            raw = json.dumps(event, separators=(",", ":")).encode()
+            signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+            return issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                      event_name="issues", now=now)
+
+        fresh = datetime.fromtimestamp(now - 59, timezone.utc).isoformat()
+        self.assertEqual(json.loads(verify(fresh))["action"], "opened")
+        for timestamp in (
+                datetime.fromtimestamp(now - 60, timezone.utc).isoformat(),
+                datetime.fromtimestamp(now - 600, timezone.utc).isoformat(),
+                datetime.fromtimestamp(now + 301, timezone.utc).isoformat(),
+                "2027-01-15T08:00:00", "not-a-time", None):
+            with self.assertRaises(ValueError):
+                verify(timestamp)
+
     def test_github_issue_comment_ttl_is_enforced_at_ingress(self):
         now = 1_800_000_000
         policy = dict(source="github", repository="org/repo", eventKind="issue",
@@ -447,7 +474,8 @@ class SignedEvents(unittest.TestCase):
 
     def test_new_issue_trigger_is_repo_scoped_and_header_checked(self):
         policy = dict(source="github", repository="org/repo", eventKind="issue", acceptNewIssues=True)
-        issue = dict(id=73, number=12, title="Fix reports", body="Details")
+        issue = dict(id=73, number=12, title="Fix reports", body="Details",
+                     created_at=datetime.now(timezone.utc).isoformat())
         event = dict(repository=dict(full_name="org/repo"), issue=issue, action="opened")
         raw = json.dumps(event).encode()
         secret = "test-webhook-secret"
