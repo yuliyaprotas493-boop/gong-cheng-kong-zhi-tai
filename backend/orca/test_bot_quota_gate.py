@@ -56,6 +56,16 @@ class QuotaEvidence(unittest.TestCase):
             self.assertEqual(qe.route_evidence(q,"glm","m")["status"],"stale")
         self.assertEqual(qe.route_evidence(quota(p,p),"glm","m")["status"],"provider_missing")
 
+    def test_timezone_naive_fetch_time_fails_closed(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        local_naive = now.astimezone().replace(tzinfo=None).isoformat()
+        evidence = quota(row("glm", [{"unit":6,"percentage":20}]))
+        evidence["fetched_at"] = local_naive
+        self.assertIsNone(qe.age_seconds(local_naive, now))
+        self.assertIsNone(qe.age_seconds(now.isoformat(), now.replace(tzinfo=None)))
+        self.assertEqual(qe.freshness(evidence, now), "quota_stale_or_invalid_time")
+        self.assertEqual(qe.route_evidence(evidence, "glm", "m", now)["status"], "stale")
+
     def test_expired_credits_and_ambiguous_ratio(self):
         q = quota(row("qoder", [{"window":"credits","remaining":90,"total":100,"expires_at":stamp(-30)}]),
                   row("kimi", [{"window":"limit_7d","used_ratio":1.5}]))
@@ -131,6 +141,15 @@ class QuotaGate(unittest.TestCase):
         self.assertEqual([c.source["id"] for c in self.clients],["cx"])
         self.assertEqual(sum(m=="session/prompt" for c in self.clients for m,_ in c.calls),1)
         self.assertEqual(json.loads((self.root/"organization.json").read_text()),reg)
+
+    def test_timezone_naive_quota_blocks_fallback_before_prompt(self):
+        q = self.write_quota(first=95, second=10)
+        q["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).astimezone().replace(
+            tzinfo=None).isoformat()
+        mr.atomic_json(self.root/"quota-live.json", q)
+        rec = self.run_job()
+        self.assertEqual(rec["state"], "resource_waiting")
+        self.assertEqual(self.clients, [])
 
     def test_no_mapped_fallback_or_billing_permission_no_prompt(self):
         self.write_quota()
