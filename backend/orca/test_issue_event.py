@@ -336,17 +336,26 @@ class SignedEvents(unittest.TestCase):
 
     def test_failed_check_run_policy_pins_delivery_and_accepts_per_run_ids(self):
         commit = "c" * 40
+        now = 1_800_000_000
         policy = dict(source="github", repository="org/repo", eventKind="check_run",
                       acceptFailedCheckRuns=True, deliveryCommit=commit, checkAppId=7)
         check = dict(id=91, conclusion="failure", head_sha=commit, app=dict(id=7),
-                     name="unit tests", completed_at="2026-12-17T17:00:00Z",
+                     name="unit tests", completed_at=datetime.fromtimestamp(now - 1, timezone.utc).isoformat(),
                      output=dict(title="Failed", summary="See test output."))
         event = dict(repository=dict(full_name="org/repo"), check_run=check, action="completed")
         raw = json.dumps(event).encode()
         secret = "check-run-secret"
         signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
         self.assertEqual(json.loads(issue_event.verify(policy, raw, secret=secret,
-                         signature=signature, event_name="check_run")), event)
+                         signature=signature, event_name="check_run", now=now)), event)
+        for completed_at in (now - 3600, now + 301):
+            stale = dict(event, check_run=dict(check, completed_at=
+                         datetime.fromtimestamp(completed_at, timezone.utc).isoformat()))
+            stale_raw = json.dumps(stale).encode()
+            stale_signature = "sha256=" + hmac.new(secret.encode(), stale_raw, hashlib.sha256).hexdigest()
+            with self.assertRaises(ValueError):
+                issue_event.verify(policy, stale_raw, secret=secret, signature=stale_signature,
+                                   event_name="check_run", now=now)
         for changed in (
                 dict(repository=dict(full_name="other/repo")),
                 dict(check_run=dict(check, head_sha="d" * 40)),
@@ -358,12 +367,12 @@ class SignedEvents(unittest.TestCase):
             bad_signature = "sha256=" + hmac.new(secret.encode(), bad_raw, hashlib.sha256).hexdigest()
             with self.assertRaises(ValueError):
                 issue_event.verify(policy, bad_raw, secret=secret,
-                                   signature=bad_signature, event_name="check_run")
+                                   signature=bad_signature, event_name="check_run", now=now)
         with self.assertRaises(ValueError):
             issue_event.verify(dict(policy, eventObjectId="91"), raw, secret=secret,
-                               signature=signature, event_name="check_run")
+                               signature=signature, event_name="check_run", now=now)
         with self.assertRaises(ValueError):
-            issue_event.verify(policy, raw, secret=secret, signature=signature, event_name="issues")
+            issue_event.verify(policy, raw, secret=secret, signature=signature, event_name="issues", now=now)
 
     def test_delivery_pull_request_feedback_is_event_and_revision_scoped(self):
         commit = "e" * 40

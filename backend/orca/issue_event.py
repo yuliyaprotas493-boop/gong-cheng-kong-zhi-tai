@@ -115,9 +115,9 @@ def github_pull_request_feedback_time(policy, event, *, now=None):
     return event_at
 
 
-def github_issue_event_freshness(policy, event_at, *, now=None, event_kind="GitHub issue event",
-                                 expired_message=None):
-    """Reject GitHub issue events outside their signed timestamp-based proposal TTL."""
+def github_event_freshness(policy, event_at, *, now=None, event_kind="GitHub event",
+                           expired_message=None):
+    """Reject GitHub proposal events outside their signed timestamp-based TTL."""
     current = time.time() if now is None else now
     ttl = policy.get("proposalTtlSeconds", 3600)
     if (type(current) not in (int, float) or type(ttl) is not int or not 60 <= ttl <= 604800):
@@ -148,8 +148,8 @@ def github_issue_update_time(policy, event, *, now=None):
         event_at = parsed.timestamp()
     except (OverflowError, OSError, TypeError, ValueError) as exc:
         raise ValueError("invalid GitHub issue-update timestamp") from exc
-    return github_issue_event_freshness(policy, event_at, now=now, event_kind="GitHub issue-update",
-                                        expired_message="GitHub issue update has expired")
+    return github_event_freshness(policy, event_at, now=now, event_kind="GitHub issue-update",
+                                  expired_message="GitHub issue update has expired")
 
 
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
@@ -248,9 +248,9 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 if allow_ignored:
                     return raw.decode("utf-8")
                 raise ValueError("issue-comment author is not allowed")
-            github_issue_event_freshness(policy, created_at, now=current,
-                                         event_kind="GitHub issue-comment",
-                                         expired_message="GitHub issue-comment has expired")
+            github_event_freshness(policy, created_at, now=current,
+                                   event_kind="GitHub issue-comment",
+                                   expired_message="GitHub issue-comment has expired")
             return raw.decode("utf-8")
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
         if len(kinds) > 1:
@@ -303,6 +303,13 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     raise ValueError("invalid check-run completion time") from exc
                 if parsed.tzinfo is None:
                     raise ValueError("timezone required for check-run completion time")
+                try:
+                    completed_at = parsed.timestamp()
+                except (OverflowError, OSError, TypeError, ValueError) as exc:
+                    raise ValueError("invalid check-run completion time") from exc
+                github_event_freshness(policy, completed_at, now=now,
+                                       event_kind="GitHub check-run",
+                                       expired_message="GitHub check run has expired")
         else:
             obj = event["issue"]
             if policy.get("acceptNewIssues") is True:
