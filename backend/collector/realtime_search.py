@@ -19,7 +19,7 @@ realtime_watch.py（workspace/realtime-search-20261215/landing）落在状态目
   python3 realtime_search.py --events 100       # 事件最多带多少条（默认 50）
   python3 realtime_search.py --stdout           # 只打印，不写文件
 环境变量:
-  REALTIME_SEARCH_DIR  状态目录，默认 ~/workspace/realtime-search
+  REALTIME_SEARCH_DIR  状态目录，默认 ~/workspace/realtime-search-20261215/landing
   CONSOLE_DATA_DIR     输出目录，默认 backend/data
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
-DEFAULT_STATE_DIR = Path(os.environ.get("REALTIME_SEARCH_DIR", Path.home() / "workspace/realtime-search"))
+DEFAULT_STATE_DIR = Path(os.environ.get("REALTIME_SEARCH_DIR", Path.home() / "workspace/realtime-search-20261215/landing"))
 OUT = DATA / "realtime-search-live.json"
 SCHEMA = "console-realtime-search/v1"
 EVENT_TAIL_BYTES = 2_000_000
@@ -251,6 +251,8 @@ def collect(state_dir: Path, event_limit: int = 50) -> dict:
         "eventsTruncated": events_truncated,
         "lastCheckedAt": last_checked,
         "lastCheckedAgeSec": max(0, (read_at - last_checked_ms) // 1000) if last_checked_ms else None,
+        "stale": (not daemon.get("running")) or (not last_checked_ms) or ((read_at - last_checked_ms) > 3 * 3600 * 1000),
+        "staleNote": "守护进程未运行或上次检查超3小时, 数据陈旧明标" if ((not daemon.get("running")) or (not last_checked_ms) or ((read_at - last_checked_ms) > 3 * 3600 * 1000)) else "",
         "sources": sources,
         "events": norm_events,
         "errors": errors,

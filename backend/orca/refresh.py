@@ -312,8 +312,8 @@ def refresh():
             dt = datetime.fromisoformat(fetched).astimezone()
             if not 0 <= (datetime.now(timezone.utc) - dt).total_seconds() <= 900:
                 raise ValueError("invalid quota timestamp")
-            atomic_copy(QUOTA_SRC, QUOTA_LIVE)
-            r["syncIdentical"] = sha256(QUOTA_SRC) == sha256(QUOTA_LIVE)
+            q["generatedAt"] = fetched; q["stale"] = False; atomic_write_json(QUOTA_LIVE, q)
+            r["syncIdentical"] = json.loads(QUOTA_LIVE.read_text()).get("fetched_at") == fetched
             r["providers"] = {x["provider"]: x["ok"] for x in q["providers"]}
             r["ok"] = r["syncIdentical"]
         except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
@@ -324,7 +324,7 @@ def refresh():
     # Always invalidate the old live decision on refresh failure. Keep the
     # private source file unchanged; consumers must not act on stale readings.
     if not r["ok"]:
-        atomic_write_json(QUOTA_LIVE, {"fetched_at": None, "providers": [],
+        atomic_write_json(QUOTA_LIVE, {"fetched_at": None, "generatedAt": None, "stale": True, "providers": [],
                                       "pending": {}, "refreshFailed": True})
     # Read only the synchronized live output, including explicit failure.
     steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")],
@@ -369,6 +369,13 @@ def refresh():
         steps.append(run_step("score", [sys.executable, str(SCORE_LEDGER)]))
     else:
         steps.append({"step": "score", "ok": True, "skipped": "score_ledger.py 不在",
+                      "out": "", "err": ""})
+    # 7c) dashboard: 仪表盘真采集 -> dashboard-live.json (此前不在管线, 数据陈旧)
+    dash = BACKEND / "collector/dashboard.py"
+    if dash.exists():
+        steps.append(run_step("dashboard", [sys.executable, str(dash)]))
+    else:
+        steps.append({"step": "dashboard", "ok": True, "skipped": "dashboard.py 不在",
                       "out": "", "err": ""})
     # 8) console_wire
     steps.append(console_wire(all(s["ok"] for s in steps)))
