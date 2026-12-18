@@ -490,6 +490,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                                       for seat in mr.org.SEATS},
                           selectedMemories=p.get("memories", {}), selectedSouls=p.get("souls", {}))
         return dict(goals=goals, intake=intake)
+    if action == "route_refresh_evidence":
+        import public_model_data
+        return public_model_data.refresh(data)
     if action == "route_probe":
         import seat_selection
         return seat_selection.probe(data, body["seat"], body["index"],
@@ -505,11 +508,23 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return {"saved":True}
     if action in ("route_recommend", "route_order"):
         import seat_selection
+        if action == "route_recommend":
+            import public_model_data
+            try:
+                cache = json.loads((data / "public-model-data.json").read_text())
+                refreshed = cache.get("fetchedAt", 0)
+                if type(refreshed) not in (int, float) or not 0 <= mobile.time.time()-refreshed <= public_model_data.MAX_AGE:
+                    public_model_data.refresh(data)
+            except (OSError, ValueError, TypeError):
+                try:
+                    public_model_data.refresh(data)
+                except Exception:
+                    pass  # ranking remains unknown when fresh data are unavailable
         proposal = seat_selection.recommend(data, body["seat"], body["minimum"])
         if action == "route_order":
             if proposal["revision"] != body["revision"]:
                 raise ValueError("resource snapshot changed")
-            seat_selection.apply(data, body["seat"], body["minimum"], body["revision"])
+            seat_selection.apply(data, body["seat"], body["minimum"], body["revision"], body["evidenceRevision"])
             return {"saved":True}
         return proposal
     if action in ("capacity", "promote", "workspace"):
