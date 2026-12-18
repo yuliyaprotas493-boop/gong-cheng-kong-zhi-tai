@@ -214,7 +214,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
       if (!matchesFilter(it)) return false;
       if (!matchesTab(it)) return false;
       if (q) {
-        const hay = `${displayName(it.from)} ${it.from} ${it.to ?? ""} ${it.text}`.toLowerCase();
+        const hay = `${displayName(it.from)} ${it.from} ${it.to ?? ""} ${it.to ? displayName(it.to) : ""} ${it.text}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -424,7 +424,9 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
           ) : (
             <div className="mt-1">
               {results.map((it) => {
-                const name = displayName(it.from);
+                const sender = displayName(it.from);
+                const recipient = it.to && it.to !== it.from ? displayName(it.to) : "";
+                const name = recipient ? `${sender} → ${recipient}` : sender;
                 const summary = truncate(cleanText(it.text ?? "") || kindLabel(it.kind));
                 return (
                   <button key={it.id} type="button" onClick={() => onPick(it.id)}
