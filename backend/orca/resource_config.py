@@ -120,6 +120,7 @@ def status(root, runtime, *, now=time.time, configuration=None):
     checked = discovery.get("generatedAt")
     observed = (discovery.get("schema") == "console-model-resources/v1" and
                 discovery.get("sourceRevision") == source_rev and
+                (discovery.get("scope") != "bound" or discovery.get("bindingRevision") == rev) and
                 type(checked) in (int, float) and 0 <= now() - checked <= 900)
     discovered = {row.get("sourceId"): row for row in discovery.get("sources", [])
                   if isinstance(row, dict) and isinstance(row.get("sourceId"), str)} if observed and isinstance(discovery.get("sources"), list) else {}

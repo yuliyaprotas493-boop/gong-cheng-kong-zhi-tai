@@ -162,11 +162,16 @@ class GoalReviewTests(unittest.TestCase):
         self.assertEqual(self.tick()["actions"], [])
         self.assertEqual([s for s,_ in self.prompts()], ["oc","cx"])
 
+    def menxia_status(self):
+        row = next(r for r in cfg.status(self.root, mr)["duties"] if r["seat"] == "menxia.1")
+        return [item["state"] for item in row["duties"]]
+
     def test_rejection_is_not_success(self):
         self.tick()
         self.verdict = json.dumps({"decision":"reject", "evidence":"incorrect", "conditions":[]})
         self.tick()
         self.assertEqual(self.task()["textExecution"]["status"],"review_rejected")
+        self.assertEqual(self.menxia_status(), ["recent_receipt", "recent_receipt"])
         self.assertEqual(self.task("b")["state"], "queued")
 
     def test_owner_detail_exposes_current_approved_review_receipt(self):
@@ -274,6 +279,7 @@ class GoalReviewTests(unittest.TestCase):
         self.verdict = '{"decision":"approve","decision":"reject","evidence":"x","conditions":[]}'
         self.tick()
         self.assertEqual(self.task()["textExecution"]["autoReview"]["status"],"invalid_review")
+        self.assertEqual(self.menxia_status(), ["unverified", "unverified"])
         self.assertEqual(self.tick()["actions"],[])
         self.assertEqual(len(self.prompts()),2)
         task = self.task()
