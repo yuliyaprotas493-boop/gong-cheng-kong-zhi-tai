@@ -57,7 +57,7 @@ class TestSansheng(unittest.TestCase):
         self.assertTrue(any(r["role"] == "尚书" for r in s["roles"]))
         self.assertEqual(s["organization"]["seatCount"], 14)
         self.assertEqual(s["organization"]["readyCount"], 0)
-        self.assertFalse(s["demo"])
+        self.assertNotIn("demo", s)
         self.assertEqual(s["ledgerStatus"], "missing")
         self.assertEqual(s["tasks"], [])
         self.assertTrue(all(st["count"] is None for st in s["stages"]))
@@ -89,7 +89,7 @@ class TestSansheng(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(ledger.read_bytes(), original)
             s = json.loads((root / "sansheng-live.json").read_text())
-            self.assertFalse(s["demo"])
+            self.assertNotIn("demo", s)
             self.assertEqual(s["tasks"][0]["id"], "old")
             self.assertEqual(s["organization"]["seatCount"], 14)
             (root / "organization.json").write_text("invalid")
@@ -99,7 +99,7 @@ class TestSansheng(unittest.TestCase):
             self.assertEqual((root / "organization.json").read_text(), "invalid")
             self.assertEqual((root / "sansheng-live.json").read_bytes(), before)
 
-    def test_corrupt_ledger_is_unknown_not_demo(self):
+    def test_corrupt_ledger_is_unknown_not_fabricated(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "sansheng-ledger.json"
             for raw in ("bad json", '{"tasks":[null]}', '{"tasks":[{"id":"x","stage":"unknown"}]}',

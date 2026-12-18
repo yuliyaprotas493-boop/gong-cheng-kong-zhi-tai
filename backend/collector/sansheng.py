@@ -9,7 +9,7 @@
 固定十四席与职责来自 organization.py；模型绑定由本地组织注册表提供。
 历史任务流转仅作兼容展示，不代表宿主已完成组织迁移。
 账本：backend/data/sansheng-ledger.json（tasks 列表）；缺失或损坏时
-标记未知，不注入示例任务。资源状态通过现有本地配置读取，不发模型请求。
+标记未知，任务为空。资源状态通过现有本地配置读取，不发模型请求。
 """
 import json
 import os
@@ -128,19 +128,6 @@ def _parse(s):
         return None
 
 
-def demo_tasks():
-    return [
-        {"id": "demo-1", "title": "示例：控制台三省六部看板", "stage": "executing",
-         "dept": "工部", "who": "MiniMax M4", "lastActivityAt": _now(),
-         "history": [], "rejections": []},
-        {"id": "demo-2", "title": "示例：后端巡检优化", "stage": "review",
-         "dept": "兵部", "who": "Claude Opus 5.5", "lastActivityAt": _now(),
-         "history": [], "rejections": [{"reason": "示例封驳：没真测证据，退回补", "at": _now()}]},
-        {"id": "demo-3", "title": "示例：费用账本核对", "stage": "planning",
-         "dept": "户部", "who": "Muse", "lastActivityAt": _now(),
-         "history": [], "rejections": []},
-    ]
-
 
 def read_resources(root, registry):
     """Only aggregate evidence enters the existing organization snapshot."""
@@ -187,7 +174,6 @@ def snapshot(data_dir=None):
     return {
         "schema": "console-sansheng/v1",
         "generatedAt": _now(),
-        "demo": False,
         "ledgerStatus": ledger_status,
         "goalRuntime": read_projection(),
         "resources": resources,

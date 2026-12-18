@@ -22,8 +22,8 @@ import argparse, json, os, pathlib, sys
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = pathlib.Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 REPO = HERE.parent.parent
-# 前端 api.ts 实际同源 fetch 的文件 (getChannelLedger/getDashboard/getSansheng/getRealtimeSearch/getAwards)
-DEFAULT_FILES = ["bot-quota-live.json", "dashboard-live.json", "sansheng-live.json",
+# 前端 api.ts 实际同源 fetch 的文件 (getLiveState/getChannelLedger/getDashboard/getSansheng/getRealtimeSearch/getAwards)
+DEFAULT_FILES = ["console-snapshot.json", "bot-quota-live.json", "dashboard-live.json", "sansheng-live.json",
                  "realtime-search-live.json", "score-ledger.json"]
 
 
