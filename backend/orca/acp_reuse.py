@@ -18,7 +18,8 @@ class Transport:
         self.idle_since = 0
 
     def alive(self):
-        return self.client.p.poll() is None
+        return (self.client.p.poll() is None and
+                not getattr(self.client, '_reader_error', None))
 
     def close(self):
         try:
@@ -69,7 +70,9 @@ class Lease:
         return reply
 
     def mark_reusable(self):
-        if self.transport.init and not self.permission_requests and not self.config_violation:
+        if (self.transport.init and not self.permission_requests and
+                not self.config_violation and
+                not getattr(self.transport.client, '_reader_error', None)):
             object.__setattr__(self, 'clean', True)
 
 
