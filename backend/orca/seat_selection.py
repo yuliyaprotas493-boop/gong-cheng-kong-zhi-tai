@@ -78,39 +78,49 @@ def recommend(root, seat, minimum=0, *, now=time.time):
         raise ValueError("invalid role or threshold")
     _, registry, index, rev = config.snapshot(root,runtime)
     routes=registry["seats"][seat]["bindings"]
+    import public_model_data as public
+    try:
+        data=json.loads((Path(root)/"public-model-data.json").read_text())
+    except (OSError,ValueError):
+        data=None
     candidates=[]
     for pos,binding in enumerate(routes):
         source=index.get(binding["sourceId"])
-        mark=None
+        external=public.candidate(data,seat,binding,source,now=now) if source else None
+        recent=False
         if source:
             try:
-                mark=json.loads(mark_path(root,seat,binding,source).read_text())
-                receipt=json.loads((Path(root)/"resource-receipts"/(mark["invocation"]+".json")).read_text())
-                proof=[a for a in receipt.get("attempts",[]) if a.get("state")=="response_received"]
-                if (mark["seat"]!=seat or mark["binding"]!=binding
-                    or mark["sourceDigest"]!=config.revision({"source":source},{})
-                    or type(mark["measuredAt"]) not in (int,float) or not 0 <= now()-mark["measuredAt"] <= 30*86400
-                    or type(mark["quality"]) is not int or not 0<=mark["quality"]<=100
-                    or type(mark["costPerMillion"]) not in (int,float) or not math.isfinite(mark["costPerMillion"])
-                    or mark["costPerMillion"]<0 or receipt.get("seat")!=seat or receipt.get("state")!="completed"
-                    or receipt.get("temporary") or receipt.get("departmentWorker") or len(proof)!=1
-                    or any(proof[0].get(k)!=binding[k] for k in ("sourceId","platform","model"))):
-                    mark=None
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                mark=None
-        qualifies=bool(mark and mark["quality"]>=minimum)
-        candidates.append(dict(binding=binding,eligible=qualifies,quality=mark["quality"] if mark else None,
-                               cost=mark["costPerMillion"] if mark else None,position=pos))
-    # Qualified models meet the task's quality floor. Prefer the lowest measured
-    # cost, then stronger assessment, then the operator's existing ordering.
-    candidates.sort(key=lambda c:(not c["eligible"], c["cost"] if c["eligible"] else float("inf"),
-                                  -c["quality"] if c["eligible"] else 0,c["position"]))
-    return {"revision":rev,"seat":seat,"minimum":minimum,"candidates":candidates}
+                import bot_continuity
+                health=json.loads(bot_continuity.evidence(root,seat,binding,source).read_text())
+                invocation=health.get("invocation")
+                if not runtime.identifier(invocation):
+                    raise ValueError("no verified seat receipt")
+                rec=json.loads((Path(root)/"resource-receipts"/(invocation+".json")).read_text())
+                responses=[a for a in rec.get("attempts",[]) if a.get("state")=="response_received"]
+                recent=(health["completed"] is True and type(health["at"]) in (int,float)
+                        and 0<=now()-health["at"]<=900 and rec.get("seat")==seat
+                        and rec.get("state")=="completed" and not rec.get("temporary")
+                        and not rec.get("departmentWorker") and len(responses)==1
+                        and all(responses[0].get(k)==binding[k] for k in ("sourceId","platform","model")))
+            except (OSError,ValueError,TypeError,KeyError):
+                pass
+        qualifies=bool(external and recent and external["quality"]>=minimum)
+        candidates.append(dict(binding=binding,eligible=qualifies,
+            quality=external["quality"] if external else None,
+            price=external["price"] if external else None,
+            provenance=external, recent=recent, position=pos))
+    # Published benchmark scores are independent evidence of ability. Account
+    # pricing cannot be inferred from a model name, so unknown price stays
+    # unknown and is never silently priced as zero.
+    candidates.sort(key=lambda c:(not c["eligible"], -c["quality"] if c["eligible"] else 0,c["position"]))
+    evidence_revision=hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return {"revision":rev,"evidenceRevision":evidence_revision,"seat":seat,"minimum":minimum,"candidates":candidates}
 
 
-def apply(root, seat, minimum, expected):
+
+def apply(root, seat, minimum, expected, evidence_expected=None):
     proposal=recommend(root,seat,minimum)
-    if proposal["revision"]!=expected:
+    if proposal["revision"]!=expected or evidence_expected != proposal["evidenceRevision"]:
         raise ValueError("configuration changed")
     if not any(c["eligible"] for c in proposal["candidates"]):
         raise ValueError("no measured candidate meets minimum")
@@ -137,6 +147,7 @@ def main():
         a.add_argument("--minimum",type=int,default=0)
         if cmd=="apply":
             a.add_argument("--revision",required=True)
+            a.add_argument("--evidence-revision",required=True)
     args=ap.parse_args()
     if args.command=="probe":
         result=probe(args.data_dir,args.seat,args.position,allow_subscription=args.allow_subscription)
@@ -146,7 +157,7 @@ def main():
     elif args.command=="recommend":
         result=recommend(args.data_dir,args.seat,args.minimum)
     else:
-        result={"revision":apply(args.data_dir,args.seat,args.minimum,args.revision)}
+        result={"revision":apply(args.data_dir,args.seat,args.minimum,args.revision,args.evidence_revision)}
     print(json.dumps(result,ensure_ascii=False))
 
 

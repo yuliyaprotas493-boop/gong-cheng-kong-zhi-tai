@@ -62,7 +62,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
   const [pool,setPool]=useState<Resources>()
-  const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;quality:number|null;cost:number|null}[]}>()
+  const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;evidenceRevision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;recent:boolean;quality:number|null;price:{inputUSD:string;outputUSD:string}|null;provenance:{benchmark:string;release:string;category:string;fetchedAt:number;priceSource:string|null}|null}[]}>()
   const [routeMinimum,setRouteMinimum]=useState("70")
   const [capacity,setCapacity]=useState("0")
   const [error,fail]=useState("")
@@ -732,12 +732,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           </details>
           {pool.coverage.map(c=><details key={c.department}><summary>{c.department} · {c.recent.length?c.recent.length+" 席近期成功":c.configured.length?"已配置，待核验":"缺少可用绑定"}</summary>
             {pool.seats.filter(s=>s.role===c.department).map(s=><article key={s.id}><b>{seatName(s.id)}</b><p>{s.workspace?"工作目录已建立":"工作目录待初始化"} · 线路 {s.routes.length} 条</p>
-              <details><summary>按能力与成本排序</summary>
-                <p>只对有正式调用回执和可信评测的候选推荐顺序。未评测的线路保留在后面。成本采用统一单位，评测由宿主登记。</p>
+              <details><summary>公开评测与参考价格</summary>
+                <p>依据 LiveBench 岗位相关任务分数与本席位近期调用回执排序。缺少精确模型或回执的线路保留在后面。OpenRouter 报价仅为参考，不作为实际成本排序。</p>
+                <button onClick={()=>run(async()=>{const r=await api("route_refresh_evidence");setRouteProposal(undefined);say("公开数据已更新，评测版本 "+r.benchmarkRelease)})}>更新公开评测与报价</button>
                 <label>岗位最低能力分数（0–100）<input type="number" min={0} max={100} value={routeMinimum} onChange={e=>{setRouteMinimum(e.target.value);setRouteProposal(undefined)}}/></label>
                 <button disabled={!routeMinimum||!Number.isInteger(+routeMinimum)||+routeMinimum<0||+routeMinimum>100} onClick={()=>run(async()=>setRouteProposal(await api("route_recommend",{seat:s.id,minimum:+routeMinimum})))}>计算候选顺序</button>
-                {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.eligible?"能力 "+c.quality+"，成本 "+c.cost:"未达标或待评测"}</li>)}</ol>
-                  <button disabled={!routeProposal.candidates.some(c=>c.eligible)} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
+                {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.quality===null?"未找到精确评测":"LiveBench "+c.quality+" 分"} · {c.recent?"近期有调用回执":"近期未验证"} · {c.price?"OpenRouter 参考每百万输入 $"+c.price.inputUSD+" / 输出 $"+c.price.outputUSD:"实际价格待核实"}{c.provenance&&<p>评测类别 {c.provenance.category} · 版本 {c.provenance.release} · <a href={c.provenance.benchmark} target="_blank" rel="noreferrer">查看来源</a>{c.provenance.priceSource&&<> · <a href={c.provenance.priceSource} target="_blank" rel="noreferrer">查看报价</a></>}</p>}</li>)}</ol>
+                  <button disabled={!routeProposal.candidates.some(c=>c.eligible)} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision,evidenceRevision:routeProposal.evidenceRevision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
               </details>
               {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
               {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路已返回文本，可在回执中核对。此测试不代表完整能力评测。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
