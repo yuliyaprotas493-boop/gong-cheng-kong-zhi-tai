@@ -35,7 +35,7 @@ test("GitHub 与 Linear 工单按需展开本机回执时间线",()=>{
 })
 
 test("收件箱只展示固定类型、有限标题和状态，不执行外部 HTML",()=>{
-  assert.match(ui,/intakeInbox\.items\.map\(item=>/)
+  assert.match(ui,/visibleIntakeItems\.map\(item=>/)
   assert.match(ui,/\{item\.title\|\|"（无标题）"\}/)
   assert.match(ui,/webhook 正文或签名/)
   assert.doesNotMatch(ui,/dangerouslySetInnerHTML/)
@@ -120,4 +120,18 @@ test("队列返回上限固定，展示四态且收件箱不接收客户端过�
   assert.match(backend,/if set\(body\) != \{"action"\}:[\s\S]*invalid intake inbox request/)
   for(const state of ["pending","processing","processed","failed"])
     assert.match(queue,new RegExp(`"${state}"`))
+})
+
+test("收件箱支持本地互斥分类筛选、可访问状态与空筛选提示",()=>{
+  assert.match(ui,/type IntakeFilter="all"\|"github"\|"linear"\|"other"/)
+  assert.match(ui,/const githubTicketKinds=\["issue","issue_update","issue_status","issue_comment"\]/)
+  assert.match(ui,/const linearTicketKinds=\["linear_issue","linear_issue_update","linear_issue_status","linear_issue_comment"\]/)
+  assert.match(ui,/function filterIntakeItems\(items:IntakeEvent\[\],filter:IntakeFilter\)/)
+  assert.match(ui,/item=>!\(item\.source==="github"&&githubTicketKinds\.includes\(item\.kind\)\)&&!\(item\.source==="linear"&&linearTicketKinds\.includes\(item\.kind\)\)/)
+  assert.match(ui,/role="group" aria-label="外部工单收件箱筛选"/)
+  assert.match(ui,/aria-pressed=\{intakeFilter===filter\}/)
+  assert.match(ui,/显示 \{visibleIntakeItems\.length\} \/ \{intakeInbox\.items\.length\} 条已返回记录。筛选仅作用于当前返回的收件项，不会请求更早事件。/)
+  assert.match(ui,/当前筛选类别没有收件项；可切换筛选查看已返回记录。/)
+  assert.match(ui,/api\("intake_inbox",\{id:undefined\}\)/)
+  assert.doesNotMatch(ui,/api\("intake_inbox",\{[^}]*filter/)
 })
