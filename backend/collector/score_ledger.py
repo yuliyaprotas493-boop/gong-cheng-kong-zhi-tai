@@ -9,8 +9,8 @@
   gate-dispatch.py 拦截派活违规时也会落 gate_violation 回执，同一条线扣分。
 
 记分规则（固定口径，写进账本供 UI 显示，程序化不靠人盯）：
-  完成·证据落盘·审查通过            +5
-  完成·证据落盘·审查有条件通过        +4
+  完成·证据齐全·审查通过            +5
+  完成·证据齐全·审查有条件通过        +4
   完成·证据落盘·审查结论未落盘        +3（只记交付分，未经真审查不加审查分）
   完成·证据未落盘/文件不存在          +1 并标 evidence_unverified（无落盘不算实锤）
   部分完成                          +1
@@ -59,15 +59,15 @@ RECEIPT_SCHEMA = "console-receipt/v1"
 RESULTS = ("done", "partial", "failed", "rejected")
 REVIEWS = ("pass", "conditional", "rejected", "")
 RULES = [
-    {"event": "receipt:done:pass", "points": 5, "basis": "完成·证据落盘·审查通过"},
-    {"event": "receipt:done:conditional", "points": 4, "basis": "完成·证据落盘·审查有条件通过"},
-    {"event": "receipt:done:noreview", "points": 3, "basis": "完成·证据落盘·审查结论未落盘（只记交付分）"},
-    {"event": "receipt:done:noevidence", "points": 1, "basis": "完成但证据未落盘，标 evidence_unverified"},
+    {"event": "receipt:done:pass", "points": 5, "basis": "完成·证据齐全·审查通过"},
+    {"event": "receipt:done:conditional", "points": 4, "basis": "完成·证据齐全·审查有条件通过"},
+    {"event": "receipt:done:noreview", "points": 3, "basis": "完成·证据齐全·未经审查（只记交付分）"},
+    {"event": "receipt:done:noevidence", "points": 1, "basis": "完成但证据不全"},
     {"event": "receipt:partial", "points": 1, "basis": "部分完成"},
     {"event": "receipt:failed", "points": 0, "basis": "失败如实报：记录不罚"},
     {"event": "receipt:rejected", "points": -2, "basis": "门下封驳返工"},
     {"event": "gate_violation", "points": -2, "basis": "派活闸门拦截：任务书违规退回"},
-    {"event": "patrol_timeout", "points": -1, "basis": "尚书巡检：超时无落盘"},
+    {"event": "patrol_timeout", "points": -1, "basis": "尚书巡检：超时无进展"},
 ]
 
 
@@ -159,7 +159,7 @@ def score_one(r: dict, root: Path):
     if kind == "gate_violation":
         return -2, "派活闸门拦截：任务书违规退回，不得开跑", [], "gate_violation"
     if kind == "patrol_timeout":
-        return -1, "尚书巡检：超时无落盘", ["timeout"], "patrol_timeout"
+        return -1, "尚书巡检：超时无进展", ["timeout"], "patrol_timeout"
     result, review = r.get("result", ""), r.get("review", "")
     if result == "rejected":
         return -2, "门下封驳返工", [], "receipt:rejected"
@@ -170,12 +170,12 @@ def score_one(r: dict, root: Path):
     if result == "done":
         ev_ok, ev_checked = evidence_ok(r.get("evidence", []), root)
         if not ev_ok:
-            return 1, "完成但证据未落盘/文件不存在", ["evidence_unverified"], "receipt:done:noevidence"
+            return 1, "完成但证据不全", ["evidence_unverified"], "receipt:done:noevidence"
         if review == "pass":
-            return 5, "完成·证据落盘·审查通过", [], "receipt:done:pass"
+            return 5, "完成·证据齐全·审查通过", [], "receipt:done:pass"
         if review == "conditional":
-            return 4, "完成·证据落盘·审查有条件通过", [], "receipt:done:conditional"
-        return 3, "完成·证据落盘·审查结论未落盘（未经真审查不加审查分）", ["review_unrecorded"], "receipt:done:noreview"
+            return 4, "完成·证据齐全·审查有条件通过", [], "receipt:done:conditional"
+        return 3, "完成·证据齐全·未经审查（不加审查分）", ["review_unrecorded"], "receipt:done:noreview"
     return 0, "result 无法识别，只记录不记分", ["result_unknown"], "receipt:unknown"
 
 

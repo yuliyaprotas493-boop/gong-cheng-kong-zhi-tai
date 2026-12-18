@@ -101,7 +101,8 @@ export function OverviewHome(props: OverviewHomeProps) {
       {/* 1. 统计条（施工01）：三列等宽、数字上名称下、整区76-90px，不堆小卡 */}
       <section className="ov-stats ov-card-in w-full min-w-0 rounded-[16px] px-4 py-2.5"
         style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-        <p className="one-line text-[12px]" style={{ color: "var(--faint)" }}>{updatedLabel}</p>
+        {/* 未接数据时 updatedLabel 带空状态说明，须换行看全，不单行截断 */}
+        <p className="break-words text-[12px] leading-4" style={{ color: "var(--faint)" }}>{updatedLabel}</p>
         <div className="mt-1 grid min-w-0 grid-cols-3">
           <div className="min-w-0 text-center">
             <div className="text-[24px] font-bold leading-7 tabular-nums">{runN}</div>
@@ -163,6 +164,7 @@ export function OverviewHome(props: OverviewHomeProps) {
         <button
           type="button"
           onClick={onNeed}
+          aria-label="需要你处理：现在没有，统筹自己推进"
           className="flex min-h-[48px] w-full min-w-0 items-center rounded-[20px] px-4 py-2 text-left text-[13px]"
           style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--dim)" }}
         >
@@ -200,6 +202,7 @@ export function OverviewHome(props: OverviewHomeProps) {
         <button
           type="button"
           onClick={onLive}
+          aria-label={`实时研发动态：${liveRunning ? "运行中" : "现在没在跑"}`}
           className="flex min-h-[48px] w-full min-w-0 items-center justify-between gap-3 text-left"
         >
           <span className="min-w-0 text-[14px] font-semibold">实时研发动态</span>

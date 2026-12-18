@@ -3,6 +3,10 @@ import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
 import "./goalControls.css"
+// 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
+// 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
+function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
+function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
 
 type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
 type Attachment={name:string;sha256:string;step:string}
@@ -137,7 +141,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url)},[preview])
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
-    const response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})
+    let response:Response
+    try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
+    catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw e}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if(response.status===403)throw Error("连接密钥不匹配，请重新连接。")
       if(response.status===409&&action==="memory_save"){
@@ -524,7 +530,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const png=signature.length===8&&signature[0]===0x89&&signature[1]===0x50&&signature[2]===0x4e&&signature[3]===0x47&&signature[4]===0x0d&&signature[5]===0x0a&&signature[6]===0x1a&&signature[7]===0x0a
     const jpeg=signature.length>=3&&signature[0]===0xff&&signature[1]===0xd8&&signature[2]===0xff
     if((file.type==="image/png"&&!png)||(file.type==="image/jpeg"&&!jpeg))throw Error("图片内容与 PNG/JPEG 类型不匹配；未发送计划请求。")
-    const response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",headers:{Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})
+    let response:Response
+    try{response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})}
+    catch(e){if(isAbort(e))throw Error("图片上传 15 秒没回应，未确认是否已收到；未发送计划请求，请重试。");throw e}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("图片上传失败；未发送计划请求，请重试。")
     const data=await response.json(),attachment=data?.attachment
     if(!attachment||!/^[0-9a-f]{32}$/.test(attachment.id)||attachment.mimeType!==file.type||attachment.bytes!==file.size)throw Error("图片上传失败，请重试。")
@@ -585,7 +593,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       <p>连接后可查看目标、处理审批和接续终端。</p>
       {localHost?<form onSubmit={e=>{e.preventDefault();key.current=String(new FormData(e.currentTarget).get("key")).trim();run(()=>load())}}>
         <label>主机控制密钥<input type="password" required name="key" autoComplete="off" autoCapitalize="none" autoCorrect="off" enterKeyHint="go" placeholder="仅在本页使用"/></label>
-        <button className="primary" disabled={busy}>{busy?"正在连接…":"连接主机"}</button>
+        <button type="submit" className="primary" disabled={busy}>{busy?"正在连接…":"连接主机"}</button>
       </form>:<p>未连接。</p>}
       
     </section>:<fieldset disabled={busy}>
@@ -655,7 +663,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           <p></p>
           <form onChange={()=>setEntry("")} onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);run(async()=>setEntry((await api("pair",{publicKey:form.get("pub"),owner:form.has("owner")})).entry))}}>
             <textarea required name="pub" placeholder="ssh-ed25519 开头的设备公钥"/>
-            <label><input type="checkbox" name="owner"/>这是我本人的设备</label><button>生成配对配置</button>
+            <label><input type="checkbox" name="owner"/>这是我本人的设备</label><button type="submit">生成配对配置</button>
           </form>
           {entry&&<><p>尚未安装。</p><pre>{entry}</pre></>}
           <p></p>
@@ -675,7 +683,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
             <button onClick={()=>act("reject "+d.inbox.token+" "+item.id,"拒绝本次申请的全部事项？")}>拒绝</button>
             <button onClick={()=>say("已保留待办。")}>暂缓决定</button>
           </>:<form onSubmit={e=>{e.preventDefault();const answer=String(new FormData(e.currentTarget).get("answer")).trim();if(answer)act("answer "+d.inbox.token+" "+item.id+" "+answer,"提交这条回复？")}}>
-            <textarea name="answer" required maxLength={2048} placeholder="填写回复"/><button className="primary">提交回复</button></form>}
+            <textarea name="answer" required maxLength={2048} placeholder="填写回复"/><button type="submit" className="primary">提交回复</button></form>}
         </article>)}</section>}
       {view==="成果"&&d&&result&&<>
         <section><h3>独审通过的成果 · {result.results.length}</h3>
@@ -703,7 +711,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                     {deliveryId? <>
                       <button type="button" onClick={()=>run(async()=>{const r=await command("diff "+deliveryId);setDiffs(current=>({...current,[deliveryId]:r.diff}))})}>查看此交付补丁差异</button>
                       {diffs[deliveryId]&&<pre>{diffs[deliveryId]}</pre>}
-                      <button type="button" disabled={delivery.state!=="delivery_recorded"} onClick={()=>run(async()=>{const r=await api("bundle",{delivery:deliveryId});setCommits(current=>({...current,[deliveryId]:r.commit}));say("已在席位工作区生成 Git 包，提交 "+r.commit+"。")})}>为此交付生成本地提交包</button>
+                      <button type="button" disabled={delivery.state!=="delivery_recorded"} title={delivery.state!=="delivery_recorded" ? "交付登记完成后可用" : undefined} onClick={()=>run(async()=>{const r=await api("bundle",{delivery:deliveryId});setCommits(current=>({...current,[deliveryId]:r.commit}));say("已在席位工作区生成 Git 包，提交 "+r.commit+"。")})}>为此交付生成本地提交包</button>
                       {commits[deliveryId]&&<p>本地提交：<code>{commits[deliveryId]}</code> · <span></span></p>}
                       {commits[deliveryId]&&d.repository&&<button type="button" onClick={()=>{if(confirm("将已审补丁提交 "+commits[deliveryId]+" 推送至已有仓库范围 "+d.repository+" 并创建草稿 PR？不会自动发布。"))run(async()=>{const r=await api("draft",{delivery:deliveryId,repository:d.repository,commit:commits[deliveryId]});setDraftUrls(current=>({...current,[deliveryId]:r.url}));say("草稿 PR 已创建。")})}}>确认创建此交付草稿 PR</button>}
                       {draftUrls[deliveryId]&&<p>草稿 PR：<a href={draftUrls[deliveryId]} target="_blank" rel="noopener noreferrer">{draftUrls[deliveryId]}</a></p>}
@@ -711,7 +719,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                         <h4>此交付隔离 Git 工作树</h4><p></p>
                         {worktree?.exists?<><p role="status">{worktree.state||"工作树状态待核对"}</p><p>分支 <code>{worktree.branch}</code></p><p>路径 <code>{worktree.path}</code></p>
                           {worktree.candidateIntact||worktree.canRemove?<button type="button" onClick={()=>worktreeAction(deliveryId,"remove")}>{worktree.candidateIntact?"安全回收工作树":"完成安全回收"}</button>:<p>状态不完整或检测到额外内容；为保留数据，已禁用回收。</p>}
-                        </>:<><p>此交付尚无隔离工作树。</p><button type="button" className="primary" disabled={delivery.state!=="delivery_recorded"} onClick={()=>worktreeAction(deliveryId,"create")}>为此交付创建工作树</button></>}
+                        </>:<><p>此交付尚无隔离工作树。</p><button type="button" className="primary" disabled={delivery.state!=="delivery_recorded"} title={delivery.state!=="delivery_recorded" ? "交付登记完成后可用" : undefined} onClick={()=>worktreeAction(deliveryId,"create")}>为此交付创建工作树</button></>}
                       </section>
                     </>:<p>此交付尚无可操作的 deliveryId；请刷新并核对登记状态。</p>}
                   </article>
@@ -722,7 +730,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={reason} onChange={e=>write(e.target.value)}/>
                 <button className="primary" disabled={!reason.trim()||(d.engineering&&!allRecorded)} onClick={()=>act("accept "+result.token+" "+reason.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
               </>}
-              {d.status.phase==="waiting_user_acceptance"&&d.engineering&&!allRecorded&&<button className="primary" disabled>确认最终验收</button>}
+              {d.status.phase==="waiting_user_acceptance"&&d.engineering&&!allRecorded&&<button className="primary" disabled title="尚缺交付登记，补齐后才能验收">确认最终验收</button>}
             </>
           })()}
         </section>
@@ -771,7 +779,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 <label>岗位最低能力分数（0–100）<input type="number" min={0} max={100} value={routeMinimum} onChange={e=>{setRouteMinimum(e.target.value);setRouteProposal(undefined)}}/></label>
                 <button disabled={!routeMinimum||!Number.isInteger(+routeMinimum)||+routeMinimum<0||+routeMinimum>100} onClick={()=>run(async()=>setRouteProposal(await api("route_recommend",{seat:s.id,minimum:+routeMinimum})))}>计算候选顺序</button>
                 {routeProposal?.seat===s.id&&<><ol>{routeProposal.candidates.map((c,i)=><li key={i}>{i+1}. {c.binding.platform} / {c.binding.model} · {c.quality===null?"未找到精确评测":"LiveBench "+c.quality+" 分"} · {c.recent?"近期有记录":"暂无记录"} · {c.price?"OpenRouter 参考每百万输入 $"+c.price.inputUSD+" / 输出 $"+c.price.outputUSD:"暂无价格"}{c.provenance&&<p>评测类别 {c.provenance.category} · 版本 {c.provenance.release} · <a href={c.provenance.benchmark} target="_blank" rel="noreferrer">查看来源</a>{c.provenance.priceSource&&<> · <a href={c.provenance.priceSource} target="_blank" rel="noreferrer">查看报价</a></>}</p>}</li>)}</ol>
-                  <button disabled={!routeProposal.candidates.some(c=>c.eligible)} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision,evidenceRevision:routeProposal.evidenceRevision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
+                  <button disabled={!routeProposal.candidates.some(c=>c.eligible)} title={!routeProposal.candidates.some(c=>c.eligible) ? "没有符合最低分数的候选线路" : undefined} onClick={()=>{if(confirm("按此顺序调整后续请求的候选线路？现有会话不迁移。"))run(async()=>{await api("route_order",{seat:s.id,minimum:routeProposal.minimum,revision:routeProposal.revision,evidenceRevision:routeProposal.evidenceRevision});setRouteProposal(undefined);await refresh();say("候选顺序已更新。")})}}>应用顺序</button></>}
               </details>
               {!s.workspace&&<button onClick={()=>configure("workspace",{seat:s.id},"为"+seatName(s.id)+"建立独立工作目录？")}>初始化工作区</button>}
               {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路可用。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}

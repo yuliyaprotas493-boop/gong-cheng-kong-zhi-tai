@@ -10,6 +10,11 @@
 //   console-core translate <cards.json> [out_path]   // 输入: 数组或 {cards:[...]}
 //   console-core selftest
 // 退出码: 0 全过; 1 有校验失败(细节在输出 JSON); 2 用法错误。
+mod dashboard;
+mod index;
+mod ledger;
+mod quota;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -19,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ---------- 最小 JSON(解析+紧凑序列化), 零依赖 ----------
 #[derive(Debug, Clone, PartialEq)]
-enum J {
+pub(crate) enum J {
     Null,
     Bool(bool),
     Num(f64),
@@ -28,19 +33,19 @@ enum J {
     Obj(Vec<(String, J)>),
 }
 impl J {
-    fn get(&self, k: &str) -> Option<&J> {
+    pub(crate) fn get(&self, k: &str) -> Option<&J> {
         match self {
             J::Obj(m) => m.iter().find(|(a, _)| a == k).map(|(_, v)| v),
             _ => None,
         }
     }
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         match self {
             J::Str(s) => s,
             _ => "",
         }
     }
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         match self {
             J::Arr(a) => a.len(),
             J::Obj(m) => m.len(),
@@ -49,12 +54,15 @@ impl J {
     }
 }
 struct P<'a> {
+    s: &'a str,
     b: &'a [u8],
     i: usize,
 }
 impl<'a> P<'a> {
+    #[inline(always)]
     fn ws(&mut self) {
-        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+        let len = self.b.len();
+        while self.i < len && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
             self.i += 1;
         }
     }
@@ -71,10 +79,10 @@ impl<'a> P<'a> {
                 }
                 loop {
                     self.ws();
-                    let k = match self.val()? {
-                        J::Str(s) => s,
-                        _ => return Err(format!("对象键不是字符串 @{}", self.i)),
-                    };
+                    if self.b.get(self.i) != Some(&b'"') {
+                        return Err(format!("对象键不是字符串 @{}", self.i));
+                    }
+                    let k = self.string()?;
                     self.ws();
                     if self.b.get(self.i) != Some(&b':') {
                         return Err(format!("缺冒号 @{}", self.i));
@@ -122,6 +130,7 @@ impl<'a> P<'a> {
             _ => Err(format!("意外字符 @{}", self.i)),
         }
     }
+    #[inline]
     fn lit(&mut self, s: &str, v: J) -> Result<J, String> {
         if self.b[self.i..].starts_with(s.as_bytes()) {
             self.i += s.len();
@@ -130,100 +139,282 @@ impl<'a> P<'a> {
             Err(format!("字面量错误 @{}", self.i))
         }
     }
+    #[inline]
     fn num(&mut self) -> Result<J, String> {
         let st = self.i;
-        while self.i < self.b.len()
-            && matches!(self.b[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-        {
+        let len = self.b.len();
+        let neg = self.b[self.i] == b'-';
+        if neg {
             self.i += 1;
         }
-        std::str::from_utf8(&self.b[st..self.i])
-            .map_err(|_| "数字编码错误".to_string())?
+        let digit_st = self.i;
+        let mut int_val: i64 = 0;
+        let mut is_simple_int = true;
+        while self.i < len {
+            let c = self.b[self.i];
+            if c.is_ascii_digit() {
+                if is_simple_int {
+                    if self.i - digit_st < 15 {
+                        int_val = int_val * 10 + (c - b'0') as i64;
+                    } else {
+                        is_simple_int = false;
+                    }
+                }
+                self.i += 1;
+            } else if matches!(c, b'.' | b'e' | b'E' | b'+' | b'-') {
+                is_simple_int = false;
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        if is_simple_int && self.i > digit_st {
+            let v = if neg { -int_val } else { int_val };
+            return Ok(J::Num(v as f64));
+        }
+        self.s[st..self.i]
             .parse::<f64>()
             .map(J::Num)
             .map_err(|_| format!("数字错误 @{st}"))
     }
+    #[inline]
     fn string(&mut self) -> Result<String, String> {
         self.i += 1; // 开引号
-        let mut out = String::new();
+        let start = self.i;
+        let b = self.b;
+        let len = b.len();
+        // 快路径：无转义字符时直接整段切片拷贝（输入已是合法 UTF-8，无需逐字节重校验）
+        while self.i < len {
+            let c = b[self.i];
+            if c == b'"' {
+                let slice = &self.s[start..self.i];
+                self.i += 1;
+                return Ok(slice.to_string());
+            }
+            if c == b'\\' {
+                break;
+            }
+            self.i += 1;
+        }
+        if self.i >= len {
+            return Err("字符串未闭合".into());
+        }
+        // 慢路径：含转义字符，批量拷贝无转义区间
+        let mut out = String::with_capacity((self.i - start) + 16);
+        out.push_str(&self.s[start..self.i]);
         loop {
-            let c = *self.b.get(self.i).ok_or("字符串未闭合")?;
-            match c {
-                b'"' => {
-                    self.i += 1;
-                    return Ok(out);
-                }
-                b'\\' => {
-                    self.i += 1;
-                    let e = *self.b.get(self.i).ok_or("转义未闭合")?;
-                    self.i += 1;
-                    match e {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let h = |p: &mut P| -> Result<u32, String> {
-                                let s = p
-                                    .b
-                                    .get(p.i..p.i + 4)
-                                    .ok_or("unicode 转义太短")?;
-                                p.i += 4;
-                                u32::from_str_radix(
-                                    std::str::from_utf8(s).map_err(|_| "unicode 编码")?,
-                                    16,
-                                )
-                                .map_err(|_| "unicode 十六进制".to_string())
-                            };
-                            let mut cp = h(self)?;
-                            if (0xD800..0xDC00).contains(&cp)
-                                && self.b.get(self.i) == Some(&b'\\')
-                                && self.b.get(self.i + 1) == Some(&b'u')
-                            {
-                                self.i += 2;
-                                let lo = h(self)?;
-                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            let c = *b.get(self.i).ok_or("字符串未闭合")?;
+            if c == b'"' {
+                self.i += 1;
+                return Ok(out);
+            }
+            if c == b'\\' {
+                self.i += 1;
+                let e = *b.get(self.i).ok_or("转义未闭合")?;
+                self.i += 1;
+                match e {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{8}'),
+                    b'f' => out.push('\u{c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let h = |p: &mut P| -> Result<u32, String> {
+                            let s = p.b.get(p.i..p.i + 4).ok_or("unicode 转义太短")?;
+                            p.i += 4;
+                            let mut v = 0u32;
+                            for &x in s {
+                                let d = match x {
+                                    b'0'..=b'9' => (x - b'0') as u32,
+                                    b'a'..=b'f' => (x - b'a' + 10) as u32,
+                                    b'A'..=b'F' => (x - b'A' + 10) as u32,
+                                    _ => return Err("unicode 十六进制".to_string()),
+                                };
+                                v = (v << 4) | d;
                             }
-                            out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                            Ok(v)
+                        };
+                        let mut cp = h(self)?;
+                        if (0xD800..0xDC00).contains(&cp)
+                            && b.get(self.i) == Some(&b'\\')
+                            && b.get(self.i + 1) == Some(&b'u')
+                        {
+                            self.i += 2;
+                            let lo = h(self)?;
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                         }
-                        _ => return Err("未知转义".into()),
+                        out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
                     }
+                    _ => return Err("未知转义".into()),
                 }
-                _ => {
-                    // 只解码一个字符(按首字节定长), 不校验整个剩余切片
-                    let len = if c < 0x80 {
-                        1
-                    } else if c >> 5 == 0b110 {
-                        2
-                    } else if c >> 4 == 0b1110 {
-                        3
-                    } else if c >> 3 == 0b11110 {
-                        4
-                    } else {
-                        return Err("UTF-8 首字节错误".into());
-                    };
-                    let s = self
-                        .b
-                        .get(self.i..self.i + len)
-                        .ok_or("UTF-8 截断")?;
-                    let ch = std::str::from_utf8(s)
-                        .map_err(|_| "UTF-8 错误".to_string())?
-                        .chars()
-                        .next()
-                        .ok_or("空字符")?;
-                    out.push(ch);
-                    self.i += len;
+            } else {
+                let chunk_start = self.i;
+                self.i += 1;
+                while self.i < len && b[self.i] != b'"' && b[self.i] != b'\\' {
+                    self.i += 1;
                 }
+                out.push_str(&self.s[chunk_start..self.i]);
             }
         }
     }
+    #[inline]
+    fn skip_str(&mut self) -> Result<(), String> {
+        self.i += 1; // '"'
+        let b = self.b;
+        let len = b.len();
+        while self.i < len {
+            let c = b[self.i];
+            if c == b'"' {
+                self.i += 1;
+                return Ok(());
+            }
+            if c == b'\\' {
+                self.i += 1;
+                let e = *b.get(self.i).ok_or("转义未闭合")?;
+                self.i += 1;
+                if e == b'u' {
+                    if self.i + 4 > len {
+                        return Err("unicode 转义太短".into());
+                    }
+                    self.i += 4;
+                }
+            } else {
+                self.i += 1;
+            }
+        }
+        Err("字符串未闭合".into())
+    }
+    fn skip_val(&mut self) -> Result<usize, String> {
+        self.ws();
+        match self.b.get(self.i) {
+            Some(b'{') => {
+                self.i += 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&b'}') {
+                    self.i += 1;
+                    return Ok(0);
+                }
+                let mut count = 0usize;
+                loop {
+                    self.ws();
+                    if self.b.get(self.i) != Some(&b'"') {
+                        return Err(format!("对象键不是字符串 @{}", self.i));
+                    }
+                    self.skip_str()?;
+                    self.ws();
+                    if self.b.get(self.i) != Some(&b':') {
+                        return Err(format!("缺冒号 @{}", self.i));
+                    }
+                    self.i += 1;
+                    self.skip_val()?;
+                    count += 1;
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            return Ok(count);
+                        }
+                        _ => return Err(format!("对象未闭合 @{}", self.i)),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.i += 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&b']') {
+                    self.i += 1;
+                    return Ok(0);
+                }
+                let mut count = 0usize;
+                loop {
+                    self.skip_val()?;
+                    count += 1;
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(count);
+                        }
+                        _ => return Err(format!("数组未闭合 @{}", self.i)),
+                    }
+                }
+            }
+            Some(b'"') => {
+                self.skip_str()?;
+                Ok(0)
+            }
+            Some(b't') => {
+                self.lit("true", J::Bool(true))?;
+                Ok(0)
+            }
+            Some(b'f') => {
+                self.lit("false", J::Bool(false))?;
+                Ok(0)
+            }
+            Some(b'n') => {
+                self.lit("null", J::Null)?;
+                Ok(0)
+            }
+            Some(c) if *c == b'-' || c.is_ascii_digit() => {
+                self.num()?;
+                Ok(0)
+            }
+            _ => Err(format!("意外字符 @{}", self.i)),
+        }
+    }
 }
-fn parse(s: &str) -> Result<J, String> {
-    let mut p = P { b: s.as_bytes(), i: 0 };
+pub(crate) fn validate_and_count_top_level(s: &str) -> Result<BTreeMap<String, usize>, String> {
+    let mut p = P { s, b: s.as_bytes(), i: 0 };
+    p.ws();
+    let mut counts = BTreeMap::new();
+    if p.b.get(p.i) == Some(&b'{') {
+        p.i += 1;
+        p.ws();
+        if p.b.get(p.i) == Some(&b'}') {
+            p.i += 1;
+        } else {
+            loop {
+                p.ws();
+                if p.b.get(p.i) != Some(&b'"') {
+                    return Err(format!("对象键不是字符串 @{}", p.i));
+                }
+                let k = p.string()?;
+                p.ws();
+                if p.b.get(p.i) != Some(&b':') {
+                    return Err(format!("缺冒号 @{}", p.i));
+                }
+                p.i += 1;
+                let n = p.skip_val()?;
+                if n > 0 {
+                    counts.insert(k, n);
+                }
+                p.ws();
+                match p.b.get(p.i) {
+                    Some(b',') => p.i += 1,
+                    Some(b'}') => {
+                        p.i += 1;
+                        break;
+                    }
+                    _ => return Err(format!("对象未闭合 @{}", p.i)),
+                }
+            }
+        }
+    } else {
+        p.skip_val()?;
+    }
+    p.ws();
+    if p.i != p.b.len() {
+        return Err(format!("尾部多余内容 @{}", p.i));
+    }
+    Ok(counts)
+}
+pub(crate) fn parse(s: &str) -> Result<J, String> {
+    let mut p = P { s, b: s.as_bytes(), i: 0 };
     let v = p.val()?;
     p.ws();
     if p.i != p.b.len() {
@@ -231,18 +422,57 @@ fn parse(s: &str) -> Result<J, String> {
     }
     Ok(v)
 }
-fn esc(s: &str, out: &mut String) {
+#[inline]
+pub(crate) fn push_u64(mut n: u64, out: &mut String) {
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    // SAFETY: buf[i..] is pure ASCII digits
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+#[inline]
+fn push_i64(n: i64, out: &mut String) {
+    if n < 0 {
+        out.push('-');
+        push_u64(n.wrapping_neg() as u64, out);
+    } else {
+        push_u64(n as u64, out);
+    }
+}
+#[inline]
+pub(crate) fn esc(s: &str, out: &mut String) {
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+    let b = s.as_bytes();
+    let mut start = 0;
+    for (i, &c) in b.iter().enumerate() {
+        if c < 0x20 || c == b'"' || c == b'\\' {
+            if start < i {
+                out.push_str(&s[start..i]);
+            }
+            match c {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                _ => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{:04x}", c);
+                }
+            }
+            start = i + 1;
         }
+    }
+    if start < b.len() {
+        out.push_str(&s[start..]);
     }
     out.push('"');
 }
@@ -252,9 +482,10 @@ fn dump(v: &J, out: &mut String) {
         J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         J::Num(n) => {
             if n.fract() == 0.0 && n.abs() < 9e15 {
-                out.push_str(&format!("{}", *n as i64));
+                push_i64(*n as i64, out);
             } else {
-                out.push_str(&format!("{n}"));
+                use std::fmt::Write;
+                let _ = write!(out, "{n}");
             }
         }
         J::Str(s) => esc(s, out),
@@ -282,77 +513,189 @@ fn dump(v: &J, out: &mut String) {
         }
     }
 }
-fn to_string(v: &J) -> String {
-    let mut s = String::new();
+pub(crate) fn to_string_with_cap(v: &J, cap: usize) -> String {
+    let mut s = String::with_capacity(cap);
     dump(v, &mut s);
     s
 }
-fn obj(pairs: Vec<(&str, J)>) -> J {
+pub(crate) fn to_string(v: &J) -> String {
+    to_string_with_cap(v, 512)
+}
+pub(crate) fn obj(pairs: Vec<(&str, J)>) -> J {
     J::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
-fn s(v: &str) -> J {
+pub(crate) fn s(v: &str) -> J {
     J::Str(v.to_string())
 }
 
-// ---------- 密钥形状扫描(与 refresh.py 同口径, 只报有无不回显) ----------
-fn has_secret_shape(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("enc:v2:") {
-        return true;
+// ---------- 密钥形状扫描(与 refresh.py 同口径, 零分配单遍扫描, 只报有无不回显) ----------
+#[inline(always)]
+fn eq_ignore_ascii(hay: &[u8], pos: usize, pat: &[u8]) -> bool {
+    if pos + pat.len() > hay.len() {
+        return false;
     }
-    let lbytes = lower.as_bytes();
-    for pat in ["sk-", "bearer "] {
-        let mut from = 0;
-        while let Some(pos) = lower[from..].find(pat) {
-            let abs = from + pos;
-            let boundary_ok = abs == 0 || !lbytes[abs - 1].is_ascii_alphanumeric();
-            if boundary_ok {
-                let tail = &text[abs + pat.len()..];
-                let run = tail
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    .count();
-                if run >= 16 {
-                    return true;
-                }
-            }
-            from = abs + pat.len();
+    let slice = &hay[pos..pos + pat.len()];
+    for i in 0..pat.len() {
+        if slice[i].to_ascii_lowercase() != pat[i] {
+            return false;
         }
     }
-    for key in ["api_key", "api-key", "apikey", "secret", "password", "access_token"] {
-        let mut from = 0;
-        while let Some(pos) = lower[from..].find(key) {
-            let tail = &lower[from + pos + key.len()..];
-            let t = tail.trim_start_matches([' ', '\t', '"', '\'']);
-            if let Some(rest) = t.strip_prefix([':', '=']) {
-                let rest = rest.trim_start();
-                if (rest.starts_with('"') || rest.starts_with('\''))
-                    && rest[1..].chars().take_while(|c| *c != '"' && *c != '\'').count() >= 8
-                {
-                    return true;
-                }
+    true
+}
+
+#[inline]
+fn check_kv_secret(b: &[u8], after_key: usize) -> bool {
+    let mut i = after_key;
+    let len = b.len();
+    while i < len && matches!(b[i], b' ' | b'\t' | b'"' | b'\'') {
+        i += 1;
+    }
+    if i >= len || (b[i] != b':' && b[i] != b'=') {
+        return false;
+    }
+    i += 1;
+    while i < len && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    if i >= len || (b[i] != b'"' && b[i] != b'\'') {
+        return false;
+    }
+    i += 1;
+    let mut count = 0usize;
+    while i < len && b[i] != b'"' && b[i] != b'\'' {
+        // Count UTF-8 chars (leading bytes only) to match .chars().count() >= 8
+        if (b[i] & 0xC0) != 0x80 {
+            count += 1;
+            if count >= 8 {
+                return true;
             }
-            from += pos + key.len();
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline]
+fn check_token_run(b: &[u8], pos: usize, pat_len: usize) -> bool {
+    let boundary_ok = pos == 0 || !b[pos - 1].is_ascii_alphanumeric();
+    if !boundary_ok {
+        return false;
+    }
+    let mut i = pos + pat_len;
+    let len = b.len();
+    let mut run = 0usize;
+    while i < len {
+        let c = b[i];
+        if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.') {
+            run += 1;
+            if run >= 16 {
+                return true;
+            }
+            i += 1;
+        } else {
+            break;
         }
     }
     false
 }
 
-fn fnv1a(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+pub(crate) fn has_secret_shape(text: &str) -> bool {
+    let b = text.as_bytes();
+    let len = b.len();
+    let mut i = 0;
+    while i < len {
+        match b[i] {
+            b'e' | b'E' => {
+                if eq_ignore_ascii(b, i, b"enc:v2:") {
+                    return true;
+                }
+            }
+            b's' | b'S' => {
+                if eq_ignore_ascii(b, i, b"sk-") && check_token_run(b, i, 3) {
+                    return true;
+                }
+                if eq_ignore_ascii(b, i, b"secret") && check_kv_secret(b, i + 6) {
+                    return true;
+                }
+            }
+            b'b' | b'B' => {
+                if eq_ignore_ascii(b, i, b"bearer ") && check_token_run(b, i, 7) {
+                    return true;
+                }
+            }
+            b'a' | b'A' => {
+                if (eq_ignore_ascii(b, i, b"api_key") || eq_ignore_ascii(b, i, b"api-key"))
+                    && check_kv_secret(b, i + 7)
+                {
+                    return true;
+                }
+                if eq_ignore_ascii(b, i, b"apikey") && check_kv_secret(b, i + 6) {
+                    return true;
+                }
+                if eq_ignore_ascii(b, i, b"access_token") && check_kv_secret(b, i + 12) {
+                    return true;
+                }
+            }
+            b'p' | b'P' => {
+                if eq_ignore_ascii(b, i, b"password") && check_kv_secret(b, i + 8) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
-    format!("{h:016x}")
+    false
 }
-fn now_ms() -> u128 {
+
+pub(crate) struct Fnv1a(u64);
+impl Fnv1a {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+    #[inline]
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    pub(crate) fn update_u64_decimal(&mut self, mut n: u64) {
+        if n == 0 {
+            self.update(b"0");
+            return;
+        }
+        let mut buf = [0u8; 20];
+        let mut i = 20;
+        while n > 0 {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        self.update(&buf[i..]);
+    }
+    #[inline]
+    pub(crate) fn finish_hex(self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+pub(crate) fn fnv1a(bytes: &[u8]) -> String {
+    let mut h = Fnv1a::new();
+    h.update(bytes);
+    h.finish_hex()
+}
+pub(crate) fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
 }
-fn iso_utc_from_secs(secs: u64) -> String {
+pub(crate) fn iso_utc_from_secs(secs: u64) -> String {
     // Civil-from-days algorithm (Howard Hinnant), zero dependencies
     let z = (secs / 86400) as i64 + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -370,7 +713,66 @@ fn iso_utc_from_secs(secs: u64) -> String {
     let ss = rem % 60;
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
-fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn parse_iso_utc_secs(iso: &str) -> Option<i64> {
+    // 解析 YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH:MM)
+    let b = iso.trim().as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    if b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let dig = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<i64>().ok();
+    let y = dig(&b[0..4])?;
+    let m = dig(&b[5..7])?;
+    let d = dig(&b[8..10])?;
+    let hh = dig(&b[11..13])?;
+    let mm = dig(&b[14..16])?;
+    let ss = dig(&b[17..19])?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let mut i = 19;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    let mut tz_offset: i64 = 0;
+    if i < b.len() {
+        match b[i] {
+            b'Z' | b'z' => {}
+            b'+' | b'-' => {
+                let sign = if b[i] == b'+' { 1 } else { -1 };
+                let rest = &b[i + 1..];
+                if rest.len() >= 5 && rest[2] == b':' {
+                    let oh = dig(&rest[0..2])?;
+                    let om = dig(&rest[3..5])?;
+                    tz_offset = sign * (oh * 3600 + om * 60);
+                } else if rest.len() >= 4 {
+                    let oh = dig(&rest[0..2])?;
+                    let om = dig(&rest[2..4])?;
+                    tz_offset = sign * (oh * 3600 + om * 60);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    // Days-from-civil (Howard Hinnant)
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss - tz_offset)
+}
+
+pub(crate) fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     fs::write(&tmp, text).map_err(|e| format!("写临时文件失败: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| format!("原子落盘失败: {e}"))
@@ -431,6 +833,28 @@ fn classify_agent_proc(comm: &str, cmdline_parts: &[String]) -> Option<(&'static
     None
 }
 
+#[inline]
+fn maybe_agent_comm(comm: &str) -> bool {
+    let c = comm.trim();
+    c.eq_ignore_ascii_case("agy")
+        || c.eq_ignore_ascii_case("antigravity")
+        || c.eq_ignore_ascii_case("claude")
+        || c.eq_ignore_ascii_case("codex")
+        || c.eq_ignore_ascii_case("opencode")
+        || c.eq_ignore_ascii_case("qoder")
+        || c.eq_ignore_ascii_case("zcode")
+        || c.eq_ignore_ascii_case("gemini")
+        || c.eq_ignore_ascii_case("node")
+        || c.eq_ignore_ascii_case("nodejs")
+        || c.eq_ignore_ascii_case("bun")
+        || c.eq_ignore_ascii_case("deno")
+        || c.eq_ignore_ascii_case("npx")
+        || c.eq_ignore_ascii_case("npm")
+        || c.eq_ignore_ascii_case("python")
+        || c.eq_ignore_ascii_case("python3")
+        || c.eq_ignore_ascii_case("env")
+}
+
 fn scan_live_processes() -> Vec<LiveProc> {
     let mut out = Vec::new();
     let rd = match fs::read_dir("/proc") {
@@ -438,18 +862,31 @@ fn scan_live_processes() -> Vec<LiveProc> {
         Err(_) => return out,
     };
     let my_pid = std::process::id();
+    let mut path_buf = String::with_capacity(48);
     for entry in rd.flatten() {
         let name = entry.file_name();
-        let pid: u32 = match name.to_string_lossy().parse() {
+        let Some(ns) = name.to_str() else { continue };
+        if !ns.as_bytes().first().map(|b| b.is_ascii_digit()).unwrap_or(false) {
+            continue;
+        }
+        let pid: u32 = match ns.parse() {
             Ok(p) if p != my_pid => p,
             _ => continue,
         };
-        let p = entry.path();
-        let comm = match fs::read_to_string(p.join("comm")) {
+        path_buf.clear();
+        path_buf.push_str("/proc/");
+        path_buf.push_str(ns);
+        path_buf.push_str("/comm");
+        let comm = match fs::read_to_string(&path_buf) {
             Ok(s) => s.trim().to_string(),
             Err(_) => continue,
         };
-        let cmd_bytes = fs::read(p.join("cmdline")).unwrap_or_default();
+        if !maybe_agent_comm(&comm) {
+            continue;
+        }
+        path_buf.truncate(path_buf.len() - 4);
+        path_buf.push_str("cmdline");
+        let cmd_bytes = fs::read(&path_buf).unwrap_or_default();
         if cmd_bytes.is_empty() {
             continue;
         }
@@ -472,8 +909,174 @@ fn scan_live_processes() -> Vec<LiveProc> {
     out
 }
 
-// ---------- snapshot: 一次读全, 校验, 接真实运行态, 出紧凑总快照 ----------
-fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
+struct FileScanResult {
+    name: String,
+    ok: bool,
+    bytes: u64,
+    age_sec: f64,
+    counts: BTreeMap<String, usize>,
+    err: String,
+    kept_doc: Option<J>,
+}
+
+fn scan_one_live_file(p: &Path) -> FileScanResult {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let meta = fs::metadata(p).ok();
+    let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let age_sec = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs() as f64)
+        .unwrap_or(-1.0);
+    let keep = matches!(name.as_str(), "sessions-live.json" | "context-live.json" | "cost-live.json" | "ledger-live.json" | "file-index-live.json");
+    match fs::read_to_string(p) {
+        Ok(text) => {
+            if has_secret_shape(&text) {
+                FileScanResult {
+                    name,
+                    ok: false,
+                    bytes,
+                    age_sec,
+                    counts: BTreeMap::new(),
+                    err: "疑似密钥形状, 拒绝进快照".to_string(),
+                    kept_doc: None,
+                }
+            } else if !keep {
+                match validate_and_count_top_level(&text) {
+                    Ok(c) => FileScanResult {
+                        name,
+                        ok: true,
+                        bytes,
+                        age_sec,
+                        counts: c,
+                        err: String::new(),
+                        kept_doc: None,
+                    },
+                    Err(e) => FileScanResult {
+                        name,
+                        ok: false,
+                        bytes,
+                        age_sec,
+                        counts: BTreeMap::new(),
+                        err: format!("JSON 解析失败: {e}"),
+                        kept_doc: None,
+                    },
+                }
+            } else {
+                match parse(&text) {
+                    Ok(v) => {
+                        let mut c = BTreeMap::new();
+                        if let J::Obj(m) = &v {
+                            for (k, x) in m {
+                                let n = x.count();
+                                if n > 0 {
+                                    c.insert(k.clone(), n);
+                                }
+                            }
+                        }
+                        FileScanResult {
+                            name,
+                            ok: true,
+                            bytes,
+                            age_sec,
+                            counts: c,
+                            err: String::new(),
+                            kept_doc: if keep { Some(v) } else { None },
+                        }
+                    }
+                    Err(e) => FileScanResult {
+                        name,
+                        ok: false,
+                        bytes,
+                        age_sec,
+                        counts: BTreeMap::new(),
+                        err: format!("JSON 解析失败: {e}"),
+                        kept_doc: None,
+                    },
+                }
+            }
+        }
+        Err(e) => FileScanResult {
+            name,
+            ok: false,
+            bytes,
+            age_sec,
+            counts: BTreeMap::new(),
+            err: format!("读不到: {e}"),
+            kept_doc: None,
+        },
+    }
+}
+
+
+// ledger/file-index 首屏摘要(与 snapshot_core 同口径; all 回填本轮结果时共用, 改一处改这里)
+pub(crate) fn summary_ledger(doc: &J) -> J {
+    match doc {
+        J::Obj(pairs) => {
+            let mut out: Vec<(String, J)> = Vec::new();
+            for (k, v) in pairs {
+                match k.as_str() {
+                    "generatedAt" | "taskLedgerAvailable" | "ledgerError"
+                    | "tasksSummary" | "entriesCount" => out.push((k.clone(), v.clone())),
+                    "reconcile" => {
+                        if let J::Obj(rp) = v {
+                            let counts: Vec<(String, J)> = rp
+                                .iter()
+                                .filter(|(rk, _)| rk != "unreconciledTasks")
+                                .map(|(rk, rv)| (rk.clone(), rv.clone()))
+                                .collect();
+                            out.push((k.clone(), J::Obj(counts)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            J::Obj(out)
+        }
+        _ => J::Null,
+    }
+}
+pub(crate) fn summary_file_index(doc: &J) -> J {
+    match doc {
+        J::Obj(pairs) => {
+            let mut out: Vec<(String, J)> = Vec::new();
+            for (k, v) in pairs {
+                match k.as_str() {
+                    "generatedAt" | "totalFiles" | "totalBytes" | "matchedFiles"
+                    | "hash" | "byExt" => out.push((k.clone(), v.clone())),
+                    "recent" | "largest" => {
+                        if let J::Arr(a) = v {
+                            out.push((k.clone(), J::Arr(a.iter().take(5).cloned().collect())));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            J::Obj(out)
+        }
+        _ => J::Null,
+    }
+}
+
+pub(crate) fn top_counts(doc: &J) -> J {
+    let mut counts: Vec<(String, J)> = Vec::new();
+    if let J::Obj(cp) = doc {
+        for (k, v) in cp {
+            let n = v.count();
+            if n > 0 {
+                counts.push((k.clone(), J::Num(n as f64)));
+            }
+        }
+    }
+    J::Obj(counts)
+}
+
+// ---------- snapshot: 并行读全 + /proc 并行采集, 单次序列化, 出紧凑总快照 ----------
+fn snapshot_core(dir: &Path, out: &Path) -> (String, bool) {
+    snapshot_core_t(dir, out, 4)
+}
+
+fn snapshot_core_t(dir: &Path, out: &Path, threads: usize) -> (String, bool) {
     let t0 = std::time::Instant::now();
     let gen_ms = now_ms();
     let gen_iso = iso_utc_from_secs((gen_ms / 1000) as u64);
@@ -482,83 +1085,78 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-            if name.ends_with("-live.json") || name == "sansheng-live.json" {
-                files.push(p);
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.ends_with("-live.json") || name == "sansheng-live.json" {
+                    files.push(p);
+                }
             }
         }
     }
     files.sort();
-    let mut sections = Vec::new();
+
+    // 并行：/proc 进程扫描(后台线程) + 主线程流式扫描/解析 *-live.json
+    let (live_procs, file_results) = std::thread::scope(|sc| {
+        let proc_handle = sc.spawn(scan_live_processes);
+        let results: Vec<FileScanResult> = if files.len() >= 6 && threads > 1 {
+            // 多文件并行读+校验+解析, 分块拼接保持确定顺序(all 内线程预算防超订)
+            let chunk = files.len().div_ceil(threads.min(files.len()));
+            let handles: Vec<_> = files
+                .chunks(chunk)
+                .map(|c| sc.spawn(move || c.iter().map(|p| scan_one_live_file(p)).collect::<Vec<_>>()))
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        } else {
+            files.iter().map(|p| scan_one_live_file(p)).collect()
+        };
+        let procs = proc_handle.join().unwrap_or_default();
+        (procs, results)
+    });
+
+    let mut sections = Vec::with_capacity(file_results.len());
     let mut all_ok = true;
     let mut total_bytes: u64 = 0;
 
     let mut sessions_doc: Option<J> = None;
     let mut context_doc: Option<J> = None;
     let mut cost_doc: Option<J> = None;
+    let mut ledger_doc: Option<J> = None;
+    let mut file_index_doc: Option<J> = None;
 
-    for p in &files {
-        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let meta = fs::metadata(p).ok();
-        let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        total_bytes += bytes;
-        let age_sec = meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.elapsed().ok())
-            .map(|d| d.as_secs() as f64)
-            .unwrap_or(-1.0);
-        let (ok, counts, err) = match fs::read_to_string(p) {
-            Ok(text) => {
-                if has_secret_shape(&text) {
-                    (false, BTreeMap::new(), "疑似密钥形状, 拒绝进快照".to_string())
-                } else {
-                    match parse(&text) {
-                        Ok(v) => {
-                            let mut c = BTreeMap::new();
-                            if let J::Obj(m) = &v {
-                                for (k, x) in m {
-                                    let n = x.count();
-                                    if n > 0 {
-                                        c.insert(k.clone(), n);
-                                    }
-                                }
-                            }
-                            if name == "sessions-live.json" {
-                                sessions_doc = Some(v);
-                            } else if name == "context-live.json" {
-                                context_doc = Some(v);
-                            } else if name == "cost-live.json" {
-                                cost_doc = Some(v);
-                            }
-                            (true, c, String::new())
-                        }
-                        Err(e) => (false, BTreeMap::new(), format!("JSON 解析失败: {e}")),
-                    }
-                }
-            }
-            Err(e) => (false, BTreeMap::new(), format!("读不到: {e}")),
-        };
-        if !ok {
+    for r in file_results {
+        total_bytes += r.bytes;
+        if !r.ok {
             all_ok = false;
         }
+        if let Some(doc) = r.kept_doc {
+            if r.name == "sessions-live.json" {
+                sessions_doc = Some(doc);
+            } else if r.name == "context-live.json" {
+                context_doc = Some(doc);
+            } else if r.name == "cost-live.json" {
+                cost_doc = Some(doc);
+            } else if r.name == "ledger-live.json" {
+                ledger_doc = Some(doc);
+            } else if r.name == "file-index-live.json" {
+                file_index_doc = Some(doc);
+            }
+        }
         let counts_j = J::Obj(
-            counts
+            r.counts
                 .into_iter()
                 .map(|(k, n)| (k, J::Num(n as f64)))
                 .collect(),
         );
         sections.push(obj(vec![
-            ("file", s(&name)),
-            ("ok", J::Bool(ok)),
-            ("bytes", J::Num(bytes as f64)),
-            ("ageSec", J::Num(age_sec)),
+            ("file", J::Str(r.name)),
+            ("ok", J::Bool(r.ok)),
+            ("bytes", J::Num(r.bytes as f64)),
+            ("ageSec", J::Num(r.age_sec)),
             ("counts", counts_j),
-            ("error", s(&err)),
+            ("error", J::Str(r.err)),
         ]));
     }
 
     // 实时进程扫描 + sessions-live 聚合 => 真实正在干活计数
-    let live_procs = scan_live_processes();
     let mut live_workers_by_agent: BTreeMap<String, usize> = BTreeMap::new();
     let mut live_workers = 0usize;
     let mut live_daemons = 0usize;
@@ -575,42 +1173,106 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     let mut sessions_running = 0usize;
     let mut sessions_waiting = 0usize;
     let mut sessions_idle = 0usize;
+    let mut sessions_unverified = 0usize;
     let mut sessions_error = 0usize;
     let mut sessions_running_by_agent: BTreeMap<String, usize> = BTreeMap::new();
     let mut sessions_by_agent: BTreeMap<String, usize> = BTreeMap::new();
-    let mut compact_sessions: Vec<J> = Vec::new();
+    // 截断明标 (P3): 上限 120, 超出计入 truncated, counts 与列表同源
+    let mut compact_sessions: Vec<J> = Vec::with_capacity(120);
     let mut waiting_for_you: Vec<J> = Vec::new();
     let mut sessions_gen_at = String::new();
 
-    if let Some(ref sd) = sessions_doc {
-        sessions_gen_at = sd.get("generatedAt").map(|v| v.as_str().to_string()).unwrap_or_default();
-        if let Some(J::Arr(wfy)) = sd.get("waitingForYou") {
-            waiting_for_you = wfy.clone();
+    if let Some(J::Obj(sd_pairs)) = sessions_doc {
+        let mut sessions_arr: Option<Vec<J>> = None;
+        for (k, v) in sd_pairs {
+            match k.as_str() {
+                "generatedAt" => {
+                    if let J::Str(sv) = v {
+                        sessions_gen_at = sv;
+                    }
+                }
+                "waitingForYou" => {
+                    if let J::Arr(wfy) = v {
+                        waiting_for_you = wfy;
+                    }
+                }
+                "sessions" => {
+                    if let J::Arr(arr) = v {
+                        sessions_arr = Some(arr);
+                    }
+                }
+                _ => {}
+            }
         }
-        if let Some(J::Arr(arr)) = sd.get("sessions") {
+        if let Some(arr) = sessions_arr {
             sessions_total = arr.len();
             for item in arr {
-                let agent = item.get("agent").map(|v| v.as_str()).unwrap_or("unknown");
-                let state = item.get("state").map(|v| v.as_str()).unwrap_or("idle");
-                *sessions_by_agent.entry(agent.to_string()).or_insert(0) += 1;
-                match state {
+                let mut agent = String::new();
+                let mut state = String::new();
+                let mut title = J::Null;
+                let mut model = J::Null;
+                let mut last_act = J::Null;
+                let mut tokens = J::Null;
+                let mut session_id = J::Null;
+                let mut display_name = J::Null;
+                let mut seat_name = J::Null;
+                let mut fn_name = J::Null;
+                let need_compact = compact_sessions.len() < 120;
+                if let J::Obj(ipairs) = item {
+                    for (k, v) in ipairs {
+                        match k.as_str() {
+                            "agent" => {
+                                if let J::Str(sv) = v {
+                                    agent = sv;
+                                }
+                            }
+                            "state" => {
+                                if let J::Str(sv) = v {
+                                    state = sv;
+                                }
+                            }
+                            "title" if need_compact => title = v,
+                            "model" if need_compact => model = v,
+                            "lastActivityAt" if need_compact => last_act = v,
+                            "tokens" if need_compact => tokens = v,
+                            "sessionId" if need_compact => session_id = v,
+                            "displayName" if need_compact => display_name = v,
+                            "seatName" if need_compact => seat_name = v,
+                            "fn" if need_compact => fn_name = v,
+                            _ => {}
+                        }
+                    }
+                }
+                if agent.is_empty() {
+                    agent.push_str("unknown");
+                }
+                if state.is_empty() {
+                    state.push_str("idle");
+                }
+                *sessions_by_agent.entry(agent.clone()).or_insert(0) += 1;
+                match state.as_str() {
                     "running" => {
                         sessions_running += 1;
-                        *sessions_running_by_agent.entry(agent.to_string()).or_insert(0) += 1;
+                        *sessions_running_by_agent.entry(agent.clone()).or_insert(0) += 1;
                     }
                     "waiting" => sessions_waiting += 1,
                     "error" => sessions_error += 1,
+                    // unverified = 可能卡住, 不计入 idle (P3)
+                    "unverified" => sessions_unverified += 1,
                     _ => sessions_idle += 1,
                 }
-                // 紧凑投影供前端首屏直读（丢弃 sessionId / sourceFile）
-                if compact_sessions.len() < 40 {
+                if need_compact {
                     compact_sessions.push(obj(vec![
-                        ("agent", s(agent)),
-                        ("title", item.get("title").cloned().unwrap_or(J::Null)),
-                        ("model", item.get("model").cloned().unwrap_or(J::Null)),
-                        ("state", s(state)),
-                        ("lastActivityAt", item.get("lastActivityAt").cloned().unwrap_or(J::Null)),
-                        ("tokens", item.get("tokens").cloned().unwrap_or(J::Null)),
+                        ("agent", J::Str(agent)),
+                        ("title", title),
+                        ("model", model),
+                        ("state", J::Str(state)),
+                        ("lastActivityAt", last_act),
+                        ("tokens", tokens),
+                        ("sessionId", session_id),
+                        ("displayName", display_name),
+                        ("seatName", seat_name),
+                        ("fn", fn_name),
                     ]));
                 }
             }
@@ -621,10 +1283,7 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     }
 
     // 合并口径：按 agent 取 max(会话running, /proc 活worker)，不重复计也不漏计
-    let mut all_agents: BTreeMap<String, usize> = BTreeMap::new();
-    for (a, n) in &sessions_running_by_agent {
-        all_agents.insert(a.clone(), *n);
-    }
+    let mut all_agents: BTreeMap<String, usize> = sessions_running_by_agent;
     for (a, n) in &live_workers_by_agent {
         let entry = all_agents.entry(a.clone()).or_insert(0);
         if *n > *entry {
@@ -634,7 +1293,7 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     let active_working: usize = all_agents.values().sum();
 
     // 把 /proc 里正在干活但 sessions-live 没覆盖到的 worker 补进首屏 sessions 列表顶部
-    let mut live_session_rows: Vec<J> = Vec::new();
+    let mut live_session_rows: Vec<J> = Vec::with_capacity(live_workers + compact_sessions.len());
     for lp in &live_procs {
         if lp.kind == "worker" {
             live_session_rows.push(obj(vec![
@@ -647,9 +1306,10 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
             ]));
         }
     }
+    let sessions_truncated = sessions_total.saturating_sub(compact_sessions.len());
     live_session_rows.extend(compact_sessions);
 
-    let mut by_agent_arr: Vec<J> = Vec::new();
+    let mut by_agent_arr: Vec<J> = Vec::with_capacity(sessions_by_agent.len() + live_workers_by_agent.len());
     for (a, n) in &sessions_by_agent {
         by_agent_arr.push(obj(vec![("agent", s(a)), ("count", J::Num(*n as f64))]));
     }
@@ -660,13 +1320,13 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
     }
 
     let procs_j: Vec<J> = live_procs
-        .iter()
+        .into_iter()
         .map(|lp| {
             obj(vec![
                 ("pid", J::Num(lp.pid as f64)),
-                ("agent", s(&lp.agent)),
-                ("kind", s(&lp.kind)),
-                ("comm", s(&lp.comm)),
+                ("agent", J::Str(lp.agent)),
+                ("kind", J::Str(lp.kind)),
+                ("comm", J::Str(lp.comm)),
             ])
         })
         .collect();
@@ -676,6 +1336,8 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
         ("sessionsRunning", J::Num(sessions_running as f64)),
         ("sessionsWaiting", J::Num(sessions_waiting as f64)),
         ("sessionsIdle", J::Num(sessions_idle as f64)),
+        ("sessionsUnverified", J::Num(sessions_unverified as f64)),
+        ("sessionsTruncated", J::Num(sessions_truncated as f64)),
         ("sessionsError", J::Num(sessions_error as f64)),
         ("sessionsTotal", J::Num(sessions_total as f64)),
         ("liveWorkers", J::Num(live_workers as f64)),
@@ -690,33 +1352,77 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
             ("sessions", J::Num((sessions_total + live_workers) as f64)),
             ("running", J::Num(active_working as f64)),
             ("waiting", J::Num(sessions_waiting as f64)),
+            ("unverified", J::Num(sessions_unverified as f64)),
+            ("truncated", J::Num(sessions_truncated as f64)),
         ])),
         ("byAgent", J::Arr(by_agent_arr)),
         ("waitingForYou", J::Arr(waiting_for_you)),
         ("sessions", J::Arr(live_session_rows)),
     ]);
 
-    let first_screen_context = match &context_doc {
-        Some(cd) => obj(vec![
-            ("generatedAt", cd.get("generatedAt").cloned().unwrap_or_else(|| s(&gen_iso))),
-            ("counts", cd.get("counts").cloned().unwrap_or(J::Null)),
-            ("policy", cd.get("policy").cloned().unwrap_or(J::Null)),
-            ("approvals", cd.get("approvals").cloned().unwrap_or_else(|| J::Arr(vec![]))),
-            ("log", cd.get("log").cloned().unwrap_or_else(|| J::Arr(vec![]))),
-        ]),
-        None => J::Null,
+    let first_screen_context = match context_doc {
+        Some(J::Obj(pairs)) => {
+            let mut gen = s(&gen_iso);
+            let mut counts = J::Null;
+            let mut policy = J::Null;
+            let mut approvals = J::Arr(vec![]);
+            let mut log = J::Arr(vec![]);
+            for (k, v) in pairs {
+                match k.as_str() {
+                    "generatedAt" => gen = v,
+                    "counts" => counts = v,
+                    "policy" => policy = v,
+                    "approvals" => approvals = v,
+                    "log" => log = v,
+                    _ => {}
+                }
+            }
+            obj(vec![
+                ("generatedAt", gen),
+                ("counts", counts),
+                ("policy", policy),
+                ("approvals", approvals),
+                ("log", log),
+            ])
+        }
+        _ => J::Null,
     };
 
-    let first_screen_cost = match &cost_doc {
-        Some(cd) => obj(vec![
-            ("generatedAt", cd.get("generatedAt").cloned().unwrap_or_else(|| s(&gen_iso))),
-            ("verdict", cd.get("verdict").cloned().unwrap_or_else(|| s(""))),
-            ("ledgerRows", cd.get("ledgerRows").cloned().unwrap_or(J::Num(0.0))),
-            ("unknownCostUsd", cd.get("unknownCostUsd").cloned().unwrap_or(J::Num(0.0))),
-            ("byPersonCostUsd", cd.get("byPersonCostUsd").cloned().unwrap_or(J::Null)),
-        ]),
-        None => J::Null,
+    let first_screen_cost = match cost_doc {
+        Some(J::Obj(pairs)) => {
+            let mut gen = s(&gen_iso);
+            let mut verdict = s("");
+            let mut ledger_rows = J::Num(0.0);
+            let mut unknown_cost = J::Num(0.0);
+            let mut by_person = J::Null;
+            for (k, v) in pairs {
+                match k.as_str() {
+                    "generatedAt" => gen = v,
+                    "verdict" => verdict = v,
+                    "ledgerRows" => ledger_rows = v,
+                    "unknownCostUsd" => unknown_cost = v,
+                    "byPersonCostUsd" => by_person = v,
+                    _ => {}
+                }
+            }
+            obj(vec![
+                ("generatedAt", gen),
+                ("verdict", verdict),
+                ("ledgerRows", ledger_rows),
+                ("unknownCostUsd", unknown_cost),
+                ("byPersonCostUsd", by_person),
+            ])
+        }
+        _ => J::Null,
     };
+
+    // ledger/file-index 摘要进首屏快照: 前端一次读 console-snapshot 即拿到,
+    // 两份 Rust 产物从此有真实读取方(完整明细仍在各自 *-live.json)。
+    let first_screen_ledger = ledger_doc.as_ref().map(summary_ledger).unwrap_or(J::Null);
+    let first_screen_file_index = file_index_doc
+        .as_ref()
+        .map(summary_file_index)
+        .unwrap_or(J::Null);
 
     let snap = obj(vec![
         ("schema", s("console-snapshot/v2")),
@@ -731,27 +1437,36 @@ fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
             ("sessionsLive", first_screen_sessions),
             ("contextLive", first_screen_context),
             ("costLive", first_screen_cost),
+            ("ledgerLive", first_screen_ledger),
+            ("fileIndexLive", first_screen_file_index),
         ])),
         ("sections", J::Arr(sections)),
     ]);
-    let text = to_string(&snap);
-    let hash = fnv1a(text.as_bytes());
-    let mut with_hash = match snap {
-        J::Obj(mut m) => {
-            m.push(("hash".into(), s(&hash)));
-            m.push(("buildMs".into(), J::Num(t0.elapsed().as_secs_f64() * 1000.0)));
-            J::Obj(m)
-        }
-        _ => unreachable!(),
-    };
-    let final_text = to_string(&with_hash);
+
+    // 单次序列化 + 原地追加 hash/buildMs，避免二次序列化
+    let mut final_text = to_string_with_cap(&snap, 32768);
+    let hash = fnv1a(final_text.as_bytes());
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if final_text.ends_with('}') {
+        final_text.pop();
+        use std::fmt::Write;
+        let _ = write!(final_text, ",\"hash\":\"{hash}\",\"buildMs\":{build_ms}}}");
+    }
     if let Err(e) = atomic_write(out, &final_text) {
         all_ok = false;
-        if let J::Obj(m) = &mut with_hash {
-            m.push(("writeError".into(), s(&e)));
+        if final_text.ends_with('}') {
+            final_text.pop();
+            final_text.push_str(",\"writeError\":");
+            esc(&e, &mut final_text);
+            final_text.push('}');
         }
     }
-    (with_hash, all_ok)
+    (final_text, all_ok)
+}
+
+fn snapshot(dir: &Path, out: &Path) -> (J, bool) {
+    let (text, ok) = snapshot_core(dir, out);
+    (parse(&text).unwrap_or(J::Null), ok)
 }
 
 // ---------- translate: 审批原文 -> 直观卡(制度: 无选项不许上屏) ----------
@@ -941,6 +1656,16 @@ fn selftest() -> bool {
     )
     .unwrap();
     fs::write(dir.join("cost-live.json"), r#"{"rows":[],"verdict":"ok"}"#).unwrap();
+    fs::write(
+        dir.join("ledger-live.json"),
+        r#"{"generatedAt":"1970-01-01T00:00:00Z","taskLedgerAvailable":true,"entriesCount":3,"reconcile":{"matched":2,"stateMismatch":1,"unreconciledTasks":[{"task_id":"T9"}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("file-index-live.json"),
+        r#"{"generatedAt":"1970-01-01T00:00:00Z","totalFiles":42,"totalBytes":1000,"hash":"abc","byExt":{"rs":2},"recent":[],"largest":[],"files":[{"path":"x.rs"}]}"#,
+    )
+    .unwrap();
     let outp = dir.join("console-snapshot.json");
     let (snap, sok) = snapshot(&dir, &outp);
     check("iso-utc", iso_utc_from_secs(0) == "1970-01-01T00:00:00Z");
@@ -959,7 +1684,7 @@ fn selftest() -> bool {
         classify_agent_proc("grep", &["grep".into(), "agy".into()]).is_none(),
     );
     check("snapshot-ok", sok && outp.exists());
-    check("snapshot-count", snap.get("fileCount") == Some(&J::Num(2.0)));
+    check("snapshot-count", snap.get("fileCount") == Some(&J::Num(4.0)));
     check(
         "snapshot-schema",
         snap.get("schema").map(|v| v.as_str()) == Some("console-snapshot/v2"),
@@ -972,8 +1697,598 @@ fn selftest() -> bool {
             _ => None,
         });
     check("snapshot-working-sessions", sess_running == Some(1));
+    let fs_ledger = snap.get("firstScreen").and_then(|f| f.get("ledgerLive"));
+    check(
+        "snapshot-ledger-summary",
+        fs_ledger.and_then(|l| l.get("entriesCount")) == Some(&J::Num(3.0))
+            && fs_ledger
+                .and_then(|l| l.get("reconcile"))
+                .map(|r| r.get("unreconciledTasks").is_none())
+                == Some(true),
+    );
+    let fs_index = snap.get("firstScreen").and_then(|f| f.get("fileIndexLive"));
+    check(
+        "snapshot-file-index-summary",
+        fs_index.and_then(|l| l.get("totalFiles")) == Some(&J::Num(42.0))
+            && fs_index.map(|l| l.get("files").is_none()) == Some(true),
+    );
+
+    // 二期自测: ISO 解析 / quota-sync / ledger / file-index
+    check(
+        "iso-parse-utc",
+        parse_iso_utc_secs("1970-01-01T00:00:00Z") == Some(0)
+            && parse_iso_utc_secs("2026-12-18T09:42:46.142298+00:00").is_some()
+            && parse_iso_utc_secs("2026-12-18T17:42:46+08:00")
+                == parse_iso_utc_secs("2026-12-18T09:42:46Z"),
+    );
+
+    // quota-sync: 正常同步 + 密钥拦截
+    let now_iso = iso_utc_from_secs((now_ms() / 1000) as u64);
+    let q_src = dir.join("quota.json");
+    let q_out = dir.join("quota-live.json");
+    fs::write(
+        &q_src,
+        format!(r#"{{"fetched_at":"{now_iso}","providers":[{{"provider":"openai","ok":true}}]}}"#),
+    )
+    .unwrap();
+    let (q_res, q_ok) = quota::quota_sync(&q_src, &q_out, None, Some(900));
+    check(
+        "quota-sync-ok",
+        q_ok && q_out.exists() && q_res.get("syncIdentical") == Some(&J::Bool(true)),
+    );
+    let q_bad = dir.join("quota-secret.json");
+    fs::write(
+        &q_bad,
+        format!(r#"{{"fetched_at":"{now_iso}","providers":[],"leak":"sk-abcdefghijklmnop1234"}}"#),
+    )
+    .unwrap();
+    let (qb_res, qb_ok) = quota::quota_sync(&q_bad, &q_out, None, Some(900));
+    check(
+        "quota-sync-reject-secret",
+        !qb_ok && qb_res.get("secretHits") == Some(&J::Bool(true)),
+    );
+
+    // ledger: 双账本对账
+    let t_db = dir.join("tasks.json");
+    let s_db = dir.join("score.json");
+    fs::write(
+        &t_db,
+        r#"{"tasks":{"T1":{"owner":"bingbu","state":"completed"},"T2":{"owner":"gongbu","state":"running"},"T3":{"owner":"hubu","state":"failed"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &s_db,
+        r#"{"entries":[{"task_id":"T1","seat":"bingbu","kind":"receipt","result":"done","flags":[]},{"task_id":"T2","seat":"gongbu","kind":"receipt","result":"done","flags":[]},{"task_id":"T99","seat":"libu","kind":"receipt","result":"done","flags":[]}]}"#,
+    )
+    .unwrap();
+    let (l_doc, l_ok) = ledger::reconcile_ledger(Some(&t_db), Some(&s_db), None);
+    let l_rec = l_doc.get("reconcile");
+    check(
+        "ledger-reconcile",
+        l_ok
+            && l_rec.and_then(|r| r.get("matched")) == Some(&J::Num(2.0))
+            && l_rec.and_then(|r| r.get("stateMismatch")) == Some(&J::Num(1.0))
+            && l_rec.and_then(|r| r.get("taskNotInLedger")) == Some(&J::Num(1.0))
+            && l_rec.and_then(|r| r.get("unreconciledCount")) == Some(&J::Num(1.0)),
+    );
+
+    // file-index: 目录遍历 + 忽略 .git + 关键词过滤 + 增量缓存 hash 一致性
+    let idx_dir = dir.join("idx_root");
+    let _ = fs::create_dir_all(idx_dir.join(".git"));
+    let _ = fs::create_dir_all(idx_dir.join("src"));
+    fs::write(idx_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(idx_dir.join("src/app.rs"), "fn main() {}\n").unwrap();
+    fs::write(idx_dir.join("README.md"), "# test\n").unwrap();
+    let (ix_doc, ix_ok) = index::build_file_index(&idx_dir, None, Some("app"), None);
+    check(
+        "file-index-walk-filter",
+        ix_ok
+            && ix_doc.get("totalFiles") == Some(&J::Num(2.0))
+            && ix_doc.get("matchedFiles") == Some(&J::Num(1.0)),
+    );
+    let idx_cache = dir.join("idx.cache");
+    let (ix_c1, ix_c1_ok) = index::build_file_index_json_cached(&idx_dir, None, None, None, Some(&idx_cache));
+    let (ix_c2, ix_c2_ok) = index::build_file_index_json_cached(&idx_dir, None, None, None, Some(&idx_cache));
+    let h1 = parse(&ix_c1).ok().and_then(|v| v.get("hash").map(|x| x.as_str().to_string()));
+    let h2 = parse(&ix_c2).ok().and_then(|v| v.get("hash").map(|x| x.as_str().to_string()));
+    check(
+        "file-index-incremental-cache",
+        ix_c1_ok && ix_c2_ok && idx_cache.exists() && h1.is_some() && h1 == h2,
+    );
+    // 反例(刑部审Rust4): 原地 append 不改目录 mtime, 增量结果必须与冷扫一致
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(idx_dir.join("src/app.rs"))
+            .unwrap();
+        writeln!(f, "// appended in place, dir mtime unchanged").unwrap();
+    }
+    let (ix_c3, ix_c3_ok) = index::build_file_index_json_cached(&idx_dir, None, None, None, Some(&idx_cache));
+    let (ix_cold, ix_cold_ok) = index::build_file_index_json_cached(&idx_dir, None, None, None, None);
+    let doc_c3 = parse(&ix_c3).unwrap_or(J::Null);
+    let doc_cold = parse(&ix_cold).unwrap_or(J::Null);
+    check(
+        "file-index-incremental-append-not-stale",
+        ix_c3_ok
+            && ix_cold_ok
+            && doc_c3.get("hash") == doc_cold.get("hash")
+            && doc_c3.get("totalBytes") == doc_cold.get("totalBytes")
+            && doc_c3.get("hash").map(|x| x.as_str().to_string()) != h1,
+    );
+    // 附带项: 文件名含 tab 不破坏缓存行, 增量命中与冷扫一致
+    fs::write(idx_dir.join("a\tb.txt"), "tab name\n").unwrap();
+    let _ = index::build_file_index_json_cached(&idx_dir, None, None, None, Some(&idx_cache));
+    let (ix_c4, ix_c4_ok) = index::build_file_index_json_cached(&idx_dir, None, None, None, Some(&idx_cache));
+    let (ix_cold2, _) = index::build_file_index_json_cached(&idx_dir, None, None, None, None);
+    check(
+        "file-index-cache-tab-filename",
+        ix_c4_ok
+            && parse(&ix_c4).ok().and_then(|v| v.get("hash").cloned())
+                == parse(&ix_cold2).ok().and_then(|v| v.get("hash").cloned()),
+    );
+
+    // quota-sync: 免落盘快路径 + 过期时间拦截
+    let q_pre = dir.join("quota-pre.json");
+    let q_pre_out = dir.join("quota-pre-live.json");
+    fs::write(
+        &q_pre,
+        format!(r#"{{"fetched_at":"{now_iso}","generatedAt":"{now_iso}","stale":false,"providers":[{{"provider":"openai","ok":true}}]}}"#),
+    )
+    .unwrap();
+    let (_, qp1_ok) = quota::quota_sync(&q_pre, &q_pre_out, None, Some(900));
+    let (_, qp2_ok) = quota::quota_sync(&q_pre, &q_pre_out, None, Some(900));
+    check("quota-sync-fastpath", qp1_ok && qp2_ok && q_pre_out.exists());
+    // 反例(刑部审Rust4): 等长改动(provider 名首字母)不得被快路径跳过
+    fs::write(
+        &q_pre,
+        format!(r#"{{"fetched_at":"{now_iso}","generatedAt":"{now_iso}","stale":false,"providers":[{{"provider":"xpenai","ok":true}}]}}"#),
+    )
+    .unwrap();
+    let (_, qp3_ok) = quota::quota_sync(&q_pre, &q_pre_out, None, Some(900));
+    let qp_out_text = fs::read_to_string(&q_pre_out).unwrap_or_default();
+    check(
+        "quota-sync-equal-length-not-stale",
+        qp3_ok && qp_out_text.contains("xpenai") && !qp_out_text.contains("\"openai\""),
+    );
+    // 生产形源(无 generatedAt/stale)重复同步幂等且内容逐字节稳定
+    let (_, q2_ok) = quota::quota_sync(&q_src, &q_out, None, Some(900));
+    let q_out_before = fs::read(&q_out).unwrap_or_default();
+    let (_, q3_ok) = quota::quota_sync(&q_src, &q_out, None, Some(900));
+    check(
+        "quota-sync-prodform-idempotent",
+        q2_ok && q3_ok && fs::read(&q_out).unwrap_or_default() == q_out_before,
+    );
+    let q_old = dir.join("quota-old.json");
+    fs::write(
+        &q_old,
+        r#"{"fetched_at":"2020-01-01T00:00:00Z","providers":[{"provider":"openai","ok":true}]}"#,
+    )
+    .unwrap();
+    let (qo_res, qo_ok) = quota::quota_sync(&q_old, &q_pre_out, None, Some(900));
+    check(
+        "quota-sync-reject-stale",
+        !qo_ok && qo_res.get("invalidated") == Some(&J::Bool(true)),
+    );
+
+    // all: 四路并行合并
+    // all 前先在 data 目录埋旧一轮 ledger/file-index, 验摘要回填本轮结果
+    fs::write(
+        dir.join("ledger-live.json"),
+        r#"{"generatedAt":"1970-01-01T00:00:00Z","taskLedgerAvailable":true,"entriesCount":999,"reconcile":{"matched":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("file-index-live.json"),
+        r#"{"generatedAt":"1970-01-01T00:00:00Z","totalFiles":42,"totalBytes":1000,"hash":"stalehash","byExt":{},"recent":[],"largest":[]}"#,
+    )
+    .unwrap();
+    let ledger_out_p = dir.join("ledger-live.json");
+    let index_out_p = dir.join("file-index-live.json");
+    let (all_text, all_ok) = run_all_parallel(
+        &dir,
+        &outp,
+        Some((&q_pre, &q_pre_out, None, Some(900))),
+        Some((Some(&t_db), Some(&s_db), Some(&ledger_out_p))),
+        Some((&idx_dir, Some(&index_out_p), None, None, Some(&idx_cache))),
+        None,
+        None,
+        false,
+    );
+    let all_parsed = parse(&all_text).ok();
+    check(
+        "all-parallel-merge",
+        all_ok
+            && all_parsed
+                .as_ref()
+                .and_then(|v| v.get("schema"))
+                .map(|x| x.as_str())
+                == Some("console-all/v1")
+            && all_parsed.as_ref().and_then(|v| v.get("snapshot")).is_some()
+            && all_parsed.as_ref().and_then(|v| v.get("quota")).is_some()
+            && all_parsed.as_ref().and_then(|v| v.get("ledger")).is_some()
+            && all_parsed.as_ref().and_then(|v| v.get("fileIndex")).is_some(),
+    );
+    // 摘要新鲜度: snapshot.firstScreen 必须等于本轮 ledger/fileIndex, 不是埋的旧值
+    let snap_fs = all_parsed
+        .as_ref()
+        .and_then(|v| v.get("snapshot"))
+        .and_then(|v| v.get("firstScreen"));
+    check(
+        "all-snapshot-summary-fresh",
+        snap_fs
+            .and_then(|f| f.get("fileIndexLive"))
+            .and_then(|x| x.get("hash"))
+            == all_parsed
+                .as_ref()
+                .and_then(|v| v.get("fileIndex"))
+                .and_then(|x| x.get("hash"))
+            && snap_fs
+                .and_then(|f| f.get("ledgerLive"))
+                .and_then(|x| x.get("generatedAt"))
+                == all_parsed
+                    .as_ref()
+                    .and_then(|v| v.get("ledger"))
+                    .and_then(|x| x.get("generatedAt"))
+            && snap_fs
+                .and_then(|f| f.get("ledgerLive"))
+                .and_then(|x| x.get("entriesCount"))
+                != Some(&J::Num(999.0)),
+    );
+    // --only 子集: 只跑指定段, 输出不含未选段
+    let (only_text, only_ok) = run_all_parallel(
+        &dir,
+        &outp,
+        None,
+        Some((Some(&t_db), Some(&s_db), None)),
+        Some((&idx_dir, None, None, None, Some(&idx_cache))),
+        None,
+        Some(&["ledger", "file-index"]),
+        false,
+    );
+    let only_parsed = parse(&only_text).unwrap_or(J::Null);
+    check(
+        "all-only-subset",
+        only_ok
+            && only_parsed.get("ledger").is_some()
+            && only_parsed.get("fileIndex").is_some()
+            && only_parsed.get("snapshot").is_none()
+            && only_parsed.get("quota").is_none(),
+    );
+
+    // workspace-scan: 一级目录汇总 + 权重分类(隐私/可清理/重要)
+    let ws_dir = dir.join("ws_root");
+    let _ = fs::create_dir_all(ws_dir.join("memory"));
+    let _ = fs::create_dir_all(ws_dir.join("proj/node_modules/pkg"));
+    let _ = fs::create_dir_all(ws_dir.join("proj/__pycache__"));
+    fs::write(ws_dir.join("memory/note.md"), "12345").unwrap();
+    fs::write(ws_dir.join("proj/node_modules/pkg/index.js"), "1234567").unwrap();
+    fs::write(ws_dir.join("proj/__pycache__/x.pyc"), "123").unwrap();
+    fs::write(ws_dir.join("proj/secret-token.txt"), "12").unwrap();
+    let (ws_text, ws_ok) = dashboard::workspace_scan_json(&ws_dir, None, 10);
+    let ws_doc = parse(&ws_text).unwrap_or(J::Null);
+    let ws_weights = ws_doc.get("weights");
+    check(
+        "workspace-scan-weights",
+        ws_ok
+            && ws_doc.get("scanComplete") == Some(&J::Bool(true))
+            && ws_doc.get("workspaceTotalBytes") == Some(&J::Num(17.0))
+            && ws_weights
+                .and_then(|w| w.get("privacy"))
+                .and_then(|w| w.get("bytes"))
+                == Some(&J::Num(2.0))
+            && ws_weights
+                .and_then(|w| w.get("cleanable"))
+                .and_then(|w| w.get("bytes"))
+                == Some(&J::Num(3.0))
+            && ws_weights
+                .and_then(|w| w.get("important"))
+                .and_then(|w| w.get("bytes"))
+                == Some(&J::Num(5.0)),
+    );
+
+    // 回归(刑部审续3): 缺失根目录必须报错, 不许假成功空表覆盖好数据
+    let (miss_text, miss_ok) =
+        dashboard::workspace_scan_json(&dir.join("no-such-workspace-root"), None, 10);
+    let miss_doc = parse(&miss_text).unwrap_or(J::Null);
+    check(
+        "workspace-scan-missing-root-errors",
+        !miss_ok
+            && miss_doc.get("ok") == Some(&J::Bool(false))
+            && miss_doc.get("scanComplete") == Some(&J::Bool(false))
+            && miss_doc.get("error").is_some(),
+    );
+
+    // 回归(刑部审续3): 顶层符号链接(linkfile/linkdir)与 dashboard.py 同口径跳过不计数
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(ws_dir.join("memory/note.md"), ws_dir.join("linkfile"));
+        let _ = std::os::unix::fs::symlink(ws_dir.join("memory"), ws_dir.join("linkdir"));
+        let (link_text, link_ok) = dashboard::workspace_scan_json(&ws_dir, None, 10);
+        let link_doc = parse(&link_text).unwrap_or(J::Null);
+        check(
+            "workspace-scan-top-symlinks-skipped",
+            link_ok
+                && link_doc.get("workspaceTotalBytes") == Some(&J::Num(17.0))
+                && link_doc.get("skippedTopSymlinks") == Some(&J::Num(2.0)),
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
     ok
+}
+
+// all 内 snapshot 与 quota/ledger/file-index 并行时, snapshot 扫到的
+// ledger-live/file-index-live/quota-live 可能是上一轮产物(原子落盘保证
+// 不是半份, 但可能是旧份)。join 后用本轮内存结果回填 firstScreen 摘要
+// 与 sections 对应条目, 再重算 hash 落盘——保并行、摘要不旧一轮
+// (刑部审Rust4改法3的"摘要直接用本轮内存结果")。无差异不重写。
+fn patch_snapshot_fresh(
+    snap_text: &str,
+    snap_out: &Path,
+    data_dir: &Path,
+    // (摘要键 Option, 摘要, 顶层计数, 段成功, 落盘路径, data 内文件名)
+    segments: Vec<(Option<&str>, J, J, bool, Option<&Path>, &str)>,
+    build_ms: f64,
+) -> (String, bool) {
+    let mut summaries: Vec<(String, J)> = Vec::new();
+    let mut section_updates: Vec<(String, u64, J)> = Vec::new();
+    for (key, summary, counts, ok, out, file_name) in segments {
+        if !ok && key.is_some() {
+            continue; // ledger/file-index 失败: 摘要保持旧值, all 总 ok 已为 false 明标
+        }
+        if let Some(k) = key {
+            summaries.push((k.to_string(), summary));
+        }
+        if let Some(out_path) = out {
+            if out_path.parent() == Some(data_dir) {
+                if let Ok(meta) = fs::metadata(out_path) {
+                    section_updates.push((file_name.to_string(), meta.len(), counts));
+                }
+            }
+        }
+    }
+    if summaries.is_empty() && section_updates.is_empty() {
+        return (snap_text.to_string(), true);
+    }
+    let Ok(mut snap) = parse(snap_text) else {
+        return (snap_text.to_string(), false);
+    };
+    let J::Obj(ref mut pairs) = snap else {
+        return (snap_text.to_string(), false);
+    };
+    let mut need_patch = false;
+    for (k, v) in pairs.iter_mut() {
+        if k == "firstScreen" {
+            if let J::Obj(fs_pairs) = v {
+                for (key, summary) in &summaries {
+                    match fs_pairs.iter_mut().find(|(fk, _)| fk == key.as_str()) {
+                        Some((_, fv)) => {
+                            if *fv != *summary {
+                                *fv = summary.clone();
+                                need_patch = true;
+                            }
+                        }
+                        None => {
+                            fs_pairs.push((key.clone(), summary.clone()));
+                            need_patch = true;
+                        }
+                    }
+                }
+            }
+        }
+        if k == "sections" {
+            if let J::Arr(sections) = v {
+                for (file_name, bytes, counts) in &section_updates {
+                    let entry = obj(vec![
+                        ("file", s(file_name)),
+                        ("ok", J::Bool(true)),
+                        ("bytes", J::Num(*bytes as f64)),
+                        ("ageSec", J::Num(0.0)),
+                        ("counts", counts.clone()),
+                        ("error", s("")),
+                    ]);
+                    match sections
+                        .iter_mut()
+                        .find(|e| e.get("file").map(|f| f.as_str()) == Some(file_name.as_str()))
+                    {
+                        Some(existing) => {
+                            let same = existing.get("ok") == Some(&J::Bool(true))
+                                && existing.get("bytes") == Some(&J::Num(*bytes as f64))
+                                && existing.get("counts") == Some(counts);
+                            if !same {
+                                *existing = entry;
+                                need_patch = true;
+                            }
+                        }
+                        None => {
+                            sections.push(entry);
+                            need_patch = true;
+                        }
+                    }
+                }
+                if need_patch {
+                    sections.sort_by(|a, b| {
+                        a.get("file").map(|f| f.as_str()).cmp(&b.get("file").map(|f| f.as_str()))
+                    });
+                }
+            }
+        }
+    }
+    if !need_patch {
+        return (snap_text.to_string(), true);
+    }
+    // fileCount/totalBytes 与回填后的 sections 同源重算
+    let (mut fc, mut tb) = (0usize, 0u64);
+    for (k, v) in pairs.iter() {
+        if k == "sections" {
+            if let J::Arr(sections) = v {
+                fc = sections.len();
+                tb = sections
+                    .iter()
+                    .filter_map(|e| match e.get("bytes") {
+                        Some(J::Num(n)) => Some(*n as u64),
+                        _ => None,
+                    })
+                    .sum();
+            }
+        }
+    }
+    pairs.retain(|(k, _)| k != "hash" && k != "buildMs");
+    for (k, v) in pairs.iter_mut() {
+        if k == "fileCount" {
+            *v = J::Num(fc as f64);
+        }
+        if k == "totalBytes" {
+            *v = J::Num(tb as f64);
+        }
+    }
+    let mut text = to_string_with_cap(&snap, snap_text.len() + 256);
+    let hash = fnv1a(text.as_bytes());
+    if text.ends_with('}') {
+        text.pop();
+        use std::fmt::Write;
+        let _ = write!(text, ",\"hash\":\"{hash}\",\"buildMs\":{build_ms}}}");
+    }
+    match atomic_write(snap_out, &text) {
+        Ok(()) => (text, true),
+        Err(_) => (text, false),
+    }
+}
+
+fn run_all_parallel(
+    data_dir: &Path,
+    snap_out: &Path,
+    quota_cfg: Option<(&Path, &Path, Option<&str>, Option<i64>)>,
+    ledger_cfg: Option<(Option<&Path>, Option<&Path>, Option<&Path>)>,
+    index_cfg: Option<(&Path, Option<&Path>, Option<&str>, Option<usize>, Option<&Path>)>,
+    out_path: Option<&Path>,
+    only: Option<&[&str]>,
+    full: bool,
+) -> (String, bool) {
+    let want = |seg: &str| only.map(|o| o.contains(&seg)).unwrap_or(true);
+    let t0 = std::time::Instant::now();
+    let quota_out_path = quota_cfg.map(|c| c.1);
+    let ledger_out_path = ledger_cfg.and_then(|c| c.2);
+    let index_out_path = index_cfg.and_then(|c| c.1);
+    let (snap_res, quota_res, ledger_res, index_res) = std::thread::scope(|sc| {
+        let h_quota = if want("quota") {
+            quota_cfg.map(|(src, out, prev, max_age)| {
+                sc.spawn(move || {
+                    let (j, ok, counts) = quota::quota_sync_counts(src, out, prev, max_age);
+                    (to_string(&j), ok, J::Null, counts)
+                })
+            })
+        } else {
+            None
+        };
+        let h_ledger = if want("ledger") {
+            ledger_cfg.map(|(tasks, score, lout)| {
+                sc.spawn(move || ledger::reconcile_ledger_json_summary(tasks, score, lout))
+            })
+        } else {
+            None
+        };
+        let h_index = if want("file-index") {
+            index_cfg.map(|(root, iout, query, limit, cache)| {
+                // all 内线程预算: index 2 线程 + snapshot 2 线程, 防 4 核超订
+                sc.spawn(move || {
+                    index::build_file_index_json_cached_summary(root, iout, query, limit, cache, 2)
+                })
+            })
+        } else {
+            None
+        };
+        let snap = if want("snapshot") {
+            Some(snapshot_core_t(data_dir, snap_out, 2))
+        } else {
+            None
+        };
+        let q = h_quota.map(|h| h.join().unwrap_or_else(|_| ("null".into(), false, J::Null, J::Null)));
+        let l = h_ledger.map(|h| h.join().unwrap_or_else(|_| ("null".into(), false, J::Null, J::Null)));
+        let ix = h_index.map(|h| h.join().unwrap_or_else(|_| ("null".into(), false, J::Null, J::Null)));
+        (snap, q, l, ix)
+    });
+
+    // snapshot 摘要回填本轮 ledger/file-index/quota 结果(见 patch_snapshot_fresh)
+    let (snap_res, patch_ok) = match snap_res {
+        Some((snap_text, snap_ok)) => {
+            let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut segments: Vec<(Option<&str>, J, J, bool, Option<&Path>, &str)> = Vec::new();
+            if let Some((_, ok, summary, counts)) = &quota_res {
+                segments.push((None, summary.clone(), counts.clone(), *ok,
+                               quota_out_path, "quota-live.json"));
+            }
+            if let Some((_, ok, summary, counts)) = &ledger_res {
+                segments.push((Some("ledgerLive"), summary.clone(), counts.clone(), *ok,
+                               ledger_out_path, "ledger-live.json"));
+            }
+            if let Some((_, ok, summary, counts)) = &index_res {
+                segments.push((Some("fileIndexLive"), summary.clone(), counts.clone(), *ok,
+                               index_out_path, "file-index-live.json"));
+            }
+            let (patched, pok) =
+                patch_snapshot_fresh(&snap_text, snap_out, data_dir, segments, build_ms);
+            (Some((patched, snap_ok)), pok)
+        }
+        None => (None, true),
+    };
+
+    let all_ok = patch_ok
+        && snap_res.as_ref().map(|r| r.1).unwrap_or(true)
+        && quota_res.as_ref().map(|r| r.1).unwrap_or(true)
+        && ledger_res.as_ref().map(|r| r.1).unwrap_or(true)
+        && index_res.as_ref().map(|r| r.1).unwrap_or(true);
+
+    let cap = 256
+        + snap_res.as_ref().map(|r| r.0.len()).unwrap_or(0)
+        + quota_res.as_ref().map(|r| r.0.len()).unwrap_or(0)
+        + ledger_res.as_ref().map(|r| r.0.len()).unwrap_or(0)
+        + index_res.as_ref().map(|r| r.0.len()).unwrap_or(0);
+    let mut out = String::with_capacity(cap);
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    {
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            r#"{{"schema":"console-all/v1","engine":"console-core-rust","ok":{all_ok},"buildMs":{build_ms}"#
+        );
+    }
+    if let Some((st, _)) = &snap_res {
+        out.push_str(r#","snapshot":"#);
+        out.push_str(st);
+    }
+    if let Some((qt, _, _, _)) = &quota_res {
+        out.push_str(r#","quota":"#);
+        out.push_str(qt);
+    }
+    // 默认瘦身: ledger/fileIndex 全文已落盘, stdout 只回摘要(schema/
+    // generatedAt/hash/buildMs 等对账字段), 省管道与调用方解析; --full 回全文。
+    if let Some((lt, _, summary, _)) = &ledger_res {
+        out.push_str(r#","ledger":"#);
+        if full {
+            out.push_str(lt);
+        } else {
+            out.push_str(&to_string(summary));
+        }
+    }
+    if let Some((it, _, summary, _)) = &index_res {
+        out.push_str(r#","fileIndex":"#);
+        if full {
+            out.push_str(it);
+        } else {
+            out.push_str(&to_string(summary));
+        }
+    }
+    out.push('}');
+
+    let mut ok = all_ok;
+    if let Some(op) = out_path {
+        if atomic_write(op, &out).is_err() {
+            ok = false;
+        }
+    }
+    (out, ok)
 }
 
 fn main() -> ExitCode {
@@ -998,8 +2313,8 @@ fn main() -> ExitCode {
                 .get(3)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| dir.join("console-snapshot.json"));
-            let (snap, ok) = snapshot(&dir, &out);
-            println!("{}", to_string(&snap));
+            let (snap_text, ok) = snapshot_core(&dir, &out);
+            println!("{snap_text}");
             ExitCode::from(if ok { 0 } else { 1 })
         }
         Some("translate") => {
@@ -1036,8 +2351,235 @@ fn main() -> ExitCode {
             }
             ExitCode::from(0)
         }
+        Some("quota-sync") => {
+            let src = match args.get(2) {
+                Some(d) => PathBuf::from(d),
+                None => {
+                    eprintln!("用法: console-core quota-sync <src_json> <out_json> [--prev-fetched <iso>] [--max-age <sec>]");
+                    return ExitCode::from(2);
+                }
+            };
+            let out = match args.get(3) {
+                Some(d) => PathBuf::from(d),
+                None => {
+                    eprintln!("用法: console-core quota-sync <src_json> <out_json> [--prev-fetched <iso>] [--max-age <sec>]");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut prev_fetched: Option<String> = None;
+            let mut max_age: Option<i64> = None;
+            let mut i = 4;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--prev-fetched" => {
+                        prev_fetched = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "--max-age" => {
+                        max_age = args.get(i + 1).and_then(|v| v.parse::<i64>().ok());
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let (res, ok) = quota::quota_sync(&src, &out, prev_fetched.as_deref(), max_age);
+            println!("{}", to_string(&res));
+            ExitCode::from(if ok { 0 } else { 1 })
+        }
+        Some("ledger") => {
+            let tasks = args.get(2).map(PathBuf::from);
+            let score = args.get(3).filter(|s| !s.is_empty() && *s != "-").map(PathBuf::from);
+            let out = args.get(4).map(PathBuf::from);
+            let (doc_text, ok) = ledger::reconcile_ledger_json(
+                tasks.as_deref(),
+                score.as_deref(),
+                out.as_deref(),
+            );
+            println!("{doc_text}");
+            ExitCode::from(if ok { 0 } else { 1 })
+        }
+        Some("file-index") => {
+            let root = match args.get(2) {
+                Some(d) => PathBuf::from(d),
+                None => {
+                    eprintln!("用法: console-core file-index <root_dir> [out_json] [--query <q>] [--limit <n>] [--cache <path>]");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut out: Option<PathBuf> = None;
+            let mut query: Option<String> = None;
+            let mut limit: Option<usize> = None;
+            let mut cache: Option<PathBuf> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--query" => {
+                        query = args.get(i + 1).cloned();
+                        i += 2;
+                    }
+                    "--limit" => {
+                        limit = args.get(i + 1).and_then(|v| v.parse::<usize>().ok());
+                        i += 2;
+                    }
+                    "--cache" => {
+                        cache = args.get(i + 1).map(PathBuf::from);
+                        i += 2;
+                    }
+                    v if !v.starts_with("--") && out.is_none() => {
+                        out = Some(PathBuf::from(v));
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let (doc_text, ok) = index::build_file_index_json_cached(
+                &root,
+                out.as_deref(),
+                query.as_deref(),
+                limit,
+                cache.as_deref(),
+            );
+            println!("{doc_text}");
+            ExitCode::from(if ok { 0 } else { 1 })
+        }
+        Some("workspace-scan") => {
+            let root = match args.get(2) {
+                Some(d) => PathBuf::from(d),
+                None => {
+                    eprintln!("用法: console-core workspace-scan <root_dir> [out_json] [--budget <sec>]");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut out: Option<PathBuf> = None;
+            let mut budget: u64 = 120;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--budget" => {
+                        budget = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
+                        i += 2;
+                    }
+                    v if !v.starts_with("--") && out.is_none() => {
+                        out = Some(PathBuf::from(v));
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let (doc_text, ok) = dashboard::workspace_scan_json(&root, out.as_deref(), budget);
+            println!("{doc_text}");
+            ExitCode::from(if ok { 0 } else { 1 })
+        }
+        Some("all") => {
+            let data_dir = match args.get(2) {
+                Some(d) => PathBuf::from(d),
+                None => {
+                    eprintln!("用法: console-core all <data_dir> [--only snapshot,quota,ledger,file-index] [--snapshot-out <p>] [--quota-src <p>] [--quota-out <p>] [--prev-fetched <iso>] [--max-age <sec>] [--tasks <p>] [--score <p>] [--ledger-out <p>] [--index-root <p>] [--index-out <p>] [--index-cache <p>] [--query <q>] [--limit <n>] [--out <p>]; 缺任一段默认失败, 子集须显式 --only");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut snap_out: Option<PathBuf> = None;
+            let mut quota_src: Option<PathBuf> = None;
+            let mut quota_out: Option<PathBuf> = None;
+            let mut prev_fetched: Option<String> = None;
+            let mut max_age: Option<i64> = None;
+            let mut tasks: Option<PathBuf> = None;
+            let mut score: Option<PathBuf> = None;
+            let mut ledger_out: Option<PathBuf> = None;
+            let mut index_root: Option<PathBuf> = None;
+            let mut index_out: Option<PathBuf> = None;
+            let mut index_cache: Option<PathBuf> = None;
+            let mut query: Option<String> = None;
+            let mut limit: Option<usize> = None;
+            let mut out_path: Option<PathBuf> = None;
+            let mut only: Option<Vec<String>> = None;
+            let mut full = false;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--snapshot-out" => { snap_out = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--quota-src" => { quota_src = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--quota-out" => { quota_out = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--prev-fetched" => { prev_fetched = args.get(i + 1).cloned(); i += 2; }
+                    "--max-age" => { max_age = args.get(i + 1).and_then(|v| v.parse::<i64>().ok()); i += 2; }
+                    "--tasks" => { tasks = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--score" => { score = args.get(i + 1).filter(|s| !s.is_empty() && *s != "-").map(PathBuf::from); i += 2; }
+                    "--ledger-out" => { ledger_out = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--index-root" => { index_root = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--index-out" => { index_out = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--index-cache" => { index_cache = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--query" => { query = args.get(i + 1).cloned(); i += 2; }
+                    "--limit" => { limit = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()); i += 2; }
+                    "--out" => { out_path = args.get(i + 1).map(PathBuf::from); i += 2; }
+                    "--full" => { full = true; i += 1; }
+                    "--only" => {
+                        only = args.get(i + 1).map(|v| {
+                            v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+                        });
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            let snap_out_p = snap_out.unwrap_or_else(|| data_dir.join("console-snapshot.json"));
+            let quota_out_p = quota_out.unwrap_or_else(|| data_dir.join("quota-live.json"));
+            let quota_cfg = quota_src
+                .as_deref()
+                .map(|src| (src, quota_out_p.as_path(), prev_fetched.as_deref(), max_age));
+            let ledger_cfg = if tasks.is_some() || score.is_some() {
+                Some((tasks.as_deref(), score.as_deref(), ledger_out.as_deref()))
+            } else {
+                None
+            };
+            let index_cfg = index_root.as_deref().map(|root| {
+                (root, index_out.as_deref(), query.as_deref(), limit, index_cache.as_deref())
+            });
+            // 缺段不静默 ok(刑部审Rust4): 无 --only 时四段齐全才跑;
+            // 有 --only 时所选段参数齐全才跑。缺段 fail-fast 不产生副作用。
+            let required: Vec<&str> = match &only {
+                Some(list) => list.iter().map(|x| x.as_str()).collect(),
+                None => vec!["snapshot", "quota", "ledger", "file-index"],
+            };
+            let known = ["snapshot", "quota", "ledger", "file-index"];
+            if required.is_empty() || required.iter().any(|r| !known.contains(r)) {
+                eprintln!("--only 只能取 snapshot,quota,ledger,file-index 的非空子集");
+                return ExitCode::from(2);
+            }
+            let mut missing: Vec<&str> = Vec::new();
+            if required.contains(&"quota") && quota_src.is_none() {
+                missing.push("quota(--quota-src)");
+            }
+            if required.contains(&"ledger") && tasks.is_none() {
+                missing.push("ledger(--tasks)");
+            }
+            if required.contains(&"file-index") && index_root.is_none() {
+                missing.push("file-index(--index-root)");
+            }
+            if !missing.is_empty() {
+                println!(
+                    "{{\"schema\":\"console-all/v1\",\"engine\":\"console-core-rust\",\"ok\":false,\"error\":\"all 缺段: {}; 子集须显式 --only\",\"missingSegments\":[{}]}}",
+                    missing.join(","),
+                    missing.iter().map(|m| format!("\"{m}\"")).collect::<Vec<_>>().join(",")
+                );
+                return ExitCode::from(1);
+            }
+            let only_refs: Option<Vec<&str>> =
+                only.as_ref().map(|l| l.iter().map(|x| x.as_str()).collect());
+            let (doc_text, ok) = run_all_parallel(
+                &data_dir,
+                &snap_out_p,
+                quota_cfg,
+                ledger_cfg,
+                index_cfg,
+                out_path.as_deref(),
+                only_refs.as_deref(),
+                full,
+            );
+            println!("{doc_text}");
+            ExitCode::from(if ok { 0 } else { 1 })
+        }
         _ => {
-            eprintln!("用法: console-core <snapshot|translate|selftest> ...");
+            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest> ...");
             ExitCode::from(2)
         }
     }
