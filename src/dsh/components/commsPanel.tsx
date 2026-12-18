@@ -94,6 +94,11 @@ export function CommsPanel(props: CommsPanelProps): ReactElement {
     [comms, pickId],
   )
   const channels = useMemo(() => channelsOf(scoped, props.anchorId), [scoped, props.anchorId])
+  useEffect(() => {
+    if (channelKey === null || channels.some(channel => channel.key === channelKey)) return
+    setChannelKey(null)
+    setOpenKey(null)
+  }, [channelKey, channels])
   const activeChannel = channelKey !== null ? channels.find(channel => channel.key === channelKey) : undefined
   const channelRows = activeChannel !== undefined ? activeChannel.rows : scoped
   const counts = useMemo(() => countsOf(channelRows), [channelRows])
