@@ -51,7 +51,7 @@ def bootstrap(db, root, subscription=False, seed=False):
             registry = current
         eligible = {seat: mr.goal_bindings(row["bindings"], index, subscription)
                     for seat, row in registry["seats"].items()}
-        missing = [seat for seat, bindings in eligible.items() if not bindings]
+        missing = [seat for seat, bindings in eligible.items() if not bindings or any(cfg.binding_problem(b, index) for b in bindings)]
         reviewers = {r["model"].strip().casefold() for r in eligible["menxia.1"]}
         conflicts = [seat for seat, bindings in eligible.items() if seat != "menxia.1"
                      and any(not reviewers.difference([r["model"].strip().casefold()]) for r in bindings)]
@@ -82,9 +82,10 @@ def overview(db, root):
             goal = duties.runner.status(db, status["goalId"])
             state = goal["phase"]
             done = sum(step["state"] == "accepted" for step in goal["steps"])
+        total = len(goal["steps"]) if status.get("goalId") else len(duties.SPACE)
         if not 0 <= time.time() - checked <= 900:
             state = "stale"
-        return dict(checkedAt=checked, state=state, done=done, total=len(duties.SPACE),
+        return dict(checkedAt=checked, state=state, done=done, total=total,
                     missing=[s for s in mr.org.SEATS if s in status.get("missing", [])])
     except Exception:
         return dict(state="unknown", done=0, total=len(duties.SPACE), missing=[])

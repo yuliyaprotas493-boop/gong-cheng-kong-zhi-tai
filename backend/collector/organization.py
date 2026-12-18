@@ -6,6 +6,7 @@ remain in the host's secure store; bindings contain opaque source IDs only.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -74,6 +75,29 @@ def reconcile(raw):
     return {**raw, "version": VERSION, "seats": seats}
 
 
+def backup_before_upgrade(root, raw, new):
+    """Keep the original bytes once, under the organization lock."""
+    if json.loads(raw) == new:
+        return
+    target = root / ("organization.before-" + hashlib.sha256(raw).hexdigest() + ".json")
+    if target.is_symlink():
+        raise ValueError("unsafe backup path")
+    if target.exists():
+        if target.read_bytes() != raw:
+            raise ValueError("invalid organization backup")
+        return
+    fd, tmp = tempfile.mkstemp(dir=root, prefix=".backup-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def load_or_initialize(data_dir):
     """Locked atomic reconciliation. Malformed existing data is never overwritten."""
     root = Path(data_dir)
@@ -82,9 +106,14 @@ def load_or_initialize(data_dir):
     fd = os.open(root / ".organization.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": VERSION, "seats": {}}
+        if path.is_symlink():
+            raise ValueError("unsafe organization path")
+        raw = path.read_bytes() if path.exists() else None
+        old = json.loads(raw) if raw is not None else {"version": VERSION, "seats": {}}
         new = reconcile(old)
-        if not path.exists() or old != new:
+        if raw is not None and old != new:
+            backup_before_upgrade(root, raw, new)
+        if raw is None or old != new:
             fd, temp = tempfile.mkstemp(dir=root, prefix=".organization-", suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as stream:
