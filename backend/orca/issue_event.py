@@ -115,6 +115,26 @@ def github_pull_request_feedback_time(policy, event, *, now=None):
     return event_at
 
 
+def github_issue_event_freshness(policy, event_at, *, now=None, event_kind="GitHub issue event",
+                                 expired_message=None):
+    """Reject GitHub issue events outside their signed timestamp-based proposal TTL."""
+    current = time.time() if now is None else now
+    ttl = policy.get("proposalTtlSeconds", 3600)
+    if (type(current) not in (int, float) or type(ttl) is not int or not 60 <= ttl <= 604800):
+        raise ValueError("invalid " + event_kind + " TTL or receipt time")
+    try:
+        finite_current = math.isfinite(current)
+    except OverflowError:
+        finite_current = False
+    if not finite_current or current < 0:
+        raise ValueError("invalid " + event_kind + " TTL or receipt time")
+    if event_at > current + 300:
+        raise ValueError(event_kind + " timestamp is in the future")
+    if min(event_at, current) + ttl <= current:
+        raise ValueError(expired_message or event_kind + " has expired")
+    return event_at
+
+
 def github_issue_update_time(policy, event, *, now=None):
     """Return the signed issue-edit time only while its proposal TTL is fresh."""
     issue = event.get("issue") if isinstance(event, dict) else None
@@ -128,21 +148,8 @@ def github_issue_update_time(policy, event, *, now=None):
         event_at = parsed.timestamp()
     except (OverflowError, OSError, TypeError, ValueError) as exc:
         raise ValueError("invalid GitHub issue-update timestamp") from exc
-    current = time.time() if now is None else now
-    ttl = policy.get("proposalTtlSeconds", 3600)
-    if (type(current) not in (int, float) or type(ttl) is not int or not 60 <= ttl <= 604800):
-        raise ValueError("invalid GitHub issue-update TTL or receipt time")
-    try:
-        finite_current = math.isfinite(current)
-    except OverflowError:
-        finite_current = False
-    if not finite_current or current < 0:
-        raise ValueError("invalid GitHub issue-update TTL or receipt time")
-    if event_at > current + 300:
-        raise ValueError("GitHub issue-update timestamp is in the future")
-    if min(event_at, current) + ttl <= current:
-        raise ValueError("GitHub issue update has expired")
-    return event_at
+    return github_issue_event_freshness(policy, event_at, now=now, event_kind="GitHub issue-update",
+                                        expired_message="GitHub issue update has expired")
 
 
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
@@ -230,13 +237,20 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                 raise ValueError("invalid issue-comment timestamp") from exc
             if created.tzinfo is None:
                 raise ValueError("timezone required for issue-comment timestamp")
+            try:
+                created_at = created.timestamp()
+            except (OverflowError, OSError, TypeError, ValueError) as exc:
+                raise ValueError("invalid issue-comment timestamp") from exc
             current = time.time() if now is None else now
-            if created.timestamp() > current + 300:
+            if created_at > current + 300:
                 raise ValueError("issue-comment timestamp is in the future")
             if author_id not in commenter_ids:
                 if allow_ignored:
                     return raw.decode("utf-8")
                 raise ValueError("issue-comment author is not allowed")
+            github_issue_event_freshness(policy, created_at, now=current,
+                                         event_kind="GitHub issue-comment",
+                                         expired_message="GitHub issue-comment has expired")
             return raw.decode("utf-8")
         kinds = [k for k in ("comment", "review", "check_run") if k in event]
         if len(kinds) > 1:
