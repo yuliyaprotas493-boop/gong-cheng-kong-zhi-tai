@@ -98,8 +98,7 @@ def review_receipt_view(execution):
 def review_candidates(author_seat):
     return [{"id": sid, "label": mr.org.SEATS[sid][0]}
             for sid in mr.org.SEATS
-            if mr.org.permits(sid, "review", author_seat=author_seat)
-            or mr.org.permits(sid, "verify", author_seat=author_seat)]
+            if mr.org.permits(sid, "review", author_seat=author_seat)]
 
 
 def load_github_issue_policy(path, config_path):
