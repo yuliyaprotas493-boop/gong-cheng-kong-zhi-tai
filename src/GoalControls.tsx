@@ -16,6 +16,15 @@ type ReviewQueueStatus=IssueQueueStatus
 type LinearIssueQueueStatus=IssueQueueStatus
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
+type IntakeFilter="all"|"github"|"linear"|"other"
+const githubTicketKinds=["issue","issue_update","issue_status","issue_comment"]
+const linearTicketKinds=["linear_issue","linear_issue_update","linear_issue_status","linear_issue_comment"]
+function filterIntakeItems(items:IntakeEvent[],filter:IntakeFilter){
+  if(filter==="github")return items.filter(item=>item.source==="github"&&githubTicketKinds.includes(item.kind))
+  if(filter==="linear")return items.filter(item=>item.source==="linear"&&linearTicketKinds.includes(item.kind))
+  if(filter==="other")return items.filter(item=>!(item.source==="github"&&githubTicketKinds.includes(item.kind))&&!(item.source==="linear"&&linearTicketKinds.includes(item.kind)))
+  return items
+}
 type TicketHistoryEvent={kind:string;title:string;reference:string;status:"pending"|"processing"|"processed"|"failed";receivedAt:number|null;url?:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string}
 type TicketHistory={source:"github"|"linear";reference:string;title:string;events:TicketHistoryEvent[];limit:number}
 type ProposalSource={request:string;text:string;bytes:number;truncated:boolean;open:boolean}
@@ -94,6 +103,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [intakeInbox,setIntakeInbox]=useState<IntakeInbox>()
   const [intakeInboxError,setIntakeInboxError]=useState("")
   const [intakeInboxLoading,setIntakeInboxLoading]=useState(false)
+  const [intakeFilter,setIntakeFilter]=useState<IntakeFilter>("all")
   const [ticketHistories,setTicketHistories]=useState<Record<string,TicketHistory>>({})
   const [ticketHistoryLoading,setTicketHistoryLoading]=useState<Record<string,boolean>>({})
   const [ticketHistoryErrors,setTicketHistoryErrors]=useState<Record<string,string>>({})
@@ -537,6 +547,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   }
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
   const intake=index?.intake
+  const visibleIntakeItems=filterIntakeItems(intakeInbox?.items||[],intakeFilter)
   return <div className="goal-controls">
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {!index?<section><h3>连接工作主机</h3>
@@ -719,8 +730,13 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {!intakeInboxError&&intakeInboxLoading&&!intakeInbox&&<p role="status">正在读取外部工单…</p>}
           {intakeInbox?.enabled===false&&<p>本机尚未启用外部工单队列。</p>}
           {intakeInbox?.enabled===true&&intakeInbox.items.length===0&&<p>当前没有可安全摘要化的外部队列记录。</p>}
-          {intakeInbox?.enabled===true&&intakeInbox.items.length>0&&<ol aria-label="最近外部工单">
-            {intakeInbox.items.map(item=>{
+          {intakeInbox?.enabled===true&&intakeInbox.items.length>0&&<>
+            <div role="group" aria-label="外部工单收件箱筛选">
+              {([ ["all","全部"],["github","GitHub 工单"],["linear","Linear 工单"],["other","其他事件"] ] as [IntakeFilter,string][]).map(([filter,label])=><button key={filter} type="button" aria-pressed={intakeFilter===filter} onClick={()=>setIntakeFilter(filter)}>{label}</button>)}
+            </div>
+            <p role="status">显示 {visibleIntakeItems.length} / {intakeInbox.items.length} 条已返回记录。筛选仅作用于当前返回的收件项，不会请求更早事件。</p>
+            {visibleIntakeItems.length===0?<p role="status">当前筛选类别没有收件项；可切换筛选查看已返回记录。</p>:<ol aria-label="最近外部工单">
+            {visibleIntakeItems.map(item=>{
               const date=item.receivedAt===null?undefined:new Date(item.receivedAt*1000)
               const timestamp=date&&Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{hour12:false}):"时间未知"
               const proposalRequest=item.proposalRequest||item.relatedProposalRequest
@@ -765,6 +781,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 {item.url&&<p><a href={item.url} target="_blank" rel="noopener noreferrer">打开来源</a></p>}</li>
             })}
           </ol>}
+          </>}
           {intakeInbox?.enabled===true&&intakeInbox.items.length>=intakeInbox.limit&&<p role="note">仅显示最近 {intakeInbox.limit} 条；可查看下方各队列的完整状态计数。</p>}
         </section>
         <section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">
