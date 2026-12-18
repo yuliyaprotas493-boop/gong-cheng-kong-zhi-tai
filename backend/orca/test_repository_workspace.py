@@ -211,6 +211,76 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         self.assertEqual(created["phase"], "ready")
         self.assertEqual((Path(created["path"]) / "payload.txt").read_text(encoding="utf-8"), "plain data\n")
 
+    def test_rejects_highly_compressed_checkout_before_workspace_creation(self):
+        payload = self.source / "large-repeat.txt"
+        payload.write_bytes(b"A" * (256 * 1024))
+        self.git(self.source, "add", "large-repeat.txt")
+        self.git(self.source, "commit", "-m", "large expanded blob")
+        source = workspace.inspect_source(self.source, "acme/ledger")
+        self.assertLess(source["objectStoreBytes"], payload.stat().st_size)
+
+        with patch.object(workspace, "MAX_CHECKOUT_ALLOCATION_BYTES", 128 * 1024):
+            with self.assertRaisesRegex(ValueError, "expanded checkout"):
+                workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        container = self.data / ".orca-repository-workspaces" / self.schedule_id
+        self.assertFalse(container.exists())
+
+    def test_recovery_rechecks_checkout_budget_before_restoring_files(self):
+        payload = self.source / "large-repeat.txt"
+        payload.write_bytes(b"B" * (256 * 1024))
+        self.git(self.source, "add", "large-repeat.txt")
+        self.git(self.source, "commit", "-m", "large expanded blob")
+        with patch.object(workspace, "MAX_CHECKOUT_ALLOCATION_BYTES", 1024 * 1024):
+            target = self.interrupt_creation(("restore",))
+        record_before = (target.parent / "record.json").read_bytes()
+        self.assertFalse((target / "large-repeat.txt").exists())
+
+        with patch.object(workspace, "MAX_CHECKOUT_ALLOCATION_BYTES", 128 * 1024):
+            with self.assertRaisesRegex(ValueError, "expanded checkout"):
+                workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertFalse((target / "large-repeat.txt").exists())
+        self.assertEqual((target.parent / "record.json").read_bytes(), record_before)
+        self.assertEqual(workspace._read_record(target.parent)["phase"], "creating")
+
+    def test_rejects_too_many_checkout_files_and_directories_before_creation(self):
+        for index in range(4):
+            path = self.source / ("nested-" + str(index)) / "payload.txt"
+            path.parent.mkdir()
+            path.write_text("x", encoding="utf-8")
+        self.git(self.source, "add", ".")
+        self.git(self.source, "commit", "-m", "many checkout entries")
+
+        with patch.object(workspace, "MAX_WORKSPACE_ENTRIES", 5):
+            with self.assertRaisesRegex(ValueError, "file/directory count"):
+                workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        container = self.data / ".orca-repository-workspaces" / self.schedule_id
+        self.assertFalse(container.exists())
+
+    def test_insufficient_disk_space_or_inodes_fail_before_clone(self):
+        container = self.data / ".orca-repository-workspaces" / self.schedule_id
+        with patch.object(workspace, "_filesystem_capacity", return_value=(0, 10**9, 4096)):
+            with self.assertRaisesRegex(ValueError, "insufficient free disk space"):
+                workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertFalse(container.exists())
+
+        with patch.object(workspace, "_filesystem_capacity", return_value=(10**12, 1024, 4096)):
+            with self.assertRaisesRegex(ValueError, "insufficient free inodes"):
+                workspace.create_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertFalse(container.exists())
+
+    def test_interrupted_recovery_rechecks_free_disk_before_restoring_files(self):
+        with patch.object(workspace, "_filesystem_capacity", return_value=(10**12, 10**9, 4096)):
+            target = self.interrupt_creation(("restore",))
+        record_before = (target.parent / "record.json").read_bytes()
+        self.assertFalse((target / "README.md").exists())
+
+        with patch.object(workspace, "_filesystem_capacity", return_value=(0, 10**9, 4096)):
+            with self.assertRaisesRegex(ValueError, "insufficient free disk space"):
+                workspace.recover_workspace(self.data, self.source, "acme/ledger", self.schedule_id)
+        self.assertFalse((target / "README.md").exists())
+        self.assertEqual((target.parent / "record.json").read_bytes(), record_before)
+        self.assertEqual(workspace._read_record(target.parent)["phase"], "creating")
+
     def test_schedule_binding_requires_the_configured_repository(self):
         unavailable = workspace.workspace_for_schedule(self.data, None, None, self.schedule_id,
                                                        "acme/ledger", "list")

@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -23,6 +25,12 @@ FIELDS = {"schema", "scheduleId", "repository", "source", "sourceIdentity",
           "branch", "phase", "createdAt"}
 MAX_RECORD_BYTES = 65536
 MAX_REPOSITORY_KIB = 1024 * 1024
+MAX_CHECKOUT_ALLOCATION_BYTES = 1024 * 1024 * 1024
+MAX_WORKSPACE_ENTRIES = 100_000
+MIN_WORKSPACE_FREE_BYTES = 64 * 1024 * 1024
+MIN_WORKSPACE_FREE_INODES = 1024
+MAX_TREE_RECORD_BYTES = 8192
+TREE_SCAN_TIMEOUT = 120
 SLUG_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 SHA_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
@@ -121,14 +129,176 @@ def inspect_source(repo_path, repository):
     sizes = {}
     for line in object_size.splitlines():
         name, sep, value = line.partition(": ")
-        if sep and name in ("size", "size-pack") and value.isdigit():
+        if sep and name in ("size", "size-pack", "count", "packs") and value.isdigit():
             sizes[name] = int(value)
     if sum(sizes.values()) > MAX_REPOSITORY_KIB:
         raise WorkspaceError("configured repository exceeds the 1 GiB local clone limit")
     return {"root": root, "gitDir": git_dir.resolve(strict=True), "repository": repository,
             "sourceIdentity": _identity(root), "gitDirIdentity": _identity(git_dir),
             "baseCommit": commit, "sourceBranch": branch,
+            "objectStoreBytes": (sizes.get("size", 0) + sizes.get("size-pack", 0)) * 1024,
+            "looseObjectCount": sizes.get("count", 0), "packCount": sizes.get("packs", 0),
             "origin": "https://github.com/" + repository + ".git"}
+
+
+def _tree_inventory(repo_root, commit):
+    """Boundedly inspect the recorded commit tree without materializing files."""
+    command = ["git", "--literal-pathspecs", "--no-replace-objects",
+               "-c", "core.hooksPath=/dev/null", "ls-tree", "--full-tree", "-r", "-l", "-z", commit]
+    try:
+        process = subprocess.Popen(command, cwd=repo_root, env=_env(repo_root),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise WorkspaceError("repository checkout tree cannot be inspected") from exc
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    partial = bytearray()
+    entries = {}
+    gitlinks = set()
+    directories = set()
+    logical_bytes = 0
+    started = time.monotonic()
+
+    def accept(record):
+        nonlocal logical_bytes
+        header, separator, path = record.partition(b"\t")
+        fields = header.split()
+        if (not separator or len(fields) not in (3, 4) or not path or len(path) > 4096
+                or path.startswith(b"/") or any(part in (b"", b".", b"..") for part in path.split(b"/"))):
+            raise WorkspaceError("repository checkout tree contains an unsupported path")
+        kind = fields[1]
+        if kind == b"blob" and len(fields) == 4 and fields[3].isdigit():
+            size = int(fields[3])
+        elif kind == b"commit" and (len(fields) == 3 or fields[3] == b"-"):
+            size = 0
+            gitlinks.add(path)
+        else:
+            raise WorkspaceError("repository checkout tree contains an unsupported entry")
+        if path in entries or path in directories:
+            raise WorkspaceError("repository checkout tree contains conflicting paths")
+        entries[path] = size
+        logical_bytes += size
+        if logical_bytes > MAX_CHECKOUT_ALLOCATION_BYTES:
+            raise WorkspaceError("repository expanded checkout exceeds the 1 GiB local limit")
+        parts = path.split(b"/")
+        for index in range(1, len(parts)):
+            parent = b"/".join(parts[:index])
+            if parent in entries:
+                raise WorkspaceError("repository checkout tree contains conflicting paths")
+            directories.add(parent)
+        if path in gitlinks:
+            directories.add(path)
+        if len(entries) - len(gitlinks) + len(directories) > MAX_WORKSPACE_ENTRIES:
+            raise WorkspaceError("repository checkout exceeds the tracked file/directory count limit")
+
+    try:
+        while True:
+            remaining = TREE_SCAN_TIMEOUT - (time.monotonic() - started)
+            if remaining <= 0:
+                raise WorkspaceError("repository checkout tree inspection timed out")
+            events = selector.select(min(remaining, 1.0))
+            if not events:
+                if process.poll() is not None:
+                    break
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                selector.unregister(process.stdout)
+                break
+            partial.extend(chunk)
+            while True:
+                boundary = partial.find(b"\0")
+                if boundary < 0:
+                    break
+                record = bytes(partial[:boundary])
+                del partial[:boundary + 1]
+                accept(record)
+            if len(partial) > MAX_TREE_RECORD_BYTES:
+                raise WorkspaceError("repository checkout tree entry exceeds the path limit")
+        returncode = process.wait(timeout=max(1.0, TREE_SCAN_TIMEOUT - (time.monotonic() - started)))
+        if returncode or partial:
+            raise WorkspaceError("repository checkout tree cannot be inspected")
+    except BaseException:
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        selector.close()
+        if process.stdout is not None:
+            process.stdout.close()
+    return {"entries": entries, "gitlinks": gitlinks, "directories": directories,
+            "logicalBytes": logical_bytes}
+
+
+def _filesystem_capacity(path):
+    try:
+        usage = shutil.disk_usage(path)
+        stats = os.statvfs(path)
+    except OSError as exc:
+        raise WorkspaceError("target filesystem capacity cannot be verified") from exc
+    block_size = max(4096, int(getattr(stats, "f_frsize", 0)), int(getattr(stats, "f_bsize", 0)))
+    return usage.free, getattr(stats, "f_favail", -1), block_size
+
+
+def _round_allocation(size, block_size):
+    return max(block_size, ((size + block_size - 1) // block_size) * block_size)
+
+
+def _checkout_allocation(inventory, block_size, *, missing=None, workspace=None):
+    if missing is None:
+        files = [path for path in inventory["entries"] if path not in inventory["gitlinks"]]
+        allocated = sum(_round_allocation(inventory["entries"][path], block_size) for path in files)
+        directories = inventory["directories"]
+        return allocated + len(directories) * block_size, len(files) + len(directories)
+
+    paths = set(missing)
+    if any(path not in inventory["entries"] for path in paths):
+        raise WorkspaceError("missing checkout path is not in the recorded commit")
+    files = [path for path in paths if path not in inventory["gitlinks"]]
+    directories = set()
+    for path in paths:
+        parts = path.split(b"/")
+        directories.update(b"/".join(parts[:index]) for index in range(1, len(parts)))
+        if path in inventory["gitlinks"]:
+            directories.add(path)
+    allocated = sum(_round_allocation(inventory["entries"][path], block_size) for path in files)
+    missing_directories = 0
+    if workspace is None:
+        missing_directories = len(directories)
+    else:
+        for relative in directories:
+            path = Path(workspace) / os.fsdecode(relative)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                missing_directories += 1
+            except OSError as exc:
+                raise WorkspaceError("workspace directory capacity cannot be verified") from exc
+            else:
+                if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                    raise WorkspaceError("workspace contains an unsafe directory path")
+    return allocated + missing_directories * block_size, len(files) + missing_directories
+
+
+def _require_workspace_capacity(path, source, inventory, *, missing=None, workspace=None, clone=False):
+    free_bytes, free_inodes, block_size = _filesystem_capacity(path)
+    full_checkout_bytes, _ = _checkout_allocation(inventory, block_size)
+    if full_checkout_bytes > MAX_CHECKOUT_ALLOCATION_BYTES:
+        raise WorkspaceError("repository expanded checkout exceeds the 1 GiB local limit")
+    checkout_bytes, checkout_nodes = _checkout_allocation(
+        inventory, block_size, missing=missing, workspace=workspace)
+    object_bytes = source["objectStoreBytes"] if clone else 0
+    object_inodes = (source["looseObjectCount"] + 2 * source["packCount"] + 512) if clone else 0
+    required_bytes = checkout_bytes + object_bytes + MIN_WORKSPACE_FREE_BYTES
+    required_inodes = checkout_nodes + object_inodes + MIN_WORKSPACE_FREE_INODES
+    if free_bytes < required_bytes:
+        raise WorkspaceError("insufficient free disk space for repository workspace")
+    if type(free_inodes) is int and free_inodes >= 0 and free_inodes < required_inodes:
+        raise WorkspaceError("insufficient free inodes for repository workspace")
 
 
 def _private_dir(path, *, create=False):
@@ -493,20 +663,25 @@ def _missing_tracked_paths(workspace, record):
     return missing
 
 
-def _complete_workspace(container, record, source):
+def _complete_workspace(container, record, source, *, inventory=None):
     if (record["baseCommit"] != source["baseCommit"]
             or record["sourceBranch"] != source["sourceBranch"]):
         raise WorkspaceError("source repository no longer matches the interrupted workspace baseline")
+    if inventory is None:
+        inventory = _tree_inventory(source["root"], record["baseCommit"])
     workspace = Path(record["workspace"])
     if workspace.is_symlink():
         raise WorkspaceError("partial workspace path is a symlink")
     if not workspace.exists():
+        _require_workspace_capacity(workspace.parent, source, inventory, clone=True)
         latest = inspect_source(source["root"], source["repository"])
         _assert_same_source(source, latest)
         _git(source["root"], "clone", "--no-hardlinks", "--no-checkout", "--single-branch", "--no-tags",
              "--branch", source["sourceBranch"], "--", str(source["root"]), str(workspace), timeout=120)
     branch, refs = _validate_workspace_git(workspace, record, source)
     missing = _missing_tracked_paths(workspace, record)
+    _require_workspace_capacity(workspace.parent, source, inventory, missing=missing,
+                                workspace=workspace)
     os.chmod(workspace, 0o700)
     _git(workspace, "config", "--local", "core.hooksPath", os.devnull)
     _git(workspace, "config", "--local", "core.fsmonitor", "false")
@@ -611,6 +786,8 @@ def create_workspace(data_dir, repo_path, repository, schedule_id, *, now=None):
             if not _matches_source(record, source, schedule_id, repository, container):
                 raise WorkspaceError("existing workspace belongs to different repository evidence")
             return _view(container, record)
+        inventory = _tree_inventory(source["root"], source["baseCommit"])
+        _require_workspace_capacity(manager, source, inventory, clone=True)
         container.mkdir(mode=0o700)
         workspace = container / "workspace"
         record = {"schema": SCHEMA, "scheduleId": schedule_id, "repository": repository,
@@ -621,7 +798,7 @@ def create_workspace(data_dir, repo_path, repository, schedule_id, *, now=None):
                   "phase": "creating", "createdAt": time.time() if now is None else now}
         _write_record(container, record)
         try:
-            return _complete_workspace(container, record, source)
+            return _complete_workspace(container, record, source, inventory=inventory)
         except BaseException as exc:
             if isinstance(exc, WorkspaceError):
                 raise
