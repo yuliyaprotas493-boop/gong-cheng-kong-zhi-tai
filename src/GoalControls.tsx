@@ -39,7 +39,7 @@ type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLab
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
-type Resources={duties?:{seat:string;configured:boolean;duties:{action:string;state:string;platform?:string;model?:string}[]}[];revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
+type Resources={supervisor?:{state:string;checkedAt?:number;done:number;total:number;missing:string[]}|null;duties?:{seat:string;configured:boolean;duties:{action:string;state:string;platform?:string;model?:string}[]}[];revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
   seats:{id:string;role:string;workspace:boolean;routes:{platform:string;model:string;status:string;minEffort:string;maxEffort:string}[]}[]}
 type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
@@ -49,6 +49,7 @@ const intakeFileExtensions=["md","txt","csv","json","yaml","yml","toml","ini","x
 const intakeFileAccept="text/*,"+intakeFileExtensions.map(ext=>"."+ext).join(",")
 const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
+const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待核验",unchecked:"待核验",quota_low:"额度偏低",read_failed:"读取失败"}
 function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
   if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
@@ -720,6 +721,11 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           {screen.actions.map(name=><button key={name} onClick={()=>{follow(false);if(confirm("向共享程序发送「"+name+"」？"))run(async()=>{await command("terminal-send "+screen.token+" "+name);display(await command("terminal"));say("输入已写入，请核对程序输出。")})}}>{name}</button>)}
         </>:<p>请先在电脑端为此目标启动共享程序，再点刷新。只能执行宿主预设的操作。</p>}</section>}
       {view==="资源"&&pool&&<>
+        {pool.supervisor&&<section><h3>Muse 空间巡检</h3>
+          <p>{patrolLabels[pool.supervisor.state]||"待核对"} · 已复核 {pool.supervisor.done} / {pool.supervisor.total} 项</p>
+          {pool.supervisor.checkedAt&&<p>最近检查 {new Date(pool.supervisor.checkedAt*1000).toLocaleString()}</p>}
+          {pool.supervisor.missing.length>0&&<p>缺少线路的岗位：{pool.supervisor.missing.map(s=>seatName(s)).join("、")}</p>}
+        </section>}
         <section><h3>关键岗位职责回执</h3><p>分别查看太子、尚书和门下实际完成过的职责。缺少回执不代表有人值守，近期成功也不保证当前在线。</p>
           {(pool.duties||[]).map(row=><article key={row.seat}><b>{seatName(row.seat)}</b> · {row.configured?"已配置线路":"未绑定线路"}
             {row.duties.map(d=><p key={d.action}>{({communicate:"沟通",triage:"分拣",dispatch:"派发",patrol:"巡检",review:"审查",reject:"封驳"} as Record<string,string>)[d.action]} · {d.state==="recent_receipt"?"近期有成功回执 · "+d.platform+" / "+d.model:"未核验"}</p>)}</article>)}
