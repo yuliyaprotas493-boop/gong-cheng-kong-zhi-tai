@@ -219,6 +219,22 @@ class GoalRunnerTests(unittest.TestCase):
         with self.assertRaises(BlockedError):
             ChannelTasks(self.db).accept_goal(self.id,expected_revision=gr.status(self.db,self.id)["revision"],evidence="not enough")
 
+    def test_active_run_cancellation_check_reads_durable_branch_state(self):
+        self.create()
+        observed = {}
+        def fake_run_bound(*args, **kwargs):
+            observed["before"] = kwargs["cancel_check"]()
+            self.assertTrue(kwargs["before_prompt"]())
+            ChannelTasks(self.db).cancel(self.id)
+            observed["after"] = kwargs["cancel_check"]()
+            return {"invocation": self.task("a")["textExecution"]["invocation"],
+                    "seat": "bing.1", "state": "needs_review", "attempts": []}
+        with patch("task_text.mr.run_bound", side_effect=fake_run_bound):
+            self.tick()
+        self.assertFalse(observed["before"])
+        self.assertTrue(observed["after"])
+        self.assertEqual(self.task("a")["state"], "cancelled")
+
     def test_cli_create_status_tick_real_local_entry_no_model(self):
         for seat in ("bing.1","li_ritual.1"):
             cfg.change(self.root,mr,cfg.snapshot(self.root,mr)[3],seat=seat,bindings=[], emergency_revoke=True)

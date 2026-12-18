@@ -144,6 +144,10 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             return ((authorization_guard is None or authorization_guard() is True)
                     and current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
                     and cfg.snapshot(root, mr)[3] == config_revision)
+        def cancellation_requested():
+            # Read the durable ledger on each ACP poll; the mobile SSH command
+            # runs in a separate process from this provider call.
+            return ChannelTasks(db).get_task(task_id)["state"] == "cancelled"
         receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
         if previous is not None and not receipt_path.exists():
             # Absence after a prior claim does not prove that no prompt was sent.
@@ -153,7 +157,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 bindings = mr.goal_bindings(bindings, index, allow_subscription)
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized, worker_id=worker[0] if worker else None,
+                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested,
+                worker_id=worker[0] if worker else None,
                 images=images, required=("text", "image") if images else ("text",))
         return apply_receipt(db, task, receipt)
 

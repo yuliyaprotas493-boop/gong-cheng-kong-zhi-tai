@@ -380,7 +380,7 @@ def goal_quota_wait(root, index, bindings, allow_subscription):
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
-              temporary=None, capacity=None, before_prompt=None, worker_id=None, conversation_id=None,
+              temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
               images=()):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
@@ -400,6 +400,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
         raise ValueError("capacity is only for temporary Agents")
     if conversation_id is not None and (not identifier(conversation_id) or temporary is not None or len(bindings) != 1):
         raise ValueError("ACP conversation requires one explicitly selected source and no temporary Agent")
+    if cancel_check is not None and not callable(cancel_check):
+        raise ValueError("cancel_check must be callable")
     try:
         images = acp_images.validate_images(images)
     except acp_images.ImageInputError as exc:
@@ -443,6 +445,40 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             rec["department"] = org.SEATS[seat][0]
         rec.pop("waitingReason", None)
         atomic_json(receipt_path, rec)
+
+        def cancellation_status():
+            if cancel_check is None:
+                return False, False
+            try:
+                result = cancel_check()
+            except Exception:
+                return True, True
+            if type(result) is not bool:
+                return True, True
+            return result, False
+
+        def record_cancellation(phase, *, protocol_cancel_sent=False,
+                                protocol_cancel_error=None, state_check_failed=False):
+            rec["state"] = "needs_review"
+            rec["cancellation"] = {"phase": phase,
+                                   "protocolCancelSent": protocol_cancel_sent is True,
+                                   "providerStopVerified": False}
+            if protocol_cancel_error:
+                rec["cancellation"]["protocolCancelError"] = protocol_cancel_error
+            if state_check_failed:
+                rec["cancellation"]["reason"] = "cancel_state_unavailable"
+            rec.pop("output", None)
+            if rec.get("attempts"):
+                rec["attempts"][-1].update(
+                    state="cancel_requested",
+                    protocolCancelSent=protocol_cancel_sent is True,
+                    providerStopVerified=False)
+            atomic_json(receipt_path, rec)
+            return rec
+
+        cancelled, state_check_failed = cancellation_status()
+        if cancelled:
+            return record_cancellation("before_provider", state_check_failed=state_check_failed)
         slot = agent_capacity(root, temporary["agent"], capacity) if temporary is not None else contextlib.nullcontext(True)
         with slot as acquired:
             if not acquired:
@@ -451,6 +487,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 return rec
             quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
             for binding in bindings:
+                cancelled, state_check_failed = cancellation_status()
+                if cancelled:
+                    return record_cancellation("before_provider", state_check_failed=state_check_failed)
                 source = index.get(binding["sourceId"])
                 if not source or source["platform"] != binding["platform"]:
                     continue
@@ -515,6 +554,11 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     if conversation is not None:
                                         conversation.persist(session.sid)
                                     level = session.bind(binding, policy, effort)
+                                    try:
+                                        client.cancel_check = cancel_check
+                                    except Exception:
+                                        if cancel_check is not None:
+                                            return record_cancellation("cancel_signal_unavailable")
                                     def guard(options):
                                         opt = effort_option(options)
                                         actual = opt.get("currentValue") if opt else None
@@ -529,6 +573,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         except Exception:
                                             authorized = False
                                         if not authorized:
+                                            cancelled, state_check_failed = cancellation_status()
+                                            if cancelled:
+                                                return record_cancellation("before_prompt",
+                                                                           state_check_failed=state_check_failed)
                                             attempt.update(state="preflight_failed", reason="authorization_changed")
                                             rec["waitingReason"] = "authorization_changed"
                                             atomic_json(receipt_path, rec)
@@ -548,6 +596,15 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     prompt_blocks.extend(image.prompt_block() for image in images)
                                     reply = client.call("session/prompt", {"sessionId": session.sid,
                                         "prompt": prompt_blocks}, 180)
+                                    cancelled, state_check_failed = cancellation_status()
+                                    if getattr(client, "cancel_requested", False) or cancelled:
+                                        phase = getattr(client, "cancel_phase", None) or "response_race"
+                                        return record_cancellation(
+                                            phase,
+                                            protocol_cancel_sent=bool(getattr(client, "cancel_sent", False)),
+                                            protocol_cancel_error=getattr(client, "cancel_error", None),
+                                            state_check_failed=(state_check_failed or
+                                                bool(getattr(client, "cancel_check_failed", False))))
                                     attempt["state"] = "response_received"
                                     text = "".join(client.text_parts)
                                     error = reply.get("error") if isinstance(reply, dict) else None
