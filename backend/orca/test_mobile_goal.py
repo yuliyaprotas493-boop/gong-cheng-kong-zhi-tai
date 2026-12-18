@@ -270,12 +270,16 @@ class MobileTests(unittest.TestCase):
         import seat_files
         import mobile_download
         cfg = json.loads(self.file.read_text())
-        source = self.root / "report.pdf"
+        artifact_root = seat_files.artifact_root(cfg["dataDir"])
+        artifact_root.mkdir(mode=0o700)
+        source = artifact_root / "report.pdf"
         source.write_bytes(b"%PDF-" + os.urandom(70000))
+        source.chmod(0o600)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        text_source = self.root / "summary.json"
+        text_source = artifact_root / "summary.json"
         text_content = b'{"ok":true}\n'
         text_source.write_bytes(text_content)
+        text_source.chmod(0o600)
         text_digest = hashlib.sha256(text_content).hexdigest()
         cfg["goals"][0]["attachments"] = {
             "report.pdf": dict(step="a", path=str(source), sha256=digest, outputDigest=hashlib.sha256(b"reply").hexdigest()),

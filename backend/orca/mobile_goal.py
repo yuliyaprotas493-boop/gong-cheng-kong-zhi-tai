@@ -91,7 +91,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
             if command.startswith("remember "):
                 _, key, expected = command.split(" ")
                 return seat_files.remember(config, root, accepted[key], expected)
-            return seat_files.download(row.get("attachments", {}), accepted, command)
+            return seat_files.download(row.get("attachments", {}), accepted, command,
+                                       seat_files.artifact_root(config["dataDir"]))
         if action == "diff":
             import engineering_artifact as ea
             import engineering_patch as ep

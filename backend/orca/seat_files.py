@@ -344,19 +344,95 @@ def list_memories(config, channel, selected=None):
     return list_curated(config, channel, selected, "MEMORY.md")
 
 
-def validate(files):
+def artifact_root(data_dir):
+    if not isinstance(data_dir, (str, os.PathLike)) or not Path(data_dir).is_absolute():
+        raise ValueError("absolute data directory required")
+    return Path(os.path.abspath(os.fspath(data_dir))) / "goal-artifacts"
+
+
+def _attachment_relative(path, trusted_root):
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError("invalid attachment path")
+    target = Path(path)
+    if not target.is_absolute() or ".." in target.parts:
+        raise ValueError("attachment must be inside the trusted artifact root")
+    root = Path(os.path.abspath(os.fspath(trusted_root)))
+    target = Path(os.path.abspath(path))
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("attachment must be inside the trusted artifact root") from exc
+    if not relative.parts:
+        raise ValueError("attachment file required")
+    return root, relative.parts
+
+
+def validate(files, trusted_root):
     if not isinstance(files, dict) or len(files) > 16:
         raise ValueError("invalid attachment list")
     for name, spec in files.items():
         if (not artifact_policy.valid_attachment_name(name)
                 or not isinstance(spec, dict) or set(spec) != {"step", "path", "sha256", "outputDigest"}
-                or not isinstance(spec["step"], str) or not Path(spec["path"]).is_absolute()
+                or not isinstance(spec["step"], str)
                 or not HEX.fullmatch(spec["outputDigest"]) or not HEX.fullmatch(spec["sha256"])):
             raise ValueError("invalid attachment")
+        _attachment_relative(spec["path"], trusted_root)
 
 
-def download(files, accepted, command):
-    validate(files)
+def _private_dir(fd, *, data_dir=False):
+    info = os.fstat(fd)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & (0o022 if data_dir else 0o077)):
+        raise ValueError("unsafe artifact directory")
+
+
+def _open_artifact(path, trusted_root, limit):
+    root, parts = _attachment_relative(path, trusted_root)
+    directory_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                       | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    root_parts = root.parts
+    fd = os.open(root_parts[0], directory_flags)
+    try:
+        for component in root_parts[1:-1]:
+            child = os.open(component, directory_flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        _private_dir(fd, data_dir=True)
+        artifact_fd = os.open(root_parts[-1], directory_flags, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+    try:
+        _private_dir(artifact_fd)
+        for component in parts[:-1]:
+            child = os.open(component, directory_flags, dir_fd=artifact_fd)
+            os.close(artifact_fd)
+            artifact_fd = child
+            _private_dir(artifact_fd)
+        file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                      | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+        file_fd = os.open(parts[-1], file_flags, dir_fd=artifact_fd)
+    finally:
+        os.close(artifact_fd)
+
+    try:
+        info = os.fstat(file_fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > limit):
+            raise ValueError("private bounded artifact file required")
+        with os.fdopen(file_fd, "rb") as stream:
+            file_fd = None
+            content = stream.read(limit + 1)
+        if len(content) > limit:
+            raise ValueError("artifact file grew")
+        return content
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+
+
+def download(files, accepted, command, trusted_root):
+    validate(files, trusted_root)
     visible = {k:v for k,v in files.items() if v["step"] in accepted
                and accepted[v["step"]]["textExecution"]["outputDigest"] == v["outputDigest"]}
     if command == "files":
@@ -366,7 +442,7 @@ def download(files, accepted, command):
     spec = visible[name]
     if digest != spec["sha256"] or not re.fullmatch(r"0|[1-9][0-9]{0,7}", position):
         raise ValueError("stale download")
-    data = read(spec["path"], LIMIT)
+    data = _open_artifact(spec["path"], trusted_root, LIMIT)
     offset = int(position)
     if hashlib.sha256(data).hexdigest() != digest or offset >= len(data) or offset % CHUNK:
         raise ValueError("invalid attachment or offset")

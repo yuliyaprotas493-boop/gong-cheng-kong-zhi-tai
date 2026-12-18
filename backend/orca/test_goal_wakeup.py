@@ -72,6 +72,21 @@ class WakeupTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.cycle()
         self.assertEqual(self.calls,[])
 
+    def test_attachment_configuration_is_bound_to_private_artifact_root(self):
+        outside = self.root / 'report.pdf'
+        self.config['goals'][0]['attachments'] = {'report.pdf': {
+            'step': 'a', 'path': str(outside), 'sha256': 'b' * 64,
+            'outputDigest': 'c' * 64}}
+        self.write()
+        with self.assertRaisesRegex(ValueError, 'trusted artifact root'):
+            gw.read_config(self.path)
+
+        import seat_files
+        inside = seat_files.artifact_root(self.config['dataDir']) / 'report.pdf'
+        self.config['goals'][0]['attachments']['report.pdf']['path'] = str(inside)
+        self.write()
+        self.assertEqual(gw.read_config(self.path), self.config)
+
     def test_manual_repair_limit_is_valid_when_auto_review_is_off(self):
         self.config['goals'][0]['repairLimit']=1
         self.write()

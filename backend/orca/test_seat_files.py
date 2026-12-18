@@ -17,12 +17,130 @@ class ArtifactExtensionPolicy(unittest.TestCase):
         self.assertTrue(artifact_policy.valid_attachment_name("report.PDF"))
         self.assertFalse(artifact_policy.valid_attachment_name("payload.zip"))
         self.assertFalse(artifact_policy.valid_attachment_name("../summary.json"))
-        spec = {"step": "step-a", "path": "/tmp/artifact", "sha256": "a" * 64,
-                "outputDigest": "b" * 64}
-        seat_files.validate({"summary.json": spec})
-        seat_files.validate({"summary.JSON": spec})
-        with self.assertRaisesRegex(ValueError, "invalid attachment"):
-            seat_files.validate({"payload.zip": spec})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "goal-artifacts"
+            spec = {"step": "step-a", "path": str(root / "artifact"), "sha256": "a" * 64,
+                    "outputDigest": "b" * 64}
+            seat_files.validate({"summary.json": spec}, root)
+            seat_files.validate({"summary.JSON": spec}, root)
+            with self.assertRaisesRegex(ValueError, "invalid attachment"):
+                seat_files.validate({"payload.zip": spec}, root)
+
+    def test_download_is_beneath_private_root_and_rejects_symlinks_and_unsafe_files(self):
+        import base64
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp)
+            root = seat_files.artifact_root(data_dir)
+            root.mkdir(mode=0o700)
+            nested = root / "reports"
+            nested.mkdir(mode=0o700)
+            source = nested / "result.json"
+            content = b'{"safe":true}\n'
+            source.write_bytes(content)
+            source.chmod(0o600)
+            digest = hashlib.sha256(content).hexdigest()
+            output_digest = "b" * 64
+            accepted = {"step-a": {"textExecution": {"outputDigest": output_digest}}}
+            spec = {"step": "step-a", "path": str(source), "sha256": digest,
+                    "outputDigest": output_digest}
+            chunk = seat_files.download({"result.json": spec}, accepted,
+                                        "file result.json " + digest + " 0", root)
+            self.assertEqual(base64.b64decode(chunk["base64"], validate=True), content)
+
+            outside = data_dir / "outside.json"
+            outside.write_bytes(content)
+            outside.chmod(0o600)
+            escaped = dict(spec, path=str(outside))
+            with self.assertRaisesRegex(ValueError, "trusted artifact root"):
+                seat_files.download({"result.json": escaped}, accepted,
+                                    "file result.json " + digest + " 0", root)
+
+            link_dir = root / "linked"
+            link_dir.symlink_to(data_dir, target_is_directory=True)
+            linked = dict(spec, path=str(link_dir / outside.name))
+            with self.assertRaises(OSError):
+                seat_files.download({"result.json": linked}, accepted,
+                                    "file result.json " + digest + " 0", root)
+            link_dir.unlink()
+
+            final_link = nested / "linked.json"
+            final_link.symlink_to(outside)
+            linked = dict(spec, path=str(final_link))
+            with self.assertRaises(OSError):
+                seat_files.download({"result.json": linked}, accepted,
+                                    "file result.json " + digest + " 0", root)
+            final_link.unlink()
+
+            source.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "private bounded artifact"):
+                seat_files.download({"result.json": spec}, accepted,
+                                    "file result.json " + digest + " 0", root)
+            source.chmod(0o600)
+
+            directory_file = nested / "directory.pdf"
+            directory_file.mkdir(mode=0o700)
+            directory_spec = dict(spec, path=str(directory_file), sha256="d" * 64)
+            with self.assertRaisesRegex(ValueError, "private bounded artifact"):
+                seat_files.download({"directory.pdf": directory_spec}, accepted,
+                                    "file directory.pdf " + "d" * 64 + " 0", root)
+
+            huge = nested / "huge.pdf"
+            with huge.open("wb") as stream:
+                stream.truncate(seat_files.LIMIT + 1)
+            huge.chmod(0o600)
+            huge_spec = dict(spec, path=str(huge), sha256="e" * 64)
+            with self.assertRaisesRegex(ValueError, "private bounded artifact"):
+                seat_files.download({"huge.pdf": huge_spec}, accepted,
+                                    "file huge.pdf " + "e" * 64 + " 0", root)
+
+            root.rename(data_dir / "saved-artifact-root")
+            root.symlink_to(data_dir / "saved-artifact-root", target_is_directory=True)
+            with self.assertRaises(OSError):
+                seat_files.download({"result.json": spec}, accepted,
+                                    "file result.json " + digest + " 0", root)
+
+    def test_parent_directory_replacement_cannot_redirect_opened_artifact(self):
+        import base64
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp)
+            root = seat_files.artifact_root(data_dir)
+            root.mkdir(mode=0o700)
+            nested = root / "reports"
+            nested.mkdir(mode=0o700)
+            original = nested / "result.txt"
+            original.write_bytes(b"trusted")
+            original.chmod(0o600)
+            outside = data_dir / "outside"
+            outside.mkdir()
+            (outside / "result.txt").write_bytes(b"redirected")
+            (outside / "result.txt").chmod(0o600)
+            digest = hashlib.sha256(b"trusted").hexdigest()
+            output_digest = "c" * 64
+            spec = {"step": "step-a", "path": str(original), "sha256": digest,
+                    "outputDigest": output_digest}
+            accepted = {"step-a": {"textExecution": {"outputDigest": output_digest}}}
+            real_open = seat_files.os.open
+            swapped = False
+
+            def replace_before_file_open(path, flags, mode=0o777, *, dir_fd=None):
+                nonlocal swapped
+                if dir_fd is not None and path == "result.txt" and not swapped:
+                    nested.rename(root / "detached")
+                    nested.symlink_to(outside, target_is_directory=True)
+                    swapped = True
+                if dir_fd is None:
+                    return real_open(path, flags, mode)
+                return real_open(path, flags, mode, dir_fd=dir_fd)
+
+            with patch.object(seat_files.os, "open", side_effect=replace_before_file_open):
+                chunk = seat_files.download({"result.txt": spec}, accepted,
+                    "file result.txt " + digest + " 0", root)
+            self.assertTrue(swapped)
+            self.assertEqual(base64.b64decode(chunk["base64"], validate=True), b"trusted")
 
 
 class CuratedMemory(unittest.TestCase):
