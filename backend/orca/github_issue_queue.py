@@ -507,6 +507,12 @@ def enqueue(path, policy, raw, signature, secret, event_name, *, now=None):
                 if type(record.get("version")) is not int or record.get("version") != 1 or record.get("digest") != digest:
                     raise EventConflict("issue identity already has different content")
                 if name == "failed":
+                    if linear:
+                        try:
+                            issue_event.verify(policy, raw, secret=secret, signature=signature,
+                                               event_name=event_name, now=current)
+                        except ValueError as exc:
+                            raise EventRejected("Linear webhook is outside the freshness window") from exc
                     if len(list(dirs["pending"].glob("*.json"))) + len(list(dirs["processing"].glob("*.json"))) >= MAX_PENDING:
                         raise OverflowError("issue inbox is full")
                     payload = {"version": 1, "digest": digest, "body": base64.b64encode(raw).decode("ascii"),

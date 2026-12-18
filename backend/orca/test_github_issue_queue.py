@@ -144,6 +144,34 @@ class GitHubIssueQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             queue.enqueue(self.root, policy, wrong_app, wrong_signature, self.secret, "check_run")
 
+    def test_stale_linear_failed_redelivery_is_rejected_without_requeue(self):
+        now = 1_700_000_000
+        policy = {"source": "linear", "eventKind": "issue", "acceptNewIssues": True,
+                  "organization": "org-1"}
+        event = {"type": "Issue", "action": "create", "organizationId": "org-1",
+                 "webhookTimestamp": now * 1000,
+                 "data": {"id": "issue-1", "identifier": "TEAM-1",
+                          "title": "Retry freshness", "description": ""}}
+        raw = json.dumps(event, separators=(",", ":")).encode()
+        signature = hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret, None, now=now), "queued")
+        with patch.object(queue, "RETRY_DELAYS", ()):
+            self.assertTrue(queue.process_one(self.root, policy, self.secret,
+                process=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("transient")), now=now))
+        key = queue._identity(policy, raw) + ".json"
+        failed = self.root / "failed" / key
+        self.assertTrue(failed.exists())
+
+        with self.assertRaises(queue.EventRejected):
+            queue.enqueue(self.root, policy, raw, signature, self.secret, None, now=now + 61)
+
+        self.assertTrue(failed.exists())
+        self.assertFalse((self.root / "pending" / key).exists())
+        self.assertEqual(queue.status(self.root)["failed"], 1)
+        self.assertEqual(queue.enqueue(self.root, policy, raw, signature, self.secret, None, now=now + 30), "queued")
+        self.assertFalse(failed.exists())
+        self.assertTrue((self.root / "pending" / key).exists())
+
     def test_failed_redelivery_crash_windows_reconcile_without_queue_deadlock(self):
         policy = {"source": "github", "eventKind": "check_run", "acceptFailedCheckRuns": True,
                   "repository": "org/repo", "deliveryCommit": "c" * 40, "checkAppId": 7}

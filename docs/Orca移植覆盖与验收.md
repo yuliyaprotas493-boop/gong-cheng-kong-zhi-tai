@@ -135,3 +135,9 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 核对确认：移动端新目标页会把 intake policy 中的 `memories` 默认预选并随 plan/activate 发送；若请求省略 `memories`，后端也会继承该默认值。这与 #15“每个新目标必须由用户显式选择快照”的合同不一致。现已修正为：移动端省略或传空选择均不注入 policy 默认记忆；UI 新建/换作用域时默认不选，用户明确选择的快照在相同作用域刷新时仅于仍可选情况下保留；plan 与 activate 使用同一选择。policy 中配置的记忆仍可作为候选快照显示，不代表本次目标已选择。覆盖分类保持完整 0/23、部分 13/23、未证实 10/23。
 
 `python3 -m unittest test_goal_intake test_goal_web` 34 项通过；`npm run test:orca-goal-snapshot-selection-ui` 5 项通过。整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 528、collector 42，共 622 项；TypeScript、架构检查和生产构建通过。构建保留既有主 JS chunk 1,041.93 kB 警告。本机回归不替代真实手机及生产宿主验收。
+
+## 本轮 Linear 失败事件重投时效修复
+
+发现 Linear 签名事件首次处理失败后，完全相同的过期重投会在 failed 记录分支提前返回，绕过接收入口 60 秒 `webhookTimestamp` freshness 检查并重新进入 pending。现改为：匹配已有 failed 记录的 Linear 重投在重新写入 pending 前再次按当前时间验签与校验时效；过期重投返回 `EventRejected` 并保留 failed 回执，时效内重投仍可恢复。GitHub 与已处理/处理中记录的重复投递语义不变。覆盖分类仍为完整 0/23、部分 13/23、未证实 10/23。
+
+本机回归构造带有效 HMAC 的 Linear Issue 事件，先使其进入 failed，再以 61 秒过期时间重投；修复前用例稳定失败，修复后验证过期拒绝且队列现场不变，并确认 30 秒内重投仍排队。`python3 -m unittest test_github_issue_queue -v` 23 项通过；整链 `bash scripts/verify-goal-chain.sh` 通过（channels 52、Orca 529、collector 42，共 623 项），TypeScript、三组现有前端合约、架构检查和生产构建通过。构建保留既有 1,041.93 kB 主 JS chunk 警告。本机模拟不代替真实 Linear webhook、HTTPS 反代和生产宿主验收。
