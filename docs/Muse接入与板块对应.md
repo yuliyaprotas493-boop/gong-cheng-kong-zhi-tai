@@ -91,3 +91,22 @@ python3 backend/orca/muse_space.py serve --db "$CHANNEL_DB" --data-dir "$CONSOLE
 - serve 前台持续运行，由宿主进程管理器看护。也可用 Muse 每五分钟运行一次 tick 替代 serve。两者不要并开。关闭进程或定时任务停止后续派发。订阅获准时各命令均加 --allow-subscription，按量计费不开放。不要给这个频道另开旧周检定时任务。
 - 缺线路先补配置，再由下轮接续。正式调用走现有回执、额度池和候补机制。配置或授权在周检中改变会停止旧单，需人工核对。失败不代验收。每周最多 39 次施工派发，审查另计。报告是只读分析，不会执行部署或自动换绑。
 - 手机打开「职能保底与资源」连接主机后刷新，查看巡检时间、缺岗、复核数。超过十五分钟无更新标过期。完整报告在频道任务账本，按 goal_runner.py status 查看目标，收到用户验收证据后才可执行 accept。
+
+## 已安装旧制度的宿主如何更新
+
+先确认当前主机实际使用的仓库、数据目录、任务账本、定时命令及原订阅授权。旧代码没有更新器，第一次须由宿主拿到包含 muse_update.py 的版本。专用官方 main 工作树干净时可用 git pull --ff-only --no-overwrite-ignore origin main。存在本地修改先保留并单独核对，禁止清空空间或把运行数据提交进仓库。常驻进程在当前调用结束后由宿主重启加载新代码。
+
+新版采集、旧版周检入口和全员入口会自动校正版本 1 名册。内容改变前在原目录写入私有 organization.before-摘要.json，重复启动不会覆盖备份。原姓名、档案、绑定、空席和临时池保留，旧周检会补建独立目录。当期沿用原任务范围，旧周检不会自动扩权成全员派发。真实配置或订阅授权有变化时停止旧任务。损坏数据、未知版本和未知席位需要人工核对。恢复时先停写并保存当前现场，核对备份与对应代码、线路版本，不能仅回滚名册就重新派发。
+
+让 Muse 把原定时器替换为以下对应的一条命令。沿用原周期和绝对路径，原先明确允许订阅的任务才附加 --allow-subscription。不要和 serve 或原定时器并开。更新器仅用于信任官方 main 的专用安装，每次运行都会拉取并执行新版后端。
+
+```sh
+# 仅同步代码和名册，不派发模型
+python3 backend/orca/muse_update.py --data-dir "$CONSOLE_DATA_DIR"
+# 旧频道保持三项周检
+python3 backend/orca/muse_update.py --data-dir "$CONSOLE_DATA_DIR" --db "$CHANNEL_DB" --channel "$CHANNEL_ID"
+# 已启用全员巡检的专用频道
+python3 backend/orca/muse_update.py --data-dir "$CONSOLE_DATA_DIR" --db "$CHANNEL_DB"
+```
+
+优先使用仓外私有数据目录，兼容原 backend/data。更新器只允许官方 origin 的 main 快进。断网时记录警告并沿用已安装代码。分叉、改动或合并失败时停止，检查定时器日志。不会执行重置、自动安装依赖、更新静态前端构建或重启别的服务。

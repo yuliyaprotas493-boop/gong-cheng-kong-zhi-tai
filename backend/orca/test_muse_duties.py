@@ -50,3 +50,18 @@ class DutiesTests(unittest.TestCase):
         self.assertEqual(result["phase"], "waiting_user_acceptance", result["steps"])
         self.assertEqual(len(result["steps"]), 13)
         self.fetch.assert_called_once()
+
+    def test_pre_upgrade_week_is_not_expanded(self):
+        import json
+        import muse_space as space
+        env = self.env
+        space.bootstrap(env.db, env.root, seed=True)
+        old = self.cycle(space.CHANNEL, tick=lambda db, root, goal, **kw: review.gr.status(db, goal))
+        path, = (env.root / "muse-duties").glob("*.json")
+        saved = json.loads(path.read_text())
+        saved.pop("full")
+        path.write_text(json.dumps(saved))
+        new = self.cycle(space.CHANNEL, full=True)
+        self.assertEqual(old["goalId"], new["goalId"])
+        self.assertEqual(len(new["steps"]), 3)
+        self.fetch.assert_called_once()
