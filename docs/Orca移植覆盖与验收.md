@@ -7,7 +7,7 @@
 ## 当前执行目标
 50% 是历史里程碑，核心能力以尽量全部移植为目标。上述数字只作历史参照。沿用控制台自己的界面与交互，不引入 Orca 前端。手机远程控制为必做项，配对、撤权、通知、状态查询、暂停、恢复、回复、独审和验收必须分别留证。
 一个部门一个责任 BOT，掌握本部门上下文、派工、汇总和交付。中书、兵部、工部原双席位在兼容期按部门归组，保留历史身份和回执，不能把两个席位算作两个部门。临时 Agent 仅领取有界并行子任务，沿用部门授权与预算，完成或超时后释放，禁止代替部门审批、自审或最终验收。Muse 统筹，门下独审，用户最终决定。
-上述比例按各功能组等权计算；此前 #22 的部分覆盖补入中断后的 owner 显式安全续建；本轮在 #3 状态机中补齐 worker 写操作的当前 lease fencing，矩阵分类数仍为完整 0/23、部分 13/23、未证实 10/23。
+上述比例按各功能组等权计算；此前 #22 的部分覆盖补入中断后的 owner 显式安全续建；#3 状态机已补齐 worker 写操作的当前 lease fencing；#21 已严格拒绝无时区 quota freshness；本轮 #2 ACP 会话存储在创建目录前拒绝根路径或祖先符号链接，矩阵分类数仍为完整 0/23、部分 13/23、未证实 10/23。
 核心清单包含原序号 1–8、10、11、14、15、16、18、21、22、23。16、18 只移植附件传递、成果读取能力。4 与 5 一起验收远程运行及手机接管。23 仅限明确授权的隔离执行。其余设计模式、界面插件、分屏、快速跳转、模拟器和听写保留在历史对照，不纳入首轮核心目标。每项分开记录源码、隔离验证、宿主联调及用户验收。
 
 ## 集成版本进展
@@ -30,7 +30,7 @@
 |序号|上游功能|判定|现有证据与待验收动作|
 |---|---|---|---|
 |1|Orca Bots|部分|backend/collector/organization.py 管理身份；本机 owner 控制台现可转交仍未执行的单个步骤给同部门、在频道内且具备该动作权限的其他席位，绑定计划快照/计划修订/步骤修订，保存审计依据；只改负责人、不自动派发。仍需从外部工单触发，返回测试和 PR，并验收真实跨聊天/终端接续|
-|2|聊天与终端|部分|`backend/orca/model_resources.py` 默认仍每次建立新 ACP session，`acp_reuse.py` 仅复用 transport；现在 `run-text` 可显式指定 `--conversation-id` 与单一 `--source-id`，按席位/动作/作者隔离映射并锁定 provider 与模型 binding，以 `session/resume` 延续原会话。映射只存 opaque session ID、摘要指纹和私有稳定工作目录，不保存 prompt/transcript，不调用会重放历史的 `session/load`；能力未声明、绑定改变、状态损坏或 provider 不认识 session 时 fail closed。`terminal_session.py` 另启受限 PTY；新增授权 owner 的 `terminal-context` 一次性 token 数据通道、16 KiB UTF-8 界限和 `terminal_context.py` 菜单程序 helper，支持用户手工粘贴上下文给宿主程序、再取回其回复，不写入 shell/PTY。本机 fake ACP provider 已跨进程验证恢复，fake 菜单程序已验证收发往返。真实 provider、生产/手机端到端验收仍缺，因此不计完整|
+|2|聊天与终端|部分|`backend/orca/model_resources.py` 默认仍每次建立新 ACP session，`acp_reuse.py` 仅复用 transport；现在 `run-text` 可显式指定 `--conversation-id` 与单一 `--source-id`，按席位/动作/作者隔离映射并锁定 provider 与模型 binding，以 `session/resume` 延续原会话。映射只存 opaque session ID、摘要指纹和私有稳定工作目录，不保存 prompt/transcript，不调用会重放历史的 `session/load`；能力未声明、绑定改变、状态损坏或 provider 不认识 session 时 fail closed。ACP 会话存储保留未解析的根路径，在创建子目录前拒绝根或祖先符号链接；本机测试验证不会写入链接目标。`terminal_session.py` 另启受限 PTY；新增授权 owner 的 `terminal-context` 一次性 token 数据通道、16 KiB UTF-8 界限和 `terminal_context.py` 菜单程序 helper，支持用户手工粘贴上下文给宿主程序、再取回其回复，不写入 shell/PTY。本机 fake ACP provider 已跨进程验证恢复，fake 菜单程序已验证收发往返。真实 provider、生产/手机端到端验收仍缺，因此不计完整|
 |3|多 Agent 编排|部分|B/goal_planner.py、goal_runner.py 支持拆解和并发；工程策略现在支持 2–4 个并行步骤分别独立登记已审交付，可在部分登记失败后只重试缺项；真实临时 Git 仓库与账本回归验证目标授权、独立目的目录、逐项回执及用户验收门槛。另有本机隔离账本回归（测试 provider）：两个不同席位的步骤并行产出，分别由与对应作者席位和模型不同的独审身份批准，之后才启动依赖两者的汇总步骤；汇总输入包含两个已接受前置结果，并停在用户验收。仍缺真实多工人并行开发、生产/手机端到端验收|
 |4|远程运行|未证实|缺 SSH、服务器或云工作区配对与离线续跑验收|
 |5|手机应用|未证实|手机布局已有，需配对、推送、回复和跨设备续作|
@@ -115,3 +115,9 @@ Linear 策略新增默认关闭的 `acceptIssueStatusUpdates: true`。仅当签�
 `quota_evidence.age_seconds()` 现在只接受明确带时区的 ISO 时间戳，校验时钟也必须带时区；缺失时区的 `fetched_at` 或过期时间不再按主机本地时区猜测，而按无效证据处理。这修补了无时区额度快照被误当作新鲜、继而让额度门控尝试备用订阅路由的风险；稳定 provider/account 身份仍缺失，覆盖分类不变。
 
 回归覆盖无时区时间戳被标记 stale，以及真实 fallback 路径在发送 prompt 前停止。`test_bot_quota_gate` 15 项、`test_quota_hits` 10 项通过；整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 516、collector 42，共 610 项；TypeScript、两组现有前端合约、架构检查与生产构建通过。构建仍提示既有主 JS chunk 1,041.93 kB；本机模拟不替代真实供应方/账户验收。
+
+## 本轮 ACP 会话存储根路径安全增量
+
+`Conversation` 现在只做词法绝对路径规范化，不先跟随符号链接；进入存储前用解析结果对照原路径，根本身或任一已存在祖先含符号链接即拒绝，并在创建私有目录后保留原有 owner/权限检查。测试覆盖根 symlink 与中间祖先 symlink，均在创建会话目录或目标目录前失败。修补的是会话映射和 provider 工作目录落到未预期路径的本机存储边界，不证明存在跨用户利用。
+
+`test_acp_session_resume` 12 项及整链 `bash scripts/verify-goal-chain.sh` 通过：channels 52、Orca 518、collector 42，共 612 项；TypeScript、两组现有前端合约、架构检查与生产构建通过。Fake ACP provider 仅验证本机行为；真实 provider、生产主机和手机验收仍待现场条件。构建保留既有主 JS chunk 1,041.93 kB 警告。
