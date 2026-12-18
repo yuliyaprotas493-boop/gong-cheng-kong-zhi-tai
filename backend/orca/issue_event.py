@@ -152,6 +152,23 @@ def github_issue_update_time(policy, event, *, now=None):
                                   expired_message="GitHub issue update has expired")
 
 
+def github_issue_opened_time(policy, event, *, now=None):
+    """Return the signed Issue creation time only while its proposal TTL is fresh."""
+    issue = event.get("issue") if isinstance(event, dict) else None
+    timestamp = issue.get("created_at") if isinstance(issue, dict) else None
+    if not isinstance(timestamp, str):
+        raise ValueError("GitHub issue creation timestamp required")
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required")
+        event_at = parsed.timestamp()
+    except (OverflowError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("invalid GitHub issue creation timestamp") from exc
+    return github_event_freshness(policy, event_at, now=now, event_kind="GitHub issue",
+                                  expired_message="GitHub issue has expired")
+
+
 def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=None,
            check_timestamp=True, allow_ignored=False):
     source = policy["source"]
@@ -321,7 +338,7 @@ def verify(policy, raw, *, secret=None, signature=None, event_name=None, now=Non
                     raise ValueError("invalid issue trigger policy or object")
                 action = event.get("action")
                 if action == "opened":
-                    pass
+                    github_issue_opened_time(policy, event, now=now)
                 elif action == "edited":
                     if not accept_issue_updates:
                         if allow_ignored:
