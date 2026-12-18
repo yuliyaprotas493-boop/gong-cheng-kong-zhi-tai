@@ -28,7 +28,7 @@ def evidence(root, seat, binding, source):
 
 def observe(runtime, root, seat, binding, source, ok, *, action=None, invocation=None):
     path = evidence(root, seat, binding, source)
-    runtime.atomic_json(path, {"at": time.time(), "completed": ok})
+    runtime.atomic_json(path, {"at": time.time(), "completed": ok, "invocation": invocation})
     if action and invocation and runtime.identifier(invocation):
         suffix = hashlib.sha256(json.dumps([action,binding,source],sort_keys=True).encode()).hexdigest()
         runtime.atomic_json(Path(root) / "bot-duty" / seat / (suffix + ".json"),

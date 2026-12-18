@@ -92,8 +92,16 @@ def recommend(root, seat, minimum=0, *, now=time.time):
             try:
                 import bot_continuity
                 health=json.loads(bot_continuity.evidence(root,seat,binding,source).read_text())
+                invocation=health.get("invocation")
+                if not runtime.identifier(invocation):
+                    raise ValueError("no verified seat receipt")
+                rec=json.loads((Path(root)/"resource-receipts"/(invocation+".json")).read_text())
+                responses=[a for a in rec.get("attempts",[]) if a.get("state")=="response_received"]
                 recent=(health["completed"] is True and type(health["at"]) in (int,float)
-                        and 0<=now()-health["at"]<=900)
+                        and 0<=now()-health["at"]<=900 and rec.get("seat")==seat
+                        and rec.get("state")=="completed" and not rec.get("temporary")
+                        and not rec.get("departmentWorker") and len(responses)==1
+                        and all(responses[0].get(k)==binding[k] for k in ("sourceId","platform","model")))
             except (OSError,ValueError,TypeError,KeyError):
                 pass
         qualifies=bool(external and recent and external["quality"]>=minimum)
