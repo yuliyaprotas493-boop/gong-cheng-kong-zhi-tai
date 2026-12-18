@@ -16887,7 +16887,12 @@ function FilesPanel({ bots }: { bots: Bot[] }) {
         {listQ.isPending ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">读取中…</p>
         ) : listQ.isError || listQ.data?.error ? (
-          <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{listQ.data?.error || "文件列表读取失败，请重试。"}</p>
+          <div className="mt-2 space-y-1">
+            <p role="alert" className="text-[14px] text-[var(--red)]">{listQ.data?.error || "文件列表读取失败，请重试。"}</p>
+            <button type="button" onClick={() => void listQ.refetch()} disabled={listQ.isFetching} className="wx3-text-button w-full text-left disabled:opacity-50">
+              {listQ.isFetching ? "正在重试…" : "重试读取"}
+            </button>
+          </div>
         ) : entries.length === 0 ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">这个目录是空的。</p>
         ) : (
@@ -18384,15 +18389,22 @@ export function App() {
         const activeHomeSubpages = document.querySelectorAll("[data-home-subpage]").length;
         if (stateObject.consoleDetail !== undefined) {
           delete routeState.consoleDetail;
-          pendingRouteRef.current = {
-            id,
-            fromId: currentId,
-            view: v,
-            routeState,
-            remainingHomeSubpages: Math.max(1, activeHomeSubpages),
-          };
-          window.history.back();
-          return;
+          if (activeHomeSubpages > 0) {
+            pendingRouteRef.current = {
+              id,
+              fromId: currentId,
+              view: v,
+              routeState,
+              remainingHomeSubpages: activeHomeSubpages,
+            };
+            window.history.back();
+            return;
+          }
+          // Forward can revisit a closed HomeSubpage history entry. If its UI
+          // is no longer mounted, discard that marker and continue navigation.
+          const cleanState = { ...stateObject };
+          delete cleanState.consoleDetail;
+          window.history.replaceState(cleanState, "");
         }
         const currentIndex = routeStackRef.current.indexOf(currentId);
         if (currentIndex >= 0) routeStackRef.current.splice(currentIndex + 1);
@@ -18419,12 +18431,19 @@ export function App() {
     routeIdRef.current = 0;
     nextRouteIdRef.current = 1;
     const current = stateObject(window.history.state);
-    if (current[ROUTE_OWNER_STATE_KEY] !== routeOwner || current[ROUTE_VIEW_STATE_KEY] !== 0) {
+    const staleDetailMarker = current.consoleDetail !== undefined;
+    if (staleDetailMarker) delete current.consoleDetail;
+    if (staleDetailMarker || current[ROUTE_OWNER_STATE_KEY] !== routeOwner || current[ROUTE_VIEW_STATE_KEY] !== 0) {
       window.history.replaceState({ ...current, [ROUTE_OWNER_STATE_KEY]: routeOwner, [ROUTE_VIEW_STATE_KEY]: 0 }, "");
     }
     const onPop = (event: PopStateEvent) => {
       const state = stateObject(event.state);
       if (state[ROUTE_OWNER_STATE_KEY] !== routeOwner || typeof state[ROUTE_VIEW_STATE_KEY] !== "number") return;
+      if (state.consoleDetail !== undefined && document.querySelectorAll("[data-home-subpage]").length === 0) {
+        const cleanState = { ...state };
+        delete cleanState.consoleDetail;
+        window.history.replaceState(cleanState, "");
+      }
       const id = state[ROUTE_VIEW_STATE_KEY] as number;
       const pendingRoute = pendingRouteRef.current;
       if (pendingRoute && id === pendingRoute.fromId) {
