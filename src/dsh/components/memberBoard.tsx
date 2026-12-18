@@ -216,39 +216,42 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                       + (member.phase === 'failed' ? ' lc-member-failed' : '')
                   }
                   style={memberStyle(member.role === 'lead' ? BRAND_HUE : familyHue(team.members.indexOf(member)))}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={props.pinnedId === member.id}
-                  onClick={() => { props.onPin(member.id) }}
-                  onKeyDown={(ev) => {
-                    if (ev.key !== 'Enter' && ev.key !== ' ') return
-                    ev.preventDefault()
+                  onClick={(ev) => {
+                    const target = ev.target
+                    if (target instanceof Element && target.closest('button, a') !== null) return
                     props.onPin(member.id)
                   }}
                   onMouseEnter={() => { props.onHover(member.id) }}
                   onMouseLeave={() => { props.onHover(null) }}
                 >
-                  <div className="lc-member-head">
-                    <span className="lc-member-icon">
-                      {member.role === 'lead' ? <IconUsersOutlineRegular size={13} /> : <IconUserOutlineRegular size={13} />}
-                    </span>
-                    <b className="lc-member-name">{member.name}</b>
-                    {isCurrent ? <span className="lc-agents-badge">{t('agents.self')}</span> : null}
-                    <span className="lc-agents-badge">{t(member.role === 'lead' ? 'fleet.role.lead' : 'fleet.role.teammate')}</span>
-                    <StateDot
-                      state={member.phase === 'failed' ? 'error' : member.phase === 'provisioning' || running ? 'ongoing' : 'idle'}
-                      size={9}
-                      className="lc-member-dot"
-                    />
-                  </div>
-                  <div className="lc-member-status">
-                    {member.phase === 'failed'
-                      ? t('fleet.phase.failed')
-                      : member.phase === 'provisioning'
-                        ? t('fleet.phase.provisioning')
-                        : running ? t('agents.running') : t('fleet.memberInactive')}
-                    {model !== undefined ? <span className="lc-member-model">{model}</span> : null}
-                  </div>
+                  <button
+                    type="button"
+                    className="lc-member-select"
+                    aria-pressed={props.pinnedId === member.id}
+                    onClick={() => { props.onPin(member.id) }}
+                  >
+                    <div className="lc-member-head">
+                      <span className="lc-member-icon">
+                        {member.role === 'lead' ? <IconUsersOutlineRegular size={13} /> : <IconUserOutlineRegular size={13} />}
+                      </span>
+                      <b className="lc-member-name">{member.name}</b>
+                      {isCurrent ? <span className="lc-agents-badge">{t('agents.self')}</span> : null}
+                      <span className="lc-agents-badge">{t(member.role === 'lead' ? 'fleet.role.lead' : 'fleet.role.teammate')}</span>
+                      <StateDot
+                        state={member.phase === 'failed' ? 'error' : member.phase === 'provisioning' || running ? 'ongoing' : 'idle'}
+                        size={9}
+                        className="lc-member-dot"
+                      />
+                    </div>
+                    <div className="lc-member-status">
+                      {member.phase === 'failed'
+                        ? t('fleet.phase.failed')
+                        : member.phase === 'provisioning'
+                          ? t('fleet.phase.provisioning')
+                          : running ? t('agents.running') : t('fleet.memberInactive')}
+                      {model !== undefined ? <span className="lc-member-model">{model}</span> : null}
+                    </div>
+                  </button>
                   {member.error !== undefined ? <div className="lc-inspector-error">{member.error}</div> : null}
                   {info !== undefined && info.description !== '' ? (
                     <div className="lc-member-desc" title={info.description}>{info.description}</div>
@@ -308,33 +311,36 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                       + (props.hoverId === node.id ? ' lc-member-hover' : '')
                   }
                   style={memberStyle(familyHue(node.family))}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={props.pinnedId === node.id}
-                  onClick={() => { props.onPin(node.id) }}
-                  onKeyDown={(ev) => {
-                    if (ev.key !== 'Enter' && ev.key !== ' ') return
-                    ev.preventDefault()
+                  onClick={(ev) => {
+                    const target = ev.target
+                    if (target instanceof Element && target.closest('button, a') !== null) return
                     props.onPin(node.id)
                   }}
                   onMouseEnter={() => { props.onHover(node.id) }}
                   onMouseLeave={() => { props.onHover(null) }}
                 >
-                  <div className="lc-member-head">
-                    <span className="lc-member-icon">
-                      <IconUserOutlineRegular size={13} />
-                    </span>
-                    <b className="lc-member-name lc-member-name-wrap" title={node.label}>{node.label}</b>
-                    <StateDot
-                      state={node.running ? 'ongoing' : node.completed ? 'done' : 'idle'}
-                      size={9}
-                      className="lc-member-dot"
-                    />
-                  </div>
-                  <div className="lc-member-status">
-                    {node.running ? t('agents.running') : node.completed ? t('fleet.filter.done') : t('fleet.memberInactive')}
-                    {model !== undefined ? <span className="lc-member-model">{model}</span> : null}
-                  </div>
+                  <button
+                    type="button"
+                    className="lc-member-select"
+                    aria-pressed={props.pinnedId === node.id}
+                    onClick={() => { props.onPin(node.id) }}
+                  >
+                    <div className="lc-member-head">
+                      <span className="lc-member-icon">
+                        <IconUserOutlineRegular size={13} />
+                      </span>
+                      <b className="lc-member-name lc-member-name-wrap" title={node.label}>{node.label}</b>
+                      <StateDot
+                        state={node.running ? 'ongoing' : node.completed ? 'done' : 'idle'}
+                        size={9}
+                        className="lc-member-dot"
+                      />
+                    </div>
+                    <div className="lc-member-status">
+                      {node.running ? t('agents.running') : node.completed ? t('fleet.filter.done') : t('fleet.memberInactive')}
+                      {model !== undefined ? <span className="lc-member-model">{model}</span> : null}
+                    </div>
+                  </button>
                   {detail?.lastReply !== undefined ? (
                     <div className="lc-member-reply" title={detail.lastReply.text}>
                       {t('fleet.members.reply')} {detail.lastReply.text}

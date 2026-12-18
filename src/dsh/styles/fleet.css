@@ -39,7 +39,8 @@
   transform: none;
 }
 :is(.lc-col-graph .lc-agent-card, .lc-member-card, .lc-team-task):focus-visible,
-.lc-team-task-toggle:focus-visible {
+.lc-team-task-toggle:focus-visible,
+.lc-member-select:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary);
   outline-offset: 1px;
 }
@@ -80,6 +81,11 @@
   display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px;
   border: var(--lc-line-fine, 1px solid var(--dsw-alias-border-l2));
   cursor: pointer; outline: none;
+}
+.lc-member-select {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0;
+  border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer;
 }
 .lc-members:has(.lc-member-hover) .lc-member-card:not(.lc-member-hover):not(.lc-member-pinned) { opacity: 0.7; }
 .lc-member-failed { opacity: 0.7; }
