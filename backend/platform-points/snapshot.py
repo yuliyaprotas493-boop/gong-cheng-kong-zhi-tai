@@ -43,7 +43,7 @@ def build(state: dict | None = None) -> dict:
             "balance": s.get("balance"),
             "streakDays": s.get("streakDays"),
             "needsRelogin": bool(s.get("needsRelogin", False)),
-            "statusText": s.get("statusText", "未接通，不用你管"),
+            "statusText": s.get("statusText", "未连接"),
         })
     bj = timezone(timedelta(hours=8))
     return {

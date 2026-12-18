@@ -47,7 +47,7 @@ def main():
             data["amountAccount"] = cost_amount.summary(DATA)
         except Exception as e:
             data["amountAccount"] = {"ok": False, "err": str(e)[:300],
-                                     "note": "金额层失败 (查 cost_config.json), token 真账不受影响"}
+                                     "note": "金额层失败 (查 cost_config.json), token 记录不受影响"}
         # ccusage 估算层: 6h 内跑过跳过; 失败明标不拖垮费用刷新
         try:
             cc = cost_ccusage.ingest(DATA)
@@ -57,7 +57,7 @@ def main():
                                               ("ok", "appended", "skipped")}
         except Exception as e:
             data["costEstimate"] = {"ok": False, "err": str(e)[:300],
-                                    "note": "ccusage 估算层失败, token 真账不受影响"}
+                                    "note": "ccusage 估算层失败, token 记录不受影响"}
         data["generatedAt"] = datetime.now(timezone.utc).isoformat()
         data["generatedBy"] = str(COST_PY)
         snapshot_guard.stamp(data, "cost-live", DATA)

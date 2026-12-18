@@ -74,7 +74,7 @@ def evaluate(quota, registry, index, *, now=None, error=None):
             alerts.append({"seat": row["seat"], "from": primary["provider"],
                            "to": nxt["provider"] if nxt else None,
                            "reason": f"主通道额度状态：{status}；" +
-                           ("已发现额度候选，待原路由核验与发送回执，尚未换绑"
+                           ("已发现额度候选，待核验确认，尚未换绑"
                             if nxt else "无已核实额度候选，需核对"),
                            "status": row["status"]})
         seats.append(row)

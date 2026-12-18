@@ -1,0 +1,93 @@
+/* 大规模1 工部路C（2026-12-18）：个人档案功能 / 主动提醒 / 停滞与可能卡住 /
+   历史位置 / 压缩记录回放。只增加交互，不改原 UI：不动布局、色彩、字号、文案，
+   不改 App.tsx / main.tsx / 其他 css；作用域全靠既有 aria-label 定位。
+   接入方式：main.tsx render 后立即动态导入本文件（独立 chunk，刑部条件4）。
+   去重（grep 已核，下列已有覆盖故不重复做）：
+   - 个人档案功能整卡入场：interaction-fixes .wx-profile>section；行按压底色与
+     箭头位移：同文件 button[aria-haspopup="dialog"]。本文件只补四行错峰、
+     独立 scale 按压（焦点环用全局，不重复，刑部条件3）；transition 合并保留原 background-color 一项，
+     避免覆盖后丢掉原过渡。
+   - 历史位置整卡入场与滑杆 48 高/24 滑块：interaction-fixes 以前的情况分类
+     作用域内已有。本文件只补卡内子项错峰与按住滑块放大（焦点环用全局）。
+   - 压缩记录整卡入场、记录行 48 高与按压：interaction-fixes .cw-log /
+     .cw-log-row 及 subpages-interactions 最近压缩记录已有。本文件只补
+     「压缩记录回放」滑杆本身（此前无覆盖）与记录列表错峰，不碰行按钮。
+   按压用独立 scale 属性并 transform:none 替换全局 .97（刑部条件1），不双缩。 */
+@keyframes m1c-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes m1c-expand{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+
+/* ---- 个人档案功能：四行（上下文水位/档案配置/定时例程/任务与奖惩）错峰入场 ---- */
+/* 行高原为内联 minHeight:52，已 ≥48，不再改高 */
+section[aria-label="个人档案功能"]>button{animation:m1c-rise 320ms var(--spring) both;transition:scale 120ms var(--spring),background-color 120ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="个人档案功能"]>button:nth-child(2){animation-delay:45ms}
+section[aria-label="个人档案功能"]>button:nth-child(3){animation-delay:90ms}
+section[aria-label="个人档案功能"]>button:nth-child(4){animation-delay:135ms}
+section[aria-label="个人档案功能"]>button:active{scale:.99;transform:none;transition:scale 120ms var(--spring),background-color 120ms ease}
+
+/* ---- 主动提醒：整卡入场、展开区错峰、页签触控提到 48 ---- */
+section[aria-label="主动提醒"]{animation:m1c-rise 340ms var(--spring) both}
+/* 头行原 min-h 56（refine 52 !important），已 ≥48；只加按压与铃铛微缩，
+   箭头旋转过渡 refine/theme 已有，不重复 */
+section[aria-label="主动提醒"]>button{transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="主动提醒"]>button:active{scale:.99;opacity:.88;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+section[aria-label="主动提醒"]>button>span:first-child{transition:scale 160ms var(--spring)}
+section[aria-label="主动提醒"]>button:active>span:first-child{scale:.9;transform:none;transition:scale 160ms var(--spring)}
+/* 分类页签原内联 minHeight:44，须 !important 才能提到 48；字号配色不动 */
+[aria-label="主动提醒分类"]>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+[aria-label="主动提醒分类"]>button:active{scale:.96;transform:none;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease,background-color 140ms ease}
+/* 展开后逐条提醒错峰（容器 .obs-item 本身已有 obs-in，只给条目加错峰）；
+   条目原 min-h 56 已 ≥48 */
+section[aria-label="主动提醒"] .obs-item>button{animation:m1c-expand 300ms var(--spring) both;transition:scale 120ms var(--spring),background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="主动提醒"] .obs-item>button:nth-of-type(2){animation-delay:40ms}
+section[aria-label="主动提醒"] .obs-item>button:nth-of-type(3){animation-delay:80ms}
+section[aria-label="主动提醒"] .obs-item>button:nth-of-type(4){animation-delay:120ms}
+section[aria-label="主动提醒"] .obs-item>button:nth-of-type(n+5){animation-delay:160ms}
+section[aria-label="主动提醒"] .obs-item>button:active{scale:.99;transform:none;transition:scale 120ms var(--spring),background-color 140ms ease}
+
+/* ---- 停滞与可能卡住：标题/说明/逐行错峰，小按钮触控扩到 ≥48 ---- */
+section[aria-label="停滞与可能卡住"]>h3{animation:m1c-rise 320ms var(--spring) both}
+section[aria-label="停滞与可能卡住"]>p{animation:m1c-rise 320ms var(--spring) 40ms both}
+/* 行原只有 theme 通用 obs-in 180ms 无错峰；本作用域内换成带延迟的入场 */
+section[aria-label="停滞与可能卡住"]>div>div{animation:m1c-rise 320ms var(--spring) both}
+section[aria-label="停滞与可能卡住"]>div>div:nth-child(2){animation-delay:50ms}
+section[aria-label="停滞与可能卡住"]>div>div:nth-child(3){animation-delay:100ms}
+section[aria-label="停滞与可能卡住"]>div>div:nth-child(4){animation-delay:150ms}
+section[aria-label="停滞与可能卡住"]>div>div:nth-child(5){animation-delay:200ms}
+section[aria-label="停滞与可能卡住"]>div>div:nth-child(n+6){animation-delay:250ms}
+/* 标题/负责人是行内小按钮：不改行高布局，用 ::after 扩热区到约 48 高
+   （与 interaction-fixes 既有扩热区做法一致），横向只扩 4px 防误触邻钮 */
+section[aria-label="停滞与可能卡住"] .obs-item>p>button{position:relative;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="停滞与可能卡住"] .obs-item>p>button::after{content:"";position:absolute;inset:-13px -4px}
+section[aria-label="停滞与可能卡住"] .obs-item>p>button:active{scale:.98;opacity:.75;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+/* 展开全文/独立阅读原 40–44 高，直接提到 48 */
+section[aria-label="停滞与可能卡住"] .obs-item>div button{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
+section[aria-label="停滞与可能卡住"] .obs-item>div button:active:not(:disabled){scale:.98;opacity:.8;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+
+/* ---- 历史位置：卡内子项错峰（整卡入场与滑杆尺寸已有，不重复） ---- */
+section[aria-label="历史位置"]>*{animation:m1c-rise 300ms var(--spring) both}
+section[aria-label="历史位置"]>*:nth-child(2){animation-delay:40ms}
+section[aria-label="历史位置"]>*:nth-child(3){animation-delay:80ms}
+section[aria-label="历史位置"]>*:nth-child(4){animation-delay:120ms}
+section[aria-label="历史位置"]>*:nth-child(5){animation-delay:160ms}
+input[aria-label="当时情况位置"]:active::-webkit-slider-thumb{scale:1.15;transform:none}
+input[aria-label="当时情况位置"]:active::-moz-range-thumb{scale:1.15;transform:none}
+
+/* ---- 压缩记录回放：滑杆触控 ≥48（此前无覆盖）+ 记录列表错峰 ---- */
+input[aria-label="压缩记录回放"]{min-height:48px;touch-action:pan-y;cursor:pointer;-webkit-tap-highlight-color:transparent}
+input[aria-label="压缩记录回放"]::-webkit-slider-thumb{width:24px;height:24px}
+input[aria-label="压缩记录回放"]::-moz-range-thumb{width:24px;height:24px}
+input[aria-label="压缩记录回放"]:active::-webkit-slider-thumb{scale:1.15;transform:none}
+input[aria-label="压缩记录回放"]:active::-moz-range-thumb{scale:1.15;transform:none}
+section[aria-label="最近压缩记录"]>ul>li{animation:m1c-rise 300ms var(--spring) both}
+section[aria-label="最近压缩记录"]>ul>li:nth-child(2){animation-delay:40ms}
+section[aria-label="最近压缩记录"]>ul>li:nth-child(3){animation-delay:80ms}
+section[aria-label="最近压缩记录"]>ul>li:nth-child(4){animation-delay:120ms}
+section[aria-label="最近压缩记录"]>ul>li:nth-child(5){animation-delay:160ms}
+section[aria-label="最近压缩记录"]>ul>li:nth-child(n+6){animation-delay:200ms}
+
+@media(prefers-reduced-motion:reduce){
+section[aria-label="个人档案功能"]>button,section[aria-label="主动提醒"],section[aria-label="主动提醒"] .obs-item>button,section[aria-label="停滞与可能卡住"]>h3,section[aria-label="停滞与可能卡住"]>p,section[aria-label="停滞与可能卡住"]>div>div,section[aria-label="历史位置"]>*,section[aria-label="最近压缩记录"]>ul>li{animation:none}
+section[aria-label="个人档案功能"]>button,section[aria-label="主动提醒"]>button,section[aria-label="主动提醒"]>button>span:first-child,[aria-label="主动提醒分类"]>button,section[aria-label="主动提醒"] .obs-item>button,section[aria-label="停滞与可能卡住"] .obs-item>p>button,section[aria-label="停滞与可能卡住"] .obs-item>div button{transition:none}
+section[aria-label="个人档案功能"]>button:active,section[aria-label="主动提醒"]>button:active,section[aria-label="主动提醒"]>button:active>span:first-child,[aria-label="主动提醒分类"]>button:active,section[aria-label="主动提醒"] .obs-item>button:active,section[aria-label="停滞与可能卡住"] .obs-item>p>button:active,section[aria-label="停滞与可能卡住"] .obs-item>div button:active{scale:1;opacity:1;transition:none}
+input[aria-label="当时情况位置"]:active::-webkit-slider-thumb,input[aria-label="当时情况位置"]:active::-moz-range-thumb,input[aria-label="压缩记录回放"]:active::-webkit-slider-thumb,input[aria-label="压缩记录回放"]:active::-moz-range-thumb{scale:1}
+}

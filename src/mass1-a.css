@@ -1,0 +1,131 @@
+/* 大规模1 工部路A（2026-12-18）：任务依赖图 / 任务树 / 任务模板工具箱 /
+   决策门 / 主动待办。只增加交互，不改原 UI、色彩、格局、文案；
+   不改 main.tsx/App.tsx/其他 css，全部规则以既有 aria-label 锚定。
+   集成方式：main.tsx render 后立即动态导入本文件（独立 chunk，刑部条件4）。
+   已覆盖不重复：全局 button:active transform scale(.97)（theme.css）、
+   全局 reduced-motion（interaction-fixes.css）、模板目录行错峰/按压与
+   搜索框聚焦（subpages-interactions.css）、.fold-head 按压与 48px、
+   工具箱 float-btn 移动端 ::after 热区（44+8=52px）。
+   按压改用独立 scale 属性并在 :active 时 transform:none 替换全局 .97，
+   避免与入场动画 transform 叠加双缩；入场用 backwards 填充，
+   动画结束后不覆盖依赖卡 dimmed 等既有 opacity 状态。 */
+@keyframes mass1a-rise{from{opacity:0;transform:translateY(8px)}}
+@keyframes mass1a-slide{from{transform:translateY(6px)}}
+
+/* ---- 错峰入场 ---- */
+/* 任务依赖图：分层列表的依赖卡（opacity 有 dimmed 状态，只滑动不淡入） */
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]{animation:mass1a-slide 300ms var(--spring) backwards}
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]:nth-child(2){animation-delay:40ms}
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]:nth-child(3){animation-delay:80ms}
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]:nth-child(4){animation-delay:120ms}
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]:nth-child(5){animation-delay:160ms}
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："]:nth-child(n+6){animation-delay:200ms}
+/* 任务依赖图：连线图节点（内联 opacity 表上下游高亮，只滑动） */
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]{animation:mass1a-slide 300ms var(--spring) backwards}
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:nth-of-type(2){animation-delay:35ms}
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:nth-of-type(3){animation-delay:70ms}
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:nth-of-type(4){animation-delay:105ms}
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:nth-of-type(5){animation-delay:140ms}
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:nth-of-type(n+6){animation-delay:175ms}
+/* 任务树：顶层节点行（嵌套行展开时随挂载自然入场，不另设错峰） */
+section[aria-label="任务树"]>div>div:last-of-type>div{animation:mass1a-rise 300ms var(--spring) backwards}
+section[aria-label="任务树"]>div>div:last-of-type>div:nth-child(2){animation-delay:40ms}
+section[aria-label="任务树"]>div>div:last-of-type>div:nth-child(3){animation-delay:80ms}
+section[aria-label="任务树"]>div>div:last-of-type>div:nth-child(4){animation-delay:120ms}
+section[aria-label="任务树"]>div>div:last-of-type>div:nth-child(5){animation-delay:160ms}
+section[aria-label="任务树"]>div>div:last-of-type>div:nth-child(n+6){animation-delay:200ms}
+/* 决策门 / 主动待办：行错峰 */
+section[aria-label="决策门"]>div>div,section[aria-label="主动待办"]>div:last-of-type>div{animation:mass1a-rise 320ms var(--spring) backwards}
+section[aria-label="决策门"]>div>div:nth-child(2),section[aria-label="主动待办"]>div:last-of-type>div:nth-child(2){animation-delay:45ms}
+section[aria-label="决策门"]>div>div:nth-child(3),section[aria-label="主动待办"]>div:last-of-type>div:nth-child(3){animation-delay:90ms}
+section[aria-label="决策门"]>div>div:nth-child(4),section[aria-label="主动待办"]>div:last-of-type>div:nth-child(4){animation-delay:135ms}
+section[aria-label="决策门"]>div>div:nth-child(5),section[aria-label="主动待办"]>div:last-of-type>div:nth-child(5){animation-delay:180ms}
+section[aria-label="决策门"]>div>div:nth-child(n+6),section[aria-label="主动待办"]>div:last-of-type>div:nth-child(n+6){animation-delay:225ms}
+
+/* ---- 按压反馈（替换全局 .97：大卡更克制、小钮更明确） ---- */
+details[aria-label="任务依赖图"] button[aria-label^="依赖卡："],
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed],
+section[aria-label="任务树"] button,
+section[aria-label="决策门"] button,
+section[aria-label="主动待办"] button,
+[aria-label="任务依赖视图"]>button,
+button[aria-label^="打开完整页："],
+button[aria-label="任务模板工具箱"],
+button[aria-label="新建模板"],
+button[aria-label="取消使用模板"],
+button[aria-label="取消编辑模板"],
+button[aria-label="存下模板"],
+button[aria-label^="把模板"]{transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+/* 连线图节点内联 transition:opacity 会盖掉上面的 scale 过渡，须 !important 夺回 */
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]{transition:scale 120ms var(--spring),opacity 150ms ease,background-color 140ms ease!important}
+details[aria-label="任务依赖图"] button[aria-label^="依赖卡："]:active,
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:active{scale:.99;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+section[aria-label="任务树"] button:active:not(:disabled),
+section[aria-label="决策门"] button:active,
+section[aria-label="主动待办"] button:active,
+button[aria-label^="打开完整页："]:active,
+button[aria-label="新建模板"]:active,
+button[aria-label="取消使用模板"]:active,
+button[aria-label="取消编辑模板"]:active,
+button[aria-label="存下模板"]:active:not(:disabled),
+button[aria-label^="把模板"]:active{scale:.98;opacity:.9;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+[aria-label="任务依赖视图"]>button:active{scale:.96;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+button[aria-label="任务模板工具箱"]:active{scale:.92;transform:none;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease}
+
+/* ---- 触控 ≥48px（只补真缺口，不动视觉尺寸的用热区扩展） ---- */
+/* 依赖视图页签内联 minHeight:44，须 !important 才能提到 48 */
+[aria-label="任务依赖视图"]>button{min-height:48px!important}
+/* 任务树展开箭头 w-9=36px 宽：热区左右各扩 6px 到 48，不挪布局 */
+section[aria-label="任务树"] button[aria-expanded]{position:relative}
+section[aria-label="任务树"] button[aria-expanded]::after{content:"";position:absolute;inset:0 -6px}
+/* 使用模板钮：subpages 写了 48，但 compact-layout 移动端 44px!important 压住，夺回 */
+button[aria-label^="使用模板 "]{min-height:48px!important;min-width:48px}
+/* 模板详情三钮（含无 aria-label 的主钮「使用模板」）现行 44px，整行提到 48（刑部条件2） */
+.micro-template-actions button{min-height:48px!important}
+/* 清空模板搜索钮宽 40px：热区左右各扩 4px 到 48，不挪布局 */
+button[aria-label="清空模板搜索"]{position:relative}
+button[aria-label="清空模板搜索"]::after{content:"";position:absolute;inset:0 -4px}
+/* 搜索模板输入框所在行现行 44px 高，输入框提到 48 */
+input[aria-label="搜索模板"]{min-height:48px}
+/* 决策门行内标题/负责人钮：平板粗指针下用伪元素扩热区到 ≥48×48，
+   不撑高整行改布局（刑部条件5）；移动端全局 button 已 48 高，不叠加。
+   负责人钮是行内末位，热区向右扩足 48 宽不串点邻钮；标题钮本身宽 >48。 */
+@media(pointer:coarse) and (min-width:768px){
+section[aria-label="决策门"] p>button{position:relative}
+section[aria-label="决策门"] p>button::after{content:"";position:absolute;inset:-12px -4px}
+section[aria-label="决策门"] p>button:last-of-type::after{left:-4px;right:auto;width:max(calc(100% + 8px),48px)}
+}
+
+@media(prefers-reduced-motion:reduce){
+details[aria-label="任务依赖图"] section[aria-label^="依赖第"]>div>button[aria-label^="依赖卡："],
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed],
+section[aria-label="任务树"]>div>div:last-of-type>div,
+section[aria-label="决策门"]>div>div,
+section[aria-label="主动待办"]>div:last-of-type>div{animation:none}
+details[aria-label="任务依赖图"] button[aria-label^="依赖卡："],
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed],
+section[aria-label="任务树"] button,
+section[aria-label="决策门"] button,
+section[aria-label="主动待办"] button,
+[aria-label="任务依赖视图"]>button,
+button[aria-label^="打开完整页："],
+button[aria-label="任务模板工具箱"],
+button[aria-label="新建模板"],
+button[aria-label="取消使用模板"],
+button[aria-label="取消编辑模板"],
+button[aria-label="存下模板"],
+button[aria-label^="把模板"]{transition:none!important}
+details[aria-label="任务依赖图"] button[aria-label^="依赖卡："]:active,
+details[aria-label="任务依赖图"] div:has(>svg)>button[aria-pressed]:active,
+section[aria-label="任务树"] button:active,
+section[aria-label="决策门"] button:active,
+section[aria-label="主动待办"] button:active,
+[aria-label="任务依赖视图"]>button:active,
+button[aria-label^="打开完整页："]:active,
+button[aria-label="任务模板工具箱"]:active,
+button[aria-label="新建模板"]:active,
+button[aria-label="取消使用模板"]:active,
+button[aria-label="取消编辑模板"]:active,
+button[aria-label="存下模板"]:active,
+button[aria-label^="把模板"]:active{scale:1;opacity:1}
+}

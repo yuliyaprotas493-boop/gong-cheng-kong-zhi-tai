@@ -374,3 +374,129 @@
 .micro-filter-token span:last-child{font-size:19px;flex:none;}
 .micro-search-count{font-size:12px;color:var(--dim);padding:5px 0;}
 .micro-sheet-viewport{position:fixed!important;inset:0!important;height:100dvh!important;max-height:none!important;z-index:1000!important;}
+
+/* 触控 44→48（2026-12-18 大规模6，刑部审）：只扩量测到的 44 类热区，
+   图标/字号/配色/格局不变；密排例外（时段柱、姓名小钮等伪元素扩热区）
+   不在此列。原 ::after inset:-4px 扩热区保留，视觉钮体同步到 48。 */
+@media(max-width:767px){
+  button.float-btn,button.icon-pill,
+  section[aria-label="聊天列表"]>div>button.icon-pill{
+    width:48px!important;height:48px!important;
+    min-width:48px!important;min-height:48px!important}
+  button.h-11.w-11{min-width:48px!important;min-height:48px!important}
+  button.min-h-\[44px\]{min-height:48px!important}
+  .compact-more,.wx3-text-button,.work-tabs-compact>button,
+  .overview-compact .ov-stats .grid>button{min-height:48px!important}
+  .dyn-chip,button[aria-label^="只看"],.ss-refresh{min-width:48px!important}
+  textarea[aria-label="跟小总说话"]{min-height:48px!important}
+}
+
+/* 续4工部（2026-12-18 大规模剩余优化）：原 UI 只增加，本段为文件末尾追加，
+   不改旧行/色彩/格局。依据 390 改前量测（五页+更多四组入口）与源码盘点：
+   ①总览折叠行 44 高为五页唯一 <48 实例，同族 44 折叠行/筛选片一并 48；
+   ②底栏标签 11px 为每页 5 处 <12px 字，属定版字体、是否例外须绽裁决，
+   本段未动（报告明标）；
+   ③搜索框 .wx5-picker-search 高 42 提 48（字号已有全局 16px!important，
+   改前 computed 已是 16，不重复宣称）；
+   ④四处 outline:none 搜索框压过全局 :focus-visible 环（同权重、后导入
+   者胜），补回焦点环，闭环大规模5 的 outline 未逐个验一项；
+   ⑤::selection/forced-colors/prefers-contrast 全仓为 0，只在选中文本、
+   Windows 高对比、系统增对比时生效，正常界面零变化。 */
+@media(max-width:767px){
+  .wx-overview-summary,
+  .compact-action,.compact-text-action,.compact-source>summary,
+  .compact-room-tabs>button,.chips-scroll>button,.record-filter>button,
+  .compact-profile-main,
+  .compact-memory-old>summary,.clean-path>summary,
+  .wx3-inline-details>summary,.wx4-disclosure>summary{
+    min-height:48px!important}
+  .wx5-picker-search,.wx5-mention-head input{min-height:48px}
+}
+.wx5-picker-search:focus-visible,.wx5-mention-head input:focus-visible,
+.micro-search-field input:focus-visible,
+.more-search-input:focus-visible,.file-tools-input:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);
+  outline-offset:-2px}
+::selection{background:var(--accent-soft);color:var(--text)}
+input,textarea{caret-color:var(--accent)}
+button,[role="button"],summary{-webkit-touch-callout:none}
+img,video{max-width:100%}
+pre{max-width:100%;overflow-x:auto}
+.chat-bubble a,.msg-prose a{overflow-wrap:anywhere}
+@media(prefers-contrast:more){
+  :focus-visible{outline:3px solid var(--accent)!important;outline-offset:2px}
+}
+@media(forced-colors:active){
+  :focus-visible{outline:2px solid Highlight!important;outline-offset:2px}
+  button:disabled{color:GrayText}
+  .tab-btn[data-on]{outline:2px solid Highlight;outline-offset:-2px}
+  [aria-pressed="true"],[aria-selected="true"]{
+    outline:2px solid Highlight;outline-offset:-2px}
+}
+
+/* 续5路C（2026-12-18 工部施工）：状态可见纯 CSS 增强，文件末尾追加，
+   不改旧行/TSX/backend，底栏 11px 定版未动。盘点已有不重复：
+   .live-dot 呼吸（theme.css live-pulse）、.rt-dot 呼吸、dsh
+   .lc-comms-skeleton 流光、.gc-busy 转圈均已存在。缺口四处：
+   ①ChunkFallback 的 .grp[aria-busy] 只有静态「正在打开…」，与空状态
+   无区别；②VirtualList 骨架行只有透明度脉冲，慢网像一片空白；
+   ③空状态多为淡色一行字，像没加载出来而非确实没数据；④干活绿点
+   仅 8–10px，列表里扫不出谁在干活。本段只增加三类可辨信号：
+   加载中＝转圈＋流光＋顶部进度条（在动），没数据＝虚线圈＋虚线框
+   （静止），有人干活＝绿点扩散光环＋头像绿描边（呼吸）。 */
+@keyframes xu5c-spin{to{transform:rotate(360deg)}}
+@keyframes xu5c-shimmer{from{background-position:130% 0}to{background-position:-30% 0}}
+@keyframes xu5c-fade{0%,100%{opacity:1}50%{opacity:.55}}
+@keyframes xu5c-bar{from{background-position:-45% 0}to{background-position:145% 0}}
+@keyframes xu5c-halo{0%{opacity:.55;transform:scale(1)}70%,100%{opacity:0;transform:scale(2.6)}}
+
+/* 加载中①：分包/整块占位（ChunkFallback）转圈＋流光扫过 */
+.grp[aria-busy="true"]{position:relative;display:flex;align-items:center;column-gap:10px;overflow:hidden}
+.grp[aria-busy="true"]::before{content:"";flex:none;width:18px;height:18px;border-radius:50%;border:2px solid var(--border);border-top-color:var(--accent);animation:xu5c-spin .8s linear infinite}
+.grp[aria-busy="true"]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--accent-soft) 55%,transparent) 50%,transparent 70%);background-size:220% 100%;animation:xu5c-shimmer 1.6s ease-in-out infinite}
+/* 加载中②：虚拟列表骨架行加流光与逐行错峰，不再只是变淡 */
+[aria-busy="true"] .animate-pulse{background-image:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--surface) 65%,transparent) 50%,transparent 70%);background-size:220% 100%;animation:xu5c-shimmer 1.4s ease-in-out infinite,xu5c-fade 1.4s ease-in-out infinite}
+[aria-busy="true"] .animate-pulse:nth-child(3){animation-delay:.12s}
+[aria-busy="true"] .animate-pulse:nth-child(4){animation-delay:.24s}
+[aria-busy="true"] .animate-pulse:nth-child(n+5){animation-delay:.36s}
+/* 加载中③：列表刷新（含已有数据后台刷新）顶部一条流动进度线 */
+div[role="list"][aria-busy="true"]{position:relative}
+div[role="list"][aria-busy="true"]::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;z-index:2;pointer-events:none;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:45% 100%;background-repeat:no-repeat;animation:xu5c-bar 1.2s ease-in-out infinite}
+
+/* 没数据：虚线框＋虚线圈，与加载中的实线转圈一眼分开 */
+.wx3-empty,.more-empty,.file-empty,.rs-empty,.compact-room-empty{
+  border:1px dashed color-mix(in srgb,var(--faint) 55%,transparent);
+  border-radius:14px;
+  background:color-mix(in srgb,var(--surface-alt) 60%,transparent)}
+.wx3-empty::before,.more-empty::before,.file-empty::before,.rs-empty::before{
+  content:"";display:block;width:34px;height:34px;margin:0 auto 10px;
+  border:1.5px dashed var(--faint);border-radius:50%;opacity:.75}
+.micro-ledger-empty{border:1px dashed color-mix(in srgb,var(--faint) 45%,transparent);border-radius:12px}
+.micro-ledger-empty::before{content:"";display:block;width:22px;height:22px;margin:0 auto 6px;border:1.5px dashed var(--faint);border-radius:50%;opacity:.7}
+/* 读取失败不是没数据：同框改红虚线 */
+.wx3-empty[role="alert"]{border-color:color-mix(in srgb,var(--red) 45%,transparent)}
+.wx3-empty[role="alert"]::before{border-color:color-mix(in srgb,var(--red) 60%,transparent)}
+
+/* 有人干活：绿点扩散光环＋头像绿描边，列表扫一眼知谁在跑。
+   .live-dot 原呼吸保留；头像上的点是 absolute，只给非 absolute 的
+   点补 relative，避免压过 Tailwind 的 absolute 把点挤进流里。 */
+.live-dot:not(.absolute){position:relative}
+.live-dot::after{content:"";position:absolute;inset:0;border-radius:50%;border:1.5px solid var(--green);pointer-events:none;animation:xu5c-halo 1.6s ease-out infinite}
+.wx-avatar:has(>.live-dot){box-shadow:0 0 0 2px color-mix(in srgb,var(--green) 38%,transparent)}
+
+@media(prefers-reduced-motion:reduce){
+  .grp[aria-busy="true"]::before,.grp[aria-busy="true"]::after,
+  [aria-busy="true"] .animate-pulse,
+  div[role="list"][aria-busy="true"]::before,
+  .live-dot::after{animation:none}
+  .live-dot::after{opacity:.5;transform:scale(1.5)}
+}
+@media(forced-colors:active){
+  .live-dot{outline:2px solid Highlight;outline-offset:1px}
+  .wx3-empty,.more-empty,.file-empty,.rs-empty,.compact-room-empty,
+  .micro-ledger-empty{border-color:CanvasText}
+  div[role="list"][aria-busy="true"]::before{background:Highlight}
+}
+
+/* 大规模24 更多子页补量:宽度未达48的四类钮只扩宽,不改视觉字号配色 */
+button[aria-label^="复制路径"],.bw-btn,.wx3-crumbs button{min-width:48px}

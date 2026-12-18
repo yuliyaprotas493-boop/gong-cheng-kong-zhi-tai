@@ -2,11 +2,11 @@ import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
 
-const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8")
+const app = await readFile(new URL("../src/pages/AccessPanels.tsx", import.meta.url), "utf8")
 const css = await readFile(new URL("../src/compact-layout.css", import.meta.url), "utf8")
-const start = app.indexOf("function FilesPanel({ bots }: { bots: Bot[] }) {")
-const end = app.indexOf("\n// 浏览器只看面", start)
-assert.ok(start >= 0 && end > start, "FilesPanel and BrowserPanel should remain in App.tsx")
+const start = app.indexOf("export function FilesPanel(")
+const end = app.indexOf("export function BrowserPanel(", start)
+assert.ok(start >= 0 && end > start, "FilesPanel and BrowserPanel should remain in AccessPanels.tsx")
 const filesPanel = app.slice(start, end)
 
 test("文件列表网络错误或服务端错误都提供可执行的重试操作", () => {

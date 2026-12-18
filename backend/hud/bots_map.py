@@ -70,7 +70,7 @@ CHANNEL_LEDGER = [
         "action": {
             "login": "—（密钥壳，无需客户端登录）",
             "fillKey": "platform.minimaxi.com 登录 → Coding Plan API key → 安全入口注册 custom.minimax",
-            "rotateKey": "key 失效在同人后台重发覆盖；周额度耗尽等周一重置或升级套餐，备用来源需核对执行回执",
+            "rotateKey": "key 失效在同人后台重发覆盖；周额度耗尽等周一重置或升级套餐，备用来源需核对",
         },
         "note": "2026-12-17 真读周剩2%（低于一成，席位侧已自动替换）",
     },

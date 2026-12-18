@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "vite --host",
     "preview": "vite preview --host",
+    "doctor": "node scripts/doctor.mjs",
     "check:arch": "node scripts/check-arch.mjs",
     "check:institution": "node scripts/check-institution.mjs",
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
