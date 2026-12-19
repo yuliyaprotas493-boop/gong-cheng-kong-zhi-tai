@@ -4,6 +4,7 @@ useContext,
 useDeferredValue,
 useEffect,
 useId,
+useLayoutEffect,
 lazy,
 Suspense,
 useMemo,
@@ -3382,10 +3383,11 @@ function ListMoreFooter({
   const countRef = useRef<HTMLSpanElement>(null);
   const collapseRef = useRef<HTMLButtonElement>(null);
   const focusPendingRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusPendingRef.current) return;
     focusPendingRef.current = false;
-    (collapseRef.current ?? countRef.current)?.focus();
+    // preventScroll：展开全部后页脚沉到长列表末尾，不把阅读位置拽走。
+    (collapseRef.current ?? countRef.current)?.focus({ preventScroll: true });
   }, [list.shown]);
   if (total <= DESKTOP_LIST_INITIAL) return null;
   const remaining = total - list.shown;

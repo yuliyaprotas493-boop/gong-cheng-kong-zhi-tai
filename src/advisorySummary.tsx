@@ -55,7 +55,12 @@ export function advisorySummaryView(d: any, nowMs: number = Date.now()): Advisor
         || typeof s.ok !== "boolean" || typeof s.degraded !== "boolean"
         || (s.consistent !== null && typeof s.consistent !== "boolean")
         || typeof s.warning !== "string"
-        || (s.ok && s.degraded))
+        || (s.ok && s.degraded)
+        // ok=false 只合法伴 degraded（未核成）或 consistent=null
+        // （不适用）；ok=false 却 consistent true/false 自相矛盾
+        // （含 ok=false/degraded=false/consistent=true 假绿形），
+        // 形状坏 unknown，不计一致（刑部条件1返工，与生成器同判）。
+        || (!s.ok && s.consistent !== null))
       return bad(`advisory 数据形状不对（${SECTION_LABEL[name]}段字段不全或自相矛盾），不能当核对通过。`);
     if (s.degraded) {
       degradedNames.push(SECTION_LABEL[name]);
@@ -67,10 +72,14 @@ export function advisorySummaryView(d: any, nowMs: number = Date.now()): Advisor
       consistentCount += 1;
       lines.push(`${SECTION_LABEL[name]}：与既有判定一致`);
     } else {
-      // consistent=null 且 ok：不直比（如健康摘要阈值不同），
-      // 明标未比对，不冒充核过、也不报不一致。
+      // consistent=null 分两种，不混同：ok=true 是不直比（如健康
+      // 摘要阈值不同）；ok=false 是不适用（如账本未启用），详情
+      // 必须带 warning 原文。标题计数同计未直比（刑部口径），
+      // 都不冒充核过、也不报不一致。
       uncomparedCount += 1;
-      lines.push(`${SECTION_LABEL[name]}：已生成，未与既有判定直比（不作核过证据）`);
+      lines.push(s.ok
+        ? `${SECTION_LABEL[name]}：已生成，未与既有判定直比（不作核过证据）${s.warning ? `：${s.warning}` : ""}`
+        : `${SECTION_LABEL[name]}：不适用${s.warning ? `（${s.warning}）` : ""}，未与既有判定直比（不作核过证据）`);
     }
   }
   if ((d.state === "degraded") !== (degradedNames.length > 0))
