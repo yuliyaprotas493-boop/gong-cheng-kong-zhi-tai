@@ -132,7 +132,7 @@ const pushEvent = (kind: string, summary: string) => {
 // ---------- 空快照（getLiveState 的 snapshot 形状，数值全零/空） ----------
 function buildSnapshot(): Any {
   return {
-    updated: now(), heartbeat: "",
+    updated: "", heartbeat: "",
     tasks: [...state.tasks],
     agents: [],
     events: [],
@@ -171,8 +171,10 @@ function buildSnapshot(): Any {
       byAgent: [], waitingForYou: [], sessions: [],
     },
     contextLive: {
-      generatedAt: "", policy: state.contextPolicy,
-      sessions: [], approvals: state.contextApprovals, log: state.contextLog,
+      generatedAt: "", policy: state.contextPolicy, counts: {},
+      sessions: [], seats: [], seatsReadError: "",
+      sessionsTotal: 0, sessionsTruncated: 0, readError: "",
+      approvals: state.contextApprovals, log: state.contextLog,
     },
     costLive: {
       generatedAt: "", verdict: "", ledgerRows: 0, unknownUsd: 0, rows: [],
@@ -270,6 +272,72 @@ const queueCounts = () => ({
   cancelled: state.queue.filter((e: Any) => e.status === "cancelled").length,
 });
 
+// 上下文水位归一 (2026-12-18 水位急修): 快照里 sessions 缺失 (旧版
+// Rust 把水位行裁掉) 时明标 readError, 不让 generatedAt 有值、列表
+// 恒空冒充"0 个会话"; null 数值归一 -1/0 (null>=0 为 true 会显假数),
+// 字符串 null 归一 ""。真读数原样保留, 不编不补。
+const normalizeContextLive = (raw: Any, fallback: Any): Any => {
+  if (!raw || typeof raw !== "object") return fallback;
+  const num = (v: Any, fb: number) =>
+    typeof v === "number" && Number.isFinite(v) ? v : fb;
+  const str = (v: Any) => (typeof v === "string" ? v : "");
+  const hasSessions = Array.isArray(raw.sessions);
+  const sessions = (hasSessions ? raw.sessions : []).map((s: Any) => ({
+    agent: str(s?.agent), sessionId: str(s?.sessionId ?? s?.id),
+    title: str(s?.title), model: str(s?.model), state: str(s?.state),
+    lastActivityAt: str(s?.lastActivityAt),
+    contextTokens: num(s?.contextTokens, -1),
+    cumulativeTokens: num(s?.cumulativeTokens, 0),
+    windowTokens: num(s?.windowTokens, 0),
+    usedPct: num(s?.usedPct, -1),
+    overLine: s?.overLine === true,
+    action: str(s?.action), actionNote: str(s?.actionNote),
+    unknownReason: str(s?.unknownReason),
+    contextEstimated: s?.contextEstimated === true,
+    seatId: str(s?.seatId), seatName: str(s?.seatName),
+    fallbackLowerBound: num(
+      s?.fallbackLowerBound ?? s?.fallbackEstimate?.tokensLowerBound, 0),
+    lastCompact: s?.lastCompact && typeof s.lastCompact === "object"
+      ? { at: str(s.lastCompact.at),
+          beforeTokens: num(s.lastCompact.beforeTokens, 0),
+          afterTokens: num(s.lastCompact.afterTokens, 0),
+          trigger: str(s.lastCompact.trigger) }
+      : null,
+  }));
+  // 逐席水位 (2026-12-18 水位B): seats 缺失 = 旧版快照没带逐席行,
+  // 明标 seatsReadError, 不让页面拿同平台会话冒充本席, 不显 0/空白。
+  const hasSeats = Array.isArray(raw.seats);
+  const seats = (hasSeats ? raw.seats : []).map((s: Any) => ({
+    seatId: str(s?.seatId), name: str(s?.name), fn: str(s?.fn),
+    channel: str(s?.channel),
+    contextTokens: num(s?.contextTokens, -1),
+    windowTokens: num(s?.windowTokens, 0),
+    usedPct: num(s?.usedPct, -1),
+    agent: str(s?.agent), model: str(s?.model), title: str(s?.title),
+    lastActivityAt: str(s?.lastActivityAt),
+    contextEstimated: s?.contextEstimated === true,
+    source: str(s?.source),
+    unknownReason: str(s?.unknownReason), reasonText: str(s?.reasonText),
+  }));
+  return {
+    ...fallback, ...raw,
+    generatedAt: str(raw.generatedAt),
+    policy: raw.policy && typeof raw.policy === "object"
+      ? { ...fallback.policy, ...raw.policy } : fallback.policy,
+    counts: raw.counts && typeof raw.counts === "object" ? raw.counts : {},
+    sessions,
+    seats,
+    seatsReadError: hasSeats ? "" :
+      "逐席水位行没进快照（旧版快照裁掉了），每席水位读不到，不是 0；等新快照生成。",
+    sessionsTotal: num(raw.sessionsTotal, sessions.length),
+    sessionsTruncated: num(raw.sessionsTruncated, 0),
+    approvals: Array.isArray(raw.approvals) ? raw.approvals : fallback.approvals,
+    log: Array.isArray(raw.log) ? raw.log : fallback.log,
+    readError: hasSessions ? "" :
+      "水位汇总到了，但每条会话的水位行没进快照（旧版快照裁掉了），每个 BOT 的水位读不到，不是 0。",
+  };
+};
+
 export type ApiClient = Record<string, (args?: Any) => Promise<Any>>;
 export const api: ApiClient = {
   // ----- 全局状态：优先读 Rust 核心真快照，读不到回空状态 -----
@@ -283,7 +351,7 @@ export const api: ApiClient = {
           base.sessionsLive = { ...base.sessionsLive, ...fs.sessionsLive,
             counts: { ...base.sessionsLive.counts, ...(fs.sessionsLive.counts || {}) } };
         }
-        if (fs.contextLive) base.contextLive = { ...base.contextLive, ...fs.contextLive };
+        if (fs.contextLive) base.contextLive = normalizeContextLive(fs.contextLive, base.contextLive);
         if (fs.costLive) {
           base.costLive = { ...base.costLive,
             generatedAt: fs.costLive.generatedAt || base.costLive.generatedAt,
@@ -329,6 +397,10 @@ export const api: ApiClient = {
             ? `正在干活 ${activeWorking} 人${unverified ? ` · ${unverified} 人可能卡住` : ""}${truncated ? ` · 还有 ${truncated} 个会话没显示` : ""}`
             : `数据新鲜(${ageSec ?? "?"}秒前), 现在真没人在干${unverified ? ` · ${unverified} 人可能卡住` : ""}`;
         base.dataStatus = { diag, ageSec, tasksNote: "任务链未接通新源: 任务页为空不等于没活" };
+        // 最后更新/存活以快照生成时刻为准: 不写回 heartbeat/updated 时
+        // 页面年龄标签整行消失、dataStale 永不触发, 旧数据冒充新鲜。
+        base.heartbeat = d.generatedAt || "";
+        base.updated = d.generatedAt || "";
         return {
           snapshot: base, source: "workspace",
           readAt: d.generatedAt || now(), feedMtimeMs: d.generatedAtMs ?? null,
@@ -417,6 +489,19 @@ export const api: ApiClient = {
       return dashboardEmpty(`暂无数据（${e instanceof Error ? e.message : "读取失败"}）`);
     }
   },
+  // 健康聚合（基础线 + goalAutorun 分开）：读不到明标未接通，
+  // 不回 ok 冒充通畅（第二阶段 A，刑部条件 A-1/A-2；年龄校验在横幅）。
+  getHealth: async () => {
+    try {
+      const d = await fetchJson("./health-live.json");
+      if (!d || d.schema !== "console-health/v1" || !d.goalAutorun)
+        throw new Error("数据形状不对（缺 goalAutorun）");
+      return { ...d, wired: true };
+    } catch (e) {
+      return { wired: false,
+        readError: `没读到 health-live.json（${e instanceof Error ? e.message : "读取失败"}）：健康供给还没发布到页面同源` };
+    }
+  },
   getRoutes: () => Promise.resolve({
     source: "stored", updated: now(), modelNote: "",
     totalRecords: 0, agentCount: 0, functions: [],
@@ -439,7 +524,8 @@ export const api: ApiClient = {
     }
     return Promise.resolve({ hits: hits.slice(0, a?.limit ?? 60), total: hits.length });
   },
-  refreshFromWorkspace: () => ok({ message: "未连接：没有可刷新的实时数据。" }),
+  refreshFromWorkspace: () =>
+    Promise.resolve({ ok: false, message: "未连接：没有可刷新的实时数据（仓库版无送达通道）。" }),
 
   // ----- 偏好 / 收件箱 / 拍板（未连接后端时只记本页） -----
   getPrefs: () => Promise.resolve({ prefs: state.prefs }),

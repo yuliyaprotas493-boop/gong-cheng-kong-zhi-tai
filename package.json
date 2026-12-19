@@ -25,6 +25,7 @@
     "doctor": "node scripts/doctor.mjs",
     "check:arch": "node scripts/check-arch.mjs",
     "check:institution": "node scripts/check-institution.mjs",
+    "check:evolution": "node scripts/check-evolution.mjs",
     "test:institution-check": "node --test scripts/test-check-institution.mjs",
     "test:check-run-queue-ui": "node --test scripts/test-check-run-queue-ui.mjs",
     "test:bottom-sheet-focus-ui": "node --test scripts/test-bottom-sheet-focus-ui.mjs",
