@@ -1,5 +1,6 @@
 import {
 createContext,
+useCallback,
 useContext,
 useDeferredValue,
 useEffect,
@@ -42,6 +43,8 @@ import { OverviewHome } from "./ui/OverviewHome";
 import { GoalAutorunBanner } from "./goalAutorun";
 import { AlarmSummaryBanner } from "./alarmSummary";
 import { AdvisorySummaryBanner } from "./advisorySummary";
+import { SupervisorLivenessBanner } from "./supervisorLiveness";
+import { HeartbeatSummaryBanner } from "./heartbeatBanner";
 import type { LensMode } from "./ui/WorkLens";
 import { WorkTabs, DecisionFrontHeader, type WorkFilter } from "./ui/WorkTabs";
 import type { DashboardData } from "./dashboard";
@@ -3349,23 +3352,32 @@ function OrchestrationPage({
   );
 }
 
-// 性能（加速前端24）：桌面决策页长列表初始只渲染 20 件、每次「显示更多」
-// +20、「展开全部」到全部、「收起」回 20——件数口径不变（标题/牌面仍全量），
-// 不藏件（剩余件数明标、可展开到全部）；件数回落到 ≤20 时上限复位，
-// 新一批长列表仍从 20 起。仅桌面 DecisionPage 用，手机树不动。
+// 性能（加速前端24/25）：长列表初始只渲染 initial 件、每次「显示更多」
+// +initial、「展开全部」到全部、「收起」回 initial——件数口径不变
+// （标题/牌面仍全量），不藏件（剩余件数明标、可展开到全部）；件数回落
+// 到 ≤initial 时上限复位，新一批长列表仍从 initial 起。桌面决策页
+// initial=20（24 口径不变）；手机桌面共用的顶部决策卡每卡多按钮、
+// 一卡近一屏，initial=10（25）；手机 orca 待定卡/工作间/差异/预览/
+// 文件 chips 同 10（26），orca 任务卡沿既有首看 5 件改可展开（26）。
 const DESKTOP_LIST_INITIAL = 20;
-function useListLimit(total: number) {
-  const [limit, setLimit] = useState(DESKTOP_LIST_INITIAL);
+const TOP_CARD_INITIAL = 10;
+const ORCA_TASK_INITIAL = 5;
+function useListLimit(total: number, initial: number = DESKTOP_LIST_INITIAL) {
+  const [limit, setLimit] = useState(initial);
   useEffect(() => {
-    if (total <= DESKTOP_LIST_INITIAL && limit !== DESKTOP_LIST_INITIAL)
-      setLimit(DESKTOP_LIST_INITIAL);
-  }, [total, limit]);
+    if (total <= initial && limit !== initial) setLimit(initial);
+  }, [total, limit, initial]);
+  const more = useCallback(() => setLimit((n) => n + initial), [initial]);
+  const all = useCallback(() => setLimit(Number.POSITIVE_INFINITY), []);
+  const collapse = useCallback(() => setLimit(initial), [initial]);
   return {
     limit,
+    initial,
     shown: Math.min(limit, total),
-    more: () => setLimit((n) => n + DESKTOP_LIST_INITIAL),
-    all: () => setLimit(Number.POSITIVE_INFINITY),
-    collapse: () => setLimit(DESKTOP_LIST_INITIAL),
+    more,
+    all,
+    collapse,
+    reset: collapse,
   };
 }
 function ListMoreFooter({
@@ -3389,9 +3401,9 @@ function ListMoreFooter({
     // preventScroll：展开全部后页脚沉到长列表末尾，不把阅读位置拽走。
     (collapseRef.current ?? countRef.current)?.focus({ preventScroll: true });
   }, [list.shown]);
-  if (total <= DESKTOP_LIST_INITIAL) return null;
+  if (total <= list.initial) return null;
   const remaining = total - list.shown;
-  const expanded = list.shown > DESKTOP_LIST_INITIAL;
+  const expanded = list.shown > list.initial;
   const btn =
     "flex min-h-[44px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]";
   return (
@@ -3410,7 +3422,7 @@ function ListMoreFooter({
             type="button"
             onClick={() => {
               // 恰补满时本按钮卸载，须接焦点；未补满按钮留位焦点不丢。
-              if (remaining <= DESKTOP_LIST_INITIAL)
+              if (remaining <= list.initial)
                 focusPendingRef.current = true;
               list.more();
             }}
@@ -3418,7 +3430,7 @@ function ListMoreFooter({
             aria-label={`${label}显示更多，已显示 ${list.shown} / 共 ${total} 件`}
             className={btn}
           >
-            显示更多（再 {Math.min(DESKTOP_LIST_INITIAL, remaining)} 件）
+            显示更多（再 {Math.min(list.initial, remaining)} 件）
           </button>
           <button
             type="button"
@@ -3443,7 +3455,7 @@ function ListMoreFooter({
             list.collapse();
           }}
           aria-expanded={true}
-          aria-label={`${label}收起，只显示前 ${DESKTOP_LIST_INITIAL} 件`}
+          aria-label={`${label}收起，只显示前 ${list.initial} 件`}
           className={btn}
         >
           收起
@@ -3472,10 +3484,18 @@ function DecisionPage({
 }) {
   const { displayName } = usePrefsCtx();
   const now = useNow(30000);
-  const { hidden: decidedHidden, decided } = useDecisionsCtx();
+  const { hidden: decidedHidden, decided, justDecided } = useDecisionsCtx();
   const gates = openGates(snap.tasks, decidedHidden);
   const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
-  const orcaGates = snap.orca.gates.filter((g) => g.status !== "resolved");
+  // 先筛可见件再限量（加速前端27，同手机端26返工）：本地已决定隐藏件
+  // 不占初始20/显示更多名额、不入页脚共N，与 OrcaGateCard 渲染谓词一致；
+  // 刚点件保留「已定+撤销」卡。total/slice/页脚同用筛后数组同口径。
+  const orcaGates = snap.orca.gates.filter(
+    (g) =>
+      g.status !== "resolved" &&
+      (justDecided[orcaDecisionKey(g.id)] ||
+        !orcaGateDecided(g, decidedHidden)),
+  );
   const verifying = snap.tasks.filter((t) => t.status === "VERIFYING");
   const stalled = snap.tasks.filter(
     (t) => t.status === "停滞/待输入" || taskStale(t, now),
@@ -4130,6 +4150,11 @@ const orcaStatusLabel = (s: string) =>
 
 function OrcaTaskCard({ t }: { t: OrcaTask }) {
   const [open, setOpen] = useState(false); const [tab,setTab]=useState("task"); const [filter,setFilter]=useState("");
+  const filteredFiles = t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase()));
+  const fileList = useListLimit(filteredFiles.length, TOP_CARD_INITIAL);
+  // 筛选一变复位展开态，不沿用旧筛选的展开件数（加速前端26）。
+  const resetFiles = fileList.reset;
+  useEffect(() => { resetFiles(); }, [filter, resetFiles]);
   const done = t.status === "completed" || t.outcome === "succeeded";
   return (
     <div className="obs-item rounded-[24px] bg-[var(--surface)] px-4 py-3">
@@ -4186,14 +4211,14 @@ function OrcaTaskCard({ t }: { t: OrcaTask }) {
       )}
       </>}{tab==="files"&&<>
       <input aria-label="筛选改动文件" placeholder="搜索文件名" value={filter} onChange={e=>setFilter(e.target.value)} className="w-full min-h-[44px] bg-[var(--surface-alt)] rounded-lg px-3"/>
-      <p className="wx3-meta">{t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).length} / {t.filesModified.length} 个文件</p>
+      <p className="wx3-meta">{filteredFiles.length} / {t.filesModified.length} 个文件</p>
       {t.filesModified.length > 0 && (
         <div className="mt-2.5">
           <p className="text-sm font-medium text-[var(--dim)]">
             改过的文件（{t.filesModified.length}）
           </p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {t.filesModified.filter(f=>f.toLowerCase().includes(filter.toLowerCase())).map((f) => (
+            {filteredFiles.slice(0, fileList.limit).map((f) => (
               <span
                 key={f}
                 className="max-w-full break-all rounded-lg bg-[var(--surface-alt)] px-2.5 py-1.5 text-[13px] leading-5 text-[var(--text)]"
@@ -4201,12 +4226,8 @@ function OrcaTaskCard({ t }: { t: OrcaTask }) {
                 {f}
               </span>
             ))}
-            {!open && t.filesModified.length > 6 && (
-              <span className="rounded-lg px-1 py-1.5 text-[13px] text-[var(--faint)]">
-                还有 {t.filesModified.length - 6} 个
-              </span>
-            )}
           </div>
+          <ListMoreFooter label="改过的文件" total={filteredFiles.length} list={fileList} />
         </div>
       )}
               </>}{tab==="task"&&<>{t.spec && (
@@ -5000,6 +5021,13 @@ function OrcaFeaturesSection({
   }
   const withDiff = orca.tasks.filter((t) => t.diffText);
   const previews = snap.tasks.filter((t) => t.previewUrl);
+  const diffFileTasks = orca.tasks.filter((t) => t.filesModified.length > 0);
+  // 手机 orca 功能子列表限量（加速前端26）：页签 hidden 仍挂 DOM，
+  // 工作间/改动行/差异按钮/预览各初始10，计数徽标全量不藏件。
+  const worktreeList = useListLimit(worktrees.length, TOP_CARD_INITIAL);
+  const diffFileList = useListLimit(diffFileTasks.length, TOP_CARD_INITIAL);
+  const diffBtnList = useListLimit(withDiff.length, TOP_CARD_INITIAL);
+  const previewList = useListLimit(previews.length, TOP_CARD_INITIAL);
   const serverText =
     orca.serverRunning === true
       ? "Orca 服务现在开着"
@@ -5057,7 +5085,7 @@ function OrcaFeaturesSection({
           }
         >
           <div className="space-y-1.5">
-            {worktrees.map((w) => (
+            {worktrees.slice(0, worktreeList.limit).map((w) => (
               <DetailLine
                 key={`${w.repo}-${w.pathLabel}`}
                 label={w.branch || "没分支名"}
@@ -5070,6 +5098,7 @@ function OrcaFeaturesSection({
                 }`}
               />
             ))}
+            <ListMoreFooter label="工作间" total={worktrees.length} list={worktreeList} />
             <DetailLine
               label="规矩"
               value="每件活一个工作间加一条分支，不许多路改同一个目录；活完就删工作间和已合并的分支"
@@ -5090,9 +5119,7 @@ function OrcaFeaturesSection({
               label="怎么批"
               value="批注经总指挥转给干活的人，处理完回复回到聊天里"
             />
-            {orca.tasks
-              .filter((t) => t.filesModified.length > 0)
-              .map((t) => (
+            {diffFileTasks.slice(0, diffFileList.limit).map((t) => (
                 <DetailLine
                   key={t.id}
                   label={t.title || "Orca 里的活"}
@@ -5100,7 +5127,9 @@ function OrcaFeaturesSection({
                 />
               ))}
           </div>
-          <div className="grp-divide">{withDiff.map(t=><button key={t.id} className="min-h-[48px] w-full text-left text-[var(--accent)]" onClick={()=>setDiffId(t.id)}>{t.title||t.id} · 查看差异 ›</button>)}</div><BottomSheet open={!!diffId} title="文件差异" onClose={()=>setDiffId("")}><pre className="whitespace-pre-wrap break-all text-xs leading-5">{withDiff.find(t=>t.id===diffId)?.diffText||"无差异记录"}</pre></BottomSheet>
+          <ListMoreFooter label="改过文件的活" total={diffFileTasks.length} list={diffFileList} />
+          <div className="grp-divide">{withDiff.slice(0, diffBtnList.limit).map(t=><button key={t.id} className="min-h-[48px] w-full text-left text-[var(--accent)]" onClick={()=>setDiffId(t.id)}>{t.title||t.id} · 查看差异 ›</button>)}</div>
+          <ListMoreFooter label="有差异的活" total={withDiff.length} list={diffBtnList} /><BottomSheet open={!!diffId} title="文件差异" onClose={()=>setDiffId("")}><pre className="whitespace-pre-wrap break-all text-xs leading-5">{withDiff.find(t=>t.id===diffId)?.diffText||"无差异记录"}</pre></BottomSheet>
           <button
             type="button"
             aria-label="给 Orca 的改动写批注"
@@ -5139,7 +5168,7 @@ function OrcaFeaturesSection({
         >
           {previews.length > 0 ? (
             <div className="space-y-2">
-              {previews.map((t) => (
+              {previews.slice(0, previewList.limit).map((t) => (
                 <a
                   key={t.id}
                   href={t.previewUrl}
@@ -5150,6 +5179,7 @@ function OrcaFeaturesSection({
                   {plainTaskTitle(t)} 的预览
                 </a>
               ))}
+              <ListMoreFooter label="预览" total={previews.length} list={previewList} />
             </div>
           ) : (
             <DetailLine
@@ -6062,9 +6092,21 @@ function ChatHome({
 }) {
   const now = useNow(30000);
   const { displayName } = usePrefsCtx();
-  const { hidden: decidedHidden, cardHidden, decided } = useDecisionsCtx();
+  const { hidden: decidedHidden, cardHidden, decided, justDecided } =
+    useDecisionsCtx();
   const gates = openGates(snap.tasks, cardHidden);
   const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
+  // 手机 orca 卡限量（加速前端26）：待定卡初始10、任务卡沿首看5，
+  // 显示更多增量展开。先筛可见件再限量（26返工）：本地已决定隐藏件
+  // 不占名额、不入页脚共N，与标题等待数同口径；刚点件保留已定+撤销卡。
+  const orcaOpenGates = snap.orca.gates.filter(
+    (g) =>
+      g.status !== "resolved" &&
+      (justDecided[orcaDecisionKey(g.id)] ||
+        !orcaGateDecided(g, decidedHidden)),
+  );
+  const orcaGateList = useListLimit(orcaOpenGates.length, TOP_CARD_INITIAL);
+  const orcaTaskList = useListLimit(snap.orca.tasks.length, ORCA_TASK_INITIAL);
   const running = snap.tasks.filter((t) => taskGroup(t, now) === "running");
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
@@ -6123,6 +6165,8 @@ function ChatHome({
       <GoalAutorunBanner />
       <AlarmSummaryBanner />
       <AdvisorySummaryBanner />
+      <SupervisorLivenessBanner />
+      <HeartbeatSummaryBanner />
       <OverviewHome
         running={running.length}
         runningPeople={runningPeople}
@@ -6405,19 +6449,14 @@ function ChatHome({
             <h2 className="px-1 sec-title">
               Orca 里的活
             </h2>
-            {snap.orca.gates
-              .filter((g) => g.status !== "resolved")
-              .map((g) => (
-                <OrcaGateCard key={g.id} gate={g} />
-              ))}
-            {snap.orca.tasks.slice(0, 5).map((t) => (
+            {orcaOpenGates.slice(0, orcaGateList.limit).map((g) => (
+              <OrcaGateCard key={g.id} gate={g} />
+            ))}
+            <ListMoreFooter label="Orca待定卡片" total={orcaOpenGates.length} list={orcaGateList} />
+            {snap.orca.tasks.slice(0, orcaTaskList.limit).map((t) => (
               <OrcaTaskCard key={t.id} t={t} />
             ))}
-            {snap.orca.tasks.length > 5 && (
-              <p className="px-1 text-sm text-[var(--dim)]">
-                Orca 里一共 {snap.orca.tasks.length} 件活，这里先看最近 5 件。
-              </p>
-            )}
+            <ListMoreFooter label="Orca里的活" total={snap.orca.tasks.length} list={orcaTaskList} />
           </div>
           </MobileFold>
         )}
@@ -6707,12 +6746,14 @@ function InfraDecisionCard({ snap }: { snap: Snapshot }) {
     (t) =>
       t.dispatchTo === "等拍板" && !cardHidden.has(infraDecisionKey(t.title)),
   );
+  const list = useListLimit(waiting.length, TOP_CARD_INITIAL);
   if (waiting.length === 0) return null;
   return (
     <>
-      {waiting.map((t) => (
+      {waiting.slice(0, list.limit).map((t) => (
         <InfraDecisionItem key={t.title} title={t.title} />
       ))}
+      <ListMoreFooter label="基础设施待定" total={waiting.length} list={list} />
     </>
   );
 }
@@ -6879,10 +6920,19 @@ function MobileDecision({
   onChiefInbox: () => void;
 }) {
   const now = useNow(30000);
-  const { hidden: decidedHidden, cardHidden, decided } = useDecisionsCtx();
+  const { hidden: decidedHidden, cardHidden, decided, justDecided } =
+    useDecisionsCtx();
   const gates = openGates(snap.tasks, cardHidden);
   const waiting = waitingDecisionCount(snap, decidedHidden, decided, now);
-  const orcaGates = snap.orca.gates.filter((g) => g.status !== "resolved");
+  // 先筛可见件再限量（加速前端26返工，同 ChatHome）：已决定隐藏件
+  // 不占名额、不入页脚共N，刚点件保留已定+撤销卡。
+  const orcaGates = snap.orca.gates.filter(
+    (g) =>
+      g.status !== "resolved" &&
+      (justDecided[orcaDecisionKey(g.id)] ||
+        !orcaGateDecided(g, decidedHidden)),
+  );
+  const orcaList = useListLimit(orcaGates.length, TOP_CARD_INITIAL);
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
   // 性能（加速前端23）：三折叠区闭合时内容全量挂载（其余决策卡每卡
@@ -6953,9 +7003,10 @@ function MobileDecision({
             <OverLimitCards />
             <InfraDecisionCard snap={snap} />
             <QuotaAlertCards snap={snap} />
-            {orcaGates.map((g) => (
+            {orcaGates.slice(0, orcaList.limit).map((g) => (
               <OrcaGateCard key={g.id} gate={g} />
             ))}
+            <ListMoreFooter label="Orca待定卡片" total={orcaGates.length} list={orcaList} />
           </div>
         </div>
         )}
@@ -8512,6 +8563,7 @@ function QuotaAlertCards({ snap }: { snap: Snapshot }) {
     (w) =>
       justDecided[quotaDecisionKey(w)] || !quotaWindowDecided(w, decided, now),
   );
+  const list = useListLimit(visible.length, TOP_CARD_INITIAL);
   if (visible.length === 0) return null;
   const remaining = visible.filter(
     (w) => !quotaWindowDecided(w, decided, now),
@@ -8521,9 +8573,10 @@ function QuotaAlertCards({ snap }: { snap: Snapshot }) {
       <h2 className="px-1 sec-title">
         额度告警{remaining > 0 ? `（${remaining}）` : ""}
       </h2>
-      {visible.map((w) => (
+      {visible.slice(0, list.limit).map((w) => (
         <QuotaAlertItem key={w.key} w={w} />
       ))}
+      <ListMoreFooter label="额度告警" total={visible.length} list={list} />
       <FreshLine iso={snap.quota.fetchedAt} label="额度抓取时间" />
     </section>
   );
@@ -8971,10 +9024,21 @@ function TaskTree({
   };
   const belowCount = (id: string): number => belowSetOf(id, new Set()).set.size;
   const openTasks = snap.tasks.filter((t) => t.status !== "DONE").length;
-  const setAll = (value: boolean) =>
+  const topLevel = sortKids(roots.length > 0 ? roots : snap.tasks);
+  // 性能（加速前端28）：顶层根节点原全量渲染（真数据 826 根），桌面
+  // 任务页首屏被长树占满、搜索与看板沉到树后。照既有模式限量：
+  // initial=20（桌面口径；手机端同组件在背景折叠层内），页脚 total
+  // 为顶层件数，标题「共 N 件 · 未做完 M 件」仍全量不藏件；排序
+  // DONE 在后，首屏先露未完成。「全部展开/收起」同步放开/收回
+  // 顶层限量，不让按钮只开子层级却看不见其余顶层件。
+  const treeList = useListLimit(topLevel.length);
+  const setAll = (value: boolean) => {
     setOpenOverride(
       Object.fromEntries(snap.tasks.map((t) => [t.id, value])),
     );
+    if (value) treeList.all();
+    else treeList.collapse();
+  };
   const renderNode = (
     t: Task,
     depth: number,
@@ -9063,7 +9127,6 @@ function TaskTree({
       </div>
     );
   };
-  const topLevel = sortKids(roots.length > 0 ? roots : snap.tasks);
   return (
     <div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-1.5">
@@ -9101,7 +9164,14 @@ function TaskTree({
           {tasksUnwiredOf(snap) ? `${snap.dataStatus.tasksNote}——任务树空着不等于没活干。` : "还没有任务，任务树是空的。"}
         </p>
       ) : (
-        <div>{topLevel.map((t) => renderNode(t, 0, new Set()))}</div>
+        <>
+          <div>
+            {topLevel
+              .slice(0, treeList.limit)
+              .map((t) => renderNode(t, 0, new Set()))}
+          </div>
+          <ListMoreFooter label="任务树" total={topLevel.length} list={treeList} />
+        </>
       )}
     </div>
   );
@@ -9444,6 +9514,7 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const approvals = snap.contextLive.approvals;
+  const list = useListLimit(approvals.length, TOP_CARD_INITIAL);
   if (approvals.length === 0) return null;
   const executedOf = (a: ContextApproval) =>
     snap.contextLive.log.find(
@@ -9486,7 +9557,7 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
           {error}
         </p>
       )}
-      {approvals.map((a) => {
+      {approvals.slice(0, list.limit).map((a) => {
         const decision = local[a.id]?.decision || a.decision;
         const synced = local[a.id]?.synced ?? a.decisionSynced;
         const executed = decision === "approve" ? executedOf(a) : undefined;
@@ -9560,6 +9631,7 @@ function ContextApprovalCards({ snap }: { snap: Snapshot }) {
           </section>
         );
       })}
+      <ListMoreFooter label="压缩审批" total={approvals.length} list={list} />
     </>
   );
 }
@@ -10585,6 +10657,14 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
     );
   };
   const total = hookCards.length + sessionCards.length; const matches=(k:string)=>category==="all"||category===k;
+  // 顶部卡限量（加速前端25）：筛选后 hook+session 合并口径限量，
+  // 标题/分类「全部」仍全量；切分类复位展开态防计数错位（免费池意见亲核采）。
+  const hookShownAll = hookCards.filter(c=>matches(c.kind));
+  const sessionShownAll = sessionCards.filter(w=>matches(w.kind));
+  const filteredTotal = hookShownAll.length + sessionShownAll.length;
+  const list = useListLimit(filteredTotal, TOP_CARD_INITIAL);
+  const historyList = useListLimit(history.length, TOP_CARD_INITIAL);
+  useEffect(() => { list.reset(); }, [category]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section aria-label="审批与提问" className="grp px-5 py-4">
       <p className="flex flex-wrap items-baseline gap-x-2">
@@ -10635,8 +10715,8 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
         </p>
       ) : (
         <ul className="grp-divide mt-1 border-t border-[var(--border)]">
-          {hookCards.filter(c=>matches(c.kind)).map(renderHookCard)}
-          {sessionCards.filter(w=>matches(w.kind)).map((w, i) => {
+          {hookShownAll.slice(0, list.limit).map(renderHookCard)}
+          {sessionShownAll.slice(0, Math.max(0, list.limit - hookShownAll.length)).map((w, i) => {
             const plain = plainApproval({
               agent: sessionAgentLabel(w.agent),
               kind: w.kind,
@@ -10696,11 +10776,14 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
           })}
         </ul>
       )}
+      {category!=="history"&&total > 0 && (
+        <ListMoreFooter label="审批与提问" total={filteredTotal} list={list} />
+      )}
       {(category==="history"||category==="all")&&history.length > 0 && (
         <div className="mt-2 border-t border-[var(--border)] pt-2">
           <p className="text-[14px] font-semibold text-[var(--text)]">最近批过的</p>
           <ul className="mt-1 space-y-1">
-            {history.map((h) => (
+            {history.slice(0, historyList.limit).map((h) => (
               <li key={h.id} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)]">
                 <span className="font-medium text-[var(--text)]">{sessionAgentLabel(h.agent)}</span>
                 <span className="min-w-0 flex-1">{h.summary || kindWord(h.kind)}</span>
@@ -10722,6 +10805,7 @@ function ApprovalCards({ snap, chiefCn: chiefKey }: { snap: Snapshot; chiefCn: s
               </li>
             ))}
           </ul>
+          <ListMoreFooter label="最近批过的" total={history.length} list={historyList} />
         </div>
       )}
       <BottomSheet open={!!pending} title="核对审批决定" onClose={()=>{if(!decide.isPending)setPending(null)}}>{pending&&<div className="space-y-3"><DetailLine label="审批人" value={pending.approver}/><DetailLine label="操作" value={pending.kind}/><p className="whitespace-pre-wrap break-words">{hookCards.find(c=>c.id===pending.cardId)?.summary||"原申请已变化"}</p>{hookCards.find(c=>c.id===pending.cardId)?.detail&&<pre className="whitespace-pre-wrap break-all text-sm">{hookCards.find(c=>c.id===pending.cardId)?.detail}</pre>}{hookCards.find(c=>c.id===pending.cardId)?.plan&&<MarkdownText text={hookCards.find(c=>c.id===pending.cardId)!.plan}/>} {pending.message&&<p>{pending.message}</p>}{Object.entries<{selected:string[];custom:string}>(pending.answers||{}).map(([q,v])=><div key={q}><p>{q}</p><p className="text-sm">{v.selected.join("、")} {v.custom}</p></div>)}<button type="button" className={primaryBtn} disabled={decide.isPending||!hookCards.some(c=>c.id===pending.cardId&&(!c.partial||!["allow","approve_plan","answer"].includes(pending.kind)))} onClick={()=>{const args=pending;setPending(null);decide.mutate(args)}}>确认审批</button></div>}</BottomSheet>
@@ -13127,6 +13211,15 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
             </div>
           )}
         </header>
+        {snap?.dataStatus?.demo && (
+          <div
+            role="status"
+            data-testid="demo-banner"
+            className="shrink-0 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2 text-center text-[13px] font-semibold leading-5 text-[var(--accent)]"
+          >
+            演示数据，不是现况 · 仅用于本地预览，与真通账本完全隔离
+          </div>
+        )}
         {dataStale && (
           <div
             role={pull.phase === "failed" ? "alert" : "status"}

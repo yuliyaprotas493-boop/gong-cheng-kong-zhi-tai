@@ -31,6 +31,8 @@ const DEFER_FIRST_FETCH = new Set([
   "./skill-registry-live.json",
   "./alarm-summary-live.json",
   "./advisory-live.json",
+  "./supervisor-liveness-live.json",
+  "./snapshot-loop-public.json",
 ]);
 let firstScreenGate: Promise<void> | null = null;
 let releaseFirstScreenGate: (() => void) | null = null;
@@ -373,52 +375,55 @@ const normalizeTasksLiveItem = (t: Any): Any => {
     testCommands: arr(t.testCommands),
   };
 };
-type TasksLiveResult = { wired: boolean; tasks: Any[]; generatedAt: string; reason: string };
-const tasksLiveFail = (reason: string): TasksLiveResult =>
-  ({ wired: false, tasks: [], generatedAt: "", reason });
+type TasksLiveResult = { wired: boolean; tasks: Any[]; generatedAt: string; reason: string; demo: boolean };
+const tasksLiveFail = (reason: string, demo = false): TasksLiveResult =>
+  ({ wired: false, tasks: [], generatedAt: "", reason, demo });
 const fetchTasksLive = async (): Promise<TasksLiveResult> => {
   try {
     const d = await fetchJson("./tasks-live.json", TASKS_LIVE_TIMEOUT_MS);
+    // demo 标记双源取或（刑部改法）：tasks-live 单独 demo:true 横幅也要亮，
+    // 故形状校验前先摘标记，失败分支也透传。
+    const isDemo = !!d && d.demo === true;
     if (!d || d.schema !== "console-tasks/v1")
-      return tasksLiveFail("数据形状不对（schema 不是 console-tasks/v1）");
+      return tasksLiveFail("数据形状不对（schema 不是 console-tasks/v1）", isDemo);
     if (!["unregistered", "empty", "ok", "error"].includes(d.state))
-      return tasksLiveFail(`数据形状不对（state=${String(d.state ?? "")} 不认）`);
+      return tasksLiveFail(`数据形状不对（state=${String(d.state ?? "")} 不认）`, isDemo);
     const reason = typeof d.reason === "string" && d.reason ? `：${d.reason}` : "";
     if (d.state === "unregistered")
-      return tasksLiveFail(`任务真源还没登记${reason}`);
+      return tasksLiveFail(`任务真源还没登记${reason}`, isDemo);
     if (d.state === "error")
-      return tasksLiveFail(`任务真源供给报错${reason}`);
+      return tasksLiveFail(`任务真源供给报错${reason}`, isDemo);
     const genMs = Date.parse(typeof d.generatedAt === "string" ? d.generatedAt : "");
     if (!Number.isFinite(genMs))
-      return tasksLiveFail("数据形状不对（generatedAt 读不到，没法判新鲜）");
+      return tasksLiveFail("数据形状不对（generatedAt 读不到，没法判新鲜）", isDemo);
     const ageSec = Math.round((Date.now() - genMs) / 1000);
     // 刑部审加速前端12条件3：generatedAt 在未来（时钟/供给时间对不上）
     // 不接通，与 snapshot_loop 心跳 <-5 守卫同口径，保留明标。
     if (ageSec < -5)
-      return tasksLiveFail(`任务真源时间对不上（generatedAt 在未来 ${-ageSec} 秒），任务件数读不到，不是没活干`);
+      return tasksLiveFail(`任务真源时间对不上（generatedAt 在未来 ${-ageSec} 秒），任务件数读不到，不是没活干`, isDemo);
     if (ageSec > TASKS_LIVE_STALE_SEC)
-      return tasksLiveFail(`任务真源数据已过期 ${ageSec} 秒没更新（超过 ${TASKS_LIVE_STALE_SEC} 秒），任务件数读不到，不是没活干`);
+      return tasksLiveFail(`任务真源数据已过期 ${ageSec} 秒没更新（超过 ${TASKS_LIVE_STALE_SEC} 秒），任务件数读不到，不是没活干`, isDemo);
     if (!Array.isArray(d.tasks))
-      return tasksLiveFail("数据形状不对（tasks 不是数组）");
+      return tasksLiveFail("数据形状不对（tasks 不是数组）", isDemo);
     if (d.state === "empty" && d.tasks.length > 0)
-      return tasksLiveFail("数据形状不对（state=empty 却带着任务条目）");
+      return tasksLiveFail("数据形状不对（state=empty 却带着任务条目）", isDemo);
     // 条件3：total 须整数且=条数（缺失/null/小数/字符串都算形状不对，
     // 不再只在 typeof=number 时比对）；ok 须 total>0、empty 须 total=0。
     if (!Number.isInteger(d.total) || d.total !== d.tasks.length)
-      return tasksLiveFail(`数据形状不对（total=${String(d.total)} 与任务条数 ${d.tasks.length} 对不上）`);
+      return tasksLiveFail(`数据形状不对（total=${String(d.total)} 与任务条数 ${d.tasks.length} 对不上）`, isDemo);
     if (d.state === "ok" && d.total === 0)
-      return tasksLiveFail("数据形状不对（state=ok 却 0 条任务）");
+      return tasksLiveFail("数据形状不对（state=ok 却 0 条任务）", isDemo);
     if (d.state === "empty" && d.total !== 0)
-      return tasksLiveFail("数据形状不对（state=empty 却 total 不是 0）");
+      return tasksLiveFail("数据形状不对（state=empty 却 total 不是 0）", isDemo);
     for (let i = 0; i < d.tasks.length; i++) {
       const t = d.tasks[i];
       if (!t || typeof t !== "object"
           || typeof t.id !== "string" || !t.id
           || typeof t.title !== "string"
           || typeof t.status !== "string" || !t.status)
-        return tasksLiveFail(`数据形状不对（第 ${i + 1} 件任务缺 id/title/status）`);
+        return tasksLiveFail(`数据形状不对（第 ${i + 1} 件任务缺 id/title/status）`, isDemo);
     }
-    return { wired: true, tasks: d.tasks.map(normalizeTasksLiveItem), generatedAt: d.generatedAt, reason: "" };
+    return { wired: true, tasks: d.tasks.map(normalizeTasksLiveItem), generatedAt: d.generatedAt, reason: "", demo: isDemo };
   } catch (e) {
     return tasksLiveFail(e instanceof Error ? e.message : "读取失败");
   }
@@ -523,12 +528,13 @@ export const api: ApiClient = {
         // tasksNote 明标；其余情况 tasks 保持空、保留明标并拼原因，
         // 不编数（加速前端12-B）。
         const tasksLive = await tasksLivePromise;
+        const isDemo = d.demo === true || tasksLive.demo === true;
         if (tasksLive.wired) {
           base.tasks = tasksLive.tasks;
-          base.dataStatus = { diag, ageSec };
+          base.dataStatus = { diag, ageSec, demo: isDemo };
         } else {
           base.tasks = [];
-          base.dataStatus = { diag, ageSec,
+          base.dataStatus = { diag, ageSec, demo: isDemo,
             tasksNote: `任务链还没接通新数据：任务页空着不等于没活干，人数和任务件数分开看（任务真源读不到：${tasksLive.reason}）` };
         }
         // 最后更新/存活以快照生成时刻为准: 不写回 heartbeat/updated 时
@@ -571,7 +577,11 @@ export const api: ApiClient = {
           history,
         };
       }
+      // demo 双源取或（刑部条件1）：快照形状不对也看两源标记，
+      // tasks-live 单独 demo:true 横幅也要亮，不拿任务数据冒充整页。
+      const tasksLiveBadShape = await tasksLivePromise;
       base.dataStatus = { diag: "数据形状不对: 快照版本不认, 不是没人在干", ageSec: null,
+        demo: (!!d && d.demo === true) || tasksLiveBadShape.demo === true,
         tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
@@ -584,8 +594,13 @@ export const api: ApiClient = {
       const diag = msg === "HTTP 404"
         ? `还没接上数据(${msg}): 开箱空状态, 不是坏了, 也不是没人在干; 仓库根跑 npm run doctor 看怎么接`
         : `数据服务没回应/报错(${msg}): 可能没起或坏了, 也不是没人在干; 仓库根跑 npm run doctor 查`;
+      // demo 双源取或（刑部条件1）：快照 fetch 失败没读到其标记，
+      // 仍 await tasks-live（自带 catch 与超时）透传其 demo，
+      // tasks-live 单独 demo:true 横幅也要亮。
+      const tasksLiveFetchFail = await tasksLivePromise;
       base.dataStatus = { diag,
-        ageSec: null, tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
+        ageSec: null, demo: tasksLiveFetchFail.demo === true,
+        tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
         diag: base.dataStatus.diag, decisions: state.decisions, history: [],
@@ -709,6 +724,28 @@ export const api: ApiClient = {
     const d = await fetchJson("./advisory-live.json");
     if (!d || d.schema !== "advisory-live/v1")
       throw new Error("数据形状不对（schema 不是 advisory-live/v1），供给还没发布到页面同源");
+    return { ...d, wired: true };
+  },
+  // 监督存活 display 接读（免费池11）：只读
+  // supervisor-liveness-live.json（supervisor-liveness-live/v1，
+  // supervisor_liveness_live.py 只读组装 + snapshot_loop 2h 双发）。
+  // 形状校验在 supervisorLivenessView；读不到/形状不对直接抛错走
+  // 横幅三态（读取失败明标未知），不回空对象冒充无卡死。
+  getSupervisorLiveness: async () => {
+    const d = await fetchJson("./supervisor-liveness-live.json");
+    if (!d || d.schema !== "supervisor-liveness-live/v1")
+      throw new Error("数据形状不对（schema 不是 supervisor-liveness-live/v1），供给还没发布到页面同源");
+    return { ...d, wired: true };
+  },
+  // 心跳投影接读（加速学习28）：只读 snapshot-loop-public.json
+  // （snapshot-loop-public/v1，heartbeat_projection.py 白名单脱敏
+  // 投影 + publish_web 同源双发）。形状校验在
+  // heartbeatSummaryView；读不到/形状不对直接抛错走横幅三态
+  // （读取失败明标未知），不回空对象冒充心跳正常。
+  getHeartbeatSummary: async () => {
+    const d = await fetchJson("./snapshot-loop-public.json");
+    if (!d || d.schema !== "snapshot-loop-public/v1")
+      throw new Error("数据形状不对（schema 不是 snapshot-loop-public/v1），供给还没发布到页面同源");
     return { ...d, wired: true };
   },
   getRoutes: () => Promise.resolve({

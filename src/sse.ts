@@ -1,7 +1,16 @@
 // SSE 实时推送客户端：替掉 20 秒轮询。
-// 后端 sse_server.py 发 AG-UI 词表事件 STATE_SNAPSHOT/STATE_DELTA/CUSTOM，
-// 浏览器 EventSource 自动重连并带 Last-Event-ID 续传。
-// 地址：同源 /events，或构建时 VITE_SSE_URL 指定（如 http://127.0.0.1:8765/events）。
+// 后端 sse_server.py 发 AG-UI 词表事件 STATE_SNAPSHOT/STATE_DELTA/CUSTOM。
+// 续传口径（手动）：onerror 时主动 close 并退避新建 EventSource，
+// 浏览器原生 Last-Event-ID 自动续传随之失效——故手动记录最后收到的
+// e.lastEventId（非空才更新，空 id 事件不覆盖），重连时以
+// ?lastEventId=<seq> 查询参数带回（服务端 sse_server.py 已支持该参数，
+// 也读 Last-Event-ID 头）；首连不带参数。
+// 鉴权边界（直连明标）：原生 EventSource 不能带自定义头，无法带
+// X-Console-Token；VITE_SSE_URL 若直连宿主 sse_server（如
+// http://127.0.0.1:8765/events）必恒 403 无限退避。直连仅限可信反代
+// 注入令牌（或同源反代转发 /events 时注入），令牌永不进前端代码/
+// 构建变量（VITE_* 会打进产物，严禁放令牌）。
+// 地址：同源 /events，或构建时 VITE_SSE_URL 指定（须为反代地址，见上）。
 // 连不上不报错刷屏：轮询兜底（60 秒）仍在，SSE 恢复后自动接管。
 export type SseStatus = "connecting" | "live" | "down";
 let status: SseStatus = "down";
@@ -17,6 +26,23 @@ function setStatus(s: SseStatus) {
   listeners.forEach((f) => f(s));
 }
 
+// 从基础 URL 重建连接 URL：先剥掉基础 URL 里已有的全部 lastEventId
+// 参数（防重连多次叠加、也防配置里残留旧值），有已记录 seq 才追加
+// 唯一一个。字符串拼接兼容相对/绝对 URL，不假设 URL 构造成功；
+// hash 段原样保留在 query 之后，其余 query 参数原样保留不重编码。
+function buildUrl(base: string, lastEventId: string): string {
+  const hashAt = base.indexOf("#");
+  const hash = hashAt >= 0 ? base.slice(hashAt) : "";
+  const pathAndQuery = hashAt >= 0 ? base.slice(0, hashAt) : base;
+  const queryAt = pathAndQuery.indexOf("?");
+  const path = queryAt >= 0 ? pathAndQuery.slice(0, queryAt) : pathAndQuery;
+  const kept = (queryAt >= 0 ? pathAndQuery.slice(queryAt + 1) : "")
+    .split("&")
+    .filter((pair) => pair !== "" && pair.split("=")[0] !== "lastEventId");
+  if (lastEventId) kept.push(`lastEventId=${encodeURIComponent(lastEventId)}`);
+  return path + (kept.length ? `?${kept.join("&")}` : "") + hash;
+}
+
 export function startSse(onEvent: (channel: string, type: string) => void) {
   if (typeof EventSource === "undefined") return () => {};
   const url =
@@ -25,13 +51,15 @@ export function startSse(onEvent: (channel: string, type: string) => void) {
   let es: EventSource | null = null;
   let closed = false;
   let retry = 0;
+  let lastEventId = "";
   const connect = () => {
     if (closed) return;
     setStatus("connecting");
-    es = new EventSource(url);
+    es = new EventSource(buildUrl(url, lastEventId));
     const handle = (type: string) => (e: MessageEvent) => {
       retry = 0;
       setStatus("live");
+      if (e.lastEventId) lastEventId = e.lastEventId;
       try {
         const msg = JSON.parse(e.data);
         onEvent(msg.channel || "", type);
