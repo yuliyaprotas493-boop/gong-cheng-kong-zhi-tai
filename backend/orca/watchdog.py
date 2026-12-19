@@ -76,12 +76,16 @@ COLLECTOR_PIDFILE = DATA / ".collector-watch.pid"
 SSE_PY = HERE / "sse_server.py"
 SSE_PIDFILE = DATA / ".sse.pid"
 SSE_LOG = HERE / "sse-server.log"
-SSE_HOST = os.environ.get("WATCHDOG_SSE_HOST", "127.0.0.1")
+# 只绑 127.0.0.1 口径唯一（刑部条件 6）：env 传 ::1/localhost
+# 也不采纳，防 watchdog 拉起 sse 时绕过 --host 收紧。
+SSE_HOST = "127.0.0.1"
 SSE_PORT = int(os.environ.get("WATCHDOG_SSE_PORT", "8765"))
 SSE_HEARTBEAT_SEC = float(os.environ.get("WATCHDOG_SSE_HEARTBEAT_SEC", "5"))
 SSE_SEQ_STUCK_SEC = float(os.environ.get("WATCHDOG_SSE_SEQ_STUCK_SEC", "120"))
 SSE_SCAN_STUCK_SEC = 10.0  # healthz lastScanAt 停滞超此 = 盯文件线程死 (poll 0.5s)
 SSE_WATCH_FILES = [SESSIONS, QUOTA, HERE / "health-live.json", CONTEXT]
+FRESHNESS_PROBE = HERE / "freshness_probe.py"
+BACKEND_DATA = WORK / "data"
 
 # 线 -> (文件, 触发秒): 2026-12-15 半衰期触发 (600->300, 300->150), 年龄锯齿减半
 FILE_LINES = {"quota": (QUOTA, 300), "orca": (ORCA, 150), "infra": (INFRA, 300), "cost": (COST, 300),
@@ -380,9 +384,24 @@ def sse_heartbeat_probe(pid, heartbeat_sec):
     result = {"heartbeatOk": None, "waitSec": None, "saw": None}
     try:
         with socket.create_connection((SSE_HOST, SSE_PORT), timeout=2) as s:
+            # /events 已加宿主私有令牌（刑部审 E2 条件 2）：watchdog
+            # 是唯一保留调用方，读宿主私有令牌文件带头；读不到就
+            # 不带头，探活失败会明标，不假装通。
+            _tok = ""
+            for _cand in (os.environ.get("CONSOLE_HOST_TOKEN_FILE"),
+                          str(HERE / ".sse-host-token"),
+                          str(HERE.parent / "data" / ".sse-host-token")):
+                try:
+                    if _cand:
+                        _tok = Path(_cand).read_text(encoding="utf-8").strip()
+                    if _tok:
+                        break
+                except OSError:
+                    continue
+            _auth = f"X-Console-Token: {_tok}\r\n" if _tok else ""
             s.sendall(f"GET /events?channels=health HTTP/1.1\r\n"
                       f"Host: {SSE_HOST}:{SSE_PORT}\r\n"
-                      "Accept: text/event-stream\r\nConnection: close\r\n\r\n".encode())
+                      f"Accept: text/event-stream\r\n{_auth}Connection: close\r\n\r\n".encode())
             buf, past_snapshot = b"", False
             while time.time() < deadline:
                 s.settimeout(max(0.1, deadline - time.time()))
@@ -581,8 +600,72 @@ def heal(line):
         return run([sys.executable, str(BACKUP_PY), "--once"], timeout=180)
     if line == "sse":
         return heal_sse()
+    if line == "freshness":
+        return heal_freshness()
     return False, 0, "unknown line"
 
+
+# --- freshness 线 (2026-12-18 送达修复): 真相链探针纳入巡检 ---
+# 每轮跑 freshness_probe (CONSOLE_DATA_DIR 钉 backend/data, 查的才是
+# 探针/仓库版/空间送达那条链, 不是本 watchdog 的数据目录)。
+# line ok = 无 alarm (warn 如 workers 心跳过期/quota 停更记录在
+# warnChecks 里可见, 不触发自愈/FATAL); alarm 时 heal 按点名线自愈:
+# collector 类 -> 重启常驻, quota/context -> 对应线; spaceDb alarm
+# 本地无 ingest 通道, 明标 err 走退避/FATAL 待我定, 不假装能修。
+_freshness_cache = {"at": 0.0, "result": None}
+
+def run_freshness(force=False):
+    now = time.time()
+    if not force and _freshness_cache["result"] is not None \
+            and now - _freshness_cache["at"] < 20:
+        return _freshness_cache["result"]
+    env = {**os.environ, "CONSOLE_DATA_DIR": str(BACKEND_DATA)}
+    try:
+        r = subprocess.run([sys.executable, str(FRESHNESS_PROBE)],
+                           capture_output=True, text=True, timeout=30, env=env)
+        result = json.loads(r.stdout)
+        result["exit"] = r.returncode
+    except Exception as e:
+        result = {"level": "alarm", "at": now_iso(), "exit": None,
+                  "checks": [{"name": "freshnessProbe", "level": "alarm",
+                              "detail": f"探针跑不起来: {e}"[:300]}]}
+    _freshness_cache.update(at=now, result=result)
+    return result
+
+def check_freshness():
+    result = run_freshness()
+    checks = result.get("checks") or []
+    alarms = [c["name"] for c in checks if c.get("level") == "alarm"]
+    warns = [c["name"] for c in checks if c.get("level") == "warn"]
+    return {"ok": not alarms, "level": result.get("level"),
+            "probeExit": result.get("exit"),
+            "alarmChecks": alarms, "warnChecks": warns,
+            "heartbeatAt": result.get("at"),
+            "heartbeatAgeSec": 0.0, "fileAgeSec": 0.0, "limitSec": 120}
+
+def heal_freshness():
+    t0 = time.time()
+    result = run_freshness(force=True)
+    bad = {c["name"] for c in result.get("checks") or []
+           if c.get("level") in ("alarm", "warn")}
+    actions = []
+    if bad & {"sessions", "feed", "mirror", "snapshot", "published",
+              "snapshotLoop", "singleWriter", "sessionsFormat",
+              "runningConsistency"}:
+        actions.append(("collector", heal("collector")))
+    if "quota" in bad:
+        actions.append(("quota", heal("quota")))
+    if "context" in bad:
+        actions.append(("context", heal("context")))
+    after = run_freshness(force=True)
+    alarms = [c for c in after.get("checks") or [] if c.get("level") == "alarm"]
+    sec = round(time.time() - t0, 2)
+    if not alarms:
+        return True, sec, ""
+    err = "; ".join(f"{c['name']}: {c.get('detail', '')}" for c in alarms)[:600]
+    if any(c["name"].startswith("spaceDb") for c in alarms):
+        err += " (spaceDb 送达本地无 ingest 通道, 靠 cron spawn/父级送达)"
+    return False, sec, err
 
 def mtime_iso(p):
     try:
@@ -639,6 +722,7 @@ def check():
                      "heartbeatAt": mtime_iso(BACKUP_STATUS),
                      "heartbeatAgeSec": snap_age}
     out["sse"] = check_sse()
+    out["freshness"] = check_freshness()
     return out
 
 

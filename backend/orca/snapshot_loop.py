@@ -6,10 +6,22 @@
 快照就停在旧时刻, 页面看到的「在干人数」随数据过期衰减归零。
 
 本循环每 interval 秒做一轮:
+  0. context_guard.py --read-only   先刷 backend/data/context-live.json 真水位
+     (2026-12-18 水位急修: 此前水位只靠手动 refresh, 快照每 30s 重产却
+     一直打包旧水位; 只读模式不执行压缩处置, 处置仍归 refresh --once。
+     本步失败不连坐快照发布, 但 contextError/年龄进心跳明标, 页面按
+     generatedAt 显示过期。SNAPSHOT_CONTEXT_REFRESH=0 可关。)
   1. console-core snapshot <data>   重产 backend/data/console-snapshot.json
   2. publish_web.py --files console-snapshot.json  只发布快照到 public/ (其余文件归 refresh)
+  2b. publish_web.py --files health-live.json  每轮把 watchdog health 一次调用
+     同源双发到 public 与已存在的 dist (唯一写者 publish_web, 源见其头注;
+     刑部审第二阶段收口条件1: dist 里 build 带入的只是构建时快照, 服务 dist
+     时若不持续双发, at 停住横幅 5 分钟后转过期)。健康步失败不连坐快照,
+     healthError/healthAgeSec/healthOuts (逐目录 at/年龄) 进心跳明标, 页面
+     横幅按 at 年龄校验过期转 unknown, 不拿旧 health 冒充现状。
   3. 校验 public/console-snapshot.json 与 data 版逐字节一致且 generatedAt 新鲜
-  4. 写心跳 backend/data/snapshot-loop-live.json (lastOk/lastError/cycles/pid)
+  4. 写心跳 backend/data/snapshot-loop-live.json (lastOk/lastError/cycles/pid
+     + contextGeneratedAt/contextAgeSec/contextError)
 
 红线:
   - 单实例 (flock 贯穿 watch 生命周期 + pidfile), 已在跑不重复起;
@@ -26,6 +38,9 @@
   python3 snapshot_loop.py --status          # 心跳+进程+快照年龄
   python3 snapshot_loop.py --selftest        # 隔离自测 (假 core/publish, 不动真数据)
 环境变量: CONSOLE_DATA_DIR / CONSOLE_CORE_BIN / PUBLISH_WEB_PY / SNAPSHOT_PUBLISH_OUT
+         / SNAPSHOT_HEALTH_EXTRA_OUTS (冒号分隔的 health 额外同源根; 未设时
+           PUBLISH_OUT 为仓内 public 且 dist 存在则自动双发 dist, 设空串关)
+         / CONTEXT_GUARD_PY / SNAPSHOT_CONTEXT_REFRESH
 """
 import argparse, fcntl, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
@@ -40,6 +55,28 @@ DATA = _env_path("CONSOLE_DATA_DIR", BACKEND / "data")
 CORE_BIN = _env_path("CONSOLE_CORE_BIN", BACKEND / "core-rust/target/release/console-core")
 PUBLISH_WEB = _env_path("PUBLISH_WEB_PY", BACKEND / "hud/publish_web.py")
 PUBLISH_OUT = _env_path("SNAPSHOT_PUBLISH_OUT", REPO / "public")
+# health 额外同源根: None=自动 (public+已存在的 dist), 列表=显式 (可空)
+_health_extra_env = os.environ.get("SNAPSHOT_HEALTH_EXTRA_OUTS")
+HEALTH_EXTRA_OUTS = (None if _health_extra_env is None else
+                     [Path(x).expanduser().resolve()
+                      for x in _health_extra_env.split(":") if x.strip()])
+
+
+def health_outs():
+    """本轮 health 同源根清单: 主发布目录 + 额外目录 (去重)。
+    自动档每轮现查 dist 是否存在: build 后 dist 出现即开始双发,
+    不必重启循环; dist 不存在不凭空造目录冒充部署。"""
+    outs = [PUBLISH_OUT]
+    extra = HEALTH_EXTRA_OUTS
+    if extra is None:
+        extra = [REPO / "dist"] if (PUBLISH_OUT == REPO / "public"
+                                    and (REPO / "dist").is_dir()) else []
+    for o in extra:
+        if o not in outs:
+            outs.append(o)
+    return outs
+CONTEXT_GUARD = _env_path("CONTEXT_GUARD_PY", HERE / "context_guard.py")
+CONTEXT_REFRESH = os.environ.get("SNAPSHOT_CONTEXT_REFRESH", "1") != "0"
 SNAPSHOT = DATA / "console-snapshot.json"
 PUBLISHED = PUBLISH_OUT / "console-snapshot.json"
 HEARTBEAT = DATA / "snapshot-loop-live.json"
@@ -89,10 +126,11 @@ def age_sec(iso):
 
 
 _current = {"proc": None}
-def run(cmd, timeout):
+def run(cmd, timeout, env=None):
     t0 = time.time()
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env)
         _current["proc"] = proc
         try:
             out, err = proc.communicate(timeout=timeout)
@@ -113,6 +151,69 @@ def cycle(state):
     """一轮重产+发布+校验。state 跨轮累计 cycles/failures, 返回本轮结果。"""
     state["cycles"] += 1
     result = {"cycle": state["cycles"], "at": now_iso(), "ok": False}
+    # 0) 水位先刷再打包: context_guard 只读重算 context-live.json
+    # (读 collector 镜像的 sessions-live, 逐家真上下文)。失败不连坐
+    # 快照发布 (干活人数仍要新), 但明标 contextError + 年龄进心跳,
+    # 页面水位行按 generatedAt 显示过期, 不拿旧水位冒充实时。
+    context_live = DATA / "context-live.json"
+    if not CONTEXT_REFRESH:
+        result["contextStep"] = {"ok": False, "skipped": True,
+                                 "err": "SNAPSHOT_CONTEXT_REFRESH=0 已关水位刷新"}
+        result["contextError"] = result["contextStep"]["err"]
+    elif not CONTEXT_GUARD.exists():
+        result["contextStep"] = {"ok": False, "err": f"context_guard.py 不在: {CONTEXT_GUARD}"}
+        result["contextError"] = result["contextStep"]["err"]
+    else:
+        ctx_env = {**os.environ, "CONSOLE_DATA_DIR": str(DATA)}
+        ctx = run([sys.executable, str(CONTEXT_GUARD), "--read-only"],
+                  timeout=60, env=ctx_env)
+        result["contextStep"] = ctx
+        if not ctx["ok"]:
+            result["contextError"] = "水位刷新失败, 本轮打包的是旧水位: " + (ctx["err"] or f"rc={ctx['rc']}")
+    ctx_gen = snapshot_generated_at(context_live) if context_live.exists() else None
+    result["contextGeneratedAt"] = ctx_gen
+    result["contextAgeSec"] = age_sec(ctx_gen)
+    if ctx_gen is None and "contextError" not in result:
+        result["contextError"] = "context-live.json 不存在或无 generatedAt, 水位读不到"
+    # 2b) health-live 同源双发 (与快照独立, 失败明标不连坐):
+    # 一次 publish_web 调用同时写 public 与 dist, 同一份字节唯一写者
+    h_outs = health_outs()
+    if not PUBLISH_WEB.exists():
+        result["healthStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+        result["healthError"] = result["healthStep"]["err"]
+    else:
+        h_env = {**os.environ, "CONSOLE_DATA_DIR": str(DATA)}
+        h_cmd = [sys.executable, str(PUBLISH_WEB)]
+        for o in h_outs:
+            h_cmd += ["--out", str(o)]
+        h_cmd += ["--files", "health-live.json"]
+        hstep = run(h_cmd, timeout=60, env=h_env)
+        result["healthStep"] = hstep
+        if not hstep["ok"]:
+            result["healthError"] = "health-live 发布失败: " + (hstep["err"] or f"rc={hstep['rc']}")
+    health_rows = []
+    for o in h_outs:
+        at = None
+        try:
+            at = json.loads((o / "health-live.json").read_text(
+                encoding="utf-8")).get("at")
+        except Exception:
+            pass
+        health_rows.append({"out": str(o), "at": at, "ageSec": age_sec(at)})
+    result["healthOuts"] = health_rows
+    health_at = health_rows[0]["at"] if health_rows else None
+    result["healthAt"] = health_at
+    result["healthAgeSec"] = age_sec(health_at)
+    if "healthError" not in result:
+        bad = [r for r in health_rows if r["at"] is None]
+        if bad:
+            result["healthError"] = ("同源 health-live.json 不存在或无 at: "
+                                     + ", ".join(r["out"] for r in bad)
+                                     + ", 横幅将明标未接通/未知")
+        elif len({r["at"] for r in health_rows}) > 1:
+            result["healthError"] = ("health 同源双发 at 不一致: "
+                                     + "; ".join(f"{r['out']} at={r['at']}"
+                                                 for r in health_rows))
     prev_gen = snapshot_generated_at(SNAPSHOT) if SNAPSHOT.exists() else None
     if not CORE_BIN.exists():
         result["error"] = f"console-core 未构建: {CORE_BIN} (backend/core-rust 里 cargo build --release)"
@@ -159,6 +260,13 @@ def cycle(state):
         "lastGeneratedAt": state.get("lastGeneratedAt"),
         "lastError": state.get("lastError"), "lastErrorAt": state.get("lastErrorAt"),
         "stale": not result["ok"],
+        "healthAt": result.get("healthAt"),
+        "healthAgeSec": result.get("healthAgeSec"),
+        "healthOuts": result.get("healthOuts"),
+        "healthError": result.get("healthError"),
+        "contextGeneratedAt": result.get("contextGeneratedAt"),
+        "contextAgeSec": result.get("contextAgeSec"),
+        "contextError": result.get("contextError"),
         "snapshot": str(SNAPSHOT), "published": str(PUBLISHED),
     })
     return result
@@ -252,7 +360,17 @@ def status():
     hb_age = age_sec((hb or {}).get("lastCycleAt"))
     interval = (hb or {}).get("intervalSec", DEFAULT_INTERVAL)
     stale = bool(not pid or hb_age is None or hb_age > 2 * interval or (hb or {}).get("stale"))
+    h_rows = []
+    for o in health_outs():
+        at = None
+        try:
+            at = json.loads((o / "health-live.json").read_text(
+                encoding="utf-8")).get("at")
+        except Exception:
+            pass
+        h_rows.append({"out": str(o), "at": at, "ageSec": age_sec(at)})
     return {"daemonPid": pid, "heartbeat": hb, "heartbeatAgeSec": hb_age, "stale": stale,
+            "healthOuts": h_rows,
             "publishedGeneratedAt": gen, "publishedAgeSec": age_sec(gen),
             "publishedMatchesData": bool(PUBLISHED.exists() and SNAPSHOT.exists()
                                          and sha256(PUBLISHED) == sha256(SNAPSHOT))}
@@ -291,15 +409,17 @@ def watch(interval):
 
 def selftest():
     """隔离自测: 假 core 写新快照/失败两种, 假 publish 拷贝, 全在临时目录。"""
-    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE
+    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS
     checks = []
     def check(name, cond):
         checks.append({"name": name, "ok": bool(cond)})
-    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE)
+    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS)
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         DATA, PUBLISH_OUT = td / "data", td / "public"
-        DATA.mkdir(); PUBLISH_OUT.mkdir()
+        dist_out = td / "dist"
+        DATA.mkdir(); PUBLISH_OUT.mkdir(); dist_out.mkdir()
+        HEALTH_EXTRA_OUTS = [dist_out]
         SNAPSHOT, PUBLISHED = DATA / "console-snapshot.json", PUBLISH_OUT / "console-snapshot.json"
         HEARTBEAT = DATA / "snapshot-loop-live.json"
         LOCKFILE, PIDFILE = DATA / ".snapshot-loop.lock", DATA / ".snapshot-loop.pid"
@@ -310,15 +430,55 @@ def selftest():
                              "{'generatedAt':datetime.now(timezone.utc).isoformat(),'working':{'activeWorking':3}}))\n")
         fake_core.chmod(0o755)
         fake_pub = td / "fake-publish.py"
+        (DATA / "health-live.json").write_text(json.dumps({
+            "schema": "console-health/v1",
+            "at": datetime.now(timezone.utc).isoformat(),
+            "baseOk": True, "goalAutorun": {"blocked": True}}))
         fake_pub.write_text("import shutil,sys,pathlib\n"
-                            "if '--files' not in sys.argv: sys.exit(1)  # 模拟默认6份缺文件连坐\n"
-                            "out=pathlib.Path(sys.argv[sys.argv.index('--out')+1])\n"
-                            f"shutil.copy({str(DATA)!r}+'/console-snapshot.json', out/'console-snapshot.json')\n")
+                            "if '--files' not in sys.argv: sys.exit(1)  # 模拟默认多份缺文件连坐\n"
+                            "outs=[pathlib.Path(sys.argv[i+1]) for i,a in enumerate(sys.argv) if a=='--out']\n"
+                            "name=sys.argv[sys.argv.index('--files')+1]\n"
+                            f"[shutil.copy({str(DATA)!r}+'/'+name, o/name) for o in outs]\n")
         CORE_BIN, PUBLISH_WEB = fake_core, fake_pub
+        # 假水位刷新: 按 CONSOLE_DATA_DIR 写 context-live.json
+        fake_guard = td / "fake-context-guard.py"
+        fake_guard.write_text("import json,os,sys\n"
+                              "from datetime import datetime,timezone\n"
+                              "from pathlib import Path\n"
+                              "assert '--read-only' in sys.argv\n"
+                              "Path(os.environ['CONSOLE_DATA_DIR'],'context-live.json').write_text(json.dumps("
+                              "{'generatedAt':datetime.now(timezone.utc).isoformat(),'sessions':[{'agent':'opencode','contextTokens':1}]}))\n")
+        CONTEXT_GUARD, CONTEXT_REFRESH = fake_guard, True
         state = {"cycles": 0, "failures": 0, "intervalSec": 30}
         r1 = cycle(state)
         check("正常轮 ok 且发布字节一致(缺其它文件不连坐)", r1["ok"] and sha256(PUBLISHED) == sha256(SNAPSHOT))
+        check("水位步先刷且年龄进心跳", r1["contextStep"]["ok"] and r1["contextGeneratedAt"]
+              and r1["contextAgeSec"] is not None and r1["contextAgeSec"] < 60
+              and json.loads(HEARTBEAT.read_text())["contextGeneratedAt"] == r1["contextGeneratedAt"]
+              and not r1.get("contextError"))
         check("心跳 lastOk 落盘", json.loads(HEARTBEAT.read_text())["lastOkAt"] is not None)
+        check("health每轮发布同源且年龄进心跳",
+              r1["healthStep"]["ok"] and (PUBLISH_OUT / "health-live.json").exists()
+              and r1["healthAgeSec"] is not None and r1["healthAgeSec"] < 60
+              and json.loads(HEARTBEAT.read_text())["healthAt"] == r1["healthAt"]
+              and not r1.get("healthError"))
+        check("health每轮同源双发dist且心跳逐目录明标",
+              (dist_out / "health-live.json").read_bytes()
+              == (PUBLISH_OUT / "health-live.json").read_bytes()
+              and [r["out"] for r in r1["healthOuts"]]
+                  == [str(PUBLISH_OUT), str(dist_out)]
+              and len({r["at"] for r in r1["healthOuts"]}) == 1
+              and json.loads(HEARTBEAT.read_text())["healthOuts"]
+                  == r1["healthOuts"])
+        # 水位步失败: 快照照常发布, contextError 明标不连坐
+        bad_guard = td / "bad-context-guard.py"
+        bad_guard.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n")
+        CONTEXT_GUARD = bad_guard
+        r1b = cycle(state)
+        check("水位失败不连坐且明标", r1b["ok"] and not r1b["contextStep"]["ok"]
+              and "水位刷新失败" in (r1b.get("contextError") or "")
+              and json.loads(HEARTBEAT.read_text())["contextError"])
+        CONTEXT_GUARD = fake_guard
         # core 失败: 不发布, 旧 published 不被冒充新轮, 心跳 stale
         before = sha256(PUBLISHED)
         bad_core = td / "bad-core"
@@ -363,7 +523,7 @@ def selftest():
         # flock 单实例: 已持锁时第二把拿不到
         check("flock 首把拿到", acquire_lock())
         check("flock 第二把被拒(重复 watch 不双写)", not acquire_lock())
-    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE = saved
+    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS = saved
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
     return 0 if ok else 1

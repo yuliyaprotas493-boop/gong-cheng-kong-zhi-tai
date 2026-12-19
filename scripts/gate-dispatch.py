@@ -36,6 +36,30 @@
      CONSOLE_AGENT_ROSTER 覆写）时，每个施工席位必须已登记且 kind=external，
      Muse 原生子代理（kind=native）承担施工直接拦；名册没接通时只按内置
      禁区拦并在输出明标「外部登记核验未接通」，不静默当通过。
+  8. 每路登记行齐全（2026-12-19 干活零人急修，刑部条件2/5 返工）——
+     干活显示只认 workers-live.json 登记心跳，登记靠派活方记性已实证
+     失效（2026-12-18 22:55 后派的活无人登记，工程台在干人数归零）。
+     任务书必须在「编成/登记」节内为每条施工路**与每名审查人**写明
+     登记命令 `workers.py register|run ... --id 真id`（外部 CLI 用
+     run 包装、已有进程用 register --watch-pid、无进程句柄用 register）；
+     id 必须是真 id：占位形态（<路1id> 等尖括号/占位词、AGENTS/README
+     模板字面真路id/placeholder/example/sample）与非法字符
+     直接拦截不计数，正文其他节提及登记命令不计数；多行续行（行尾
+     反斜杠或 -- 参数续行）与引号包 id 正常计数不误拦。路 id 互不
+     重复；缺行/少行/重 id/占位 id 拦截，不得开跑后补登记。
+  9. 常驻指令注入齐全（2026-12-19 礼部施工）—— 任务书声明的每名施工与
+     审查席位必须在「## 常驻指令注入（程序生成，勿手改）」节有对应注入块
+     （scripts/seat-instruction.py 生成：INSTRUCTION.md+BOT.md+MEMORY.md
+     全文带 seat slug/来源/sha256 指纹/注入日期）。缺块、指纹与注入内容
+     不一致（手改）、指纹与当前席位文件不一致（过期，须重跑注入）、
+     注入块只有占位/固定节不全、席位中文名映射不到 slug、席位文件缺失，
+     一律拦截并点名。返工绑核（刑部条件1/2）：一块只满足一名声明
+     （双席泛称与具名并存须注两席，已核计数按 distinct slug）；注入块
+     必须在固定节内（节外/标题微改/多节不计数并拦截）；来源须精确等于
+     <seats-dir名>/<slug>/INSTRUCTION.md; …BOT.md; …MEMORY.md 三段；
+     注入日期须为真实 YYYY-MM-DD、块头与字段一致且不得为未来日期。
+     席位文件目录 --seats-dir（默认仓库 bots/，环境变量
+     CONSOLE_SEATS_DIR 可覆；本机档案传 ~/workspace/bots）。
 
 违规自动记账（2026-12-18）：任一拦截发生时，默认往回执目录
 （$CONSOLE_DATA_DIR/receipts，默认 backend/data/receipts）落一份
@@ -45,7 +69,8 @@ gate_violation 回执 JSON，由 backend/collector/score_ledger.py 自动记分
 
 退出码：0 放行 / 1 拦截 / 2 用法或解析错误。
 用法：scripts/gate-dispatch.py <任务书.md> [--max-age-days N] [--today YYYY-MM-DD]
-      [--roster 名册.json] [--record-dir DIR] [--no-record] [--selftest]
+      [--roster 名册.json] [--seats-dir DIR] [--record-dir DIR] [--no-record]
+      [--selftest]
 """
 import argparse
 import json
@@ -56,6 +81,13 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from seat_payload import (  # noqa: E402  载荷口径唯一实现，与注入程序共用
+    FIXED_SECTIONS, build_payload, expected_source, fingerprint,
+    instruction_problems, memory_is_placeholder, normalize,
+    parse_date_strict, today_local)
+from seat_payload import SECTION_TITLE as INJECT_SECTION  # noqa: E402
 
 FOUR = ["目标", "原文输入", "边界禁区", "验收回执"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>|<!--[\s\S]*?-->")
@@ -68,11 +100,304 @@ ROUTE_RE = re.compile(r"^\s*(?:[-*]\s*)?施工路\s*(\d+)\s*[:：]\s*(.+?)\s*$",
 FIELD_RE = re.compile(r"(工作区|分支|产出)\s*[:：]\s*(.+?)(?=\s+(?:工作区|分支|产出)\s*[:：]|$)")
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 
+# ---- 检查 9：常驻指令注入（载荷口径见 scripts/seat_payload.py）----
+ALL_SLUGS = ["muse", "taizi", "zhongshu-1", "zhongshu-2", "menxia", "shangshu",
+             "libu-li", "hubu", "libu-li2", "bingbu-1", "bingbu-2", "xingbu",
+             "gongbu-1", "gongbu-2"]
+# 席位中文名 -> slug 候选。双席部门写泛称（工部/兵部/中书）时任一席注入块
+# 满足；写明一席/二席或档案名时必须对应该席。映射不到一律拦截不放行。
+SEAT_NAME_TO_SLUGS = {
+    "Muse": ["muse"], "muse": ["muse"], "太子": ["taizi"],
+    "星辰": ["zhongshu-1"], "中书一席": ["zhongshu-1"], "中书省一席": ["zhongshu-1"],
+    "大地": ["zhongshu-2"], "中书二席": ["zhongshu-2"], "中书省二席": ["zhongshu-2"],
+    "中书": ["zhongshu-1", "zhongshu-2"], "中书省": ["zhongshu-1", "zhongshu-2"],
+    "门下": ["menxia"], "门下省": ["menxia"], "Opus": ["menxia"],
+    "尚书": ["shangshu"], "尚书省": ["shangshu"],
+    "吏部": ["libu-li"], "礼部": ["libu-li2"], "户部": ["hubu"],
+    "反重力": ["bingbu-1"], "兵部一席": ["bingbu-1"],
+    "深求": ["bingbu-2"], "兵部二席": ["bingbu-2"],
+    "兵部": ["bingbu-1", "bingbu-2"],
+    "刑部": ["xingbu"], "Kimi": ["xingbu"],
+    "审美把关": ["gongbu-1"], "工部一席": ["gongbu-1"],
+    "Sonnet": ["gongbu-2"], "工部二席": ["gongbu-2"],
+    "工部": ["gongbu-1", "gongbu-2"],
+}
+
+
+_fingerprint = fingerprint
+_normalize = normalize
+_memory_is_placeholder = memory_is_placeholder
+
+
+def _instruction_problems(slug, text):
+    return instruction_problems(slug, text, where="注入指令")
+
+
+def parse_injection_blocks(text):
+    """全部注入块 -> [{seat, sha256, date, meta, payload, pos}]（含节外块）。"""
+    blocks = []
+    pat = re.compile(
+        r"<!-- seat-instruction:begin seat=(\S+) sha256=([0-9a-f]{64}) "
+        r"date=(\S+) -->\n(.*?)<!-- seat-instruction:end seat=\1 -->", re.S)
+    for m in pat.finditer(text):
+        body = m.group(4)
+        meta = dict(re.findall(r"^- (seat|来源|sha256|注入日期|记忆状态|截断)"
+                               r"\s*[:：]\s*(.+)$", body, re.M))
+        fence = re.search(r"```markdown\n(.*?)\n```", body, re.S)
+        blocks.append({"seat": m.group(1), "sha256": m.group(2),
+                       "date": m.group(3), "meta": meta, "pos": m.start(),
+                       "payload": (fence.group(1) + "\n") if fence else ""})
+    return blocks
+
+
+def _fence_intervals_and_headings(text):
+    """围栏感知扫描：返回 (围栏内区间列表, [(行首偏移, 行尾偏移, 标题)])。
+
+    标题只认围栏外的 ## 行（注入载荷在围栏内含 ## 节名，不算标题）；
+    围栏内区间用于判注入块 begin 标记是否被引用在代码围栏里冒充。
+    """
+    intervals, headings = [], []
+    in_fence, fence_start, pos = False, None, 0
+    for ln in text.splitlines(keepends=True):
+        stripped = ln.strip()
+        if stripped.startswith("```"):
+            if in_fence:
+                intervals.append((fence_start, pos))
+                in_fence = False
+            else:
+                in_fence, fence_start = True, pos + len(ln)
+        elif not in_fence:
+            m = re.match(r"^##\s+(.+?)\s*$", ln.rstrip("\n"))
+            if m:
+                headings.append((pos, pos + len(ln), m.group(1).strip()))
+        pos += len(ln)
+    if in_fence:  # 未闭合围栏：其后全算围栏内
+        intervals.append((fence_start, len(text)))
+    return intervals, headings
+
+
+def injection_section_spans(text):
+    """固定注入节的正文区间 [(start, end)]；标题须逐字精确匹配。"""
+    _, headings = _fence_intervals_and_headings(text)
+    spans = []
+    for i, (hstart, hend, title) in enumerate(headings):
+        if title != INJECT_SECTION:
+            continue
+        end = headings[i + 1][0] if i + 1 < len(headings) else len(text)
+        spans.append((hend, end))
+    return spans
+
+
+def strip_injection_section(text):
+    """去掉全部固定注入节再做其余检查，防载荷标题/名单行污染解析。"""
+    spans = injection_section_spans(text)
+    if not spans:
+        return text
+    _, headings = _fence_intervals_and_headings(text)
+    cuts = []
+    for (start, end) in spans:
+        hstart = max(h[0] for h in headings if h[1] == start)
+        cuts.append((hstart, end))
+    out, prev = [], 0
+    for a, b in sorted(cuts):
+        out.append(text[prev:a])
+        prev = b
+    out.append(text[prev:])
+    return "".join(out)
+
+
+def check_injection(text, roster, seats_dir, errors, warns, today=None):
+    """检查 9：每名施工与审查席位须有常驻指令注入块且指纹双向一致。
+
+    绑核口径（刑部返工条件1/2）：一块只满足一名声明（泛称与具名并存
+    须注两席、别名同席双声明合并为一名），已核计数按 distinct slug；
+    块必须在固定注入节内且 begin 标记不在代码围栏内，节外/标题微改/
+    多节一律拦截不计数；来源三段精确等值；注入日期真实、块头与字段
+    一致、不得为未来。
+    """
+    today = today or today_local()
+    declared = []
+    for role in ("施工", "审查"):
+        for name in roster[role]:
+            if name not in declared:
+                declared.append(name)
+    spans = injection_section_spans(text)
+    if len(spans) > 1:
+        errors.append(f"常驻指令注入节出现 {len(spans)} 节：只许一节"
+                      f"「## {INJECT_SECTION}」，重跑 seat-instruction.py 幂等替换")
+    intervals, _ = _fence_intervals_and_headings(text)
+    blocks = parse_injection_blocks(text)
+    by_slug, bad_blocks = {}, set()
+    for b in blocks:
+        in_section = any(a <= b["pos"] < z for a, z in spans)
+        in_fence = any(a <= b["pos"] < z for a, z in intervals)
+        if not in_section or in_fence:
+            errors.append(
+                f"席位 {b['seat']} 注入块不在固定节「## {INJECT_SECTION}」内"
+                f"{'（begin 标记在代码围栏内）' if in_fence else ''}："
+                "节外块不计数，标题改名/附录/引用冒充一律拦截，"
+                "重跑 seat-instruction.py 生成")
+            continue
+        if b["seat"] in by_slug:
+            errors.append(f"常驻指令注入块重复：席位 {b['seat']} 有多块，"
+                          "重跑 seat-instruction.py 幂等替换")
+            bad_blocks.add(b["seat"])
+        by_slug[b["seat"]] = b
+        meta = b["meta"]
+        for field in ("seat", "来源", "sha256", "注入日期", "记忆状态", "截断"):
+            if field not in meta:
+                errors.append(f"席位 {b['seat']} 注入块缺机器字段：{field}"
+                              "（勿手改注入节，重跑 seat-instruction.py）")
+                bad_blocks.add(b["seat"])
+        if meta.get("seat") not in (None, b["seat"]):
+            errors.append(f"席位 {b['seat']} 注入块 seat 字段对不上：{meta.get('seat')}")
+            bad_blocks.add(b["seat"])
+        if meta.get("sha256") not in (None, b["sha256"]):
+            errors.append(f"席位 {b['seat']} 注入块 sha256 字段与块头不一致（手改）")
+            bad_blocks.add(b["seat"])
+        if f"### 席位注入：{b['seat']}" not in text[b["pos"]:b["pos"] + 400]:
+            errors.append(f"席位 {b['seat']} 注入块缺「### 席位注入：{b['seat']}」标题行（手改）")
+            bad_blocks.add(b["seat"])
+        # 来源三段精确等值（evil/<slug>/…、缺段、多段全拦）
+        want_src = expected_source(seats_dir, b["seat"])
+        if meta.get("来源") is not None and meta["来源"].strip() != want_src:
+            errors.append(f"席位 {b['seat']} 注入来源对不上：{meta['来源']}，"
+                          f"应为 {want_src}（勿手改，重跑 seat-instruction.py）")
+            bad_blocks.add(b["seat"])
+        # 日期：真实 YYYY-MM-DD、块头与字段一致、不得为未来
+        head_date = parse_date_strict(b["date"] or "")
+        meta_date = parse_date_strict((meta.get("注入日期") or "").strip())
+        if head_date is None:
+            errors.append(f"席位 {b['seat']} 注入日期不是真实 YYYY-MM-DD：{b['date']!r}")
+            bad_blocks.add(b["seat"])
+        if "注入日期" in meta and meta_date is None:
+            errors.append(f"席位 {b['seat']} 注入日期字段不是真实 YYYY-MM-DD："
+                          f"{meta.get('注入日期')!r}")
+            bad_blocks.add(b["seat"])
+        if head_date and meta_date and head_date != meta_date:
+            errors.append(f"席位 {b['seat']} 注入日期块头与字段不一致："
+                          f"{b['date']} ≠ {meta.get('注入日期')}（手改）")
+            bad_blocks.add(b["seat"])
+        for d in {head_date, meta_date} - {None}:
+            if d > today:
+                errors.append(f"席位 {b['seat']} 注入日期在未来：{d}（今天 {today}），"
+                              "未来日期不算已注入，重跑 seat-instruction.py")
+                bad_blocks.add(b["seat"])
+        if not b["payload"]:
+            errors.append(f"席位 {b['seat']} 注入块没有载荷（只有占位/空块）")
+            bad_blocks.add(b["seat"])
+            continue
+        if _fingerprint(b["payload"]) != b["sha256"]:
+            bad_blocks.add(b["seat"])
+            errors.append(f"席位 {b['seat']} 注入指纹失效：注入内容与 sha256 "
+                          "不一致（手改或损坏），重跑 seat-instruction.py")
+        if not b["payload"].startswith(f"seat: {b['seat']}\n"):
+            errors.append(f"席位 {b['seat']} 注入载荷 seat 行对不上 slug")
+            bad_blocks.add(b["seat"])
+        m = re.search(r"--- INSTRUCTION\.md ---\n(.*?)\n--- BOT\.md ---",
+                      b["payload"], re.S)
+        if not m:
+            errors.append(f"席位 {b['seat']} 注入载荷缺 INSTRUCTION.md 段")
+            bad_blocks.add(b["seat"])
+        else:
+            probs = _instruction_problems(b["seat"], m.group(1))
+            if probs:
+                bad_blocks.add(b["seat"])
+            errors.extend(probs)
+        mem = b["payload"].split("--- MEMORY.md ---\n", 1)[-1]
+        mem_core = mem.replace(
+            "[记忆状态明标] 本席专业记忆未回填（占位），不得当作已有专业积累。", "")
+        if _memory_is_placeholder(mem_core) and "[记忆状态明标]" not in mem:
+            errors.append(f"席位 {b['seat']} 专业记忆是占位但注入块未明标未回填")
+            bad_blocks.add(b["seat"])
+        # 记忆状态/截断字段须与载荷内明标一致，手改字段冒充已回填拦截
+        want_mem = "未回填（占位）" if "[记忆状态明标]" in mem else "已回填"
+        if meta.get("记忆状态") not in (None, want_mem):
+            errors.append(f"席位 {b['seat']} 记忆状态字段与载荷不一致："
+                          f"{meta.get('记忆状态')} ≠ {want_mem}（手改）")
+            bad_blocks.add(b["seat"])
+        trunc_marked = "[截断明标]" in b["payload"]
+        if meta.get("截断") is not None and (meta["截断"].strip() == "无") == trunc_marked:
+            errors.append(f"席位 {b['seat']} 截断字段与载荷不一致："
+                          f"{meta.get('截断')}（手改）")
+            bad_blocks.add(b["seat"])
+    # 一块只满足一名声明：声明名 -> 候选 slug 二分匹配（泛称自动让位具名，
+    # 声明顺序不影响结果；同席别名双声明只能满足一名，须合并声明）。
+    cands_map = {}
+    for name in declared:
+        cands = SEAT_NAME_TO_SLUGS.get(name) or ([name] if name in ALL_SLUGS else None)
+        if cands is None:
+            errors.append(f"席位「{name}」映射不到 slug：常驻指令注入无法核验，"
+                          "改用 14 席正式席位名或 slug 声明，不放行")
+        else:
+            cands_map[name] = cands
+    slug_owner = {}
+
+    def try_assign(name, seen):
+        for c in cands_map[name]:
+            if c not in by_slug or c in seen:
+                continue
+            seen.add(c)
+            if c not in slug_owner or try_assign(slug_owner[c], seen):
+                slug_owner[c] = name
+                return True
+        return False
+
+    for name in declared:
+        if name in cands_map:
+            try_assign(name, set())
+    matched = {name: slug for slug, name in slug_owner.items()}
+    ok_seats, placeholder_seats = [], []
+    for name in declared:
+        if name not in cands_map:
+            continue
+        hit = matched.get(name)
+        if hit is None:
+            cands = cands_map[name]
+            errors.append(f"席位「{name}」（{'/'.join(cands)}）缺常驻指令注入块："
+                          "一块只满足一名声明，泛称与具名并存须注两席、"
+                          "同席别名双声明须合并；派活前跑 seat-instruction.py "
+                          "注入该席 INSTRUCTION.md+BOT.md+MEMORY.md 再过闸")
+            continue
+        # 过期核验：指纹须与当前席位文件复算一致
+        d = Path(seats_dir) / hit
+        missing = [n for n in ("INSTRUCTION.md", "BOT.md", "MEMORY.md")
+                   if not (d / n).is_file()]
+        if missing:
+            errors.append(f"席位「{name}」（{hit}）席位文件缺失："
+                          f"{d}/{'、'.join(missing)}，无法核验注入是否过期")
+            continue
+        payload, mem_state, _ = build_payload(
+            hit, *[(d / n).read_text(encoding="utf-8")
+                   for n in ("INSTRUCTION.md", "BOT.md", "MEMORY.md")])
+        if _fingerprint(payload) != by_slug[hit]["sha256"]:
+            errors.append(f"席位「{name}」（{hit}）常驻指令注入已过期：指纹与"
+                          "当前席位文件不一致，重跑 seat-instruction.py 再派活")
+            continue
+        if hit not in bad_blocks and hit not in ok_seats:
+            ok_seats.append(hit)
+        if mem_state.startswith("未回填") and hit not in placeholder_seats:
+            placeholder_seats.append(hit)
+    if ok_seats:
+        warns.append(f"常驻指令注入已核 {len(set(ok_seats))} 席"
+                     f"（{'、'.join(ok_seats)}）指纹与席位文件一致。")
+    if placeholder_seats:
+        warns.append(f"席位 {'、'.join(placeholder_seats)} 专业记忆未回填（占位），"
+                     "注入已明标；不得当作已有专业积累。")
+
 
 def sections(text):
-    """返回 [(标题, 正文)]，正文不含标题行本身。"""
-    heads = [(m.start(), m.end(), m.group(2).strip()) for m in
-             re.finditer(r"^(#{1,6})\s+(.+?)\s*$", text, re.M)]
+    """返回 [(标题, 正文)]，正文不含标题行本身。围栏内的 # 行不算标题
+    （常驻指令注入载荷在围栏内含 ## 节名）。"""
+    heads, in_fence, pos = [], False, 0
+    for ln in text.splitlines(keepends=True):
+        if ln.strip().startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence:
+            m = re.match(r"^(#{1,6})\s+(.+?)\s*$", ln.rstrip("\n"))
+            if m:
+                heads.append((pos, pos + len(ln), m.group(2).strip()))
+        pos += len(ln)
     out = []
     for i, (start, end, title) in enumerate(heads):
         nxt = heads[i + 1][0] if i + 1 < len(heads) else len(text)
@@ -349,9 +674,11 @@ def record_violation(path, level, roster, errors, record_dir):
     return out
 
 
-def run_check(path: Path, max_age, today, agents=None, record_dir=None):
+def run_check(path: Path, max_age, today, agents=None, record_dir=None,
+              seats_dir=None):
     errors, warns = [], []
-    text = path.read_text(encoding="utf-8")
+    full_text = path.read_text(encoding="utf-8")
+    text = strip_injection_section(full_text)
     secs = sections(text)
 
     # 1. 四要素（按标题开头匹配，避免「任务书 — <一句话目标>」这类大标题串扰）
@@ -380,7 +707,7 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None):
         level = f"L{next(iter(cands))}"
 
     # 3. 席位通道额度
-    seat_secs = [b for t, b in secs if "席位" in t]
+    seat_secs = [b for t, b in secs if t.strip().startswith("席位通道")]
     if not seat_secs:
         errors.append("缺 ## 席位通道 节：派活前每席通道额度必须已核并写日期")
     else:
@@ -414,12 +741,73 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None):
     # 7. 外部 Agent 承担施工（2026-12-18 强化）
     check_external(level, routes, roster, agents, errors, warns)
 
+    # 8. 每路登记行齐全（2026-12-19 干活零人急修，刑部条件2/5 返工）：
+    # 没登记工程台就显示零人在干，登记命令必须写进任务书编成/登记节、
+    # 开工第一步执行，不靠派活方记性。只在编成/登记节内计数（正文
+    # 否定句提及登记命令不算）；id 占位形态/非法字符不计数并点名拦截
+    # （抄模板不填 <路1id>、或照抄 AGENTS/README 模板字面真路id/
+    # placeholder 等都过不了闸，L0 单路同拦）；多行续行与引号包 id 不误拦；
+    # 审查人也要登记（审查路此前靠统筹补令才登记，漏登记静默）。
+    reg_secs = [b for t, b in secs if "编成" in t or "登记" in t]
+    # 多行续行拼回单行：行尾反斜杠、或以 -- 开头的参数续行。
+    joined = []
+    for ln in "\n".join(reg_secs).splitlines():
+        s = ln.rstrip()
+        if joined and (joined[-1].endswith("\\")
+                       or (s.strip().startswith("--")
+                           and "workers.py" in joined[-1])):
+            joined[-1] = joined[-1].rstrip("\\").rstrip() + " " + s.strip()
+        else:
+            joined.append(s)
+    reg_text = "\n".join(joined)
+    raw_ids = re.findall(
+        r"workers\.py\s+(?:register|run)\b[^\n]*?--id[=\s]+[\"'`]?([^\s\"'`]+)",
+        reg_text)
+    placeholder_re = re.compile(
+        r"^(?:路\d*id|真.*id|.*占位.*|.*(?:placeholder|example|sample).*"
+        r"|x{2,}|todo|tbd|your[-_].*|.*[-_]here)$", re.I)
+    reg_ids, bad_ids = [], []
+    for rid in raw_ids:
+        if not re.fullmatch(r"[\w.\-]+", rid) or placeholder_re.match(rid):
+            bad_ids.append(rid)  # 含 <> 等非法字符或占位词：不计数
+        else:
+            reg_ids.append(rid)
+    if bad_ids:
+        errors.append(f"登记 id 是占位符/非法字符：{'、'.join(bad_ids)}——"
+                      "抄模板必须把 <路1id>/真路id/placeholder 等模板字面"
+                      "换成真 id 再派活，占位不计数")
+    need_routes = max(1, len(routes))
+    need = need_routes + len(roster["审查"])
+    if len(reg_ids) < need:
+        errors.append(f"登记行不足：施工路 {need_routes} 路+审查 "
+                      f"{len(roster['审查'])} 人共需 {need} 条，只在编成/登记节"
+                      f"写了 {len(reg_ids)} 条 workers.py register/run 登记命令"
+                      "——每路与审查人开工必须先登记（外部CLI用 run 包装/"
+                      "已有进程 register --watch-pid/无句柄 "
+                      "register+heartbeat），没登记工程台显示零人在干")
+    elif len(set(reg_ids)) != len(reg_ids):
+        errors.append(f"登记路 id 重复：{'、'.join(reg_ids)}——每路一个固定 id，"
+                      "重 id 会互相覆盖心跳与收工")
+
+    # 9. 常驻指令注入齐全（2026-12-19 礼部施工）
+    check_injection(full_text, roster,
+                    seats_dir or (BACKEND.parent / "bots"), errors, warns,
+                    today=today)
+
     print(f"任务书 {path.name}（级别 {level}，施工路 {len(routes)} 路）")
     for e in errors:
         print(f"  ✗ {e}")
     for w in warns:
         print(f"  ⚠ {w}")
-    print("结论：", "拦截，退回补全" if errors else "四要素/额度已核/审查独立/分路与外部Agent达标，放行")
+    if errors:
+        conclusion = "拦截，退回补全"
+    elif any("名册未接通" in w for w in warns):
+        # 未接通项不算通过，结论行不得写达标（刑部条件6）
+        conclusion = ("放行（外部名册未接通项除外）：四要素/额度已核/审查独立/"
+                      "分路/常驻指令注入已核；外部Agent登记核验未接通，不算通过")
+    else:
+        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/常驻指令注入达标，放行"
+    print("结论：", conclusion)
     if errors and record_dir:
         p = record_violation(path, level, roster, errors, record_dir)
         print(f"  ↳ 违规回执已落盘：{p}（score_ledger.py 将自动记分）")
@@ -451,6 +839,9 @@ GOOD = """# 任务书 — 三闸门程序
 - 施工路2: 礼部@Gemini, 刑部@Kimi K3.1, 户部@GLM-5.3 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md
 - 审查: 门下@Claude Opus
 - 统筹: Muse
+- 登记路1: python3 backend/collector/workers.py run --id gate-a --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>
+- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>
+- 登记审查: python3 backend/collector/workers.py register --id gate-review --name 门下审查 --fn 门下 --task 三闸门独立审查
 
 ## 验收回执
 产物 scripts/gate-push-scan.py 等三件；证据为自测输出与真仓扫描记录。
@@ -471,6 +862,12 @@ ROSTER_JSON = json.dumps({
          "models": [{"model": "GLM-5.3", "family": "Zhipu"}]},
         {"name": "门下", "kind": "external", "seat": "menxia.1",
          "models": [{"model": "Claude Opus", "family": "Anthropic"}]},
+        {"name": "工部一席", "kind": "external", "seat": "gong.1",
+         "models": [{"model": "MiniMax M4", "family": "MiniMax"}]},
+        {"name": "工部二席", "kind": "external", "seat": "gong.2",
+         "models": [{"model": "GLM-5.3", "family": "Zhipu"}]},
+        {"name": "Sonnet", "kind": "external", "seat": "gong.2",
+         "models": [{"model": "GLM-5.3", "family": "Zhipu"}]},
         {"name": "Muse", "kind": "native", "seat": "muse.1", "models": []},
     ],
 }, ensure_ascii=False)
@@ -513,6 +910,52 @@ CASES = [
      1, ["未登记在外部Agent名册"]),
     ("原生子代理施工拦截",
      GOOD, 1, ["≠ external"]),  # 用 kind=native 名册变体跑，见 _selftest
+    ("缺登记行拦截(干活零人)",
+     GOOD.replace("- 登记路1: python3 backend/collector/workers.py run --id gate-a --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>\n"
+                  "- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>\n", ""),
+     1, ["登记行不足"]),
+    ("登记行少于施工路拦截",
+     GOOD.replace("- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>\n", ""),
+     1, ["登记行不足"]),
+    ("登记id重复拦截", GOOD.replace("--id gate-b", "--id gate-a"), 1, ["登记路 id 重复"]),
+    # ---- 2026-12-19 刑部条件2/5 返工 ----
+    ("登记id占位符拦截(抄模板不填)",
+     GOOD.replace("--id gate-a", "--id <路1id>")
+         .replace("--id gate-b", "--id <路2id>"), 1, ["占位符"]),
+    # ---- 2026-12-19 刑部复审有条件项1 小修：模板字面 ----
+    ("L0抄模板字面真路id拦截(复审条件1)",
+     GOOD.replace("- 级别：L1", "- 级别：L0")
+         .replace("- 施工路2: 礼部@Gemini, 刑部@Kimi K3.1, 户部@GLM-5.3 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md\n", "")
+         .replace("- 审查: 门下@Claude Opus\n", "")
+         .replace("- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>\n", "")
+         .replace("- 登记审查: python3 backend/collector/workers.py register --id gate-review --name 门下审查 --fn 门下 --task 三闸门独立审查\n", "")
+         .replace("--id gate-a --name 工部路1", "--id 真路id --name 中文名"),
+     1, ["占位符", "真路id"]),
+    ("登记id模板字面placeholder拦截(复审条件1)",
+     GOOD.replace("--id gate-a", "--id placeholder"), 1, ["占位符", "placeholder"]),
+    ("登记id模板字面example/sample拦截(复审条件1)",
+     GOOD.replace("--id gate-a", "--id example")
+         .replace("--id gate-b", "--id sample"), 1, ["占位符", "example", "sample"]),
+    ("登记命令只在正文提及不计数",
+     GOOD.replace("- 登记路1: python3 backend/collector/workers.py run --id gate-a --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>\n"
+                  "- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>\n"
+                  "- 登记审查: python3 backend/collector/workers.py register --id gate-review --name 门下审查 --fn 门下 --task 三闸门独立审查\n",
+                  "")
+         .replace("- 只动 repo/scripts；backend 与页面不动；禁止 push 仓库。",
+                  "- 只动 repo/scripts；不要忘了 workers.py register --id fake-a、"
+                  "workers.py run --id fake-b、workers.py register --id fake-c 三条登记。"),
+     1, ["登记行不足"]),
+    ("审查人缺登记行拦截(条件5)",
+     GOOD.replace("- 登记审查: python3 backend/collector/workers.py register --id gate-review --name 门下审查 --fn 门下 --task 三闸门独立审查\n", ""),
+     1, ["登记行不足", "审查 1 人"]),
+    ("多行续行与引号id不误拦",
+     GOOD.replace("- 登记路1: python3 backend/collector/workers.py run --id gate-a --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>",
+                  "- 登记路1: python3 backend/collector/workers.py run \\\n"
+                  "  --id \"gate-a\" --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>")
+         .replace("- 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>",
+                  "- 登记路2: python3 backend/collector/workers.py register\n"
+                  "  --id 'gate-b' --name 礼部路2 --fn 礼部 --task 三闸门施工"),
+     0, ["放行"]),
     ("L2实例不足拦截", GOOD.replace("- 级别：L1", "- 级别：L2")
                         .replace("- 施工路2: 礼部@Gemini, 刑部@Kimi K3.1, 户部@GLM-5.3 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md",
                                  "- 施工路2: 礼部@Gemini, 刑部@Kimi K3.1 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md"),
@@ -520,7 +963,8 @@ CASES = [
 ]
 
 
-def _run_text(tpl, today, agents=None, record_dir=None, text_date=None):
+def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
+              seats_dir=None):
     import contextlib
     import io
     if isinstance(today, str):
@@ -530,7 +974,8 @@ def _run_text(tpl, today, agents=None, record_dir=None, text_date=None):
         p.write_text(tpl.format(today=text_date or today.isoformat()), encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = run_check(p, 1, today, agents=agents, record_dir=record_dir)
+            rc = run_check(p, 1, today, agents=agents, record_dir=record_dir,
+                           seats_dir=seats_dir)
         return rc, buf.getvalue()
 
 
@@ -547,14 +992,51 @@ def _selftest():
     bad_path = td / "roster-native.json"
     bad_path.write_text(json.dumps(bad_doc, ensure_ascii=False), encoding="utf-8")
     bad = load_agent_roster(bad_path)
+    # 检查 9 自测席位：GOOD 声明的施工（工部/兵部/礼部/刑部/户部）+审查（门下）
+    seats = td / "bots"
+    for slug in ("gongbu-1", "gongbu-2", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia"):
+        d = seats / slug
+        d.mkdir(parents=True)
+        (d / "INSTRUCTION.md").write_text(
+            "# 常驻指令\n\n" + "\n\n".join(
+                f"## {s}\n本席{s}的实质内容，逐项写实可核验。"
+                for s in FIXED_SECTIONS) + "\n", encoding="utf-8")
+        (d / "BOT.md").write_text(f"# {slug}\n\n- 职责：自测席\n", encoding="utf-8")
+        (d / "MEMORY.md").write_text(
+            f"# {slug} 专业记忆\n\n（随任务积累，只记本席专业事实与履历）\n",
+            encoding="utf-8")
+
+    def render_block(slug, instruction=None):
+        d = seats / slug
+        payload, mem_state, trunc = build_payload(
+            slug, instruction or (d / "INSTRUCTION.md").read_text(encoding="utf-8"),
+            (d / "BOT.md").read_text(encoding="utf-8"),
+            (d / "MEMORY.md").read_text(encoding="utf-8"))
+        sha = _fingerprint(payload)
+        return (f"<!-- seat-instruction:begin seat={slug} sha256={sha} "
+                f"date={today.isoformat()} -->\n### 席位注入：{slug}\n"
+                f"- seat: {slug}\n- 来源: {expected_source(seats, slug)}\n"
+                f"- sha256: {sha}\n- 注入日期: {today.isoformat()}\n"
+                f"- 记忆状态: {mem_state}\n- 截断: {trunc or '无'}\n\n"
+                f"```markdown\n{payload.rstrip(chr(10))}\n```\n"
+                f"<!-- seat-instruction:end seat={slug} -->\n")
+
+    def make_section(slugs):
+        return ("\n## " + INJECT_SECTION + "\n\n" + "\n".join(
+            render_block(s) for s in slugs))
+
+    inject_section = make_section(
+        ("gongbu-1", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia"))
     for name, tpl, want, subs in CASES:
         d = (today - (__import__("datetime").timedelta(days=5)
                       if "过期" in name else __import__("datetime").timedelta(0))).isoformat()
         use = bad if "原生子代理" in name else agents
         rec = td / ("rec-" + re.sub(r"\W+", "", name))
         # 文本里的核对日用 d，判定日始终是今天——过期用例靠这个差值触发。
+        if INJECT_SECTION not in tpl:
+            tpl = tpl + inject_section
         rc, out = _run_text(tpl, today, agents=use, record_dir=rec if want == 1 else None,
-                            text_date=d)
+                            text_date=d, seats_dir=seats)
         good = rc == want and all(s in out for s in subs)
         if want == 1 and rec.is_dir():
             good = good and any(f.name.startswith("gate-violation-") for f in rec.iterdir())
@@ -574,15 +1056,118 @@ def _selftest():
         "| 礼部 | Gemini | {today} | 订阅内 | 订阅周期 |\n"
         "| 刑部 | Kimi K3.1 | {today} | 待注册 | 订阅周期 |\n"
         "| 户部 | GLM-5.3 | {today} | 81% | 12:00/00:00 |")
-    rc, out = _run_text(tbl, today.isoformat(), agents=agents)
+    rc, out = _run_text(tbl + inject_section, today.isoformat(), agents=agents,
+                        seats_dir=seats)
     good = rc == 0 and "放行" in out
     print(f"[自测] 席位表格式写法解析: 期望 0 实得 {rc} → {'PASS' if good else 'FAIL'}")
     ok = ok and good
     # 名册缺失 → 降级：放行但明标未接通（内置禁区仍生效）。
-    rc, out = _run_text(GOOD, today.isoformat(), agents=None)
-    good = rc == 0 and "名册未接通" in out
-    print(f"[自测] 名册缺失降级明标未接通: 期望 0 实得 {rc} → {'PASS' if good else 'FAIL'}")
+    rc, out = _run_text(GOOD + inject_section, today.isoformat(), agents=None,
+                        seats_dir=seats)
+    good = (rc == 0 and "名册未接通" in out
+            and "放行（外部名册未接通项除外）" in out and "达标" not in out)
+    print(f"[自测] 名册缺失降级明标未接通+结论行不写达标(条件6): 期望 0 实得 {rc} → {'PASS' if good else 'FAIL'}")
     ok = ok and good
+    # ---- 检查 9 正反例（2026-12-19 礼部施工）----
+    def case9(name, tpl, want, subs, seats_dir=None):
+        nonlocal ok
+        rc, out = _run_text(tpl, today.isoformat(), agents=agents,
+                            seats_dir=seats_dir or seats)
+        good = rc == want and all(x in out for x in subs)
+        print(f"[自测] {name}: 期望 {want} 实得 {rc} → {'PASS' if good else 'FAIL'}")
+        ok = ok and good
+
+    case9("常驻指令注入合格放行(第9项)", GOOD + inject_section, 0,
+          ["放行", "常驻指令注入已核"])
+    case9("缺常驻指令注入拦截(第9项)", GOOD, 1, ["缺常驻指令注入块"])
+    case9("注入改一字指纹失效拦截(第9项)",
+          (GOOD + inject_section).replace("逐项写实可核验", "逐项写实可核验改", 1),
+          1, ["指纹失效"])
+    case9("席位名映射不到slug拦截(第9项)",
+          GOOD.replace("- 审查: 门下@Claude Opus", "- 审查: 散修@Claude Opus")
+          + inject_section, 1, ["映射不到 slug"])
+    placeholder_section = ("\n## " + INJECT_SECTION + "\n\n" + "\n".join(
+        render_block(s, instruction="# 指令\n\n" + "\n\n".join(
+            f"## {x}\n<待填>" for x in FIXED_SECTIONS) + "\n")
+        if s == "menxia" else render_block(s)
+        for s in ("gongbu-1", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia")))
+    case9("注入块只有占位拦截(第9项)", GOOD + placeholder_section, 1,
+          ["只有占位"])
+    stale = td / "bots-stale"
+    import shutil
+    shutil.copytree(seats, stale)
+    ip = stale / "gongbu-1" / "INSTRUCTION.md"
+    ip.write_text(ip.read_text(encoding="utf-8").replace("实质内容", "实质内容改", 1),
+                  encoding="utf-8")
+    case9("注入过期拦截(第9项)", GOOD + inject_section, 1,
+          ["注入已过期"], seats_dir=stale)
+    # ---- 刑部返工条件1：一块只满足一名声明 ----
+    dual = GOOD.replace("户部@GLM-5.3", "工部二席@GLM-5.3")
+    case9("双席泛称一席顶两名拦截(条件1/探针06)",
+          dual + make_section(("gongbu-2", "bingbu-1", "libu-li2", "xingbu", "menxia")),
+          1, ["缺常驻指令注入块", "一块只满足一名声明"])
+    case9("双席泛称注两席放行(条件1)",
+          dual + make_section(("gongbu-1", "gongbu-2", "bingbu-1", "libu-li2", "xingbu", "menxia")),
+          0, ["放行", "已核 6 席"])
+    case9("单泛称注任一席放行(条件1)",
+          GOOD + make_section(("gongbu-2", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia")),
+          0, ["放行"])
+    case9("泛称加具名一席注两席不误拦(匹配让位)",
+          GOOD.replace("户部@GLM-5.3", "工部一席@GLM-5.3")
+          + make_section(("gongbu-1", "gongbu-2", "bingbu-1", "libu-li2", "xingbu", "menxia")),
+          0, ["放行"])
+    case9("同席别名双声明一席顶两名拦截(全量自查)",
+          GOOD.replace("工部@MiniMax M4", "工部二席@MiniMax M4")
+              .replace("户部@GLM-5.3", "Sonnet@GLM-5.3")
+          + make_section(("gongbu-2", "bingbu-1", "libu-li2", "xingbu", "menxia")),
+          1, ["缺常驻指令注入块"])
+    # ---- 刑部返工条件2：位置/来源/日期绑核 ----
+    case9("注入节标题改附录拦截(条件2/探针13)",
+          GOOD + inject_section.replace("## " + INJECT_SECTION, "## 附录"),
+          1, ["不在固定节"])
+    case9("注入节标题微改拦截(全量自查)",
+          GOOD + inject_section.replace("## " + INJECT_SECTION,
+                                        "## " + INJECT_SECTION + "（副本）"),
+          1, ["不在固定节"])
+    case9("注入节多节拦截(全量自查)",
+          GOOD + inject_section + inject_section, 1, ["只许一节"])
+    case9("注入块引用在围栏内拦截(全量自查)",
+          GOOD + "\n## " + INJECT_SECTION + "\n\n```text\n"
+          + "\n".join(render_block(x) for x in
+                       ("gongbu-1", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia"))
+          + "\n```\n",
+          1, ["不在固定节"])
+    case9("来源evil前缀拦截(条件2/探针15)",
+          (GOOD + inject_section).replace("bots/xingbu/INSTRUCTION.md",
+                                          "evil/xingbu/INSTRUCTION.md"),
+          1, ["注入来源对不上"])
+    case9("来源缺一段拦截(全量自查)",
+          (GOOD + inject_section).replace("; bots/xingbu/MEMORY.md", ""),
+          1, ["注入来源对不上"])
+    case9("来源多一段拦截(全量自查)",
+          (GOOD + inject_section).replace(
+              "bots/xingbu/MEMORY.md",
+              "bots/xingbu/MEMORY.md; bots/xingbu/EXTRA.md"),
+          1, ["注入来源对不上"])
+    future = (GOOD + inject_section).replace(
+        f"date={today.isoformat()}", "date=2099-01-01", 1).replace(
+        f"- 注入日期: {today.isoformat()}", "- 注入日期: 2099-01-01", 1)
+    case9("注入日期未来拦截(条件2/探针14)", future, 1, ["注入日期在未来"])
+    baddate = (GOOD + inject_section).replace(
+        f"date={today.isoformat()}", "date=2026/12/19", 1).replace(
+        f"- 注入日期: {today.isoformat()}", "- 注入日期: 2026/12/19", 1)
+    case9("注入日期格式坏拦截(全量自查)", baddate, 1, ["不是真实 YYYY-MM-DD"])
+    nodate = (GOOD + inject_section).replace(
+        f"date={today.isoformat()}", "date=2026-02-30", 1).replace(
+        f"- 注入日期: {today.isoformat()}", "- 注入日期: 2026-02-30", 1)
+    case9("注入日期不存在拦截(全量自查)", nodate, 1, ["不是真实 YYYY-MM-DD"])
+    mismatch = (GOOD + inject_section).replace(
+        f"- 注入日期: {today.isoformat()}", "- 注入日期: 2020-01-01", 1)
+    case9("注入日期块头字段不一致拦截(全量自查)", mismatch, 1, ["块头与字段不一致"])
+    case9("记忆状态字段手改已回填拦截(全量自查)",
+          (GOOD + inject_section).replace("- 记忆状态: 未回填（占位）",
+                                          "- 记忆状态: 已回填", 1),
+          1, ["记忆状态字段与载荷不一致"])
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
 
@@ -596,6 +1181,8 @@ def main(argv=None):
                       str(BACKEND / "data" / "agent-roster.json")))
     ap.add_argument("--record-dir", default=os.environ.get("CONSOLE_DATA_DIR",
                       str(BACKEND / "data")) + "/receipts")
+    ap.add_argument("--seats-dir", default=os.environ.get(
+        "CONSOLE_SEATS_DIR", str(BACKEND.parent / "bots")))
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
@@ -612,10 +1199,13 @@ def main(argv=None):
     if not p.is_file():
         print(f"任务书不存在: {p}", file=sys.stderr)
         return 2
-    today = date.fromisoformat(args.today) if args.today else date.today()
+    # 默认今天按用户时区 Asia/Shanghai（宿主 VM 可能是 UTC，差一天会误判
+    # 额度核对日/注入日期在未来）；--today 可覆写供复现。
+    today = date.fromisoformat(args.today) if args.today else today_local()
     agents = load_agent_roster(args.roster)
     return run_check(p, args.max_age_days, today, agents=agents,
-                     record_dir=None if args.no_record else args.record_dir)
+                     record_dir=None if args.no_record else args.record_dir,
+                     seats_dir=Path(args.seats_dir).expanduser())
 
 
 if __name__ == "__main__":

@@ -5,70 +5,212 @@
 但仓库内没有任何机制把 backend/data/ 的产物放到同源根——拉取者按现状跑,
 额度页台账永远「未接通」。本脚本补上这一段供给路径:
 
-  开发: 发布到 <仓根>/public/ (vite dev 直接以同源提供, build 自动带入 dist/)。
-  部署: npm run build 后用 --out dist 把产物再拷进 dist/ (与 index.html 同级)。
+  开发: 发布到 <仓根>/public/ (vite dev 直接以同源提供)。
+  部署: 服务目录若是 dist/, build 带入的只是构建时一次性快照, 不会自己推进;
+  必须由 snapshot_loop 每轮以 --out public --out dist 一次调用同源双发
+  (刑部审第二阶段收口条件1), 本脚本仍是唯一写者, 两处写同一份字节。
+
+health-live 供给链 (第二阶段收口, 刑部 A 部署条件1): 本脚本是
+backend/data/health-live.json 与页面同源 health-live.json 的唯一写者。
+源按序: 环境变量 CONSOLE_HEALTH_SRC > 数据目录 publish-sources.json
+({"health-live.json": "<watchdog 产出路径>"}, 本地运行态不入仓) >
+backend/data/health-live.json > backend/orca/health-live.json (仓内 watchdog)。
+校验 schema=console-health/v1 且含 goalAutorun 后, 先原子落
+backend/data/health-live.json 再发布同源; 源缺失/坏形状明标 missing/bad
+不造假, 旧同源文件不冒充新供给 (坏形状时删除同源旧拷贝)。
+频率: snapshot_loop 常驻每 30 秒一轮发布 console-snapshot 到 public, 并把
+health-live 一次调用同时发布到 public 与已存在的 dist (同源双发, 防 dist
+停在构建时快照过期); 健康步失败进心跳明标不连坐快照; refresh 收尾
+publish-web 全量发布到 public (dist 的持续推进归 snapshot_loop)。
 
 红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假;
 public/ 下的拷贝全部被 .gitignore 挡住——真实运行数据严禁进公开仓。
 
 用法:
   python3 backend/hud/publish_web.py                # 数据目录 -> public/
-  python3 backend/hud/publish_web.py --out dist     # -> dist/ (部署接线)
+  python3 backend/hud/publish_web.py --out public --out dist  # 同源双发 (--out 可重复)
   python3 backend/hud/publish_web.py --check        # 只查缺哪些, 缺则 rc=1
 环境变量: CONSOLE_DATA_DIR 改数据目录 (默认 backend/data)。
 """
-import argparse, json, os, pathlib, sys
+import argparse, datetime, json, os, pathlib, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = pathlib.Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 REPO = HERE.parent.parent
 # 前端 api.ts 实际同源 fetch 的文件 (getLiveState/getChannelLedger/getDashboard/getSansheng/getRealtimeSearch/getAwards)
 DEFAULT_FILES = ["console-snapshot.json", "bot-quota-live.json", "dashboard-live.json", "sansheng-live.json",
-                 "realtime-search-live.json", "score-ledger.json"]
+                 "realtime-search-live.json", "score-ledger.json",
+                 # 前端 GoalAutorunBanner 同源读 health-live (第二阶段 A)
+                 "health-live.json"]
 
 
-def publish(files, out_dir, check_only=False):
-    out = pathlib.Path(out_dir)
+def _atomic_bytes(dst, data):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(dst)
+
+
+def health_source(data_dir):
+    """health-live 源解析 (唯一写者口径见头注); 返回 Path 或 None。"""
+    env = os.environ.get("CONSOLE_HEALTH_SRC")
+    candidates = []
+    if env:
+        candidates.append(pathlib.Path(env).expanduser())
+    cfg = pathlib.Path(data_dir) / "publish-sources.json"
+    try:
+        doc = json.loads(cfg.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and doc.get("health-live.json"):
+            candidates.append(pathlib.Path(str(doc["health-live.json"])).expanduser())
+    except (OSError, ValueError):
+        pass
+    candidates += [pathlib.Path(data_dir) / "health-live.json",
+                   REPO / "backend" / "orca" / "health-live.json"]
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
+
+
+def publish(files, out_dir, check_only=False, data_dir=None):
+    """发布到一个或多个同源根: out_dir 可为单个路径或路径列表。
+    多目录时同一份字节原子写每一处 (唯一写者同源双发), 坏供给时
+    删每一处的旧拷贝, 不让任一服务目录拿旧状态冒充现状。"""
+    data_dir = pathlib.Path(data_dir) if data_dir else DATA
+    if isinstance(out_dir, (list, tuple)):
+        outs = []
+        for o in out_dir:
+            op = pathlib.Path(o)
+            if op not in outs:
+                outs.append(op)
+    else:
+        outs = [pathlib.Path(out_dir)]
     rows, missing = [], []
     for name in files:
-        src = DATA / name
-        if not src.exists():
+        if name == "health-live.json":
+            src = health_source(data_dir)
+        else:
+            src = data_dir / name
+            src = src if src.exists() else None
+        if src is None:
             missing.append(name)
-            rows.append({"file": name, "state": "missing", "src": str(src)})
+            rows.append({"file": name, "state": "missing",
+                         "src": str(data_dir / name)})
             continue
         if check_only:
             rows.append({"file": name, "state": "available", "src": str(src)})
             continue
-        out.mkdir(parents=True, exist_ok=True)
-        dst = out / name
-        tmp = dst.with_name(dst.name + ".tmp")
-        tmp.write_bytes(src.read_bytes())
-        tmp.replace(dst)
-        try:  # 只验形状可读, 不改内容
-            json.loads(dst.read_text(encoding="utf-8"))
-            rows.append({"file": name, "state": "published", "bytes": dst.stat().st_size})
+        try:
+            raw = src.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
+            if name == "health-live.json" and (
+                    not isinstance(doc, dict)
+                    or doc.get("schema") != "console-health/v1"
+                    or not isinstance(doc.get("goalAutorun"), dict)):
+                raise ValueError("health 形状不对 (缺 schema/goalAutorun)")
         except Exception as e:
-            dst.unlink(missing_ok=True)
+            # 坏供给不发布, 且删各同源根旧拷贝防旧状态冒充现状
+            for out in outs:
+                (out / name).unlink(missing_ok=True)
             missing.append(name)
-            rows.append({"file": name, "state": f"bad-json:{type(e).__name__}"})
+            rows.append({"file": name,
+                         "state": f"bad-json:{type(e).__name__}",
+                         "src": str(src)})
+            continue
+        if name == "health-live.json" and src.resolve() != (data_dir / name).resolve():
+            _atomic_bytes(data_dir / name, raw)  # 唯一写者落数据目录
+        for out in outs:
+            _atomic_bytes(out / name, raw)
+        row = {"file": name, "state": "published",
+               "bytes": (outs[0] / name).stat().st_size, "src": str(src),
+               "outs": [str(o) for o in outs]}
+        if name == "health-live.json":
+            row["at"] = doc.get("at")
+            try:
+                at = datetime.datetime.fromisoformat(
+                    str(doc.get("at")).replace("Z", "+00:00"))
+                row["ageSec"] = round((datetime.datetime.now(
+                    datetime.timezone.utc) - at).total_seconds(), 1)
+            except (ValueError, TypeError):
+                row["ageSec"] = None
+        rows.append(row)
     return rows, missing
 
 
+def selftest():
+    checks = []
+    def check(name, cond):
+        checks.append((name, bool(cond)))
+        print(f"{'PASS' if cond else 'FAIL'} {name}")
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+        data, out, trial = td / "data", td / "public", td / "orca-trial"
+        dist = td / "dist"
+        data.mkdir(); trial.mkdir(); dist.mkdir()
+        health = {"schema": "console-health/v1",
+                  "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  "baseOk": True,
+                  "goalAutorun": {"blocked": True, "state": "unknown",
+                                  "label": "目标唤醒缺记录"}}
+        (trial / "health-live.json").write_text(
+            json.dumps(health), encoding="utf-8")
+        (data / "publish-sources.json").write_text(json.dumps(
+            {"health-live.json": str(trial / "health-live.json")}),
+            encoding="utf-8")
+        rows, missing = publish(["health-live.json"], [out, dist],
+                                data_dir=data)
+        check("health源经publish-sources落data+同源",
+              not missing and rows[0]["state"] == "published"
+              and json.loads((data / "health-live.json").read_text()) == health
+              and json.loads((out / "health-live.json").read_text()) == health
+              and rows[0]["ageSec"] is not None and rows[0]["ageSec"] < 60)
+        check("health同源双发public与dist字节一致",
+              (out / "health-live.json").read_bytes()
+              == (dist / "health-live.json").read_bytes()
+              and rows[0]["outs"] == [str(out), str(dist)])
+        rows, missing = publish(["health-live.json"], out, check_only=True,
+                                data_dir=data)
+        check("check只查不写", rows[0]["state"] == "available" and not missing)
+        (trial / "health-live.json").write_text("{bad", encoding="utf-8")
+        rows, missing = publish(["health-live.json"], [out, dist],
+                                data_dir=data)
+        check("坏health不发布且删同源旧拷贝",
+              missing == ["health-live.json"]
+              and rows[0]["state"].startswith("bad-json")
+              and not (out / "health-live.json").exists()
+              and not (dist / "health-live.json").exists())
+        (data / "publish-sources.json").unlink()
+        (data / "health-live.json").unlink()
+        rows, missing = publish(["health-live.json"], out, data_dir=data)
+        # 仓内 backend/orca/health-live.json 若存在则 available 亦可接受
+        check("无源明标missing或仓内源available",
+              bool(missing) or rows[0]["state"] == "published")
+    failed = [n for n, ok in checks if not ok]
+    print(f"publish_web selftest {len(checks)-len(failed)}/{len(checks)} PASS")
+    return 1 if failed else 0
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", default=str(REPO / "public"),
-                    help="目标同源根 (默认 <仓根>/public; 部署传 dist)")
+    ap.add_argument("--out", action="append", default=None, metavar="DIR",
+                    help="目标同源根, 可重复传多个同源双发 "
+                         "(默认 <仓根>/public; 持续供给传 --out public --out dist)")
     ap.add_argument("--files", nargs="*", default=DEFAULT_FILES,
                     help=f"覆盖发布清单 (默认 {' '.join(DEFAULT_FILES)})")
     ap.add_argument("--check", action="store_true", help="只查供给是否齐, 不写文件")
+    ap.add_argument("--selftest", action="store_true", help="隔离自测")
     a = ap.parse_args()
-    rows, missing = publish(a.files, a.out, check_only=a.check)
+    if a.selftest:
+        sys.exit(selftest())
+    outs = a.out or [str(REPO / "public")]
+    rows, missing = publish(a.files, outs, check_only=a.check)
     for r in rows:
-        print(f"{r['state']:<22} {r['file']}")
+        extra = (f" at={r['at']} ageSec={r['ageSec']}"
+                 if r["file"] == "health-live.json" and "at" in r else "")
+        print(f"{r['state']:<22} {r['file']}{extra}")
     if a.check:
         print("MISSING " + " ".join(missing) if missing else "ok 同源供给齐")
     else:
-        print(f"wrote {len(rows) - len(missing)}/{len(rows)} -> {a.out}"
+        print(f"wrote {len(rows) - len(missing)}/{len(rows)} -> {' + '.join(outs)}"
               + (f" (缺 {len(missing)}: {' '.join(missing)})" if missing else ""))
         print("提示: public/ 拷贝被 .gitignore 挡住, 严禁 add 进公开仓")
     sys.exit(1 if missing else 0)

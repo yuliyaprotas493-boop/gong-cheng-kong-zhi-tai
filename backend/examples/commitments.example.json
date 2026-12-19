@@ -1,0 +1,1 @@
+{"commitments":[],"meta":{"daily_spawn":{}},"schema":"console-commitments/v1","说明":"承诺账本空示例（骨架）：真账本是本地运行态 backend/data/commitments.json（已 gitignore，真实承诺/私人账本不入公开仓）。用 scripts/execution_loop.py add 入账，无授权来源拒绝；字段与状态机见该脚本 docstring。宿主 spawn 与 cron 定时未接通，包装器双过只输出可 spawn 清单、补满只产计划。"}

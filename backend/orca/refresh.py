@@ -83,6 +83,10 @@ SPACE_SESSIONS = Path(os.environ.get("CONSOLE_SPACE_SESSIONS", SPACE_WORK / "orc
 SPACE_FEED = Path(os.environ.get("CONSOLE_SPACE_FEED", SPACE_WORK / "u05-space-feed.json"))
 PUBLISH_WEB = BACKEND / "hud/publish_web.py"
 PIDFILE = DATA / ".collector-watch.pid"
+# collector 单写者锁 (collector.py acquire_single_writer 同路径, 锁文件内容=持有者 pid);
+# start/stop 串行锁: 防并发 --start-watch 双起后败者覆盖 pidfile (2026-12-19 根治)
+COLLECTOR_LOCK = Path(os.environ.get("CONSOLE_COLLECTOR_LOCK", DATA / ".collector-single.lock"))
+START_LOCK = DATA / ".collector-watch-start.lock"
 LOGFILE = DATA / "collector-watch.log"
 WATCH_SEC = 30
 STALE_SEC = 90
@@ -137,16 +141,92 @@ def run_step(name, cmd, timeout=180, env=None):
         return {"step": name, "ok": False, "rc": None,
                 "sec": round(time.time() - t0, 2), "out": "", "err": str(e)[:600]}
 
-def daemon_pid():
-    """pidfile 指向且 cmdline 确为 collector --watch 才算常驻在跑。"""
+def _pid_is_collector_watch(pid):
     try:
-        pid = int(PIDFILE.read_text().strip())
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
-        if "collector.py" in cmd and "--watch" in cmd:
-            return pid
+        cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
     except Exception:
-        pass
+        return False
+    return "collector.py" in cmd and "--watch" in cmd
+
+def _read_pidfile():
+    try:
+        return int(PIDFILE.read_text().strip())
+    except Exception:
+        return None
+
+def _lock_holder_pid():
+    """单写者锁的真持有者: 锁文件记的 pid 须 cmdline 为 collector --watch,
+    且该进程 /proc/<pid>/fd 里确有指向锁文件同一 inode 的 fd。
+    只读核对, 不试拿锁 (试拿会误拒正启动的 collector)。"""
+    try:
+        pid = int(COLLECTOR_LOCK.read_text().strip())
+        _lst = COLLECTOR_LOCK.stat(); lock_ino, lock_dev = _lst.st_ino, _lst.st_dev
+    except Exception:
+        return None
+    if not _pid_is_collector_watch(pid):
+        return None
+    try:
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                _fst = fd.stat()
+                if _fst.st_ino == lock_ino and _fst.st_dev == lock_dev:
+                    return pid
+            except OSError:
+                continue
+    except OSError:
+        return None
     return None
+
+def daemon_pid():
+    """常驻 collector pid: 单写者锁真持有者优先 (本数据目录单写者的最强证据,
+    pidfile 指向活着的异实例 collector 时不得盖过它, 否则 start 误认/stop 误杀);
+    无持有者时回退认 pidfile (fd 无权限/锁文件陈旧等场景 pidfile 仍可用)。"""
+    holder = _lock_holder_pid()
+    if holder:
+        return holder
+    pid = _read_pidfile()
+    if not (pid and _pid_is_collector_watch(pid)):
+        return None
+    # 回退收紧: 锁文件可读且记录 pid 与 pidfile 不一致时, pidfile 指的是异实例
+    # (本目录写者已死/不存在), 不认——否则 stop 后残留异实例 pid 会让 start
+    # 误报 already-running 永不拉起。锁记录正是 pidfile pid 时 (fd 无权限场景)
+    # 回退仍可用; 锁文件缺失/不可读/内容坏时也保留回退。
+    try:
+        recorded = int(COLLECTOR_LOCK.read_text().strip())
+    except Exception:
+        recorded = None
+    if recorded is not None and recorded != pid:
+        return None
+    return pid
+
+def _write_pidfile(pid):
+    atomic_write(PIDFILE, f"{int(pid)}\n".encode("utf-8"))
+
+def _heal_pidfile(pid):
+    if _read_pidfile() != pid:
+        _write_pidfile(pid)
+
+def _clear_stale_pidfile(expect):
+    """只删仍等于 expect 的陈旧 pidfile, 不误删别人刚写的新 pid。"""
+    if expect is not None and _read_pidfile() == expect and not _pid_is_collector_watch(expect):
+        PIDFILE.unlink(missing_ok=True)
+        return True
+    return False
+
+class _start_lock:
+    """--start-watch/--stop-watch 全程串行: 查活->拉起->写 pidfile 不可交错。
+    两个并发 start 时后到者等前者完事再查, 只会看到 already-running。"""
+    def __enter__(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        self._fd = open(START_LOCK, "a+")
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        return self
+    def __exit__(self, *exc):
+        try:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+        finally:
+            self._fd.close()
+        return False
 
 def _snapshot_loop(action):
     """快照重产+发布常驻循环与 collector 同起同停, 结果如实带回不吞。"""
@@ -161,35 +241,94 @@ def _snapshot_loop(action):
         return {"loop": action, "ok": r["ok"], "err": r["err"]}
 
 def start_watch():
-    pid = daemon_pid()
-    if pid:
-        return {"watch": "already-running", "pid": pid, "out": str(SESSIONS),
-                "snapshotLoop": _snapshot_loop("start")}
-    log = open(LOGFILE, "ab")
-    p = subprocess.Popen(
-        [sys.executable, str(COLLECTOR), "--watch", str(WATCH_SEC), "--out", str(SPACE_SESSIONS),
-         "--mirror-out", str(SESSIONS), "--feed-out", str(SPACE_FEED)],
-        stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    PIDFILE.write_text(str(p.pid))
-    # 等首轮落盘(collector 单轮实测秒级), 最多 60s
-    for _ in range(60):
-        if SESSIONS.exists() and time.time() - SESSIONS.stat().st_mtime < STALE_SEC:
-            break
-        if p.poll() is not None:
-            break
-        time.sleep(1)
-    return {"watch": "started", "pid": p.pid, "alive": p.poll() is None,
-            "out": str(SESSIONS), "log": str(LOGFILE), "intervalSec": WATCH_SEC,
-            "snapshotLoop": _snapshot_loop("start")}
+    with _start_lock():
+        pid = daemon_pid()
+        if pid:
+            _heal_pidfile(pid)  # pidfile 被覆盖/丢失时按锁持有者修复, 不再拉第二个
+            return {"watch": "already-running", "pid": pid, "out": str(SESSIONS),
+                    "snapshotLoop": _snapshot_loop("start")}
+        stale = _read_pidfile()
+        log = open(LOGFILE, "ab")
+        try:
+            p = subprocess.Popen(
+                [sys.executable, str(COLLECTOR), "--watch", str(WATCH_SEC), "--out", str(SPACE_SESSIONS),
+                 "--mirror-out", str(SESSIONS), "--feed-out", str(SPACE_FEED)],
+                stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            log.close()
+        # 只认拿到单写者锁的子进程才写 pidfile: 被 flock 拒退出的败者 (rc=3)
+        # 绝不覆盖 pidfile; 首轮落盘最多等 60s (collector 单轮实测秒级)。
+        confirmed = False
+        first_fresh = False
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if p.poll() is not None:
+                break
+            if not confirmed and _lock_holder_pid() == p.pid:
+                confirmed = True
+                _write_pidfile(p.pid)
+            if SESSIONS.exists() and time.time() - SESSIONS.stat().st_mtime < STALE_SEC:
+                first_fresh = True
+                if confirmed:
+                    break
+            time.sleep(0.2)
+        if confirmed and p.poll() is None:
+            return {"watch": "started", "pid": p.pid, "alive": True,
+                    "firstWriteFresh": first_fresh,
+                    "out": str(SESSIONS), "log": str(LOGFILE), "intervalSec": WATCH_SEC,
+                    "snapshotLoop": _snapshot_loop("start")}
+        if p.poll() is None:
+            # 活着却始终没拿到单写者锁: 身份不明不留孤儿, 停掉再报失败
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait(timeout=5)
+            _clear_stale_pidfile(stale); _clear_stale_pidfile(p.pid)
+            return {"watch": "start-failed", "pid": p.pid, "alive": False,
+                    "reason": "子进程未拿到单写者锁已停掉, pidfile 未覆盖",
+                    "out": str(SESSIONS), "log": str(LOGFILE)}
+        # 子进程已退出 (多为单写者锁被占 rc=3): pidfile 不许写死 pid;
+        # 真持有者在就认领修复, 没有就清陈旧 pidfile 如实报失败。
+        holder = daemon_pid()
+        if holder and holder != p.pid:
+            _heal_pidfile(holder)
+            return {"watch": "already-running", "pid": holder, "out": str(SESSIONS),
+                    "spawnedPid": p.pid, "spawnedRc": p.returncode,
+                    "snapshotLoop": _snapshot_loop("start")}
+        _clear_stale_pidfile(stale); _clear_stale_pidfile(p.pid)
+        return {"watch": "start-failed", "pid": p.pid, "alive": False,
+                "rc": p.returncode, "reason": "collector 子进程退出, pidfile 不留死 pid",
+                "out": str(SESSIONS), "log": str(LOGFILE)}
 
 def stop_watch():
-    loop = _snapshot_loop("stop")
-    pid = daemon_pid()
-    if not pid:
-        return {"watch": "not-running", "snapshotLoop": loop}
-    os.kill(pid, signal.SIGTERM)
-    PIDFILE.unlink(missing_ok=True)
-    return {"watch": "stopped", "pid": pid, "snapshotLoop": loop}
+    with _start_lock():
+        loop = _snapshot_loop("stop")
+        pid = daemon_pid()
+        if not pid:
+            _clear_stale_pidfile(_read_pidfile())
+            return {"watch": "not-running", "snapshotLoop": loop}
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return {"watch": "stop-failed", "pid": pid, "confirmedDead": False,
+                    "reason": "无权限发 SIGTERM (异用户进程), pidfile 保留",
+                    "snapshotLoop": loop}
+        # 等真退出才删 pidfile 报停; 没死保留 pidfile 明标, 不与新 start 交错双写
+        deadline = time.time() + 20
+        while time.time() < deadline and _pid_is_collector_watch(pid):
+            time.sleep(0.2)
+        if _pid_is_collector_watch(pid):
+            return {"watch": "stop-failed", "pid": pid, "confirmedDead": False,
+                    "reason": "SIGTERM 后 20s 仍在, pidfile 保留, 不要再 start 双写",
+                    "snapshotLoop": loop}
+        # 持有者已确认死且全程在串行锁内: pidfile 无条件清 (含残留异实例 pid,
+        # 否则下次 start 回退误认异实例); 串行锁保证无并发 start 刚写的新 pid 被误删
+        PIDFILE.unlink(missing_ok=True)
+        return {"watch": "stopped", "pid": pid, "confirmedDead": True,
+                "snapshotLoop": loop}
 
 _info_cache = {}
 def file_info(p, time_key=None):
@@ -438,6 +577,25 @@ def _maybe_step(name, script, cmd=None, timeout=180):
         return run_step(name, cmd or [sys.executable, str(script)], timeout=timeout)
     return {"step": name, "ok": True, "skipped": f"{script.name} 不在", "out": "", "err": ""}
 
+def _mirror_quota_to_backend():
+    """2026-12-18 送达修复: DATA 被 CONSOLE_DATA_DIR 指到别处 (如旧 watchdog
+    的 orca-trial) 时, quota-live 只落那一份, backend/data 那份无人刷停更
+    (实测 14:14Z 起 5000+ 秒), freshness_probe/仓库版恒报 quota 停更。
+    刷完镜像一份到 backend/data, generatedAt 用真 fetched_at 不造假。
+    返回 (ok, err); DATA 本就是 backend/data 时直接 ok。"""
+    dst = BACKEND / "data" / "quota-live.json"
+    if QUOTA_LIVE.resolve() == dst.resolve():
+        return True, ""
+    try:
+        q = json.loads(QUOTA_LIVE.read_text(encoding="utf-8"))
+        if not q.get("generatedAt"):
+            q["generatedAt"] = q.get("fetched_at")
+        q.setdefault("stale", False)
+        atomic_write_json(dst, q)
+        return True, ""
+    except Exception as e:
+        return False, str(e)[:300]
+
 def _quota_chain(before_fetched):
     """有真实依赖的一条链, 内部串行: quota -> bot_quota -> collector -> context -> rollover。
     collector 嵌 quota/bot-quota 摘要, context 读本轮 sessions, rollover 读 context+台账。"""
@@ -487,6 +645,12 @@ def _quota_chain(before_fetched):
                 r["ok"] = False
                 r["out"] = ""
                 r["err"] = "quota output invalid: " + type(exc).__name__
+    if r["ok"]:
+        mok, merr = _mirror_quota_to_backend()
+        r["backendMirror"] = mok
+        if not mok:
+            r["ok"] = False
+            r["err"] = (r.get("err") or "") + f" quota 镜像 backend/data 失败: {merr}"
     steps.append(r)
     # Always invalidate the old live decision on refresh failure. Keep the
     # private source file unchanged; consumers must not act on stale readings.
@@ -624,6 +788,7 @@ def _rust_all_final(before_fetched, include_snapshot, early_quota_ok):
                       "err": "" if qr["ok"] else
                       "终局 all quota 段复验失败且单独恢复 quota-sync 亦失败, "
                       "quota-live 为失效态: " + (quota_doc.get("error") or qr.get("err", ""))[:200],
+                      "backendMirror": _mirror_quota_to_backend()[0],
                       "note": "早期 quota 成功但终局 all quota 段失败"
                               + ("; 已单独重跑 quota-sync 恢复 quota-live" if qr["ok"] else "")})
     return steps

@@ -138,6 +138,32 @@ snapCheck("⑤ 快照已发布到页面同源（public/ 或 dist/）",
   ["public/console-snapshot.json", "dist/console-snapshot.json"],
   `${py} backend/hud/publish_web.py（dev 用 public/）；部署：npm run build && ${py} backend/hud/publish_web.py --out dist。巡检缺什么：publish_web.py --check`);
 
+// ⑥ 直拉供给（空间服务端回环直拉宿主）：前提是供给进程与空间
+// 服务端同机、回环可达。查不到就明标未接通并降级存量，不假装直拉。
+console.log("\n直拉供给（同机回环前提）：");
+try {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2000);
+  const r = await fetch("http://127.0.0.1:8765/meta", { signal: ctrl.signal });
+  clearTimeout(timer);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const meta = await r.json();
+  const fastCount = Object.keys(meta.fast || {}).length;
+  const feedGen = meta.fast?.feed?.[0] || "";
+  const feedAge = feedGen ? Math.max(0, Math.round((Date.now() - Date.parse(feedGen)) / 1000)) : null;
+  if (fastCount === 0)
+    line(false, "⑥ 直拉接口在，但快车道数据未产（0 字段）",
+      `先起采集常驻产数据：${py} backend/orca/refresh.py --start-watch；数据未产时页面降级存量并明标年龄`);
+  else if (feedAge !== null && feedAge > STALE_SEC)
+    warn(`⑥ 直拉接口通（seq ${meta.seq}，快字段 ${fastCount}/11），但 feed 已 ${fmtAge(feedAge)}没更新——服务在、数据停产`,
+      `查采集常驻：${py} backend/orca/refresh.py --start-watch；页面会明标存量年龄，不假新鲜`);
+  else
+    line(true, `⑥ 直拉接口通（127.0.0.1:8765/meta，seq ${meta.seq}，快字段 ${fastCount}/11${meta.missing?.length ? `，缺 ${meta.missing.join("、")}` : ""}）`);
+} catch (e) {
+  line(false, `⑥ 直拉供给未接通（127.0.0.1:8765/meta 没回应：${e instanceof Error ? e.message : e}）`,
+    `同机前提下起供给：${py} backend/orca/sse_server.py --host 127.0.0.1 --port 8765 --heartbeat 5（watchdog 巡检会自动拉起）；空间与宿主不同机时直拉不成立，页面降级存量+送达并明标，不假装实时`);
+}
+
 console.log("\n常见现象对照：");
 console.log("- 打开白屏/转圈几秒：首屏资源下载+解析，慢网或 dev 首载正常；一直转圈超过 10 秒查托管是否开了压缩、浏览器控制台报什么。");
 console.log("- 0 人 0 任务：还没接数据（开箱空状态），按上面 ①→⑤ 逐环补；页面顶部会明说未接上。");
