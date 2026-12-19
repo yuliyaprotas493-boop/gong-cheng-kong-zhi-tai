@@ -969,12 +969,36 @@ class Handler(BaseHTTPRequestHandler):
             import issue_event
             is_create = event.get("type") == "Issue" and event.get("action") == "create"
             issue_update = event.get("type") == "Issue" and event.get("action") == "update"
-            is_content_update = (issue_update and policy.get("acceptIssueUpdates") is True
-                                 and issue_event.linear_update_changes_content(event))
-            is_status_update = (issue_update and policy.get("acceptIssueStatusUpdates") is True
-                                and issue_event.linear_issue_status_change(event) is not None)
+            # linear 三件合批一次 spawn（加速Rust12 真实面）：
+            # content/status 按 policy 开关条件入批、comment
+            # 恒判，顺序同原逐条（content→status→comment，
+            # status 语义错抛出后条不处理，外层 except 收敛
+            # 403 同原口径）；仅一件时走原单判定不硬批。
+            batch_calls = []
+            if issue_update and policy.get("acceptIssueUpdates") is True:
+                batch_calls.append(
+                    ("linear_update_changes_content", event))
+            if issue_update and policy.get("acceptIssueStatusUpdates") is True:
+                batch_calls.append(
+                    ("linear_issue_status_change", event))
+            batch_calls.append(
+                ("linear_comment_author_allowed", policy, event))
+            if len(batch_calls) >= 2:
+                batch_values = issue_event.judge_batch(batch_calls)
+                value_by_kind = {
+                    call[0]: value
+                    for call, value in zip(batch_calls, batch_values)}
+                is_content_update = bool(value_by_kind.get(
+                    "linear_update_changes_content", False))
+                is_status_update = value_by_kind.get(
+                    "linear_issue_status_change") is not None
+                is_comment = value_by_kind[
+                    "linear_comment_author_allowed"]
+            else:
+                is_content_update = False
+                is_status_update = False
+                is_comment = issue_event.linear_comment_author_allowed(policy, event)
             is_update = is_content_update or is_status_update
-            is_comment = issue_event.linear_comment_author_allowed(policy, event)
             if not (is_create or is_update or is_comment):
                 return self.reply(200, b'{"accepted":false,"ignored":true}')
         except Exception:

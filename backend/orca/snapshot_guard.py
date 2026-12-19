@@ -9,7 +9,7 @@ seq 状态落 snapshot-seq.json (flock 串行化), 种子取 epoch 微秒:
 (旧包/重放/乱序), generated_at 倒退 -> 拒收, 心跳太旧 -> 标记 stale 拒收。
 无 seq 的旧格式快照: 首次接受 (兼容存量), 一旦接受过带 seq 的, 无 seq 一律拒。
 """
-import fcntl, json, os, time
+import fcntl, json, math, os, subprocess, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,7 +60,7 @@ def stamp(obj, stream, base=HERE, heartbeat_at=None):
     return obj
 
 
-def validate_snapshot(new, last_accepted=None, max_heartbeat_age_sec=None, now=None):
+def _validate_snapshot_python(new, last_accepted=None, max_heartbeat_age_sec=None, now=None):
     """校验一份新快照能否顶掉已接受的。返回 (accept: bool, reason: str)。
 
     last_accepted: 上一份已接受快照 dict 或 None。
@@ -107,3 +107,114 @@ class SnapshotGate:
 
     def current(self, stream):
         return self.accepted.get(stream)
+
+
+# ---- Rust 单判定薄壳 (加速Rust续) ----
+# validate_snapshot 判定唯一来源 console-core snapshot-check;
+# 本模块只提取事实 (ISO 解析、now 解析、数值标签/repr)。
+# 二进制缺失/超时/畸形 fail-closed 拒收, 不回落 Python 造绿。
+# 回滚 SNAPSHOT_RUST_CHECK=0 纯 Python 降级非等价, 只许限时应急。
+ENGINE = "python" if os.environ.get("SNAPSHOT_RUST_CHECK", "").strip() == "0" else "rust"
+DEGRADED = ENGINE == "python"
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 2
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
+def _tagged(v):
+    if v is None:
+        return {"kind": "none", "type": "NoneType", "repr": "None"}
+    if isinstance(v, bool):
+        return {"kind": "bool", "value": 1 if v else 0, "type": "bool", "repr": repr(v)}
+    if isinstance(v, (int, float)):
+        out = {"kind": "number", "type": type(v).__name__, "repr": repr(v)}
+        if isinstance(v, float) and not math.isfinite(v):
+            out["special"] = "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")
+            out["value"] = 0
+        else:
+            try:
+                out["value"] = float(v)
+            except OverflowError:
+                out["value"] = 0
+                out["special"] = "inf" if v > 0 else "-inf"
+        return out
+    return {"kind": "other", "type": type(v).__name__, "repr": repr(v)[:80]}
+
+
+def _snapshot_case(new, last_accepted, max_heartbeat_age_sec, now):
+    if not isinstance(new, dict):
+        return {"newIsDict": False}
+    last = last_accepted or {}
+    last_type_error = None
+    if last_accepted and not isinstance(last_accepted, dict):
+        last_type_error = type(last_accepted).__name__
+    if not now:
+        now_tag = {"kind": "number", "value": time.time(), "type": "float", "repr": ""}
+    elif isinstance(now, (int, float)):
+        now_tag = _tagged(now)
+        if isinstance(now, bool):
+            now_tag = {"kind": "number", "value": 1 if now else 0,
+                       "type": "bool", "repr": repr(now)}
+    else:
+        now_tag = {"kind": "type-error", "type": type(now).__name__, "repr": ""}
+    return {
+        "newIsDict": True,
+        "newSeq": _tagged(new.get("seq")),
+        "lastSeq": _tagged(last.get("seq") if isinstance(last, dict) else None)
+        if isinstance(last_accepted, dict) or last_accepted is None else _tagged(None),
+        "newGen": _parse_iso(new.get("generated_at")),
+        "lastGen": _parse_iso(last.get("generated_at")) if isinstance(last, dict) else None,
+        "maxHeartbeatAgeSec": _tagged(max_heartbeat_age_sec),
+        "heartbeat": _parse_iso(new.get("collector_heartbeat_at")),
+        "now": now_tag,
+        "lastTypeError": last_type_error,
+    }
+
+
+def _run_snapshot_rust(cases):
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        return None, f"binary_missing_or_not_executable: {binp}"
+    try:
+        proc = subprocess.run(
+            [str(binp), "snapshot-check", "--stdin"],
+            input=json.dumps({"cases": cases}, ensure_ascii=False),
+            capture_output=True, text=True, timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return None, f"timeout_{_RUST_TIMEOUT_SEC}s"
+    except (OSError, UnicodeEncodeError) as exc:
+        return None, f"spawn_error: {exc}"
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None, f"malformed_output: {(proc.stdout or '').strip()[:200]}"
+    if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True \
+            or not isinstance(doc.get("results"), list) \
+            or len(doc["results"]) != len(cases):
+        return None, f"rc={proc.returncode}: {str(doc)[:200]}"
+    return doc["results"], None
+
+
+def validate_snapshot(new, last_accepted=None, max_heartbeat_age_sec=None, now=None):
+    """Rust 单判定; 回滚档走 Python 原判定 (降级非等价明标)。"""
+    global LAST_RUST_ERROR
+    if DEGRADED:
+        return _validate_snapshot_python(new, last_accepted, max_heartbeat_age_sec, now)
+    case = _snapshot_case(new, last_accepted, max_heartbeat_age_sec, now)
+    results, err = _run_snapshot_rust([case])
+    if err:
+        LAST_RUST_ERROR = err
+        return False, f"rust-unavailable: {err}"
+    LAST_RUST_ERROR = None
+    r = results[0]
+    if r.get("errorType") == "TypeError":
+        raise TypeError(str(r.get("reason", ""))[len("type-error: "):])
+    if r.get("errorType") == "AttributeError":
+        raise AttributeError(str(r.get("reason", ""))[len("attribute-error: "):])
+    return bool(r.get("accept")), str(r.get("reason", ""))

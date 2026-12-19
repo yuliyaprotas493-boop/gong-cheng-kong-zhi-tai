@@ -45,6 +45,43 @@ class GoalParallelTests(unittest.TestCase):
         self.assertEqual(len(report['actions']), 2)
         self.assertEqual({k for _,k in self.calls}, {'a','b'})
 
+    def test_parallel_batch_judges_allows_subscription_once(self):
+        # 加速Rust12刑部条件2: 并行批对同一 contract 快照逐 task
+        # 重算 allows_subscription (N 次同值 spawn) 收口算一次传入。
+        self.setup_two()
+        self.add('c')
+        self.tasks['c']['owner'] = 'bing.3'
+        self.root['goalContract']['contract']['allowSubscription'] = True
+        judged = []
+        orig = self.gr.gc.allows_subscription
+        def counting(contract):
+            judged.append(contract)
+            return orig(contract)
+        self.gr.gc.allows_subscription = counting
+        seen = []
+        orig_run = self.tt.run_task
+        def capture(db, data, key, **kw):
+            seen.append(kw.get('allow_subscription'))
+            return orig_run(db, data, key, **kw)
+        self.tt.run_task = capture
+        report = self.tick(parallelism=3, limit=3)
+        self.assertEqual(len(report['actions']), 3)
+        self.assertEqual(len(judged), 1)
+        self.assertEqual(seen, [True, True, True])
+
+    def test_parallel_allows_failure_before_any_worker_submitted(self):
+        # 收口后判定异常在提交任何 worker 前抛出 (比原逐个提交
+        # 更 fail-closed), 不派发任何 task。
+        self.setup_two()
+        def boom(contract):
+            raise ValueError('allows unavailable')
+        self.gr.gc.allows_subscription = boom
+        with patch.object(self.gr, 'ThreadPoolExecutor') as executor:
+            with self.assertRaises(ValueError):
+                self.tick(parallelism=2)
+            executor.assert_not_called()
+        self.assertEqual(self.calls, [])
+
     def test_dependency_not_released_by_unreviewed_output(self):
         self.setup_two()
         self.tasks['b']['deps'] = ['a']

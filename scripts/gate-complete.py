@@ -33,6 +33,19 @@ import sys
 from pathlib import Path
 
 VERDICTS = ("通过", "有条件通过", "封驳")
+# 暂缓类词表（刑部审推进条件4：与 execution_loop._VERDICT_PASS_BLOCKERS
+# 暂缓子类同表——暂缓/延期/待定只阻通过、不算封驳；「暂缓通过」不得
+# 洗白放行，也不得误判封驳。繁体/英文同口径。）
+DEFER_BLOCKERS = ("暂缓", "暫緩", "暂不", "暫不", "暂定", "暫定", "延期",
+                  "延後", "延后", "推迟", "推遲", "搁置", "擱置", "缓议",
+                  "緩議", "待定", "待审", "待審", "待复审", "待復審",
+                  "待复核", "待復核", "deferred", "defer", "pending",
+                  "postponed", "on hold", "on-hold")
+
+def _defer_hit(text):
+    low = str(text or "").lower()
+    return next((w for w in DEFER_BLOCKERS if w in low), None)
+
 # 顺序敏感：先长词，避免「有条件通过」被「通过」先吃。
 PLACEHOLDER_RE = re.compile(r"待验证|未验证|未实测|待补|待核|示例|占位|TODO|FIXME", re.I)
 REAL_METHOD_RE = re.compile(r"浏览器|真机|手机|截图|录屏|点击|实测|线上|入口验证|curl|DOM")
@@ -73,7 +86,12 @@ def run_check(manifest_path: Path, root: Path):
     verdict = rv.get("verdict", "")
     reviewer = re.split(r"[@（(]", str(rv.get("reviewer", "")))[0].strip()
     if verdict not in VERDICTS:
-        errors.append(f"审查结论字段非法或缺失：{verdict!r}（须为 {'/'.join(VERDICTS)}）")
+        hit = _defer_hit(verdict)
+        if hit:
+            errors.append(f"审查结论含暂缓类词「{hit}」：{verdict!r}"
+                          "（暂缓只阻通过、不算封驳，未无条件通过不许放行）")
+        else:
+            errors.append(f"审查结论字段非法或缺失：{verdict!r}（须为 {'/'.join(VERDICTS)}）")
     if not rv.get("at"):
         errors.append("审查记录缺日期 at")
     if not reviewer:
@@ -82,6 +100,15 @@ def run_check(manifest_path: Path, root: Path):
         errors.append(f"审查人「{reviewer}」在施工名单里（作者不自审，独立审查不成立）")
     body = read_evidence(root, rv.get("record"), errors, "审查结论")
     if body is not None:
+        # 结论行含暂缓类词（如「结论：暂缓通过」「结论：通过，待复审」）
+        # 只阻通过不算封驳：拦放行并明标，不误判封驳。
+        for line in body.splitlines():
+            if re.search(r"结论\s*[:：]", line):
+                hit = _defer_hit(line.split("：", 1)[-1].split(":", 1)[-1])
+                if hit and verdict != "封驳":
+                    errors.append(f"审查记录结论行含暂缓类词「{hit}」"
+                                  "（暂缓只阻通过、不算封驳，未无条件通过不许放行）")
+                break
         mrec = re.search(r"结论\s*[:：]\s*(有条件通过|封驳|通过)", body)
         if not mrec:
             errors.append("审查记录正文没有「结论：<通过/有条件通过/封驳>」显式声明，不算结论落盘")
@@ -182,6 +209,17 @@ def _selftest():
     case("有条件未闭环 → 拦", lambda t: _mk(t, verdict="有条件通过"), 1, ["条件未闭环"])
     case("有条件已闭环 → 放", lambda t: _mk(t, verdict="有条件通过", resolved=True), 0, ["放行"])
     case("审查人参与施工 → 拦", lambda t: _mk(t, self_review=True), 1, ["作者不自审"])
+    for _v in ("暂缓通过", "延期通过", "待定", "deferred", "pending"):
+        case(f"暂缓类结论「{_v}」→ 拦不算封驳",
+             lambda t, v=_v: _mk(t, verdict=v), 1, ["暂缓", "不算封驳"])
+    # 交付单谎报通过、落盘结论行暂缓 → 拦
+    def _defer_body(t):
+        p = _mk(t)
+        (t / "evidence/review.md").write_text(
+            "# 门下审查\n结论：通过，待复审后生效\n理由：逐条对照。\n",
+            encoding="utf-8")
+        return p
+    case("落盘结论行暂缓谎报通过 → 拦", _defer_body, 1, ["暂缓", "不算封驳"])
     case("入口记录占位 → 拦", lambda t: _mk(t, placeholder=True), 1, ["残留占位字样"])
     case("入口记录不指本对象 → 拦", lambda t: _mk(t, entry_ok=False), 1, ["找不到入口"])
     # 审查记录文件缺失 → 拦截（交付单指向不存在的文件）。

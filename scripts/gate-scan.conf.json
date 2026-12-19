@@ -18,6 +18,7 @@
     "scripts/gate-push-scan.py",
     "scripts/gate-dispatch.py",
     "scripts/gate-complete.py",
-    "scripts/gate-scan.conf.json"
+    "scripts/gate-scan.conf.json",
+    "backend/core-rust/src/gate.rs"
   ]
 }

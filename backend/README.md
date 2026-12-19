@@ -74,7 +74,10 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
   7 家只读，未注册厂家明标 pending 不编数。频道任务树/实时搜查的上屏位置见根目录《功能与真通状态.md》。
 - `bots_map.py` + `bot_quota.py`：通道类型台账（11 条通道，类型/真测状态/操作入口）
   与 BOT 席位额度对照 → `bot-quota-live.json`（`bot-quota/v2`）。额度 stale（>900s）
-  不出本轮结论；无额度/未注册与低额度同走换绑建议分支。
+  不出本轮结论；无额度/未注册与低额度同走换绑建议分支。席位判定核为 Rust
+  `console-core bot-quota-check` 单判定（Python 只提取事实，二进制缺失
+  fail-closed 席位 unavailable 明标，回滚 `BOT_QUOTA_RUST_CHECK=0`
+  纯 Python 降级非等价明标，矩阵 `scripts/matrix-bot-quota.py`）。
 - `publish_web.py [--out DIR ...] [--check]`：把数据目录白名单产物发布到页面
   同源根（--out 可重复多目录同源双发同一份字节），见「页面同源发布」。
 - `test_channel_ledger.py`：台账 12 项单测（沙箱 `CONSOLE_DATA_DIR`）。

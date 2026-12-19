@@ -92,11 +92,11 @@ class FakeProvider(ac.Provider):
     pass
 
 
-def fake(mode="ok", strict=None):
+def fake(mode="ok", strict=None, no_auto_auth=False):
     fd, path = tempfile.mkstemp(suffix=".py")
     Path(path).write_text(FAKE)
     return ac.Provider("fake", "Fake", [sys.executable, path, mode],
-                       strict_free_model=strict)
+                       strict_free_model=strict, no_auto_auth=no_auto_auth)
 
 
 class TestChooseModel(unittest.TestCase):
@@ -146,6 +146,15 @@ class TestProbeFlow(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["authMethodTried"], "fake-api-key")
 
+    def test_no_auto_auth_never_authenticates(self):
+        # agy/mcode 口径: session/new 失败也不自动 authenticate,
+        # fail-closed 报错且不留 authMethodTried。
+        r = ac.probe(fake("need-auth", no_auto_auth=True), timeout=10)
+        self.assertFalse(r["ok"], r)
+        self.assertEqual(r["stage"], "session/new")
+        self.assertNotIn("authMethodTried", r)
+        self.assertIn("auto-authenticate is disabled", r["err"])
+
     def test_strict_free_switch_fail_never_prompts(self):
         r = ac.probe(fake("switch-fail", strict="a/free-1"), timeout=10)
         self.assertFalse(r["ok"])
@@ -162,10 +171,15 @@ class TestProbeFlow(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["stage"], "done-no-prompt")
 
-    def test_six_providers_registered(self):
+    def test_seven_providers_registered(self):
         names = [p.name for p in ac.providers()]
         self.assertEqual(names, ["opencode", "gemini", "qoder-cn",
-                                 "mcode", "codex", "claude"])
+                                 "mcode", "agy", "codex", "claude"])
+        agy = [p for p in ac.providers() if p.name == "agy"][0]
+        self.assertEqual(agy.argv[1:], ["acp"])
+        by_name = {p.name: p for p in ac.providers()}
+        self.assertTrue(by_name["agy"].no_auto_auth)
+        self.assertTrue(by_name["mcode"].no_auto_auth)
 
 
 class TestAcpResponseLimits(unittest.TestCase):

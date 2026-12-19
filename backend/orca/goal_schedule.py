@@ -2,6 +2,33 @@
 
 Schedules reuse the configured mobile intake's authorization envelope. They never
 activate or dispatch the proposals they create.
+
+注册表校验判定单源为 Rust ``console-core goal-schedule-check
+--stdin`` (backend/core-rust/src/goal_schedule.rs, 加速Rust16-A):
+_validate_registry/_validate_row 全部判定 (键集/version/逐 row
+字段类型范围枚举/repository 正则/paused 矛盾/id 重复/条件异常
+短路顺序) 都在 Rust。本模块只提取事实: prompt 正文不入 stdin
+只送 strip 非空/NUL/utf8 字节长/编码异常事实, id/policyDigest
+只送 isStr/长度/全 hex 事实与 id 的 sha256 (重复判定用, 原文
+不入), 额外键名以 __extra__ 占位保键集不等语义, 非数值字段
+以类型占位送, repository 与数值/bool/state 类别为判定字段
+送入; env 仅 PATH。IO/锁/原子写与 create/disable/pause/
+resume/process_due 内联校验留 Python 明标未迁。原判定留
+_validate_registry_python 作 oracle/回滚 (显式
+GOAL_SCHEDULE_RUST_CHECK=0 纯 Python 降级非等价明标, 只许限时
+应急, 恢复后立即切回, 先 cargo build --release)。fail-closed:
+二进制缺失/超时/畸形/假 ok 护栏拒绝时抛 ScheduleError 并记
+LAST_RUST_ERROR, 绝不回落 Python 造绿。假 verdict 护栏按单
+事实类别拒与已提取事实矛盾的 ok (registry/row 形状、键集、
+id/digest/prompt 事实、单字段类型/范围、state 枚举、
+repository 正则、编码异常/不可哈希事实), duplicate/
+prompt_encode_error/state_unhashable verdict 须有对应事实;
+跨字段类别 (nextSlot<=count、inFlight<count、paused 矛盾、
+id 重复、异常短路顺序) 属语义级信任边界, guard 不重演全
+判定, 不宣称假 ok 全拦。编码残余同既有判定核: 子类与基类
+不可区分、__other_type 占位不保真、孤立代理经编码异常事实
+在短路点还原原 UnicodeEncodeError; 生产输入为 JSON 域。
+全量矩阵 scripts/matrix-goal-schedule-review.py (CI 跑 --quick)。
 """
 import fcntl
 import hashlib
@@ -11,6 +38,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -44,7 +73,7 @@ def _safe_number(value):
     return type(value) in (int, float) and (type(value) is not float or math.isfinite(value))
 
 
-def _validate_row(row, *, version=2):
+def _validate_row_python(row, *, version=2):
     expected = {"id", "policyDigest", "prompt", "startAt", "intervalSeconds", "count", "createdAt",
                 "enabled", "nextSlot", "inFlight", "attempts", "retryAt", "state", "skippedSlots",
                 "lastProposalAt"}
@@ -79,17 +108,371 @@ def _validate_row(row, *, version=2):
         raise ScheduleError("invalid schedule record")
 
 
-def _validate_registry(value):
+def _validate_registry_python(value):
     if not isinstance(value, dict) or set(value) != {"version", "schedules"}:
         raise ScheduleError("invalid schedule registry")
     if type(value["version"]) is not int or value["version"] not in (1, 2) or not isinstance(value["schedules"], list):
         raise ScheduleError("invalid schedule registry")
     seen = set()
     for row in value["schedules"]:
-        _validate_row(row, version=value["version"])
+        _validate_row_python(row, version=value["version"])
         if row["id"] in seen:
             raise ScheduleError("duplicate schedule identity")
         seen.add(row["id"])
+
+
+# ---- Rust 单判定薄壳（加速Rust16-A，工部施工） ----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 2
+_org = None
+_ROW_KEYS = {"id", "policyDigest", "prompt", "startAt", "intervalSeconds",
+             "count", "createdAt", "enabled", "nextSlot", "inFlight",
+             "attempts", "retryAt", "state", "skippedSlots",
+             "lastProposalAt", "repository"}
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("GOAL_SCHEDULE_RUST_CHECK", "").strip() == "0"
+
+
+def _org_module():
+    """复用 organization.py 的 _encode/_console_core_bin（同 enc
+    口径不漂移）；goal_schedule 在 backend/orca、organization
+    在 backend/collector，惰性导入并补路径。"""
+    global _org
+    if _org is None:
+        try:
+            import organization as org
+        except ImportError:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "collector"))
+            import organization as org
+        _org = org
+    return _org
+
+
+def _key_cats(keys, known):
+    return [k if isinstance(k, str) and k in known else "__extra__"
+            for k in keys]
+
+
+def _hex_fact(value, *, with_hash=False):
+    is_str = isinstance(value, str)
+    fact = {"isStr": is_str,
+            "len": len(value) if is_str else 0,
+            "allHex": bool(is_str and all(
+                ch in "0123456789abcdef" for ch in value))}
+    if with_hash:
+        fact["hash"] = (hashlib.sha256(value.encode("utf-8")).hexdigest()
+                        if fact["allHex"] and fact["len"] == 64 else None)
+    return fact
+
+
+def _prompt_fact(value):
+    if not isinstance(value, str):
+        return {"isStr": False, "stripNonempty": False, "hasNul": False,
+                "utf8Len": 0, "encodeError": False}
+    strip_nonempty = bool(value.strip())
+    has_nul = "\x00" in value
+    utf8_len, encode_error = 0, False
+    if strip_nonempty and not has_nul:
+        try:
+            utf8_len = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            encode_error = True
+    return {"isStr": True, "stripNonempty": strip_nonempty,
+            "hasNul": has_nul, "utf8Len": utf8_len,
+            "encodeError": encode_error}
+
+
+def _num_fact(org, value):
+    """数值/bool/None 原样 enc；其余只送类型占位（值不入 stdin）。"""
+    if value is None or type(value) in (bool, int, float):
+        return org._encode(value)
+    return {"__other_type": type(value).__name__}
+
+
+def _state_fact(value):
+    if isinstance(value, str):
+        return {"kind": "str", "value": value}
+    if isinstance(value, set):
+        # CPython set 成员判定对 set 参数不抛 TypeError（判不在内）
+        return {"kind": "other"}
+    try:
+        hash(value)
+    except TypeError as exc:
+        # 不可哈希类型名以 hash 异常文案为准（tuple 含 list 时
+        # 文案为 list，与 oracle 成员判定抛错逐字一致）
+        msg = str(exc)
+        name = (msg.split("'")[1] if msg.startswith("unhashable type: '")
+                and msg.count("'") >= 2 else type(value).__name__)
+        return {"kind": "unhashable", "type": name}
+    return {"kind": "other"}
+
+
+def _row_fact(org, row):
+    if not isinstance(row, dict):
+        return {"shape": "non_dict"}
+    get = lambda k: row.get(k)  # noqa: E731 - 缺键占位, 键集判定在 Rust
+    repository = get("repository")
+    return {"shape": "dict", "keys": _key_cats(row.keys(), _ROW_KEYS),
+            "fields": {
+                "id": _hex_fact(get("id"), with_hash=True),
+                "policyDigest": _hex_fact(get("policyDigest")),
+                "prompt": _prompt_fact(get("prompt")),
+                "startAt": _num_fact(org, get("startAt")),
+                "intervalSeconds": _num_fact(org, get("intervalSeconds")),
+                "count": _num_fact(org, get("count")),
+                "createdAt": _num_fact(org, get("createdAt")),
+                "enabled": _num_fact(org, get("enabled")),
+                "nextSlot": _num_fact(org, get("nextSlot")),
+                "inFlight": _num_fact(org, get("inFlight")),
+                "attempts": _num_fact(org, get("attempts")),
+                "retryAt": _num_fact(org, get("retryAt")),
+                "state": _state_fact(get("state")),
+                "skippedSlots": _num_fact(org, get("skippedSlots")),
+                "repository": (org._encode(repository)
+                               if repository is None
+                               or isinstance(repository, str)
+                               else {"__other_type":
+                                     type(repository).__name__}),
+                "lastProposalAt": _num_fact(org, get("lastProposalAt")),
+            }}
+
+
+def _registry_fact(org, value):
+    if not isinstance(value, dict):
+        return {"shape": "non_dict"}
+    schedules = value.get("schedules")
+    return {"shape": "dict",
+            "keys": _key_cats(value.keys(), {"version", "schedules"}),
+            "version": _num_fact(org, value.get("version")),
+            "schedules": ({"shape": "list",
+                           "rows": [_row_fact(org, r) for r in schedules]}
+                          if isinstance(schedules, list)
+                          else {"shape": "non_list"})}
+
+
+def _judge(org, case, guard):
+    """单 case spawn Rust 判定；故障抛 _RustUnavailable（调用方
+    收敛 ScheduleError fail-closed）。guard(verdict) 结构护栏。"""
+    binp = org._console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "goal-schedule-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable(
+            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)):
+        raise _RustUnavailable(
+            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
+            f"{str(doc)[:200]}")
+    result = doc["results"][0]
+    if result.get("status") != "ok" or not isinstance(result.get("value"), str):
+        raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
+    verdict = result["value"]
+    guard(verdict)
+    return verdict
+
+
+def _repr_cmp(repr_text, bound):
+    """十进制 repr 与小整数 bound 比较（免 int() digit 上限）。"""
+    neg = repr_text.startswith("-")
+    digits = repr_text[1:] if neg else repr_text
+    if bound < 0:
+        return 1 if not neg else -_repr_cmp(digits, -bound)
+    if neg:
+        return -1
+    bound_text = str(bound)
+    if len(digits) != len(bound_text):
+        return 1 if len(digits) > len(bound_text) else -1
+    return (digits > bound_text) - (digits < bound_text)
+
+
+def _enc_is_int(enc, lo, hi):
+    return (isinstance(enc, dict) and enc.get("__pnum") is True
+            and enc.get("kind") == "int"
+            and _repr_cmp(enc["repr"], lo) >= 0
+            and _repr_cmp(enc["repr"], hi) <= 0)
+
+
+def _enc_int_ge0(enc):
+    return (isinstance(enc, dict) and enc.get("__pnum") is True
+            and enc.get("kind") == "int"
+            and _repr_cmp(enc["repr"], 0) >= 0)
+
+
+def _enc_safe_ge0(enc):
+    if not isinstance(enc, dict) or enc.get("__pnum") is not True:
+        return False
+    if enc.get("kind") == "int":
+        return _repr_cmp(enc["repr"], 0) >= 0
+    return (enc.get("kind") == "float" and "special" not in enc
+            and enc.get("value", -1) >= 0)
+
+
+def _guard_ok_fact(fact):
+    """ok verdict 的单事实类别核对（只拒不放行）；跨字段类别
+    属语义级信任边界不在此重演。返回 True 表示无单事实矛盾。"""
+    if fact.get("shape") != "dict":
+        return False
+    if sorted(fact["keys"]) != ["schedules", "version"]:
+        return False
+    version = fact["version"]
+    if not (isinstance(version, dict) and version.get("kind") == "int"
+            and version.get("repr") in ("1", "2")):
+        return False
+    if fact["schedules"].get("shape") != "list":
+        return False
+    expected = sorted(_ROW_KEYS if version["repr"] == "2"
+                      else _ROW_KEYS - {"repository"})
+    for row in fact["schedules"]["rows"]:
+        if row.get("shape") != "dict" or sorted(row["keys"]) != expected:
+            return False
+        f = row["fields"]
+        for name in ("id", "policyDigest"):
+            h = f[name]
+            if not (h["isStr"] and h["len"] == 64 and h["allHex"]):
+                return False
+        prompt = f["prompt"]
+        if not (prompt["isStr"] and prompt["stripNonempty"]
+                and not prompt["hasNul"] and not prompt["encodeError"]
+                and prompt["utf8Len"] <= 65536):
+            return False
+        if not _enc_int_ge0(f["startAt"]):
+            return False
+        if not _enc_is_int(f["intervalSeconds"], 60, MAX_INTERVAL):
+            return False
+        if not _enc_is_int(f["count"], 1, MAX_COUNT):
+            return False
+        if not _enc_safe_ge0(f["createdAt"]):
+            return False
+        if not isinstance(f["enabled"], bool):
+            return False
+        if not _enc_int_ge0(f["nextSlot"]):
+            return False
+        if f["inFlight"] is not None and not _enc_int_ge0(f["inFlight"]):
+            return False
+        if not _enc_is_int(f["attempts"], 0, len(RETRY_DELAYS)):
+            return False
+        if not _enc_safe_ge0(f["retryAt"]):
+            return False
+        if not (f["state"].get("kind") == "str"
+                and f["state"].get("value") in STATES):
+            return False
+        if not _enc_int_ge0(f["skippedSlots"]):
+            return False
+        if version["repr"] == "2":
+            repo = f["repository"]
+            if repo is not None and not (
+                    isinstance(repo, str)
+                    and REPOSITORY_PATTERN.fullmatch(repo)):
+                return False
+        if f["lastProposalAt"] is not None and not _enc_safe_ge0(
+                f["lastProposalAt"]):
+            return False
+    return True
+
+
+def _validate_registry(value):
+    """Rust 单判定；语义 verdict 映射回 oracle 异常文案，判定
+    故障 fail-closed 抛 ScheduleError。回滚
+    GOAL_SCHEDULE_RUST_CHECK=0 纯 Python 降级非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _validate_registry_python(value)
+    try:
+        org = _org_module()
+        fact = _registry_fact(org, value)
+    except Exception as exc:  # noqa: BLE001 - 事实提取故障 fail-closed
+        LAST_RUST_ERROR = f"fact_error: {type(exc).__name__}: {exc}"
+        raise ScheduleError("schedule registry validation unavailable")
+    rows = (fact.get("schedules", {}).get("rows", [])
+            if fact.get("shape") == "dict" else [])
+
+    def guard(verdict):
+        if verdict == "ok":
+            if not _guard_ok_fact(fact):
+                raise _RustUnavailable(
+                    "malformed_result: ok verdict contradicts facts")
+        elif verdict == "duplicate":
+            hashes = [r["fields"]["id"].get("hash") for r in rows
+                      if r.get("shape") == "dict"]
+            if len(hashes) == len(set(hashes)):
+                raise _RustUnavailable(
+                    "malformed_result: duplicate verdict without dup id")
+        elif verdict == "prompt_encode_error":
+            if not any(r.get("shape") == "dict"
+                       and r["fields"]["prompt"]["encodeError"]
+                       for r in rows):
+                raise _RustUnavailable(
+                    "malformed_result: encode verdict without fact")
+        elif verdict.startswith("state_unhashable:"):
+            if not any(r.get("shape") == "dict"
+                       and r["fields"]["state"].get("kind") == "unhashable"
+                       for r in rows):
+                raise _RustUnavailable(
+                    "malformed_result: unhashable verdict without fact")
+        elif verdict not in ("invalid_registry", "invalid_record"):
+            raise _RustUnavailable(
+                f"malformed_result: unknown verdict {verdict!r}")
+
+    try:
+        verdict = _judge(org, {"kind": "validate_registry",
+                               "registry": fact}, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        raise ScheduleError("schedule registry validation unavailable")
+    LAST_RUST_ERROR = None
+    if verdict == "ok":
+        return
+    if verdict == "invalid_registry":
+        raise ScheduleError("invalid schedule registry")
+    if verdict == "duplicate":
+        raise ScheduleError("duplicate schedule identity")
+    if verdict == "prompt_encode_error":
+        # 在 oracle 短路点还原原 UnicodeEncodeError（首个编码
+        # 异常 prompt；此前 row 若已非法 Rust 已先报 invalid）
+        for row, row_fact in zip(value["schedules"], rows):
+            if row_fact.get("shape") != "dict":
+                continue
+            fields = row_fact["fields"]
+            if not (fields["id"]["allHex"] and fields["id"]["len"] == 64
+                    and fields["policyDigest"]["allHex"]
+                    and fields["policyDigest"]["len"] == 64
+                    and fields["prompt"]["encodeError"]):
+                continue
+            row["prompt"].encode("utf-8")
+        raise ScheduleError("invalid schedule record")
+    if verdict.startswith("state_unhashable:"):
+        raise TypeError(
+            f"unhashable type: '{verdict.split(':', 1)[1]}'")
+    raise ScheduleError("invalid schedule record")
 
 
 def _read(path):

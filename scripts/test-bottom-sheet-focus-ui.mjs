@@ -8,7 +8,9 @@ const keyHandler=source.match(/const onKey = \(e: KeyboardEvent\) => \{([\s\S]*?
 test("BottomSheet 暴露模态语义、打开时聚焦面板并在关闭后恢复焦点",()=>{
   assert.match(source,/role="dialog" aria-modal="true" aria-label=\{title\}/)
   assert.match(source,/requestAnimationFrame\(\(\)\s*=>\s*panelRef\.current\?\.focus\(\)\)/)
-  assert.match(source,/previous\?\.isConnected\)previous\.focus\(\{preventScroll:true\}\)/)
+  assert.match(source,/restoreSheetFocus\(previous,ancestors,panelAtOpen\)/)
+  assert.match(source,/if \(!el\.isConnected \|\| inPanel\(el\)\) return false;\s*el\.focus\(\{ preventScroll: true \}\)/)
+  assert.match(source,/if \(sheetStack\[sheetStack\.length - 1\] !== sheetToken\) return;/)
   assert.match(source,/removeEventListener\("keydown", onKey\)/)
 })
 

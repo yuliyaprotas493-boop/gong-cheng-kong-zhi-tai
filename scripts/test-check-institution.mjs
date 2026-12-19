@@ -110,6 +110,40 @@ test("uses the configured repo, runs only isolated tests, and leaves the ledger 
   }
 });
 
+test("retired default gate: unconfigured missing external repo skips loudly, never as pass", () => {
+  const home = mkdtempSync(join(tmpdir(), "institution-check-home-"));
+  try {
+    const env = { ...process.env, HOME: home };
+    delete env.INFRA_UPGRADE_DIR;
+    const result = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", timeout: 15_000, env });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /SKIP（跳过，非通过）：外部仓未提供，集成自测未运行/);
+    assert.match(result.stdout, /默认门禁已正式退役/);
+    assert.match(result.stdout, /未运行任何子程序/);
+    assert.match(result.stdout, /不代表制度已验收/);
+    assert.doesNotMatch(result.stdout, /^PASS |集成自测通过：/m);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("explicit INFRA_UPGRADE_DIR pointing at a missing path still fails exit 2, no skip", () => {
+  const root = mkdtempSync(join(tmpdir(), "institution-check-explicit-"));
+  try {
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, INFRA_UPGRADE_DIR: join(root, "no-such-infra-upgrade") },
+    });
+    assert.equal(result.status, 2, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stderr, /已显式配置但外部仓不完整/);
+    assert.match(result.stderr, /未运行任何子程序，不跳过/);
+    assert.doesNotMatch(result.stdout, /SKIP/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("fails closed when external source files are missing", () => {
   const value = fixture();
   try {

@@ -29,10 +29,10 @@ test("输出作为转义纯文本放入 pre，不解释 Markdown 或 HTML",()=>{
 })
 
 test("两种结论均需说明仅写回执且不推进，并刷新而不调用 advance",()=>{
-  assert.match(ui,/确认记录「\$\{verdict\}」？这会写入人工审查回执；不会派发、推进或启动后续工作。/)
+  assert.match(ui,/确认记录「\$\{verdict\}」？只写入审查回执，不会派发或推进；推进需另行点击推进一轮。/)
   assert.match(ui,/submitManualReview\(s,"approve"\)/)
   assert.match(ui,/submitManualReview\(s,"reject"\)/)
-  assert.match(ui,/await refresh\("进度"\)[\s\S]*say\(decision==="approve"\?"已记录人工通过回执/)
+  assert.match(ui,/await refresh\("进度"\)[\s\S]*say\(decision==="approve"\?"已记录通过。/)
   assert.match(ui,/state!=="review_recorded"&&result\.state!=="review_rejected"/)
   const submit=ui.slice(ui.indexOf("function submitManualReview"),ui.indexOf("async function refreshSchedules"))
   assert.doesNotMatch(submit,/api\("advance"/)

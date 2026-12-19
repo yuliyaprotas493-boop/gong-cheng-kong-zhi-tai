@@ -795,6 +795,7 @@ def cycle():
               "ok": all(h["ok"] for h in after.values()),
               "healedThisCycle": healed, "lines": lines,
               "goalWakeup": goal_wakeup,
+              "goalAutorunDetail": health_mod.collect_goal_autorun_supply()[1],
               "note": "collector 30s 自刷; quota/infra/cost 300s、orca 150s 半衰期触发重刷; "
                       "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
                       "backup 每小时快照; sse 进程保活+/healthz 探活+假活判定"

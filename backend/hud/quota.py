@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""工程控制台额度读取（7 家）。
+"""工程控制台额度读取（8 家）。
 
 只读额度接口，不发模型消息、不烧额度。
 凭证只走 Muse 连接器代理（surrogate），脚本不接触、不解密、不打印、不落盘
@@ -20,6 +20,9 @@ import urllib.request
 import uuid
 
 import os
+import re
+import shutil
+import subprocess
 sys.path.insert(0, os.environ.get("CONNECTOR_PROXY_BIN", "/opt/muse/skills/custom-connector-setup/bin"))
 from dynamic_credentials import (  # noqa: E402
     DynamicCredentialError,
@@ -117,12 +120,20 @@ def glm():
         limits = data.get("limits") if isinstance(data, dict) else None
         lanes = []
         for lim in limits or []:
+            # percentage 为已用占比（与 remaining 对照实证，quota_evidence
+            # 同口径）；补 remain_pct 供 execution_loop 预检读剩余，
+            # 只在 percentage 为 0..100 数值时推导，否则 None 不编数。
+            used = lim.get("percentage")
+            remain = (100 - used if isinstance(used, (int, float))
+                      and not isinstance(used, bool) and 0 <= used <= 100
+                      else None)
             lanes.append(
                 {
                     "type": lim.get("type"),
                     "unit": lim.get("unit"),
                     "number": lim.get("number"),
-                    "percentage": lim.get("percentage"),
+                    "percentage": used,
+                    "remain_pct": remain,
                     "next_reset_time": lim.get("nextResetTime"),
                 }
             )
@@ -340,10 +351,56 @@ def kimi():
                   st, body)
 
 
+def _antigravity_parse(text):
+    """agy usage TSV -> lanes：组/窗口/剩余%/重置时刻（真读原文解析）。"""
+    lanes = []
+    for line in str(text or "").splitlines():
+        parts = [p.strip() for p in line.split("\t")]
+        if len(parts) < 3:
+            continue
+        m = re.search(r"(\d+(?:\.\d+)?)\s*%", parts[2])
+        if not m:
+            continue
+        lanes.append({
+            "model": parts[0], "window": parts[1],
+            "remain_pct": float(m.group(1)),
+            "resets_at": parts[3] if len(parts) > 3 and parts[3] else None,
+        })
+    return lanes
+
+
+def antigravity():
+    """反重力 agy 主号额度：跑本机 agy usage（账号订阅登录态归 CLI
+    自管，脚本不接触凭据、不发模型消息）。查不到明标不编数。"""
+    exe = shutil.which("agy") or str(pathlib.Path.home() / ".local/bin/agy")
+    if not pathlib.Path(exe).is_file():
+        return {"provider": "antigravity", "ok": False,
+                "status": "read_failed",
+                "needs": "本机无 agy 命令，反重力额度未验不编数"}
+    try:
+        r = subprocess.run([exe, "usage"], capture_output=True, text=True,
+                           timeout=60)
+    except Exception as e:
+        return {"provider": "antigravity", "ok": False,
+                "status": "read_failed",
+                "needs": f"agy usage 执行失败（{type(e).__name__}），额度未验不编数"}
+    lanes = _antigravity_parse(r.stdout)
+    gemini_week = [ln for ln in lanes
+                   if "Gemini" in ln["model"] and "Weekly" in ln["window"]]
+    if r.returncode != 0 or not gemini_week:
+        return {"provider": "antigravity", "ok": False,
+                "status": "read_failed",
+                "needs": "agy usage 未返回 Gemini 周额度（查主号登录态），不编数",
+                "detail": (r.stderr or r.stdout or "")[:200]}
+    return {"provider": "antigravity", "ok": True, "method": "agy usage",
+            "lanes": lanes}
+
+
 def main():
     providers = []
     for name, reader in (("minimax", minimax), ("glm", glm), ("opencode-go", opencode_go),
-                         ("qoder-cn", qoder_cn), ("qoder", qoder), ("zcode", zcode), ("kimi", kimi)):
+                         ("qoder-cn", qoder_cn), ("qoder", qoder), ("zcode", zcode),
+                         ("kimi", kimi), ("antigravity", antigravity)):
         try:
             provider = reader()
             if not isinstance(provider, dict) or provider.get("provider") != name:

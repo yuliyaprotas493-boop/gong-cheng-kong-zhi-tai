@@ -9,7 +9,7 @@ watchdog-log.jsonl / context-log.jsonl 超上限才轮转 (copytruncate:
 聚合: health-live.json 一份看全——各线年龄/触发线/最近失败/一句话结论。
 用法: health.py [--rotate] [--show]  (聚合写入由 watchdog 每轮调用 write_health)
 """
-import argparse, json, math, os, shutil, sys, time
+import argparse, json, math, os, shutil, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -129,8 +129,72 @@ def _unconfirmed_sec(detail):
     return None, False
 
 
-def assess_goal_autorun(status):
-    """目标自动执行能力, 与基础 lines 健康独立。
+def collect_goal_autorun_supply(ledger_path=None, config_path=None):
+    """detail 真供给采集 (第二阶段条件2): 每轮实读承诺账本与唤醒配置,
+    不造数。返回 (wakeup枚举或None, detail dict)。
+    - 唤醒配置 env 未设 -> wakeup="disabled"、configuredGoals=0 (未登记,
+      如实受阻, 不冒充已启用); 配置设了但读不了/形状不对 ->
+      "configuration_unavailable" 且 configuredGoals 缺失(未知不编数);
+      配置可读 -> wakeup=None 交调用方(真 worker 状态只有 watchdog 的
+      wake_from_watchdog 知道, 本函数不冒充 worker_running)。
+    - hasApprovedTask: 账本可读时, 有非终态、带授权来源、非待批准的
+      承诺为 True, 无为 False; 账本缺失/不可读 -> 缺失(未知, 三态)。
+    - awaitingApproval: 账本有待批准项为 True。
+    - recordAgeSec: 本轮刚实读生成, 记实际采集耗时(≈0), 不是账本年龄。
+    - 无真实开工回执就不带 taskId/attemptId/receipt, 开工未确认如实。
+    """
+    t0 = time.time()
+    cfg = config_path if config_path is not None else os.environ.get(
+        "CONSOLE_GOAL_AUTORUN_CONFIG")
+    wakeup, configured = None, None
+    if not cfg:
+        wakeup, configured = "disabled", 0
+    else:
+        try:
+            doc = json.loads(Path(cfg).read_text(encoding="utf-8"))
+            goals = doc.get("goals") if isinstance(doc, dict) else None
+            if not isinstance(goals, list):
+                raise ValueError("goals 非列表")
+            configured = len(goals)
+        except Exception:
+            wakeup = "configuration_unavailable"
+    detail = {}
+    if configured is not None:
+        detail["configuredGoals"] = configured
+    candidates = []
+    if ledger_path:
+        candidates.append(Path(ledger_path))
+    elif os.environ.get("CONSOLE_COMMITMENTS"):
+        candidates.append(Path(os.environ["CONSOLE_COMMITMENTS"]))
+    else:
+        candidates.append(HERE.parent / "data" / "commitments.json")
+        candidates.append(Path.home() / "workspace" / "console-cloud-latest"
+                          / "backend" / "data" / "commitments.json")
+    items = None
+    for cand in candidates:
+        try:
+            doc = json.loads(cand.read_text(encoding="utf-8"))
+            rows = doc.get("commitments") if isinstance(doc, dict) else doc
+            if isinstance(rows, list):
+                items = rows
+                break
+        except Exception:
+            continue
+    if items is not None:
+        active = {"待派", "在跑", "待审", "封驳返工", "阻塞"}
+        detail["hasApprovedTask"] = any(
+            isinstance(r, dict) and r.get("状态") in active
+            and str(r.get("授权来源") or "").strip()
+            and r.get("待批准") is not True for r in items)
+        detail["awaitingApproval"] = any(
+            isinstance(r, dict) and r.get("待批准") is True for r in items)
+    detail["recordAgeSec"] = round(max(0.0, time.time() - t0), 3)
+    return wakeup, detail
+
+
+def _assess_goal_autorun_python(status):
+    """目标自动执行能力 (Python 原判定, 仅 HEALTH_RUST=0 回滚用;
+    生产判定归 Rust 单判定), 与基础 lines 健康独立。
 
     输入: status["goalWakeup"] 枚举 + status["goalAutorunDetail"]
     {hasApprovedTask, awaitingApproval, configuredGoals, recordAgeSec,
@@ -301,6 +365,165 @@ def assess_goal_autorun(status):
                   blocked_unless_no_task)
 
 
+# ---- Rust health 单判定 (2026-12-19 下一批D: 双判定过渡结束) ----
+# 生产判定唯一来源 = Rust health 子命令 (assess_full)。Python 只做
+# 薄壳: 事实提取 (三态/回执绑定/未确认时长归一, 见 _goal_facts) +
+# 组装参数 + 拼输出字段, 不再算第二份判定、不再保守合并。
+# health-json 子命令仍不挂生产 (仅对照/候选)。
+# HEALTH_RUST=0 回滚为纯 Python 原判定 (_assess_goal_autorun_python
+# 仅供回滚), 是降级运行非等价状态, 只许限时应急并明标
+# engine=python + degraded, 不得报等价, 恢复后切回。
+# 默认开时组装扩展参调
+# console-core health <w:<wakeup>|none> <age|none> [yes|no|unknown]
+# [started0|1] [unconfirmed|none] [awaiting0|1] [configured|-1]
+# [receipt_kind|none] [unconfirmed_bad0|1] [receipt_note0..3]
+# (wakeup 带 w: 前缀与缺失哨兵 none 区分, 字面 "none" 枚举不碰撞;
+# age/unconfirmed 支持浮点; receipt_note 0无 1真实回执 2已选中查过
+# 3不匹配), 超时 2s。Rust 不可用 (二进制缺失/超时/畸形/rc 异常)
+# 一律 fail-closed: state=unknown、blocked=True、
+# startedConfirmed=False、engine=rust-fail-closed + rustError 明标,
+# 绝不回落 Python 造绿 (回滚只许显式 HEALTH_RUST=0 并明标降级)。
+HEALTH_RUST_TIMEOUT_SEC = 2
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (HERE.parent / "core-rust" / "target" / "release"
+            / "console-core")
+
+
+def _goal_facts(status):
+    """薄壳事实提取: 只归一供给事实, 不做判定 (判定归 Rust 单判定;
+    回滚 Python 原判定自带同口径推导, 矩阵对照保证两路事实一致)。"""
+    wakeup = status.get("goalWakeup")
+    detail = status.get("goalAutorunDetail")
+    detail = detail if isinstance(detail, dict) else {}
+    raw_task = detail.get("hasApprovedTask")
+    has_task = raw_task if isinstance(raw_task, bool) else None
+    unconfirmed_sec, unconfirmed_bad = _unconfirmed_sec(detail)
+    receipt = detail.get("receipt")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    receipt_kind = receipt.get("kind") if isinstance(receipt.get("kind"), str) else None
+    ids_match = bool(receipt.get("taskId")) and receipt.get("taskId") == detail.get("taskId") \
+        and bool(receipt.get("attemptId")) and receipt.get("attemptId") == detail.get("attemptId")
+    receipt_started = ids_match and receipt_kind in GOAL_RECEIPT_STARTED_KINDS
+    if receipt_started:
+        receipt_note = 1
+    elif ids_match:
+        receipt_note = 2
+    elif receipt:
+        receipt_note = 3
+    else:
+        receipt_note = 0
+    configured = detail.get("configuredGoals")
+    return {
+        "wakeup": wakeup if isinstance(wakeup, str) and wakeup else None,
+        "has_task": has_task,
+        "awaiting": detail.get("awaitingApproval") is True,
+        "age": detail.get("recordAgeSec"),
+        "unconfirmed_sec": unconfirmed_sec,
+        "unconfirmed_bad": unconfirmed_bad,
+        "receipt_kind": receipt_kind,
+        "receipt_started": receipt_started,
+        "receipt_note": receipt_note,
+        # 判定只用 0 / >0 / 未知三态; 钳上限防超 i64 时 Rust rc=2
+        # fail-closed 误伤 (configuredGoals=10**30 矩阵实测)。
+        "configured_arg": (min(configured, 1000000)
+                           if type(configured) is int and configured >= 0
+                           else -1),
+    }
+
+
+def _goal_rust_args(status):
+    """按扩展协议组装参数 (事实来自 _goal_facts)。"""
+    f = _goal_facts(status)
+    wakeup, has_task, awaiting, age = f["wakeup"], f["has_task"], f["awaiting"], f["age"]
+    unconfirmed_sec, unconfirmed_bad = f["unconfirmed_sec"], f["unconfirmed_bad"]
+    receipt_kind, receipt_started = f["receipt_kind"], f["receipt_started"]
+    receipt_note, configured_arg = f["receipt_note"], f["configured_arg"]
+
+    def num(v):
+        return repr(v) if isinstance(v, float) else str(v)
+
+    return [
+        # w: 前缀区分字面枚举 "none" 与缺失哨兵 none (矩阵实测碰撞)
+        f"w:{wakeup}" if wakeup else "none",
+        num(age) if _is_nonneg_number(age) else "none",
+        {True: "yes", False: "no", None: "unknown"}[has_task],
+        "1" if receipt_started else "0",
+        num(unconfirmed_sec) if unconfirmed_sec is not None else "none",
+        "1" if awaiting else "0",
+        str(configured_arg),
+        receipt_kind if receipt_kind else "none",
+        "1" if unconfirmed_bad else "0",
+        str(receipt_note),
+    ]
+
+
+def _run_rust_health(status):
+    """返回 (判定dict, None) 或 (None, rustError明标)。"""
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        return None, f"binary_missing_or_not_executable: {binp}"
+    try:
+        proc = subprocess.run([str(binp), "health", *_goal_rust_args(status)],
+                              capture_output=True, text=True,
+                              timeout=HEALTH_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return None, f"timeout_{HEALTH_RUST_TIMEOUT_SEC}s"
+    except OSError as e:
+        return None, f"spawn_error: {e}"
+    if proc.returncode not in (0, 1):  # 0 未受阻 / 1 受阻; 2 用法等皆不可用
+        return None, f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]}"
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None, f"malformed_output: {(proc.stdout or '').strip()[:200]}"
+    if not isinstance(doc, dict) \
+            or not isinstance(doc.get("state"), str) or not doc.get("state") \
+            or type(doc.get("blocked")) is not bool \
+            or not isinstance(doc.get("label"), str) \
+            or type(doc.get("startedConfirmed")) is not bool:
+        return None, f"malformed_output: {str(doc)[:200]}"
+    return doc, None
+
+
+def assess_goal_autorun(status):
+    """目标自动执行判定: Rust 单判定, Python 薄壳 (见上方口径)。
+    返回 dict 含 engine 字段: rust / rust-fail-closed (+rustError,
+    二进制缺失等一律受阻不造绿) / python+degraded (HEALTH_RUST=0
+    回滚纯 Python, 降级非等价明标)。"""
+    status = status if isinstance(status, dict) else {}
+    if os.environ.get("HEALTH_RUST", "").strip() == "0":
+        py = _assess_goal_autorun_python(status)
+        py["engine"] = "python"
+        py["degraded"] = True
+        py["label"] += " (HEALTH_RUST=0 回滚纯Python判定, 降级运行非等价)"
+        return py
+    f = _goal_facts(status)
+    out = {"wakeup": f["wakeup"], "hasApprovedTask": f["has_task"],
+           "recordAgeSec": f["age"], "receiptKind": f["receipt_kind"],
+           "unconfirmedSec": f["unconfirmed_sec"],
+           "unconfirmedOverdue": bool(
+               f["unconfirmed_sec"] is not None
+               and f["unconfirmed_sec"] > GOAL_UNCONFIRMED_LIMIT_SEC)}
+    rust, err = _run_rust_health(status)
+    if err:
+        out.update(
+            state="unknown", blocked=True, startedConfirmed=False,
+            label=("Rust health 单判定不可用, fail-closed 按受阻处理, "
+                   "目标自动执行状态未知 (回滚法: HEALTH_RUST=0 纯Python"
+                   "降级非等价, 只许限时应急)"),
+            engine="rust-fail-closed", rustError=err)
+        return out
+    out.update(state=rust["state"], blocked=rust["blocked"],
+               label=rust["label"],
+               startedConfirmed=rust["startedConfirmed"], engine="rust")
+    return out
+
+
 def build_health(status, base=HERE, rotation=None):
     """status = watchdog cycle() 的 status dict。产出 health-live 聚合 dict。"""
     base = Path(base)
@@ -377,6 +600,17 @@ def build_health(status, base=HERE, rotation=None):
         # 是否呈现 goalAutorun 仍须部署前另行证明, 本副本未证)。
         conclusion = (f"基础 {len(lines)} 线通畅; 最旧数据 {oldest[1]} {oldest[0]}s"
                       f" (触发线 {lines[oldest[1]]['triggerSec']}s), 无积压。")
+    # detail 真供给: status 未带 goalWakeup/goalAutorunDetail 时当场实读
+    # 账本+配置补齐 (生产 watchdog 旧副本不带字段曾恒 unknown); status
+    # 已带真值则不覆盖, 采集只补缺失项, 不造绿。
+    if not isinstance(status.get("goalWakeup"), str) \
+            or not isinstance(status.get("goalAutorunDetail"), dict):
+        _wakeup, _detail = collect_goal_autorun_supply()
+        status = dict(status)
+        if not isinstance(status.get("goalWakeup"), str) and _wakeup:
+            status["goalWakeup"] = _wakeup
+        if not isinstance(status.get("goalAutorunDetail"), dict):
+            status["goalAutorunDetail"] = _detail
     goal_autorun = assess_goal_autorun(status)
     if goal_autorun["blocked"]:
         conclusion = (f"基础服务{'通畅' if lines and not bad else '有异常/未知'}, "

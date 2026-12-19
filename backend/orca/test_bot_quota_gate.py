@@ -50,6 +50,29 @@ class QuotaEvidence(unittest.TestCase):
         q = quota(row("minimax", [{"model":"other","remain_week_pct":100,"remain_5h_pct":100}]))
         self.assertEqual(qe.route_evidence(q, "minimax", "m")["status"], "quota_unknown")
 
+    def test_antigravity_gemini_lanes_and_minimax_general_lane(self):
+        q = quota(row("antigravity", [
+            {"model":"Gemini Models","window":"Weekly Limit Remaining",
+             "remain_pct":27,"resets_at":stamp(3600)},
+            {"model":"Gemini Models","window":"Five Hour Limit Remaining",
+             "remain_pct":97,"resets_at":stamp(3600)},
+            {"model":"Claude and GPT models","window":"Weekly Limit Remaining",
+             "remain_pct":50,"resets_at":stamp(3600)}]))
+        e = qe.route_evidence(q, "antigravity", "gemini-4-neon")
+        self.assertEqual(e["status"], "quota_ok")
+        self.assertEqual(e["weekRemainPct"], 27)
+        self.assertEqual(e["limitingRemainPct"], 27)
+        # claude-* never maps onto agy quota (family guard)
+        self.assertEqual(qe.route_evidence(q, "antigravity", "claude-opus-5-5")["status"],
+                         "quota_unknown")
+        q2 = quota(row("minimax", [{"model":"general","remain_week_pct":96,
+                                     "remain_5h_pct":100}]))
+        e2 = qe.route_evidence(q2, "minimax", "minimax/MiniMax-M4")
+        self.assertEqual(e2["status"], "quota_ok")
+        self.assertEqual(e2["weekRemainPct"], 96)
+        self.assertEqual(qe.route_evidence(q2, "minimax", "other")["status"],
+                         "quota_unknown")
+
     def test_stale_future_duplicate_and_failure(self):
         p = row("glm", [{"unit":6,"percentage":20}])
         for q in [quota(p, offset=-901), quota(p, offset=30), {**quota(p),"refreshFailed":True}]:

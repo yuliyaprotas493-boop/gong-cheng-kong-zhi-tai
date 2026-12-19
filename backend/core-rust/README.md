@@ -36,6 +36,55 @@
   与 `backend/collector/dashboard.py` 的 `scan_workspace` 同口径并行全量遍历
   (一级目录占用/node_modules 子计/隐私·重要·可清理三类权重/可清理 Top50,
   不跳过 node_modules); dept 归类与 server 采样由 refresh.py 组装。
+- `org-check --stdin`: organization 席位绑定纯判定单判定
+  (validate_bindings/permits/select_binding/reconcile 四件,
+  加速Rust13-A); Python `backend/collector/organization.py` 薄壳
+  只提取事实 (保类型 enc 编码+额外字段值过滤不入 stdin) 与按 plan
+  组装, 落盘/锁/备份留 Python; 不收 secret, 畸形 exit 2, 回滚
+  `ORG_RUST_CHECK=0` 纯 Python 降级非等价; 矩阵
+  `scripts/matrix-org.py` (CI 跑 --quick)。
+- `resource-config-check --stdin`: resource_config 路由/池纯判定
+  单判定 (binding_problem/validate_routes/pool_config 三件,
+  validate_bindings 复用 org 判定同 spawn, 加速Rust14-A);
+  Python `backend/orca/resource_config.py` 薄壳只提取事实
+  (index 只送 platform/models/effortOrder/adapter, 额外字段过滤
+  不入 stdin) 与恒等组装, revision/status 组装/IO 锁留 Python;
+  不收 secret, 畸形 exit 2, 回滚 `RESOURCE_CONFIG_RUST_CHECK=0`
+  纯 Python 降级非等价; 矩阵 `scripts/matrix-resource-config.py`
+  (CI 跑 --quick)。
+- `goal-replan-check --stdin`: goal_replan_policy.due 判定核
+  分阶段单判定 (head/digest/fence/child_compare/child_classify/
+  final, 加速Rust15-A); 回调 (ancestry/digest/attention/accepted/
+  decision_pending) 留 Python 薄壳在 stage 之间按 oracle 顺序惰性
+  调用, 条件访问以 deferred exception 事实在短路点重抛; Python
+  `backend/orca/goal_replan_policy.py` 薄壳只提取事实 (额外字段
+  过滤、instructions 正文不入 stdin), 原判定留 oracle/回滚
+  `GOAL_REPLAN_RUST_CHECK=0` 纯 Python 降级非等价, 判定故障
+  fail-closed 返回 False; 薄壳 guard 按可达性逐 stage 拒与
+  已提取 deferred 异常/单事实矛盾的假 verdict (刑部条件1
+  返工: head/digest/fence/compare/classify/final 必假必抛
+  类别, 合法短路不误杀), 语义级假 verdict 属信任边界;
+  矩阵 `scripts/matrix-goal-replan.py` 全量 pool=267/
+  --quick 118 零不一致 (CI 跑 --quick), 待刑部复核。
+- `goal-schedule-check --stdin`: goal_schedule 注册表校验
+  单判定 (_validate_registry/_validate_row 全部判定含
+  repository 正则/paused 矛盾/id 重复/条件异常短路顺序,
+  加速Rust16-A); Python `backend/orca/goal_schedule.py`
+  薄壳只提取事实 (prompt 正文不入 stdin 只送 strip/NUL/
+  utf8 长/编码异常事实, id 只送 sha256+hex 事实, 额外键名
+  占位, env 仅 PATH), IO/锁与 create 等内联校验留 Python;
+  畸形 exit 2, 回滚 `GOAL_SCHEDULE_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed 抛 ScheduleError;
+  矩阵 `scripts/matrix-goal-schedule-review.py` 全量
+  pool=315/--quick 162 零不一致 (CI 跑 --quick), 待刑部审。
+- `goal-review-check --stdin`: goal_review decision 结构/
+  due 单判定 (加速Rust16-A); Python
+  `backend/orca/goal_review.py` 薄壳只提取事实
+  (evidence/conditions 正文不入 stdin 只送 string 布尔/
+  长度事实, JSON 解析与 marker 访问链留 Python), 畸形
+  exit 2, 回滚 `GOAL_REVIEW_RUST_CHECK=0` 纯 Python 降级
+  非等价, 判定故障 fail-closed (decision 抛 ValueError、
+  due 返回 False); 矩阵同上。
 - `selftest`: 37 项(JSON 解析/密钥扫描/转译/快照/额度同步含等长改动与
   生产形幂等/账本对账/文件索引含原地 append 与 tab 文件名缓存反例/
   all 合并与摘要新鲜与 --only 子集/工作空间扫描)。
@@ -98,3 +147,134 @@ ledger+file-index 两段: 旧两进程并行中位 7.7ms, 新单进程 all
 合并的收益是进程数 5->4 与单次调用, 不是速度, 不宣称提速。
 四段全串行对照(非 refresh 实际拓扑): 分段串行中位 19.5ms,
 all 四段中位 8.9ms。
+
+## 新增子命令(2026-12-19, Rust接线第二批路A)
+- `health <w:<wakeup>|none> <age|none> [yes|no|unknown] [started0|1]
+  [unconfirmed|none] [awaiting0|1] [configured|-1] [receipt_kind|none]
+  [unconfirmed_bad0|1] [receipt_note0..3]`: 目标唤醒健康判定,
+  生产单判定 (2026-12-19 下一批D, Python 薄壳只提取事实, 二进制
+  缺失 fail-closed 受阻, `HEALTH_RUST=0` 回滚纯 Python 降级非等价);
+  `health.rs assess_full` 全口径镜像 `backend/orca/health.py`
+  回滚原判定 (state/blocked/startedConfirmed/label 逐项同, 矩阵
+  83720 例零不一致; wakeup 带 `w:` 前缀与缺失哨兵 `none` 区分):
+  等审批正常等待、未登记 configured=0、目标数未知 configured=-1、
+  供给矛盾、回执 kind started/result 分 state、未确认时长供给异常)。
+  旧位置参兼容(前五参位置不变), age/unconfirmed 支持浮点秒;
+  扩展参缺省 awaiting=0、configured=-1(目标数未知)、receipt_kind=none、
+  unconfirmed_bad=0、receipt_note=0(0无/1真实回执/2已选中查过/3不匹配)。
+  输出 JSON `{state,level,blocked,startedConfirmed,label}`;
+  exit 0=未受阻(exit0 不等于健康, 须看 level/state)、1=blocked、2=用法错误。
+- `scan <file>`: 单文件密钥/快照扫描, 命中逐行 `行号:类别:规则`,
+  末行 `hits=N`; exit 0=无命中、1=有命中或读失败拒绝放行、2=用法错误。
+- `scan --batch`: stdin 逐行读路径(空行跳过, 路径含 tab 退 2),
+  每文件内容命中+路径级命中(line 0)逐行输出 TSV
+  `path<TAB>line<TAB>category<TAB>rule`, 末行 `hits=N files=M`;
+  exit 0=无命中、1=有命中、2=用法错误、3=任一文件读失败
+  (stderr 明标哪份, stdout 无 `hits=` 行, 整批拒绝不产部分结果)。
+- `claim-check`: 裸跑是独占领取纯状态机探针(行为不变)。
+- `claim-check --stdin`: 生产单判定(2026-12-19 补位批B 全量矩阵
+  57604 例零不一致后由双判定切换)。stdin 读 JSON
+  `{status,pendingApproval,fields:[[k,v],...],holder,nowUs:"<epoch微秒
+  整数串>",leaseSeconds,existing:{holder,tokenHash,
+  expiresAtUs:"<微秒串>"|null,reclaims}|null}`(兼容旧 now/expiresAt
+  epoch 秒数), 构造 ClaimState 真 claim 一次(校验 token 用占位,
+  不收真 token 只收 tokenHash, 结果不落盘; Python 薄壳提取事实+
+  参数校验, 落盘唯一写者仍 Python mutate_ledger; 二进制缺失/超时/
+  畸形 Python 侧 fail-closed 拒绝, CLAIM_RUST_CHECK=0 回滚纯 Python
+  明标 degraded 降级非等价)。状态精确匹配不 trim(claim 口径)。
+  输出 JSON `{ok:true,reclaimed}` 或 `{ok:false,error}`;
+  exit 0=可领取、1=拒绝(含状态串未知/重复领取/未知不重派/暂停/待批准)、
+  2=输入畸形(非 JSON/缺字段/类型不对)。
+- `transition-check --stdin`: 生产单判定(2026-12-19 补位续批B
+  全量矩阵零不一致后由双判定切换)。stdin 读 JSON 状态迁移判定
+  (迁移表/未知出口/回执结论含暂缓类阻断/暂停全拦/终态), Python
+  薄壳只提取事实; exit 0=可迁移、1=拒绝、2=输入畸形。二进制
+  缺失/超时/畸形 Python 侧 fail-closed 拒绝, TRANSITION_RUST_CHECK=0
+  回滚纯 Python 明标 degraded 降级非等价。
+- `prepare-check --stdin`: 生产单判定(补位续批B 同上切换)。stdin
+  读 JSON dispatch-prepare 判定事实(phase=pre 锁外预检含家族额度
+  预检 / phase=claim 锁内复检含准备中 claim 新鲜度; 可派状态/暂停/
+  领取活跃与过期(微秒 nowUs/expiresAtUs, 兼容旧秒协议)/待批准/
+  kill+单日上限/绑定一致性/幂等), 输出 `{ok:true,outcome}` 或
+  `{ok:false,code,precheckCodes,precheckMessages}`(阻塞文案随判定
+  返回, quotaMeta/bindingsMeta 只供文案); exit 0=放行/幂等、
+  1=拒绝、2=输入畸形。文件事实由 Python 提取, 真 token 不传入
+  (只传 sha256), 落盘唯一写者仍 Python; PREPARE_RUST_CHECK=0
+  回滚纯 Python 明标 degraded。
+- `refill-check --stdin`: 生产单判定(补位续批B 同上切换)。stdin
+  读 JSON refill-plan 判定事实(gap/want/池过滤排序/逐项跳过顺序
+  与写锁/审查/名额占用演化), 输出 `{ok:true,gap,want,dailyLeft,
+  recommend,skipped}`(skipped 含 precheckMessages 与 detail);
+  exit 0=判定完成(推荐即单判定结果)、2=输入畸形。
+  REFILL_RUST_CHECK=0 回滚纯 Python 明标 degraded。
+- `artifact-check --stdin`: 生产单判定(2026-12-19 加速并行路2-A
+  切换, 刑部有条件通过2条返工待复审)。stdin 读 JSON
+  `{policy:{attachmentExtensions:[...],textPreviewExtensions:[...]},
+  names:[<文件名>,...]}`, 策略 schema/取值/必需格式校验与文件名
+  判定(`[\w-]{1,80}\.([A-Za-z0-9]{1,16})`, \w='_'或 Rust
+  alphanumeric 减 NOT_PYTHON_WORD 例外表, 扩展名小写后须在
+  attachmentExtensions 内)唯一来源 Rust; Python
+  `backend/orca/artifact_policy.py` 只读
+  `shared/orca-artifact-policy.json` 解析组装、非字符串与孤代理名
+  事实过滤恒 False。输出 `{ok:true,attachmentExtensions,
+  textPreviewExtensions,valid:[bool...]}` exit 0; 策略不合法
+  `{ok:false,code:"policy-invalid",error:<原 Python 错误串>}`
+  exit 1; 输入畸形 `{ok:false,code:"malformed",error}` exit 2
+  (含 NaN/Infinity 字面量: Python 口径为 invalid values, Rust
+  解析不收退 malformed, 明标差异, 生产导入期 fail-closed 仅
+  错误串不同)。导入期依赖: `seat_files`/`mobile_download` 经
+  artifact_policy 在 import 期即 spawn 本子命令, 二进制缺失/
+  旧版无此子命令/超时/畸形时导入整体抛 RuntimeError
+  fail-closed 不回落造绿; 部署须先 `cargo build --release`
+  再部署 Python, 构建后冒烟
+  `cd backend/orca && python3 -c "import seat_files, mobile_download"`
+  (CI gate workflow 已加此步)。回滚 `ARTIFACT_RUST_CHECK=0`
+  纯 Python 原判定, ENGINE=python+DEGRADED=True 明标降级
+  非等价, 只许限时应急、恢复后切回。例外表锚 Python 3.12 /
+  Unicode 15.0, 升级 Python 或 Rust 必重跑仓内全量矩阵
+  `python3 scripts/matrix-artifact-policy.py`(CI 跑 --quick
+  抽样档守卫漂移)。
+- `snapshot-check --stdin` / `quota-evidence-check --stdin`: 生产单判定
+  (2026-12-19 加速Rust续切换, 待刑部审)。前者 snapshot_guard
+  validate_snapshot 判定 (seq 单调/生成时刻倒退/心跳新鲜, 含
+  bool seq、心跳银行家舍入、类型错误原口径), 后者 quota_evidence
+  route_evidence/freshness 判定 (新鲜度/provider 行/各厂家车道/
+  低额度/未知, remainPct 保 int/float 类型)。Python 薄壳只提取事实
+  (ISO 时间解析、env max_age、now/reset/expires 时间事实、数值标签),
+  stamp/next_seq/age_seconds/max_age/reset_instant/read_json 留 Python。
+  二进制缺失/超时/畸形 fail-closed (快照拒收、额度 unknown),
+  回滚 `SNAPSHOT_RUST_CHECK=0`/`QUOTA_EVIDENCE_RUST_CHECK=0` 纯 Python
+  降级非等价明标。仓内矩阵 `scripts/matrix-guard-evidence.py`
+  全量 88100 例零不一致, CI 跑 --quick。
+- `bot-quota-check --stdin`: 生产单判定(2026-12-19 加速Rust3切换,
+  待刑部审)。bot_quota.evaluate 席位判定核(每席 status/routeStatus
+  合并/fallback_candidate 候选选择/alerts 文案/truth 透传且
+  boundProvider 恒 None 不升级)唯一来源 Rust 新模块
+  `src/bot_quota.rs`; Python `backend/hud/bot_quota.py` 只提取事实
+  (registry/index/quota/truth 查找、route_evidence 结果、
+  binding_problem、funding、stale_reason、时间)并组装顶层投影。
+  事实值编码保类型/键序(int/float 标签、tuple/dict 标记对),
+  KeyError/TypeError 原异常口径保留。二进制缺失/超时/畸形
+  fail-closed(stale 明标+席位 status=unavailable+
+  engine=rust-unavailable, 不出候选/alert), 回滚
+  `BOT_QUOTA_RUST_CHECK=0` 纯 Python 原判定降级非等价明标
+  (engine=python-degraded)。仓内矩阵 `scripts/matrix-bot-quota.py`
+  全量 48355 例零不一致(无绑定/单多路由/stale/routeStatus/
+  metered_disabled/quota 各状态/fallback 同 provider 跳过/truth
+  透传/alerts 文案/真输入全输出/失败关闭探针), CI 跑 --quick。
+- `goal-contract-check --stdin`: 生产单判定(2026-12-19 加速Rust4切换,
+  GLM 两路真派后额度 429 耗尽至 2026-12-20 11:08:50, GLM 原文段
+  保留、主体工部补写明标非 GLM; 刑部有条件通过 2 条返工待复审)。
+  goal_contract 纯判定(validate/allows_subscription/accepted/
+  repair_due/manual_repair_due)唯一来源 Rust 模块
+  `src/goal_contract.rs`; Python `backend/channels/goal_contract.py`
+  只提取 permits 允许对与保类型编码(int/float 标签、tuple/dict
+  标记对、超 digit 上限大整数分块保真), digest 与 store 依赖函数
+  留 Python。validate 的 ok 值恒为 true, false 按 malformed
+  fail-closed; 二进制缺失/超时/畸形 validate 抛 ValueError、其余
+  返回 False, 不回落造绿; 回滚 `GOAL_CONTRACT_RUST_CHECK=0` 纯
+  Python 原判定降级非等价明标。仓内矩阵
+  `scripts/matrix-goal-contract.py` 全量 6307 例零不一致
+  (digest 明标 EXCLUDED 未迁, oracle 走 Python 原判定不自比),
+  CI 在 cargo build 后跑 --quick 303 例, 二进制缺失/未接通
+  SKIP 明标且非零退出硬失败。

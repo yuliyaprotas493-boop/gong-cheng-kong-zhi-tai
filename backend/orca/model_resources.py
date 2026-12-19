@@ -33,7 +33,13 @@ import organization as org
 import quota_evidence as qe
 
 ADAPTERS = {"ag-ui": "AG-UI", "opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
-            "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode"}
+            "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode",
+            "agy": "Antigravity"}
+# Adapter family guards: an ACP endpoint may expose other families' models
+# (agy lists claude-*; mcode lists minimax/DeepSeek-*). Authorizing those
+# under this adapter would corrupt family/quota accounting, so reject at
+# source registration, not by operator memory. Prefix -> adapter.
+ADAPTER_MODEL_PREFIX = {"agy": "gemini-", "mcode": "minimax/MiniMax-"}
 ID = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 EFFORT_IDS = {"thought_level", "reasoning_effort", "effort", "thinking"}
 LIMIT_CODES = {"rate_limit_exceeded", "insufficient_quota", "quota_exceeded", "free_usage_limit"}
@@ -78,6 +84,9 @@ def source_index(raw):
                 raise ValueError("invalid authorized model")
             if not ordered_strings(m["effortOrder"]) or not ordered_strings(m["capabilities"]) or "text" not in m["capabilities"]:
                 raise ValueError("model requires explicit native effort order and text capability")
+            prefix = ADAPTER_MODEL_PREFIX.get(s["adapter"])
+            if prefix and not m["id"].startswith(prefix):
+                raise ValueError("model family not authorized for adapter")
             identity = (s["adapter"], m["id"])
             if identity in adapter_models:
                 raise ValueError("adapter/model aliases cannot identify distinct real credentials")

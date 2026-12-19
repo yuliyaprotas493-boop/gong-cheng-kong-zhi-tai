@@ -9,7 +9,7 @@ test("历史回放当前快照始终自动滚入图表视野，柱高只控制�
   assert.match(jsx,/selectedHistoryRef=useRef<HTMLButtonElement\|null>\(null\)/)
   assert.match(jsx,/scrollIntoView\(\{block:'nearest',inline:'nearest'\}\)/)
   assert.match(jsx,/ref=\{p===point\?selectedHistoryRef:undefined\}/)
-  assert.match(jsx,/style=\{\{'--wl-bar-height':`\$\{Math\.max\(5,p\.total\?100\*p\.done\/p\.total:0\)\}%`\} as CSSProperties\}/)
+  assert.match(jsx,/--wl-bar-height.*p\.kind==='sessions'.*p\.activeWorking.*p\.total\?100\*\(p\.done\?\?0\)\/p\.total/)
 })
 
 test("手机历史图表支持横向浏览且每个柱按钮占满纵向触控区域",()=>{
