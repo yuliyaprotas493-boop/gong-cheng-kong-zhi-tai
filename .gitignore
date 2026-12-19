@@ -44,3 +44,18 @@ backend/platform-points/points-live.json
 .env
 .env.*
 !.env.example
+
+# 告警隔离 sidecar 与轮转归档/holding（审查修复4/5/6 运行态，
+# 含坏行原文 raw_b64，严禁入仓；默认在 backend/data/* 下已被
+# 覆盖，此处兜底 --store/--outbox 指到仓内其他位置时）
+*.quarantine.jsonl
+*.quarantine.jsonl.*
+
+# 运行回执/截图/备份/锁/序号状态 (同步上传准备2 补五类缺口):
+# receipts/ shots/ 是运行证据目录, *.bak* 备份, *.lock 锁文件,
+# snapshot-seq 运行态序号——一律不入公开仓 (gate 路径硬规则另兜底)。
+receipts/
+shots/
+*.bak*
+*.lock
+backend/orca/snapshot-seq.json

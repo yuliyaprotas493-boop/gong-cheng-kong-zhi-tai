@@ -41,7 +41,7 @@
 
 ## 快速开始
 
-需要 Node.js 18 以上。
+需要 Node.js 22.18 以上（Vite 7 要求 Node 20.19+/22.12+，且测试脚本直接 import .ts 依赖 Node 22.18+ 默认开启的原生类型剥离）。
 
 ```bash
 git clone <仓库地址>
@@ -96,7 +96,11 @@ npm run doctor
 
 doctor 不只查文件在不在，还查新鲜度：快照/采集产物超 120 秒没更新、
 登记心跳超 10 分钟都会明标过期（⚠/✗），不给假绿；有 ✗ 时退出码非 0，
-脚本可据此判失败。Windows 下下面命令里的 `python3` 换成 `python`，
+脚本可据此判失败。默认 `npm run doctor` 是开箱口径（openbox）：数据未接
+只 ⚠、结论明写「开箱未接数据、主链未通」，不判本机断链。本机生产/巡检
+必须用 `npm run doctor:production`（= `--mode production`）：缺关键文件、
+过期、直拉不通一律 ✗ exit 1；直拉项先做无令牌/坏令牌鉴权探针（应 403，
+放行记 ✗ 且不发送真令牌），再带令牌查数据。Windows 下下面命令里的 `python3` 换成 `python`，
 Rust 核心产物是 `console-core.exe`（doctor 两个都认）。
 
 **打开慢、白屏或转圈几秒**

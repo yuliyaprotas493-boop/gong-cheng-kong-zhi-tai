@@ -10,6 +10,7 @@ concurrency:
 jobs:
   gate-push-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -17,7 +18,115 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 安装 Rust 工具链（显式 stable，不靠 runner 镜像自带版本）
+        uses: dtolnay/rust-toolchain@stable
+      - name: 取 rustc 版本（进缓存 key，stable 升级不吃旧缓存）
+        id: rustc-version
+        run: echo "version=$(rustc --version | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - name: 缓存 Rust 构建产物（target，源码/清单/工具链变即换 key）
+        uses: actions/cache@v4
+        with:
+          path: backend/core-rust/target
+          key: ${{ runner.os }}-console-core-${{ steps.rustc-version.outputs.version }}-${{ hashFiles('backend/core-rust/Cargo.toml', 'backend/core-rust/Cargo.lock', 'backend/core-rust/src/**/*.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-console-core-${{ steps.rustc-version.outputs.version }}-
+            ${{ runner.os }}-console-core-
+      - name: 构建 Rust 闸门判定（gate-scan 单判定，缺失即拒绝放行）
+        run: cargo build --release --manifest-path backend/core-rust/Cargo.toml
+      - name: 构建后导入冒烟（artifact-check 导入期依赖，偏斜即失败）
+        run: cd backend/orca && python3 -c "import seat_files, mobile_download"
+      - name: artifact 矩阵抽样守卫（锚 Python 3.12/Unicode 15.0，升级必重跑全量）
+        run: python3 scripts/matrix-artifact-policy.py --quick
+      - name: guard/evidence 矩阵抽样守卫（snapshot+quota 判定单源）
+        run: python3 scripts/matrix-guard-evidence.py --quick
+      - name: bot-quota 矩阵抽样守卫（席位判定单源）
+        run: python3 scripts/matrix-bot-quota.py --quick
+      - name: goal-contract 矩阵抽样守卫（合同纯判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-goal-contract.py --quick
+      - name: issue-event 矩阵抽样守卫（非密钥纯判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-issue-event.py --quick
+      - name: channel-task 矩阵抽样守卫（状态迁移/可派发判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-channel-task.py --quick
+      - name: route-attention 矩阵抽样守卫（route/attention 判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-route-attention.py --quick
+      - name: wake-dedup 矩阵抽样守卫（唤醒去重判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-wake-dedup.py --quick
+      - name: branch-attention 矩阵抽样守卫（分支操作判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-branch-attention.py --quick
+      - name: after-child-terminal 矩阵抽样守卫（父唤醒判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-after-child-terminal.py --quick
+      - name: batch-check 矩阵抽样守卫（批量判定通道等价/隔离，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-batch-check.py --quick
+      - name: batch-goal-issue 矩阵抽样守卫（goal/issue 批量判定等价/隔离，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-batch-goal-issue.py --quick
+      - name: org 矩阵抽样守卫（organization 席位绑定判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-org.py --quick
+      - name: resource-config 矩阵抽样守卫（路由/池判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-resource-config.py --quick
+      - name: goal-replan 矩阵抽样守卫（due 分阶段判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-goal-replan.py --quick
+      - name: goal-schedule-review 矩阵抽样守卫（注册表/decision/due 判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-goal-schedule-review.py --quick
+      - name: model-resources 矩阵抽样守卫（选择核判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-model-resources.py --quick
+      - name: cost-amount 矩阵抽样守卫（金额口径判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-cost-amount.py --quick
+      - name: 安装 Node（制度检查两命令只用标准库，不装依赖）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # 制度检查与检查器自测分开两步（邮箱意见P0）：任一步非 0 即 job 失败拦合并/推送，
+      # 不设 continue-on-error。CI 无外部仓 infra-upgrade，制度检查步为 SKIP（非通过）
+      # exit 0，只防本地标记/接线断裂被吞；检查器自身对错由自测步判。
+      - name: 制度检查（check:institution，外部仓缺失为 SKIP 非通过）
+        run: npm run check:institution
+      - name: 检查器自测（test:institution-check）
+        run: npm run test:institution-check
       - name: 闸门脚本自测（防改哑）
         run: python3 scripts/gate-push-scan.py --selftest
+      # 带扫 wrapper 自测只用隔离临时假配置（剥离 GATE_SCAN_PRIVATE_CONF），
+      # CI 无私有配置、不跑正式带扫；本步绿只防 wrapper 改哑，CI绿≠带扫，
+      # 推云前仍须仓外真实名单 wrapper 带扫（见 AGENTS.md 带扫条）。
+      - name: 带扫 wrapper 自测（防改哑，CI绿≠带扫）
+        run: python3 scripts/gate-band-scan.py --selftest
+      - name: 回执脱敏机制自测与回执扫描（命中即失败）
+        run: |
+          python3 scripts/receipt_sanitize.py --selftest
+          python3 scripts/receipt_sanitize.py check
       - name: 全仓隐私扫描（命中即失败）
         run: python3 scripts/gate-push-scan.py .
+  # F4 续：Python 3.11/Unicode 14 实机全量矩阵。冻结表两侧不读运行时
+  # Unicode 分类，3.11 应与 3.12 同 exit 0；本 job 推云后实跑才算闭环，
+  # 本地接线完成不等于 3.11 已验。禁 continue-on-error/|| true 造绿。
+  artifact-python311:
+    name: artifact 全量矩阵（Python 3.11 实机）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Python 3.11（外部审查分叉版本，勿改 3.12）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 核运行版本确为 3.11（防 setup 漂移假绿）
+        run: |
+          python3 -c "import sys, unicodedata; print(sys.version); print('Unicode', unicodedata.unidata_version); assert sys.version_info[:2] == (3, 11), sys.version_info"
+      - name: 安装 Rust 工具链（显式 stable）
+        uses: dtolnay/rust-toolchain@stable
+      - name: 取 rustc 版本（进缓存 key）
+        id: rustc-version
+        run: echo "version=$(rustc --version | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - name: 缓存 Rust 构建产物（key 带 py311，不与主 job 并发抢写同一 key）
+        uses: actions/cache@v4
+        with:
+          path: backend/core-rust/target
+          key: ${{ runner.os }}-console-core-py311-${{ steps.rustc-version.outputs.version }}-${{ hashFiles('backend/core-rust/Cargo.toml', 'backend/core-rust/Cargo.lock', 'backend/core-rust/src/**/*.rs', 'shared/orca-artifact-word-ranges.json') }}
+          restore-keys: |
+            ${{ runner.os }}-console-core-py311-${{ steps.rustc-version.outputs.version }}-
+      - name: 构建 Rust artifact-check
+        run: cargo build --release --manifest-path backend/core-rust/Cargo.toml
+      - name: artifact 矩阵全量（3.11 实机，含全码点与 F4 探针）
+        run: python3 scripts/matrix-artifact-policy.py
+      - name: artifact Python 单测（3.11）
+        run: cd backend/orca && python3 -m unittest test_artifact_policy -v

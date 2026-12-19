@@ -16,7 +16,8 @@ permissions:
 jobs:
   verification:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # Rust 冷构建（LTO、单 crate 无依赖）+ npm/单测/build，8 分钟易超时，调至 15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +28,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: 安装 Rust 工具链（显式 stable，不靠 runner 镜像自带版本）
+        uses: dtolnay/rust-toolchain@stable
+      - name: 取 rustc 版本（进缓存 key，stable 升级不吃旧缓存）
+        id: rustc-version
+        run: echo "version=$(rustc --version | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - name: 缓存 Rust 构建产物（target，源码/清单/工具链变即换 key）
+        uses: actions/cache@v4
+        with:
+          path: backend/core-rust/target
+          key: ${{ runner.os }}-console-core-${{ steps.rustc-version.outputs.version }}-${{ hashFiles('backend/core-rust/Cargo.toml', 'backend/core-rust/Cargo.lock', 'backend/core-rust/src/**/*.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-console-core-${{ steps.rustc-version.outputs.version }}-
+            ${{ runner.os }}-console-core-
+      - name: 构建 Rust 判定二进制（channels/orca/collector 单测强依赖，缺失 fail-closed）
+        run: cargo build --release --manifest-path backend/core-rust/Cargo.toml
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
       - name: Test isolated institution checker
