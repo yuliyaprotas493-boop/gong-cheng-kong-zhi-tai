@@ -26,8 +26,11 @@
 这个仓库带了给 AI 助手的守则和技能，clone 下来会一起拉取：
 根目录 `AGENTS.md`（工作守则）、`skills/engineering-console/SKILL.md`
 （操作技能）、`docs/Muse接入与板块对应.md`（板块与能力对应表）、
-`docs/运行制度-三省六部与BOT定制.md`（整套运行制度与职责）、
-`docs/templates/`（任务书/交接简报/BOT档案/审批卡模板）。
+`docs/运行制度-三省六部与BOT定制.md`（整套运行制度与职责；
+自动进化唯一定义在运行制度第九节，拉取后按第九节启用，
+文件层自检 `npm run check:evolution`）、
+`docs/templates/`（任务书/交接简报/BOT档案/审批卡/复盘候选/
+技能 manifest/评测用例/职能卡复审/定期维护清单模板）。
 
 把仓库给你的 Muse 后，让它先读这三份并注册技能，
 它就能自己把总览、沟通、任务、动态、更多、九宫格、仪表盘、
@@ -116,9 +119,17 @@ Rust 核心产物是 `console-core.exe`（doctor 两个都认）。
 开箱本来就是空状态，页面顶部会明说还没接上数据，不是坏了。
 「谁在干活」只有一条链，逐环补齐才显示人（`npm run doctor` 逐环查）：
 
-1. 派活登记：`python3 backend/collector/workers.py register --id <路id> --name <中文名> --fn <部门> --task <任务>`，
-   干活中每 10 分钟内 `heartbeat --id <路id>`，收工 `finish --id <路id>`。
-   不登记/不心跳就不显示为在干，这是口径不是故障。
+1. 派活登记（优先自动档，不靠记性）：外部 CLI 执行者用一条命令包全程
+   `python3 backend/collector/workers.py run --id 真路id --name 中文名 --fn 部门 --task 任务 -- <命令...>`
+   （登记→存活自动心跳→退出自动收工，`--max-hours` 默认 12 到顶停心跳留过期
+   明标）；已有进程 pid 用 `register ... --watch-pid <pid>`
+   （守护盯存活心跳、进程死自动收工）；无进程句柄才手动 `register` + 每 10 分钟内
+   `heartbeat --id 真路id` + 收工 `finish --id 真路id`。心跳绑真实存活，进程死心跳停；
+   任务书编成节每条施工路与审查人各写一条真 id 登记行（占位 id 与模板
+   字面 `真路id`/`placeholder` 等过不了 gate-dispatch 第 8 项）。不登记/
+   不心跳就不显示为在干，这是口径不是故障；
+   零人在干但有落盘活动、或活动对不上任何登记（部分漏登记）时
+   `freshness_probe.py --human` 会 warn 点名催登记。
 2. 采集：`python3 backend/collector/collector.py` 单跑一轮，
    或 `python3 backend/orca/refresh.py --start-watch` 常驻（采集+快照同起）。
 3. 快照核心：前端读的 `console-snapshot.json` 由 Rust 核心生成，
@@ -149,6 +160,18 @@ Rust 核心产物是 `console-core.exe`（doctor 两个都认）。
 
 原则：前端只认 `src/api.ts` 这一层接口。后端怎么实现、数据存哪、
 接哪家 Agent，都不该漏进页面代码里。
+
+### 空间直拉宿主（同机回环）
+
+Muse 空间版的实时数据走宿主只读接口直拉：空间服务端打开即拉
+`127.0.0.1:8765/meta`（≤2KB 查变），变了拉 `/fast`（快车道 11 字段），
+慢字段存量超 10 分钟才拉 `/slow`。零账号、零域名、数据不出机器。
+**前提是供给进程与空间服务端同机且回环可达**；不同机时直拉不成立，
+`npm run doctor` 会明标「直拉供给未接通」，页面降级存量并显示年龄，
+不假装实时。供给一条命令起：
+`python3 backend/orca/sse_server.py --host 127.0.0.1 --port 8765 --heartbeat 5`
+（watchdog 巡检在跑时会自动拉起/自愈）。接口只绑回环、字段白名单
+写死；`/events` 需宿主私有令牌（只存宿主 0600 文件，空间不持有）。
 
 ## 后端怎么跑
 

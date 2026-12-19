@@ -52,6 +52,9 @@
   没真派审查不许报审查通过，一路一个模型不叫集群。
 - 派活任务书四要素：目标、原文输入、边界禁区、验收回执。
   用户的原话和参考资料整段落文件再派，不摘要转述；缺资料立刻举手。
+- 派活前必须跑常驻指令注入与派活闸门：`python3 scripts/seat-instruction.py <任务书> <施工与审查席位slug...> [--seats-dir 席位目录]` 把每席 INSTRUCTION.md+BOT.md+MEMORY.md 注入任务书，再跑 `python3 scripts/gate-dispatch.py <任务书> --seats-dir <席位目录>`，第 9 项核缺块/指纹/过期/占位/映射/位置/来源/日期，不过不派活。宿主自动注入未接通，现为派活方手动跑程序，一句话派活仍可能绕过（接宿主入口后续任务）。
+- 承诺账本与执行闭环：说出的「继续/已派/下一步」先入承诺账本再派活，派活走 `python3 scripts/execution_loop.py dispatch-prepare`（注入→派活闸门双过才输出可 spawn 清单，不过标阻塞不放行），尚书巡检跑 `reconcile` 对账（说了没派/心跳过期/登记无账/待派超巡检点名）与 `refill-plan` 补满计划（只产计划）。真账本 `backend/data/commitments.json` 是本地运行态不入仓，骨架空示例在 `backend/examples/commitments.example.json`；宿主 spawn 与 cron 定时未接通，不冒充已自主运行（刑部复审有条件通过：首审 8 条全闭环，新条件为空回执小修+推仓前口径同步，空回执小修已施工待刑部确认，本地未推云端；迁在跑须可派+指纹未变+登记真在跑，迁完成/封驳须审查回执非空且 JSON 可解析含 schema=console-receipt/v1 与 result，席位/名册只认白名单；家族/额度预检已程序化（负责/审查不同席、家族齐全且不同、通道 quota-live 真读 ok 且剩余额度>0 未过期，缺失/未知/Codex 明标阻塞不派不编数，dispatch-prepare/refill-plan/relay 发包同闸）；连续失败熔断（execution 层）未补）。
+- 接力环（第二阶段④）：`python3 scripts/relay_loop.py tick` 复用 execution_loop 对账/补满产唤醒包（空闲补位/异常恢复只补未完成，claim 去重、连续恢复 3 次熔断、单日 50 包硬顶、kill switch/待批准/暂停项目三拦；暂停排除查全部文本字段与 dict 键名，规范化去全部空白+繁体「種」归一后查裸词「种种」+second-chance/zhongzhong 标识变体（「种 种」/「種種」/键名含词同拦），结构化项目 id 黑名单优先），停工报警与基础健康分离（有待推进但唤醒未启用/配置不可用/白名单外枚举未知/包无人领取超时才报，无待推进不报；报警指纹只含 kind+承诺 id+稳定类别、变数不进指纹，冷却升级；tick 与 ack 共用 flock）；账本不存在=未启用明标 exit 0，存在但损坏=报警 exit 1 不静默；relay-state 同口径（不存在才新状态，损坏报警 exit 1 零发包不覆盖）。发包前家族/额度预检不过明标阻塞不发包。已接入宿主 15 分钟 watchdog cron 第 5 步（无论第 4 步结果必跑，静默只指不发消息），exit 1 唤醒尚书/Muse 领取派发后 `ack`。包≠已派、ack≠开工；宿主 spawn 仍未直连。真账本已于 2026-12-19 收口启用（只入当前已授权目标，本地运行态不入仓），收口施工待刑部独立审，审前不报自主运行已生效。health-live 供给：publish_web 为唯一写者（源经 backend/data/publish-sources.json 本地配置指向 watchdog 产出，落 backend/data 后一次调用同源双发 public 与已存在的 dist——dist 里 build 带入的只是构建时快照，不双发 at 会停住过期），snapshot_loop 每 30 秒双发（心跳 healthOuts 逐目录明标 at/年龄），横幅校验 at 年龄（缺失/不可解析/>5 分钟转 unknown 明标最后更新）；relay-state 损坏时 status 账本口径照实（账本完好报 ledger_enabled=true 并明标 state 损坏，不误报未启用）。
 - 大事/L2 开工前必做失败预演：在任务书里倒推翻车原因按概率×杀伤排序，
   写清早期预警、止损动作与备用方案；命中预警先止损再处理，不盲试。
 - 进度只认落盘和最后活动时间，界面显示「在跑」不算证据。
@@ -59,6 +62,9 @@
   `python3 scripts/gate-false-report.py <回执>`，虚报自动入册
   `docs/虚报册.md` 并拦截；每晚由宿主定时任务跑 `--nightly`（仓库无定时器） 对照册子自主整改，
   未闭环不清零不报无虚报。审查与改法分工见运行制度「智囊团与刑部边界」。
+- 自动进化（BOT/Muse 本体/职能自动迭代、定期维护、拉取者启用）
+  唯一定义在运行制度第九节，本文件不复述；文件层自检跑
+  `npm run check:evolution`，未接通项以第九节 9.9 明标为准。
 
 ## 你接手后的第一件事
 
@@ -89,10 +95,28 @@
 未结束且心跳 10 分钟内）与外部真会话 busy；工作区报告落盘只是活动证据，
 进名册明标「活动·…（活动证据，非人数核实）」，不算人数、不进 running 计数。
 
-派活方必须登记：开工 `python3 backend/collector/workers.py register --id <路id>
---name <中文名> --fn <部门> --task <任务>`，干活中至少每 10 分钟
-`heartbeat --id <路id>`，收工 `finish --id <路id>`，`list` 查看。
-不登记/不心跳，这一路在工程台上就不显示为在干——这是口径，不是故障。
+派活方必须登记，且优先用自动档不靠记性（2026-12-19 干活零人教训：登记靠
+记性，22:55 后派的活无人登记，工程台显示零人在干）。外部 CLI 执行者一条
+命令包全程：`python3 backend/collector/workers.py run --id 真路id --name
+中文名 --fn 部门 --task 任务 -- <命令...>`（登记→子进程存活自动心跳→
+退出自动 finish 记 exitCode；`--max-hours` 默认 12 与守护对齐，到顶停
+心跳留过期明标、不 kill 子进程冒充干完；信号第一次转发、第二次升级
+SIGKILL）；已有执行进程 pid 用 `register ... --watch-pid <pid>`（守护盯
+进程存活心跳、进程死自动 finish、上限 12 小时到顶停心跳留过期明标）；
+无进程句柄（如 Muse 原生子代理）开工第一条命令 `register`、干活中至少
+每 10 分钟 `heartbeat --id 真路id`、收工 `finish --id 真路id`。同 id 重
+登记是新一代接管（代次令牌必换），旧 run/旧守护的心跳与 finish 一律
+无效、不误杀新登记；杀守护先验启动时刻防 pid 复用误杀。心跳必须绑真实
+存活信号，进程死心跳停，不许无条件续命冒充在干。任务书必须在编成/登记
+节内为每条施工路**与每名审查人**写明真 id 登记命令（占位 `<路1id>` 与
+模板字面 `真路id`/`placeholder` 等不计数拦截、正文提及不计数、多行续行与
+引号 id 不误拦），
+`scripts/gate-dispatch.py` 第 8 项机械核验；`list` 查看。不登记/不心跳，
+这一路在工程台上就不显示为在干——这是口径，不是故障；零人在干且有落盘
+活动、或已有路登记但有活动条目对不上任何登记（部分漏登记）时
+freshness_probe 都会 warn 点名催登记（宁可误报：已交付路的活动尾巴也
+会报，核对后等活动过期自解；活动标题与登记名写法不同也会误报，残余
+风险归派活方巡检核对，机制不假装根除漏登记）。
 
 单写者有锁：collector 启动先拿 flock（数据目录锁 + `--out` 旁锁），
 第二个 collector（常驻或单次）直接退出 3 不抢写。旧链入口已退役：
