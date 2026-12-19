@@ -878,14 +878,26 @@ def write_feed(feed_path, data):
     active 落盘活动也进名册但明标活动证据 (UNVERIFIED + 「活动·」前缀), 不冒充
     人名、不进 running 计数; 旧 tasks/events 保留但明标停更, 不冒充现况。"""
     old = load_json_file(feed_path, {}) or {}
-    tasks = old.get("tasks") if isinstance(old.get("tasks"), list) else []
-    tasks_at = old.get("tasksUpdatedAt") or old.get("updatedAt") or ""
-    note = f"任务池停更于 {tasks_at or '未知'}, 状态未核实(任务链未接通新源)"
-    for t in tasks:
-        if isinstance(t, dict) and t.get("status") in ("RUNNING", "VERIFYING", "MERGING"):
-            cur = str(t.get("statusNote") or "")
-            if "任务池停更" not in cur:
-                t["statusNote"] = (note + ("; " + cur if cur else ""))[:300]
+    # 任务链真源 (2026-12-19): 每轮由派活登记+回执派生新任务, 旧池作历史;
+    # 派生失败不拖垮 feed, 回退旧池并明标停更, 不假新鲜。
+    try:
+        import task_chain
+        new_tasks, tmeta = task_chain.derive_tasks()
+        tasks = task_chain.merge_with_history(new_tasks, old.get("tasks"))
+        tasks_at = tmeta["generatedAt"]
+        tasks_stale = tmeta["stale"]
+        note = tmeta["note"][:300]
+        try:  # 账本写失败只明标, 不丢整轮新任务 (刑部条件6)
+            _ok, _lnote = task_chain.write_sansheng_ledger(new_tasks, tmeta)
+            if _lnote:
+                note = (note + "; " + _lnote)[:300]
+        except Exception as e:
+            note = (note + f"; 三省账本写失败({type(e).__name__})")[:300]
+    except Exception as e:
+        tasks = old.get("tasks") if isinstance(old.get("tasks"), list) else []
+        tasks_at = old.get("tasksUpdatedAt") or old.get("updatedAt") or ""
+        tasks_stale = True
+        note = f"任务链派生失败({type(e).__name__}), 旧任务池停更于 {tasks_at or '未知'}, 状态未核实"[:300]
     agents, used = [], {}
     for s in data["sessions"]:
         if s["state"] not in ("running", "unverified", "active"):
@@ -911,7 +923,7 @@ def write_feed(feed_path, data):
     feed = {**old, "space": old.get("space") or "u05-gong-cheng-kong-zhi-tai",
             "updated": data["generatedAt"], "updatedAt": data["generatedAt"],
             "heartbeat": data["generatedAt"], "agents": agents,
-            "tasks": tasks, "tasksUpdatedAt": tasks_at, "tasksStale": True,
+            "tasks": tasks, "tasksUpdatedAt": tasks_at, "tasksStale": tasks_stale,
             "dataStatus": {"chain": "collector.py --watch 30 -> sessions-live.json + 本feed",
                            "generatedAt": data["generatedAt"],
                            "running": data["counts"]["running"],

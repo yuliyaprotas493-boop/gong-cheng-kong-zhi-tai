@@ -11,6 +11,11 @@
   单写者: /proc 里 collector.py --watch 进程数 (>1 alarm, 旧路径 alarm,
   0 个 warn——数据马上会过期);
   workers 登记真源: running/expired/finished 计数, 过期未 finish 的 warn 点名;
+  零人在干但有落盘活动 warn (2026-12-19 干活零人: 有活在干没人登记,
+  工程台显示零人; 活动不算人数, 但零登记+有活动必须报警催登记);
+  部分漏登记 warn (刑部条件5: 已有路登记、其余活动条目对不上任何
+  登记名/任务也 warn 点名, 宁可误报——已交付路的活动尾巴也会报,
+  派活方核对后等活动过期自解; 活动仍不算人数);
   quota/context 供给年龄 (>600 秒 warn, 这两条靠 refresh/watchdog 供给,
   停更不等于干活链断, 但要看得见)。
 
@@ -52,6 +57,12 @@ def default_paths():
         "workers": Path(os.environ.get("WORKERS_LIVE", DATA / "workers-live.json")),
         "quota": DATA / "quota-live.json",
         "context": DATA / "context-live.json",
+        # 空间 DB: ingest/refreshFromWorkspace 送达的落点。宿主文件再新,
+        # 送达断了用户看到的还是旧的 (2026-12-18 实测 DB 停 22:41 而
+        # cron 每 2 分钟 spawn 成功), 必须端到端查到这一站。
+        "spaceDb": Path(os.environ.get("CONSOLE_SPACE_DB",
+            str(Path.home() / "workspace/ts-spaces/"
+                "u05-gong-cheng-kong-zhi-tai/app.db"))),
     }
 
 
@@ -265,6 +276,101 @@ def probe(paths, writers, now=None, max_age=120):
                     f"{len(running)} 差 {diff:+d} (口径不同: sessions 含外部真会话, "
                     f"workers 只认登记心跳; 差长期存在说明有路没登记/没心跳)",
                     sessionsRunning=s_run, workersRunning=len(running))
+        # 零人在干 + 有落盘活动 = 大概率有活在干没登记 (2026-12-19 零人
+        # 事故形态)。活动不算人数不造假, 但必须 warn 催派活方补登记,
+        # 不能让工程台安安静静显示零个人。真没人干活时活动也会在 30 分钟
+        # 后自然消失, warn 随之解除。
+        active_n = counts.get("active")
+        if s_run == 0 and isinstance(active_n, int) and active_n > 0:
+            add("zeroRunningWithActivity", "warn",
+                f"在干人数=0 但有 {active_n} 条近30分钟落盘活动: 可能有路在干"
+                "没登记/心跳过期 (活动证据不算人数); 派活方核对并补 "
+                "workers.py register/run 登记, 真没人干则等活动过期自动解除",
+                active=active_n)
+        # 部分漏登记 (刑部条件5): running>0 时此前静默——已有 1 路登记、
+        # 其余路漏登记不报警。活动条目 (state=active) 标题与全部登记
+        # (含已收工: 刚交付的路活动尾巴不算漏) 的名/任务/id 比对,
+        # 对不上的点名 warn。宁可误报 (标题与登记名写法不同也会报),
+        # 派活方核对: 真在干补登记, 已交付等活动 30 分钟过期自解。
+        import re as _re
+
+        def _norm(s):
+            return _re.sub(r"[^\w]+", "", str(s or "")).lower()
+
+        reg_keys = []
+        for w in wdoc["workers"]:
+            for k in (w.get("name"), w.get("task"), w.get("id")):
+                nk = _norm(k)
+                if len(nk) >= 2:
+                    reg_keys.append(nk)
+        unmatched = []
+        for s in (docs["sessions"] or {}).get("sessions") or []:
+            if not isinstance(s, dict) or s.get("state") != "active":
+                continue
+            title = str(s.get("title") or s.get("name") or "")
+            # 活动标题常带部门后缀 (如「拉取卡住急修-工部」), 剥掉再比。
+            core = _re.sub(r"[-·](工部|兵部|礼部|刑部|户部|吏部|门下|中书|尚书|太子)$",
+                           "", title.strip())
+            nt = _norm(core)
+            if not nt:
+                continue
+            if any(nt in k or k in nt for k in reg_keys):
+                continue
+            unmatched.append(title)
+        if unmatched:
+            add("unregisteredActivity", "warn",
+                f"{len(unmatched)} 条落盘活动对不上任何登记 (可能有路在干"
+                "没登记, 部分漏登记此前静默): "
+                + "、".join(unmatched[:5])
+                + ("…" if len(unmatched) > 5 else "")
+                + "; 派活方核对, 真在干补 workers.py register/run 登记, "
+                  "已交付的等活动过期自解 (活动不算人数)",
+                unmatched=unmatched)
+
+    # 空间送达落点: snapshot.updated 年龄 (cron 2 分钟 spawn + agent
+    # 送达延迟, >300 秒 alarm / >180 秒 warn); console_live 两份单独
+    # 点名 (sansheng 曾因 stages.count=null 被空间 schema 静默拒收,
+    # DB 停在数小时前而宿主文件新鲜)。
+    space_db = paths.get("spaceDb")
+    if space_db is not None:
+        try:
+            import sqlite3
+            conn = sqlite3.connect(f"file:{space_db}?mode=ro", uri=True)
+            try:
+                snap = json.loads(conn.execute(
+                    "select payload from snapshot where id=1").fetchone()[0])
+                live = {k: json.loads(v).get("generatedAt") for k, v in
+                        conn.execute("select kind,payload from console_live")}
+            finally:
+                conn.close()
+            ts = parse_ts(snap.get("updated"))
+            if ts is None:
+                add("spaceDb", "alarm", "空间 DB snapshot 没有 updated, 送达状态未知")
+            elif now - ts > 300:
+                add("spaceDb", "alarm",
+                    f"空间 DB 已 {round(now - ts)} 秒没收到新数据 "
+                    f"(snapshot.updated={snap.get('updated')}), "
+                    "ingest/refreshFromWorkspace 送达断了或 agent 积压",
+                    ageSec=round(now - ts, 1))
+            elif now - ts > 180:
+                add("spaceDb", "warn",
+                    f"空间 DB {round(now - ts)} 秒没更新, 送达延迟偏大",
+                    ageSec=round(now - ts, 1))
+            else:
+                add("spaceDb", "ok",
+                    f"空间 DB 新鲜, {round(now - ts)} 秒前送达",
+                    ageSec=round(now - ts, 1))
+            for kind in ("realtime", "sansheng"):
+                kts = parse_ts(live.get(kind))
+                if kts is None or now - kts > 900:
+                    add(f"spaceDb.{kind}", "warn",
+                        f"空间 DB console_live.{kind} "
+                        + ("没有时间" if kts is None else
+                           f"已停更 {round(now - kts)} 秒")
+                        + " (宿主文件新鲜而 DB 旧 = 送达被拒收/没送)",
+                        ageSec=None if kts is None else round(now - kts, 1))
+        except Exception as e:
+            add("spaceDb", "warn", f"空间 DB 读不到 ({e}), 送达状态未知")
 
     level = ("alarm" if any(c["level"] == "alarm" for c in checks)
              else "warn" if any(c["level"] == "warn" for c in checks) else "ok")
@@ -305,6 +411,19 @@ def selftest():
             p = td / f"{k}.json"
             p.write_text(json.dumps(doc), encoding="utf-8")
             paths[k] = p
+        import sqlite3
+        dbp = td / "app.db"
+        conn = sqlite3.connect(dbp)
+        conn.execute("create table snapshot (id int, payload text)")
+        conn.execute("create table console_live (kind text, payload text)")
+        conn.execute("insert into snapshot values (1, ?)",
+                     (json.dumps({"updated": iso(now - age)}),))
+        for kind in ("realtime", "sansheng"):
+            conn.execute("insert into console_live values (?, ?)",
+                         (kind, json.dumps({"generatedAt": iso(now - age)})))
+        conn.commit()
+        conn.close()
+        paths["spaceDb"] = dbp
         return paths, ([(111, "python3 backend/collector/collector.py --watch 30")]
                        if writers is None else writers)
 
@@ -345,9 +464,55 @@ def selftest():
         c = [x for x in r["checks"] if x["name"] == "workersVsSessions"]
         assert c and c[0]["level"] == "warn" and c[0]["sessionsRunning"] == 1 \
             and c[0]["workersRunning"] == 0, r
+    with tempfile.TemporaryDirectory() as td:  # 宿主新鲜但空间 DB 停更=alarm
+        p, w = fixture(td)
+        import sqlite3
+        conn = sqlite3.connect(p["spaceDb"])
+        conn.execute("update snapshot set payload=?",
+                     (json.dumps({"updated": iso(now - 3600)}),))
+        conn.commit()
+        conn.close()
+        r = probe(p, w, now=now)
+        assert r["level"] == "alarm", r
+        assert any(c["name"] == "spaceDb" and c["level"] == "alarm"
+                   for c in r["checks"])
+    with tempfile.TemporaryDirectory() as td:  # 零人在干+有活动=warn 催登记
+        p, w = fixture(td, feed_run=0)
+        for k in ("sessions", "mirror"):
+            doc = json.loads(p[k].read_text(encoding="utf-8"))
+            doc["counts"]["running"] = 0  # active=2 保留
+            p[k].write_text(json.dumps(doc), encoding="utf-8")
+        snap = json.loads(p["snapshot"].read_text(encoding="utf-8"))
+        snap["working"]["sessionsRunning"] = 0
+        p["snapshot"].write_text(json.dumps(snap), encoding="utf-8")
+        p["workers"].write_text(json.dumps({"workers": []}), encoding="utf-8")
+        r = probe(p, w, now=now)
+        assert r["level"] == "warn", r
+        c = [x for x in r["checks"] if x["name"] == "zeroRunningWithActivity"]
+        assert c and c[0]["level"] == "warn" and c[0]["active"] == 2, r
+    with tempfile.TemporaryDirectory() as td:  # 部分漏登记: 1登记+1未登记活动=warn
+        p, w = fixture(td)  # workers: 甲 在干; sessions running=1
+        doc = json.loads(p["sessions"].read_text(encoding="utf-8"))
+        doc["sessions"] = [
+            {"sessionId": "muse:a", "name": "甲", "title": "甲的任务",
+             "state": "running"},
+            {"sessionId": "activity:甲的任务", "name": "落盘活动",
+             "title": "甲的任务", "state": "active"},
+            {"sessionId": "activity:拉取卡住急修-工部", "name": "落盘活动",
+             "title": "拉取卡住急修-工部", "state": "active"},
+        ]
+        p["sessions"].write_text(json.dumps(doc), encoding="utf-8")
+        wdoc = json.loads(p["workers"].read_text(encoding="utf-8"))
+        wdoc["workers"][0]["task"] = "甲的任务"
+        p["workers"].write_text(json.dumps(wdoc), encoding="utf-8")
+        r = probe(p, w, now=now)
+        assert r["level"] == "warn", r
+        c = [x for x in r["checks"] if x["name"] == "unregisteredActivity"]
+        assert c and c[0]["level"] == "warn" \
+            and c[0]["unmatched"] == ["拉取卡住急修-工部"], r
     print("freshness_probe selftest OK: 新鲜=ok, 过期>120s=alarm, "
           "旧链版式=alarm, 双写者=alarm, 人数对不上=alarm, 无写者=warn, "
-          "登记与会话人数差=warn")
+          "登记与会话人数差=warn, 零人在干有活动=warn, 部分漏登记活动=warn点名")
     return 0
 
 

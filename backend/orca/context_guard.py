@@ -90,6 +90,212 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+# ---------- 14 席逐席水位 (2026-12-18 水位B) ----------
+# 病根: 水位是会话级的, 席位是档案级的, 两边从没接线 —— 前端只能按
+# "同平台"猜, GLM/MiniMax 席平台名与会话 agent 名对不上恒显读不到。
+# 接线口径: 会话 cwd 落在 ~/workspace/bots/<席>/ 档案目录下才归属该席
+# (与 hud/bots_map.seat_for_cwd 同口径); 归属不到不拿同平台会话冒充。
+# API 密钥壳 (GLM/MiniMax 连接) 是无状态调用、没有持久会话记录, 本席
+# 当前上下文在派活层记录每次请求 input tokens 之前不存在真值, 明标原因。
+BOTS_DIR = Path(os.environ.get("CONSOLE_BOTS_DIR", str(HOME / "workspace" / "bots")))
+_SEAT_HEAD = re.compile(r"^#\s*([^\s（(]+)\s*(?:[（(]([^）)]*)[）)])?")
+_SEAT_CHANNEL = re.compile(r"持续来源[:：]\s*(.+)")
+
+
+def load_seats(bots_dir=None):
+    """[{seatId,name,fn,channel,dir}] 读 BOT.md 头行+持续来源; 缺失跳过不编席。"""
+    root = Path(bots_dir or BOTS_DIR)
+    seats = []
+    if not root.is_dir():
+        return seats
+    for d in sorted(root.iterdir()):
+        bot_md = d / "BOT.md"
+        if not bot_md.is_file():
+            continue
+        try:
+            text = bot_md.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines = text.lstrip().splitlines()
+        m = _SEAT_HEAD.match(lines[0]) if lines else None
+        if not m:
+            continue
+        cm = _SEAT_CHANNEL.search(text)
+        seats.append({
+            "seatId": d.name, "name": m.group(1),
+            "fn": (m.group(2) or "").strip(),
+            "channel": (cm.group(1).strip() if cm else ""),
+            "dir": str(d),
+        })
+    return seats
+
+
+def seat_for_cwd(cwd, seats):
+    """cwd 落哪席档案目录 (含子目录, 取最深); 认不出 (None,None)。"""
+    if not cwd:
+        return None, None
+    try:
+        target = Path(cwd).expanduser().resolve()
+    except OSError:
+        return None, None
+    best, best_len = None, -1
+    for seat in seats or []:
+        try:
+            rd = Path(seat["dir"]).resolve()
+        except OSError:
+            continue
+        if target == rd or (str(target) + os.sep).startswith(str(rd) + os.sep):
+            if len(str(rd)) > best_len:
+                best, best_len = seat, len(str(rd))
+    return (best["seatId"], best["name"]) if best else (None, None)
+
+
+def seat_unknown_reason(seat):
+    """无归属会话时按绑定通道给真因 (人话+原码), 不拿 0/空白冒充。"""
+    ch = seat.get("channel") or ""
+    if "Muse本体" in ch:
+        return ("host-not-exposed",
+                "绑的是Muse本体：宿主不暴露上下文用量，采集器读不到本席水位")
+    if re.search(r"agy|反重力|Gemini", ch, re.I):
+        return ("unsupported-agent",
+                f"绑的是{ch}：还没接水位采集（无会话用量读取），读不到本席水位")
+    if re.search(r"GLM|MiniMax", ch, re.I):
+        return ("api-shell-no-session",
+                f"绑的是{ch}（API密钥壳）：无状态调用、没有持久会话记录，"
+                "账本里还没有本席派活记录；下次派活回包经 seat_usage.py 落账后有真值")
+    return ("no-seat-session",
+            "没有 cwd 落在本席档案目录的会话，无法归属；不拿同平台会话冒充本席水位")
+
+
+SEAT_USAGE_LEDGER = Path(os.environ.get(
+    "CONSOLE_SEAT_USAGE_LEDGER", DATA / "seat-usage-ledger.jsonl"))
+AGY_BRAIN_DIR = Path(os.environ.get(
+    "CONSOLE_AGY_BRAIN_DIR", HOME / ".gemini" / "antigravity-cli" / "brain"))
+
+
+def _window_for_model(model):
+    """窗口: context-models 缓存精确命中优先, 否则 WINDOW_TABLE; 都没有 null 不编。"""
+    if model:
+        cache = load_json(MODELS_CACHE, {})
+        models = cache.get("models") if isinstance(cache, dict) else None
+        if isinstance(models, dict) and isinstance(models.get(model), int):
+            return models[model]
+    return window_for(model)
+
+
+def seat_usage_latest():
+    """派活回包 usage 账本 (seat_usage.py 落账) 每席最新一行。"""
+    out = {}
+    if not SEAT_USAGE_LEDGER.is_file():
+        return out
+    for ln in SEAT_USAGE_LEDGER.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            r = json.loads(ln)
+        except Exception:
+            continue
+        if r.get("seatId") and isinstance(r.get("contextTokens"), int):
+            if r["seatId"] not in out or (r.get("ts") or "") > (out[r["seatId"]].get("ts") or ""):
+                out[r["seatId"]] = r
+    return out
+
+
+def agy_latest_usage():
+    """反重力 transcript 每步带 input/cache_read/output 真数 (2026-12-19 实查
+    ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl),
+    取全机最新一条 usage 步; 只读 token 字段, 不读正文。无文件返回 None。"""
+    best = None
+    if not AGY_BRAIN_DIR.is_dir():
+        return None
+    for f in AGY_BRAIN_DIR.glob("*/.system_generated/logs/transcript.jsonl"):
+        try:
+            lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            try:
+                d = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(d, dict) or not isinstance(d.get("input_tokens"), int):
+                continue
+            ts = d.get("created_at") or ""
+            if best is None or ts > best["ts"]:
+                cache = d.get("cache_read_tokens")
+                best = {"ts": ts, "sessionId": f.parent.parent.parent.name,
+                        "model": d.get("model"),
+                        "contextTokens": d["input_tokens"] + (cache if isinstance(cache, int) else 0)}
+    return best
+
+
+def build_seat_water(seats, rows):
+    """逐席水位行: 有归属会话给真值+活动时间, 没有给 unknownReason+人话。"""
+    out = []
+    for seat in seats:
+        mine = [r for r in rows if r.get("seatId") == seat["seatId"]]
+        # 优先有真读数, 再按最近活动 (无读数活动行不盖掉真数)
+        mine.sort(key=lambda r: (r.get("contextTokens") is not None,
+                                 r.get("lastActivityAt") or ""), reverse=True)
+        row = mine[0] if mine else None
+        base = {"seatId": seat["seatId"], "name": seat["name"],
+                "fn": seat["fn"], "channel": seat["channel"]}
+        if row is not None and row.get("contextTokens") is not None:
+            out.append({**base,
+                        "contextTokens": row["contextTokens"],
+                        "windowTokens": row.get("windowTokens"),
+                        "usedPct": row.get("usedPct"),
+                        "agent": row.get("agent"), "model": row.get("model"),
+                        "title": row.get("title"),
+                        "lastActivityAt": row.get("lastActivityAt"),
+                        "contextEstimated": bool(row.get("contextEstimated")),
+                        "source": row.get("contextSource") or "归属会话真读",
+                        "unknownReason": None, "reasonText": None})
+        elif row is not None:
+            code = row.get("unknownReason") or "no-usage-rows"
+            out.append({**base, "contextTokens": None, "windowTokens": row.get("windowTokens"),
+                        "usedPct": row.get("usedPct"), "agent": row.get("agent"),
+                        "model": row.get("model"), "title": row.get("title"),
+                        "lastActivityAt": row.get("lastActivityAt"),
+                        "contextEstimated": False, "source": None,
+                        "unknownReason": code,
+                        "reasonText": row.get("actionNote") or f"归属会话没给出读数（{code}）"})
+        else:
+            # 回退真值源 (2026-12-19 水位B): 反重力席读 agy transcript 最新
+            # usage 步; API 壳席读派活回包 usage 账本最新一行。都带活动时间,
+            # 是"上次派活时"的真数不是现况冒充, 年龄由前端明标。
+            fb = None
+            if re.search(r"agy|反重力|Gemini", seat.get("channel") or "", re.I):
+                agy = agy_latest_usage()
+                if agy:
+                    fb = {"contextTokens": agy["contextTokens"], "model": agy["model"],
+                          "agent": "antigravity", "lastActivityAt": agy["ts"] or None,
+                          "source": "agy transcript 最新 usage 步真数 "
+                                    f"(input+cache_read, 会话 {agy['sessionId'][:8]})"}
+            if fb is None:
+                rec = seat_usage_latest().get(seat["seatId"])
+                if rec:
+                    fb = {"contextTokens": rec["contextTokens"], "model": rec.get("model"),
+                          "agent": "api-shell", "lastActivityAt": rec.get("ts"),
+                          "source": rec.get("source") or "派活回包 usage 真数"}
+            if fb is not None:
+                win = _window_for_model(fb["model"])
+                out.append({**base, "contextTokens": fb["contextTokens"],
+                            "windowTokens": win,
+                            "usedPct": (round(fb["contextTokens"] / win * 100, 2)
+                                        if win else None),
+                            "agent": fb["agent"], "model": fb["model"],
+                            "title": None, "lastActivityAt": fb["lastActivityAt"],
+                            "contextEstimated": False, "source": fb["source"],
+                            "unknownReason": None, "reasonText": None})
+                continue
+            code, text = seat_unknown_reason(seat)
+            out.append({**base, "contextTokens": None, "windowTokens": None,
+                        "usedPct": None, "agent": None, "model": None,
+                        "title": None, "lastActivityAt": None,
+                        "contextEstimated": False, "source": None,
+                        "unknownReason": code, "reasonText": text})
+    return out
+
+
 def load_json(p, default):
     try:
         return json.loads(Path(p).read_text(encoding="utf-8"))
@@ -553,6 +759,7 @@ def collect(pol, state):
     data = load_json(SESSIONS, {})
     models = opencode_models()
     running_claude = claude_running_ids()
+    seats = load_seats()
     rows = []
     for s in data.get("sessions") or []:
         agent, sid = s.get("agent"), s.get("sessionId")
@@ -592,8 +799,10 @@ def collect(pol, state):
                     or (used is not None and used >= pol["thresholdPct"]))
         key = f"{agent}:{sid}"
         st = state["sessions"].get(key) or {}
+        seat_id, seat_name = seat_for_cwd(s.get("cwd"), seats)
         rows.append({
             "agent": agent, "sessionId": sid, "title": s.get("title"),
+            "seatId": seat_id, "seatName": seat_name,
             "model": s.get("model"), "state": state_name, "cwd": s.get("cwd"),
             "lastActivityAt": s.get("lastActivityAt"), "idleHours": idle_h,
             "contextTokens": ctx, "cumulativeTokens": cum,
@@ -1010,6 +1219,9 @@ def snapshot(act=True):
             "agent", "sessionId", "title", "model", "state", "lastActivityAt",
             "idleHours", "contextTokens", "cumulativeTokens", "windowTokens",
             "usedPct", "overLine", "action", "actionNote", "lastCompact")}
+        if row.get("seatId"):
+            item["seatId"] = row["seatId"]
+            item["seatName"] = row.get("seatName")
         if row.get("contextEstimated"):
             item["contextEstimated"] = True
         if row.get("contextSource"):
@@ -1025,6 +1237,7 @@ def snapshot(act=True):
         out_sessions.append(item)
     from collections import Counter
     unknown_rows = [r for r in rows if r["contextTokens"] is None]
+    seat_water = build_seat_water(load_seats(), rows)
     live = {
         "schema": "context-live/v1",
         "generatedAt": now_iso(),
@@ -1043,8 +1256,12 @@ def snapshot(act=True):
             "unknownByReason": dict(Counter(
                 (r.get("unknownReason") or "unknown").split(":")[0]
                 for r in unknown_rows)),
+            "seats": len(seat_water),
+            "seatsKnown": sum(1 for s in seat_water if s["contextTokens"] is not None),
+            "seatsUnknown": sum(1 for s in seat_water if s["contextTokens"] is None),
         },
         "sessions": out_sessions,
+        "seats": seat_water,
         "approvals": approvals,
         "log": log_tail,
         "note": "contextTokens=当前上下文占用(最后一次请求);contextEstimated=true为"

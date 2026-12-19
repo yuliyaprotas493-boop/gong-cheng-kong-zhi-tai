@@ -15,7 +15,8 @@ import time
 import unittest
 
 from outbox import STATES, Outbox
-from sse_server import SSEServer, apply_json_patch, json_patch_diff
+from sse_server import (FAST_MAX_BYTES, HostFiles, SSEServer,
+                        apply_json_patch, json_patch_diff)
 
 CHANNELS = ("sessions", "quota", "health", "context")
 
@@ -25,7 +26,8 @@ class SSEClient:
     def __init__(self, port, path="/events", last_event_id=None):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
         headers = [f"GET {path} HTTP/1.1", "Host: 127.0.0.1",
-                   "Accept: text/event-stream"]
+                   "Accept: text/event-stream",
+                   "X-Console-Token: test-token-0123456789abcdef0123456789"]
         if last_event_id is not None:
             headers.append(f"Last-Event-ID: {last_event_id}")
         self.sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode())
@@ -113,7 +115,9 @@ class TestSSE(unittest.TestCase):
             write_json(p, {"channel": ch, "value": 0, "nested": {"n": 0}})
             self.paths[ch] = p
         self.srv = SSEServer("127.0.0.1", 0, watch=self.paths,
-                             heartbeat=0.2, poll_interval=0.05).start()
+                             heartbeat=0.2, poll_interval=0.05,
+                             host_files={},
+                             token="test-token-0123456789abcdef0123456789").start()
         self.clients = []
 
     def tearDown(self):
@@ -187,7 +191,8 @@ class TestSSE(unittest.TestCase):
     def test_gap_triggers_resync_snapshot(self):
         # 小缓冲服务：淘汰后旧 Last-Event-ID 必须 resync，不能假装续上
         srv = SSEServer("127.0.0.1", 0, watch=self.paths, heartbeat=5,
-                        poll_interval=60, buffer_size=3).start()
+                        poll_interval=60, buffer_size=3, host_files={},
+                        token="test-token-0123456789abcdef0123456789").start()
         try:
             for i in range(1, 8):
                 srv.store.set_state("quota", {"channel": "quota", "value": i})
@@ -396,6 +401,80 @@ class TestOutbox(unittest.TestCase):
         self.assertTrue(ob.deliver_once(boom))
         self.assertEqual(ob.get(bad.id).state, "dead")  # max=1 直接死信
         self.assertFalse(ob.deliver_once(lambda m: None))  # 没活了
+
+
+class TestHostHardening(unittest.TestCase):
+    """刑部条件 6：--host 只许 127.0.0.1；载荷 stat 预检超限不全读。"""
+
+    def test_host_only_127(self):
+        for bad in ("::1", "localhost", "0.0.0.0", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                SSEServer(bad, 0, watch={}, host_files={})
+
+    def _sparse(self, path, size):
+        with open(path, "wb") as f:
+            f.truncate(size)  # 稀疏文件：stat 大、真读是零字节流
+
+    def test_payload_oversize_stat_precheck_no_read(self):
+        import builtins
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            feed = os.path.join(d, "feed.json")
+            self._sparse(feed, FAST_MAX_BYTES + 1)
+            host = HostFiles({"feed": feed})
+            real_open = builtins.open
+            opened = []
+
+            def counting_open(path, *a, **kw):
+                opened.append(str(path))
+                return real_open(path, *a, **kw)
+
+            with mock.patch("builtins.open", counting_open):
+                code, body = host.payload("fast")
+            self.assertEqual(code, 413)
+            self.assertEqual(body["oversize"], ["feed"])
+            self.assertEqual(body["bytes"], FAST_MAX_BYTES + 1)
+            self.assertEqual(opened, [], "超限预检不许读任何字段文件")
+
+    def test_payload_sum_oversize_stat_precheck_no_read(self):
+        import builtins
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for field in ("feed", "sessions"):
+                p = os.path.join(d, f"{field}.json")
+                self._sparse(p, FAST_MAX_BYTES // 2 + 1024)
+                paths[field] = p
+            host = HostFiles(paths)
+            with mock.patch("builtins.open",
+                            side_effect=AssertionError("不许读内容")):
+                code, body = host.payload("fast")
+            self.assertEqual(code, 413)
+            self.assertEqual(body["oversize"], [])  # 单字段未超、合计超
+            self.assertGreater(body["bytes"], FAST_MAX_BYTES)
+
+    def test_meta_oversize_field_not_read(self):
+        import builtins
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            feed = os.path.join(d, "feed.json")
+            self._sparse(feed, FAST_MAX_BYTES + 1)
+            sessions = os.path.join(d, "sessions.json")
+            write_json(sessions, {"generatedAt": "2026-12-19T00:00:00Z", "demo": True}  # 示例 fixture)
+            host = HostFiles({"feed": feed, "sessions": sessions})
+            real_open = builtins.open
+            opened = []
+
+            def counting_open(path, *a, **kw):
+                opened.append(str(path))
+                return real_open(path, *a, **kw)
+
+            with mock.patch("builtins.open", counting_open):
+                meta = host.meta()
+            self.assertIn("feed", meta["torn"])
+            self.assertIn("feed", meta["oversize"])
+            self.assertIn("sessions", meta["fast"])
+            self.assertNotIn(feed, opened, "meta 超限字段不许读内容")
 
 
 if __name__ == "__main__":

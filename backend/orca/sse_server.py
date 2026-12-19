@@ -22,7 +22,22 @@ Last-Event-ID 续传，零前端依赖。
     但能让代理/手机网络不掐空闲连接，也方便真测探活。
   - 服务端内部以 poll_interval（默认 0.5s）stat+hash 盯 live JSON 文件；
     这是本机文件系统检查，不是网络轮询，前端零轮询、变化即达。
-    也可以 POST /publish（仅 loopback）主动推，不等文件变化。
+
+直拉只读接口（2026-12-19，空间服务端回环直拉，数据不出机器）：
+  GET /meta            {seq,hash,fast/slow 各字段 generatedAt/bytes/hash} ≤2KB
+  GET /fast?since=<seq> 快车道 11 字段原文；已最新回 {unchanged:true}
+  GET /slow            慢字段 7 个原文（空间存量 >10 分钟才拉）
+  字段白名单写死、无路径参数；seq/hash 由快车道 11 字段真文件派生。
+安全处置（刑部审 E2 条件 2）：普通 action 能摸回环后源 IP 校验失效——
+  POST /publish 无真实调用方，已删除；/snapshot 无生产调用方，已删除；
+  /sse 别名已删除；/events 只剩 watchdog 探活在用，加宿主私有令牌头
+  X-Console-Token（令牌只存宿主私有文件 0600，空间永不持有）；
+  /healthz 只回状态无数据，保留给 watchdog/doctor。只绑 127.0.0.1，
+  --host 传 ::1/localhost/0.0.0.0 一律拒绝（刑部条件 6 收紧）。
+  载荷上限 stat 预检：/fast、/slow 先按文件大小合计判超限 413，
+  /meta 单字段超限不读内容、明标 torn+oversize，不全读后才判。
+  拉取者前提：供给与空间同机回环可达；查不到
+  接口时 doctor 明标未接通、页面降级存量，不假装直拉。
 
 通道默认对应控制台四个 live 文件：
   sessions=sessions-live.json quota=quota-live.json
@@ -44,6 +59,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import secrets
 import threading
 import time
 from collections import deque
@@ -56,6 +73,253 @@ EV_SNAPSHOT = "STATE_SNAPSHOT"   # 通道全量状态
 EV_DELTA = "STATE_DELTA"         # 通道增量，delta=JSON Patch ops
 EV_CUSTOM = "CUSTOM"             # {name, value}，如 resync_required
 EV_ERROR = "RUN_ERROR"           # 通道源文件解析失败等
+# 直拉字段白名单（与空间 refreshFromWorkspace 快/慢车道同一口径）。
+# 候选路径按序取第一个存在的真文件：本机生产布局（goals work +
+# backend/data）与拉取者布局（backend/data）都认；env 可覆盖整表
+# CONSOLE_HOST_FILES_JSON={"feed":"/abs/path",...}。
+FAST_FIELDS = ("feed", "sessions", "context", "orcaLive", "quota", "cost",
+               "infra", "watchdog", "queue", "realtime", "sansheng")
+SLOW_FIELDS = ("taskpool", "consoleMd", "comms", "routes", "channel",
+               "institution", "dashboard")
+_FIELD_FILES = {
+    "feed": ("u05-space-feed.json",),
+    "sessions": ("sessions-live.json",),
+    "context": ("context-live.json",),
+    "orcaLive": ("orca-live.json",),
+    "quota": ("quota-live.json",),
+    "cost": ("cost-live.json",),
+    "infra": ("console-infra.json",),
+    "watchdog": ("watchdog-status.json",),
+    "queue": ("messages.jsonl",),
+    "realtime": ("realtime-search-live.json",),
+    "sansheng": ("sansheng-live.json",),
+    "taskpool": ("u05-fast-taskpool.json",),
+    "consoleMd": ("u05-fast-console.md",),
+    "comms": ("u05-comms.jsonl",),
+    "routes": ("u05-agent-routes.json",),
+    "channel": ("console-attention.json",),
+    "institution": ("工程制度.md",),
+    "dashboard": ("dashboard-live.json",),
+}
+FAST_MAX_BYTES = 2 * 1024 * 1024
+SLOW_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _host_search_dirs(base: str) -> list[str]:
+    dirs = []
+    work = os.environ.get("CONSOLE_WORK_DIR") or os.path.expanduser(
+        "~/workspace/goals/second-chance/work")
+    data = os.environ.get("CONSOLE_DATA_DIR")
+    repo_data = os.path.normpath(os.path.join(base, "..", "data"))
+    console_data = os.path.expanduser(
+        "~/workspace/console-cloud-latest/backend/data")
+    for d in (data, work, os.path.join(work, "orca-trial"), repo_data,
+              console_data, base):
+        if d and d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def resolve_host_files(base: str) -> dict[str, Optional[str]]:
+    override = {}
+    raw = os.environ.get("CONSOLE_HOST_FILES_JSON")
+    if raw:
+        try:
+            override = json.loads(raw)
+        except ValueError:
+            override = {}
+    dirs = _host_search_dirs(base)
+    out: dict[str, Optional[str]] = {}
+    for field in FAST_FIELDS + SLOW_FIELDS:
+        if isinstance(override.get(field), str):
+            out[field] = override[field]
+            continue
+        found = None
+        for d in dirs:
+            for name in _FIELD_FILES[field]:
+                cand = os.path.join(d, name)
+                if os.path.isfile(cand):
+                    found = cand
+                    break
+            if found:
+                break
+        out[field] = found
+    return out
+
+
+def default_token_file(base: str) -> str:
+    env = os.environ.get("CONSOLE_HOST_TOKEN_FILE")
+    if env:
+        return env
+    repo_data = os.path.normpath(os.path.join(base, "..", "data"))
+    if os.path.basename(base) == "orca" and os.path.isdir(repo_data):
+        return os.path.join(repo_data, ".sse-host-token")
+    return os.path.join(base, ".sse-host-token")
+
+
+def load_or_create_token(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if len(tok) >= 32:
+            return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (tok + "\n").encode())
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+    return tok
+
+
+class HostFiles:
+    """快/慢车道真文件只读供给。每次请求现读现算（回环、毫秒级），
+    不缓存内容；seq=快字段最大 mtime 毫秒，hash=逐字段内容 hash 合成，
+    非旧 4 频道字段变化同样触发。撕裂 JSON 的字段本轮省略并明标。"""
+
+    def __init__(self, paths: dict[str, Optional[str]]):
+        self.paths = dict(paths)
+        self.hits = {"meta": 0, "fast": 0, "slow": 0}
+        self._cache: dict[str, tuple] = {}  # path -> (fingerprint, result)
+
+    def _stat_sizes(self, fields) -> tuple[dict, list]:
+        """只 stat 不读内容：{field: size} + 缺失字段。载荷上限预检用，
+        超限文件不全量读入内存才判 413（刑部条件 6）。"""
+        sizes, missing = {}, []
+        for f in fields:
+            path = self.paths.get(f)
+            try:
+                sizes[f] = os.stat(path).st_size if path else None
+            except OSError:
+                sizes[f] = None
+            if sizes[f] is None:
+                missing.append(f)
+        return sizes, missing
+
+    def _read_field(self, field: str, cap: int):
+        path = self.paths.get(field)
+        if not path:
+            return None
+        for attempt in range(2):
+            try:
+                st = os.stat(path)
+                if st.st_size > cap:
+                    # 单字段超上限：stat 预检即判，不读内容；明标
+                    # torn+oversize，本轮省略该字段（不缓存此态，
+                    # 文件缩回上限内下轮自动恢复）。
+                    return {"torn": True, "oversize": True,
+                            "bytes": st.st_size}
+                fp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+                hit = self._cache.get(path)
+                if hit and hit[0] == fp:
+                    return hit[1]
+                with open(path, "rb") as f:
+                    # 有界读：stat 后文件暴涨也不全量读入，超 cap 即明标。
+                    raw = f.read(cap + 1)
+                if len(raw) > cap:
+                    return {"torn": True, "oversize": True,
+                            "bytes": len(raw)}
+                st2 = os.stat(path)
+            except OSError:
+                return None
+            if (st.st_size, st.st_mtime_ns) != (st2.st_size, st2.st_mtime_ns):
+                continue  # 写一半：重试一次
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return {"torn": True, "bytes": len(raw)}  # 不缓存撕裂态
+            gen = None
+            if path.endswith(".json"):
+                try:
+                    doc = json.loads(text)
+                except ValueError:
+                    return {"torn": True, "bytes": len(raw)}
+                if isinstance(doc, dict):
+                    for k in ("generatedAt", "updated", "checkedAt", "heartbeat"):
+                        if isinstance(doc.get(k), str) and doc[k]:
+                            gen = doc[k]
+                            break
+            mtime_ms = st.st_mtime_ns // 1_000_000
+            if gen is None:
+                gen = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime))
+            result = {"text": text, "bytes": len(raw), "mtimeMs": mtime_ms,
+                      "generatedAt": gen,
+                      "hash": hashlib.sha256(raw).hexdigest()[:12]}
+            self._cache[path] = (fp, result)
+            return result
+        return {"torn": True, "bytes": 0}
+
+    def _bundle(self, fields, cap: int) -> dict:
+        got, missing, torn, oversize = {}, [], [], []
+        for f in fields:
+            r = self._read_field(f, cap)
+            if r is None:
+                missing.append(f)
+            elif r.get("torn"):
+                torn.append(f)
+                if r.get("oversize"):
+                    oversize.append(f)
+            else:
+                got[f] = r
+        return {"got": got, "missing": missing, "torn": torn,
+                "oversize": oversize}
+
+    @staticmethod
+    def _seq_hash(got: dict) -> tuple[int, str]:
+        seq = max((r["mtimeMs"] for r in got.values()), default=0)
+        h = hashlib.sha256()
+        for f in sorted(got):
+            h.update(f"{f}:{got[f]['bytes']}:{got[f]['hash']};".encode())
+        return seq, h.hexdigest()[:16]
+
+    def meta(self) -> dict:
+        self.hits["meta"] += 1
+        # 单字段按各自车道上限 stat 预检，超限不读内容（torn+oversize
+        # 明标、省略该字段），meta 本身保持 ≤2KB 量级不被大文件拖住。
+        fast = self._bundle(FAST_FIELDS, FAST_MAX_BYTES)
+        slow = self._bundle(SLOW_FIELDS, SLOW_MAX_BYTES)
+        seq, digest = self._seq_hash(fast["got"])
+        compact = lambda b: {f: [r["generatedAt"], r["bytes"], r["hash"]]
+                             for f, r in b["got"].items()}
+        return {"seq": seq, "hash": digest,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "fast": compact(fast), "slow": compact(slow),
+                "missing": fast["missing"] + slow["missing"],
+                "torn": fast["torn"] + slow["torn"],
+                "oversize": fast["oversize"] + slow["oversize"]}
+
+    def payload(self, kind: str) -> tuple[int, dict]:
+        self.hits[kind] += 1
+        fields = FAST_FIELDS if kind == "fast" else SLOW_FIELDS
+        cap = FAST_MAX_BYTES if kind == "fast" else SLOW_MAX_BYTES
+        # stat 预检：文件大小合计超限直接 413，一字节内容都不读
+        # （刑部条件 6；旧版全读后才判）。oversize 列单字段超限者。
+        sizes, missing = self._stat_sizes(fields)
+        stat_total = sum(s for s in sizes.values() if s is not None)
+        if stat_total > cap:
+            return 413, {"error": f"{kind} payload {stat_total} over cap {cap}",
+                         "bytes": stat_total, "cap": cap,
+                         "missing": missing, "torn": [],
+                         "oversize": [f for f, s in sizes.items()
+                                      if s is not None and s > cap]}
+        b = self._bundle(fields, cap)
+        total = sum(r["bytes"] for r in b["got"].values())
+        if total > cap:  # stat 后暴涨的竞态兜底（有界读已封顶单字段）
+            return 413, {"error": f"{kind} payload {total} over cap {cap}",
+                         "bytes": total, "cap": cap,
+                         "missing": b["missing"], "torn": b["torn"],
+                         "oversize": b["oversize"]}
+        seq, digest = self._seq_hash(b["got"]) if kind == "fast" else (0, "")
+        return 200, {"seq": seq, "hash": digest, "bytes": total,
+                     "generatedAt": {f: r["generatedAt"] for f, r in b["got"].items()},
+                     "files": {f: r["text"] for f, r in b["got"].items()},
+                     "missing": b["missing"], "torn": b["torn"],
+                     "oversize": b["oversize"]}
+
+
 DEFAULT_CHANNELS = {
     "sessions": "sessions-live.json",
     "quota": "quota-live.json",
@@ -288,10 +552,41 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _token_ok(self) -> bool:
+        tok = self.app.token
+        if not tok:
+            return False
+        given = self.headers.get("X-Console-Token") or ""
+        return secrets.compare_digest(given, tok)
+
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path in ("/events", "/sse"):
+        if parsed.path == "/events":
+            if not self._token_ok():
+                return self._json(403, {"error": "events requires host token"})
             self._serve_sse(parsed)
+        elif parsed.path == "/meta":
+            self._json(200, self.app.host.meta())
+        elif parsed.path in ("/fast", "/slow"):
+            kind = parsed.path[1:]
+            if kind == "fast":
+                qs = parse_qs(parsed.query)
+                since_raw = (qs.get("since") or [None])[0]
+                if since_raw is not None:
+                    if not re.fullmatch(r"[0-9]{1,20}", since_raw):
+                        return self._json(400, {"error": "since must be integer seq"})
+                    meta = self.app.host.meta()
+                    since = int(since_raw)
+                    if since > meta["seq"]:
+                        return self._json(400, {"error": "since ahead of seq",
+                                                "seq": meta["seq"]})
+                    hash_raw = (qs.get("hash") or [None])[0]
+                    if since == meta["seq"] and (hash_raw is None or hash_raw == meta["hash"]):
+                        return self._json(200, {"seq": meta["seq"],
+                                                "hash": meta["hash"],
+                                                "unchanged": True, "files": {}})
+            code, body = self.app.host.payload(kind)
+            self._json(code, body)
         elif parsed.path == "/healthz":
             now = time.time()
             self._json(200, {"ok": True, "seq": self.app.bus.latest_seq,
@@ -302,41 +597,19 @@ class _Handler(BaseHTTPRequestHandler):
                              "heartbeatSec": self.app.heartbeat,
                              "pollIntervalSec": self.app.store.poll_interval,
                              "lastScanAt": self.app.store.last_scan_at,
-                             "lastPublishAt": self.app.bus.last_publish_at})
-        elif parsed.path == "/snapshot":
-            qs = parse_qs(parsed.query)
-            ch = (qs.get("channel") or [None])[0]
-            if ch:
-                cursor, states = self.app.store.snapshot_bundle([ch])
-                self._json(200, {"channel": ch, "snapshot": states[ch], "seq": cursor})
-            else:
-                cursor, states = self.app.store.snapshot_bundle()
-                self._json(200, {"seq": cursor, "channels": states})
+                             "lastPublishAt": self.app.bus.last_publish_at,
+                             "hostHits": dict(self.app.host.hits),
+                             "watchFiles": {c: os.path.isfile(p)
+                                            for c, p in self.app.store.watch.items()}})
         else:
             self._json(404, {"error": "not found",
-                             "routes": ["/events", "/snapshot", "/healthz"]})
+                             "routes": ["/healthz", "/meta", "/fast", "/slow", "/events"]})
 
     def do_POST(self):
-        parsed = urlparse(self.path)
-        if parsed.path != "/publish":
-            return self._json(404, {"error": "not found"})
-        if self.client_address[0] not in ("127.0.0.1", "::1"):
-            return self._json(403, {"error": "publish is loopback-only"})
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            if not 0 < n <= 16 * 1024 * 1024:
-                self.close_connection = True
-                return self._json(413, {"error": "publish body must be 1..16777216 bytes"})
-            self.connection.settimeout(15)
-            body = json.loads(self.rfile.read(n))
-            channel, data = body["channel"], body["data"]
-            if not isinstance(channel, str) or not channel or len(channel) > 128:
-                raise ValueError("invalid channel")
-        except Exception as e:
-            return self._json(400, {"error": f"bad publish body: {e}"})
-        ev = self.app.store.set_state(channel, data)
-        self._json(200, {"published": ev is not None,
-                         "seq": ev["seq"] if ev else self.app.bus.latest_seq})
+        # POST /publish 已删除（无真实调用方，源 IP 校验在回环主体
+        # 变化后失效）；一切 POST 一律 404，不留写入口。
+        self.close_connection = True
+        return self._json(404, {"error": "not found"})
 
     def _serve_sse(self, parsed):
         qs = parse_qs(parsed.query)
@@ -409,10 +682,25 @@ class SSEServer:
     def __init__(self, host: str = "127.0.0.1", port: int = 8765,
                  watch: Optional[dict[str, str]] = None,
                  heartbeat: float = 15.0, poll_interval: float = 0.5,
-                 buffer_size: int = 1000, base_dir: Optional[str] = None):
+                 buffer_size: int = 1000, base_dir: Optional[str] = None,
+                 host_files: Optional[dict] = None,
+                 token: Optional[str] = None):
+        if host != "127.0.0.1":
+            # 口径唯一：只绑 127.0.0.1，::1/localhost 也不许
+            # （刑部条件 6；localhost 可能解析到 ::1 或被改 hosts）。
+            raise ValueError(f"host 只许 127.0.0.1，拒绝 {host!r}")
         base = base_dir or os.path.dirname(os.path.abspath(__file__))
         if watch is None:
-            watch = {c: os.path.join(base, f) for c, f in DEFAULT_CHANNELS.items()}
+            # 通道对齐真文件：backend/data 优先、脚本目录兜底，
+            # 不再盯不存在的路径空转（health 只在本机 orca-trial 有）。
+            watch = {}
+            for c, f in DEFAULT_CHANNELS.items():
+                cands = [os.path.normpath(os.path.join(base, "..", "data", f)),
+                         os.path.join(base, f)]
+                watch[c] = next((x for x in cands if os.path.isfile(x)), cands[0])
+        self.host = HostFiles(host_files if host_files is not None
+                              else resolve_host_files(base))
+        self.token = token
         self.bus = EventBus(buffer_size=buffer_size, initial_seq=time.time_ns() // 1000)
         self.store = ChannelStore(self.bus, watch, poll_interval=poll_interval)
         self.heartbeat = heartbeat
@@ -454,8 +742,13 @@ def main():
         for item in args.watch:
             ch, _, path = item.partition("=")
             watch[ch.strip()] = path.strip()
+    if args.host != "127.0.0.1":
+        ap.error("--host 只许 127.0.0.1（::1/localhost/0.0.0.0 一律拒绝）")
+    base = os.path.dirname(os.path.abspath(__file__))
+    token = load_or_create_token(default_token_file(base))
     srv = SSEServer(args.host, args.port, watch=watch,
-                    heartbeat=args.heartbeat, poll_interval=args.poll_interval)
+                    heartbeat=args.heartbeat, poll_interval=args.poll_interval,
+                    token=token)
     srv.start()
     print(f"SSE on http://{args.host}:{srv.port}/events "
           f"channels={srv.store.channels()} heartbeat={args.heartbeat}s",

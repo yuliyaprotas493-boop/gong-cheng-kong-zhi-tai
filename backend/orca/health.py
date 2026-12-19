@@ -9,7 +9,7 @@ watchdog-log.jsonl / context-log.jsonl 超上限才轮转 (copytruncate:
 聚合: health-live.json 一份看全——各线年龄/触发线/最近失败/一句话结论。
 用法: health.py [--rotate] [--show]  (聚合写入由 watchdog 每轮调用 write_health)
 """
-import argparse, json, os, shutil, sys, time
+import argparse, json, math, os, shutil, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -93,12 +93,223 @@ def last_failures(base=HERE, tail=400):
     return out
 
 
+GOAL_RECORD_STALE_SEC = 180  # 巡检 30s 一轮; 超 6 轮未更新按未知, 不装活
+GOAL_UNCONFIRMED_LIMIT_SEC = 300  # 发起启动后 5 分钟仍无真实回执, 升级受阻
+# 只有真实开工/成果回执计开工; dispatched/selected/inspected 等
+# 「被选中/查过状态」不算开工 (刑部封驳 1)。
+GOAL_RECEIPT_STARTED_KINDS = frozenset({"started", "result"})
+_GOAL_ERROR_LABELS = {"disabled": "目标自动执行未启用",
+                      "configuration_unavailable": "目标自动执行配置不可用",
+                      "launch_error": "目标自动执行启动异常"}
+_GOAL_RUNNING_STATES = frozenset({"worker_running", "worker_spawned",
+                                  "worker_spawned_after_error"})
+
+
+def _is_nonneg_number(v):
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v) and v >= 0)
+
+
+def _unconfirmed_sec(detail):
+    """开工未确认时长: (秒数或 None, 供给是否异常)。
+
+    detail 可带 unconfirmedSec (秒) 或 unconfirmedSince (epoch 秒)。
+    都缺失 -> (None, False) 时长未知, 明标不装; 带了但不可读/为负/
+    在未来 -> (None, True) 供给异常。
+    """
+    if "unconfirmedSec" in detail:
+        v = detail.get("unconfirmedSec")
+        return (v, False) if _is_nonneg_number(v) else (None, True)
+    if "unconfirmedSince" in detail:
+        v = detail.get("unconfirmedSince")
+        if not _is_nonneg_number(v):
+            return None, True
+        dur = time.time() - v
+        return (dur, False) if dur >= 0 else (None, True)
+    return None, False
+
+
+def assess_goal_autorun(status):
+    """目标自动执行能力, 与基础 lines 健康独立。
+
+    输入: status["goalWakeup"] 枚举 + status["goalAutorunDetail"]
+    {hasApprovedTask, awaitingApproval, configuredGoals, recordAgeSec,
+     taskId, attemptId, unconfirmedSec|unconfirmedSince,
+     receipt{taskId,attemptId,kind}}。
+    进程存在/被选中/查过状态都不算开工; 只有绑定同一任务同一尝试、
+    kind 在白名单内的真实回执才 startedConfirmed=True, 且回执只在
+    worker_running/spawned 类状态下计 result_received, 不掩盖
+    未启用/配置不可用/启动异常。hasApprovedTask 三态: True/False/未知
+    (None), 供给缺失不得默认无任务。记录年龄不可读/为负/过期一律
+    未知, 不装新鲜。真无获准任务/正常等审批不报故障; 等审批与
+    启动/配置异常并列。开工未确认带时长, 超阈值升级 blocked。
+    """
+    wakeup = status.get("goalWakeup")
+    detail = status.get("goalAutorunDetail")
+    detail = detail if isinstance(detail, dict) else {}
+    raw_task = detail.get("hasApprovedTask")
+    has_task = raw_task if isinstance(raw_task, bool) else None  # 三态
+    awaiting = detail.get("awaitingApproval") is True
+    age = detail.get("recordAgeSec")
+    unconfirmed_sec, unconfirmed_bad = _unconfirmed_sec(detail)
+    receipt = detail.get("receipt")
+    receipt = receipt if isinstance(receipt, dict) else {}
+    receipt_kind = receipt.get("kind") if isinstance(receipt.get("kind"), str) else None
+    ids_match = bool(receipt.get("taskId")) and receipt.get("taskId") == detail.get("taskId") \
+        and bool(receipt.get("attemptId")) and receipt.get("attemptId") == detail.get("attemptId")
+    receipt_started = ids_match and receipt_kind in GOAL_RECEIPT_STARTED_KINDS
+    out = {"wakeup": wakeup if isinstance(wakeup, str) else None,
+           "hasApprovedTask": has_task, "blocked": False,
+           "startedConfirmed": False, "recordAgeSec": age,
+           "receiptKind": receipt_kind,
+           "unconfirmedSec": unconfirmed_sec,
+           "unconfirmedOverdue": bool(unconfirmed_sec is not None
+                                      and unconfirmed_sec > GOAL_UNCONFIRMED_LIMIT_SEC)}
+    task_word = {True: "有获准任务", False: "无获准任务",
+                 None: "是否有获准任务未知"}[has_task]
+    # 受阻口径: 有任务或任务未知都不得装通畅; 明确无任务才不报故障。
+    blocked_unless_no_task = has_task is not False
+
+    def receipt_note():
+        if receipt_started:
+            return "曾收到同一任务同一尝试的真实回执"
+        if ids_match:
+            return "任务已被选中/查过状态, 开工未确认"
+        if receipt:
+            return "回执与当前任务/尝试不匹配, 开工未确认"
+        return None
+
+    def finish(state, label, blocked, started=False):
+        note = receipt_note()
+        notes = [note] if note and "真实回执" not in label else []
+        if awaiting and "等审批" not in label:
+            notes.append("另有事项等审批")
+        if notes:
+            label = label + " (" + "; ".join(notes) + ")"
+        out.update(state=state, label=label, blocked=blocked,
+                   startedConfirmed=started)
+        return out
+
+    # 缺记录: 枚举缺失/非字符串
+    if not isinstance(wakeup, str) or not wakeup:
+        return finish("unknown",
+                      f"目标唤醒缺记录, {task_word}, 目标自动执行状态未知",
+                      blocked_unless_no_task)
+    # 记录年龄不可读/异常/过期: 未知, 不装新鲜 (封驳 4); 唤醒枚举信息并列不丢
+    wakeup_word = _GOAL_ERROR_LABELS.get(
+        wakeup, "目标唤醒进程存在" if wakeup in _GOAL_RUNNING_STATES
+        else f"目标唤醒状态未知({wakeup})")
+    if not _is_nonneg_number(age):
+        return finish("unknown",
+                      f"{wakeup_word}, 但记录年龄未知/异常, {task_word}, "
+                      f"目标自动执行状态未知",
+                      blocked_unless_no_task)
+    if age > GOAL_RECORD_STALE_SEC:
+        return finish("unknown",
+                      f"{wakeup_word}, 但记录过期({int(age)}s), {task_word}, 状态未知",
+                      blocked_unless_no_task)
+
+    configured = detail.get("configuredGoals")
+    configured_valid = type(configured) is int and configured >= 0
+    unregistered = has_task is True and configured_valid and configured == 0
+    # 刑部部署前条件3: 配置内目标数缺失/异常不得静默按已登记处理
+    configured_bad = has_task is True and not configured_valid
+
+    # 未启用/配置不可用/启动异常: 回执与等审批只并列, 不掩盖 (条件 5/8)
+    if wakeup in _GOAL_ERROR_LABELS:
+        base = _GOAL_ERROR_LABELS[wakeup]
+        if has_task is None:
+            return finish("unknown",
+                          f"{base}, 是否有获准任务未知, 目标自动执行状态未知",
+                          True)
+        if has_task is False and awaiting:
+            return finish("unknown",
+                          f"{base}, 供给矛盾: 称无获准任务却在等审批, 状态未知",
+                          True)
+        if has_task is False:
+            return finish("no_approved_task", f"{base}, 且无获准任务", False)
+        extra = (", 且有获准任务但未登记/配置内无目标" if unregistered
+                 else ", 且配置内目标数未知/异常" if configured_bad else "")
+        return finish(wakeup, f"{base}{extra}, 有获准任务无法推进", True)
+
+    # 进程存在/已发起启动类
+    if wakeup in _GOAL_RUNNING_STATES:
+        if receipt_started:
+            contra = []
+            if has_task is False:
+                contra.append("称无获准任务却有回执")
+            if unregistered:
+                contra.append("配置内无目标")
+            if configured_bad:
+                contra.append("配置内目标数未知/异常")
+            if receipt_kind == "started":
+                state, head = "started_confirmed", "已确认开工 (同一任务同一尝试真实回执)"
+            else:
+                state, head = "result_received", "已收到同一任务同一尝试的真实回执"
+            if contra:
+                return finish(state, head + ", 但供给矛盾待核: " + "; ".join(contra),
+                              True, started=True)
+            return finish(state, head, False, started=True)
+        if has_task is False and awaiting:
+            return finish("unknown",
+                          "供给矛盾: 称无获准任务却在等审批, 状态未知", True)
+        if has_task is False:
+            return finish("no_approved_task", "目标唤醒进程存在, 无获准任务", False)
+        if unregistered:
+            return finish("goal_not_configured",
+                          "有获准任务但未登记/配置内无目标, 无法推进", True)
+        if configured_bad:
+            head = "等审批, 但" if awaiting else ""
+            return finish("unknown",
+                          f"{head}有获准任务但配置内目标数未知/异常, 状态未知", True)
+        if awaiting:
+            if unconfirmed_bad:
+                return finish("unknown",
+                              "等审批, 但开工未确认时长供给异常, 状态未知", True)
+            if unconfirmed_sec is not None and unconfirmed_sec > GOAL_UNCONFIRMED_LIMIT_SEC:
+                return finish("awaiting_approval",
+                              f"等审批, 但开工未确认已超阈值({int(unconfirmed_sec)}s"
+                              f">{GOAL_UNCONFIRMED_LIMIT_SEC}s), 疑似停工", True)
+            label = "等审批, 正常等待"
+            if has_task is None:
+                label += " (是否有获准任务未知)"
+            return finish("awaiting_approval", label, False)
+        if has_task is None:
+            return finish("unknown",
+                          "是否有获准任务未知, 目标自动执行状态未知", True)
+        # 有获准任务, 进程在但开工未确认: 带时长, 超阈值升级 (条件 7)
+        spawned = wakeup != "worker_running"
+        head = "已发起启动" if spawned else "目标唤醒进程存在"
+        if wakeup == "worker_spawned_after_error":
+            head = "出错后再次发起启动"
+        if unconfirmed_bad:
+            return finish("unknown",
+                          f"{head}, 开工未确认且未确认时长供给异常, 状态未知", True)
+        if unconfirmed_sec is None:
+            return finish("spawned_unconfirmed" if spawned else "running_unconfirmed",
+                          f"{head}, 开工未确认 (未确认时长未知)", False)
+        if unconfirmed_sec > GOAL_UNCONFIRMED_LIMIT_SEC:
+            return finish("spawned_unconfirmed" if spawned else "running_unconfirmed",
+                          f"{head}, 开工未确认已超阈值({int(unconfirmed_sec)}s"
+                          f">{GOAL_UNCONFIRMED_LIMIT_SEC}s), 疑似停工", True)
+        return finish("spawned_unconfirmed" if spawned else "running_unconfirmed",
+                      f"{head}, 开工未确认 ({int(unconfirmed_sec)}s)", False)
+
+    # 未知枚举: 未知, 不装通畅
+    return finish("unknown",
+                  f"目标唤醒状态未知({wakeup}), {task_word}",
+                  blocked_unless_no_task)
+
+
 def build_health(status, base=HERE, rotation=None):
     """status = watchdog cycle() 的 status dict。产出 health-live 聚合 dict。"""
     base = Path(base)
+    status = status if isinstance(status, dict) else {}
     failures = last_failures(base)
     lines = {}
-    for name, h in (status.get("lines") or {}).items():
+    raw_lines = status.get("lines")
+    for name, h in (raw_lines.items() if isinstance(raw_lines, dict) else []):
+        h = h if isinstance(h, dict) else {}
         fname = LINE_FILES.get(name)
         fpath = base / fname if fname else None
         fail = failures.get(name)
@@ -144,7 +355,9 @@ def build_health(status, base=HERE, rotation=None):
     bad = [n for n, v in lines.items() if not v["ok"]]
     ages = [(v["ageSec"], n) for n, v in lines.items() if isinstance(v.get("ageSec"), (int, float))]
     oldest = max(ages) if ages else (None, None)
-    if bad:
+    if not lines:  # 无数据线: 状态未知, 不崩也不装通畅 (刑部附带发现顺带修)
+        conclusion = "基础服务无数据线记录, 状态未知。"
+    elif bad:
         def _detail(n):
             v = lines[n]
             if n == "sse":
@@ -159,16 +372,30 @@ def build_health(status, base=HERE, rotation=None):
         detail = "; ".join(_detail(n) for n in bad)
         conclusion = f"{len(bad)} 线异常: {detail}。watchdog 退避自愈中, 细节看 lines。"
     else:
-        conclusion = (f"全部 {len(lines)} 线通畅; 最旧数据 {oldest[1]} {oldest[0]}s"
+        # 只说「基础 N 线」, 不说「全部通畅」: 目标自动执行是独立一项,
+        # 截断/扫读不得误读成全通 (刑部条件 6 的措辞部分; 入口消费者
+        # 是否呈现 goalAutorun 仍须部署前另行证明, 本副本未证)。
+        conclusion = (f"基础 {len(lines)} 线通畅; 最旧数据 {oldest[1]} {oldest[0]}s"
                       f" (触发线 {lines[oldest[1]]['triggerSec']}s), 无积压。")
-    health = {"schema": "console-health/v1", "at": now_iso(), "ok": not bad,
+    goal_autorun = assess_goal_autorun(status)
+    if goal_autorun["blocked"]:
+        conclusion = (f"基础服务{'通畅' if lines and not bad else '有异常/未知'}, "
+                      f"但目标自动执行受阻: {goal_autorun['label']}。"
+                      f"基础结论: {conclusion}")
+    else:
+        conclusion = f"{conclusion} 目标自动执行: {goal_autorun['label']}。"
+    base_ok = bool(lines) and not bad
+    health = {"schema": "console-health/v1", "at": now_iso(), "ok": base_ok,
+            "baseOk": base_ok, "goalAutorun": goal_autorun,
             "conclusion": conclusion, "lines": lines,
             "logs": log_sizes(base),
             "rotation": [r for r in (rotation or []) if r.get("rotated")],
             "note": "ageSec=数据文件年龄, triggerSec=半衰期触发线 (超了 watchdog 立刻重刷); "
                     "日志超上限 copytruncate 轮转保留 3 代, messages/cost-ledger 不轮转。"}
     # 心跳: collector 线 heartbeatAt (watchdog 状态机带入) 优先, 无则生成时刻
-    _hb = ((status.get("lines") or {}).get("collector") or {}).get("heartbeatAt")
+    _raw = status.get("lines")
+    _col = _raw.get("collector") if isinstance(_raw, dict) else None
+    _hb = _col.get("heartbeatAt") if isinstance(_col, dict) else None
     snapshot_guard.stamp(health, "health-live", base, heartbeat_at=_hb)
     return health
 
