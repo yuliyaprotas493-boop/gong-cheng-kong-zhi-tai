@@ -31,6 +31,21 @@ tasks-live 供给链 (加速前端12-A): snapshot_loop 2e 步每轮生产
 (collector/tasks_live.py 只读投影承诺账本产 backend/data/tasks-live.json)
 并经本脚本唯一写者同源双发 public 与已存在的 dist (亦在 DEFAULT_FILES
 随全量发布); live_producers_loop 只镜像读数、不生产 tasks (防双写者)。
+supervisor-liveness-live 供给链 (免费池11): snapshot_loop 2h 步每轮
+子进程跑 scripts/supervisor_liveness_live.py 只读组装 backend/data/
+supervisor-liveness-live.json (supervisor-liveness-live/v1, 监督存活
+判定+display, 源读不到 degraded 明标照发) 并经本脚本唯一写者同源
+双发 public 与已存在的 dist (亦在 DEFAULT_FILES 随全量发布)。
+snapshot-loop-public 供给链 (加速学习27): snapshot_loop 心跳
+backend/data/snapshot-loop-live.json 含 pid/本机绝对路径/指纹, 严禁
+原样发布; 2g 步在心跳写完后跑 scripts/heartbeat_projection.py
+白名单脱敏投影产 backend/data/snapshot-loop-public.json
+(snapshot-loop-public/v1, 源坏 degraded 明标照发), 再经本脚本
+唯一写者同源双发 public 与已存在的 dist (亦在 DEFAULT_FILES 随
+全量发布); 投影/发布失败进心跳 heartbeatProjectionError 明标,
+不连坐快照 ok。源缺失/坏供给删各同源根旧拷贝不冒充现行
+(check_only 只查不删, 加速学习27返工)。前端读取方 UI 另批,
+本批只通供给。
 
 红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假;
 public/ 下的拷贝全部被 .gitignore 挡住——真实运行数据严禁进公开仓。
@@ -57,7 +72,15 @@ DEFAULT_FILES = ["console-snapshot.json", "bot-quota-live.json", "dashboard-live
                  "tasks-live.json",
                  # advisory 附加核对 (DeepSeek编码5, scripts/advisory_live.py
                  # 只读组装, snapshot_loop 2f 步节流生产+双发)
-                 "advisory-live.json"]
+                 "advisory-live.json",
+                 # 监督存活 display (免费池11, scripts/
+                 # supervisor_liveness_live.py 只读组装, snapshot_loop
+                 # 2h 步每轮生产+双发)
+                 "supervisor-liveness-live.json",
+                 # 心跳脱敏投影 (加速学习27, scripts/heartbeat_projection.py
+                 # 白名单投影 snapshot-loop-live, snapshot_loop 2g 步生产+双发;
+                 # 原始心跳含 pid/绝对路径/指纹永不入发布清单)
+                 "snapshot-loop-public.json"]
 
 
 def _atomic_bytes(dst, data):
@@ -109,6 +132,11 @@ def publish(files, out_dir, check_only=False, data_dir=None):
             src = data_dir / name
             src = src if src.exists() else None
         if src is None:
+            # 源缺失删各同源根旧拷贝 (返工5, 与坏供给同口径):
+            # 入口不许拿旧投影冒充现行; check_only 只查不删
+            if not check_only:
+                for out in outs:
+                    (out / name).unlink(missing_ok=True)
             missing.append(name)
             rows.append({"file": name, "state": "missing",
                          "src": str(data_dir / name)})
@@ -195,6 +223,27 @@ def selftest():
               and rows[0]["state"].startswith("bad-json")
               and not (out / "health-live.json").exists()
               and not (dist / "health-live.json").exists())
+        # 源缺失删旧拷贝 (返工5): 先真发一轮, 再删源重发
+        (data / "snapshot-loop-public.json").write_text(
+            json.dumps({"schema": "snapshot-loop-public/v1",
+                        "state": "ok"}), encoding="utf-8")
+        rows, missing = publish(["snapshot-loop-public.json"],
+                                [out, dist], data_dir=data)
+        assert not missing and (out / "snapshot-loop-public.json").exists()
+        (data / "snapshot-loop-public.json").unlink()
+        rows, missing = publish(["snapshot-loop-public.json"],
+                                [out, dist], data_dir=data)
+        check("源缺失明标missing且删各同源根旧拷贝",
+              missing == ["snapshot-loop-public.json"]
+              and rows[0]["state"] == "missing"
+              and not (out / "snapshot-loop-public.json").exists()
+              and not (dist / "snapshot-loop-public.json").exists())
+        (out / "snapshot-loop-public.json").write_text("{}", encoding="utf-8")
+        rows, missing = publish(["snapshot-loop-public.json"], out,
+                                check_only=True, data_dir=data)
+        check("check源缺失只查不删旧拷贝",
+              missing == ["snapshot-loop-public.json"]
+              and (out / "snapshot-loop-public.json").exists())
         (data / "publish-sources.json").unlink()
         (data / "health-live.json").unlink()
         rows, missing = publish(["health-live.json"], out, data_dir=data)

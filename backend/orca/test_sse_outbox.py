@@ -460,7 +460,7 @@ class TestHostHardening(unittest.TestCase):
             feed = os.path.join(d, "feed.json")
             self._sparse(feed, FAST_MAX_BYTES + 1)
             sessions = os.path.join(d, "sessions.json")
-            write_json(sessions, {"generatedAt": "2026-12-19T00:00:00Z", "demo": True}  # 示例 fixture)
+            write_json(sessions, {"generatedAt": "2026-12-19T00:00:00Z", "demo": True})  # 示例 fixture
             host = HostFiles({"feed": feed, "sessions": sessions})
             real_open = builtins.open
             opened = []

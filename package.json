@@ -23,6 +23,7 @@
     "dev": "vite --host",
     "preview": "vite preview --host",
     "doctor": "node scripts/doctor.mjs",
+    "doctor:production": "node scripts/doctor.mjs --mode production",
     "check:arch": "node scripts/check-arch.mjs",
     "check:institution": "node scripts/check-institution.mjs",
     "check:evolution": "node scripts/check-evolution.mjs",
@@ -56,8 +57,17 @@
     "test:tasks-live-ui": "node --test scripts/test-tasks-live-ui.mjs",
     "test:alarm-summary-ui": "node --test scripts/test-alarm-summary-ui.mjs",
     "test:advisory-summary-ui": "node --test scripts/test-advisory-summary-ui.mjs",
+    "test:supervisor-liveness-ui": "node --test scripts/test-supervisor-liveness-ui.mjs",
+    "test:heartbeat-summary-ui": "node --test scripts/test-heartbeat-summary-ui.mjs",
     "test:skill-registry-degraded-ui": "node --test scripts/test-skill-registry-degraded-ui.mjs",
-    "test:tasks-live-behavior": "node --test scripts/test-tasks-live-behavior.mjs"
+    "test:tasks-live-behavior": "node --test scripts/test-tasks-live-behavior.mjs",
+    "test:sse-reconnect": "node --test scripts/test-sse-reconnect.mjs",
+    "check:token-fingerprint": "node scripts/check-token-fingerprint.mjs",
+    "test:token-fingerprint": "node --test scripts/test-token-fingerprint.mjs",
+    "demo": "node scripts/demo.mjs",
+    "demo:clean": "node scripts/demo.mjs --clean",
+    "verify:static-smoke": "node scripts/verify-static-smoke.mjs",
+    "test:doctor-mode": "node --test scripts/test-doctor-mode.mjs"
   },
   "type": "module",
   "version": "1.0.0"

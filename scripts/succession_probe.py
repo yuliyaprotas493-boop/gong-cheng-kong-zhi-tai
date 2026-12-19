@@ -50,6 +50,21 @@ execution_loop 的纯函数（is_paused/claim_active/parse_time/指纹），
              唤醒生成储备（至少一批待派入账），不许判无事跳过
              （2026-12-19 15:26 交批后断档至 16:19 教训）
   报警       relay 投影缺失/损坏/过期、登记表缺失/损坏、kill switch 生效
+  空闲补派影子 空闲补派影子模式（2026-12-20 接巡检）：每轮只读跑
+             idle_refill_shadow shadow 判定（gap>0 且 refill recommend
+             非空判 idle_stuck，唯一判定源 refill_plan 不双判），只记录
+             would_dispatch 本会派什么到 idle-refill-shadow.jsonl
+             （--no-trace 纯只读不落盘），不真启动、不 claim、不迁状态、
+             不写账本、不改 wake/exit/reserve 判定；idle_stuck 或影子
+             判定失败时列 wake=false 动作可见（失败明标未知不假绿），
+             正式派发仍走既有待派可领/队列断档动作与 claim 入口，
+             影子未正式开、live 验收口径见 idle_refill_shadow.py
+  advisory供给 advisory-live 供给审计非 ok（stale/degraded/missing/
+             invalid）列明，wake 恒 false 不重复唤醒；输出/留痕/
+             坏账本 exit2 恒带 advisory_audit 摘要与 advisory_line
+             一行定式（advisory_audit state=<枚举> age_sec=<整数|
+             none> warnings=<计数>，age 不可信标 none、warnings
+             只计数），供巡检摘要引用；永不改变 wake/reserve/exit
   无事跳过   无任何唤醒动作时的结论（verdict），actions 可含不唤醒的列明项
 
 未证实（本探针不冒充）：无人值守真两轮、宿主 spawn 直连、目标唤醒登记
@@ -60,6 +75,7 @@ no-agent 预检（现 mode=task，正文内先跑探针只能省后续动作，
 import argparse
 import fcntl
 import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -73,6 +89,8 @@ from glm_queue_reserve import assess_from_counts  # noqa: E402  队列储备判�
 DEFAULT_LEDGER = REPO / "backend" / "data" / "commitments.json"
 DEFAULT_RELAY = REPO / "backend" / "data" / "relay-status.json"
 DEFAULT_WORKERS = REPO / "backend" / "data" / "workers-live.json"
+DEFAULT_ADVISORY_LIVE = REPO / "backend" / "data" / "advisory-live.json"
+ADVISORY_MAX_AGE_SEC = 300
 HEARTBEAT_TTL_SEC = el.HEARTBEAT_TTL_SEC  # 600，与 workers/collector 同口径
 RELAY_MAX_AGE_MIN = 20  # 15 分钟 cron + 5 分钟余量，超此投影按过期报警
 
@@ -81,6 +99,7 @@ CATEGORY_ORDER = {
     "报警": 0, "监督报警": 1, "队列断档": 2, "未知待裁": 3, "在跑待核": 4,
     "待审超巡检": 5, "待派可领": 6, "阻塞待迁": 7, "待派受阻": 8,
     "待审等待": 9, "已领取跳过": 10, "在跑正常": 11, "暂停跳过": 12,
+    "advisory供给": 13, "空闲补派影子": 14,
 }
 RESERVE_TARGET = 1  # 队列储备下限：任何时刻至少一批待派或在跑（批）
 
@@ -242,6 +261,213 @@ def _deepseek_reserve_crosscheck(unfinished_count, dispatchable, nominal,
                             "本字段不作核过证据"),
                 "reserve": None, "expected_reserve_needed": None,
                 "expected_reserve_blocked": None}
+
+
+# advisory_audit 接巡检（DeepSeek编码7）：批6只读审计器接本探针
+# （15分钟巡检第6步），输出恒带 advisory_audit 摘要、留痕同带。
+# advisory 是附加核对非批准：永不改变 wake/reserve/判定/exit 口径。
+# 非 ok（stale/degraded/missing/invalid/审计崩溃）列一条
+# category=advisory供给 wake=false 动作使巡检输出可见，但恒不唤醒：
+# 供给修复靠 snapshot_loop 常驻供给侧（探针只读、无处置动作，
+# 重启常驻 loop 不在本批授权），每15分钟 wake=true 只会重复唤醒
+# 刷屏烧 token 而无可执行处置；状态迁移才唤醒须靠 prev_trace
+# 有状态判定，会破坏 --no-trace 两轮逐字节一致与手动跑口径，
+# 故不采。账本未启用也照常审计（供给与账本独立）；坏账本
+# exit2 输出同样恒带本字段。审计 import/调用/形状失败（含恶意
+# 模块抛 SystemExit）转 state=degraded 明标，不崩探针、不捕
+# KeyboardInterrupt，异常只记类型名不回显供给原文/路径；
+# warnings 取审计器已脱敏摘要（批6不回显口径），另带计数。
+_ADVISORY_STATES = ("ok", "stale", "degraded", "missing", "invalid")
+# advisory_line 一行定式（DeepSeek编码8，编码7残余「巡检摘要行加
+# advisory 态」仓库侧准备）：输出/留痕/坏账本 exit2 恒带顶层
+# advisory_line，cron 摘要另批引用本行即可，不必再解析嵌套摘要；
+# 本批不改 cron 正文、不动 patrol_tail_record 末三行格式。
+# 定式：advisory_audit state=<枚举> age_sec=<整数|none> warnings=<计数>
+# 枚举与 advisory_audit.audit 实际 state 逐一对齐（ok/stale/
+# degraded/missing/invalid，亲核源码）；age 缺失/非有限/非数值/
+# 超界明标 none 不假绿，warnings 只计数不回显原文；本行纯派生
+# 自 advisory_audit 摘要，永不改变 wake/reserve/判定/exit。
+_ADVISORY_AGE_MAX = 10 ** 12  # datetime 全程差 ~3.2e11 秒，超此必假
+
+
+def _valid_age_sec(x):
+    """age 须有限数值（bool/字符串不算）且不超界，否则不可信。
+    界限前置短路（编码8返工，刑部 conditional）：x=10**400 超大
+    int 时 math.isfinite 先抛 OverflowError 使 _advisory_line/
+    append_trace 直调崩；abs 超大 int 是 int 运算先判 False 短路，
+    nan 的 abs 比较恒假、inf 超界，仍挡住不假绿。"""
+    return type(x) in (int, float) and abs(x) <= _ADVISORY_AGE_MAX \
+        and math.isfinite(x)
+
+
+def _advisory_line(summary):
+    """由 advisory_audit 摘要派生一行定式。防御式：摘要缺失/形状
+    坏时 state 降 degraded 明标（审计未做成口径），绝不报 ok；
+    age 不可信标 none；warnings_count 坏时回退 warnings 列表长，
+    再坏记 0（state 非 ok 已明标，不靠计数假绿）。"""
+    if not isinstance(summary, dict):
+        summary = {}
+    state = summary.get("state")
+    if state not in _ADVISORY_STATES:
+        state = "degraded"
+    age = summary.get("age_sec")
+    if _valid_age_sec(age):
+        # 最近整数、半秒远离零（round 银行家舍入 300.5→300 会
+        # 把刚过上限的 age 显示成上限值）；state 仍是权威判定。
+        age_s = str(int(math.floor(age + 0.5)) if age >= 0
+                    else int(math.ceil(age - 0.5)))
+    else:
+        age_s = "none"
+    wc = summary.get("warnings_count")
+    # 上界同型防御（编码8返工全量自查）：wc=10**5000 进 f-string
+    # 撞 int 转 str 位数限抛 ValueError；超界回退 len(warnings)。
+    if type(wc) is not int or wc < 0 or wc > _ADVISORY_AGE_MAX:
+        warnings = summary.get("warnings")
+        wc = len(warnings) if isinstance(warnings, list) else 0
+    return (f"advisory_audit state={state} age_sec={age_s} "
+            f"warnings={wc}")
+
+
+def _sanitize_advisory_for_trace(value, _depth=0, _path=None):
+    """留痕落行前递归深拷贝净化（编码9净 advisory_audit，编码10
+    扩至整个 record）：伪造值含超大 int（位数>4300 撞 int 转
+    str 限使 json.dumps 抛 ValueError）或 nan/inf（产
+    NaN/Infinity 非法 JSON）任意嵌套位置时，append_trace 直调
+    原崩/落非法行。数值须有限且 |x|<=1e12（与 age/max_age/
+    warnings_count 既有业务界同口径，record 字段契约内无更大
+    合法值）否则置 None 并标 tainted；非 str 键丢弃、非 JSON
+    类型（set/bytes/object 等）/超深（>64）/环引用/孤代理
+    字符串（utf-8 落盘抛错）置 None 并标 tainted。正常值逐字
+    不变（深拷贝等值、原对象不就地改）。返回 (clean, tainted)；
+    advisory tainted 时调用方强制 degraded，整行 tainted 不改
+    advisory state 口径（见 append_trace）。"""
+    if value is None or isinstance(value, bool):
+        return value, False
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return None, True
+        return value, False
+    if type(value) is int:
+        return (value, False) if abs(value) <= _ADVISORY_AGE_MAX \
+            else (None, True)
+    if type(value) is float:
+        return (value, False) if abs(value) <= _ADVISORY_AGE_MAX \
+            and math.isfinite(value) else (None, True)
+    if _depth > 64:
+        return None, True
+    _path = _path if _path is not None else set()
+    if id(value) in _path:
+        return None, True
+    if isinstance(value, dict):
+        _path.add(id(value))
+        clean, tainted = {}, False
+        for k, v in value.items():
+            if not isinstance(k, str):
+                tainted = True
+                continue
+            try:
+                k.encode("utf-8")
+            except UnicodeEncodeError:
+                tainted = True
+                continue
+            cv, ct = _sanitize_advisory_for_trace(v, _depth + 1, _path)
+            clean[k] = cv
+            tainted = tainted or ct
+        _path.discard(id(value))
+        return clean, tainted
+    if isinstance(value, (list, tuple)):
+        _path.add(id(value))
+        clean, tainted = [], False
+        for v in value:
+            cv, ct = _sanitize_advisory_for_trace(v, _depth + 1, _path)
+            clean.append(cv)
+            tainted = tainted or ct
+        _path.discard(id(value))
+        return clean, tainted
+    return None, True
+
+
+def _valid_max_age_sec(x):
+    """新鲜度上限须有限正数：nan 比较恒假、inf 永不过期，只判 <=0
+    会漏过两者把 stale 供给报 ok（假绿，刑部审编码7必改）。
+    bool 不算数值（True 会被当 1 秒），字符串等非数值一并拒。
+    界限前置短路（编码8返工同型）：x=10**400 时 isfinite 抛
+    OverflowError 使 probe() 直调崩；先判 0<x<=1e12（与 age
+    上界同口径，超此的新鲜度上限本就永不过期不可信）再 isfinite，
+    nan/inf/超大 int 均在此挡住转 degraded 不假绿。"""
+    return type(x) in (int, float) and 0 < x <= _ADVISORY_AGE_MAX \
+        and math.isfinite(x)
+
+
+def _advisory_audit_summary(advisory_path, max_age_sec, now):
+    base = {"advisory_only": True, "state": "degraded",
+            "audit_exit_code": None, "age_sec": None,
+            "max_age_sec": max_age_sec, "generatedAt": None,
+            "degraded": True, "stale": False, "sections": None,
+            "warnings": [], "warnings_count": 0,
+            "basis": ("advisory_audit 只读审计 advisory-live 供给"
+                      "（附加核对·非批准）；不改 wake/reserve/exit，"
+                      "非 ok 列 wake=false 动作可见不重复唤醒")}
+    if not _valid_max_age_sec(max_age_sec):
+        # probe() 直调入口守法（与 CLI ap.error exit2 二选一取此）：
+        # 非有限/非正/非数值不进审计、转 degraded 明标，绝不报 ok；
+        # max_age_sec 回显置 null，nan/inf 原值进 json.dumps 会产
+        # 非法 JSON（NaN/Infinity），原值亦不回显防带入路径原文。
+        base["max_age_sec"] = None
+        msg = ("advisory-max-age-sec 不是有限正数"
+               f"（{type(max_age_sec).__name__}，原值不回显）；"
+               "审计未做，既有判定照常，本字段不作核过证据")
+        return {**base, "warnings": [msg], "warnings_count": 1}
+    try:
+        from advisory_audit import audit as _audit
+        summary, rc = _audit(advisory_path, max_age_sec, now)
+        if not isinstance(summary, dict) \
+                or summary.get("state") not in _ADVISORY_STATES \
+                or type(rc) is not int:
+            raise ValueError("审计返回形状不对")
+        # age 形状守法（编码8）：在场却非有限/非数值/超界，或
+        # ok/stale 却缺 age——state 不可信，转 degraded 明标，
+        # 不让 nan/inf 进输出产非法 JSON、不拿 ok 假绿；
+        # degraded/missing/invalid 缺 age 为合法形（审计未做成/
+        # 供给不存在/形状坏时本就无 age），advisory_line 标 none。
+        age = summary.get("age_sec")
+        if age is not None and not _valid_age_sec(age):
+            raise ValueError("审计 age_sec 形状不对")
+        if summary["state"] in ("ok", "stale") and age is None:
+            raise ValueError("审计 ok/stale 缺 age_sec")
+        warnings = [w for w in (summary.get("warnings") or [])
+                    if isinstance(w, str)]
+        return {**base, "state": summary["state"],
+                "audit_exit_code": rc,
+                "age_sec": age,
+                "generatedAt": summary.get("generatedAt"),
+                "degraded": summary.get("degraded"),
+                "stale": bool(summary.get("stale")),
+                "sections": summary.get("sections"),
+                "warnings": warnings,
+                "warnings_count": len(warnings)}
+    except (Exception, SystemExit) as e:
+        msg = (f"advisory 审计未做成（{type(e).__name__}）；"
+               "既有判定照常，本字段不作核过证据")
+        return {**base, "warnings": [msg], "warnings_count": 1}
+
+
+def _advisory_action(audit_summary):
+    """非 ok 列明动作（wake 恒 false，理由见上）；ok 不列。"""
+    if audit_summary["state"] == "ok":
+        return None
+    return {"category": "advisory供给", "id": None, "wake": False,
+            "next": ("不唤醒、不派发：供给修复归 snapshot_loop 供给侧"
+                     "（常驻重启/部署另批授权），巡检只留痕可见；"
+                     "advisory 为附加核对非批准，不改既有判定"),
+            "reason": (f"advisory-live 供给审计 state="
+                       f"{audit_summary['state']}"
+                       f" age_sec={audit_summary['age_sec']}"
+                       f" warnings={audit_summary['warnings_count']} 条"
+                       "（明细见 advisory_audit.warnings，"
+                       "不回显供给原文）")}
 
 
 class ProbeCorrupt(Exception):
@@ -475,11 +701,52 @@ def classify(doc, workers_by_id, kill_on, now, dispatchable_ids=(),
     return actions
 
 
+def _idle_refill_shadow(ledger_path, workers_path, now, quota_live,
+                        seat_bindings, target, log_path,
+                        review_capacity=3, daily_spawn_limit=50):
+    """空闲补派影子接巡检（只记录不真派）：lazy import 影子模块，
+    shadow 模式固定（巡检永不 live、永不 spawn）；log_path 为 None
+    （--no-trace）纯只读不落盘。判定/落盘失败明标 ok=false、
+    idle_stuck=None 未知，不崩探针、不假绿、不改 wake/exit。
+    review_capacity/daily_spawn_limit 与 probe queue 预检同参透传
+    （刑部条件1：非默认参数下影子不得 would_dispatch 假阳性）。"""
+    from types import SimpleNamespace
+    try:
+        import idle_refill_shadow as irs
+        record = irs.run(SimpleNamespace(
+            ledger=str(ledger_path), workers=str(workers_path),
+            target=target, quota_live=quota_live,
+            seat_bindings=seat_bindings, mode="shadow",
+            review_capacity=review_capacity,
+            daily_spawn_limit=daily_spawn_limit,
+            acceptance=str(irs.DEFAULT_ACCEPTANCE),
+            log=str(log_path) if log_path else "",
+            no_log=log_path is None), now)
+    except Exception as e:
+        return {"ok": False, "schema": "idle-refill-shadow/v1",
+                "mode": "shadow", "shadow_only": True,
+                "idle_stuck": None, "would_dispatch": [],
+                "dispatch_list": [], "logged": False,
+                "error": f"影子判定失败（未知，不假绿）：{type(e).__name__}: {e}"}
+    record = dict(record)
+    record["ok"] = True
+    record["log_path"] = str(log_path) if log_path else None
+    if log_path is None:
+        record["log_note"] = "--no-trace 纯只读：影子只判定不落盘"
+    return record
+
+
 def probe(ledger_path, relay_path, workers_path, now, relay_max_age_min,
           quota_live=None, seat_bindings=None, review_capacity=3,
-          daily_spawn_limit=50):
+          daily_spawn_limit=50, advisory_live=None,
+          advisory_max_age_sec=ADVISORY_MAX_AGE_SEC,
+          idle_target=4, idle_shadow_log=None):
     kill_path = Path(ledger_path).expanduser().parent / "execution-loop.kill"
     kill_on = kill_path.exists()
+    # 供给与账本独立：账本未启用也照常审计（见文件头口径）。
+    advisory_audit = _advisory_audit_summary(
+        advisory_live if advisory_live is not None
+        else DEFAULT_ADVISORY_LIVE, advisory_max_age_sec, now)
     doc, ledger_note = load_ledger(ledger_path)
     relay, relay_alarm = load_relay(relay_path, now, relay_max_age_min)
     workers, workers_by_id, workers_alarm = load_workers(workers_path, now)
@@ -690,6 +957,33 @@ def probe(ledger_path, relay_path, workers_path, now, relay_max_age_min,
             })
         actions.sort(key=lambda a: (CATEGORY_ORDER.get(a["category"], 99),
                                     str(a.get("id") or "")))
+    # 空闲补派影子（接巡检，只记录不真派）：账本未启用也照常判
+    # （refill_plan 对缺账本的口径为准，失败明标）；不改 wake/exit。
+    idle_shadow = _idle_refill_shadow(
+        ledger_path, workers_path, now, quota_live, seat_bindings,
+        idle_target, idle_shadow_log,
+        review_capacity=review_capacity,
+        daily_spawn_limit=daily_spawn_limit)
+    if idle_shadow.get("idle_stuck") or not idle_shadow.get("ok"):
+        _wd = "、".join(str(w.get("id")) for w in
+                         idle_shadow.get("would_dispatch") or [])
+        actions.append({
+            "category": "空闲补派影子", "id": None, "wake": False,
+            "next": ("影子只记录不真派：正式派发走本轮待派可领/队列断档"
+                     "动作逐条 claim→dispatch-prepare；影子验收 pass 前"
+                     "不许 live、不冒充已正式开启"),
+            "reason": (f"idle_stuck 空闲卡死：gap={idle_shadow.get('gap')} "
+                       f"本会派 {_wd}（would_dispatch 已记影子日志"
+                       f"{'，同指纹去重' if idle_shadow.get('deduped') else ''}）"
+                       if idle_shadow.get("idle_stuck")
+                       else idle_shadow.get("error", "影子判定未知"))})
+        actions.sort(key=lambda a: (CATEGORY_ORDER.get(a["category"], 99),
+                                    str(a.get("id") or "")))
+    _adv = _advisory_action(advisory_audit)
+    if _adv is not None:
+        actions.append(_adv)
+        actions.sort(key=lambda a: (CATEGORY_ORDER.get(a["category"], 99),
+                                    str(a.get("id") or "")))
     wake = any(a["wake"] for a in actions)
     return {
         "schema": "succession-probe/v1",
@@ -702,6 +996,9 @@ def probe(ledger_path, relay_path, workers_path, now, relay_max_age_min,
         "workers": workers,
         "queue": queue,
         "kill_switch_on": kill_on,
+        "advisory_audit": advisory_audit,
+        "advisory_line": _advisory_line(advisory_audit),
+        "idle_refill_shadow": idle_shadow,
         "summary": dict(sorted(Counter(a["category"] for a in actions).items())),
         "actions": actions,
         "notes": [
@@ -711,6 +1008,13 @@ def probe(ledger_path, relay_path, workers_path, now, relay_max_age_min,
             "待派可领与 queue 同一 refill 预检口径（家族/额度全过才标、"
             "quota 读不到/stale fail-closed 受阻不唤醒）；dispatch-prepare "
             "的注入/闸门不过仍标阻塞，探针不冒充可 spawn",
+            "idle_refill_shadow 为影子记录非派发：只记 would_dispatch、"
+            "不真启动不 claim 不写账本，不改 wake/reserve/exit，"
+            "影子未正式开（live 须验收 pass，巡检恒 shadow）",
+            "advisory_audit 为附加核对非批准：非 ok 列 wake=false "
+            "动作可见不重复唤醒，不改 wake/reserve/exit；"
+            "advisory_line 为其一行定式（state/age_sec/warnings "
+            "计数），供巡检摘要引用，age 不可信标 none",
             "未证实：无人值守真两轮、宿主 spawn 直连、目标唤醒登记；"
             "宿主 cron 现为 mode=task，no-agent 预检未接通前探针只能省后续动作",
         ],
@@ -749,9 +1053,33 @@ def append_trace(trace_path, out, exit_code, caller, prev):
     不改探针 exit 口径。返回本轮 seq。"""
     path = Path(trace_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    seq = (prev.get("seq") + 1) if prev and isinstance(
-        prev.get("seq"), int) else 1
-    ledger = out.get("ledger") or {}
+    # 伪造容器先 guard（编码10）：out/prev/ledger/relay/idle/
+    # actions 非 dict/list 时构造 record 原抛 AttributeError/
+    # TypeError，整行净化轮不到；降级空容器、字段置 None，
+    # 正常输入逐字不变。record 其余字段原样带入、落行前整行
+    # 净化（见下）。
+    out = out if isinstance(out, dict) else {}
+    _prev_seq = prev.get("seq") if isinstance(prev, dict) else None
+    seq = (_prev_seq + 1) if isinstance(_prev_seq, int) else 1
+    ledger = out.get("ledger")
+    ledger = ledger if isinstance(ledger, dict) else {}
+    relay = out.get("relay")
+    relay = relay if isinstance(relay, dict) else {}
+    idle = out.get("idle_refill_shadow")
+    idle = idle if isinstance(idle, dict) else {}
+    actions = out.get("actions")
+    actions = actions if isinstance(actions, (list, tuple)) else []
+    # advisory_audit 落行前净化（编码9）：伪造超大 int/nan/inf 任意
+    # 嵌套不崩、不产非法 JSON；tainted 强制 degraded/none 不假绿，
+    # 正常摘要逐字不变。不改 wake/reserve/判定/exit 口径。
+    _aa_raw = out.get("advisory_audit")
+    _aa_clean, _aa_tainted = (
+        _sanitize_advisory_for_trace(_aa_raw)
+        if _aa_raw is not None else (None, False))
+    if _aa_tainted and isinstance(_aa_clean, dict):
+        _aa_clean = {**_aa_clean, "state": "degraded",
+                     **({"degraded": True}
+                        if "degraded" in _aa_clean else {})}
     record = {
         "schema": "succession-probe-trace/v1",
         "seq": seq, "at": out.get("at"), "caller": caller,
@@ -762,18 +1090,50 @@ def append_trace(trace_path, out, exit_code, caller, prev):
                    "fingerprint": ledger.get("fingerprint"),
                    "count": ledger.get("count"),
                    "by_status": ledger.get("by_status")},
-        "relay": {"at": (out.get("relay") or {}).get("at"),
-                  "goal_wakeup": (out.get("relay") or {}).get("goal_wakeup"),
-                  "ok": (out.get("relay") or {}).get("ok")},
+        "relay": {"at": relay.get("at"),
+                  "goal_wakeup": relay.get("goal_wakeup"),
+                  "ok": relay.get("ok")},
         "summary": out.get("summary") or {},
+        "advisory_audit": _aa_clean,
+        # 留痕同带 advisory_line：有摘要时由摘要重派生保一致，
+        # 无摘要（旧调用方）退回 out 自带行、再无则 degraded 行；
+        # 净化 tainted 时强制 degraded age_sec=none（warnings 仍
+        # 只计数），绝不拿伪造 ok 假绿。
+        "advisory_line": (
+            _advisory_line({**_aa_clean, "age_sec": None}
+                           if isinstance(_aa_clean, dict) else None)
+            if _aa_tainted
+            else _advisory_line(_aa_clean)
+            if isinstance(_aa_raw, dict)
+            else out.get("advisory_line")
+            if isinstance(out.get("advisory_line"), str)
+            else _advisory_line(None)),
+        "idle_refill_shadow": {
+            k: idle.get(k) for k in
+            ("ok", "idle_stuck", "gap", "running_count", "target_running",
+             "would_dispatch", "logged", "deduped", "fingerprint",
+             "error")},
         "queue": out.get("queue"),
         "actions": [{"id": a.get("id"), "category": a.get("category"),
                      "wake": a.get("wake")}
-                    for a in out.get("actions") or []],
+                    if isinstance(a, dict)
+                    else {"id": None, "category": None, "wake": None}
+                    for a in actions],
         "alarm": out.get("alarm"),
         "prev": prev,
     }
-    line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+    # 整行净化（编码10，闭编码9残余）：record 非 advisory 字段
+    # （summary/queue/alarm/prev/ledger.by_status/actions/
+    # caller/exit_code/seq 等）伪造超大 int/nan/inf/非 str 键/
+    # set/bytes/object/环/超深同样不崩、不落非法 JSON，坏值
+    # 置 null、非 str 键丢弃。整行 tainted 只管可序列化、不改
+    # advisory state：advisory tainted 已在上强制 degraded，
+    # 非 advisory 净化既不把 degraded 改绿、也不把 ok 改红。
+    # 正常 record 深拷贝等值逐字不变、原对象不就地改；
+    # allow_nan=False 兜底，宁抛错不落非法 JSON。
+    record, _record_tainted = _sanitize_advisory_for_trace(record)
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True,
+                      allow_nan=False) + "\n"
     with open(path, "a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(line)
@@ -805,10 +1165,26 @@ def main(argv=None):
                     help="储备预检审查容量（与 refill-plan 同口径）")
     ap.add_argument("--daily-spawn-limit", type=int, default=50,
                     help="储备预检单日上限（与 refill-plan 同口径）")
+    ap.add_argument("--advisory-live", default=None,
+                    help="advisory 供给文件（缺省 backend/data/"
+                         "advisory-live.json，隔离测试可覆）")
+    ap.add_argument("--advisory-max-age-sec", type=float,
+                    default=ADVISORY_MAX_AGE_SEC,
+                    help="advisory 供给新鲜度上限秒（默认 300）")
+    ap.add_argument("--idle-target", type=int, default=4,
+                    help="空闲补派影子约定在跑路数（默认 4，与 refill-plan 同口径）")
+    ap.add_argument("--idle-shadow-log", default=None,
+                    help="影子日志路径（缺省账本同目录 idle-refill-shadow.jsonl；"
+                         "--no-trace 时不落盘）")
     ap.add_argument("--caller", default="manual",
                     help="调用方标记写入留痕（cron 第6步应传 watchdog-cron，"
                          "手动跑默认 manual，不冒充无人触发）")
     args = ap.parse_args(argv)
+    if not _valid_max_age_sec(args.advisory_max_age_sec):
+        ap.error("--advisory-max-age-sec 必须为有限正数"
+                 "（nan/inf/-inf/<=0 均用法错）")
+    if args.idle_target < 1:
+        ap.error("--idle-target 必须 ≥ 1")
     now = el.now_dt(args.now)
     trace_path = None if args.no_trace else (
         Path(args.trace) if args.trace
@@ -820,13 +1196,31 @@ def main(argv=None):
                     args.relay_max_age_min, quota_live=args.quota_live,
                     seat_bindings=args.seat_bindings,
                     review_capacity=args.review_capacity,
-                    daily_spawn_limit=args.daily_spawn_limit)
+                    daily_spawn_limit=args.daily_spawn_limit,
+                    advisory_live=args.advisory_live,
+                    advisory_max_age_sec=args.advisory_max_age_sec,
+                    idle_target=args.idle_target,
+                    idle_shadow_log=None if args.no_trace else (
+                        Path(args.idle_shadow_log) if args.idle_shadow_log
+                        else Path(args.ledger).expanduser().parent
+                        / "idle-refill-shadow.jsonl"))
         exit_code = 1 if out["wake_agent"] else 0
     except ProbeCorrupt as e:
+        _aa = _advisory_audit_summary(
+            args.advisory_live if args.advisory_live is not None
+            else DEFAULT_ADVISORY_LIVE,
+            args.advisory_max_age_sec, now)
         out = {
             "schema": "succession-probe/v1", "at": el.fmt_time(now),
             "mode": "read-only-no-agent", "verdict": "坏账本报警",
             "wake_agent": True, "alarm": str(e), "actions": [],
+            "advisory_audit": _aa,
+            "advisory_line": _advisory_line(_aa),
+            "idle_refill_shadow": {"ok": False, "mode": "shadow",
+                                   "shadow_only": True, "idle_stuck": None,
+                                   "would_dispatch": [],
+                                   "dispatch_list": [], "logged": False,
+                                   "error": "坏账本报警：影子未判定（未知，不假绿）"},
             "notes": ["禁止按残缺账本派发；人工对账后修复，探针不写备份不静默覆盖"],
         }
         exit_code = 2

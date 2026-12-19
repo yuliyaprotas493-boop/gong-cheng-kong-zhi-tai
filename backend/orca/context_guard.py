@@ -42,6 +42,41 @@ import argparse, hashlib, json, os, re, sqlite3, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
+# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
+# 日志自身失败只计数不连坐主流程。计数读取面: stderr 降级行 +
+# snapshot() live (context-live.json) + main 摘要 顶层 degradedCounts (外审修复6 状态面接线);
+# 键 site:ExcType 无路径/原文/pid; 进程内计数, 重启清零不假装持久。
+_DEGRADED_COUNTS = {}
+def _degraded(site, exc):
+    key = site + ":" + type(exc).__name__
+    n = _DEGRADED_COUNTS.get(key, 0) + 1
+    _DEGRADED_COUNTS[key] = n
+    if n == 1 or n % 100 == 0:
+        try:
+            print(json.dumps({"degraded": True, "module": __name__,
+                              "site": site, "error": type(exc).__name__,
+                              "message": _degraded_msg(exc), "count": n,
+                              "at": int(time.time())}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            _DEGRADED_COUNTS[key + ":logfail"] = \
+                _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
+
+def _degraded_msg(exc):
+    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
+    import re as _re
+    msg = str(exc)[:400].replace(str(Path.home()), "~")
+    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
+    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
+    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
+                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
+                  r"\1\2***", msg)
+    return msg[:200]
+def degraded_counts():
+    return dict(_DEGRADED_COUNTS)
+
+
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
@@ -114,7 +149,8 @@ def load_seats(bots_dir=None):
             continue
         try:
             text = bot_md.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+        except OSError as _degraded_exc:
+            _degraded("context_guard.load_seats:117", _degraded_exc)
             continue
         lines = text.lstrip().splitlines()
         m = _SEAT_HEAD.match(lines[0]) if lines else None
@@ -142,7 +178,8 @@ def seat_for_cwd(cwd, seats):
     for seat in seats or []:
         try:
             rd = Path(seat["dir"]).resolve()
-        except OSError:
+        except OSError as _degraded_exc:
+            _degraded("context_guard.seat_for_cwd:145", _degraded_exc)
             continue
         if target == rd or (str(target) + os.sep).startswith(str(rd) + os.sep):
             if len(str(rd)) > best_len:
@@ -191,7 +228,8 @@ def seat_usage_latest():
     for ln in SEAT_USAGE_LEDGER.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
             r = json.loads(ln)
-        except Exception:
+        except Exception as _degraded_exc:
+            _degraded("context_guard.seat_usage_latest:194", _degraded_exc)
             continue
         if r.get("seatId") and isinstance(r.get("contextTokens"), int):
             if r["seatId"] not in out or (r.get("ts") or "") > (out[r["seatId"]].get("ts") or ""):
@@ -209,12 +247,14 @@ def agy_latest_usage():
     for f in AGY_BRAIN_DIR.glob("*/.system_generated/logs/transcript.jsonl"):
         try:
             lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except OSError:
+        except OSError as _degraded_exc:
+            _degraded("context_guard.agy_latest_usage:212", _degraded_exc)
             continue
         for ln in lines:
             try:
                 d = json.loads(ln)
-            except Exception:
+            except Exception as _degraded_exc:
+                _degraded("context_guard.agy_latest_usage:217", _degraded_exc)
                 continue
             if not isinstance(d, dict) or not isinstance(d.get("input_tokens"), int):
                 continue
@@ -359,10 +399,10 @@ def tail_rows(p, tail_bytes=8_000_000):
             for raw in f:
                 try:
                     rows.append(json.loads(raw))
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as _degraded_exc:
+                    _degraded("context_guard.tail_rows:362", _degraded_exc)
+    except Exception as _degraded_exc:
+        _degraded("context_guard.tail_rows:364", _degraded_exc)
     return rows
 
 
@@ -635,7 +675,8 @@ def read_opencode(session_id, models):
                 continue
             try:
                 d = json.loads(r["data"])
-            except Exception:
+            except Exception as _degraded_exc:
+                _degraded("context_guard.read_opencode:638", _degraded_exc)
                 continue
             if d.get("summary"):
                 out["compactMarks"] += 1
@@ -732,8 +773,8 @@ def claude_running_ids():
                 os.kill(pid, 0)
                 if o.get("status") == "busy" and o.get("sessionId"):
                     out.add(o["sessionId"])
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("context_guard.claude_running_ids:735", _degraded_exc)
     return out
 
 
@@ -934,8 +975,8 @@ def load_decisions():
         elif isinstance(at, str):
             try:
                 at_ms = int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() * 1000)
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("context_guard.load_decisions:937", _degraded_exc)
         out[d["id"]] = {"decision": d.get("decision"), "at": at, "atMs": at_ms}
     return out
 
@@ -1059,7 +1100,8 @@ def compact_codex(sid, cwd):
                 break
             try:
                 o = json.loads(line)
-            except Exception:
+            except Exception as _degraded_exc:
+                _degraded("context_guard.compact_codex:1062", _degraded_exc)
                 continue
             m = o.get("method")
             if o.get("id") == 1 and stage == 0:
@@ -1092,8 +1134,8 @@ def compact_codex(sid, cwd):
     finally:
         try:
             p.terminate()
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("context_guard.compact_codex:1095", _degraded_exc)
     after = probe("codex", sid)
     verified = (after.get("compactMarks") or 0) > (before.get("compactMarks") or 0)
     return {"ok": verified, "before": before.get("contextTokens"),
@@ -1119,7 +1161,8 @@ def compact_claude(sid, cwd, pol, state):
     for line in r["out"].splitlines():
         try:
             o = json.loads(line)
-        except Exception:
+        except Exception as _degraded_exc:
+            _degraded("context_guard.compact_claude:1122", _degraded_exc)
             continue
         if isinstance(o, dict) and o.get("total_cost_usd") is not None:
             cost = o["total_cost_usd"]
@@ -1211,8 +1254,8 @@ def snapshot(act=True):
         for ln in LOG_F.read_text(encoding="utf-8", errors="ignore").splitlines()[-50:]:
             try:
                 log_tail.append(json.loads(ln))
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("context_guard.snapshot:1214", _degraded_exc)
     out_sessions = []
     for row in rows:
         item = {k: row[k] for k in (
@@ -1260,6 +1303,7 @@ def snapshot(act=True):
             "seatsKnown": sum(1 for s in seat_water if s["contextTokens"] is not None),
             "seatsUnknown": sum(1 for s in seat_water if s["contextTokens"] is None),
         },
+        "degradedCounts": degraded_counts(),
         "sessions": out_sessions,
         "seats": seat_water,
         "approvals": approvals,
@@ -1291,8 +1335,8 @@ def worker():
             os.kill(pid, 0)
             print(json.dumps({"worker": "already-running", "pid": pid}))
             return 0
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("context_guard.worker:1294", _degraded_exc)
     LOCK_F.write_text(str(os.getpid()))
     try:
         queue = load_json(QUEUE_F, {})
@@ -1354,6 +1398,7 @@ def main():
         return 0 if res["ok"] else 1
     live = snapshot(act=not a.read_only)
     print(json.dumps({"generatedAt": live["generatedAt"], "counts": live["counts"],
+                      "degradedCounts": live.get("degradedCounts", {}),
                       "claudeSpendTodayUsd": live["claudeSpendTodayUsd"],
                       "workerPid": live.get("workerPid"),
                       "overLine": [{k: s[k] for k in ("agent", "sessionId", "contextTokens",

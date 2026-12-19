@@ -370,9 +370,10 @@ class AlarmScheduleTest(unittest.TestCase):
         self.assertEqual(self.records(), [])
         self.assertEqual(self.outbox_entries(), [])
 
-    def test_pending_semantic_corrupt_rejected_not_quarantined(self):
-        # 每日卡落盘后篡改 markdown（指纹不符）：次轮 tick pending
-        # 检查语义整文件 Reject、不隔离、主文件逐字不动
+    def test_pending_semantic_quarantined_tick_continues(self):
+        # 审查修复5：每日卡落盘后篡改 markdown（指纹不符），次轮
+        # tick pending 检查逐行隔离不毒化，计数明细浮到 daily，
+        # tick 照常成功、坏卡不标 delivered。
         code, _out, err = self.run_cli("daily", T1)
         self.assertEqual(code, 0, err)
         entry = self.outbox_entries()[0]
@@ -383,13 +384,80 @@ class AlarmScheduleTest(unittest.TestCase):
         self.outbox.write_bytes(raw)
         # 探针源保鲜，避免新 critical 走 immediate summary 追加新卡
         self.write_sources(at="2026-12-19T01:20:00+00:00")
-        code, _out, err = self.run_cli(
+        code, out, err = self.run_cli(
             "tick", "2026-12-19T09:25:00+08:00")
-        self.assertEqual(code, 1)
-        self.assertIn("复算不符", err)
-        self.assertEqual(self.outbox.read_bytes(), raw)
-        self.assertFalse(
-            (self.root / "alarm-outbox.jsonl.quarantine.jsonl").exists())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["daily"]["quarantined_count"], 1)
+        self.assertEqual(
+            [q["reason"] for q in out["daily"]["quarantined"]],
+            ["fingerprint_mismatch"])
+        self.assertEqual(self.outbox_entries(), [],
+                         "语义坏卡已隔离出主文件，未标 delivered")
+        docs = [json.loads(l) for l in
+                (self.root / "alarm-outbox.jsonl.quarantine.jsonl")
+                .read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0]["reason"], "fingerprint_mismatch")
+
+    def test_immediate_retry_only_semantic_bad_quarantine_residual(self):
+        # 审查修复5返工条件1：immediate_pending 重试时 outbox 仅
+        # 一条语义坏 critical，delivered_now=0/published=false/
+        # quarantined=1——state 不写 last_immediate_delivered_at
+        # 假标送达，pending 改 quarantine_pending 隔离残留明标，
+        # tick log 带 quarantined_count，次轮仍可见残留不静默。
+        bad = {"schema": "learning-alarm-outbox/v1",
+               "id": "alarm-summary-badcritical1",
+               "summary_fingerprint": "0" * 64,
+               "kind": "alarm_summary", "created_at": T0,
+               "delivery_status": "not_delivered", "delivered": False,
+               "direct_to_user": True, "undisposed_count": 1,
+               "markdown": "# critical 卡（指纹已被改）\n"}
+        self.outbox.write_text(
+            json.dumps(bad, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.state.write_text(json.dumps({
+            "schema": "alarm-schedule-state/v1",
+            "immediate_pending": {"at": T0, "outbox_id": bad["id"],
+                                  "probes": ["quota-glm"]}},
+            ensure_ascii=False), encoding="utf-8")
+        code, out, err = self.run_cli("tick", T0)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["daily"]["delivered_now"], 0)
+        self.assertFalse(out["daily"]["published"])
+        self.assertEqual(out["daily"]["quarantined_count"], 1)
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertNotIn("last_immediate_delivered_at", state,
+                         "全隔离未投递不得假标已立即送达")
+        self.assertNotIn("immediate_pending", state)
+        residual = state["quarantine_pending"]
+        self.assertEqual(residual["quarantined_count"], 1)
+        self.assertEqual(residual["reasons"], ["fingerprint_mismatch"])
+        self.assertIn("隔离不算送达", residual["note"])
+        self.assertEqual(out["quarantine_pending"], residual)
+        self.assertEqual(self.outbox_entries(), [])
+        log = [json.loads(l) for l in
+               (self.root / "log.jsonl").read_text(
+                   encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(log[-1]["quarantined_count"], 1)
+        self.assertEqual(log[-1]["quarantine_pending_count"], 1)
+        # 次轮 tick：daily 未跑也持续浮现隔离残留，不静默
+        self.write_sources(at="2026-12-19T00:15:00+00:00")
+        code, out, err = self.run_cli(
+            "tick", "2026-12-19T08:15:00+08:00")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(out["daily"]["ran"])
+        self.assertEqual(
+            out["daily"]["quarantine_pending"]["quarantined_count"], 1)
+        self.assertEqual(
+            out["quarantine_pending"]["reasons"],
+            ["fingerprint_mismatch"])
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertIn("quarantine_pending", state)
+        self.assertNotIn("last_immediate_delivered_at", state)
+        log = [json.loads(l) for l in
+               (self.root / "log.jsonl").read_text(
+                   encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual(log[-1]["quarantined_count"], 0)
+        self.assertEqual(log[-1]["quarantine_pending_count"], 1)
 
     def test_usage_error_exit2(self):
         code, out, err = self.run_cli("daily", T1, "--daily-at", "99:99")

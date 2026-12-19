@@ -951,8 +951,11 @@ pub fn refill_check(doc: &J) -> Result<RefillOutcome, String> {
             raw,
         });
     }
-    let gap = (target - running).max(0);
-    let daily_left = limit.map(|l| l - spawned);
+    // target/running/limit/spawned 为外部 i64 (f64 as i64 饱和至 MIN/MAX),
+    // 直接相减可溢出 (overflow-checks 下 abort); 饱和减保判定: 差为负 gap=0/
+    // daily_left<=0 want=0, 差超上限钳 MAX 不影响 min 封顶。
+    let gap = target.saturating_sub(running).max(0);
+    let daily_left = limit.map(|l| l.saturating_sub(spawned));
     let want = if kill_on || daily_left.map(|d| d <= 0).unwrap_or(false) {
         0
     } else if let Some(left) = daily_left {
@@ -1460,6 +1463,20 @@ mod tests {
         assert_eq!(py_trim("\u{1c}工部\u{1f}"), "工部");
         assert!(locks_conflict("ﬀoo", "ffoo"));
         assert!(locks_conflict("straße", "STRASSE"));
+    }
+
+    #[test]
+    fn refill_extreme_counts_saturate_not_overflow() {
+        // target=i64::MIN 形 / running=i64::MAX 形直接相减溢出; 饱和后 gap=0。
+        let payload = format!(
+            r#"{{"now":1000,"target":-1e30,"runningCount":1e30,"killOn":false,
+                "dailySpawnLimit":-1e30,"spawnedToday":1e30,"reviewCapacity":3,
+                "quota":{GOOD_QUOTA},"bindings":{GOOD_BINDINGS},"items":[]}}"#
+        );
+        let out = refill_check(&doc(&payload)).unwrap();
+        assert_eq!(out.gap, 0);
+        assert_eq!(out.want, 0);
+        assert!(out.daily_left.map(|d| d <= 0).unwrap_or(false));
     }
 
     #[test]

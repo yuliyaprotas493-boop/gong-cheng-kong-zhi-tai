@@ -338,7 +338,11 @@ def _resolve_evidence_path(raw, field, *, stored=False, production=True):
                     f"{field} 证据落敏感隐藏目录：{s}（解析后含 "
                     f"{'/'.join(sorted(hit))} 段，私钥/凭据目录文件"
                     "不得作证据，拒绝）")
-            if production and any(
+            # ROOT 内证据（仓内文件）不算临时证据：干净克隆落在
+            # /tmp 等临时根下时仓内文件仍是仓库内容，拒之会使
+            # 生产口径在临时克隆永不可用；仓外临时文件仍拒。
+            if production and not (
+                    resolved == ROOT or ROOT in resolved.parents) and any(
                     resolved == r or r in resolved.parents
                     for r in _temp_roots()):
                 raise Reject(
@@ -465,9 +469,14 @@ def relativize_home_paths(text):
         trail = ""
         while matched.endswith(".") and not matched.endswith(".."):
             matched, trail = matched[:-1], "." + trail
-        if matched == home or matched == home + "/":
-            return Path(os.path.relpath(home, ROOT)).as_posix() + trail
-        return Path(os.path.relpath(matched, ROOT)).as_posix() + trail
+        rel = Path(os.path.relpath(matched, ROOT)).as_posix()
+        if contains_home_abs(rel):
+            # ROOT 在家目录外（干净克隆/CI 临时目录）时，相对 ROOT
+            # 形式会穿越回 home 段（如 ../../home/<user>/x），字面
+            # 仍含家目录绝对子串、残余计数永不清零。改家目录相对
+            # ~/ 形式：不含绝对路径、位置语义不变。
+            return "~" + matched[len(home):] + trail
+        return rel + trail
 
     return pat.sub(_sub, str(text))
 

@@ -705,10 +705,13 @@ fn linear_issue_status_change(event: &V) -> Result<J, Exc> {
     if old_bad || state_bad {
         return Err(value_err("invalid Linear issue workflow state"));
     }
-    let Some(V::Dict(st)) = state else { unreachable!("state_bad 已拦") };
+    // 外审修复5: state_bad 已拦; 万一到达按同一 ValueError fail-closed, 不 panic
+    let Some(V::Dict(st)) = state else {
+        return Err(value_err("invalid Linear issue workflow state"));
+    };
     let (Some(V::Str(id)), Some(V::Str(name))) = (dict_get(st, "id"), dict_get(st, "name"))
     else {
-        unreachable!("state_bad 已拦")
+        return Err(value_err("invalid Linear issue workflow state"));
     };
     if py_eq(old_id, &V::Str(id.clone())) {
         return Ok(J::Null);
@@ -776,8 +779,9 @@ fn github_issue_update_changes(event: &V) -> Result<J, Exc> {
     if fields_bad {
         return Err(value_err("invalid GitHub issue-update fields"));
     }
+    // 外审修复5: fields_bad 已拦; 万一到达按同一 ValueError fail-closed, 不 panic
     let (Some(V::Dict(iss)), Some(V::Dict(ch))) = (issue, changes) else {
-        unreachable!("fields_bad 已拦")
+        return Err(value_err("invalid GitHub issue-update fields"));
     };
     let mut changed: Vec<J> = Vec::new();
     for field in ["title", "body"] {

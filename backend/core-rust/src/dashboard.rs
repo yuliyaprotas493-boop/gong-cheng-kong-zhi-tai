@@ -194,7 +194,11 @@ fn scan_top(
 
 pub fn workspace_scan_json(root: &Path, out_path: Option<&Path>, budget_sec: u64) -> (String, bool) {
     let t0 = Instant::now();
-    let deadline = t0 + Duration::from_secs(budget_sec.max(1));
+    // argv --budget 可至 u64::MAX: Instant 加法溢出 panic, 钳到一年
+    // (扫描实际远早于此结束, 合法预算判定不变)。
+    let deadline = t0
+        .checked_add(Duration::from_secs(budget_sec.max(1)))
+        .unwrap_or_else(|| t0 + Duration::from_secs(31_536_000));
     let now_sec = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -248,7 +252,8 @@ pub fn workspace_scan_json(root: &Path, out_path: Option<&Path>, budget_sec: u64
                             timed_out.store(true, Ordering::Relaxed);
                             break;
                         }
-                        let next = { queue.lock().unwrap().pop_front() };
+                        // 外审修复5: 锁中毒恢复队列继续 pop, 不 panic
+                        let next = { queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() };
                         let Some(name) = next else { break };
                         scan_top(root, &name, deadline, &timed_out, now_sec, &mut partial);
                     }

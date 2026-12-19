@@ -13,6 +13,41 @@ from collections import Counter
 import quota_evidence as qe
 from pathlib import Path
 
+# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
+# 日志自身失败只计数不连坐主流程。计数读取面: stderr 降级行 +
+# collect() 文档 (sessions-live.json) 顶层 degradedCounts (外审修复6 状态面接线);
+# 键 site:ExcType 无路径/原文/pid; 进程内计数, 重启清零不假装持久。
+_DEGRADED_COUNTS = {}
+def _degraded(site, exc):
+    key = site + ":" + type(exc).__name__
+    n = _DEGRADED_COUNTS.get(key, 0) + 1
+    _DEGRADED_COUNTS[key] = n
+    if n == 1 or n % 100 == 0:
+        try:
+            print(json.dumps({"degraded": True, "module": __name__,
+                              "site": site, "error": type(exc).__name__,
+                              "message": _degraded_msg(exc), "count": n,
+                              "at": int(time.time())}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            _DEGRADED_COUNTS[key + ":logfail"] = \
+                _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
+
+def _degraded_msg(exc):
+    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
+    import re as _re
+    msg = str(exc)[:400].replace(str(Path.home()), "~")
+    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
+    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
+    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
+                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
+                  r"\1\2***", msg)
+    return msg[:200]
+def degraded_counts():
+    return dict(_DEGRADED_COUNTS)
+
+
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "hud"))
@@ -43,8 +78,9 @@ def recent_files(glob, max_age_h, limit=12):
             st = p.stat()
             if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff:
                 fs.append((st.st_mtime, p))
-        except OSError:
-            continue  # rotating logs must not abort the entire scan
+        except OSError as _degraded_exc:
+            _degraded("collector.recent_files:46", _degraded_exc)
+            continue
     return [p for _, p in sorted(fs, key=lambda x: x[0], reverse=True)[:limit]]
 
 
@@ -63,7 +99,8 @@ def read_jsonl(p, tail_bytes=6_000_000):
                     row = json.loads(raw)
                     if isinstance(row, dict):
                         yield row
-                except (ValueError, UnicodeDecodeError):
+                except (ValueError, UnicodeDecodeError) as _degraded_exc:
+                    _degraded("collector.read_jsonl:66", _degraded_exc)
                     continue
     except OSError:
         return
@@ -257,7 +294,7 @@ def claude_registry():
             try: os.kill(pid, 0)
             except Exception: alive = False
             if o.get("sessionId"): out[o["sessionId"]] = {"pid": pid, "alive": alive, "status": o.get("status")}
-        except Exception: pass
+        except Exception as _degraded_exc: _degraded("collector.claude_registry:260", _degraded_exc)
     return out
 
 # ---------- Codex rollout ----------
@@ -304,7 +341,7 @@ def parse_codex(p):
                         changed[fp.strip()] = "patch"
                     if name == "update_plan":
                         try: plan = plan_norm(json.loads(arg).get("plan")) or plan
-                        except Exception: pass
+                        except Exception as _degraded_exc: _degraded("collector.parse_codex:307", _degraded_exc)
             if pl.get("type") in ("function_call_output", "custom_tool_call_output"):
                 outputs.add(pl.get("call_id"))
     if not sid:
@@ -347,7 +384,7 @@ def db_sessions(agent, db_path, v2):
             d = dict(r); sid = d["id"]; last_ms = d.get("time_updated") or 0
             model = d.get("model")
             try: model = json.loads(model).get("id") if isinstance(model, str) and model.startswith("{") else model
-            except Exception: pass
+            except Exception as _degraded_exc: _degraded("collector.db_sessions:350", _degraded_exc)
             # tool parts: plan / changed / pending question
             plan = None; changed = {}; pending = []; last_tool = None
             try:
@@ -360,7 +397,7 @@ def db_sessions(agent, db_path, v2):
                     parts = [(None, x[0], x[1]) for x in parts]
                 for typ, data, tms in parts:
                     try: o = json.loads(data)
-                    except Exception: continue
+                    except Exception as _degraded_exc: _degraded("collector.db_sessions:363", _degraded_exc); continue
                     if (typ or o.get("type")) != "tool": continue
                     name = o.get("name") or o.get("tool"); st = o.get("state") or {}
                     inp = st.get("input") or o.get("input") or {}
@@ -379,13 +416,13 @@ def db_sessions(agent, db_path, v2):
                                         "answerHow": "OpenCode plugin 监听 question.asked + API 回写(见 plugin)" if agent == "opencode" else "回原客户端答",
                                         "evidence": "db tool part status=" + str(st.get("status"))})
             except Exception as e:
-                pass
+                _degraded("collector.db_sessions:381", e)
             if not v2:  # zcode todo / usage / presence
                 try:
                     todos = [{"content": x[0], "status": x[1]} for x in con.execute(
                         "select content,status from todo where session_id=? order by position", (sid,))]
                     plan = plan_norm(todos) or plan
-                except Exception: pass
+                except Exception as _degraded_exc: _degraded("collector.db_sessions:388", _degraded_exc)
             # 溢出侦听 (逐家形态实测口径): opencode assistant error / zcode model_usage error;
             # 表结构不认识就整段跳过不判, 绝不影响采集主链。
             quota_hits = []
@@ -395,14 +432,14 @@ def db_sessions(agent, db_path, v2):
                             "select data from session_message where session_id=? and type='assistant' "
                             "order by seq desc limit 3", (sid,)).fetchall():
                         try: md = json.loads(mdata)
-                        except Exception: continue
+                        except Exception as _degraded_exc: _degraded("collector.db_sessions:398", _degraded_exc); continue
                         err = md.get("error")
                         if not err: continue
                         blob = json.dumps(err, ensure_ascii=False)[:1500]
                         hit = _db_error_hit(blob, md.get("id") or _err_hash(blob))
                         if hit: quota_hits.append(hit)
-                except Exception:
-                    pass
+                except Exception as _degraded_exc:
+                    _degraded("collector.db_sessions:404", _degraded_exc)
             else:
                 try:
                     for er in con.execute(
@@ -412,8 +449,8 @@ def db_sessions(agent, db_path, v2):
                         if not blob: continue
                         hit = _db_error_hit(blob, _err_hash(blob))
                         if hit: quota_hits.append(hit)
-                except Exception:
-                    pass
+                except Exception as _degraded_exc:
+                    _degraded("collector.db_sessions:415", _degraded_exc)
             if pending:
                 state, ev = "waiting", "pending question tool part"
             elif d.get("time_busy") and not d.get("time_idle"):
@@ -455,7 +492,7 @@ def hook_inbox():
                 if o.get("expiresAtMs") and o["expiresAtMs"] < NOW(): continue
                 o["decisionFile"] = str(INBOX / "decisions" / (p.stem + ".json"))
                 cards.append(o)
-            except Exception: pass
+            except Exception as _degraded_exc: _degraded("collector.hook_inbox:458", _degraded_exc)
     ev = INBOX / "events.jsonl"
     try:
         # Read the final 200 physical lines in bounded blocks rather than
@@ -472,9 +509,9 @@ def hook_inbox():
                 chunks.append(block)
             for line in b"".join(reversed(chunks)).decode("utf-8", "ignore").splitlines()[-200:]:
                 try: events.append(json.loads(line))
-                except (ValueError, TypeError): pass
-    except OSError:
-        pass
+                except (ValueError, TypeError) as _degraded_exc: _degraded("collector.hook_inbox:475", _degraded_exc)
+    except OSError as _degraded_exc:
+        _degraded("collector.hook_inbox:476", _degraded_exc)
     return cards, events
 
 CAPABILITIES = {
@@ -594,8 +631,8 @@ def publish_hits(doc, new_hits):
             with open(HITS_LEDGER, "a", encoding="utf-8") as f:
                 for h in new_hits:
                     f.write(json.dumps({"event": "usage-limit-hit", **h}, ensure_ascii=False) + "\n")
-        except OSError:
-            pass  # 台账落不下不影响实时态主链, 下轮仍会重报新命中
+        except OSError as _degraded_exc:
+            _degraded("collector.publish_hits:597", _degraded_exc)
 
 def load_botquota():
     return load_json_file(Path(os.environ.get("BOT_QUOTA_LIVE", DATA / "bot-quota-live.json")), {})
@@ -642,7 +679,7 @@ def quota_block(rate, hits_doc=None):
             quota["rollover"] = {"updatedAt": r.get("updatedAt"), "counts": r.get("counts"),
                                  "proposals": (r.get("proposals") or [])[:20],
                                  "note": "会话迁移提案账(rollover.py 产出), 提案自动、批准与执行由人"}
-        except Exception: pass
+        except Exception as _degraded_exc: _degraded("collector.quota_block:645", _degraded_exc)
     return quota
 
 
@@ -666,8 +703,8 @@ def _muse_title(p):
                 t = line.strip().lstrip("#").strip()
                 if t and not t.startswith(("---", "```", "|")):
                     return trunc(t, 120)
-    except OSError:
-        pass
+    except OSError as _degraded_exc:
+        _degraded("collector._muse_title:669", _degraded_exc)
     return trunc(re.sub(r"[-_]\d{8}.*$", "", p.stem).replace("-", " ").replace("_", " "), 120)
 
 def enrich_session(s, seat_map):
@@ -727,7 +764,8 @@ def muse_sessions():
                 continue
             try:
                 st = f.stat()
-            except OSError:
+            except OSError as _degraded_exc:
+                _degraded("collector.muse_sessions:730", _degraded_exc)
                 continue
             if st.st_mtime >= cutoff and stat.S_ISREG(st.st_mode):
                 found.append((st.st_mtime, f))
@@ -766,7 +804,7 @@ def collect(max_age_h=168):
         got = []
         for p in fs:
             try: got.append(parse_claude_like(agent, p))
-            except Exception as e: pass
+            except Exception as e: _degraded("collector.collect:769", e)
         if agent == "claude-code":
             for s in got:
                 r = reg.get(s["sessionId"])
@@ -785,7 +823,7 @@ def collect(max_age_h=168):
         try:
             s, rl = parse_codex(p); got.append(s)
             if rl and rate is None: rate = rl
-        except Exception: pass
+        except Exception as _degraded_exc: _degraded("collector.collect:788", _degraded_exc)
     sessions += got
     sources["codex"] = {"ok": bool(fs), "method": "rollout poll ~/.codex/sessions + token_count.rate_limits", "files": len(fs), "sessions": len(got)}
     for agent, db, v2 in [("opencode", HOME / ".local/share/opencode/opencode.db", True),
@@ -832,6 +870,7 @@ def collect(max_age_h=168):
             "sources": sources, "capabilities": CAPABILITIES,
             "waitingForYou": waiting, "sessions": sessions, "quota": quota,
             "hookEventsRecent": events[-20:],
+            "degradedCounts": degraded_counts(),
             "counts": {"sessions": len(sessions), "waiting": len(waiting),
                        "running": sum(1 for s in sessions if s["state"] == "running"),
                        "unverified": sum(1 for s in sessions if s["state"] == "unverified"),
@@ -851,8 +890,9 @@ def tails_snapshot(data):
         try:
             st = os.stat(p)
             out.append((p, st.st_mtime_ns, st.st_size))
-        except OSError:
-            continue  # 轮转/删掉的下一轮重扫自然剔除
+        except OSError as _degraded_exc:
+            _degraded("collector.tails_snapshot:854", _degraded_exc)
+            continue
     return out
 
 def tails_changed(snaps):
@@ -860,7 +900,8 @@ def tails_changed(snaps):
     for p, mt, sz in snaps:
         try:
             st = os.stat(p)
-        except OSError:
+        except OSError as _degraded_exc:
+            _degraded("collector.tails_changed:863", _degraded_exc)
             continue
         if st.st_mtime_ns != mt or st.st_size != sz:
             return True
@@ -963,8 +1004,8 @@ def acquire_single_writer(out):
         try:
             fd.seek(0); fd.truncate()
             fd.write(f"{os.getpid()}\n"); fd.flush()
-        except OSError:
-            pass
+        except OSError as _degraded_exc:
+            _degraded("collector.acquire_single_writer:966", _degraded_exc)
         _WRITER_LOCKS.append(fd)
     return None
 
@@ -996,8 +1037,8 @@ def main():
             err = {"at": iso(NOW()), "error": f"{type(e).__name__}: {e}", "out": a.out}
             try:
                 _atomic_write_json(str(a.out) + ".error.json", err)
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("collector.main:999", _degraded_exc)
             print(f"COLLECTOR-ERROR {err['at']} {err['error']}", flush=True)
             if not a.watch:
                 raise

@@ -202,7 +202,9 @@ fn validate_row(row: &J, version: i64) -> Result<String, String> {
     }
     let count_repr = match &count {
         V::Int(r) => r.clone(),
-        _ => unreachable!(),
+        // 外审修复5: int_in(1..100)已保证 Int; 万一到达按 invalid_record fail-closed
+        // (本文件并发改动在 state/repository 段, 未触此段, 已核 git diff 保之)
+        _ => return invalid(),
     };
     if !safe_number_ge0(&enc_field(row, "createdAt")?) {
         return invalid();

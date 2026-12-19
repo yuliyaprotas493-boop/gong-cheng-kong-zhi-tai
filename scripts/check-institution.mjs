@@ -4,11 +4,18 @@
 // 大声明 SKIP（集成自测未运行、非通过、非制度已验收）并以跳过语义 exit 0，
 // 不再留永远 exit 2 的假门禁；显式设置 INFRA_UPGRADE_DIR 则视为配置承诺，
 // 路径缺失/文件不全仍 exit 2 失败，不许跳过。默认路径文件齐全时照常真跑。
+// 防吞失败（2026-12-19 邮箱意见P0）：本地标记（package.json 两命令接线 +
+// docs/制度程序化.md 在位）先查并累积 failures；默认缺失 SKIP 早退前必须
+// 查 failures，非 0 时以 exit 1 退出，SKIP 只跳过外部仓、不吞本地失败。
+// 命令值精确比对（2026-12-20 邮箱意见P0 刑部条件2 返工）：两命令值须与
+// 现行真实命令严格全等（不归一化空白、不认等价写法），改写为 echo ok 等
+// 任意异值记 failure，堵只查键存在的假绿口。
 import {
   copyFileSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -72,11 +79,56 @@ function passed(result, expectedOutput) {
   return result.ok && expectedOutput(result.output);
 }
 
+// 本地标记：检查器自身在仓内的接线与口径文档。任一缺失/接线断裂都记
+// failure，外部仓 SKIP 不许把这类本地失败吞成 exit 0。两命令不只查键
+// 存在，值须与现行真实命令严格全等（刑部条件2）：改写为 echo ok 等异值
+// 即 failure，CI 两步不许假绿。命令真要变更时同步改此处期望值并送审。
+const EXPECTED_SCRIPTS = {
+  "check:institution": "node scripts/check-institution.mjs",
+  "test:institution-check": "node --test scripts/test-check-institution.mjs",
+};
+
+function localMarkerFailures() {
+  const root = resolve(SCRIPT_DIR, "..");
+  const problems = [];
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    for (const [name, expected] of Object.entries(EXPECTED_SCRIPTS)) {
+      const actual = pkg.scripts?.[name];
+      if (actual === undefined) {
+        problems.push(`package.json 缺 ${name} 接线`);
+      } else if (actual !== expected) {
+        // 回显实际值便于定位；转义控制字符并截断，防日志注入/刷屏。
+        const shown = JSON.stringify(String(actual)).slice(0, 120);
+        problems.push(`package.json ${name} 命令值被改写：期望 ${JSON.stringify(expected)}，实际 ${shown}`);
+      }
+    }
+  } catch (error) {
+    problems.push(`package.json 读不到或不可解析：${error.message}`);
+  }
+  if (!existsSync(join(root, "docs", "制度程序化.md"))) {
+    problems.push("docs/制度程序化.md 缺失（退役/SKIP 口径文档不在位）");
+  }
+  return problems;
+}
+
 function main() {
   const explicitRoot = process.env.INFRA_UPGRADE_DIR?.trim() || "";
   const infraRoot = resolve(expandHome(explicitRoot || DEFAULT_INFRA_ROOT));
   console.log("制度集成自测（隔离运行；不等同于七项制度独立验收）");
   console.log(`infra-upgrade：${infraRoot}${explicitRoot ? "（INFRA_UPGRADE_DIR 显式配置）" : "（默认路径，未显式配置）"}`);
+
+  // failures 在任何早退（SKIP/explicit exit 2）之前就开始累积，早退前必查。
+  let failures = 0;
+  const report = (label, ok, detail) => {
+    console.log(`${ok ? "PASS" : "FAIL"} ${label}：${detail}`);
+    if (!ok) failures += 1;
+  };
+  const localProblems = localMarkerFailures();
+  report("本地标记", localProblems.length === 0,
+    localProblems.length === 0
+      ? "package.json 两命令值与现行真实命令精确一致、docs/制度程序化.md 在位"
+      : localProblems.join("；"));
 
   const files = requiredFiles(infraRoot);
   const missing = files.filter(([, path]) => !existsSync(path));
@@ -92,6 +144,11 @@ function main() {
     console.log("  INFRA_UPGRADE_DIR=/完整路径/infra-upgrade npm run check:institution");
     console.log("显式配置后路径缺失/文件不全仍 exit 2 失败，不会跳过。");
     console.log("================================================================");
+    // 早退前查 failures：SKIP 只跳过外部仓，本地标记失败不许被吞成 exit 0。
+    if (failures > 0) {
+      console.error(`FAIL 本地标记 ${failures} 项失败：SKIP 不吞失败，退出码 1。`);
+      return 1;
+    }
     return 0;
   }
   if (missing.length > 0) {
@@ -106,12 +163,6 @@ function main() {
   const [, rulesSource] = files[3];
   const python = process.env.INSTITUTION_PYTHON?.trim() || "python3";
   const scratch = mkdtempSync(join(tmpdir(), "institution-check-"));
-  let failures = 0;
-
-  const report = (label, ok, detail) => {
-    console.log(`${ok ? "PASS" : "FAIL"} ${label}：${detail}`);
-    if (!ok) failures += 1;
-  };
 
   try {
     const dispatchDir = join(scratch, "cluster", "dispatch");
@@ -176,7 +227,7 @@ function main() {
       forbiddenState.length === 0 ? "未发现写入隔离副本默认账本或门禁状态" : `发现意外写入：${forbiddenState.join("、")}`);
 
     console.log(failures === 0
-      ? "集成自测通过：4 项检查通过；不代表七项制度已独立验收。"
+      ? "集成自测通过：本地标记与 4 项外部检查通过；不代表七项制度已独立验收。"
       : `集成自测失败：${failures} 项未通过。`);
     return failures === 0 ? 0 : 1;
   } catch (error) {

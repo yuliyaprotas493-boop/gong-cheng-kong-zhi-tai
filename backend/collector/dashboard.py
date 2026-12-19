@@ -47,6 +47,23 @@ DEPT_RULES = [
 DEPT_ORDER = ["中书", "门下", "尚书", "工部", "兵部", "户部", "吏部", "礼部", "刑部", "未归类"]
 
 PRIVACY_RE = re.compile(r"(^\.env($|\.)|credential|secret|\.pem$|\.key$|id_rsa|id_ed25519|\.auth$|token)", re.I)
+# 敏感目录段/精确名（邮箱意见 B3 本地等价面）：.git 内旧 .log 曾被当
+# 可清理列出可删、db.json/.local-token 未入隐私口径。目录段+精确名组合，
+# 命中只计隐私权重、永不进可清理清单。
+SENSITIVE_PARTS = {".git", ".ssh", ".auth", ".gnupg", ".aws", ".kube"}
+SENSITIVE_NAMES = {".local-token", "db.json", ".netrc", ".npmrc",
+                   ".pypirc", ".git-credentials", ".pgpass"}
+
+
+def is_sensitive(parts):
+    # 大小写不敏感文件系统上 DB.JSON/.GIT 同样敏感，比较前一律 lower；
+    # 空 parts（根路径本身）不敏感也不崩。
+    if not parts:
+        return False
+    lowered = [str(part).lower() for part in parts]
+    return (bool(SENSITIVE_PARTS.intersection(lowered))
+            or lowered[-1] in SENSITIVE_NAMES
+            or bool(PRIVACY_RE.search(lowered[-1])))
 IMPORTANT_TOP = {"memory", "user", "your_files", "notes", "custom-skills",
                  "custom-connectors", "proactivity"}
 # 可清理白名单：目录名/后缀命中才可清，任何一项都不许指向隐私/重要类。
@@ -138,7 +155,7 @@ def scan_workspace(budget):
                 if "node_modules" in parts:
                     rec["nodeModulesBytes"] += size
                 base = parts[-1]
-                if PRIVACY_RE.search(base) or ".ssh" in parts or ".auth" in parts:
+                if is_sensitive(parts):
                     weights["privacy"]["bytes"] += size; weights["privacy"]["count"] += 1
                 elif (any(p in CLEAN_DIR_NAMES for p in parts[:-1])
                       or (base.endswith(CLEAN_SUFFIXES)
@@ -195,7 +212,7 @@ def collect(budget):
 
 def is_cleanable(rel):
     parts = rel.split(os.sep)
-    if PRIVACY_RE.search(parts[-1]) or parts[0] in IMPORTANT_TOP:
+    if is_sensitive(parts) or parts[0] in IMPORTANT_TOP:
         return False
     if any(p in CLEAN_DIR_NAMES for p in parts[:-1]):
         return True

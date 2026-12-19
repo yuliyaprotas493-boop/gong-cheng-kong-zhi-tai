@@ -42,6 +42,41 @@ import argparse, json, os, signal, socket, subprocess, sys, time, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
+# 日志自身失败只计数不连坐主流程。计数读取面: stderr 降级行 +
+# cycle() status (watchdog-status.json) 顶层 degradedCounts (外审修复6 状态面接线);
+# 键 site:ExcType 无路径/原文/pid; 进程内计数, 重启清零不假装持久。
+_DEGRADED_COUNTS = {}
+def _degraded(site, exc):
+    key = site + ":" + type(exc).__name__
+    n = _DEGRADED_COUNTS.get(key, 0) + 1
+    _DEGRADED_COUNTS[key] = n
+    if n == 1 or n % 100 == 0:
+        try:
+            print(json.dumps({"degraded": True, "module": __name__,
+                              "site": site, "error": type(exc).__name__,
+                              "message": _degraded_msg(exc), "count": n,
+                              "at": int(time.time())}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            _DEGRADED_COUNTS[key + ":logfail"] = \
+                _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
+
+def _degraded_msg(exc):
+    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
+    import re as _re
+    msg = str(exc)[:400].replace(str(Path.home()), "~")
+    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
+    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
+    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
+                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
+                  r"\1\2***", msg)
+    return msg[:200]
+def degraded_counts():
+    return dict(_DEGRADED_COUNTS)
+
+
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent
 REFRESH = HERE / "refresh.py"
@@ -76,6 +111,21 @@ COLLECTOR_PIDFILE = DATA / ".collector-watch.pid"
 SSE_PY = HERE / "sse_server.py"
 SSE_PIDFILE = DATA / ".sse.pid"
 SSE_LOG = HERE / "sse-server.log"
+
+
+def log_tail(path, chars=300, max_bytes=4096):
+    """定长读日志尾（邮箱意见 B5 本地等价面）：只 seek 读末尾
+    max_bytes，不整文件进内存再 slice；切在多字节字符中间由
+    errors=replace 兜底。读不到回空串（调用方原口径）。"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            raw = f.read(max_bytes)
+    except OSError:
+        return ""
+    return raw.decode("utf-8", errors="replace")[-chars:]
 # 只绑 127.0.0.1 口径唯一（刑部条件 6）：env 传 ::1/localhost
 # 也不采纳，防 watchdog 拉起 sse 时绕过 --host 收紧。
 SSE_HOST = "127.0.0.1"
@@ -122,8 +172,8 @@ def load_state():
             merged = new_line_state()
             merged.update({k: v for k, v in st.items() if k in merged})
             state[line] = merged
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("watchdog.load_state:125", _degraded_exc)
     return state
 
 
@@ -134,8 +184,8 @@ def save_state():
                                    "at": now_iso(), "lines": state},
                                   ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, STATE_FILE)
-    except Exception:
-        pass  # 状态落盘失败不拖垮巡检
+    except Exception as _degraded_exc:
+        _degraded("watchdog.save_state:137", _degraded_exc)
 
 
 def _pending_items():
@@ -286,7 +336,8 @@ def queue_backlog(blocked=None):
     for ln in lines:
         try:
             m = json.loads(ln)
-        except Exception:
+        except Exception as _degraded_exc:
+            _degraded("watchdog.queue_backlog:289", _degraded_exc)
             continue
         if not isinstance(m, dict):
             continue
@@ -309,8 +360,8 @@ def queue_backlog(blocked=None):
                     ob["nextAttemptAt"].replace("Z", "+00:00")).timestamp()
                 if nxt > time.time():
                     continue
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("watchdog.queue_backlog:312", _degraded_exc)
         if not isinstance(m.get("text"), str) or not isinstance(m.get("id"), str):
             continue
         member, _ = queue_bridge.route(m)
@@ -339,15 +390,15 @@ def sse_pid():
         pid = int(SSE_PIDFILE.read_text().strip())
         if pid_alive(pid, "sse_server.py"):
             return pid
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("watchdog.sse_pid:342", _degraded_exc)
     try:
         for p in Path("/proc").iterdir():
             if p.name.isdigit() and pid_alive(int(p.name), "sse_server.py",
                                               "--port", str(SSE_PORT)):
                 return int(p.name)
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("watchdog.sse_pid:349", _degraded_exc)
     return None
 
 
@@ -396,7 +447,8 @@ def sse_heartbeat_probe(pid, heartbeat_sec):
                         _tok = Path(_cand).read_text(encoding="utf-8").strip()
                     if _tok:
                         break
-                except OSError:
+                except OSError as _degraded_exc:
+                    _degraded("watchdog.sse_heartbeat_probe:399", _degraded_exc)
                     continue
             _auth = f"X-Console-Token: {_tok}\r\n" if _tok else ""
             s.sendall(f"GET /events?channels=health HTTP/1.1\r\n"
@@ -450,8 +502,8 @@ def check_sse(now=None):
         pid = hz["pid"]  # healthz 自报 pid 最可信, 顺带认领
         try:
             SSE_PIDFILE.write_text(str(pid))
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("watchdog.check_sse:453", _degraded_exc)
     seq = hz.get("seq") if hz_ok else None
     # seq 跟踪: 换 pid / seq 回退 = 新进程, 重新起算; seq 涨了刷新 seqSince
     if seq is not None:
@@ -469,8 +521,8 @@ def check_sse(now=None):
     for p in SSE_WATCH_FILES:
         try:
             newest_src = max(newest_src or 0, p.stat().st_mtime)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("watchdog.check_sse:472", _degraded_exc)
     # seq 停涨且源文件在停涨期间变过 = 盯文件线程死了; 单纯没变化不判
     seq_fake = bool(seq_stuck_sec is not None
                     and seq_stuck_sec > SSE_SEQ_STUCK_SEC
@@ -517,8 +569,8 @@ def sse_stop(pid=None):
         return True
     try:
         os.kill(pid, signal.SIGTERM)
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("watchdog.sse_stop:520", _degraded_exc)
     for _ in range(30):
         if not pid_alive(pid, "sse_server.py"):
             break
@@ -526,8 +578,8 @@ def sse_stop(pid=None):
     if pid_alive(pid, "sse_server.py"):
         try:
             os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("watchdog.sse_stop:529", _degraded_exc)
         time.sleep(0.5)
     SSE_PIDFILE.unlink(missing_ok=True)
     _sse_hb_cache.update(pid=None, at=0.0, result=None)
@@ -568,10 +620,7 @@ def heal_sse():
             return True, round(time.time() - t0, 2), ""
         err = hz_err or err
         time.sleep(0.25)
-    try:
-        tail = SSE_LOG.read_text(encoding="utf-8", errors="replace")[-300:]
-    except Exception:
-        tail = ""
+    tail = log_tail(SSE_LOG)
     return False, round(time.time() - t0, 2), f"{err}; log tail: {tail.strip()}"[:300]
 
 
@@ -714,8 +763,8 @@ def check():
         bs = json.loads(BACKUP_STATUS.read_text(encoding="utf-8"))
         snap_age = round(time.time() - float(bs["lastSnapshotEpoch"]), 1)
         snap_name = bs.get("lastSnapshot")
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("watchdog.check:717", _degraded_exc)
     out["backup"] = {"ok": snap_age is not None and snap_age < BACKUP_LIMIT_SEC,
                      "fileAgeSec": snap_age, "snapshotAgeSec": snap_age,
                      "limitSec": BACKUP_LIMIT_SEC, "snapshot": snap_name,
@@ -795,6 +844,7 @@ def cycle():
               "ok": all(h["ok"] for h in after.values()),
               "healedThisCycle": healed, "lines": lines,
               "goalWakeup": goal_wakeup,
+              "degradedCounts": degraded_counts(),
               "goalAutorunDetail": health_mod.collect_goal_autorun_supply()[1],
               "note": "collector 30s 自刷; quota/infra/cost 300s、orca 150s 半衰期触发重刷; "
                       "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
@@ -806,6 +856,7 @@ def cycle():
     snapshot_guard.stamp(status, "watchdog-status", HERE,
                          heartbeat_at=after.get("collector", {}).get("heartbeatAt"))
     save_state()
+    status["degradedCounts"] = degraded_counts()  # 写盘前刷新: goalAutorunDetail/stamp/save_state 段降级进本轮 (外审修复6返工)
     tmp = Path(str(STATUS) + ".tmp")
     tmp.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, STATUS)

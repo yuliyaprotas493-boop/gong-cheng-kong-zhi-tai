@@ -618,7 +618,8 @@ fn accepted_v(task: &V) -> Result<bool, Exc> {
             Some(v) => Some(v),
             None => return Err(key_err("state")),
         },
-        _ => unreachable!("get_of 已拦非 dict"),
+        // 外审修复5: get_of 已拦非 dict; 万一到达按同口径 AttributeError fail-closed
+        _ => return Err(attr_err(type_name(task))),
     };
     if !eq_str_v(state, "completed") {
         return Ok(false);
@@ -660,7 +661,8 @@ fn repair_common(task: &V, run: &OrDict, review: &OrDict) -> Result<bool, Exc> {
     }
     let pairs = match task {
         V::Dict(p) => p,
-        _ => unreachable!("get_of 已拦非 dict"),
+        // 外审修复5: get_of 已拦非 dict; 万一到达按同口径 AttributeError fail-closed
+        _ => return Err(attr_err(type_name(task))),
     };
     let state = match dict_get(pairs, "state") {
         Some(v) => Some(v),
@@ -798,7 +800,8 @@ fn image_ok_v(i: &V) -> bool {
             .iter()
             .map(|(k, val)| match k {
                 V::Str(t) => (t.clone(), shallow_j(val)),
-                _ => unreachable!(),
+                // 外审修复5: 上方已验全 str 键; 哨兵键使 image_ok 必假(fail-closed), 不 panic
+                _ => ("\u{0}non-str-key".to_string(), shallow_j(val)),
             })
             .collect(),
     );
@@ -832,7 +835,8 @@ fn validate_v(contract: &V, permits: &Permits) -> Result<bool, Exc> {
                 fp.iter()
                     .map(|(k, val)| match k {
                         V::Str(t) => (t.clone(), shallow_j(val)),
-                        _ => unreachable!(),
+                        // 外审修复5: 守卫已验全 str 键; 哨兵键走校验必拒(fail-closed)
+                        _ => ("\u{0}non-str-key".to_string(), shallow_j(val)),
                     })
                     .collect(),
             ),
@@ -953,7 +957,8 @@ fn validate_v(contract: &V, permits: &Permits) -> Result<bool, Exc> {
             sp.iter()
                 .map(|(k, _)| match k {
                     V::Str(t) => (t.clone(), J::Null),
-                    _ => unreachable!(),
+                    // 外审修复5: 上方已验全 str 键; 哨兵键使 exact_keys 必假(fail-closed)
+                    _ => ("\u{0}non-str-key".to_string(), J::Null),
                 })
                 .collect(),
         );
@@ -971,18 +976,19 @@ fn validate_v(contract: &V, permits: &Permits) -> Result<bool, Exc> {
         }
         let key = match dict_get(sp, "key") {
             Some(V::Str(t)) => t.clone(),
-            _ => unreachable!("step text 已验 str"),
+            // 外审修复5: py_nonblank 已验 str; 万一到达按同口径 invalid step text 拒
+            _ => return Err(value_err("invalid step text")),
         };
         if !key_match(&key) || by_key.iter().any(|(k, _)| *k == key) {
             return Err(value_err("duplicate or invalid step key"));
         }
         let seat = match dict_get(sp, "seat") {
             Some(V::Str(t)) => t.as_str(),
-            _ => unreachable!(),
+            _ => return Err(value_err("invalid step text")), // 外审修复5: 同上 fail-closed
         };
         let action = match dict_get(sp, "action") {
             Some(V::Str(t)) => t.as_str(),
-            _ => unreachable!(),
+            _ => return Err(value_err("invalid step text")), // 外审修复5: 同上 fail-closed
         };
         if !TEXT_ACTIONS.contains(&action) || !permits.allows(seat, action) {
             return Err(value_err("step is outside bounded text role"));
@@ -995,7 +1001,8 @@ fn validate_v(contract: &V, permits: &Permits) -> Result<bool, Exc> {
                     .iter()
                     .map(|d| match d {
                         V::Str(t) => t.clone(),
-                        _ => unreachable!(),
+                        // 外审修复5: 守卫已验全 str; 哨兵依赖后段未知依赖必拒(fail-closed)
+                        _ => "\u{0}non-str-dep".to_string(),
                     })
                     .collect();
                 let mut seen = HashSet::new();

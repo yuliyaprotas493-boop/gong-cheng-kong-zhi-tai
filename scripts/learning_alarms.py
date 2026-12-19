@@ -34,8 +34,9 @@
   not_delivered 并 exit 1。已投递条目不重复发布（无未投递时
   deliver 幂等空转、不动同源文件）。outbox 语义完整性损坏（条目
   指纹与 created_at+markdown 复算不符、delivered 与
-  delivery_status 自相矛盾、id 重复）拒绝投递且不覆盖原文件、
-  不隔离（明标残余，须人工处置）；形状坏行走隔离迁移（见下）。
+  delivery_status 自相矛盾、标已投递缺证据、id 重复）与形状坏行
+  同走隔离迁移（审查修复5，见下）：语义坏行原样隔离、好行继续
+  投递，被隔离行不标 delivered、不算送达，计数与明细明标。
   前端已接读此文件（本地总览告警横幅），delivered只证供给面同源双发回读一致，≠用户已看到/已送达用户；空间部署+入口真验后才可报用户可见。
   发布载荷不带本机绝对路径：payload delivery.outs 与回写
   delivery_outs 只写同源根名（public/dist），summary markdown 内
@@ -54,24 +55,62 @@
 存储：默认 backend/data/learning/alarms.jsonl（运行态，不入仓），
 --store 可指文件或目录（目录则取其下 alarms.jsonl），--outbox 同理。
 每次读-改-写持 flock 独占锁，写临时文件后 fsync + os.replace 原子
-替换。写侧隔离迁移（审查修复4）：持锁 writer 路径（emit/list/ack/
-resolve/summary/append_outbox/deliver 及 alarm_schedule 的
-pending_outbox_ids）遇形状坏行（非 UTF-8、坏 JSON、深嵌套、非对象、
-缺字段、schema/status/category 枚举坏、时间坏、outbox 无 id）不整
-文件毒化——坏行原样移入同目录 sidecar <文件名>.quarantine.jsonl
-（schema/source_file 仅文件名/lineno/sha256/byte_len/raw_b64 原始
-字节完整保留/reason 只写分类码不回显原文/quarantined_at），先
-append sidecar+fsync 成功才原子重写主文件只留好行，sidecar 写失败
-Reject 且主文件不动；去重键 (lineno, sha256)，崩溃在重写前重跑不
-重复追加。按字节 b'\n' 切行（U+2028 不拆行），空白行跳过，好行
-语义保留（重写只规范化格式），sidecar 自身坏行不毒化（去重读容
-错、计数按非空行）。各 cmd 成功结果有隔离时带 quarantined 明细
-（lineno/sha256 前 12/reason/隔离文件名）；summary markdown 在
-sidecar 总数>0 时带隔离总数提醒（用总数保证同刻重试指纹不变、
-不追加第二卡）；deliver 隔离后发布失败的 Reject 带隔离数。语义
-完整性坏（outbox 指纹复算不符、delivered/status 矛盾、id 重复）
-仍整文件 Reject、不隔离不覆盖，明标残余须人工处置。直接
-load_records/load_outbox 保持严格只读（advisory_live 等不变）。
+替换。写侧隔离迁移（审查修复4形状坏+审查修复5语义坏）：持锁
+writer 路径（emit/list/ack/resolve/summary/append_outbox/deliver
+及 alarm_schedule 的 pending_outbox_ids）遇形状坏行（非 UTF-8、
+坏 JSON、深嵌套、非对象、缺字段、schema/status/category 枚举坏、
+时间坏、outbox 无 id）不整文件毒化；deliver/pending 另判语义坏
+（outbox 指纹复算不符 fingerprint_mismatch、delivered/status
+矛盾 delivered_contradiction、标已投递缺 delivered_at/证据
+delivered_missing_evidence、delivered_at 时间坏
+delivered_bad_time、id 重复 duplicate_id）同样逐行隔离、好行
+继续 deliver/pending。坏行原样移入同目录 sidecar
+<文件名>.quarantine.jsonl（schema/source_file 仅文件名/lineno/
+sha256/byte_len/raw_b64 原始字节在保留窗口内完整保留（轮转
+淘汰后仅留累计计数，见下）/reason 只写分类码不
+回显原文/quarantined_at），先 append sidecar+fsync 成功才原子
+重写主文件只留好行，sidecar 写失败 Reject 且主文件不动；去重键
+(lineno, sha256)，崩溃在重写前重跑不重复追加。按字节 b'\n' 切行
+（U+2028 不拆行），空白行跳过，好行语义保留（重写只规范化
+格式），sidecar 自身坏行不毒化（去重读容错、计数按非空行）。
+防洗白：重复 id 全隔离不留首条（同 id 内容/状态冲突时真伪不可
+判，留任一条都可能把 pending critical 洗成已送达或投递篡改卡；
+全隔离后明标计数、人工裁决，至多重发不假报送达）；被隔离行
+永不标 delivered、不进发布载荷的 entries（载荷另带 quarantined
+计数与明细明标未投递）；各 cmd 成功结果有隔离时带
+quarantined_count + quarantined 明细（lineno/sha256 前 12/
+reason/隔离文件名）；summary markdown 在 sidecar 总数>0 时带
+隔离总数提醒（用总数保证同刻重试指纹不变、不追加第二卡）；
+deliver 隔离后发布失败的 Reject 带隔离数。append/summary 不判
+语义（同 id 碰撞改名口径不变），语义隔离在 deliver/pending
+把关。直接 load_records/load_outbox 保持严格只读
+（advisory_live 等不变）。
+sidecar 轮转（审查修复6）：持锁 writer 路径内，当前 sidecar 非空
+且 >= QUARANTINE_ROTATE_BYTES（1MiB）时轮转（无新坏行也轮转，
+但不改主文件、不假报隔离）：归档 <sidecar>.1（最新）…
+<sidecar>.5（最旧，QUARANTINE_KEEP_ARCHIVES），逆序 rename、
+新隔离行进新当前文件；去重键与隔离总数跨当前+全部归档计算，
+轮转后崩溃重跑不重复追加、总数不回退。淘汰归档先改名
+<sidecar>.dropping-<token> holding，新当前文件首行 rotation
+marker（learning-alarm-quarantine-rotation/v1，dropped_cumulative
+累计淘汰条数/dropped_tokens/rotated_at/keep/阈值/rotation_token）
+与新隔离行同 payload 临时文件 fsync 后原子落位，才重写主
+文件、重写成功后才删 holding；总数=现存条目（marker 不算、
+已计入累计的 holding 不重复算）+各 marker dropped_cumulative
+的最大值（累计快照取 max 不取 sum，旧 marker 随文件进归档
+不双计，淘汰文件内旧 marker 的累计经 max 并入新 marker）。
+轮转可续跑/幂等（审查修复6返工）：任一 rename 前先把计划
+（淘汰/shift 映射、目标累计、token）落盘 <sidecar>.rotate-intent
+（临时文件 fsync 后原子落位），重试先按 intent 续跑、已完成
+步跳过、marker 落位后清 intent，不按当前序号重判淘汰（防
+部分 shift 后重试多淘汰一代、保留数缩水）；intent 写失败时
+尚未 rename。无 intent 的未计 holding（旧版崩溃残留）下轮
+轮转并入累计口径不变。归档后缀只认规范形 .1/.2…（.01/.0
+等异名确定性忽略，不与规范归档同映射静默吞）。轮转
+rename/marker 写失败 Reject 且主文件逐字不动，已发生的归档
+移动可保留且不丢条目；单行超阈值当前为空不轮转照常写入、
+下轮再轮转（每轮至多轮转一次，不死循环）；严格只读版不
+轮转不建文件、不动 intent。
 
 用法：
   python3 scripts/learning_alarms.py emit --probe quota-glm \
@@ -99,6 +138,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import uuid
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -108,6 +149,13 @@ SCHEMA_ALARM = "learning-alarm/v1"
 SCHEMA_OUTBOX = "learning-alarm-outbox/v1"
 SCHEMA_LIVE = "alarm-summary-live/v1"
 SCHEMA_QUARANTINE = "learning-alarm-quarantine/v1"
+SCHEMA_QUARANTINE_ROTATION = "learning-alarm-quarantine-rotation/v1"
+SCHEMA_QUARANTINE_ROTATION_INTENT = \
+    "learning-alarm-quarantine-rotation-intent/v1"
+# sidecar 轮转（审查修复6）：当前文件达阈值轮转，保留归档数。
+# 测试可 monkeypatch 两常量（函数内读全局，不作默认参数）。
+QUARANTINE_ROTATE_BYTES = 1024 * 1024
+QUARANTINE_KEEP_ARCHIVES = 5
 LIVE_NAME = "alarm-summary-live.json"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STORE = REPO_ROOT / "backend" / "data" / "learning" / "alarms.jsonl"
@@ -454,20 +502,26 @@ def load_outbox(path):
 
 
 # ---------------------------------------------------------------- 隔离迁移
-# 审查修复4：writer 持锁路径形状坏行隔离迁移。句法/形状坏（非 UTF-8、
-# 坏 JSON、深嵌套、非对象、缺字段、schema/status/category 枚举坏、
-# 时间坏、outbox 无 id）原样移入同目录 sidecar
-# <文件名>.quarantine.jsonl（raw_b64 完整保留原始字节，reason 只写
-# 分类码不回显原文），先 append sidecar+fsync 成功才原子重写主文件
-# 只留好行；sidecar 写失败 Reject 且主文件不动。去重键 (lineno,
-# sha256)：崩溃在重写前重跑不重复追加，同内容同行号再现 sidecar
-# 已有原文不丢。语义完整性坏（outbox 指纹复算不符、delivered/status
-# 矛盾、id 重复）仍整文件 Reject、不隔离不覆盖（明标残余，须人工
-# 处置）。直接 load_records/load_outbox 保持严格只读口径不变
+# 审查修复4形状坏+审查修复5语义坏：writer 持锁路径坏行隔离迁移。
+# 句法/形状坏（非 UTF-8、坏 JSON、深嵌套、非对象、缺字段、
+# schema/status/category 枚举坏、时间坏、outbox 无 id）与
+# deliver/pending 判定的语义完整性坏（指纹复算不符、delivered/
+# status 矛盾、标已投递缺证据/时刻坏、id 重复）原样移入同目录
+# sidecar <文件名>.quarantine.jsonl（raw_b64 在保留窗口内完整
+# 保留原始字节、轮转淘汰后仅留累计计数，
+# reason 只写分类码不回显原文），先 append sidecar+fsync 成功才
+# 原子重写主文件只留好行；sidecar 写失败 Reject 且主文件不动。
+# 去重键 (lineno, sha256)：崩溃在重写前重跑不重复追加，同内容同
+# 行号再现 sidecar 已有原文不丢。重复 id 全隔离（见文件头防洗白
+# 论证）。直接 load_records/load_outbox 保持严格只读口径不变
 # （advisory_live 等只读调用方不取锁、不迁移）。
 QUARANTINE_REASONS = ("non_utf8", "bad_json", "not_object",
                       "missing_fields", "bad_schema", "bad_status",
-                      "bad_category", "bad_time", "no_id")
+                      "bad_category", "bad_time", "no_id",
+                      "fingerprint_mismatch",
+                      "delivered_contradiction",
+                      "delivered_missing_evidence",
+                      "delivered_bad_time", "duplicate_id")
 
 
 def quarantine_sidecar_path(path):
@@ -507,7 +561,7 @@ def _classify_outbox_line(raw):
     """outbox 一行字节 -> (entry, None) 或 (None, reason 分类码)。
 
     只判形状；指纹/delivered 矛盾/id 重复是语义完整性，另由
-    semantic_check 整文件 Reject，不在此隔离。"""
+    _semantic_reason 在 semantic_check 路径逐行隔离。"""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -533,32 +587,518 @@ def _classify_outbox_line(raw):
     return entry, None
 
 
-def _read_sidecar(sidecar):
-    """读 sidecar 去重键与总数；自身坏行容错不毒化（计数按非空行，
-    去重键只认能解析出 lineno+sha256 的行）。返回 (keys, total,
-    ends_with_newline)。读失败 Reject（调用方主文件未动）。"""
-    if not sidecar.exists():
-        return set(), 0, True
+def _semantic_reason(entry):
+    """outbox 形状合格条目的语义完整性分类（审查修复5）。
+
+    返回 None（语义合格）或 reason 分类码。与 validate_outbox_entry
+    同口径：未投递只有 delivered=false+not_delivered，已投递只有
+    delivered=true+delivered 且带 delivered_at/证据 hash；指纹
+    字段在场时须与 created_at+markdown 复算一致（旧条目无指纹
+    字段以复算值为准，不判坏）。只回分类码，不回显原文。"""
+    recomputed = summary_fingerprint(entry["created_at"],
+                                     entry["markdown"])
+    stored_fp = entry.get("summary_fingerprint")
+    if stored_fp is not None and stored_fp != recomputed:
+        return "fingerprint_mismatch"
+    delivered, status = entry.get("delivered"), \
+        entry.get("delivery_status")
+    if delivered is False and status == "not_delivered":
+        return None
+    if delivered is True and status == "delivered":
+        if not entry.get("delivered_at") \
+                or not entry.get("delivery_evidence_hash"):
+            return "delivered_missing_evidence"
+        try:
+            parse_time(entry["delivered_at"], "delivered_at")
+        except Reject:
+            return "delivered_bad_time"
+        return None
+    return "delivered_contradiction"
+
+
+# 审查修复6 sidecar 轮转：当前达 QUARANTINE_ROTATE_BYTES 时逆序
+# rename 成归档 .1（最新）….<keep>（最旧），淘汰文件先改名
+# .dropping-<token> holding，新当前首行 rotation marker
+# （dropped_cumulative 累计淘汰数 + dropped_tokens）与新隔离行
+# 同 payload 临时文件 fsync 后原子落位，才重写主文件、重写
+# 成功后才删 holding（顺序不可反：先删 holding 则崩溃在重写
+# 前重跑时被淘汰坏行去重键消失会重复追加）。可续跑/幂等
+# （返工）：任一 rename 前先落盘 rotation intent（计划映射/
+# 目标累计/token，临时文件 fsync 后原子落位），重试先按
+# intent 续跑已完成步跳过、marker 落位后清 intent；不按当前
+# 序号重判淘汰——部分 shift 后重判会把已迁移归档再淘汰一
+# 代、保留数永久缩水带空洞。intent 写失败时尚未 rename。
+# 总数口径（论证）：marker 的 dropped_cumulative 是单调
+# 不减的累计快照，后写 marker 已包含先前全部淘汰，故多份
+# marker 并存取 max 不取 sum（sum 双计：D=5 与 D=8 并存真值 8）；
+# 淘汰文件内旧 marker 本身不算条目，其累计 <= 现 max，经 max
+# 并入新 marker（新累计 = 旧 max + 本次淘汰条目数），不另加。
+# holding token 使崩溃窗口可判定：marker 未落位时 holding 未被
+# 任何 marker 引用、条目照常计入总数；marker 落位后 holding
+# 条目已计入累计、计数时排除，删 holding 失败/崩溃不双计，
+# 下轮轮转重试删除、token 在 holding 消失后才从 marker 剪除。
+# 任一窗口总数 = 现存条目（marker 除外、已计 holding 除外）
+# + max 累计，恒等于轮转前总数（+本轮新行），不回退不双计；
+# 去重键跨当前+全部归档+holding，崩溃重跑不重复追加。
+
+
+def _sidecar_siblings(sidecar):
+    """同目录归档/holding/轮转临时文件清单（按名解析，不用 glob
+    防文件名特殊字符）。返回 (archives{序号:Path}, holdings
+    [(Path,token)], temps[Path])。"""
+    archives, holdings, temps = {}, [], []
+    parent = sidecar.parent
+    if not parent.is_dir():
+        return archives, holdings, temps
+    prefix = sidecar.name + "."
     try:
-        data = sidecar.read_bytes()
+        names = os.listdir(parent)
     except OSError as exc:
-        raise Reject(f"隔离 sidecar {sidecar.name} 读取失败（{exc}），"
-                     "主文件未动，拒绝运行")
-    keys, total = set(), 0
+        raise Reject(f"隔离 sidecar {sidecar.name} 目录读取失败"
+                     f"（{exc}），主文件未动，拒绝运行")
+    for name in names:
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        # 归档后缀只认规范形（返工条件三）：.01/.0 与 .1 同映射
+        # 会静默吞一份、胜负取决于 listdir 顺序，确定性忽略；
+        # isascii 防 '²' 类 unicode digit 使 int() 抛错。
+        if suffix.isascii() and suffix.isdigit() \
+                and suffix == str(int(suffix)) and int(suffix) >= 1:
+            archives[int(suffix)] = parent / name
+        elif suffix.startswith("dropping-") and suffix[9:]:
+            holdings.append((parent / name, suffix[9:]))
+        elif suffix.startswith("rotate-tmp-") and suffix[11:]:
+            temps.append(parent / name)
+        elif suffix.startswith("rotate-intent-tmp-") and suffix[18:]:
+            temps.append(parent / name)
+        # rotate-intent 本体不计数不清理，由续跑逻辑专管。
+    holdings.sort(key=lambda item: item[0].name)
+    return archives, holdings, temps
+
+
+def _parse_sidecar_bytes(data):
+    """一 sidecar 文件字节 -> (条目数, 去重键, marker累计或None,
+    marker引用token集)。自身坏行容错不毒化：非空行计条目，
+    去重键只认能解析出 lineno+sha256 的行；合法 rotation
+    marker（schema 对 + dropped_cumulative 非负 int 非 bool）
+    不算条目，畸形 marker 按坏行计条目。"""
+    entries, keys, cumulative, tokens = 0, set(), None, set()
     for raw in data.split(b"\n"):
         if not raw.strip():
             continue
-        total += 1
         try:
             doc = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            entries += 1
             continue
+        if isinstance(doc, dict) \
+                and doc.get("schema") == SCHEMA_QUARANTINE_ROTATION \
+                and isinstance(doc.get("dropped_cumulative"), int) \
+                and not isinstance(doc.get("dropped_cumulative"), bool) \
+                and doc["dropped_cumulative"] >= 0:
+            cumulative = doc["dropped_cumulative"] if cumulative is None \
+                else max(cumulative, doc["dropped_cumulative"])
+            listed = doc.get("dropped_tokens")
+            if isinstance(listed, list):
+                tokens |= {t for t in listed if isinstance(t, str) and t}
+            continue
+        entries += 1
         if isinstance(doc, dict) \
                 and isinstance(doc.get("lineno"), int) \
                 and not isinstance(doc.get("lineno"), bool) \
                 and isinstance(doc.get("sha256"), str):
             keys.add((doc["lineno"], doc["sha256"]))
-    return keys, total, (not data or data.endswith(b"\n"))
+    return entries, keys, cumulative, tokens
+
+
+def _scan_sidecar(sidecar):
+    """跨当前+全部归档+holding 读去重键与隔离总数（审查修复6）。
+
+    返回 dict：keys/total/ends_nl/current_exists/current_size/
+    current_entries/archives{序号:(Path,条目数)}/holdings
+    [{path,token,entries,counted}]/marker_max。counted=True 的
+    holding 已计入 marker 累计、条目不重复计入 total（去重键
+    仍收，原文证据还在 holding）。任一文件读失败 Reject，
+    调用方主文件未动。"""
+    archives, holdings, _temps = _sidecar_siblings(sidecar)
+    parsed = {}      # 标识 -> (entries, keys, cumulative, tokens)
+    sizes = {}
+
+    def read(tag, path):
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise Reject(f"隔离 sidecar {path.name} 读取失败（{exc}），"
+                         "主文件未动，拒绝运行")
+        parsed[tag] = _parse_sidecar_bytes(data)
+        sizes[tag] = len(data)
+        return data
+
+    current_exists = os.path.lexists(sidecar)
+    ends_nl = True
+    if current_exists:
+        data = read("current", sidecar)
+        ends_nl = not data or data.endswith(b"\n")
+    for idx in sorted(archives):
+        read(("archive", idx), archives[idx])
+    for path, token in holdings:
+        read(("holding", token), path)
+    keys, marker_max, referenced = set(), 0, set()
+    for _entries, file_keys, cumulative, tokens in parsed.values():
+        keys |= file_keys
+        if cumulative is not None:
+            marker_max = max(marker_max, cumulative)
+        referenced |= tokens
+    total = marker_max
+    holding_rows = []
+    for path, token in holdings:
+        entries = parsed[("holding", token)][0]
+        counted = token in referenced
+        if not counted:
+            total += entries
+        holding_rows.append({"path": path, "token": token,
+                             "entries": entries, "counted": counted})
+    archive_rows = {}
+    for idx in sorted(archives):
+        entries = parsed[("archive", idx)][0]
+        archive_rows[idx] = (archives[idx], entries)
+        total += entries
+    current_entries = parsed["current"][0] if current_exists else 0
+    total += current_entries
+    return {"keys": keys, "total": total, "ends_nl": ends_nl,
+            "current_exists": current_exists,
+            "current_size": sizes.get("current", 0),
+            "current_entries": current_entries,
+            "archives": archive_rows, "holdings": holding_rows,
+            "marker_max": marker_max}
+
+
+def _fsync_dir_best_effort(parent):
+    try:                # 目录项落盘（尽力而为，沿用现有口径）
+        dir_fd = os.open(str(parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
+def _rename_no_overwrite(src, dst):
+    # POSIX rename 会静默覆盖目标：目标已存在宁可 Reject 也不丢条目。
+    if os.path.lexists(dst):
+        raise OSError(f"轮转目标已存在：{dst.name}")
+    os.rename(src, dst)
+
+
+def _sidecar_intent_path(sidecar):
+    return sidecar.with_name(sidecar.name + ".rotate-intent")
+
+
+def _valid_intent_suffix(suffix):
+    """intent 计划后缀白名单：""=当前、规范归档 .N、holding。"""
+    if suffix == "":
+        return True
+    if not isinstance(suffix, str) or not suffix.startswith("."):
+        return False
+    body = suffix[1:]
+    if body.isascii() and body.isdigit():
+        return body == str(int(body)) and int(body) >= 1
+    if body.startswith("dropping-"):
+        token = body[9:]
+        return bool(token) and all(
+            c.isascii() and (c.isalnum() or c in "-_") for c in token)
+    return False
+
+
+def _read_rotation_intent(sidecar):
+    """读 rotation intent；无则 None。畸形/读失败 Reject
+    fail-closed（主文件未动）：静默忽略会按当前序号重判淘汰、
+    重开多淘汰一代窗口，宁可拒绝等人工处置。"""
+    intent_path = _sidecar_intent_path(sidecar)
+    if not os.path.lexists(intent_path):
+        return None
+    try:
+        doc = json.loads(intent_path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError,
+            RecursionError) as exc:
+        raise Reject(f"隔离 sidecar {sidecar.name} 轮转 intent "
+                     f"读取失败（{exc}），主文件未动，拒绝运行")
+    moves = doc.get("moves") if isinstance(doc, dict) else None
+    ok = isinstance(doc, dict) \
+        and doc.get("schema") == SCHEMA_QUARANTINE_ROTATION_INTENT \
+        and isinstance(doc.get("rotation_token"), str) \
+        and bool(doc["rotation_token"]) \
+        and isinstance(doc.get("source_file"), str) \
+        and isinstance(doc.get("dropped_cumulative"), int) \
+        and not isinstance(doc.get("dropped_cumulative"), bool) \
+        and doc["dropped_cumulative"] >= 0 \
+        and isinstance(doc.get("dropped_tokens"), list) \
+        and all(isinstance(t, str) and t
+                for t in doc["dropped_tokens"]) \
+        and isinstance(doc.get("keep_archives"), int) \
+        and not isinstance(doc.get("keep_archives"), bool) \
+        and doc["keep_archives"] >= 0 \
+        and isinstance(doc.get("rotate_bytes"), int) \
+        and not isinstance(doc.get("rotate_bytes"), bool) \
+        and isinstance(doc.get("rotated_at"), str) \
+        and isinstance(moves, list) \
+        and all(isinstance(m, list) and len(m) == 2
+                and _valid_intent_suffix(m[0])
+                and _valid_intent_suffix(m[1]) and m[1] != ""
+                and m[0] != m[1] for m in moves) \
+        and len({m[0] for m in moves}) == len(moves) \
+        and len({m[1] for m in moves}) == len(moves)
+    if not ok:
+        raise Reject(f"隔离 sidecar {sidecar.name} 轮转 intent "
+                     "形状畸形，主文件未动，拒绝运行")
+    # 计划合理性（复核 conditional）：形状合法但语义上不可能由
+    # _rotate_sidecar 生成的 intent 同样 fail-closed——如空
+    # moves/缺 current move 时执行会把 marker 直接覆盖当前
+    # sidecar 静默丢条目。合法计划恒含恰一条 current move
+    # （keep>=1 时 ""->.1、keep=0 时 ""->holding）；归档源
+    # 只能 shift 到 .N+1 或淘汰进 holding（keep=0 无 shift，
+    # 全部淘汰）；holding 从不作源（legacy 未计 holding 只
+    # 并入累计不改名）；holding 目标 token 须已登记在
+    # dropped_tokens，否则其条目不会被累计引用而双计/丢失。
+    keep = doc["keep_archives"]
+    dropped_tokens = set(doc["dropped_tokens"])
+    current_moves = [m for m in moves if m[0] == ""]
+    plausible = bool(moves) and len(current_moves) == 1
+    if plausible:
+        current_dst = current_moves[0][1]
+        plausible = current_dst == ".1" if keep >= 1 \
+            else current_dst.startswith(".dropping-")
+    if plausible:
+        for src_suffix, dst_suffix in moves:
+            if src_suffix.startswith(".dropping-"):
+                plausible = False
+                break
+            if dst_suffix.startswith(".dropping-"):
+                if dst_suffix[len(".dropping-"):] not in dropped_tokens:
+                    plausible = False
+                    break
+                continue
+            if src_suffix == "":
+                continue        # current->.1 已在上面核过
+            # 归档源 shift：目标只能 .N+1，且 keep=0 不得 shift。
+            if keep == 0 or dst_suffix != f".{int(src_suffix[1:]) + 1}":
+                plausible = False
+                break
+    if not plausible:
+        raise Reject(f"隔离 sidecar {sidecar.name} 轮转 intent "
+                     "计划不合理（非轮转可生成），主文件未动，拒绝运行")
+    return doc
+
+
+def _write_rotation_intent(sidecar, intent):
+    """intent 临时文件 fsync 后原子落位（任一 rename 前调用；
+    写失败时尚未 rename、主文件未动）。OSError 上抛调用方。"""
+    tmp = sidecar.with_name(
+        f"{sidecar.name}.rotate-intent-tmp-{uuid.uuid4().hex[:16]}")
+    try:
+        with open(tmp, "xb") as fh:
+            fh.write(json.dumps(intent, ensure_ascii=False)
+                     .encode("utf-8") + b"\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, _sidecar_intent_path(sidecar))
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _fsync_dir_best_effort(sidecar.parent)
+
+
+def _clear_rotation_intent(sidecar):
+    # 删不掉不致命：下轮续跑见 marker rotation_token 已落位
+    # 只清 intent 不重放计划。
+    try:
+        os.unlink(_sidecar_intent_path(sidecar))
+    except OSError:
+        pass
+
+
+def _execute_rotation_plan(sidecar, intent, new_lines):
+    """按 intent 计划执行/续跑，marker 落位后清 intent。
+
+    续跑点判定：计划顺序保证任一 move 的目标槽位若初始被占，
+    必被更早的 move（淘汰/shift）腾空，holding 目标为新 token
+    初始必缺；故已完成步的目标恒存在、第一个目标缺失的
+    move 即续跑点（不能逐条按源/目标存在判定：shift 槽位
+    会被后续 move 回填，如 .5 已淘汰进 holding 后 .4->.5
+    使 .5 与 holding 同在）。续跑点起每步要求源在、目标缺，
+    否则 OSError fail-closed（不覆盖、不静默丢）。全部 move
+    后 marker（+新隔离行）临时文件 fsync 原子落位为新当前。
+    OSError 上抛，intent 保留供重试。"""
+    moves = intent["moves"]
+    start = len(moves)
+    for pos, (_src_suffix, dst_suffix) in enumerate(moves):
+        if not os.path.lexists(
+                sidecar.with_name(sidecar.name + dst_suffix)):
+            start = pos
+            break
+    for src_suffix, dst_suffix in moves[start:]:
+        src = sidecar.with_name(sidecar.name + src_suffix)
+        dst = sidecar.with_name(sidecar.name + dst_suffix)
+        if not os.path.lexists(src) or os.path.lexists(dst):
+            raise OSError(
+                f"轮转续跑状态异常：{src.name} 存在="
+                f"{os.path.lexists(src)}、{dst.name} 存在="
+                f"{os.path.lexists(dst)}")
+        _rename_no_overwrite(src, dst)
+    # 落 marker 前断言当前已移走（复核 conditional 兜底）：
+    # 合法计划全部 move 完成后当前恒缺失（current move 必把
+    # 它改名进 .1/holding），已提交 marker 的残留 intent 由
+    # _resume_rotation_intent 先行只清不进 execute。若当前
+    # 仍在（如完整计划的目标槽位被预置假文件、续跑点误判
+    # 全部完成），os.replace 落 marker 会覆盖当前静默丢
+    # 条目——宁可 OSError 上抛、intent 保留、主文件不动。
+    if os.path.lexists(sidecar):
+        raise OSError(
+            f"轮转落 marker 前当前 sidecar 仍存在：{sidecar.name}，"
+            "拒绝覆盖")
+    marker = {
+        "schema": SCHEMA_QUARANTINE_ROTATION,
+        "source_file": intent["source_file"],
+        "dropped_cumulative": intent["dropped_cumulative"],
+        "dropped_tokens": intent["dropped_tokens"],
+        "rotated_at": intent["rotated_at"],
+        "keep_archives": intent["keep_archives"],
+        "rotate_bytes": intent["rotate_bytes"],
+        "rotation_token": intent["rotation_token"],
+    }
+    payload = (json.dumps(marker, ensure_ascii=False)
+               .encode("utf-8") + b"\n" + b"".join(new_lines))
+    tmp = sidecar.with_name(
+        f"{sidecar.name}.rotate-tmp-{uuid.uuid4().hex[:16]}")
+    try:
+        with open(tmp, "xb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, sidecar)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _clear_rotation_intent(sidecar)
+    _fsync_dir_best_effort(sidecar.parent)
+
+
+def _resume_rotation_intent(path, sidecar):
+    """持锁 writer 路径入口续跑未完成轮转（返工条件一）。
+
+    intent 在 = 上一轮轮转未提交（rename/marker 中途失败或
+    崩溃）：按原计划补完剩余步+marker（不带新隔离行，新行
+    由调用方扫描后追加到新当前），不重判淘汰。marker 已
+    落位（rotation_token 对上）只清 intent 不重放。失败
+    Reject、主文件未动、intent 保留，下轮再续。无 intent
+    的未计 holding（旧版残留）不在此处理，仍由下轮轮转
+    并入累计（C2 口径不变）。"""
+    intent = _read_rotation_intent(sidecar)
+    if intent is None:
+        return
+    if os.path.lexists(sidecar):
+        try:
+            data = sidecar.read_bytes()
+        except OSError as exc:
+            raise Reject(f"隔离 sidecar {sidecar.name} 读取失败"
+                         f"（{exc}），主文件未动，拒绝运行")
+        for raw in data.split(b"\n"):
+            if not raw.strip():
+                continue
+            try:
+                doc = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError,
+                    RecursionError):
+                continue
+            if isinstance(doc, dict) \
+                    and doc.get("schema") == SCHEMA_QUARANTINE_ROTATION \
+                    and doc.get("rotation_token") \
+                    == intent["rotation_token"]:
+                _clear_rotation_intent(sidecar)
+                return
+    try:
+        _execute_rotation_plan(sidecar, intent, [])
+    except OSError as exc:
+        raise Reject(f"隔离 sidecar {sidecar.name} 轮转续跑失败"
+                     f"（{exc}），主文件 {path.name} 未动，拒绝运行")
+
+
+def _rotate_sidecar(path, sidecar, state, new_lines, at_iso):
+    """轮转当前 sidecar 并落位新当前（marker 首行 + 新隔离行）。
+
+    调用方持锁且已判定达阈值、且已先续跑清掉旧 intent。
+    先把计划（淘汰/shift 映射、目标累计、holding token）落盘
+    rotation intent 再执行；任一步失败 Reject、主文件未动、
+    intent 保留，重试按计划续跑不多淘汰。成功返回 (轮转后
+    总数, 待删 holding 路径)（总数=轮转前总数 + 新行数，
+    不回退；holding 待调用方重写主文件成功后再删）。"""
+    keep = max(0, int(QUARANTINE_KEEP_ARCHIVES))
+    # 本次淘汰：序号 >= keep 的归档（keep=5 时 .5 起淘汰、.4->.5
+    # 保留；keep=0 时当前与全部归档都淘汰）+ 上轮崩溃留下的未计
+    # holding（已是 holding 名，只并入累计不改名，C2 口径）。
+    dropped = []        # (源后缀, 条目数, 已有token或None)
+    for idx in sorted(state["archives"]):
+        _archive_path, entries = state["archives"][idx]
+        if idx >= keep:
+            dropped.append((f".{idx}", entries, None))
+    for holding in state["holdings"]:
+        if not holding["counted"]:
+            dropped.append((f".dropping-{holding['token']}",
+                            holding["entries"], holding["token"]))
+    if keep == 0:
+        dropped.append(("", state["current_entries"], None))
+    dropped_entries = sum(entries for _src, entries, _tok in dropped)
+    # 已计 holding 的 token 继续写进新 marker（文件还在就不能剪，
+    # 否则条目会被重新计入与累计双计）；文件消失后下轮自然剪除。
+    marker_tokens = [h["token"] for h in state["holdings"] if h["counted"]]
+    holding_paths = [h["path"] for h in state["holdings"] if h["counted"]]
+    moves = []
+    for src_suffix, _entries, token in dropped:
+        if token is None:
+            token = uuid.uuid4().hex[:16]
+            moves.append([src_suffix, f".dropping-{token}"])
+            holding_paths.append(sidecar.with_name(
+                f"{sidecar.name}.dropping-{token}"))
+        else:
+            holding_paths.append(sidecar.with_name(
+                sidecar.name + src_suffix))
+        marker_tokens.append(token)
+    if keep >= 1:
+        # 逆序 shift：目标槽位已被淘汰改名或上一轮 shift 腾空。
+        for idx in sorted((i for i in state["archives"] if i < keep),
+                          reverse=True):
+            moves.append([f".{idx}", f".{idx + 1}"])
+        moves.append(["", ".1"])
+    intent = {
+        "schema": SCHEMA_QUARANTINE_ROTATION_INTENT,
+        "source_file": path.name,
+        "rotation_token": uuid.uuid4().hex[:16],
+        "moves": moves,
+        "dropped_cumulative": state["marker_max"] + dropped_entries,
+        "dropped_tokens": marker_tokens,
+        "rotated_at": at_iso,
+        "keep_archives": keep,
+        "rotate_bytes": int(QUARANTINE_ROTATE_BYTES),
+    }
+    try:
+        _write_rotation_intent(sidecar, intent)
+        _execute_rotation_plan(sidecar, intent, new_lines)
+    except OSError as exc:
+        raise Reject(f"隔离 sidecar {sidecar.name} 轮转失败（{exc}），"
+                     f"主文件 {path.name} 未动，拒绝运行")
+    # holding 不在此删：调用方须等主文件重写成功后再删，否则
+    # 崩溃在重写前重跑时被淘汰坏行的去重键已随 holding 消失、
+    # 会重复追加（审查修复6规格3）。删不掉也不双计（token
+    # 引用排除计数），后续 load 顺手清理已计 holding。
+    return state["total"] + len(new_lines), holding_paths
 
 
 def _isolated_load(path, kind, at=None, semantic_check=False):
@@ -566,42 +1106,68 @@ def _isolated_load(path, kind, at=None, semantic_check=False):
 
     返回 (好行列表, 本轮隔离明细, sidecar 总数)。明细条目：
     {source_file, lineno, sha256(前12), reason, quarantine_file}。
-    semantic_check=True（deliver/pending）时语义完整性坏在隔离
-    任何一行之前整文件 Reject，形状坏行亦不迁移、主文件逐字不动。
+    semantic_check=True（deliver/pending，outbox）时语义完整性坏
+    与形状坏同逐行隔离、好行继续（审查修复5）；重复 id 的全部
+    行隔离（单行自身语义坏时记自身 reason，否则 duplicate_id），
+    不留首条防洗白。semantic_check=False（append/summary/store）
+    不判语义，口径不变。当前 sidecar 非空且达
+    QUARANTINE_ROTATE_BYTES 时先轮转再追加新隔离行（审查修复6，
+    无新坏行/主文件不存在也轮转，但不改主文件、不假报隔离；
+    每轮至多轮转一次，单行超阈值下轮再轮转不死循环）。
     """
     sidecar = quarantine_sidecar_path(path)
-    keys, total, ends_nl = _read_sidecar(sidecar)
-    if not path.exists():
-        return [], [], total
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise Reject(f"{path} 读取失败（{exc}），拒绝运行且不覆盖原文件")
+    # 上轮轮转崩溃留下的临时文件不计数、持锁内尽力清理（内容
+    # 可由主文件坏行+去重键重导，不丢证据）。
+    for tmp in _sidecar_siblings(sidecar)[2]:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    # 上一轮轮转未提交（intent 在）先按计划续跑补完，再扫描
+    # 计算去重/总数/新行（返工条件一）；续跑失败 Reject 且
+    # 主文件未动。严格只读版不走此路径、不动 intent。
+    _resume_rotation_intent(path, sidecar)
+    state = _scan_sidecar(sidecar)
+    keys, total, ends_nl = state["keys"], state["total"], state["ends_nl"]
+    data = b""
+    if path.exists():
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise Reject(f"{path} 读取失败（{exc}），拒绝运行且不覆盖原文件")
     classify = _classify_store_line if kind == "store" \
         else _classify_outbox_line
-    good, bad = [], []          # good: (lineno, obj)；bad: (lineno, raw, reason)
+    good, bad = [], []   # good: (lineno, raw, obj)；bad: (lineno, raw, reason)
     for lineno, raw in enumerate(data.split(b"\n"), 1):
         if not raw.strip():
             continue
         obj, reason = classify(raw)
         if reason is None:
-            good.append((lineno, obj))
+            good.append((lineno, raw, obj))
         else:
             bad.append((lineno, raw, reason))
     if semantic_check:
-        ids = [obj["id"] for _ln, obj in good]
-        if len(ids) != len(set(ids)):
-            raise Reject(f"{path} 条目 id 重复，拒绝投递且不覆盖原文件"
-                         "（语义完整性坏不隔离，须人工处置）")
-        for lineno, obj in good:
-            try:
-                validate_outbox_entry(obj, f"{path} 第 {lineno} 行")
-            except Reject as exc:
-                raise Reject(f"{exc}（语义完整性坏不隔离，须人工处置）")
-    detail = []
+        # 语义坏逐行隔离（审查修复5）：先逐行分类，再处理重复 id。
+        # 重复 id 全隔离不留首条——同 id 内容/投递状态冲突时真伪
+        # 不可判（id 由指纹派生、append 碰撞会改名，存量重复只
+        # 可能来自篡改/损坏/重放），留任一条都可能把 pending
+        # critical 洗成已送达或投递篡改卡；全隔离明标计数人工
+        # 裁决，代价至多同卡重发，不假报送达。
+        id_counts = Counter(obj["id"] for _ln, _raw, obj in good)
+        kept = []
+        for lineno, raw, obj in good:
+            reason = _semantic_reason(obj)
+            if reason is None and id_counts[obj["id"]] > 1:
+                reason = "duplicate_id"
+            if reason is None:
+                kept.append((lineno, raw, obj))
+            else:
+                bad.append((lineno, raw, reason))
+        good = kept
+        bad.sort(key=lambda item: item[0])
+    detail, new_lines = [], []
+    at_iso = iso(at) if at is not None else iso(now_dt())
     if bad:
-        at_iso = iso(at) if at is not None else iso(now_dt())
-        new_lines = []
         for lineno, raw, reason in bad:
             digest = hashlib.sha256(raw).hexdigest()
             detail.append({"source_file": path.name, "lineno": lineno,
@@ -620,32 +1186,50 @@ def _isolated_load(path, kind, at=None, semantic_check=False):
                 "reason": reason,
                 "quarantined_at": at_iso,
             }, ensure_ascii=False).encode("utf-8") + b"\n")
-        if new_lines:
-            payload = (b"" if ends_nl else b"\n") + b"".join(new_lines)
-            try:
-                with open(sidecar, "ab") as fh:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-            except OSError as exc:
-                raise Reject(
-                    f"隔离 sidecar {sidecar.name} 写入失败（{exc}），"
-                    f"主文件 {path.name} 未动，拒绝运行")
-            try:                # 新建 sidecar 的目录项落盘（尽力而为）
-                dir_fd = os.open(str(sidecar.parent), os.O_RDONLY)
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-            except OSError:
-                pass
-            total += len(new_lines)
+    # 轮转在追加新隔离行之前（新行进新当前文件）；无新坏行也
+    # 轮转。当前为空（不存在/0 字节）不轮转：单行超阈值照常
+    # 写入当前，下轮再轮转。轮转/marker 写失败 Reject 且主文件
+    # 未动（_rotate_sidecar 内保证），不走到下面重写主文件。
+    # 已计 holding（上轮崩溃/删失败残留）本轮清理；未计 holding
+    # 留到下轮轮转并入累计再删（每轮失败至多留一个，不无界）。
+    holdings_to_delete = [h["path"] for h in state["holdings"]
+                          if h["counted"]]
+    if state["current_size"] > 0 \
+            and state["current_size"] >= int(QUARANTINE_ROTATE_BYTES):
+        total, rotated_holdings = _rotate_sidecar(
+            path, sidecar, state, new_lines, at_iso)
+        holdings_to_delete += rotated_holdings
+    elif new_lines:
+        payload = (b"" if ends_nl else b"\n") + b"".join(new_lines)
         try:
-            save_records(path, [obj for _ln, obj in good])
+            with open(sidecar, "ab") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise Reject(
+                f"隔离 sidecar {sidecar.name} 写入失败（{exc}），"
+                f"主文件 {path.name} 未动，拒绝运行")
+        _fsync_dir_best_effort(sidecar.parent)
+        total += len(new_lines)
+    if bad:
+        # sidecar（含轮转 marker）已 fsync 落位，才原子重写主文件
+        # 只留好行；无坏行时主文件逐字不动（轮转不假报隔离）。
+        try:
+            save_records(path, [obj for _ln, _raw, obj in good])
         except Reject as exc:
             raise Reject(f"{exc}；坏行已隔离至 {sidecar.name}，"
                          "重跑将去重后重试重写主文件，好行不丢")
-    return [obj for _ln, obj in good], detail, total
+    # 主文件已重写（或无坏行）：holding 证据使命完成，尽力删除；
+    # 删不掉不双计，下轮 load 再清理已计 holding。
+    for holding_path in holdings_to_delete:
+        try:
+            os.unlink(holding_path)
+        except OSError:
+            pass
+    if holdings_to_delete:
+        _fsync_dir_best_effort(sidecar.parent)
+    return [obj for _ln, _raw, obj in good], detail, total
 
 
 def load_records_isolated(path, at=None):
@@ -655,13 +1239,15 @@ def load_records_isolated(path, at=None):
 
 def load_outbox_isolated(path, at=None, semantic_check=False):
     """outbox 隔离版（调用方持锁）：形状坏行隔离；semantic_check
-    时指纹不符/delivered 矛盾/id 重复整文件 Reject 不隔离。"""
+    时指纹不符/delivered 矛盾/缺证据/id 重复同逐行隔离。"""
     return _isolated_load(path, "outbox", at=at,
                           semantic_check=semantic_check)
 
 
 def _quarantined_field(detail):
-    return {"quarantined": detail} if detail else {}
+    # 防洗白（审查修复5）：计数与明细同出，不静默丢弃。
+    return {"quarantined_count": len(detail),
+            "quarantined": detail} if detail else {}
 
 
 
@@ -676,8 +1262,8 @@ def append_outbox(path, entry, at=None):
     id 追加指纹后续段改名，outbox 内 id 保持唯一。
     查存量与追加在同一把锁内，并发同刻 summary 只落一条。
     存量形状坏行先隔离迁移（审查修复4）；语义完整性不在此判
-    （同 id 指纹不同碰撞改名口径不变，deliver/pending 才整表
-    语义校验 Reject）。返回 (appended, id, stored, quarantined)。
+    （同 id 指纹不同碰撞改名口径不变，deliver/pending 才语义
+    隔离，审查修复5）。返回 (appended, id, stored, quarantined)。
     """
     with locked(path):
         return _append_outbox_locked(path, entry, at=at)
@@ -927,7 +1513,7 @@ def cmd_ack(args):
         except Reject as exc:
             if quarantined:
                 raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条"
-                             f"形状坏行至 {quarantine_sidecar_path(store).name}，"
+                             f"坏行至 {quarantine_sidecar_path(store).name}，"
                              "好行保留）")
             raise
         if rec["status"] == "resolved":
@@ -956,7 +1542,7 @@ def cmd_resolve(args):
         except Reject as exc:
             if quarantined:
                 raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条"
-                             f"形状坏行至 {quarantine_sidecar_path(store).name}，"
+                             f"坏行至 {quarantine_sidecar_path(store).name}，"
                              "好行保留）")
             raise
         if rec["status"] == "resolved":
@@ -996,9 +1582,14 @@ def summary_markdown(alarms, at, outbox_path, quarantine_total=0):
         # markdown 指纹不变，不追加第二卡（审查修复4）。
         lines.append(
             f"- 隔离提醒：告警 store/outbox 共有 {quarantine_total} 条"
-            "形状坏行已隔离至 sidecar（*.quarantine.jsonl，原文 "
-            "raw_b64 完整保留），好行照常汇总；语义完整性坏仍整"
-            "文件拒绝、须人工处置。")
+            "坏行（形状/语义）已隔离至 sidecar 当前及轮转归档"
+            "（*.quarantine.jsonl*，总数含当前、归档与已淘汰累计；"
+            f"保留最近 {max(0, int(QUARANTINE_KEEP_ARCHIVES))} 份归档，"
+            "原文 raw_b64 在保留窗口（当前+归档）内完整保留、"
+            "reason 分类码；超出窗口的淘汰条目仅计入 rotation "
+            "marker 累计、原文不再保留），好行照常汇总；"
+            "被隔离条目未投递、未标 delivered、隔离不算送达，"
+            "须人工处置。")
     lines.append("")
     if not undisposed:
         lines += ["## 未处置告警", "", "无。探针本轮无未处置告警。", ""]
@@ -1052,7 +1643,7 @@ def cmd_summary(args):
     store = resolve_store(args.store, "alarms.jsonl")
     outbox = resolve_store(args.outbox, "alarm-outbox.jsonl")
     # 持 store 锁再持 outbox 锁（全仓唯一锁序 store->outbox，无反序）：
-    # 先隔离两文件形状坏行、按 sidecar 总数生成 markdown、再追加，
+    # 先隔离两文件形状坏行（语义坏在 deliver/pending 隔离）、
     # 全程无并发 writer 插入坏行，同刻重试 markdown 指纹不变幂等。
     with locked(store):
         records, q_store, store_q_total = load_records_isolated(
@@ -1088,6 +1679,12 @@ def cmd_summary(args):
             appended, outbox_id, stored, q_append = \
                 _append_outbox_locked(outbox, entry, at=at)
     quarantined = q_store + q_outbox + q_append
+    # duplicate 回读先过语义复核（审查修复5返工条件2）：存量条目
+    # delivered/status 矛盾、指纹不符、缺证据等语义坏时不报
+    # delivered=true 洗白，delivered=false 并带分类码明标；
+    # 语义好（已真送达/未投递）口径不变。隔离迁移仍在
+    # deliver/pending 把关，本处只明标不迁移。
+    stored_reason = _semantic_reason(stored) if not appended else None
     if args.json:
         # duplicate 时回读存量条目的真实投递状态（可能已被 deliver 送达），
         # 不拿新组装条目的 not_delivered 覆盖事实
@@ -1097,7 +1694,10 @@ def cmd_summary(args):
                 "direct_to_user": entry["direct_to_user"],
                 "delivery_status": stored.get("delivery_status",
                                               "not_delivered"),
-                "delivered": bool(stored.get("delivered")),
+                "delivered": bool(stored.get("delivered"))
+                and stored_reason is None,
+                **({"stored_semantic_reason": stored_reason}
+                   if stored_reason else {}),
                 "outbox": str(outbox), "outbox_id": outbox_id,
                 "summary_fingerprint": fp,
                 "duplicate": not appended, "outbox_appended": appended,
@@ -1108,6 +1708,9 @@ def cmd_summary(args):
     if not appended:
         markdown += (f"\n> duplicate：同刻同汇总已在 outbox"
                      f"（{outbox_id}），未重复追加。\n")
+        if stored_reason:
+            markdown += (f"> 存量条目语义坏（{stored_reason}），"
+                         "不算已送达，待 deliver/pending 隔离明标。\n")
     return {"_raw_markdown": markdown}
 
 
@@ -1173,9 +1776,9 @@ def cmd_deliver(args):
         return _cmd_deliver(args, quarantined)
     except Reject as exc:
         if quarantined:
-            raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条形状"
+            raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条"
                          f"坏行至 {quarantined[0]['quarantine_file']}，"
-                         "好行保留未丢）")
+                         "被隔离行未标 delivered，好行保留未丢）")
         raise
 
 
@@ -1208,8 +1811,8 @@ def _cmd_deliver(args, quarantined):
     publish_web = Path(args.publish_web).expanduser().resolve() \
         if args.publish_web else DEFAULT_PUBLISH_WEB
     with locked(outbox):
-        # 形状坏行隔离；语义完整性坏（指纹不符/矛盾/id 重复）在
-        # 隔离前整文件 Reject、不隔离不覆盖（审查修复4残余明标）。
+        # 形状坏+语义坏（指纹不符/矛盾/缺证据/id 重复）逐行隔离，
+        # 好行继续投递（审查修复5）；被隔离行不标 delivered。
         entries, detail, _qt = load_outbox_isolated(
             outbox, at=at, semantic_check=True)
         quarantined.extend(detail)
@@ -1225,7 +1828,11 @@ def _cmd_deliver(args, quarantined):
                     "outbox": str(outbox),
                     **_quarantined_field(quarantined),
                     "note": "无未投递汇总卡，已投递条目不重复发布，"
-                            "同源文件未动；" + SUPPLY_NOTE}
+                            "同源文件未动"
+                            + (f"；本轮隔离 {len(quarantined)} 条坏行"
+                               "未投递、未标 delivered，须人工处置"
+                               if quarantined else "")
+                            + "；" + SUPPLY_NOTE}
         if not publish_web.is_file():
             raise Reject(f"publish_web 不在：{publish_web}，"
                          "未投递条目保持 not_delivered")
@@ -1271,10 +1878,16 @@ def _cmd_deliver(args, quarantined):
                 "outbox_ids": [e["id"] for e in pending],
                 "note": "本文件经 publish_web 唯一写者同源发布；"
                         "送达以 outbox 条目 delivered=true 与 "
-                        "delivery_evidence_hash 回写为准；"
-                        + SUPPLY_NOTE,
+                        "delivery_evidence_hash 回写为准"
+                        + (f"；本轮隔离 {len(quarantined)} 条坏行"
+                           "（见 quarantined 明细）未投递、未标 "
+                           "delivered，隔离不算送达"
+                           if quarantined else "")
+                        + "；" + SUPPLY_NOTE,
             },
             "count": len(cards),
+            "quarantined_count": len(quarantined),
+            "quarantined": quarantined,
             "latest": cards[-1],
             "entries": cards,
             "markdown": cards[-1]["markdown"],

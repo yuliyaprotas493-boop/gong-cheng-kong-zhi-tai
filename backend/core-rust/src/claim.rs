@@ -253,6 +253,8 @@ impl ClaimState {
         now_us: i64,
         lease_seconds: u64,
     ) -> Result<ClaimReceipt, ClaimError> {
+        // 先校验租约再乘微秒: 外部超大 leaseSeconds 不许在校验前溢出。
+        check_lease(lease_seconds)?;
         self.claim_inner(
             holder,
             token,
@@ -298,11 +300,16 @@ impl ClaimState {
                 expires_at: self.expires_at.unwrap_or(now),
             });
         }
+        // 外部 now 可至 i64::MAX: 到期时刻溢出即拒绝 (fail-closed, 状态不变),
+        // 不许 release 静默回绕成过去时刻造出已过期租约。
+        let expires_at = now
+            .checked_add(duration_units)
+            .ok_or(ClaimError::TimeOverflow)?;
         let reclaimed = self.claim_expired(now);
         if reclaimed {
             let old_holder = self.holder.clone().unwrap_or_default();
             let old_exp = self.expires_at;
-            self.reclaims += 1;
+            self.reclaims = self.reclaims.saturating_add(1);
             self.push_trace(
                 now,
                 "领取过期回收",
@@ -313,7 +320,7 @@ impl ClaimState {
         self.token_hash = Some(sha256_hex(token.as_bytes()));
         self.claimed_at = Some(now);
         self.heartbeat_at = Some(now);
-        self.expires_at = Some(now + duration_units);
+        self.expires_at = Some(expires_at);
         self.lease_seconds = lease_seconds;
         self.push_trace(
             now,
@@ -326,7 +333,7 @@ impl ClaimState {
         Ok(ClaimReceipt {
             holder: holder.to_string(),
             claimed_at: now,
-            expires_at: now + duration_units,
+            expires_at,
             lease_seconds,
             reclaimed_expired: reclaimed,
             reclaims: self.reclaims,
@@ -347,11 +354,14 @@ impl ClaimState {
         }
         let lease = lease_seconds.unwrap_or(self.lease_seconds);
         check_lease(lease)?;
+        let expires_at = now
+            .checked_add(lease as i64)
+            .ok_or(ClaimError::TimeOverflow)?;
         self.heartbeat_at = Some(now);
-        self.expires_at = Some(now + lease as i64);
+        self.expires_at = Some(expires_at);
         self.lease_seconds = lease;
-        self.push_trace(now, "heartbeat 续租", format!("租约至 {}", now + lease as i64));
-        Ok(now + lease as i64)
+        self.push_trace(now, "heartbeat 续租", format!("租约至 {}", expires_at));
+        Ok(expires_at)
     }
 
     /// 释放领取: 凭 token(过期亦可释放, 与 execution_loop 同口径)。
@@ -573,6 +583,7 @@ pub enum ClaimError {
     EmptyHolder,
     EmptyToken,
     LeaseOutOfRange(u64),
+    TimeOverflow,
     Paused,
     UnknownNoRedispatch,
     NotPendingDispatch(Status),
@@ -596,6 +607,9 @@ impl std::fmt::Display for ClaimError {
             ClaimError::EmptyToken => write!(f, "claim 须给 token 凭据, 账本不变"),
             ClaimError::LeaseOutOfRange(n) => {
                 write!(f, "租约 {n} 秒非法: 须 60-3600, 账本不变")
+            }
+            ClaimError::TimeOverflow => {
+                write!(f, "时刻溢出: now+租约超出可表示范围, 拒绝, 账本不变")
             }
             ClaimError::Paused => write!(f, "暂停项目不领取: 属暂停项目, 拒绝 claim, 账本不变"),
             ClaimError::UnknownNoRedispatch => {
@@ -1152,6 +1166,20 @@ mod tests {
         ).unwrap();
         assert!(r.reclaimed_expired);
         assert_eq!(r.expires_at, now_us + 600_000_000);
+    }
+
+    #[test]
+    fn claim_time_overflow_rejected_not_wrapped() {
+        // 外审修复8: 外部 now=i64::MAX / 超大 lease 不许溢出 panic 或回绕
+        let fields = vec![("标题".into(), "工程控制台".into())];
+        assert!(matches!(
+            claim_check_precise_us("待派", false, fields.clone(), "路B", i64::MAX, 60, None),
+            Err(ClaimCheckError::Rejected(ClaimError::TimeOverflow))
+        ));
+        assert!(matches!(
+            claim_check_precise_us("待派", false, fields, "路B", 1_000, u64::MAX, None),
+            Err(ClaimCheckError::Rejected(ClaimError::LeaseOutOfRange(_)))
+        ));
     }
 
     #[test]

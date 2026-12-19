@@ -109,9 +109,13 @@
      逐席读席位绑定真相源 backend/data/seat-bindings.json（--seat-bindings
      或环境变量 CONSOLE_SEAT_BINDINGS 可覆，便于自测注入夹具；真相源只读，
      本闸门不写），先复算指纹（seat_bindings.bindings_fingerprint 共用
-     实现，缺失/不符疑手改即拦），再核每席 verificationStatus=已核实
-     （且 bindingVerified=true、verifiedAt 非空，三者不一致按未核实）
-     且 onboarded=true。未核实/未上岗/真相源缺席/真相源读不到或损坏
+     实现，缺失/不符疑手改即拦），时效与 execution_loop 预检同口径：
+     generatedAt 缺失/不可解析/在未来（容差 300 秒，同 execution_loop
+     age<-300）/年龄 >26 小时（QUOTA_MAX_AGE_SEC 同值）fail-closed
+     拦截点名年龄，降级不覆盖，须程序重生成。再核每席
+     verificationStatus=已核实（且 bindingVerified=true、verifiedAt
+     非空可解析且不晚于当前时刻、容差 300 秒，三者不一致按未核实）
+     且 onboarded=true。未核实/未上岗/真相源缺席/真相源读不到或损坏/过期
      一律 fail-closed 拦截并点名席位与状态，不静默放行。双席泛称
      （工部/兵部/中书）靠固定注入节内的注入块 slug 定席（一块只满足
      一名声明，与检查 9 同口径二分匹配）；泛称无注入块定席、或注入
@@ -126,8 +130,21 @@
      证据具路径形态，合规明标 warn 放行。并非未上岗试用/已上岗
      试用/特殊情况需要用人等白名单外冒充、空话、标题冒充一律拦截。
      降级只覆盖真相源中已知席位的未核实/未上岗；真相源缺席/读不到/
-     损坏/指纹不符不降级，修真相源（seat_bindings.py generate 程序
-     重生成）后再派。统筹席不在本项范围（只核施工+审查声明）。
+     损坏/指纹不符/过期不降级，修真相源（seat_bindings.py generate
+     程序重生成）后再派。残余明标：降级证据只验路径形态不验存在/真伪
+     （归独审）；实际执行席与声明/注入定席一致性本闸门不判（归登记
+     心跳与独审）；统筹席不在本项范围（只核施工+审查声明）。
+ 12. 罗盘指纹（2026-12-20 指南落地13，指南v3 §4.1）——派活前读承诺
+     账本 top-level compass_baseline 基准（--ledger 或环境变量
+     CONSOLE_LEDGER 可覆，默认 backend/data/commitments.json）并复算
+     当前罗盘五件（AGENTS.md/SOUL.md/IDENTITY.md/USER.md/MEMORY.md，
+     --compass-dir 或环境变量 CONSOLE_COMPASS_DIR 可覆，默认 ~），
+     逐文件比对（compass_fingerprint.check_compass 共用实现，账本
+     指纹含基准，手改/删基准检出）。基准由 Muse 登记、尚书入账本，
+     更新须 Muse 确认；比对由本闸执行，任务书自报指纹不计数。
+     缺基准/账本读不到或损坏/罗盘缺文件/指纹不符一律 fail-closed
+     拦截点名（不符只列文件名不回显内容），无降级出口——罗盘不符
+     不许降级放行，当场上报 Muse 核对。SOUL 曾被外部改动，硬闸。
 
 违规自动记账（2026-12-18）：任一拦截发生时，默认往回执目录
 （$CONSOLE_DATA_DIR/receipts，默认 backend/data/receipts）落一份
@@ -138,6 +155,7 @@ gate_violation 回执 JSON，由 backend/collector/score_ledger.py 自动记分
 退出码：0 放行 / 1 拦截 / 2 用法或解析错误。
 用法：scripts/gate-dispatch.py <任务书.md> [--max-age-days N] [--today YYYY-MM-DD]
       [--roster 名册.json] [--seats-dir DIR] [--seat-bindings 真相源.json]
+      [--ledger 账本.json] [--compass-dir DIR]
       [--record-dir DIR] [--no-record] [--selftest]
 """
 import argparse
@@ -148,7 +166,7 @@ import re
 import sys
 import tempfile
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -158,6 +176,7 @@ from seat_payload import (  # noqa: E402  载荷口径唯一实现，与注入�
     parse_date_strict, today_local)
 from seat_payload import SECTION_TITLE as INJECT_SECTION  # noqa: E402
 from seat_bindings import bindings_fingerprint  # noqa: E402  真相源指纹唯一实现
+from compass_fingerprint import check_compass  # noqa: E402  罗盘比对唯一实现
 
 FOUR = ["目标", "原文输入", "边界禁区", "验收回执"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>|<!--[\s\S]*?-->")
@@ -1122,10 +1141,34 @@ def _sv_degraded_slugs(text):
     return out
 
 
-def _sv_load_truth(bindings_path):
+# 时效口径与 execution_loop 预检对齐（指南落地10刑部审条件1）：
+# QUOTA_MAX_AGE_SEC 同值 26 小时；未来容差 300 秒同其 age < -300。
+_SV_MAX_AGE_SEC = 26 * 3600
+_SV_FUTURE_TOLERANCE_SEC = 300
+
+
+def _sv_parse_time(value):
+    """ISO 时刻/日期 -> aware datetime；解析不了返回 None。
+    与 execution_loop.parse_time 同口径：无时区按 +08、纯日期按
+    当日 00:00+08、Z 按 UTC。非字符串一律 None（不 str() 冒充）。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    tz8 = timezone(timedelta(hours=8))
+    try:
+        if len(text) == 10:
+            return datetime.fromisoformat(text).replace(tzinfo=tz8)
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=tz8)
+    except ValueError:
+        return None
+
+
+def _sv_load_truth(bindings_path, now=None):
     """读真相源（只读）。返回 ({slug: seat}, 错误文案或 None)。
-    缺失/损坏/schema 不对/seats 形状坏/重复 slug/指纹缺失或不符
-    一律 fail-closed 点名，不降级、不静默当空。"""
+    缺失/损坏/schema 不对/seats 形状坏/重复 slug/指纹缺失或不符/
+    generatedAt 缺失或不可解析或在未来或年龄 >26 小时，一律
+    fail-closed 点名，不降级、不静默当空。"""
     p = Path(bindings_path).expanduser()
     if not p.is_file():
         return None, (f"席位绑定真相源读不到：{p} 不存在——检查 11 "
@@ -1147,6 +1190,28 @@ def _sv_load_truth(bindings_path):
         return None, (f"席位绑定真相源指纹缺失/不符：{p} 疑手改——"
                       "fail-closed 拦截，程序重生成真相源再派活"
                       "（降级不覆盖指纹不符）")
+    now = now or datetime.now(timezone.utc)
+    generated = _sv_parse_time(doc.get("generatedAt"))
+    if generated is None:
+        return None, (f"席位绑定真相源 generatedAt 缺失/不可解析：{p} "
+                      f"generatedAt={doc.get('generatedAt')!r}，绑定年龄"
+                      "不可判定——fail-closed 拦截，程序重生成真相源"
+                      "再派活（降级不覆盖时效问题）")
+    age = (now - generated).total_seconds()
+    if age < -_SV_FUTURE_TOLERANCE_SEC:
+        return None, (f"席位绑定真相源 generatedAt 在未来：{p} "
+                      f"generatedAt={doc.get('generatedAt')!r}，超前当前"
+                      f" {-age / 3600:.1f} 小时（容差 "
+                      f"{_SV_FUTURE_TOLERANCE_SEC} 秒）——fail-closed "
+                      "拦截，程序重生成真相源再派活"
+                      "（降级不覆盖时效问题）")
+    if age > _SV_MAX_AGE_SEC:
+        return None, (f"席位绑定真相源已过期：{p} generatedAt="
+                      f"{doc.get('generatedAt')!r}，年龄 {age / 3600:.1f} "
+                      f"小时（>{_SV_MAX_AGE_SEC // 3600} 小时，时效口径"
+                      "与 execution_loop 预检一致），旧绑定不装现状——"
+                      "fail-closed 拦截，程序重生成真相源再派活"
+                      "（降级不覆盖过期）")
     by_slug = {}
     for s in doc["seats"]:
         if not isinstance(s, dict) or not s.get("slug"):
@@ -1160,7 +1225,7 @@ def _sv_load_truth(bindings_path):
 
 
 def check_seat_verification(full_text, text, roster, bindings_path,
-                            errors, warns):
+                            errors, warns, now=None):
     """检查 11：施工+审查声明逐席核真相源已核实且已上岗。
 
     泛称靠固定注入节注入块 slug 定席（二分匹配与检查 9 同口径）；
@@ -1174,7 +1239,8 @@ def check_seat_verification(full_text, text, roster, bindings_path,
                 declared.append(name)
     if not declared:
         return  # 施工名单为空已由检查 4 拦截，本项无席可核
-    by_slug, err = _sv_load_truth(bindings_path)
+    now = now or datetime.now(timezone.utc)
+    by_slug, err = _sv_load_truth(bindings_path, now=now)
     if err:
         errors.append(err)
         return
@@ -1247,9 +1313,12 @@ def check_seat_verification(full_text, text, roster, bindings_path,
                     "无此席记录，fail-closed 拦截（降级不覆盖缺席）——"
                     "程序重生成真相源核对席位再派活")
                 continue
+            verified_at = _sv_parse_time(seat.get("verifiedAt"))
             verified = seat.get("verificationStatus") == "已核实" \
                 and seat.get("bindingVerified") is True \
-                and bool(str(seat.get("verifiedAt") or "").strip())
+                and verified_at is not None \
+                and (verified_at - now).total_seconds() \
+                <= _SV_FUTURE_TOLERANCE_SEC
             onboarded = seat.get("onboarded") is True
             if verified and onboarded:
                 if slug not in ok_seats:
@@ -1282,8 +1351,24 @@ def check_seat_verification(full_text, text, roster, bindings_path,
                      "不冒充已上岗。")
 
 
+def check_compass_fingerprint(ledger_path, compass_dir, errors, warns):
+    """检查 12：罗盘指纹对账本基准（指南落地13）。
+
+    派发闸复算比对，任务书自报指纹不计数；缺基准/读不到/不符
+    fail-closed 拦截点名，无降级出口（罗盘不符不许降级放行）。
+    """
+    ok, probs, baseline = check_compass(ledger_path, compass_dir)
+    if ok:
+        warns.append(
+            f"罗盘指纹已核：基准版本 {baseline.get('version')} 与账本"
+            "基准一致（派发闸复算逐文件比对，非任务书自报）。")
+    else:
+        errors.extend(f"罗盘指纹闸（检查12）：{p}" for p in probs)
+
+
 def run_check(path: Path, max_age, today, agents=None, record_dir=None,
-              seats_dir=None, seat_bindings_path=None):
+              seats_dir=None, seat_bindings_path=None,
+              ledger_path=None, compass_dir=None):
     errors, warns = [], []
     full_text = path.read_text(encoding="utf-8")
     text = strip_injection_section(full_text)
@@ -1413,6 +1498,14 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
             str(BACKEND / "data" / "seat-bindings.json")),
         errors, warns)
 
+    # 12. 罗盘指纹（2026-12-20 指南落地13）：对账本基准复算比对
+    check_compass_fingerprint(
+        ledger_path or os.environ.get(
+            "CONSOLE_LEDGER", str(BACKEND / "data" / "commitments.json")),
+        compass_dir or os.environ.get(
+            "CONSOLE_COMPASS_DIR", str(Path.home())),
+        errors, warns)
+
     print(f"任务书 {path.name}（级别 {level}，施工路 {len(routes)} 路）")
     for e in errors:
         print(f"  ✗ {e}")
@@ -1423,9 +1516,9 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
     elif any("名册未接通" in w for w in warns):
         # 未接通项不算通过，结论行不得写达标（刑部条件6）
         conclusion = ("放行（外部名册未接通项除外）：四要素/额度已核/审查独立/"
-                      "分路/常驻指令注入/席位核验已核；外部Agent登记核验未接通，不算通过")
+                      "分路/常驻指令注入/席位核验/罗盘指纹已核；外部Agent登记核验未接通，不算通过")
     else:
-        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/MiniMax+DeepSeek大量真派/常驻指令注入/席位核验达标，放行"
+        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/MiniMax+DeepSeek大量真派/常驻指令注入/席位核验/罗盘指纹达标，放行"
     print("结论：", conclusion)
     if errors and record_dir:
         p = record_violation(path, level, roster, errors, record_dir)
@@ -1919,7 +2012,8 @@ for _real in ("不是没额度，是429", "真测不可用（连接超时，无4
 
 
 def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
-              seats_dir=None, seat_bindings_path=None):
+              seats_dir=None, seat_bindings_path=None,
+              ledger_path=None, compass_dir=None):
     import contextlib
     import io
     if isinstance(today, str):
@@ -1931,7 +2025,8 @@ def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
         with contextlib.redirect_stdout(buf):
             rc = run_check(p, 1, today, agents=agents, record_dir=record_dir,
                            seats_dir=seats_dir,
-                           seat_bindings_path=seat_bindings_path)
+                           seat_bindings_path=seat_bindings_path,
+                           ledger_path=ledger_path, compass_dir=compass_dir)
         return rc, buf.getvalue()
 
 
@@ -1986,11 +2081,14 @@ def _selftest():
     # 检查 11 自测真相源夹具：14 席全已核实已上岗（指纹按生成端口径焊），
     # 经环境变量注入全部既有用例；检查 11 正反例另传变体路径覆盖。
     def write_truth(name, mutate=None, resign=True):
+        # generatedAt/verifiedAt 相对当前时刻生成：时效判定（26 小时）
+        # 下固定日期夹具次日即过期误拦，自测须与真真相源隔离且不随
+        # 日期腐烂。
         doc = {"schema": "seat-bindings/v1",
-               "generatedAt": "2026-12-19T00:00:00+08:00",
+               "generatedAt": datetime.now(timezone.utc).isoformat(),
                "seats": [{"slug": s, "verificationStatus": "已核实",
                           "bindingVerified": True,
-                          "verifiedAt": "2026-12-19",
+                          "verifiedAt": today_local().isoformat(),
                           "onboarded": True, "status": "已上岗"}
                          for s in ALL_SLUGS]}
         if mutate:
@@ -2011,6 +2109,22 @@ def _selftest():
     truth_good = write_truth("seat-bindings-good.json")
     _old_bindings_env = os.environ.get("CONSOLE_SEAT_BINDINGS")
     os.environ["CONSOLE_SEAT_BINDINGS"] = str(truth_good)
+    # 检查 12 自测夹具：临时罗盘五件+临时账本登记基准，环境变量注入
+    # 全部既有用例隔离真账本/真罗盘；检查 12 正反例另传变体覆盖。
+    from compass_fingerprint import COMPASS_FILES, register_baseline
+    compass_dir = td / "compass"
+    compass_dir.mkdir()
+    for _name in COMPASS_FILES:
+        (compass_dir / _name).write_text(
+            f"# {_name}\n自测罗盘内容-{_name}\n", encoding="utf-8")
+    compass_ledger = td / "compass-ledger.json"
+    compass_baseline = register_baseline(
+        compass_ledger, compass_dir, version="selftest",
+        rulings=["每项必审"], registrar="尚书", confirmed_by="Muse")
+    _old_ledger_env = os.environ.get("CONSOLE_LEDGER")
+    _old_compass_env = os.environ.get("CONSOLE_COMPASS_DIR")
+    os.environ["CONSOLE_LEDGER"] = str(compass_ledger)
+    os.environ["CONSOLE_COMPASS_DIR"] = str(compass_dir)
     for name, tpl, want, subs in CASES:
         d = (today - (__import__("datetime").timedelta(days=5)
                       if "过期" in name else __import__("datetime").timedelta(0))).isoformat()
@@ -2288,10 +2402,109 @@ def _selftest():
     case11("席位核验降级setext标题冒充拦截(第11项)",
            GOOD + "\n- 席位降级: hubu 未上岗试用，证据: out/x.md\n---\n"
            + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    # ---- 刑部审条件1：时效与 verifiedAt 严格口径（与 execution_loop
+    # 预检对齐：generatedAt 缺失/不可解析/未来/>26h fail-closed 且
+    # 降级不覆盖；verifiedAt 须可解析且不晚于当前，容差 300 秒）----
+    def gen_mut(value):
+        def f(doc):
+            if value is None:
+                doc.pop("generatedAt", None)
+            else:
+                doc["generatedAt"] = value
+        return f
+    _now_utc = datetime.now(timezone.utc)
+    case11("席位核验真相源过期拦截(条件1/探针③)",
+           GOOD + inject_section,
+           write_truth("truth-stale-2020.json",
+                       gen_mut("2020-01-01T00:00:00+08:00")),
+           1, ["真相源已过期", "26 小时", "降级不覆盖过期"])
+    case11("席位核验真相源过期降级不覆盖拦截(条件1)",
+           GOOD + degrade + inject_section,
+           write_truth("truth-stale-degrade.json",
+                       gen_mut((_now_utc - timedelta(hours=27)).isoformat())),
+           1, ["真相源已过期", "降级不覆盖过期"])
+    case11("席位核验generatedAt缺失拦截(条件1)",
+           GOOD + inject_section,
+           write_truth("truth-no-generated.json", gen_mut(None)),
+           1, ["generatedAt 缺失/不可解析", "fail-closed"])
+    case11("席位核验generatedAt不可解析拦截(条件1)",
+           GOOD + inject_section,
+           write_truth("truth-garbage-generated.json", gen_mut("garbage")),
+           1, ["generatedAt 缺失/不可解析", "garbage"])
+    case11("席位核验generatedAt未来拦截(条件1)",
+           GOOD + inject_section,
+           write_truth("truth-future-generated.json",
+                       gen_mut("2999-01-01T00:00:00+08:00")),
+           1, ["generatedAt 在未来", "fail-closed"])
+    case11("席位核验26小时内真相源不误伤放行(条件1)",
+           GOOD + inject_section,
+           write_truth("truth-fresh-25h.json",
+                       gen_mut((_now_utc - timedelta(hours=25)).isoformat())),
+           0, ["放行", "席位核验已核 6 席"])
+    case11("席位核验verifiedAt垃圾拦截(条件1/探针①)",
+           GOOD + inject_section,
+           write_truth("truth-verified-garbage.json",
+                       seat_mut("hubu", verifiedAt="garbage")),
+           1, ["hubu", "未核实/未上岗", "verifiedAt='garbage'"])
+    case11("席位核验verifiedAt未来拦截(条件1/探针②)",
+           GOOD + inject_section,
+           write_truth("truth-verified-future.json",
+                       seat_mut("hubu",
+                                verifiedAt="2999-01-01T00:00:00+08:00")),
+           1, ["hubu", "未核实/未上岗", "2999"])
+    # ---- 检查 12 正反例（2026-12-20 指南落地13）----
+    def case12(name, tpl, want, subs, ledger=None, compass=None):
+        nonlocal ok
+        rc, out = _run_text(tpl, today.isoformat(), agents=agents,
+                            seats_dir=seats, ledger_path=ledger,
+                            compass_dir=compass)
+        good = rc == want and all(x in out for x in subs)
+        print(f"[自测] {name}: 期望 {want} 实得 {rc} → {'PASS' if good else 'FAIL'}")
+        if not good:
+            print(out)
+        ok = ok and good
+
+    case12("罗盘指纹一致放行(第12项)", GOOD + inject_section, 0,
+           ["放行", "罗盘指纹已核"])
+    compass_changed = td / "compass-changed"
+    shutil.copytree(compass_dir, compass_changed)
+    _soul = compass_changed / "SOUL.md"
+    _soul.write_text(_soul.read_text(encoding="utf-8") + "外部改动\n",
+                     encoding="utf-8")
+    case12("罗盘改文件拦截点名(第12项)", GOOD + inject_section, 1,
+           ["罗盘指纹闸（检查12）", "SOUL.md", "指纹不符不领取"],
+           compass=compass_changed)
+    case12("罗盘降级行不放行拦截(第12项)",
+           GOOD + "\n- 罗盘降级: 罗盘不符试用，证据: out/compass.md\n"
+           + inject_section, 1, ["SOUL.md", "无降级放行"],
+           compass=compass_changed)
+    _self_report = (f"\n- 罗盘指纹: {compass_baseline['fingerprint']} "
+                    "自报与基准一致\n")
+    case12("任务书自报指纹冒充拦截(第12项)",
+           GOOD + _self_report + inject_section, 1,
+           ["SOUL.md", "指纹不符不领取"], compass=compass_changed)
+    from execution_loop import empty_ledger as _empty_ledger
+    no_baseline = td / "ledger-no-baseline.json"
+    no_baseline.write_text(json.dumps(_empty_ledger(), ensure_ascii=False),
+                           encoding="utf-8")
+    case12("账本缺罗盘基准拦截(第12项)", GOOD + inject_section, 1,
+           ["未登记罗盘基准", "fail-closed"], ledger=no_baseline)
+    case12("自报指纹不抵缺基准拦截(第12项)",
+           GOOD + _self_report + inject_section, 1,
+           ["未登记罗盘基准"], ledger=no_baseline)
+    case12("账本读不到罗盘拦截(第12项)", GOOD + inject_section, 1,
+           ["承诺账本读不到", "fail-closed"],
+           ledger=td / "ledger-missing.json")
     if _old_bindings_env is None:
         os.environ.pop("CONSOLE_SEAT_BINDINGS", None)
     else:
         os.environ["CONSOLE_SEAT_BINDINGS"] = _old_bindings_env
+    for _k, _v in (("CONSOLE_LEDGER", _old_ledger_env),
+                   ("CONSOLE_COMPASS_DIR", _old_compass_env)):
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
 
@@ -2310,6 +2523,12 @@ def main(argv=None):
     ap.add_argument("--seat-bindings", default=os.environ.get(
         "CONSOLE_SEAT_BINDINGS", str(BACKEND / "data" / "seat-bindings.json")),
         help="席位绑定真相源（检查11只读；缺省 backend/data/seat-bindings.json）")
+    ap.add_argument("--ledger", default=os.environ.get(
+        "CONSOLE_LEDGER", str(BACKEND / "data" / "commitments.json")),
+        help="承诺账本（检查12只读罗盘基准；缺省 backend/data/commitments.json）")
+    ap.add_argument("--compass-dir", default=os.environ.get(
+        "CONSOLE_COMPASS_DIR", str(Path.home())),
+        help="罗盘目录（检查12复算五件；缺省 ~）")
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
@@ -2333,7 +2552,9 @@ def main(argv=None):
     return run_check(p, args.max_age_days, today, agents=agents,
                      record_dir=None if args.no_record else args.record_dir,
                      seats_dir=Path(args.seats_dir).expanduser(),
-                     seat_bindings_path=args.seat_bindings)
+                     seat_bindings_path=args.seat_bindings,
+                     ledger_path=args.ledger,
+                     compass_dir=Path(args.compass_dir).expanduser())
 
 
 if __name__ == "__main__":

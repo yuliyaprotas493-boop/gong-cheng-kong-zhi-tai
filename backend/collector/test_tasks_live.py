@@ -31,6 +31,8 @@ def fingerprint(book):
                "commitments": book.get("commitments", [])}
     if "batches" in book:  # 指南落地4 同口径
         payload["batches"] = book.get("batches")
+    if "compass_baseline" in book:  # 指南落地13 同口径
+        payload["compass_baseline"] = book.get("compass_baseline")
     return hashlib.sha256(json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode()).hexdigest()

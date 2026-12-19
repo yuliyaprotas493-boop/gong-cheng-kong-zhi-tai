@@ -42,6 +42,19 @@
 .gitignore `backend/data/*` 不入仓、不推云端（与 seat-bindings
 同口径）；入仓的是本生成器，拉取者在本地跑 generate 恢复名册。
 
+自动重生成（指南落地12，2026-12-19；刑部审 conditional 必改
+返工同日）：regenerate() 为唯一入口，seat_bindings.py generate
+成功后与 bot_quota 保鲜链（真相源重生成及新鲜轮）共用；每次
+全量 build_roster 对账（58 条成本可忽略），skipped 须「现有
+内容复算指纹 == 名册自带 fingerprint 字段 == 新构建指纹」三者
+相等，不信任自带字段：手改内容、org/gate 单独变更、伪造重算
+指纹回填均 regenerated 原子写修复。返回 status=regenerated/
+skipped/failed + ok，失败 fail-closed 明标、旧名册不被半成品
+覆盖（先全量构建校验再原子写）；flock 单写者防两触发源并发
+写，模块级标志防递归（名册重生成不反触发真相源）。开关
+AGENT_ROSTER_AUTO_REGEN 默认开，=0 关自动并明标 ok=false
+降级（手动 generate 不受开关影响）。
+
 用法：
   python3 scripts/agent_roster.py generate   # 生成（默认）
   python3 scripts/agent_roster.py --check    # 对账校验，不写文件
@@ -50,6 +63,7 @@
 """
 import argparse
 import ast
+import fcntl
 import hashlib
 import json
 import os
@@ -336,10 +350,102 @@ def check_roster(doc, bindings, org, name_map):
 def atomic_write(path, doc):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n",
-                   encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+AUTO_ENV = "AGENT_ROSTER_AUTO_REGEN"  # 默认开；=0 关自动并明标降级
+_REGEN_ACTIVE = False  # 防递归：名册重生成不反触发真相源/自身
+
+
+def _verified_count(doc):
+    return sum(1 for a in doc.get("agents", []) if isinstance(a, dict)
+               and a.get("nameKind") == "formal"
+               and (a.get("verification") or [{}])[0].get(
+                   "verificationStatus") == "已核实")
+
+
+def regenerate(bindings_path=DEFAULT_BINDINGS, org_path=DEFAULT_ORG,
+               gate_path=DEFAULT_GATE, out_path=DEFAULT_OUT, *,
+               bindings_doc=None, force=False, auto=True):
+    """名册自动重生成唯一入口（指南落地12）。
+
+    返回 dict：status=regenerated（已写）/skipped（内容未变不写，
+    或开关关明标）/failed（构建/写失败，旧名册原样保留），ok 表
+    上层可否报成功（开关关 skipped 时 ok=False 降级明标不造绿；
+    内容未变 skipped 时 ok=True 并带指纹可观测）。每次全量
+    build_roster 对账，force 仅保留兼容、不再决定是否对账（刑部
+    审必改：原快速路只核名册指纹自洽+真相源指纹、全量路只比
+    自带字段，手改内容/org 单独变更/伪造回填指纹均被 skipped
+    放行报绿）。skipped 须三指纹相等：roster_fingerprint(existing)
+    复算 == existing["fingerprint"] 字段 == 新构建 doc 指纹；
+    任一不等（手改/漂移/缺失/损坏/半更新）即原子写修复。
+    flock 单写者串行两触发源；本函数不调用真相源生成，无递归。
+    """
+    global _REGEN_ACTIVE
+    out = Path(out_path)
+    base = {"out": str(out)}
+    if auto and os.environ.get(AUTO_ENV, "").strip() == "0":
+        return {**base, "status": "skipped", "ok": False,
+                "reason": f"{AUTO_ENV}=0 已关名册自动重生成"
+                          "（降级明标，名册可能与真相源漂移）"}
+    if _REGEN_ACTIVE:
+        return {**base, "status": "failed", "ok": False,
+                "error": "名册重生成递归触发被拦（防递归）"}
+    _REGEN_ACTIVE = True
+    lock_f = None
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        lock_f = open(out.parent / ".agent-roster.lock", "a+")
+        fcntl.flock(lock_f, fcntl.LOCK_EX)  # 单写者：手动/保鲜链串行
+        bindings = bindings_doc if bindings_doc is not None else load_json(
+            bindings_path, "seat-bindings 真相源")
+        existing, existing_err = None, None
+        try:
+            existing = load_json(out, "agent-roster 名册")
+        except RosterError as e:
+            existing_err = str(e)
+        org = load_json(org_path, "organization 真相源")
+        name_map = extract_seat_name_map(gate_path)
+        doc = build_roster(bindings, org, name_map)  # 先全量校验，后写
+        # skipped 三指纹相等才成立：现有内容复算 == 自带字段 ==
+        # 新构建。只比自带字段会放行手改（字段未动）；只核自洽会
+        # 放行伪造回填与 org/gate 单独变更（刑部审 P2/P4/P5）。
+        if isinstance(existing, dict) \
+                and roster_fingerprint(existing) \
+                == existing.get("fingerprint") == doc["fingerprint"]:
+            return {**base, "status": "skipped", "ok": True,
+                    "reason": "全量对账三指纹一致（现有内容复算=字段"
+                              "=新构建），内容未变不写",
+                    "fingerprint": doc["fingerprint"],
+                    "truthFingerprint": bindings.get("fingerprint"),
+                    "agents": len(doc["agents"]),
+                    "verified": _verified_count(doc)}
+        atomic_write(out, doc)
+        return {**base, "status": "regenerated", "ok": True,
+                "reason": existing_err or "名册与真相源/org/gate 对账"
+                          "不一致（手改/漂移/伪造回填），已修复",
+                "fingerprint": doc["fingerprint"],
+                "truthFingerprint": bindings.get("fingerprint"),
+                "agents": len(doc["agents"]),
+                "verified": _verified_count(doc)}
+    except (RosterError, OSError, ValueError, TypeError, KeyError) as e:
+        return {**base, "status": "failed", "ok": False,
+                "error": f"{type(e).__name__}: {e}（旧名册未覆盖）"}
+    finally:
+        _REGEN_ACTIVE = False
+        if lock_f is not None:
+            lock_f.close()
 
 
 def _fixture():
@@ -448,6 +554,97 @@ def selftest():
         reread = json.loads(p.read_text(encoding="utf-8"))
         check("落盘回读对账干净",
               check_roster(reread, bindings, org, name_map) == [])
+    # ---- 自动重生成（指南落地12）：跟随/跳过/失败不覆盖/开关/防递归
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        bp, op, rp = td / "seat-bindings.json", td / "organization.json", \
+            td / "agent-roster.json"
+        bp.write_text(json.dumps(bindings, ensure_ascii=False), encoding="utf-8")
+        op.write_text(json.dumps(org, ensure_ascii=False), encoding="utf-8")
+        r1 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+        check("自动重生成首次regenerated",
+              r1["status"] == "regenerated" and r1["ok"] and rp.exists(), str(r1))
+        before = rp.read_bytes()
+        r2 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+        check("内容未变skipped不写且可观测",
+              r2["status"] == "skipped" and r2["ok"]
+              and r2["fingerprint"] == r1["fingerprint"]
+              and rp.read_bytes() == before, str(r2))
+        r2b = regenerate(bp, op, DEFAULT_GATE, rp)  # 新鲜轮全量对账
+        check("新鲜轮全量对账一致skipped",
+              r2b["status"] == "skipped" and r2b["ok"]
+              and rp.read_bytes() == before, str(r2b))
+        bp.write_text(json.dumps(drift, ensure_ascii=False), encoding="utf-8")
+        r3 = regenerate(bp, op, DEFAULT_GATE, rp)  # 半更新/漂移下轮自修复
+        followed = json.loads(rp.read_text(encoding="utf-8"))
+        check("真相源变更名册自动跟上",
+              r3["status"] == "regenerated" and r3["ok"]
+              and check_roster(followed, drift, org, name_map) == []
+              and {a["name"]: a for a in followed["agents"]}["太子"]
+              ["models"][0]["model"] == "glm", str(r3))
+        # ---- 刑部审必改三例：skipped 不信任自带指纹字段
+        # ①手改内容不动 fingerprint 字段（force 路）→ regenerated 修复
+        tamper = json.loads(rp.read_text(encoding="utf-8"))
+        {a["name"]: a for a in tamper["agents"]}["Muse"]["kind"] = "external"
+        rp.write_text(json.dumps(tamper, ensure_ascii=False), encoding="utf-8")
+        r8 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+        healed = json.loads(rp.read_text(encoding="utf-8"))
+        check("手改内容不动指纹字段regenerated修复",
+              r8["status"] == "regenerated" and r8["ok"]
+              and {a["name"]: a for a in healed["agents"]}["Muse"]["kind"]
+              == "native"
+              and check_roster(healed, drift, org, name_map) == [], str(r8))
+        # ②org displayName 单独变更（真相源未变，新鲜轮）→ 新名入册
+        org2 = json.loads(json.dumps(org, ensure_ascii=False))
+        org2["seats"]["gong.1"]["displayName"] = "工部·新名"
+        op.write_text(json.dumps(org2, ensure_ascii=False), encoding="utf-8")
+        r9 = regenerate(bp, op, DEFAULT_GATE, rp)
+        renamed = json.loads(rp.read_text(encoding="utf-8"))
+        op.write_text(json.dumps(org, ensure_ascii=False), encoding="utf-8")
+        r9b = regenerate(bp, op, DEFAULT_GATE, rp)  # 恢复原 org 跟回
+        check("org displayName单独变更新鲜轮regenerated新名入册",
+              r9["status"] == "regenerated" and r9["ok"]
+              and "工部·新名" in {a["name"] for a in renamed["agents"]}
+              and check_roster(renamed, drift, org2, name_map) == []
+              and r9b["status"] == "regenerated", f"{r9} {r9b}")
+        # ③手改+重算 fingerprint 回填（自洽伪造，新鲜轮）→ 伪造清除
+        forged = json.loads(rp.read_text(encoding="utf-8"))
+        {a["name"]: a for a in forged["agents"]}["太子"]["models"][0][
+            "model"] = "forged-provider"
+        forged["fingerprint"] = roster_fingerprint(forged)
+        rp.write_text(json.dumps(forged, ensure_ascii=False), encoding="utf-8")
+        r10 = regenerate(bp, op, DEFAULT_GATE, rp)
+        cleaned = json.loads(rp.read_text(encoding="utf-8"))
+        check("手改伪造回填指纹regenerated清除",
+              r10["status"] == "regenerated" and r10["ok"]
+              and {a["name"]: a for a in cleaned["agents"]}["太子"]
+              ["models"][0]["model"] == "glm"
+              and check_roster(cleaned, drift, org, name_map) == [], str(r10))
+        good = rp.read_bytes()
+        bp.write_text(json.dumps(bad_fp, ensure_ascii=False), encoding="utf-8")
+        r4 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+        check("真相源坏failed且旧名册不变",
+              r4["status"] == "failed" and not r4["ok"] and "error" in r4
+              and rp.read_bytes() == good, str(r4))
+        bp.write_text(json.dumps(drift, ensure_ascii=False), encoding="utf-8")
+        os.environ[AUTO_ENV] = "0"
+        try:
+            r5 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+            r6 = regenerate(bp, op, DEFAULT_GATE, rp, force=True, auto=False)
+        finally:
+            os.environ.pop(AUTO_ENV, None)
+        check("开关关skipped明标ok=false/手动不受开关影响",
+              r5["status"] == "skipped" and not r5["ok"]
+              and AUTO_ENV in r5["reason"] and r6["ok"]
+              and rp.read_bytes() == good, f"{r5} {r6}")
+        globals()["_REGEN_ACTIVE"] = True
+        try:
+            r7 = regenerate(bp, op, DEFAULT_GATE, rp, force=True)
+        finally:
+            globals()["_REGEN_ACTIVE"] = False
+        check("递归触发failed被拦且旧名册不变",
+              r7["status"] == "failed" and not r7["ok"]
+              and rp.read_bytes() == good, str(r7))
     print(f"结论：{'全过' if ok else '有 FAIL'}")
     return 0 if ok else 1
 
@@ -481,17 +678,19 @@ def main(argv=None):
                   f"{len(doc['agents']) - 14}别名，指纹 {doc['fingerprint'][:12]}…，"
                   f"真相源指纹 {bindings['fingerprint'][:12]}…")
             return 0
-        doc = build_roster(bindings, org, name_map)
     except RosterError as e:
         print(f"✗ {e}")
         return 1
-    atomic_write(args.out, doc)
-    verified = sum(1 for a in doc["agents"] if a["nameKind"] == "formal"
-                   and a["verification"][0]["verificationStatus"] == "已核实")
-    print(f"✓ 名册已生成：{args.out}（{len(doc['agents'])} 条：14席正式名+"
-          f"{len(doc['agents']) - 14}别名；正式名中已核实 {verified}/14，"
-          f"未核实明标不升级；指纹 {doc['fingerprint'][:12]}…；"
-          "运行态不入仓不推云端）")
+    # 手动 generate 与自动链共用 regenerate 唯一入口（不受自动开关影响）
+    r = regenerate(args.bindings, args.org, args.gate, args.out,
+                   bindings_doc=bindings, force=True, auto=False)
+    if not r["ok"]:
+        print(f"✗ 名册生成失败（{r['status']}）：{r.get('error', r.get('reason'))}")
+        return 1
+    print(f"✓ 名册{r['status']}：{args.out}（{r['agents']} 条：14席正式名+"
+          f"{r['agents'] - 14}别名；正式名中已核实 {r['verified']}/14，"
+          f"未核实明标不升级；指纹 {r['fingerprint'][:12]}…；"
+          f"{r['reason']}；运行态不入仓不推云端）")
     return 0
 
 

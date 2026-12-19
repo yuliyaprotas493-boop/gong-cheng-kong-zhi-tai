@@ -535,7 +535,8 @@ fn build_file_index_inner(
                     let mut local_cache = Vec::new();
                     loop {
                         let next = {
-                            let mut q = queue.lock().unwrap();
+                            // 外审修复5: 锁中毒恢复队列继续 pop, 不 panic
+                            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                             q.pop()
                         };
                         let Some((d, p)) = next else { break };

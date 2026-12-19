@@ -22,7 +22,12 @@ learning_alarms.py 的校验/去重/锁/outbox/deliver，不另起账本：
   （immediate）告警时当次 summary+deliver 升级，不等每日窗口，
   且不冒充当日每日汇总已完成（窗口外不写 last_daily_date）。
   升级 deliver 失败在 state 留 immediate_pending，次轮 tick 只重试
-  deliver 既有未投递卡（不重复 summary 追加卡），成功清标记；
+  deliver 既有未投递卡（不重复 summary 追加卡），真投才清标记
+  写 last_immediate_delivered_at；重试 delivered_now=0 且坏卡
+  被隔离时不写送达时刻，pending 改 quarantine_pending 隔离
+  残留明标（计数/reason/时刻），tick 结果与 log 带
+  quarantined_count、次轮持续浮现，下一张 summary 卡真投出
+  （卡内带隔离提醒）才清除（审查修复5返工条件1）；
   outbox 有未投递卡而无标记时同走重试。额度厂家 ok=false 或
   ok=true 无可读百分比是「读不到」，只记 note、不自动关旧条，
   仅 ok=true 且读到百分比才有权自动关（刑部审加速学习15两条件）。
@@ -650,7 +655,8 @@ def run_probe_tick(args, at):
     else:
         _dedup = _deepseek_dedup_field(_current)
     return {"emitted": emitted, "auto_resolved": resolved,
-            **({"quarantined": quarantined} if quarantined else {}),
+            **({"quarantined_count": len(quarantined),
+                "quarantined": quarantined} if quarantined else {}),
             "source_errors": source_errors, "notes": notes,
             "health_summary": _isolated_health_field(data_dir, at),
             "deepseek_freshness": _deepseek_freshness_field(data_dir, at),
@@ -667,7 +673,8 @@ def run_deliver(args, at):
     return {"delivered_now": deliver["delivered_now"],
             "already_delivered": deliver["already_delivered"],
             "published": deliver["published"],
-            **({"quarantined": deliver["quarantined"]}
+            **({"quarantined_count": len(deliver["quarantined"]),
+                "quarantined": deliver["quarantined"]}
                if deliver.get("quarantined") else {}),
             "note": deliver["note"]}
 
@@ -680,26 +687,39 @@ def run_summary_deliver(args, at, summary_at, on_summary=None):
         # summary 已落 outbox、deliver 前回调：调用方在此记 pending
         # 标记，deliver 抛 Reject 时随 state 落盘供次轮重试。
         on_summary(summary)
-    delivered = run_deliver(args, at)
+    try:
+        delivered = run_deliver(args, at)
+    except la.Reject as exc:
+        q = summary.get("quarantined") or []
+        if q:
+            raise la.Reject(
+                f"{exc}（summary 本轮已隔离 {len(q)} 条坏行至 "
+                f"{q[0]['quarantine_file']} 等 sidecar，好行保留）")
+        raise
     quarantined = (summary.get("quarantined") or []) \
         + (delivered.pop("quarantined", None) or [])
     return {"summary_outbox_id": summary["outbox_id"],
             "summary_duplicate": summary["duplicate"],
+            "summary_delivered": bool(summary.get("delivered")),
+            **({"stored_semantic_reason":
+                summary["stored_semantic_reason"]}
+               if summary.get("stored_semantic_reason") else {}),
             "undisposed": summary["undisposed"],
             "overdue": summary["overdue"],
             "direct_to_user": summary["direct_to_user"],
             **({"quarantine_total": summary["quarantine_total"]}
                if summary.get("quarantine_total") else {}),
-            **({"quarantined": quarantined} if quarantined else {}),
+            **({"quarantined_count": len(quarantined),
+                "quarantined": quarantined} if quarantined else {}),
             **delivered}
 
 
 def pending_outbox_ids(args, at=None):
     """outbox 里既有未投递卡 id 列表 + 本轮隔离明细。
 
-    审查修复4：持锁走隔离版——形状坏行隔离迁移不毒化 tick，
-    隔离明细由调用方浮到 tick/daily 结果不静默；语义完整性坏
-    （指纹不符/矛盾/id 重复）仍整文件 Reject 不隔离。"""
+    审查修复4/5：持锁走隔离版——形状坏+语义坏（指纹不符/矛盾/
+    缺证据/id 重复）逐行隔离不毒化 tick，好行 pending 照常返回，
+    隔离计数与明细由调用方浮到 tick/daily 结果不静默。"""
     outbox = la.resolve_store(args.outbox, "alarm-outbox.jsonl")
     with la.locked(outbox):
         entries, quarantined, _total = la.load_outbox_isolated(
@@ -724,6 +744,42 @@ def daily_gate(args, at):
     return True, local.date().isoformat(), f"已到每日窗口 {args.daily_at}"
 
 
+def _mark_quarantine_pending(state, at, quarantined, source):
+    """隔离残留明标（审查修复5返工条件1）：坏卡隔离不算送达，
+    state 留 quarantine_pending（计数/reason/时刻/来源），次轮
+    tick 结果与 log 持续可见，不静默、不假标已立即送达。"""
+    if quarantined:
+        state["quarantine_pending"] = {
+            "at": la.iso(at), "source": source,
+            "quarantined_count": len(quarantined),
+            "reasons": [q.get("reason") for q in quarantined],
+            "note": "隔离不算送达：坏卡已原样隔离至 sidecar，"
+                    "未投递未标 delivered，待人工裁决或"
+                    "下一张 summary 卡提醒后清除"}
+
+
+def _settle_deliver(state, at, result, source, fresh_summary=False,
+                    immediate=False):
+    """deliver/summary+deliver 后结算 state（审查修复5返工条件1）。
+
+    delivered_now>0 才写 last_immediate_delivered_at（immediate
+    路径）；delivered_now=0 且 quarantined>0 不写送达时刻，
+    immediate_pending 改 quarantine_pending 隔离残留明标。
+    fresh_summary 本轮新卡真投出时卡内已带隔离总数提醒，
+    旧残留清除；本轮新隔离再记新残留。retry 只投既有卡、
+    卡内无新提醒，旧残留不清除。"""
+    quarantined = result.get("quarantined") or []
+    if (result.get("delivered_now") or 0) > 0:
+        # summary 存量语义坏被隔离时本轮投出的是别的好卡，
+        # 不拿它给 immediate 标送达时刻（残留另明标）。
+        if immediate and not result.get("stored_semantic_reason"):
+            state["last_immediate_delivered_at"] = la.iso(at)
+        if fresh_summary:
+            state.pop("quarantine_pending", None)
+    _mark_quarantine_pending(state, at, quarantined, source)
+    state.pop("immediate_pending", None)
+
+
 def run_daily(args, at, state, mark_daily=True):
     due, local_date, reason = daily_gate(args, at)
     if not due:
@@ -742,12 +798,19 @@ def run_daily(args, at, state, mark_daily=True):
         state["daily_first_attempt"] = {"date": local_date,
                                         "at": la.iso(at)}
     result = run_summary_deliver(args, at, summary_at)
-    state.pop("immediate_pending", None)  # deliver 已投全部未投递卡
-    if mark_daily:
+    _settle_deliver(state, at, result, "daily", fresh_summary=True)
+    # 本轮真投出或存量已真送达才标每日完成；delivered_now=0 且
+    # 全隔离（published=false）不写 last_daily_* 假标送达，
+    # 隔离残留已由 _settle_deliver 明标，次轮重试 summary。
+    daily_done = bool(result.get("summary_delivered")) or (
+        (result.get("delivered_now") or 0) > 0
+        and not result.get("stored_semantic_reason"))
+    if mark_daily and daily_done:
         state["last_daily_date"] = local_date
-        state["last_daily_delivered_at"] = la.iso(at)
+        if (result.get("delivered_now") or 0) > 0:
+            state["last_daily_delivered_at"] = la.iso(at)
     return {"ran": True, "reason": reason, "local_date": local_date,
-            **result}
+            "daily_marked": bool(mark_daily and daily_done), **result}
 
 
 def cmd_tick(args):
@@ -767,9 +830,9 @@ def cmd_tick(args):
                 due, local_date, _ = daily_gate(args, at)
                 if due and (state.get("last_daily_date") != local_date
                             or args.force):
+                    # 每日 deliver 一并投递全部未投递卡；pending/
+                    # 隔离残留结算在 run_daily 内（真投才清/标）。
                     daily = run_daily(args, at, state)
-                    # 每日 deliver 一并投递全部未投递卡，成功清 pending。
-                    state.pop("immediate_pending", None)
                 elif probe["new_critical"]:
                     # 当次升级：窗口外新 critical 立即 summary+deliver，
                     # 不写 last_daily_date，不冒充每日汇总已完成。
@@ -785,23 +848,25 @@ def cmd_tick(args):
                              "local_date": local_date,
                              **run_summary_deliver(
                                  args, at, at, on_summary=_mark_pending)}
-                    state.pop("immediate_pending", None)
-                    state["last_immediate_delivered_at"] = la.iso(at)
+                    _settle_deliver(state, at, daily, "immediate",
+                                    fresh_summary=True, immediate=True)
                 elif state.get("immediate_pending"):
                     # 上轮升级/投递失败留下的未投递卡：只重试 deliver
                     # 既有卡，不再 summary（count/last_seen 已变会
-                    # 追加第二张卡）；成功清 pending。
+                    # 追加第二张卡）；真投才清 pending 写送达时刻，
+                    # delivered_now=0 且隔离>0 改隔离残留明标
+                    # （审查修复5返工条件1）。
                     daily = {"ran": True,
                              "reason": "未投递汇总卡重试投递"
                                        "（不重复追加卡）",
                              "local_date": local_date,
                              **run_deliver(args, at)}
-                    state.pop("immediate_pending", None)
-                    state["last_immediate_delivered_at"] = la.iso(at)
+                    _settle_deliver(state, at, daily,
+                                    "immediate-retry", immediate=True)
                 else:
                     # 无 pending 标记但 outbox 有未投递卡（旧失败/
                     # state 丢失）同走重试路；pending 检查持锁隔离
-                    # 形状坏行，隔离明细浮到 daily 不静默。
+                    # 形状/语义坏行，隔离明细浮到 daily 不静默。
                     pending_ids, pending_q = pending_outbox_ids(args, at)
                     if pending_ids:
                         daily = {"ran": True,
@@ -812,12 +877,31 @@ def cmd_tick(args):
                         if pending_q:
                             daily["quarantined"] = pending_q + \
                                 (daily.get("quarantined") or [])
-                        state.pop("immediate_pending", None)
-                        state["last_immediate_delivered_at"] = la.iso(at)
+                            daily["quarantined_count"] = \
+                                len(daily["quarantined"])
+                        # 有好卡真投可写送达时刻，quarantined>0
+                        # 仍留隔离残留明标（刑部条件1）。
+                        _settle_deliver(state, at, daily,
+                                        "pending-retry", immediate=True)
                     else:
                         daily = run_daily(args, at, state)
                         if pending_q:
-                            daily = {**daily, "quarantined": pending_q}
+                            # 合并而非覆盖（审查修复4残余）：run_daily
+                            # 本轮隔离明细与 pending 明细同浮现。
+                            merged = pending_q + \
+                                (daily.get("quarantined") or [])
+                            daily = {**daily,
+                                     "quarantined_count": len(merged),
+                                     "quarantined": merged}
+                            # 每日新卡真投出时卡内已带隔离提醒；
+                            # 未到窗口/未真投则残留明标不静默。
+                            if not (daily.get("ran")
+                                    and (daily.get("delivered_now")
+                                         or 0) > 0
+                                    and not daily.get(
+                                        "stored_semantic_reason")):
+                                _mark_quarantine_pending(
+                                    state, at, merged, "pending")
         except la.Reject:
             # 机制失败：保存首次尝试时刻供重试复用（若已记），其余
             # 状态不标完成，抛回 exit 1，下一轮自动重试不假报。
@@ -825,15 +909,27 @@ def cmd_tick(args):
             append_log(log_path, {"at": la.iso(at), "caller": args.caller,
                                   "cmd": args.cmd, "ok": False})
             raise
+        # 隔离残留持续浮现（审查修复5返工条件1）：次轮 daily
+        # 未跑/同日幂等跳过时结果仍带 quarantine_pending 明标。
+        residual = state.get("quarantine_pending")
+        if residual and isinstance(daily, dict) \
+                and "quarantine_pending" not in daily:
+            daily = {**daily, "quarantine_pending": residual}
         state["last_tick_at"] = la.iso(at)
         state["last_caller"] = args.caller
         save_state(state_path, state)
     result = {"ok": True, "now": la.iso(at), "caller": args.caller,
               "cmd": args.cmd, "probe": probe, "daily": daily,
+              **({"quarantine_pending": residual} if residual else {}),
               "state": str(state_path),
               "note": "delivered 只证供给面同源双发回读一致，"
                       "≠用户已看到；宿主 cron 未接线前 caller=manual "
                       "不冒充无人自动运行"}
+    # tick log 带本轮隔离计数（probe+daily 合计）与残留计数，
+    # 隔离不算送达、次轮不静默（审查修复5返工条件1）。
+    quarantined_now = (len(probe.get("quarantined") or [])
+                       if probe else 0) \
+        + (len(daily.get("quarantined") or []) if daily else 0)
     append_log(log_path, {"at": la.iso(at), "caller": args.caller,
                           "cmd": args.cmd, "ok": True,
                           "emitted": len(probe["emitted"]) if probe else 0,
@@ -841,6 +937,10 @@ def cmd_tick(args):
                           if probe else 0,
                           "source_errors": len(probe["source_errors"])
                           if probe else 0,
+                          "quarantined_count": quarantined_now,
+                          **({"quarantine_pending_count":
+                              residual.get("quarantined_count")}
+                             if residual else {}),
                           "daily_ran": bool(daily and daily.get("ran"))})
     return result
 

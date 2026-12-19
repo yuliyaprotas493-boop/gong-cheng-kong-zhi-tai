@@ -83,7 +83,11 @@ fn dict_get_value<'a>(d: &'a V, key: &V) -> Result<Option<&'a V>, Exc> {
             .iter()
             .find(|(k, _)| py_eq(k, key))
             .map(|(_, val)| val)),
-        _ => unreachable!("dict_get_value 调用方已确认 dict"),
+        // 外审修复5: 调用方已确认 dict; 万一到达按 Python .get 属性错 fail-closed
+        other => Err(Exc {
+            ty: "AttributeError",
+            msg: format!("'{}' object has no attribute 'get'", type_name(other)),
+        }),
     }
 }
 
@@ -167,8 +171,9 @@ fn binding_problem(binding: &V, index: &V) -> Result<Option<&'static str>, Exc> 
 
 fn validate_routes(bindings: &V, index: &V) -> Result<(), Exc> {
     validate_bindings(bindings)?;
+    // 外审修复5: validate_bindings 已保证 list; 万一到达按其同一 ValueError fail-closed
     let V::Arr(items) = bindings else {
-        unreachable!("validate_bindings 已保证 list")
+        return Err(value_err("bindings must be a list"));
     };
     for binding in items {
         if let Some(problem) = binding_problem(binding, index)? {

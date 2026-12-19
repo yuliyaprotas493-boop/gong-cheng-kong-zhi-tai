@@ -37,7 +37,7 @@
 且 result 为非空字符串，空/坏 JSON/缺字段一律拒绝且账本不变（刑部复审条件1）；
 且验结论：迁完成回执结论须明示通过（封驳/不通过回执拒绝迁完成），迁封驳返工
 回执结论须明示封驳/不通过（通过回执拒绝迁封驳）；回执含 task_id/seat 时校验
-与承诺 id/审查席对应，缺失在迁移留痕明标未绑定（焊账本刑部审条件1+附带观察）。
+与承诺 id/审查席对应，不对应即审查回执绑定不符、拒绝迁移并点名；缺失在迁移留痕明标未绑定（焊账本刑部审条件1+附带观察；判定实现见 execution_loop_receipt.py）。
 阻塞没跑过不许直跳待审。
 写入走文件锁 + 原子替换（学 backend/collector/workers.py）；账本损坏先备份
 留证（*.corrupt-<时刻>）并大声报错拒绝运行，绝不静默覆盖。
@@ -210,7 +210,7 @@ JSON 内嵌演练字段）。reconcile --heartbeat-minutes 只许 ≤10（更严
   不住，有心跳文案点名有心跳无核验）、监督真 id 无 workers 登记/登记过期/已
   finished、成员承诺不存在逐批点名报警，已收口不报；心跳新鲜不证
   进展，只证监督在岗核验（假进展口径不破）。
-批次全路径（2026-12-19 指南落地8，待刑部审）：batch-register 增
+批次全路径（2026-12-19 指南落地8，刑部有条件通过三条件返工完成、待另一实例复核）：batch-register 增
   --shangshu/--taizi 尚书/太子真 id 字段（旧 CLI 不传兼容、记录明标
   未登记且 reconcile/探针报「批次三方未登记」，传则须同给且尚书/
   监督/太子/接替人两两互异、尚书/太子不得兼任成员施工/审查，拒绝
@@ -225,11 +225,67 @@ JSON 内嵌演练字段）。reconcile --heartbeat-minutes 只许 ≤10（更严
   增核验新鲜度：已有核验且最近核验时刻距今 >10 分钟报「监督核验
   过期」（只处置新鲜心跳压不住；无核验归首次逾期不重复，核验时刻
   不可解析报「监督核验时刻不可解析」，恰 10 分钟不报，已收口不报），
-  reconcile 与探针共用同一判定。
+  reconcile 与探针共用同一判定。返工三条件：①显式未覆盖集（未覆盖
+  段点名∪<id>未覆盖/未核/没核/未检查/没检查紧贴形）与提及/checked
+  相交 heartbeat 矛盾拒绝账本不变，否定形不算覆盖，旧记录复算以
+  未覆盖为准拒收口；②三方同人/兼任报警对已登记每一方恒查、接替人
+  纳入（占位除外），半登记借 handover 补齐空缺（已登记值须全等、
+  改人拒绝）；③未来核验时刻超 60 秒容差报「监督核验时刻在未来」
+  且不参与过期判定（剔除后其余按原口径），恰容差不误报。
   python3 scripts/execution_loop.py batch-register --batch-id B1 --members P0-1,P0-2 --supervisor sup-真id --first-check 2026-12-19T23:00:00+08:00 --successor sup2-真id --escalation "心跳过期10分钟升级尚书接替" --shangshu shang-真id --taizi taizi-真id
   python3 scripts/execution_loop.py supervisor-heartbeat --batch-id B1 --supervisor sup-真id --check "P0-1已开工落盘;P0-2未开工" --action "催办P0-2"
   python3 scripts/execution_loop.py supervisor-handover --batch-id B1 --successor sup2-真id --reconcile "已对账:原批次保留逐路核完" --reason "原监督失联"
   python3 scripts/execution_loop.py batch-close --batch-id B1 --supervisor sup2-真id --note "证据收齐送独审"
+批次事前硬拦（2026-12-19 指南落地11，刑部 conditional 两条件返工
+  待复核）：claim、dispatch-prepare（含锁外/锁内幂等返回前、锁内
+  claim 复检、收尾放行复检）、update-status 迁在跑三入口，成员承诺
+  必须属于一个状态=进行中且监督真id非空的已登记批次，否则拒绝，
+  错误点名承诺id+须先 batch-register 登记监督席；「账本不变」限
+  claim/prepare 预检与锁内复检/迁在跑三入口，prepare 收尾复检拒
+  放行时清准备 claim/可派置否落账（文案明标清理落账，非账本不变）。
+  监督中断同拦（现任监督缺位、接替未恢复不算有人盯）：点名先
+  supervisor-handover 接替+接替人 supervisor-heartbeat 恢复进行中；
+  已收口同拦（封驳返工重走须以新 batch_id 重新 batch-register 登记
+  新批次监督席，已收口批次不重开）。存量在跑/待审迁待审/完成/封驳返工/
+  阻塞不追溯拦（硬拦只卡新派发入口，不卡收尾）。refill-plan 与
+  reserve_assessment（探针/交卷 queue 共用）不推荐未入进行中批次者：
+  移入 skipped 点名未入批不可派、不计可派储备。selftest 既有夹具大量
+  未登记批次：仅 _selftest() 进程内显式置 _BATCH_GATE_SELFTEST_BYPASS
+  绕过（无 CLI 参数、无环境变量、生产命令无入口置位，进程结束即消；
+  同进程 import 后手动置位属代码执行者自担、非生产命令滥用面），
+  指南11专例在自测内关回开关真测硬拦。生产默认硬拦。
+送达/干预登记（2026-12-20 指南落地16建入口、17收紧送达，待刑部
+  审）：record-delivery / record-intervention 两命令走
+  mutate_ledger+CAS（--expect-version/--expect-fingerprint），补
+  指南 §0.1 指标写入侧字段入口，不回填假历史、不手改账本。
+  record-delivery --id --at ISO --channel 渠道
+  (--evidence 证据|--reason 理由) [--by 登记席]：仅状态=完成可记
+  （未知/未完成/暂停拒绝），写「送达时间」+「送达记录」
+  [{at,channel,evidence,reason?,recorded_by?}] 两处一致+迁移留痕
+  action=record-delivery；at 可解析（无时区按 +08）且不晚于
+  now+60 秒容差（容差内未来明标入记录/留痕、超容差拒绝），审查
+  回执 at 可读时送达须 ≥回执 at（不可读明标未核）；同值
+  （at+channel+evidence+reason）幂等成功账本不变，异值冲突拒绝
+  不追加第二条，既有送达字段单侧/不一致/畸形拒绝洗白补齐。
+  record-intervention --id --kind
+  催办|纠错|改派|补信息|其他 --by 登记席 --note 说明 [--at ISO
+  缺省 now]：追加「干预记录」{at,kind,by,note} 并同步「干预次数」
+  =len（恒一致，guide_metrics 矛盾判畸形）；kind 白名单外、note/by
+  空、at 未来超容差拒绝；既有干预次数与记录矛盾/有次数无记录拒绝
+  先对账不静默改写；alias interventions 在场（非 None/空列表）
+  拒绝登记先对账不静默遮蔽历史，既有干预记录条目形状（at 可解析/
+  kind 白名单/by·note 非空字符串）畸形拒绝不计数（16返工）。指南落地18：
+  record-intervention 同值（at归一+08到秒/kind/by/note strip全等）
+  默认幂等成功不追加不涨版明标，合法同值真干预 --force-new 显式
+  追加（带 force 重试会再追加）；--at 时区口径写读统一 naive 按
+  +08、纯日期午夜+08（guide_metrics 读侧同步，存量写侧恒带偏移
+  不受影响）。record-intervention 状态不限、record-delivery
+  仅完成（完成终态补送达是主用例，与 update-fields 终态拒绝的
+  关键区别，故独立命令不扩 update-fields），两命令暂停项目拒绝
+  （暂停不推进、解除只许绽令改条目；登记文本引入
+  暂停关键词同样拒绝，is_paused 前后双查同 update-fields 口径）；
+  既有送达/干预字段畸形拒绝不覆盖，迁移留痕 action=
+  record-delivery/record-intervention，CAS 冲突/坏账本拒绝账本不变。
 """
 import argparse
 import fcntl
@@ -251,14 +307,131 @@ REPO = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from seat_bindings import PROVIDER_FAMILY, bindings_fingerprint  # noqa: E402
+from seat_payload import SEAT_SKILLS  # noqa: E402  自测技能夹具与注入同表
+from supervisor_liveness import assess_member as _liveness_assess  # noqa: E402
+from execution_loop_helpers import (  # noqa: E402,F401 外审修复7 re-export
+    DAILY_SPAWN_HARD_CAP, PAUSED_ID_FIELDS, PAUSED_KEYWORDS,
+    PAUSED_PROJECT_IDS, ROSTER_WHITELIST, SEATS_WHITELIST, _all_strings,
+    _check_claim_token, _norm_text, _resolved, _token_hash, _trace, _tz,
+    claim_active, claim_expired, claim_of, default_kill_switch, file_sha256,
+    fmt_time, guard_block_reason, is_paused, lock_key, locks_conflict,
+    normalize_lock, now_dt, parse_time, roster_allowed, seats_dir_allowed,
+)
+from execution_loop_coverage import (  # noqa: E402,F401 外审修复9 re-export
+    _NEG_COVER_FORMS, _check_coverage, _explicit_uncovered, _id_mentioned,
+    _mention_covered, _record_coverage, _uncovered_marked,
+)
+from execution_loop_receipt import (  # noqa: E402,F401 外审修复10 re-export
+    _SEAT_ALIASES, _VERDICT_NEGATED_REJECT, _VERDICT_PASS_BLOCKERS,
+    _VERDICT_REJECT_KEYWORDS, _receipt_binding, _receipt_passes,
+    _receipt_path, _receipt_rejects, _receipt_verdict_blob,
+    _validate_review_receipt, _verdict_has_pass_word, _verdict_norm,
+    _verdict_passes, _verdict_rejects,
+)
+from execution_loop_reserve_scan import (  # noqa: E402,F401 外审修复11 re-export
+    _norm_family,
+    _PROVIDER_ALIASES,
+    _norm_provider,
+    _FAMILY_KEY_ALIASES,
+    _family_key,
+    _EXT_STRONG_ROOT,
+    _EXT_WINDOW,
+    _EXT_SUFFIX,
+    _EXT_RESULT,
+    _EXT_INSERT,
+    _EXTERNAL_PATTERNS,
+    _EXT_CLAUSE_SEPS,
+    _EXT_NEGATIONS,
+    _NEGATION_STATE_WORDS,
+    _NEGATION_SEMANTIC_RE,
+    _strip_declaration_spans,
+    _negation_semantic_after,
+    _VENDOR_FAMILY_GROUPS,
+    _SHELL_CHANNELS_UNVERIFIED,
+    _vendor_family_group,
+    _NON_GLM_SUBTASK_TYPES,
+    _RESERVE_SCAN_FIELDS,
+    _reserve_normalize,
+    _reserve_scan_text,
+    _external_action_hit,
+    _SAFE_SUBTASK_PATTERNS,
+    _EXTERNAL_DOMAIN_WORDS,
+    _EXTERNAL_DOMAIN_RE,
+    _FORBIDDEN_MENTION_RE,
+    _forbidden_mention_spans,
+    _semantic_tail_hit,
+    _DECLARATION_OBJECTS,
+    _INDEPENDENT_DECLARATION_RE,
+    _DECLARATION_VETO_MORPHEMES,
+    _DECLARATION_QUALIFIER_WORDS,
+    _clause_bounds,
+    _adjacent_clause_texts,
+    _qualifier_hit,
+    _qualifier_around,
+    _valid_declaration_spans,
+    _DEPENDENCY_MARKERS,
+    _DOMAIN_NEGATION_RE,
+    _domain_mention_negated,
+    _CANONICAL_TEMPLATE_RE,
+    _canonical_template_type,
+    _COMPACT_STRIP_RE,
+    _reserve_compact_text,
+    _compact_word,
+    _COMPACT_QUALIFIER_WORDS,
+    _COMPACT_DEPENDENCY_MARKERS,
+    _COMPACT_NEGATION_SEMANTIC_RE,
+    _compact_scan_reason,
+    _splittable_whitelist,
+    _suggested_subtask_types,
+)
+from execution_loop_claim_decide import (  # noqa: E402,F401 外审修复12 re-export
+    CLAIM_RUST_TIMEOUT_SEC, _claim_params_reject, _claim_reject_reason,
+    _epoch_us, _rust_claim_check, _string_pairs,
+)
+from execution_loop_transition import (  # noqa: E402,F401 外审修复13 re-export
+    STATUSES, TRANSITIONS, TRANSITION_RUST_TIMEOUT_SEC,
+    _receipt_verdict_or_none, _rust_transition_check,
+    _transition_check_note, _transition_paused,
+    _transition_reject_reason, _transition_single_check,
+)
+from execution_loop_quota import (  # noqa: E402,F401 外审修复14 re-export
+    DEFAULT_QUOTA_LIVE, QUOTA_MAX_AGE_SEC, _BINDING_SEAT_ALIASES,
+    _age_fact, _bindings_facts, _family_quota_decide, _precheck_item_facts,
+    _quota_facts, _quota_remain, _raw_str_or_none, _sanitize_json_numbers,
+    _sanitize_provider_entry, _seat_binding_decide, family_quota_precheck,
+    worker_ids_of,
+)
+# 监督存活判定唯一实现（supervisor_liveness，只认实际动作不认心跳/自报）
 # 真相源指纹/家族映射与生成端共用同一实现，防消费端复算口径漂移
 DEFAULT_LEDGER = REPO / "backend" / "data" / "commitments.json"
 DEFAULT_WORKERS = REPO / "backend" / "data" / "workers-live.json"
 DEFAULT_KILL = REPO / "backend" / "data" / "execution-loop.kill"
-DEFAULT_QUOTA_LIVE = REPO / "backend" / "data" / "quota-live.json"
+# DEFAULT_QUOTA_LIVE 已抽至 execution_loop_quota.py（外审修复14），上方 import re-export 同一对象。
 DEFAULT_SEAT_BINDINGS = REPO / "backend" / "data" / "seat-bindings.json"
-QUOTA_MAX_AGE_SEC = 26 * 3600  # 额度白天/夜晚各刷新一次；超 26h 按未知不装新鲜
+DEFAULT_SKILLS_DIR = Path.home() / "workspace" / "custom-skills"
+
+
+def _skills_dir_allowed(p, ledger_path=None):
+    """技能目录白名单（刑部封驳返工）：生产只认默认
+    ~/workspace/custom-skills；临时技能夹具仅当账本本身也在固定
+    系统临时根 /tmp 下（自测语境）才放行，生产账本指 /tmp 伪造
+    技能拒绝。临时根钉死 /tmp 不认 TMPDIR/TEMP/TMP 环境变量，
+    防改环境把任意目录洗成白名单。缺省不传走同一默认。"""
+    r = _resolved(p)
+    if r == _resolved(DEFAULT_SKILLS_DIR):
+        return True
+    tmp = Path("/tmp").resolve()
+    if not (r == tmp or tmp in r.parents):
+        return False
+    if ledger_path is None:
+        return False
+    lr = _resolved(ledger_path)
+    return lr == tmp or tmp in lr.parents
+
+
+# QUOTA_MAX_AGE_SEC 已抽至 execution_loop_quota.py（外审修复14），上方 import re-export 同一对象。
 HEARTBEAT_TTL_SEC = 600  # 与 workers.py/collector 10 分钟口径一致
+CHECK_FUTURE_TOLERANCE_SEC = 60  # 核验时刻超 now 容差报未来异常（指南落地8返工）
 # 稳定收口17 盲区修复：finished 登记无账报警自消掩盖欠账（路一收工，
 # 「登记无账」即消失，欠账无人再点名）。reconcile 对 finished 且账本
 # 无对应承诺的登记，在 finishedAt 起 24 小时窗内仍逐条报
@@ -269,229 +442,25 @@ HEARTBEAT_TTL_SEC = 600  # 与 workers.py/collector 10 分钟口径一致
 # 标记双条件）不误报、计数明标，单有标记或单有前缀仍照报防自报洗白。
 FINISHED_UNLEDGERED_WINDOW_SEC = 24 * 3600
 
-STATUSES = ["待派", "在跑", "待审", "封驳返工", "完成", "阻塞", "未知"]
-# 刑部条件1：封驳返工/阻塞不许直跳在跑（须重走 dispatch-prepare 置待派/可派），
-# 阻塞没跑过不许直跳待审。
-TRANSITIONS = {
-    "待派": {"在跑", "阻塞", "未知"},
-    "在跑": {"待审", "阻塞", "待派", "未知"},
-    "待审": {"完成", "封驳返工", "阻塞"},
-    "封驳返工": {"待派", "阻塞"},
-    "阻塞": {"待派"},
-    "完成": set(),
-    # 未知不重派：update-status 不许迁出未知，只能 adjudicate 对账裁定。
-    "未知": set(),
-}
+# STATUSES/TRANSITIONS 已抽至 execution_loop_transition.py
+# （外审修复13 第六刀，逐字搬移）；上方 import re-export 同一对象。
 REQUIRED_FIELDS = ["id", "目标", "授权来源", "根目标及版本", "范围/保留项", "预算",
                    "验收", "负责席", "审查席", "状态", "下一动作", "巡检时间",
                    "证据路径", "创建时间", "更新时间"]
 # 刑部条件6：入账必填非空（证据路径可后补，账本明标证据待补、转待审前补齐）。
 REQUIRED_NONEMPTY = ["id", "目标", "授权来源", "根目标及版本", "范围/保留项",
                      "预算", "验收", "负责席", "审查席", "下一动作", "巡检时间"]
-# 刑部条件5：席位/名册来源白名单，假目录/假名册拒绝（CLI 无放行开关）。
-SEATS_WHITELIST = [REPO / "bots", Path.home() / "workspace" / "bots"]
-ROSTER_WHITELIST = [REPO / "backend" / "data" / "agent-roster.json"]
-DAILY_SPAWN_HARD_CAP = 50   # prepare/迁在跑的单日上限参数不许调高过此数
 PREPARE_TIMEOUT_SEC = 120   # 注入/闸门子进程超时（刑部条件8）
 CLAIM_STALE_SEC = 600       # 准备中 claim 超此秒数视为崩溃残留可接管
+# 指南落地11：批次事前硬拦的仅自测开关。生产默认 False 硬拦；只许
+# _selftest() 在本进程内显式置 True（既有夹具未登记批次），无 CLI/
+# 环境变量入口，生产命令无法置位；指南11专例关回 False 真测。
+_BATCH_GATE_SELFTEST_BYPASS = False
 
 
-def _resolved(p):
-    return Path(p).expanduser().resolve()
-
-
-def seats_dir_allowed(p):
-    return _resolved(p) in {_resolved(x) for x in SEATS_WHITELIST}
-
-
-def roster_allowed(p):
-    return _resolved(p) in {_resolved(x) for x in ROSTER_WHITELIST}
-
-
-def file_sha256(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def normalize_lock(raw):
-    """写锁规范化（刑部条件7）：去 ./ 与尾斜杠、绝对路径转仓相对（仓外转
-    ~/workspace 相对，再不行保留绝对）、折叠 ../ 与重复斜杠。比较键大小写
-    不敏感（lock_key），父目录与子路径互斥（locks_conflict）。"""
-    s = str(raw or "").strip()
-    if not s:
-        return ""
-    p = Path(s).expanduser()
-    if p.is_absolute():
-        rp = p.resolve() if p.exists() else Path(os.path.normpath(str(p)))
-        for base in (REPO, Path.home() / "workspace"):
-            try:
-                s = str(rp.relative_to(base.resolve()))
-                break
-            except ValueError:
-                continue
-        else:
-            s = str(rp)
-    s = os.path.normpath(s.replace("\\", "/"))
-    return "" if s == "." else s
-
-
-def lock_key(raw):
-    return normalize_lock(raw).casefold()
-
-
-def locks_conflict(a, b):
-    ka, kb = lock_key(a), lock_key(b)
-    if not ka or not kb:
-        return False
-    return ka == kb or ka.startswith(kb + "/") or kb.startswith(ka + "/")
-
-
-# ---------------------------------------------------------------- 暂停项目（唯一实现，relay 复用）
-PAUSED_KEYWORDS = ["种种"]
-PAUSED_PROJECT_IDS = {"secondchance", "zhongzhong"}
-PAUSED_ID_FIELDS = ("项目", "项目id", "项目ID", "project", "project_id",
-                    "projectId", "repo", "仓库")
-
-
-def _norm_text(s):
-    """暂停判定唯一规范化（is_paused/transition 共用，刑部审继续开发
-    条件2）：全角 ASCII 转半角、小写、繁体「種」归一、去空白与分隔符。
-    与 Rust claim::normalize_text 同口径，claim/prepare/refill/
-    update/adjudicate 五入口同拦全角/繁体/空格变体。"""
-    half = "".join(chr(ord(ch) - 0xFEE0) if "\uFF01" <= ch <= "\uFF5E"
-                   else ch for ch in str(s))
-    return "".join(ch for ch in half.lower().replace("種", "种")
-                   if not ch.isspace() and ch not in "-_.,/\u00b7\u3001\u200b\u200c\u200d\u2060\u00ad\ufe0f\ufeff")
-
-
-def _all_strings(obj):
-    if isinstance(obj, str):
-        yield obj
-    elif isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(k, str):
-                yield k
-            yield from _all_strings(v)
-    elif isinstance(obj, (list, tuple)):
-        for v in obj:
-            yield from _all_strings(v)
-
-
-def is_paused(item):
-    """暂停项目判定唯一实现：结构化标识优先，其次全部文本字段与键名
-    规范化（小写、去空白与 -/_、繁体歸一）匹配裸词/标识变体。宁误拦不漏放。"""
-    if not isinstance(item, dict):
-        return True
-    for f in PAUSED_ID_FIELDS:
-        v = item.get(f)
-        if isinstance(v, str) and _norm_text(v) in PAUSED_PROJECT_IDS:
-            return True
-    for s_ in _all_strings(item):
-        norm = _norm_text(s_)
-        if any(_norm_text(k) in norm for k in PAUSED_KEYWORDS):
-            return True
-        if any(pid in norm for pid in PAUSED_PROJECT_IDS):
-            return True
-    return False
-
-
-# ---------------------------------------------------------------- 独占领取凭据
-def _token_hash(token):
-    return hashlib.sha256(str(token or "").encode()).hexdigest()
-
-
-def claim_of(item):
-    c = item.get("领取") if isinstance(item, dict) else None
-    return c if isinstance(c, dict) else {}
-
-
-def claim_active(item, now):
-    c = claim_of(item)
-    exp = parse_time(c.get("expires_at"))
-    return bool(c.get("token_hash")) and exp is not None and exp > now
-
-
-def claim_expired(item, now):
-    c = claim_of(item)
-    exp = parse_time(c.get("expires_at"))
-    return bool(c.get("token_hash")) and (exp is None or exp <= now)
-
-
-def _check_claim_token(item, token, cid):
-    c = claim_of(item)
-    if not c.get("token_hash"):
-        raise ValueError(f"承诺 {cid} 无领取记录，凭据校验拒绝，账本不变")
-    if not token or _token_hash(token) != c["token_hash"]:
-        raise ValueError(f"承诺 {cid} 领取凭据不符（token 错误/缺失），拒绝，账本不变")
-
-
-def _trace(item, now, action, detail=""):
-    item.setdefault("迁移留痕", []).append(
-        {"at": fmt_time(now), "action": action, "detail": str(detail)[:500]})
-
-
-def default_kill_switch(ledger_path):
-    return Path(ledger_path).expanduser().parent / "execution-loop.kill"
-
-
-def guard_block_reason(ledger_path, doc, now, kill_switch=None,
-                       daily_spawn_limit=DAILY_SPAWN_HARD_CAP):
-    """kill switch / 单日上限同查（刑部条件4）：prepare 与迁在跑共用。
-    返回拦截原因字符串，None=放行。doc 为当前账本（读单日已派数）。"""
-    if daily_spawn_limit is not None and int(daily_spawn_limit) > DAILY_SPAWN_HARD_CAP:
-        return (f"单日 spawn 上限参数 {daily_spawn_limit} 超硬顶 "
-                f"{DAILY_SPAWN_HARD_CAP}，拒绝调高护栏")
-    kill = Path(kill_switch).expanduser() if kill_switch \
-        else default_kill_switch(ledger_path)
-    if kill.exists():
-        return f"kill switch 生效（{kill} 存在）：只告警不派，人工确认后删该文件才恢复"
-    if daily_spawn_limit is not None:
-        day = now.astimezone(_tz()).date().isoformat()
-        spawned = int((doc or {}).get("meta", {}).get("daily_spawn", {})
-                      .get(day, 0))
-        if spawned >= int(daily_spawn_limit):
-            return (f"单日 spawn 上限已满：今日已派 {spawned} ≥ 上限 "
-                    f"{daily_spawn_limit}，只告警不派（防烧额度凑假集群）")
-    return None
-
-
-def _tz():
-    try:
-        from zoneinfo import ZoneInfo
-        return ZoneInfo("Asia/Shanghai")
-    except Exception:
-        return timezone(timedelta(hours=8))
-
-
-def parse_time(s):
-    """ISO 时刻/日期 -> aware datetime；解析不了返回 None。无时区按 +08。"""
-    if not s:
-        return None
-    s = str(s).strip()
-    try:
-        if len(s) == 10:
-            return datetime.fromisoformat(s).replace(tzinfo=_tz())
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=_tz())
-    except ValueError:
-        return None
-
-
-def fmt_time(dt):
-    return dt.astimezone(_tz()).isoformat(timespec="seconds")
-
-
-def now_dt(override=None):
-    if override:
-        dt = parse_time(override)
-        if dt is None:
-            raise SystemExit(f"--now 不是 ISO 时刻：{override!r}")
-        return dt
-    return datetime.now(_tz())
-
+# 基础助手簇（白名单/写锁/暂停判定/领取凭据/护栏/时间）已抽至
+# execution_loop_helpers.py（外审修复7 第一刀，逐字搬移）；上方 import
+# re-export 全部原名，原入口与外部 import 路径不变。
 
 # ---------------------------------------------------------------- 账本存取
 class LedgerCorrupt(Exception):
@@ -511,11 +480,17 @@ def _ledger_fingerprint(doc):
     # 键时入 payload：旧账本无此键按旧口径验指纹兼容载入，首次机制
     # 写入由 mutate_ledger/adopt-legacy 迁移补 batches=[] 后重焊；
     # 已迁移账本删掉 batches 键后按旧口径复算与存指纹不符，载入拒绝。
+    # 指南落地13：compass_baseline（罗盘指纹基准）同口径条件入
+    # payload——未登记旧账兼容载入（empty_ledger 不预置基准，未登记
+    # 明标由派发闸检查12/compass_fingerprint check 拦截）；登记后
+    # 手改/删基准复算与存指纹不符，载入拒绝。tasks_live 同公式同步。
     payload = {"version": int((doc.get("meta") or {}).get("version", 0)),
                "daily_spawn": (doc.get("meta") or {}).get("daily_spawn", {}),
                "commitments": doc.get("commitments", [])}
     if "batches" in doc:
         payload["batches"] = doc.get("batches")
+    if "compass_baseline" in doc:
+        payload["compass_baseline"] = doc.get("compass_baseline")
     return hashlib.sha256(json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode()).hexdigest()
@@ -532,6 +507,9 @@ def _load_ledger(path):
             raise ValueError("账本形状不对（meta 不是对象）")
         if "batches" in doc and not isinstance(doc.get("batches"), list):
             raise ValueError("账本形状不对（batches 不是列表）")
+        if "compass_baseline" in doc \
+                and not isinstance(doc.get("compass_baseline"), dict):
+            raise ValueError("账本形状不对（compass_baseline 不是对象）")
         doc.setdefault("meta", {}).setdefault("daily_spawn", {})
         doc["meta"].setdefault("version", 0)
         try:
@@ -541,7 +519,7 @@ def _load_ledger(path):
         fp = doc["meta"].get("fingerprint")
         nonempty = bool(doc["commitments"]) or version > 0 \
             or bool(doc["meta"].get("daily_spawn")) \
-            or bool(doc.get("batches"))
+            or bool(doc.get("batches")) or bool(doc.get("compass_baseline"))
         if nonempty and not (isinstance(fp, str) and fp.strip()):
             # 焊账本刑部审条件2：删 fingerprint 不能绕过手改检出静默重焊。
             raise ValueError(
@@ -660,7 +638,9 @@ def adopt_legacy_ledger(path, now, reason=""):
                 or not isinstance(doc.get("commitments"), list) \
                 or not isinstance(doc.get("meta", {}), dict) \
                 or ("batches" in doc
-                    and not isinstance(doc.get("batches"), list)):
+                    and not isinstance(doc.get("batches"), list)) \
+                or ("compass_baseline" in doc
+                    and not isinstance(doc.get("compass_baseline"), dict)):
             raise ValueError("adopt-legacy 账本形状不对（须含 commitments 列表），拒绝采纳")
         doc.setdefault("meta", {}).setdefault("daily_spawn", {})
         doc["meta"].setdefault("version", 0)
@@ -718,547 +698,8 @@ def find_item(doc, cid):
     return None
 
 
-# ---------------------------------------------------------------- 家族/额度预检
-def _norm_family(v):
-    t = "".join(ch for ch in str(v or "").strip().lower()
-                if not ch.isspace() and ch not in "-_/")
-    for suf in ("连接", "family", "家族"):
-        if t.endswith(suf):
-            t = t[: -len(suf)]
-    return t
-
-
-_PROVIDER_ALIASES = {
-    "minimax": "minimax", "minimaxcode": "minimax", "minimaxm4": "minimax",
-    "glm": "glm", "glm53": "glm", "zai": "glm", "zaiglm": "glm",
-    "kimi": "kimi", "kimicode": "kimi",
-    "opencodego": "opencode-go", "opencode": "opencode-go",
-    "qoder": "qoder", "qodercn": "qoder-cn",
-    "zcode": "zcode", "codex": "codex", "codexcli": "codex",
-    "antigravity": "antigravity", "agy": "antigravity",
-    "geminicli": "gemini-cli", "claudecode": "claude-code",
-}
-
-
-def _norm_provider(v):
-    return _PROVIDER_ALIASES.get(_norm_family(v), _norm_family(v))
-
-
-def _quota_remain(entry):
-    """从 quota-live provider 条目提取真读剩余额度；(数值或None, 说明)。
-    只认文件里真有的数：lanes remain_*_pct / raw limits remaining /
-    remaining 类字段。任一真读为 0 即耗尽；无可读数返回 None（未知不编）。"""
-    vals = []
-    lanes = entry.get("lanes")
-    if isinstance(lanes, list):
-        for lane in lanes:
-            if isinstance(lane, dict):
-                for k in ("remain_week_pct", "remain_5h_pct", "remain_pct"):
-                    v = lane.get(k)
-                    if isinstance(v, (int, float)) and not isinstance(v, bool):
-                        vals.append(v)
-    raw = entry.get("raw")
-    data = raw.get("data") if isinstance(raw, dict) else None
-    limits = data.get("limits") if isinstance(data, dict) else None
-    if isinstance(limits, list):
-        for lim in limits:
-            if isinstance(lim, dict):
-                v = lim.get("remaining")
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    vals.append(v)
-    for k in ("remaining", "remain_pct", "remaining_pct", "balance"):
-        v = entry.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            vals.append(v)
-    if not vals:
-        return None, "quota-live 无可读剩余额度数"
-    return min(vals), f"真读剩余最小值 {min(vals)}"
-
-
-
-_BINDING_SEAT_ALIASES = {
-    "工部一席": "gongbu-1", "工部二席": "gongbu-2",
-    "中书一席": "zhongshu-1", "中书二席": "zhongshu-2",
-    "兵部一席": "bingbu-1", "兵部二席": "bingbu-2",
-    "吏部": "libu-li", "礼部": "libu-li2",
-}
-_FAMILY_KEY_ALIASES = {
-    "glm": "glm", "minimax": "minimax", "kimi": "kimi", "codex": "codex",
-    "antigravity": "antigravity", "反重力": "antigravity",
-    "gemini": "antigravity", "googlegemini": "antigravity",
-    "googlegemini（反重力）": "antigravity", "agy": "antigravity",
-    "muse": "muse-host", "muse本体": "muse-host", "musehost": "muse-host",
-    "claudecode": "claude-code", "geminicli": "gemini-cli",
-}
-
-
-def _family_key(v):
-    t = _norm_family(v)
-    return _FAMILY_KEY_ALIASES.get(t, _norm_provider(v))
-
-
-def _raw_str_or_none(v):
-    return v if isinstance(v, str) and v else None
-
-
-def _age_fact(age_sec):
-    """年龄秒事实化：正数向上取整、负数向下取整，使 >上限/<-300 边界
-    与原浮点判定同侧（Python 纯判定与 Rust 同吃整数事实）。"""
-    import math
-    return math.ceil(age_sec) if age_sec > 0 else math.floor(age_sec)
-
-
-def _bindings_facts(seat_bindings, now):
-    """席位绑定真相源事实提取（副作用只读文件）：状态/指纹状态/生成
-    年龄/席位最小字段。指纹复算与生成端共用 bindings_fingerprint
-    （防漂移，留 Python）；判定在 _seat_binding_decide 与 Rust
-    prepare::binding_codes 单判定。返回 (facts, meta)，meta 供
-    detail/报错文案（路径/指纹/时刻），不送子进程。"""
-    spath = Path(seat_bindings).expanduser()
-    meta = {"source": str(seat_bindings), "fingerprint": None,
-            "generatedAt": None, "age_sec": None, "error_type": None}
-    facts = {"state": "ok", "fingerprintState": None,
-             "generatedAgeSec": None, "seats": []}
-    try:
-        doc = json.loads(spath.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        facts["state"] = "missing"
-        return facts, meta
-    except (OSError, ValueError) as e:
-        facts["state"] = "unreadable"
-        meta["error_type"] = type(e).__name__
-        return facts, meta
-    seats = doc.get("seats") if isinstance(doc, dict) else None
-    if not isinstance(seats, list) or not seats:
-        facts["state"] = "bad_structure"
-        return facts, meta
-    fp = doc.get("fingerprint")
-    meta["fingerprint"] = fp if isinstance(fp, str) else None
-    if not isinstance(fp, str) or not fp.strip():
-        facts["fingerprintState"] = "missing"
-    elif fp != bindings_fingerprint(doc):
-        facts["fingerprintState"] = "mismatch"
-    else:
-        facts["fingerprintState"] = "ok"
-    gen = parse_time(doc.get("generatedAt"))
-    if gen is not None:
-        age = ((now or now_dt()) - gen).total_seconds()
-        facts["generatedAgeSec"] = _age_fact(age)
-        meta["generatedAt"] = fmt_time(gen)
-        meta["age_sec"] = round(age)
-    for seat in seats:
-        if not isinstance(seat, dict):
-            continue
-        verified_at = seat.get("verifiedAt")
-        verified_at_ok = bool(str(verified_at or "").strip()) \
-            and parse_time(verified_at) is not None
-        facts["seats"].append({
-            "slug": _raw_str_or_none(seat.get("slug")),
-            "role": _raw_str_or_none(seat.get("role")),
-            "family": seat.get("family") if isinstance(
-                seat.get("family"), str) else "",
-            "channel": _raw_str_or_none(seat.get("channel")),
-            "claimedProvider": _raw_str_or_none(
-                seat.get("claimedProvider")),
-            "verificationStatus": _raw_str_or_none(
-                seat.get("verificationStatus")),
-            "bindingVerified": seat.get("bindingVerified") is True,
-            "verifiedAtOk": verified_at_ok,
-            "_verifiedAt": verified_at if verified_at_ok else None,
-            "_bindingVerifiedRaw": seat.get("bindingVerified"),
-        })
-    return facts, meta
-
-
-def _seat_binding_decide(owner, reviewer, och, rch, ofam_raw, rfam_raw,
-                         facts, meta):
-    """绑定真相源一致性 Python 原判定（与 Rust prepare::binding_codes
-    同口径同顺序；生产单判定在 Rust）：返回 ([(机器码, 原因)], detail)。拦：真相源缺失/损坏/
-    过期、指纹缺失或复算不符、family 字段与通道推导家族不一致、
-    席位解析不到、绑定缺失、入账通道/家族与真相源不一致、负责与
-    审查家族冲突。核实状态只认三字段自洽，不自洽按未核实明标
-    不升级；逐席未核实只在 detail 明标，不冒充已验、也不单独拦。"""
-    coded, detail = [], {"source": meta["source"], "seats": {},
-                         "unverified": [], "inconsistent": []}
-    state = facts["state"]
-    if state == "missing":
-        return [("bindings_missing",
-                 f"绑定缺失：席位绑定真相源不存在（{meta['source']}），"
-                 "先跑 seat_bindings.py generate 生成，不凭入账自报放行")], detail
-    if state == "unreadable":
-        return [("bindings_unreadable",
-                 "绑定缺失：席位绑定真相源不可读/不可解析"
-                 f"（{meta['error_type'] or '未知错误'}），不凭入账自报放行")], detail
-    if state == "bad_structure":
-        return [("bindings_bad_structure",
-                 "绑定缺失：席位绑定真相源结构不对（缺 seats 列表），"
-                 "不凭入账自报放行")], detail
-    detail["fingerprint"] = meta["fingerprint"]
-    if facts["fingerprintState"] == "missing":
-        coded.append(("fingerprint_missing",
-                      "绑定真相源指纹缺失：fingerprint 缺失/为空，"
-                      "疑手改或删指纹绕检出；重跑 seat_bindings.py "
-                      "generate 后再派，不凭入账自报放行"))
-    elif facts["fingerprintState"] == "mismatch":
-        coded.append(("fingerprint_mismatch",
-                      "绑定真相源指纹不符：复算指纹与文件内 fingerprint "
-                      "不一致，疑手改真相源；重跑 seat_bindings.py "
-                      "generate 后再派，不凭入账自报放行"))
-    age = facts["generatedAgeSec"]
-    if age is None:
-        coded.append(("generated_at_missing",
-                      "绑定真相源缺 generatedAt，绑定年龄不可判定，不放行"))
-    else:
-        detail["generatedAt"] = meta["generatedAt"]
-        detail["age_sec"] = meta["age_sec"]
-        if age < -300:
-            coded.append(("generated_in_future",
-                          "绑定真相源 generatedAt 在未来，绑定不可信，不放行"))
-        elif age > QUOTA_MAX_AGE_SEC:
-            coded.append(("generated_stale",
-                          f"绑定真相源已 {age/3600:.1f} 小时未重新生成"
-                          f"（>{QUOTA_MAX_AGE_SEC//3600} 小时），旧绑定不装现状；"
-                          "重跑 seat_bindings.py generate 后再派"))
-    seats = facts["seats"]
-    by_slug = {x["slug"]: x for x in seats if x["slug"]}
-    by_role = {}
-    for x in seats:
-        by_role.setdefault(x["role"], []).append(x)
-
-    def resolve(label, name, chan):
-        name = str(name or "").strip()
-        if name in by_slug:
-            return by_slug[name]
-        if _BINDING_SEAT_ALIASES.get(name) in by_slug:
-            return by_slug[_BINDING_SEAT_ALIASES[name]]
-        cands = by_role.get(name) or []
-        if len(cands) == 1:
-            return cands[0]
-        if len(cands) > 1:
-            hit = [c for c in cands
-                   if _norm_provider(c.get("claimedProvider")
-                                     or c.get("channel")) == chan]
-            if len(hit) == 1:
-                return hit[0]
-            coded.append((
-                "seat_unresolved",
-                f"绑定缺失：{label} {name} 为双席部门，真相源内"
-                f"{[str(c.get('slug')) + '=' + str(c.get('claimedProvider')) for c in cands]}"
-                f" 无一与入账通道 {chan or '（缺失）'} 唯一对应，"
-                "席位不明确不猜（入账写明一席/二席或 slug）"))
-            return None
-        coded.append((
-            "seat_unresolved",
-            f"绑定缺失：{label} {name or '（空）'} 不在席位绑定"
-            "真相源 14 席内，无法核绑定，不放行"))
-        return None
-
-    resolved = {}
-    for label, name, chan, fam_raw in (
-            ("负责席", owner, och, ofam_raw),
-            ("审查席", reviewer, rch, rfam_raw)):
-        seat = resolve(label, name, chan)
-        if seat is None:
-            continue
-        resolved[label] = seat
-        claimed = seat.get("claimedProvider") or seat.get("channel")
-        raw_status = seat.get("verificationStatus")
-        binding_verified = seat.get("bindingVerified") is True
-        verified_at_ok = seat.get("verifiedAtOk") is True
-        status = "已核实" if (raw_status == "已核实" and binding_verified
-                              and verified_at_ok) else "未核实"
-        status_inconsistent = (
-            (raw_status == "已核实" and status != "已核实")
-            or (binding_verified and raw_status != "已核实")
-            or (verified_at_ok and not binding_verified))
-        detail["seats"][label] = {
-            "slug": seat.get("slug"), "role": seat.get("role"),
-            "family": seat.get("family") or None, "channel": claimed,
-            "verificationStatus": status,
-            "bindingVerified": binding_verified,
-            "verifiedAt": seat.get("_verifiedAt")}
-        if status_inconsistent:
-            note = (f"{label} {seat.get('slug')} 状态字段与证据不一致："
-                    f"verificationStatus={raw_status!r}/"
-                    f"bindingVerified={seat.get('_bindingVerifiedRaw')!r}/"
-                    f"verifiedAt={seat.get('_verifiedAt')!r}，按未核实明标不升级")
-            detail["inconsistent"].append(note)
-            detail["unverified"].append(note)
-        elif status != "已核实":
-            detail["unverified"].append(
-                f"{label} {seat.get('slug')} 绑定未核实"
-                "（无合格真测回执，档案自报不升级）")
-        if not claimed:
-            coded.append((
-                "binding_channel_missing",
-                f"绑定缺失：{label} {seat.get('slug')} 真相源内"
-                "无绑定通道，不放行"))
-            continue
-        if seat.get("channel") and seat.get("claimedProvider") and \
-                _norm_provider(seat["channel"]) != \
-                _norm_provider(seat["claimedProvider"]):
-            coded.append((
-                "channel_field_inconsistent",
-                f"字段不一致：{label} {seat.get('slug')} 真相源 channel="
-                f"{seat['channel']} ≠ claimedProvider="
-                f"{seat['claimedProvider']}，字段自相矛盾不放行"))
-        derived_family = PROVIDER_FAMILY.get(_norm_provider(claimed))
-        if derived_family is not None:
-            if _family_key(seat.get("family")) != _family_key(derived_family):
-                coded.append((
-                    "family_field_inconsistent",
-                    f"家族字段不一致：{label} {seat.get('slug')} 真相源 "
-                    f"family={seat.get('family') or '（空）'} 与通道 "
-                    f"{claimed} 推导家族 {derived_family} 不一致，"
-                    "字段自相矛盾不放行"))
-        elif seat.get("family"):
-            coded.append((
-                "family_field_inconsistent",
-                f"家族字段不一致：{label} {seat.get('slug')} 通道 {claimed} "
-                f"不在家族映射表内，family={seat['family']} 无从推导，"
-                "不猜家族不放行"))
-        if chan and _norm_provider(claimed) != chan:
-            coded.append((
-                "binding_channel_mismatch",
-                f"绑定不一致：{label} {seat.get('slug')} 真相源通道 "
-                f"{claimed} ≠ 入账通道 {chan}，自报对不上不放行"))
-        if fam_raw and _family_key(fam_raw) != _family_key(claimed):
-            coded.append((
-                "binding_family_mismatch",
-                f"家族不一致：{label} {seat.get('slug')} 真相源家族 "
-                f"{seat.get('family') or claimed} ≠ 入账家族 {fam_raw}，"
-                "自报对不上不放行"))
-    o_seat, r_seat = resolved.get("负责席"), resolved.get("审查席")
-    if o_seat is not None and r_seat is not None:
-        if o_seat.get("slug") and o_seat.get("slug") == r_seat.get("slug"):
-            coded.append((
-                "same_seat_slug",
-                f"负责席与审查席同席（真相源解析同为 "
-                f"{o_seat.get('slug')}），施工与审查不重叠不满足"))
-        o_claimed = o_seat.get("claimedProvider") or o_seat.get("channel")
-        r_claimed = r_seat.get("claimedProvider") or r_seat.get("channel")
-        if o_claimed and r_claimed and \
-                _family_key(o_claimed) == _family_key(r_claimed):
-            coded.append((
-                "binding_family_conflict",
-                f"家族冲突：负责席 {o_seat.get('slug')} 与审查席 "
-                f"{r_seat.get('slug')} 真相源家族相同"
-                f"（{o_seat.get('family') or o_claimed}），审查须不同家族"))
-    return coded, detail
-
-
-def _sanitize_json_numbers(obj):
-    """事实净化: NaN/Infinity 不是合法 JSON 数, 送 Rust 会畸形
-    fail-closed 而 Python 判定另算 (矩阵抓到); 提取端统一置 None
-    (按无可读数处理, 两侧同吃净化后事实, 方向 fail-safe)。"""
-    import math
-    if isinstance(obj, float) and not math.isfinite(obj):
-        return None
-    if isinstance(obj, dict):
-        return {k: _sanitize_json_numbers(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize_json_numbers(v) for v in obj]
-    return obj
-
-
-def _sanitize_provider_entry(entry):
-    if not isinstance(entry, dict):
-        return entry
-    out = _sanitize_json_numbers(entry)
-    provider = out.get("provider")
-    if provider and not isinstance(provider, str):
-        # Python 判定 _norm_provider 本就 str() 化; 提取端先 str 化
-        # 使 Rust 只认字符串同口径 (123/True/列表等畸形 provider)。
-        out["provider"] = str(provider)
-    return out
-
-
-def _quota_facts(quota_live, now):
-    """quota-live 事实提取（副作用只读文件）：状态/stale/读数年龄/
-    providers 清单（净化后）。判定在 Rust 单判定，Python 原判定仅回滚/矩阵。"""
-    qpath = Path(quota_live).expanduser() if quota_live else DEFAULT_QUOTA_LIVE
-    meta = {"source": str(qpath), "fetched_at": None, "age_sec": None,
-            "error_type": None}
-    facts = {"state": "ok", "stale": False, "fetchedAgeSec": None,
-             "providers": []}
-    try:
-        doc = json.loads(qpath.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        facts["state"] = "missing"
-        return facts, meta
-    except (OSError, ValueError) as e:
-        facts["state"] = "unreadable"
-        meta["error_type"] = type(e).__name__
-        return facts, meta
-    if not isinstance(doc, dict) or not isinstance(doc.get("providers"), list):
-        facts["state"] = "bad_structure"
-        return facts, meta
-    facts["providers"] = [_sanitize_provider_entry(e)
-                           for e in doc["providers"]]
-    facts["stale"] = doc.get("stale") is True
-    fetched = parse_time(doc.get("fetched_at") or doc.get("generatedAt"))
-    if fetched is not None:
-        age = ((now or now_dt()) - fetched).total_seconds()
-        facts["fetchedAgeSec"] = _age_fact(age)
-        meta["fetched_at"] = fmt_time(fetched)
-        meta["age_sec"] = round(age)
-    return facts, meta
-
-
-def _precheck_item_facts(item):
-    """承诺条目预检相关原始字段事实化（不规范化，规范化判定两侧同做）。"""
-    def raw(v):
-        return v if isinstance(v, str) else (str(v) if v else "")
-    return {
-        "owner": raw(item.get("负责席")),
-        "reviewer": raw(item.get("审查席")),
-        "ownerFamilyRaw": raw(item.get("负责家族")
-                              or item.get("施工家族") or ""),
-        "reviewerFamilyRaw": raw(item.get("审查家族") or ""),
-        "ownerChannelRaw": raw(item.get("负责通道")
-                               or item.get("施工通道") or ""),
-        "reviewerChannelRaw": raw(item.get("审查通道") or ""),
-    }
-
-
-def _family_quota_decide(item_facts, quota_facts, quota_meta,
-                         bindings_facts, bindings_meta):
-    """家族/额度预检 Python 原判定（与 Rust prepare::family_quota_precheck
-    同口径同顺序；prepare/refill 生产单判定在 Rust，本函数供 relay
-    入口/回滚/矩阵）：返回 (ok, [(机器码, 原因)], detail)。核负责/
-    审查不同席、家族齐全且不同、通道齐全非 Codex、绑定真相源
-    一致性、quota-live 真读 ok 且剩余>0 未过期；查不到不编数。
-    bindings_facts=None 为未传真相源（detail 明标未验，不拦）。"""
-    coded, detail = [], {}
-    owner = item_facts["owner"].strip()
-    reviewer = item_facts["reviewer"].strip()
-    if not owner or not reviewer:
-        coded.append(("owner_reviewer_missing",
-                      "负责席/审查席缺失，无法核施工与审查不同席"))
-    elif owner == reviewer:
-        coded.append(("owner_reviewer_same",
-                      f"负责席与审查席同席（{owner}），施工与审查不重叠不满足"))
-    ofam_raw = item_facts["ownerFamilyRaw"]
-    rfam_raw = item_facts["reviewerFamilyRaw"]
-    ofam, rfam = _norm_family(ofam_raw), _norm_family(rfam_raw)
-    if not ofam or not rfam:
-        coded.append(("family_missing",
-                      "家族信息缺失（须入账负责家族与审查家族），不猜家族"))
-    elif ofam == rfam:
-        coded.append(("family_same",
-                      f"负责家族与审查家族相同（{ofam_raw}），审查须不同家族"))
-    detail["负责家族"], detail["审查家族"] = ofam_raw, rfam_raw
-    och_raw = item_facts["ownerChannelRaw"]
-    rch_raw = item_facts["reviewerChannelRaw"]
-    och, rch = _norm_provider(och_raw), _norm_provider(rch_raw)
-    detail["负责通道"], detail["审查通道"] = och_raw, rch_raw
-    if not och or not rch:
-        coded.append(("channel_missing",
-                      "通道信息缺失（须入账负责通道与审查通道），额度无从真读"))
-        return False, coded, detail
-    codex = False
-    for label, ch in (("负责通道", och), ("审查通道", rch)):
-        if ch == "codex":
-            coded.append(("codex_channel", f"{label}为 Codex，禁走 Codex 通道"))
-            codex = True
-    if codex:
-        return False, coded, detail
-    if bindings_facts is not None:
-        b_coded, b_detail = _seat_binding_decide(
-            item_facts["owner"], item_facts["reviewer"], och, rch,
-            ofam_raw, rfam_raw, bindings_facts, bindings_meta)
-        coded.extend(b_coded)
-        detail["seat_bindings"] = b_detail
-    else:
-        detail["seat_bindings"] = {"source": None,
-                                   "note": "未传真相源路径，本次未验绑定"}
-    detail["quota_source"] = quota_meta["source"]
-    qstate = quota_facts["state"]
-    if qstate == "missing":
-        coded.append(("quota_missing",
-                      f"额度未知：quota-live 不存在（{quota_meta['source']}），"
-                      "查不到不编数"))
-        return False, coded, detail
-    if qstate == "unreadable":
-        coded.append(("quota_unreadable",
-                      "额度未知：quota-live 不可读/不可解析"
-                      f"（{quota_meta['error_type'] or '未知错误'}）"))
-        return False, coded, detail
-    if qstate == "bad_structure":
-        coded.append(("quota_bad_structure",
-                      "额度未知：quota-live 结构不对（缺 providers 列表）"))
-        return False, coded, detail
-    if quota_facts["stale"] is True:
-        coded.append(("quota_stale",
-                      "额度未知：quota-live 明标 stale，旧读数不装新鲜"))
-        return False, coded, detail
-    age = quota_facts["fetchedAgeSec"]
-    if age is None:
-        coded.append(("quota_fetched_missing",
-                      "额度未知：quota-live 缺 fetched_at，读数年龄不可判定"))
-        return False, coded, detail
-    detail["quota_fetched_at"] = quota_meta["fetched_at"]
-    detail["quota_age_sec"] = quota_meta["age_sec"]
-    if age < -300:
-        coded.append(("quota_fetched_future",
-                      "额度未知：quota-live fetched_at 在未来，读数不可信"))
-        return False, coded, detail
-    if age > QUOTA_MAX_AGE_SEC:
-        coded.append(("quota_fetched_stale",
-                      f"额度未知：quota-live 读数已 {age/3600:.1f} 小时未刷新"
-                      f"（>{QUOTA_MAX_AGE_SEC//3600} 小时），旧数不装现状"))
-        return False, coded, detail
-    by_provider = {}
-    for entry in quota_facts["providers"]:
-        if isinstance(entry, dict) and entry.get("provider"):
-            by_provider[_norm_provider(entry["provider"])] = entry
-    for label, ch in (("负责通道", och), ("审查通道", rch)):
-        entry = by_provider.get(ch)
-        if entry is None:
-            coded.append(("provider_missing",
-                          f"额度未知：{label} {ch} 不在 quota-live 真读清单内"))
-            continue
-        if entry.get("ok") is not True:
-            coded.append(("provider_not_ok",
-                          f"额度未知：{label} {ch} quota-live ok≠true"
-                          "（待注册/未读到），不编数"))
-            continue
-        remain, note = _quota_remain(entry)
-        detail[f"{label}额度"] = note
-        if remain is None:
-            coded.append(("remain_unknown", f"额度未知：{label} {ch} {note}"))
-        elif remain <= 0:
-            coded.append(("remain_exhausted",
-                          f"额度耗尽：{label} {ch} {note}≤0，不派发"))
-    return not coded, coded, detail
-
-
-def family_quota_precheck(item, quota_live=None, now=None,
-                          seat_bindings=None):
-    """派发前家族/额度预检（可判定，查不到不编数）。
-
-    返回 (ok, reasons, detail)。事实提取（读 quota-live/绑定真相源）
-    与纯判定分离：prepare/refill 生产路径判定为 Rust 单判定；
-    本入口供 relay 巡检调用，仍 Python 判定（未迁，残余明标），
-    口径与 Rust 同表。seat_bindings 给
-    路径时验绑定真相源；不传为旧调用兼容、detail 明标未验绑定。
-    额度数字只来自 quota-live 文件。"""
-    quota_facts, quota_meta = _quota_facts(quota_live, now)
-    if seat_bindings:
-        bindings_facts, bindings_meta = _bindings_facts(seat_bindings, now)
-    else:
-        bindings_facts, bindings_meta = None, None
-    ok, coded, detail = _family_quota_decide(
-        _precheck_item_facts(item), quota_facts, quota_meta,
-        bindings_facts, bindings_meta)
-    return ok, [msg for _code, msg in coded], detail
-
-
-def worker_ids_of(item):
-    raw = item.get("登记id") or item.get("id")
-    if isinstance(raw, list):
-        return [str(x) for x in raw if x]
-    return [str(raw)] if raw else []
+# 家族/额度预检簇已抽至 execution_loop_quota.py（外审修复14 第七刀，
+# 逐字搬移）；上方 import re-export 全部原名，原入口不变。
 
 
 # ---------------------------------------------------------------- 账本命令
@@ -1483,387 +924,14 @@ def ensure_worker_commitment(path, wid, name, fn, task, now, seat=0):
 
 
 
-def _receipt_path(receipt):
-    p = Path(str(receipt)).expanduser()
-    if p.is_file():
-        return p
-    if not p.is_absolute() and (REPO / p).is_file():
-        return REPO / p
-    return None
+# 回执判定簇（回执形态/绑定/结论关键词）已抽至
+# execution_loop_receipt.py（外审修复10 第三刀，逐字搬移）；上方 import
+# re-export 全部原名，原入口与外部 import 路径不变。
 
 
-def _validate_review_receipt(receipt):
-    """刑部复审条件1：回执须非空文件、JSON 可解析、含 schema/result 字段。
-    schema 须为 console-receipt/v1，result 须为非空字符串（刑部改法原文只定
-    含字段，未定 result 枚举，不自创枚举误拦真回执）。返回错误串，空串=合格。
-    只验形态不验内容真伪（审查是否真独立仍靠回执来源与刑部确认）。"""
-    if not str(receipt or "").strip():
-        return "无审查回执"
-    p = _receipt_path(receipt)
-    if p is None:
-        return f"审查回执路径不存在（{receipt!r}）"
-    try:
-        text = p.read_text(encoding="utf-8")
-    except Exception as e:
-        return f"审查回执读不了（{e}）：{receipt!r}"
-    if not text.strip():
-        return f"审查回执为空文件（{receipt!r}），空回执不算审查"
-    try:
-        doc = json.loads(text)
-    except Exception as e:
-        return f"审查回执坏 JSON 不可解析（{e}）：{receipt!r}"
-    if not isinstance(doc, dict):
-        return f"审查回执 JSON 非对象（{receipt!r}），须含 schema/result 字段"
-    if doc.get("schema") != "console-receipt/v1":
-        return (f"审查回执 schema 不合格（{doc.get('schema')!r}，"
-                f"须 console-receipt/v1）：{receipt!r}")
-    if not isinstance(doc.get("result"), str) or not doc["result"].strip():
-        return f"审查回执缺 result 字段或为空（{receipt!r}）"
-    return ""
-
-
-_SEAT_ALIASES = {"xingbu": "刑部", "menxia": "门下", "gongbu": "工部",
-                 "bingbu": "兵部", "libu": "吏部", "hubu": "户部",
-                 "libu-rites": "礼部"}
-
-
-def _receipt_binding(receipt, cid=None, reviewer=None):
-    """回执绑定校验（焊账本刑部审附带观察）：回执含 task_id/commitment_id/id
-    时须与承诺 id 对应，含 seat/reviewer/审查席 时须与审查席对应（slug 别名
-    归一）；缺失不拒绝但返回明标未绑定的留痕注记。返回 (错误串, 留痕注记)。"""
-    err = _validate_review_receipt(receipt)
-    if err:
-        return err, ""
-    doc = json.loads(_receipt_path(receipt).read_text(encoding="utf-8"))
-    bound = []
-    for key in ("task_id", "commitment_id", "承诺id", "id"):
-        v = doc.get(key)
-        if isinstance(v, str) and v.strip():
-            if cid and v.strip() != str(cid):
-                return (f"审查回执绑定不符：回执 {key}={v.strip()!r} 与承诺 "
-                        f"{cid} 不对应，任意回执不许完成任意条目，拒绝"), ""
-            bound.append(f"承诺id={v.strip()}")
-            break
-    for key in ("seat", "reviewer", "review_seat", "审查席"):
-        v = doc.get(key)
-        if isinstance(v, str) and v.strip():
-            seat = _SEAT_ALIASES.get(v.strip().lower(), v.strip())
-            if reviewer and seat != str(reviewer).strip():
-                return (f"审查回执绑定不符：回执 {key}={v.strip()!r} 与审查席 "
-                        f"{reviewer} 不对应，拒绝"), ""
-            bound.append(f"审查席={seat}")
-            break
-    if len(bound) == 2:
-        return "", "回执绑定已核（" + "、".join(bound) + "）"
-    missing = "承诺id" if not any(b.startswith("承诺id") for b in bound) else "审查席"
-    return "", (f"回执未完全绑定（缺{missing}绑定"
-                + (f"，已核{'、'.join(bound)}" if bound else "，无 task_id/seat")
-                + "，明标未绑定）")
-
-
-def _receipt_verdict_blob(receipt):
-    doc = json.loads(_receipt_path(receipt).read_text(encoding="utf-8"))
-    return str(doc.get("verdict") or "") + " " + str(doc.get("result") or "")
-
-
-# 回执结论关键词口径（刑部审继续开发条件1，三处同改）：否定/条件词
-# 优先于「通过」子串——「未通过/没通过/不予通过/尚未通过/有条件通过」
-# 不得洗白迁完成；对称面「未封驳」等否定封驳不得误迁封驳返工。
-# 英文同理：not pass/conditional 不算通过，not reject 不算封驳。
-# 暂缓/延期/待定类同理只阻通过不算封驳（推进批小修，枚举漏网收口）。
-# 全角转半角+小写后匹配（ＰＡＳＳ/pass/PASS 同口径），pass 须词界
-# （password/compass 不算通过）。与 Rust transition::verdict_passes/
-# verdict_rejects 同表同序，矩阵对照逐例比机器码。
-_VERDICT_PASS_BLOCKERS = (
-    "封驳", "封駁", "不通过", "不通過", "未通过", "未通過", "没通过",
-    "沒通過", "不予通过", "不予通過", "尚未通过", "尚未通過", "未能通过",
-    "未能通過", "无法通过", "無法通過", "暂未通过", "暫未通過", "不得通过",
-    "不得通過", "拒绝通过", "拒絕通過", "有条件", "有條件", "附条件",
-    "附條件", "带条件", "帶條件",
-    # 暂缓类 (推进批小修): 暂缓/延期/待定既非无条件通过、也非封驳,
-    # 只进通过阻断表、不进封驳表——「暂缓通过」不得洗白迁完成,
-    # 也不得误迁封驳返工。与 Rust VERDICT_PASS_BLOCKERS 同表同序。
-    "暂缓", "暫緩", "暂不", "暫不", "暂定", "暫定", "延期", "延後",
-    "延后", "推迟", "推遲", "搁置", "擱置", "缓议", "緩議", "待定",
-    "待审", "待審", "待复审", "待復審", "待复核", "待復核",
-    "fail", "reject", "conditional", "not pass", "never pass",
-    "deferred", "defer", "pending", "postponed", "on hold", "on-hold")
-_VERDICT_REJECT_KEYWORDS = (
-    "封驳", "封駁", "不通过", "不通過", "未通过", "未通過", "没通过",
-    "沒通過", "不予通过", "不予通過", "尚未通过", "尚未通過", "未能通过",
-    "未能通過", "无法通过", "無法通過", "暂未通过", "暫未通過",
-    "拒绝通过", "拒絕通過",
-    "fail", "reject", "not pass", "never pass")
-_VERDICT_NEGATED_REJECT = (
-    "尚未封驳", "尚未封駁", "未被封驳", "未被封駁", "不予封驳", "不予封駁",
-    "未封驳", "未封駁", "没封驳", "沒封駁", "非封驳", "非封駁", "无封驳",
-    "無封駁", "不封驳", "不封駁",
-    "not reject", "no reject", "never reject",
-    "not fail", "no fail", "never fail")
-
-
-def _verdict_norm(blob):
-    return "".join(chr(ord(ch) - 0xFEE0) if "\uFF01" <= ch <= "\uFF5E"
-                   else ch for ch in str(blob or "")).lower()
-
-
-def _verdict_has_pass_word(norm):
-    """英文 pass 词界匹配：pass/passed/passes/passing 算，password/
-    compass 不算（与 Rust 同逻辑）。"""
-    start = 0
-    while True:
-        i = norm.find("pass", start)
-        if i < 0:
-            return False
-        prev_ok = i == 0 or not ("a" <= norm[i - 1] <= "z")
-        rest = norm[i + 4:]
-        if prev_ok:
-            if not rest or not ("a" <= rest[0] <= "z"):
-                return True
-            for suf in ("ed", "es", "ing"):
-                if rest.startswith(suf):
-                    tail = rest[len(suf):]
-                    if not tail or not ("a" <= tail[0] <= "z"):
-                        return True
-        start = i + 1
-
-
-def _verdict_passes(blob):
-    """结论明示无条件通过：无否定/条件/封驳词，且含通过/pass。"""
-    norm = _verdict_norm(blob)
-    if any(k in norm for k in _VERDICT_PASS_BLOCKERS):
-        return False
-    return "通过" in norm or "通過" in norm or _verdict_has_pass_word(norm)
-
-
-def _verdict_rejects(blob):
-    """结论明示封驳/不通过：先剔否定封驳短语（未封驳等），再查封驳词；
-    「有条件通过」不算封驳。"""
-    norm = _verdict_norm(blob)
-    for k in _VERDICT_NEGATED_REJECT:
-        norm = norm.replace(k, "")
-    return any(k in norm for k in _VERDICT_REJECT_KEYWORDS)
-
-
-def _receipt_passes(receipt, cid=None, reviewer=None):
-    """迁完成验结论（焊账本刑部审条件1）：格式+绑定合格且结论明示通过、
-    非封驳/不通过，才算审过。返回错误串，空串=通过。"""
-    err, _note = _receipt_binding(receipt, cid, reviewer)
-    if err:
-        return err
-    blob = _receipt_verdict_blob(receipt)
-    if not _verdict_passes(blob):
-        return (f"审查回执结论非通过（非无条件通过：{blob[:80]}），未通过/有条件"
-                "通过/封驳均不算审过，拒绝晋升")
-    return ""
-
-
-def _receipt_rejects(receipt, cid=None, reviewer=None):
-    """迁封驳返工验结论（焊账本刑部审条件1对称面）：结论须明示封驳/不通过，
-    通过回执拒绝迁封驳。返回错误串，空串=封驳结论成立。"""
-    err, _note = _receipt_binding(receipt, cid, reviewer)
-    if err:
-        return err
-    blob = _receipt_verdict_blob(receipt)
-    if _verdict_rejects(blob):
-        return ""
-    return (f"审查回执结论未明示封驳/不通过（{blob[:80]}），"
-            "通过/有条件通过/未封驳回执不许迁封驳返工，拒绝")
-
-
-# ---------------------------------------------------------------- 状态迁移 Rust 单判定
-# 补位续批B：transition-check 单判定（迁移表/未知出口/回执结论/暂停
-# 全拦/终态），update-status/adjudicate 锁内写账本前调用，Python 只
-# 提取事实，任一拒绝账本不变；其余护栏（迁在跑登记/指纹/额度、待审
-# 证据、回执形态与绑定）仍 Python。_transition_reject_reason 仅供
-# 回滚与矩阵对照。
-# 暂停口径（条件2 定版）：update 全迁拦，adjudicate 只许限迁阻塞/完成
-# 关闭出口（理由+证据+通过回执）；规范化只走 _norm_text 单一实现
-# （全角已并入 is_paused），claim/prepare/refill/transition 同口径。
-# 二进制缺失/超时/输出畸形按
-# claim-check 口径 fail-closed 并明标回滚法；TRANSITION_RUST_CHECK=0
-# 回滚纯 Python（降级运行非等价，返回值/留痕明标 disabled，限时应急）。
-TRANSITION_RUST_TIMEOUT_SEC = 5  # 锁内子进程超时（同 claim-check）
-
-
-def _transition_paused(fields):
-    """fields 为全部字符串键值对，键名与值都扫（同 Rust is_paused_fields）。
-    规范化只走 _norm_text 单一实现（全角已并入，条件2），与 is_paused
-    同口径，不再另立一套。"""
-    keywords = ("种种", "secondchance", "zhongzhong")
-    return any(k in _norm_text(text)
-               for pair in fields for text in pair for k in keywords)
-
-
-def _receipt_verdict_or_none(receipt):
-    """回执形态合格才给结论串（verdict+result），缺失/不合格给 None；
-    形态与绑定细节仍由 _receipt_binding 在原护栏报错。"""
-    if _validate_review_receipt(receipt):
-        return None
-    return _receipt_verdict_blob(receipt)
-
-
-def _transition_reject_reason(mode, frm, to, fields, receipt_verdict):
-    """Python 状态迁移原判定（与 Rust transition::transition_check 同
-    口径同顺序）：返回 (机器码, 拒绝原因)，None=可迁移。单判定后仅供
-    TRANSITION_RUST_CHECK=0 回滚与矩阵对照。"""
-    if mode not in ("update-status", "adjudicate"):
-        return ("invalid_mode",
-                f"迁移入口非法：{mode!r}，只许 update-status/adjudicate，账本不变")
-    frm_s, to_s = str(frm or "").strip(), str(to or "").strip()
-    if frm_s not in STATUSES or to_s not in STATUSES:
-        return ("invalid_status",
-                f"状态非法：{frm!r} → {to!r}，须为 {'/'.join(STATUSES)}，账本不变")
-    paused = _transition_paused(fields)
-    # 暂停关闭出口定版（刑部审继续开发条件2 方案ii）：暂停条目唯一出口
-    # 是 adjudicate 限迁阻塞/完成，且须理由+证据（adjudicate 入口必填）
-    # +通过回执（下方 receipt 判定）；update-status 全拦，adjudicate
-    # 迁待派/待审等一律 paused。解除暂停本身仍只许绽令改条目。
-    paused_exit = paused and mode == "adjudicate" and to_s in ("阻塞", "完成")
-    if paused and not paused_exit:
-        return ("paused",
-                "暂停项目全拦：属暂停项目，update-status 全迁拦、"
-                "adjudicate 只许限迁阻塞/完成关闭出口（理由+证据+通过"
-                "回执），账本不变")
-    if frm_s == "完成":
-        return ("terminal", "已完成（终态）不可迁：终态拒绝迁移，账本不变")
-    if mode == "update-status":
-        if frm_s == "未知":
-            return ("unknown_only_adjudicate",
-                    "未知不重派：状态=未知，update-status 不许迁出，"
-                    "只能 adjudicate 对账裁定，账本不变")
-        if to_s not in TRANSITIONS.get(frm_s, set()):
-            allowed = "/".join(sorted(TRANSITIONS.get(frm_s, set()))) \
-                or "无（终态）"
-            return ("illegal_transition",
-                    f"非法状态迁移拒绝：{frm_s} → {to_s} 不允许"
-                    f"（{frm_s} 只许 → {allowed}），账本不变")
-    else:
-        if to_s not in ("待派", "待审", "阻塞", "完成"):
-            return ("adjudicate_target_invalid",
-                    f"裁定目标非法：{to_s}，只许 待派/待审/阻塞/完成，账本不变")
-        if to_s != "完成" and frm_s != "未知" and not paused_exit:
-            return ("adjudicate_only_from_unknown",
-                    f"裁定迁{to_s}只许从未知：状态={frm_s}，"
-                    "常规迁移走 update-status，账本不变")
-    if (to_s == "完成" or paused_exit) and not (
-            receipt_verdict is not None
-            and _verdict_passes(receipt_verdict)):
-        return ("receipt_not_passed",
-                "拒绝迁完成/暂停关闭：审查回执结论未明示无条件通过"
-                "（未通过/有条件通过/封驳/无合格回执均不算），"
-                "审过才算完成，账本不变")
-    if to_s == "封驳返工" and not (
-            receipt_verdict is not None
-            and _verdict_rejects(receipt_verdict)):
-        return ("receipt_not_rejected",
-                "拒绝迁封驳返工：审查回执结论未明示封驳/不通过"
-                "（或无合格回执），通过回执不许迁封驳，账本不变")
-    return None
-
-
-def _rust_transition_check(mode, frm, to, fields, receipt_verdict):
-    """Rust transition-check --stdin 单判定（锁内调用，超时 5s）。
-
-    返回 ("ok"|"disabled", None) 或 ("rejected", (机器码, Rust 拒绝原因))；
-    二进制缺失/不可执行/超时/输出畸形一律 fail-closed 抛 ValueError
-    并明标回滚开关。TRANSITION_RUST_CHECK=0 关闭回滚纯 Python。
-    只送入口/起止状态/全部字符串键值对/回执结论串，不送 token 与文件路径，
-    子进程 stdout/stderr 原文不进报错（只取结构化 code/error 并截断）。"""
-    if os.environ.get("TRANSITION_RUST_CHECK") == "0":
-        return "disabled", None
-    payload = {"mode": str(mode or ""), "from": str(frm or ""),
-               "to": str(to or ""),
-               "fields": [list(pair) for pair in fields],
-               "receiptVerdict": receipt_verdict}
-    bin_path = os.environ.get("CONSOLE_CORE_BIN") or str(
-        REPO / "backend" / "core-rust" / "target" / "release" / "console-core")
-    rollback = ("回滚法：TRANSITION_RUST_CHECK=0 关闭 Rust 校验走纯 Python"
-                "（返回值/留痕明标 rustCheck=disabled，降级非等价）")
-
-    def fail_closed(detail):
-        raise ValueError(
-            f"Rust transition-check 不可用（{detail}），fail-closed 拒绝迁移，"
-            f"账本不变；{rollback}")
-
-    try:
-        # ensure_ascii=True: 孤代理转义后子进程可解析 (同 claim-check)。
-        payload_text = json.dumps(payload, ensure_ascii=True)
-    except Exception as e:
-        fail_closed(f"事实序列化异常 {type(e).__name__}")
-    try:
-        proc = subprocess.run(
-            [bin_path, "transition-check", "--stdin"],
-            input=payload_text,
-            text=True, capture_output=True,
-            timeout=TRANSITION_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        fail_closed(f"子进程超时 {TRANSITION_RUST_TIMEOUT_SEC}s")
-    except OSError as e:
-        fail_closed(f"二进制缺失/不可执行 {bin_path}（{type(e).__name__}）")
-    try:
-        out = json.loads(proc.stdout)
-    except ValueError:
-        fail_closed(f"输出畸形非 JSON（rc={proc.returncode}）")
-    if not isinstance(out, dict) or not isinstance(out.get("ok"), bool):
-        fail_closed(f"输出畸形缺 ok 布尔（rc={proc.returncode}）")
-    if out["ok"] and proc.returncode == 0:
-        return "ok", None
-    if not out["ok"] and proc.returncode == 1:
-        return "rejected", (str(out.get("code") or "unknown")[:64],
-                             str(out.get("error") or "（Rust 未给原因）")[:300])
-    fail_closed(f"输出与退出码矛盾（ok={out['ok']} rc={proc.returncode}）")
-
-
-def _transition_single_check(item, cid, mode, to, receipt):
-    """锁内 Rust transition-check 单判定（补位续批B全量矩阵零不一致
-    后由双判定切换）：Python 只提取事实（全部字符串键值对/回执结论
-    串），判定（迁移表/未知出口/回执结论/暂停/终态）唯一来源 Rust；
-    回执形态/绑定细节仍 Python 护栏报错。TRANSITION_RUST_CHECK=0
-    回滚 Python 原判定并明标降级非等价。返回 "ok"|"disabled"。
-    receipt 为已解析的回执路径（update 取参数或条目存量，
-    adjudicate 取参数）。事实提取异常 fail-closed 拒绝账本不变。"""
-    try:
-        fields = list(_string_pairs(item))
-        verdict = _receipt_verdict_or_none(receipt) \
-            if to in ("完成", "封驳返工") or mode == "adjudicate" else None
-    except Exception as e:
-        raise ValueError(
-            f"transition 事实提取异常（{type(e).__name__}），fail-closed "
-            "拒绝迁移，账本不变；回滚法：TRANSITION_RUST_CHECK=0 关闭 "
-            "Rust 单判定走纯 Python（降级非等价）")
-    # 回执形态/绑定细节留 Python 报错：拒绝时附上，不丢空文件/坏
-    # JSON/schema/result/绑定不符等具体原因（结论判定本身归 Rust）。
-    receipt_detail = ""
-    if to in ("完成", "封驳返工") or (
-            mode == "adjudicate" and to == "阻塞" and is_paused(item)):
-        receipt_detail = _receipt_binding(
-            receipt, cid, item.get("审查席"))[0]
-    detail_note = (f"；Python 回执形态/绑定校验：{receipt_detail}"
-                   if receipt_detail else "")
-    rust_check, rust_reject = _rust_transition_check(
-        mode, item.get("状态"), to, fields, verdict)
-    if rust_check == "disabled":
-        py_reject = _transition_reject_reason(
-            mode, item.get("状态"), to, fields, verdict)
-        if py_reject:
-            raise ValueError(
-                f"拒绝迁移：承诺 {cid} [{py_reject[0]}] {py_reject[1]}"
-                "（TRANSITION_RUST_CHECK=0 回滚纯 Python，降级非等价）"
-                + detail_note)
-        return "disabled"
-    if rust_check == "rejected":
-        code, msg = rust_reject
-        raise ValueError(
-            f"Rust transition-check 拒绝迁移：承诺 {cid} [{code}] {msg}"
-            + detail_note)
-    return rust_check
-
-
-def _transition_check_note(rust_check):
-    return ("transition判定=rust单判定" if rust_check == "ok" else
-            "transition判定=disabled（TRANSITION_RUST_CHECK=0 回滚纯 "
-            "Python，降级非等价）")
+# 状态迁移判定簇（迁移表/暂停/终态/回执结论/Rust 单判定包装）已抽至
+# execution_loop_transition.py（外审修复13 第六刀，逐字搬移）；上方
+# import re-export 全部原名，原入口与外部 import 路径不变。
 
 
 # 学习闭环任务后自动触发（加速学习续批）：迁完成/封驳返工（及
@@ -2052,6 +1120,9 @@ def update_status(path, cid, to, now, next_action=None, evidence=None,
                     f"拒绝迁在跑：登记 id {wid} 在 workers-live 非真在跑"
                     f"（{werr or ('无此登记' if w is None else '状态=' + worker_state(w, now) + ' 心跳=' + str(w.get('heartbeatAt')))}），"
                     "须先登记且心跳≤10分钟再回账在跑，账本不变")
+            _bg = _batch_gate_reason(doc, cid)  # 指南11事前硬拦
+            if _bg:
+                raise ValueError(_bg)
         if to == "待审":
             if not item.get("曾在跑"):
                 raise ValueError(
@@ -2507,146 +1578,368 @@ def update_fields(path, cid, now, reason=None, next_action=None,
                          expected_fingerprint=expected_fingerprint)
 
 
-# ---------------------------------------------------------------- 独占领取/裁定
-CLAIM_RUST_TIMEOUT_SEC = 5  # 锁内子进程超时（Rust接线第二批路C）
+
+# ---------------------------------------------------------------- 送达/干预登记（指南落地16）
+INTERVENTION_KINDS = ("催办", "纠错", "改派", "补信息", "其他")
+RECORD_FUTURE_TOLERANCE_SEC = 60  # 与监督核验未来容差同口径
 
 
-def _string_pairs(obj):
-    """全部字符串键值对（_all_strings 口径，键名也送）：每个字符串要么作
-    键、要么作值出现在某一对里，供 Rust 做暂停变体扫描。非字符串键
-    （int/bytes/tuple 等）下的字符串值也要送（补位批B矩阵抓到旧版丢值，
-    claim/transition/prepare/refill 共用本提取，同修）。"""
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(k, str):
-                yield [k, v if isinstance(v, str) else ""]
-            elif isinstance(v, str):
-                yield ["", v]
-            if not isinstance(v, str):
-                yield from _string_pairs(v)
-    elif isinstance(obj, (list, tuple)):
-        for v in obj:
-            if isinstance(v, str):
-                yield ["", v]
-            else:
-                yield from _string_pairs(v)
-
-
-def _claim_params_reject(holder, lease_seconds):
-    """claim 参数校验（薄壳，判定外）：holder 非空、租约 60–3600 秒。
-    返回拒绝原因，None=参数合法。类型畸形（None/list/非数字串）同拒。"""
-    if not str(holder or "").strip():
-        return "claim 须 --holder 写明领取席/路，账本不变"
-    try:
-        lease = int(lease_seconds)
-    except (TypeError, ValueError):
-        return f"租约 {lease_seconds!r} 秒非法：须 60–3600，账本不变"
-    if not (60 <= lease <= 3600):
-        return f"租约 {lease_seconds} 秒非法：须 60–3600，账本不变"
-    return None
-
-
-def _epoch_us(dt):
-    """aware datetime -> epoch 微秒整数（整数运算，不经 float 不丢精度）。"""
-    return (dt - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(
-        microseconds=1)
-
-
-def _claim_reject_reason(item, cid, now):
-    """Python claim 原判定：返回拒绝原因，None=可领。只判定不落盘。
-    2026-12-19 补位批B 全量矩阵零不一致后生产切 Rust 单判定，本函数
-    仅供 CLAIM_RUST_CHECK=0 回滚（降级非等价明标）与矩阵对照。"""
+def _record_item_or_refuse(doc, cid, cmd):
+    item = find_item(doc, cid)
+    if item is None:
+        raise ValueError(f"拒绝 {cmd}：账本无此 id：{cid}，账本不变")
     if is_paused(item):
-        return f"暂停项目不领取：承诺 {cid} 属暂停项目，拒绝 claim，账本不变"
-    if item.get("状态") == "未知":
-        return (f"未知不重派：承诺 {cid} 状态=未知，禁止 claim，"
-                "只能 adjudicate 对账裁定，账本不变")
-    if item.get("状态") != "待派":
-        return f"拒绝 claim：承诺 {cid} 状态={item.get('状态')} 非待派，账本不变"
-    if item.get("待批准"):
-        return f"拒绝 claim：承诺 {cid} 待批准，审批默认开，账本不变"
-    if claim_active(item, now):
-        c = claim_of(item)
-        return (f"重复触发不双派：承诺 {cid} 已被 {c.get('holder')} 独占领取"
-                f"（租约至 {c.get('expires_at')}），本路拒绝；"
-                "只能 reconcile 对账，账本不变")
-    return None
-
-
-def _rust_claim_check(item, holder, now, lease_seconds):
-    """Rust claim-check --stdin 单判定（锁内调用，超时 5s；补位批B）。
-
-    Python 只提取事实（状态/待批准/全部字符串键值对/既有领取 holder+
-    token 的 sha256 哈希+租约到期微秒+回收次数/holder/now 微秒/lease），
-    判定（暂停/未知/非待派/待批准/活跃租约/过期回收）唯一来源 Rust；
-    真 token 永不传给子进程、不落日志，落盘唯一写者仍 Python
-    mutate_ledger。返回 ("ok", None, reclaimed) /
-    ("rejected", Rust 拒绝原因, None) / ("disabled", None, None)
-    （CLAIM_RUST_CHECK=0 回滚，调用方走 Python 原判定并明标降级）。
-    二进制缺失/不可执行/超时/输出畸形/事实提取异常一律 fail-closed
-    抛 ValueError 并明标回滚法，不回落 Python 造绿。"""
-    if os.environ.get("CLAIM_RUST_CHECK") == "0":
-        return "disabled", None, None
-    bin_path = os.environ.get("CONSOLE_CORE_BIN") or str(
-        REPO / "backend" / "core-rust" / "target" / "release" / "console-core")
-    rollback = ("回滚法：CLAIM_RUST_CHECK=0 关闭 Rust 单判定走纯 Python"
-                "（降级运行非等价，返回值明标 rustCheck=disabled/"
-                "degraded=true，恢复后立即切回）")
-
-    def fail_closed(detail):
         raise ValueError(
-            f"Rust claim-check 不可用（{detail}），fail-closed 拒绝 claim，"
-            f"账本不变；{rollback}")
+            f"拒绝 {cmd}：承诺 {cid} 属暂停项目，暂停条目不登记"
+            "送达/干预（暂停不推进，解除暂停只许绽令改条目），账本不变")
+    return item
 
+
+def _record_at_or_refuse(raw, now, cid, cmd):
+    at = parse_time(raw)
+    if at is None:
+        raise ValueError(
+            f"拒绝 {cmd}：承诺 {cid} at 不可解析 {raw!r}"
+            "（须 ISO 时刻），账本不变")
+    if (at - now).total_seconds() > RECORD_FUTURE_TOLERANCE_SEC:
+        raise ValueError(
+            f"拒绝 {cmd}：承诺 {cid} at {fmt_time(at)} 晚于 now "
+            f"{fmt_time(now)} 超 {RECORD_FUTURE_TOLERANCE_SEC} 秒容差"
+            "（未来送达/干预不登记），账本不变")
+    return at
+
+
+def _record_candidate_paused_refuse(item, mutate_candidate, detail,
+                                    now, cid, cmd):
+    """登记后副本（含未截断留痕）暂停双查，同 update-fields 口径：
+    登记文本引入暂停关键词拒绝，防借登记把条目洗成/洗掉暂停标识。"""
+    import copy
+    candidate = copy.deepcopy(item)
+    mutate_candidate(candidate)
+    candidate.setdefault("迁移留痕", []).append(
+        {"at": fmt_time(now), "action": cmd, "detail": detail})
+    if is_paused(candidate):
+        raise ValueError(
+            f"拒绝 {cmd}：承诺 {cid} 登记后将属暂停项目"
+            "（登记文本含暂停关键词），账本不变")
+
+
+def _delivery_receipt_at(item, ledger_path):
+    """审查回执 at 真读（指南落地17）：回执路径按 cwd/仓根/账本同目录
+    解析，JSON 对象 at 可解析才算可读。返回 (时刻或 None, 明标注记)；
+    不可读不编时序，注记入迁移留痕，guide_metrics 仍按时序未知判。"""
+    receipt = item.get("审查回执")
+    if not str(receipt or "").strip():
+        return None, "未登记审查回执，送达与回执时序未核"
+    cand = _receipt_path(receipt)
+    if cand is None and not Path(str(receipt)).expanduser().is_absolute():
+        alt = Path(ledger_path).expanduser().parent / str(receipt)
+        cand = alt if alt.is_file() else None
+    if cand is None:
+        return None, "审查回执读不到，送达与回执时序未核"
     try:
-        c = claim_of(item)
-        existing = None
-        if c.get("token_hash"):
-            exp = parse_time(c.get("expires_at"))
-            try:
-                reclaims = max(0, int(c.get("reclaims", 0)))
-            except (TypeError, ValueError):
-                reclaims = 0
-            existing = {"holder": str(c.get("holder") or ""),
-                        "tokenHash": str(c["token_hash"]),
-                        "expiresAtUs": str(_epoch_us(exp)) if exp else None,
-                        "reclaims": reclaims}
-        payload = {"status": str(item.get("状态") or ""),
-                   "pendingApproval": bool(item.get("待批准")),
-                   "fields": list(_string_pairs(item)),
-                   "holder": str(holder),
-                   "nowUs": str(_epoch_us(now)),
-                   "leaseSeconds": int(lease_seconds),
-                   "existing": existing}
-        # ensure_ascii=True: 孤代理等畸形字符串转义后子进程可解析
-        # (Rust 侧落 U+FFFD, 不改变暂停关键词判定), 不再 UnicodeEncodeError 崩。
-        payload_text = json.dumps(payload, ensure_ascii=True)
-    except Exception as e:
-        fail_closed(f"事实提取异常 {type(e).__name__}")
-    try:
-        proc = subprocess.run(
-            [bin_path, "claim-check", "--stdin"],
-            input=payload_text,
-            text=True, capture_output=True,
-            timeout=CLAIM_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        fail_closed(f"子进程超时 {CLAIM_RUST_TIMEOUT_SEC}s")
-    except OSError as e:
-        fail_closed(f"二进制缺失/不可执行 {bin_path}（{type(e).__name__}）")
-    try:
-        out = json.loads(proc.stdout)
-    except ValueError:
-        fail_closed(f"输出畸形非 JSON（rc={proc.returncode}）")
-    if not isinstance(out, dict) or not isinstance(out.get("ok"), bool):
-        fail_closed(f"输出畸形缺 ok 布尔（rc={proc.returncode}）")
-    if out["ok"] and proc.returncode == 0:
-        if not isinstance(out.get("reclaimed"), bool):
-            fail_closed(f"输出畸形缺 reclaimed 布尔（rc={proc.returncode}）")
-        return "ok", None, out["reclaimed"]
-    if not out["ok"] and proc.returncode == 1:
-        return ("rejected",
-                str(out.get("error") or "（Rust 未给原因）")[:300], None)
-    fail_closed(f"输出与退出码矛盾（ok={out['ok']} rc={proc.returncode}）")
+        doc = json.loads(cand.read_text(encoding="utf-8"))
+    except Exception:
+        return None, "审查回执不可解析，送达与回执时序未核"
+    at = parse_time(doc.get("at")) if isinstance(doc, dict) else None
+    if at is None:
+        return None, "审查回执 at 缺失/不可解析，送达时序未核"
+    return at, f"审查回执 at={fmt_time(at)} 已核送达不早于回执"
+
+
+def record_delivery(path, cid, at, channel, evidence, now,
+                    recorded_by=None, reason=None,
+                    expected_version=None, expected_fingerprint=None):
+    """登记送达（指南落地16建入口、17收紧）：仅状态=完成可记（未知/
+    未完成/暂停拒绝），写「送达时间」+「送达记录」[{at,channel,
+    evidence,reason?,recorded_by?}] 两处一致+迁移留痕，不回填历史
+    假送达、不手改账本。--at ISO 必填可解析（无时区按 +08、归一
+    到秒），不晚于 now+60 秒容差（容差内未来须明标入记录/留痕）；
+    审查回执 at 可读时送达须 ≥回执 at，不可读明标未核。--channel
+    必填，--evidence/--reason 至少一必填留痕。同值（at+channel+
+    evidence+reason 全等）幂等成功账本不变（LedgerNoOp 不涨版）；
+    异值冲突拒绝不追加第二条不改写；既有送达字段单侧/不一致/
+    畸形拒绝洗白补齐、先对账。全部校验 mutate_ledger 锁内+CAS。"""
+    def apply(doc):
+        import copy
+        if not isinstance(channel, str) or not channel.strip():
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} --channel 送达渠道"
+                "须非空，账本不变")
+        ev = evidence.strip() if isinstance(evidence, str) else ""
+        rs = reason.strip() if isinstance(reason, str) else ""
+        if (evidence is not None and not ev) or (reason is not None
+                                                 and not rs):
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} --evidence/--reason"
+                "给了就须非空，账本不变")
+        if not ev and not rs:
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} 须 --evidence 证据"
+                "或 --reason 理由至少一留痕，账本不变")
+        if recorded_by is not None and (not isinstance(recorded_by, str)
+                                        or not recorded_by.strip()):
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} --by 登记席给了"
+                "就须非空，账本不变")
+        raw_at = parse_time(at)
+        if raw_at is None:
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} --at 不可解析 {at!r}"
+                "（须 ISO 时刻），账本不变")
+        at_dt = parse_time(fmt_time(raw_at))  # 归一 +08 到秒，两处同串
+        # 指南落地17返工（刑部conditional1）：未来容差/回执时序用截断前
+        # raw_at 比较，归一秒只存储——亚秒截断曾放行 now+60.9。
+        future_sec = (raw_at - now).total_seconds()
+        if future_sec > RECORD_FUTURE_TOLERANCE_SEC:
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} --at {raw_at.isoformat()}"
+                f" 晚于 now {fmt_time(now)} 超 "
+                f"{RECORD_FUTURE_TOLERANCE_SEC} 秒容差"
+                "（未来送达不登记），账本不变")
+        item = _record_item_or_refuse(doc, cid, "record-delivery")
+        if item.get("状态") != "完成":
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} 状态="
+                f"{item.get('状态')!r} 非完成，未知/未完成不记送达"
+                "（审过完成才送达，防未交付先记账），账本不变")
+        chan = channel.strip()
+        records = item.get("送达记录")
+        primary = item.get("送达时间")
+        alias = item.get("delivered_at")
+        has_records = records not in (None, [])
+        has_primary = primary not in (None, "")
+        has_alias = alias not in (None, "")
+        if has_records or has_primary or has_alias:
+            # 既有送达：须双处齐全互一致才认；单侧/不一致/畸形不洗白。
+            # 16返工同类自查：时刻/渠道/证据须字符串原值，数字等
+            # 非字符串不靠 str()/parse_time 强转蒙混过形状校验。
+            primary_dt = parse_time(primary) \
+                if has_primary and isinstance(primary, str) else None
+            alias_dt = parse_time(alias) \
+                if has_alias and isinstance(alias, str) else None
+            entries_ok = has_records and isinstance(records, list) \
+                and all(isinstance(r, dict)
+                        and isinstance(r.get("at"), str)
+                        and parse_time(r.get("at")) is not None
+                        and isinstance(r.get("channel"), str)
+                        and r.get("channel").strip()
+                        and ("evidence" not in r
+                             or isinstance(r.get("evidence"), str))
+                        and ("reason" not in r
+                             or isinstance(r.get("reason"), str))
+                        and ((isinstance(r.get("evidence"), str)
+                              and r.get("evidence").strip())
+                             or (isinstance(r.get("reason"), str)
+                                 and r.get("reason").strip()))
+                        and ("recorded_by" not in r
+                             or (isinstance(r.get("recorded_by"), str)
+                                 and r.get("recorded_by").strip()))
+                        for r in records)
+            consistent = entries_ok and primary_dt is not None \
+                and primary_dt == max(parse_time(r.get("at"))
+                                      for r in records) \
+                and (not has_alias or alias_dt == primary_dt)
+            if not consistent:
+                raise ValueError(
+                    f"拒绝 record-delivery：承诺 {cid} 既有送达字段"
+                    "单侧/不一致/畸形（送达时间/delivered_at/送达记录"
+                    "须双处齐全互一致），不洗白补齐、先对账裁定，"
+                    "账本不变")
+            for r in records:
+                if parse_time(r.get("at")) == at_dt \
+                        and str(r.get("channel", "")).strip() == chan \
+                        and str(r.get("evidence", "")).strip() == ev \
+                        and str(r.get("reason", "")).strip() == rs:
+                    result = copy.deepcopy(item)
+                    result["recorded"] = copy.deepcopy(r)
+                    result["idempotent"] = True
+                    result["note"] = ("同值重复登记幂等成功，账本不变"
+                                      "（不追加记录、不涨版本）")
+                    return LedgerNoOp(result)
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} 已有送达记录"
+                f"（送达时间 {fmt_time(primary_dt)}），本次 at/channel/"
+                "evidence/reason 与既有异值冲突，不追加第二条不改写，"
+                "账本不变")
+        receipt_at, receipt_note = _delivery_receipt_at(item, path)
+        if receipt_at is not None and raw_at < receipt_at:
+            raise ValueError(
+                f"拒绝 record-delivery：承诺 {cid} 送达 "
+                f"{raw_at.isoformat()} 早于审查回执 at "
+                f"{receipt_at.isoformat()}（审过才送达），账本不变")
+        entry = {"at": fmt_time(at_dt), "channel": chan, "evidence": ev}
+        if rs:
+            entry["reason"] = rs
+        if recorded_by is not None:
+            entry["recorded_by"] = recorded_by.strip()
+        future_note = ""
+        if future_sec > 0:
+            future_note = (f"送达 at 晚于登记时刻约 {future_sec:.0f} 秒"
+                           f"（≤{RECORD_FUTURE_TOLERANCE_SEC} 秒容差明标）")
+            entry["未来容差明标"] = future_note
+        detail = (f"送达 at={entry['at']} channel={chan} "
+                  f"evidence={ev}"
+                  + (f" reason={rs}" if rs else "")
+                  + (f" recorded_by={entry['recorded_by']}"
+                     if "recorded_by" in entry else "")
+                  + f"；{receipt_note}"
+                  + (f"；{future_note}" if future_note else ""))
+
+        def _mut(cand):
+            cand["送达记录"] = [entry]
+            cand["送达时间"] = entry["at"]
+            cand["更新时间"] = fmt_time(now)
+        _record_candidate_paused_refuse(item, _mut, detail, now, cid,
+                                        "record-delivery")
+        _mut(item)
+        _trace(item, now, "record-delivery", detail)
+        result = copy.deepcopy(item)
+        result["recorded"] = entry
+        result["idempotent"] = False
+        return result
+    return mutate_ledger(path, apply, expected_version=expected_version,
+                         expected_fingerprint=expected_fingerprint)
+
+
+def record_intervention(path, cid, kind, by, note, now, at=None,
+                        expected_version=None,
+                        expected_fingerprint=None, force_new=False):
+    """登记干预（指南落地16）：追加「干预记录」并同步「干预次数」
+    =len（恒一致），供 guide_metrics.intervention_assessment 按
+    定义算干预次数。状态不限，暂停拒绝；kind 白名单、by/note
+    非空、at 缺省 now 且不晚于 now+容差；既有次数与记录矛盾/
+    有次数无记录拒绝先对账，不静默改写历史计数。16返工（刑部
+    conditional两条件）：英文 alias interventions 在场且非
+    None/空列表拒绝登记先对账（读侧先认干预记录，登记将静默
+    遮蔽 alias 历史）；既有干预记录条目形状校验（at 可解析
+    ISO 字符串、kind 原值在白名单、by/note 非空字符串），
+    畸形条目拒绝不计数不覆盖，账本不变。
+    指南落地18同值幂等：既有记录已有完全同值条目（at 归一
+    +08 到秒后同刻——naive 按 +08、纯日期午夜 +08、Z/异偏移
+    按时刻值比；kind/by/note strip 后全等）时默认幂等成功
+    不追加、账本不变不涨版、结果明标 idempotent（重试须带
+    同一 --at，缺省 now 跨秒重试非同值照常追加）。合法同值
+    两次真干预默认会被幂等吞掉，显式区分办法选 --force-new
+    （force_new=True 照常追加、留痕明标同值真干预；不选改
+    note 区分——note 是语义内容，造假区分污染记录且重试方
+    未必能改）。注意 --force-new 本身无幂等：带 force 重试
+    会再追加一条，幂等重试勿带 force。"""
+    def apply(doc):
+        import copy
+        kind_s = kind.strip() if isinstance(kind, str) else ""
+        if kind_s not in INTERVENTION_KINDS:
+            raise ValueError(
+                f"拒绝 record-intervention：承诺 {cid} --kind {kind!r} "
+                f"不在白名单 {'|'.join(INTERVENTION_KINDS)}，账本不变")
+        if not isinstance(by, str) or not by.strip():
+            raise ValueError(
+                f"拒绝 record-intervention：承诺 {cid} --by 登记席"
+                "须非空，账本不变")
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError(
+                f"拒绝 record-intervention：承诺 {cid} --note 说明"
+                "须非空，账本不变")
+        at_dt = now if at is None else _record_at_or_refuse(
+            at, now, cid, "record-intervention")
+        item = _record_item_or_refuse(doc, cid, "record-intervention")
+        # 16返工条件1：alias interventions 历史不静默遮蔽。读侧
+        # intervention_assessment 先认「干预记录」其次 alias，
+        # alias 在场（非 None/空列表）时登记新记录会让 alias
+        # 历史从指标消失且无 gaps 点名——拒绝先对账，不静默合并。
+        alias = item.get("interventions")
+        if alias is not None and alias != []:
+            if isinstance(alias, list):
+                raise ValueError(
+                    f"拒绝 record-intervention：承诺 {cid} 既有英文 "
+                    f"alias「interventions」{len(alias)} 条历史在场，"
+                    "登记「干预记录」将静默遮蔽 alias 历史，先对账"
+                    "迁移/裁定，不静默合并，账本不变")
+            raise ValueError(
+                f"拒绝 record-intervention：承诺 {cid} 既有英文 "
+                "alias「interventions」畸形（非列表），先对账不"
+                "静默遮蔽，账本不变")
+        records = item.get("干预记录")
+        if records is None:
+            records = []
+        if not isinstance(records, list) or any(
+                not isinstance(r, dict) for r in records):
+            raise ValueError(
+                f"拒绝 record-intervention：承诺 {cid} 既有「干预记录」"
+                "畸形（非列表/条目非对象），先对账不覆盖，账本不变")
+        # 16返工条件2：既有条目形状校验，垃圾 dict 不照计次数。
+        for _i, r in enumerate(records):
+            if not isinstance(r.get("at"), str) \
+                    or parse_time(r.get("at")) is None \
+                    or r.get("kind") not in INTERVENTION_KINDS \
+                    or not isinstance(r.get("by"), str) \
+                    or not r.get("by").strip() \
+                    or not isinstance(r.get("note"), str) \
+                    or not r.get("note").strip():
+                raise ValueError(
+                    f"拒绝 record-intervention：承诺 {cid} 既有"
+                    f"「干预记录」第{_i + 1}条畸形（at 须可解析 ISO "
+                    "字符串、kind 须原值在白名单 "
+                    f"{'|'.join(INTERVENTION_KINDS)}、by/note 须非空"
+                    "字符串），先对账不覆盖不计数，账本不变")
+        counted = item.get("干预次数")
+        if counted is not None:
+            if isinstance(counted, bool) or not isinstance(counted, int) \
+                    or counted < 0:
+                raise ValueError(
+                    f"拒绝 record-intervention：承诺 {cid} 既有"
+                    "「干预次数」畸形（非非负整数），先对账，账本不变")
+            if counted != len(records):
+                raise ValueError(
+                    f"拒绝 record-intervention：承诺 {cid} 既有干预次数"
+                    f"={counted} 与干预记录 {len(records)} 条矛盾"
+                    "（含 有次数无记录），先对账不静默改写，账本不变")
+        entry = {"at": fmt_time(at_dt), "kind": kind_s,
+                 "by": by.strip(), "note": note.strip()}
+        # 指南落地18：同值幂等（校验全过后、追加前）。at 按时刻
+        # 值归一 +08 到秒比，异偏移/Z/naive 同刻判等；亚秒差异
+        # 归秒后同值亦幂等（真区分走 --force-new）。
+        if not force_new:
+            for r in records:
+                if fmt_time(parse_time(r["at"])) == entry["at"] \
+                        and r["kind"] == kind_s \
+                        and r["by"].strip() == entry["by"] \
+                        and r["note"].strip() == entry["note"]:
+                    result = copy.deepcopy(item)
+                    result["recorded"] = copy.deepcopy(r)
+                    result["idempotent"] = True
+                    result["note"] = (
+                        "同值（at归一/kind/by/note全等）重复登记幂等"
+                        "成功，账本不变（不追加记录、不涨版本）；"
+                        "合法同值真干预须 --force-new 显式追加")
+                    return LedgerNoOp(result)
+        detail = (f"干预 kind={kind_s} by={entry['by']} "
+                  f"at={entry['at']} note={entry['note']}"
+                  + ("；--force-new 同值真干预显式追加（默认同值"
+                     "幂等不追加，带 force 重试会再追加）"
+                     if force_new else ""))
+
+        def _mut(cand):
+            cand["干预记录"] = list(records) + [entry]
+            cand["干预次数"] = len(records) + 1
+            cand["更新时间"] = fmt_time(now)
+        _record_candidate_paused_refuse(item, _mut, detail, now, cid,
+                                        "record-intervention")
+        _mut(item)
+        _trace(item, now, "record-intervention", detail)
+        result = copy.deepcopy(item)
+        result["recorded"] = entry
+        result["idempotent"] = False
+        return result
+    return mutate_ledger(path, apply, expected_version=expected_version,
+                         expected_fingerprint=expected_fingerprint)
+
+
+# ---------------------------------------------------------------- 独占领取/裁定
+# 领取判定簇（字符串键值对/参数校验/epoch微秒/Python原判定/Rust
+# claim-check 包装）已抽至 execution_loop_claim_decide.py（外审修复12
+# 第五刀，逐字搬移）；上方 import re-export 全部原名，账本写路径
+# claim_item/heartbeat/release 仍在本文件。
 
 def claim_item(path, cid, holder, now, lease_seconds=900,
                expected_version=None, expected_fingerprint=None):
@@ -2679,6 +1972,9 @@ def claim_item(path, cid, holder, now, lease_seconds=900,
             reclaimed = claim_expired(item, now)
         else:
             reclaimed = bool(rust_reclaimed)
+        _bg = _batch_gate_reason(doc, cid)  # 指南11事前硬拦（锁内）
+        if _bg:
+            raise ValueError(_bg)
         if reclaimed:
             old = claim_of(item)
             _trace(item, now, "领取过期回收",
@@ -2955,6 +2251,73 @@ def find_batch(doc, batch_id):
     return None
 
 
+def _batch_gate_reason(doc, cid):
+    """批次事前硬拦判定（指南落地11）：None=放行（属状态=进行中且
+    监督真id非空的已登记批次），否则返回拒绝原因。监督中断拦（监督
+    缺位未恢复）、已收口拦（封驳返工须新批重新登记）、未入任何批次
+    拦；多批次含同一成员时任一进行中批次放行。只判不写账。"""
+    if _BATCH_GATE_SELFTEST_BYPASS:
+        return None
+    mine = [b for b in _batches_of(doc) if isinstance(b, dict)
+            and str(cid) in [str(x) for x in
+                             (b.get("成员承诺ids") or [])]]
+    for b in mine:
+        if b.get("状态") == "进行中" \
+                and str(b.get("监督真id") or "").strip():
+            return None
+    for b in mine:
+        if b.get("状态") == "进行中":
+            return (f"批次事前硬拦：承诺 {cid} 所属批次 "
+                    f"{b.get('batch_id')} 状态=进行中但监督真id为空"
+                    "（无监督席），拒绝派发，账本不变；须先 "
+                    "batch-register 以新 batch_id 登记带监督席的新批次"
+                    "后再 claim/dispatch-prepare/迁在跑")
+        if b.get("状态") == "监督中断":
+            return (f"批次事前硬拦：承诺 {cid} 所属批次 "
+                    f"{b.get('batch_id')} 状态=监督中断（现任接替人 "
+                    f"{b.get('监督真id')} 未恢复监督），拒绝派发，账本不变；"
+                    "须先 supervisor-handover 接替对账（未接替时）+"
+                    "接替人逐路核验发 supervisor-heartbeat 恢复进行中"
+                    "后再 claim/dispatch-prepare/迁在跑")
+    if mine:
+        states = "、".join(f"{b.get('batch_id')}={b.get('状态')}"
+                           for b in mine)
+        return (f"批次事前硬拦：承诺 {cid} 所属批次均非进行中"
+                f"（{states}），拒绝派发，账本不变；封驳返工/重走须以"
+                "新 batch_id 先 batch-register 重新登记新批次+监督席"
+                "（已收口批次不重开），登记后状态=进行中再派")
+    return (f"批次事前硬拦：承诺 {cid} 未入任何已登记批次（无监督席），"
+            "拒绝派发，账本不变；须先 batch-register 登记批次+监督席"
+            "（成员含本承诺、状态=进行中）后再 "
+            "claim/dispatch-prepare/迁在跑")
+
+
+def _apply_batch_gate_to_plan(doc, plan):
+    """refill 计划批次过滤（指南落地11）：recommend 与仅名额已满
+    （refill_quota_full，本算可派储备）中未入进行中批次者移/改
+    skipped 点名未入批不可派，不推荐、不计储备。原地改 plan。"""
+    if plan is None or _BATCH_GATE_SELFTEST_BYPASS:
+        return plan
+    kept, moved = [], []
+    for cid in plan.get("recommend") or []:
+        reason = _batch_gate_reason(doc, cid)
+        if reason is None:
+            kept.append(cid)
+        else:
+            moved.append({"id": cid, "code": "batch_not_registered",
+                          "precheck_coded": [], "detail": {},
+                          "_reason": reason + "（refill 不推荐未入批者）"})
+    plan["recommend"] = kept
+    for e in plan.get("skipped") or []:
+        if e.get("code") == "refill_quota_full":
+            reason = _batch_gate_reason(doc, e.get("id"))
+            if reason is not None:
+                e["code"] = "batch_not_registered"
+                e["_reason"] = reason + "（refill 不计可派储备）"
+    plan["skipped"] = list(plan.get("skipped") or []) + moved
+    return plan
+
+
 def _batch_member_conflicts(doc, member_ids, sup_id, role):
     """兼任校验：监督/接替真 id 不得等于成员登记id/承诺id/负责席/
     审查席（§4.3 不得兼任本批施工/审查；席位名与真 id 同串亦拦，
@@ -2973,61 +2336,9 @@ def _batch_member_conflicts(doc, member_ids, sup_id, role):
     return out
 
 
-def _id_mentioned(text, mid):
-    """成员 id 边界精确匹配（指南落地8）：id 前后不得紧贴
-    [A-Za-z0-9_-]，B-m10 的提及不算覆盖 B-m1（子串误判堵死）；
-    中文紧贴（B-m1已开工）算提及。"""
-    if not mid:
-        return False
-    return re.search(r"(?<![A-Za-z0-9_-])" + re.escape(str(mid))
-                     + r"(?![A-Za-z0-9_-])", str(text or "")) is not None
-
-
-def _check_coverage(members, detail, checked=None):
-    """逐路核验覆盖复算（指南落地8）：覆盖=detail 提及（剔除
-    「未覆盖：…」段与「<id>未覆盖」形，未覆盖段里点名不算已核）
-    ∪ 结构化 checked 声明（限成员内）。返回 (覆盖, 未覆盖)
-    均按成员原序。旧核验记录无覆盖字段时同口径按 detail 复算。"""
-    members = [str(m) for m in (members or [])]
-    text = str(detail or "")
-    cleaned = re.sub(r"未覆盖[^；;。\n]*", "", text)
-    for m in members:
-        cleaned = re.sub(re.escape(m) + r"\s*未覆盖", "", cleaned)
-    declared = {str(x).strip() for x in (checked or []) if str(x).strip()}
-    covered = [m for m in members
-               if m in declared or _id_mentioned(cleaned, m)]
-    uncovered = [m for m in members if m not in covered]
-    return covered, uncovered
-
-
-def _uncovered_marked(detail, uncovered):
-    """未覆盖明标判定：detail 含「未覆盖：ids」段且段内点全每个
-    未覆盖成员，或逐个「<id>未覆盖」形；只写「未覆盖：无」而实际
-    有未覆盖成员不算明标（伪造堵死）。"""
-    text = str(detail or "")
-    if not uncovered:
-        return True
-    segments = re.findall(r"未覆盖([^；;。\n]*)", text)
-    if any(all(_id_mentioned(seg, m) for m in uncovered)
-           for seg in segments):
-        return True
-    return all(re.search(re.escape(m) + r"\s*未覆盖", text)
-               for m in uncovered)
-
-
-def _record_coverage(members, record):
-    """一条核验记录的覆盖：新记录有覆盖成员字段以之为准（限成员
-    内、未覆盖按成员差集复算不信自报未覆盖）；旧记录无字段按
-    detail 同口径复算（旧批次兼容）。"""
-    members = [str(m) for m in (members or [])]
-    if not isinstance(record, dict):
-        return [], list(members)
-    cov = record.get("覆盖成员")
-    if isinstance(cov, list):
-        covered = [m for m in members if m in
-                   {str(x).strip() for x in cov}]
-        return covered, [m for m in members if m not in covered]
-    return _check_coverage(members, record.get("detail"))
+# 批次覆盖判定簇（提及/显式未覆盖/覆盖复算）已抽至
+# execution_loop_coverage.py（外审修复9 第二刀，逐字搬移）；上方 import
+# re-export 全部原名，原入口与外部 import 路径不变。
 
 
 def batch_register(path, batch_id, member_ids, supervisor, first_check,
@@ -3193,6 +2504,18 @@ def supervisor_heartbeat(path, batch_id, supervisor, check, action, now,
                         f"supervisor-heartbeat {label}声明含非本批成员"
                         f"拒绝：{'、'.join(bad)}（成员 "
                         f"{'、'.join(members)}），账本不变")
+            # 返工条件1：显式未覆盖与提及覆盖/checked 声明相交=
+            # 矛盾声明，拒绝入账（监督改口重发），不许记全覆盖收口。
+            _explicit = _explicit_uncovered(members, check)
+            _raw = set(_mention_covered(members, check)) \
+                | set(checked or [])
+            _conflict = [m for m in _explicit if m in _raw]
+            if _conflict:
+                raise ValueError(
+                    "supervisor-heartbeat 核验覆盖矛盾拒绝：成员 "
+                    + "、".join(_conflict)
+                    + " 同时被提及/声明已核与显式未覆盖（未覆盖段/"
+                    "未核等否定形），矛盾声明须监督改口重发，账本不变")
             covered, uncovered = _check_coverage(members, check, checked)
             if uncovered_decl is not None \
                     and set(uncovered_decl) != set(uncovered):
@@ -3201,7 +2524,7 @@ def supervisor_heartbeat(path, batch_id, supervisor, check, action, now,
                     f"拒绝：声明 {'、'.join(uncovered_decl) or '无'}，"
                     f"实际 {'、'.join(uncovered) or '无'}，账本不变")
             if uncovered and uncovered_decl is None \
-                    and not _uncovered_marked(check, uncovered):
+                    and not _uncovered_marked(check, uncovered, members):
                 raise ValueError(
                     "supervisor-heartbeat 逐路核验未覆盖全部成员且未"
                     f"明标拒绝：未覆盖 {'、'.join(uncovered)}（须在 "
@@ -3249,9 +2572,8 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
     override_reason = str(override_reason or "").strip()
     shangshu = str(shangshu or "").strip()
     taizi = str(taizi or "").strip()
-    if bool(shangshu) != bool(taizi):
-        raise ValueError("supervisor-handover 补登记尚书真id/太子真id "
-                         "须同给拒绝只给一方，账本不变")
+    # 只给一方是否合法取决于批次现登记（返工条件2半登记补齐
+    # 空缺一方），在 apply 内按现值判，此处不预拒。
     if not successor or not reconcile_note or not reason:
         raise ValueError("supervisor-handover 接替人/先对账声明/接替理由"
                          "必填非空拒绝，账本不变")
@@ -3312,24 +2634,44 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
         if conflicts:
             raise ValueError("supervisor-handover 兼任拒绝："
                              + "；".join(conflicts) + "，账本不变")
-        # 指南落地8 旧批次三方补登记处置入口：仅批次尚书/太子
-        # 均空缺时可借接替补登记（报警可处置不永久滚动）；已登记
-        # 不许借接替改人（与现值全等才放行无操作），补登记同过
-        # 三方互异（对新监督/下一接替人）+兼任闸，处置留痕。
+        # 指南落地8+返工条件2 三方补登记处置入口：双空缺借接替
+        # 补登记、半登记补齐空缺一方（可同给两方且已登记值须与
+        # 来者全等，或只给空缺一方）；已登记值改人照旧拒绝。
+        # 补入方同过三方互异（对新监督/下一接替人）+兼任闸，
+        # 处置留痕，报警不永久滚动无入口。
         party_note = ""
-        if shangshu:
+        if shangshu or taizi:
             cur_s = str(batch.get("尚书真id") or "").strip()
             cur_t = str(batch.get("太子真id") or "").strip()
-            if cur_s or cur_t:
-                if (cur_s, cur_t) != (shangshu, taizi):
+            cur = {"尚书": cur_s, "太子": cur_t}
+            given = {"尚书": shangshu, "太子": taizi}
+            if bool(shangshu) != bool(taizi):
+                role = "尚书" if shangshu else "太子"
+                other = "太子" if shangshu else "尚书"
+                if cur[role] or not cur[other]:
                     raise ValueError(
-                        "supervisor-handover 尚书/太子已登记不许借"
-                        f"接替改人拒绝：现尚书={cur_s or '未登记'}、"
-                        f"太子={cur_t or '未登记'}，来者尚书={shangshu}、"
-                        f"太子={taizi}，账本不变")
-            else:
-                parties2 = [("尚书", shangshu), ("监督", successor),
-                            ("太子", taizi)]
+                        "supervisor-handover 补登记尚书真id/太子真id "
+                        "须同给拒绝只给一方（半登记仅可只给空缺一方"
+                        f"补齐）：现尚书={cur_s or '未登记'}、太子="
+                        f"{cur_t or '未登记'}，来者只给{role}="
+                        f"{given[role]}，账本不变")
+            changed = [r for r in ("尚书", "太子")
+                       if cur[r] and given[r] and cur[r] != given[r]]
+            if changed:
+                raise ValueError(
+                    "supervisor-handover 尚书/太子已登记不许借"
+                    f"接替改人拒绝：现尚书={cur_s or '未登记'}、"
+                    f"太子={cur_t or '未登记'}，来者尚书="
+                    f"{shangshu or '未给'}、太子={taizi or '未给'}"
+                    "（已登记值须全等、仅空缺可补），账本不变")
+            final = {"尚书": cur_s or shangshu,
+                     "太子": cur_t or taizi}
+            filled = [r for r in ("尚书", "太子")
+                      if not cur[r] and given[r]]
+            if filled:
+                parties2 = [("尚书", final["尚书"]),
+                            ("监督", successor),
+                            ("太子", final["太子"])]
                 if ns:
                     parties2.append(("下一接替人", ns))
                 dup = [f"{a}与{b}同人（{x}）"
@@ -3339,21 +2681,22 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
                     raise ValueError("supervisor-handover 补登记三方"
                                      "互异拒绝：" + "；".join(dup)
                                      + "，账本不变")
-                pc = (_batch_member_conflicts(
+                pc = []
+                for r in filled:
+                    pc += _batch_member_conflicts(
                         doc, batch.get("成员承诺ids") or [],
-                        shangshu, "尚书")
-                      + _batch_member_conflicts(
-                        doc, batch.get("成员承诺ids") or [],
-                        taizi, "太子"))
+                        given[r], r)
                 if pc:
                     raise ValueError("supervisor-handover 补登记兼任"
                                      "拒绝：" + "；".join(pc)
                                      + "，账本不变")
-                batch["尚书真id"] = shangshu
-                batch["太子真id"] = taizi
-                party_note = (f"；旧批次三方补登记：尚书真id "
-                              f"{shangshu}、太子真id {taizi}，"
-                              "三方互异已核")
+                batch["尚书真id"] = final["尚书"]
+                batch["太子真id"] = final["太子"]
+                party_note = (
+                    f"；旧批次三方补登记"
+                    f"{'补齐空缺' if (cur_s or cur_t) else ''}："
+                    f"尚书真id {final['尚书']}、太子真id "
+                    f"{final['太子']}，三方互异已核")
         override_note = ""
         if override_successor:
             override_note = (
@@ -3479,7 +2822,18 @@ def batch_supervisor_alerts(doc, workers_by_id, now,
     恰 ttl 不报）。已收口不报。
     心跳新鲜只证监督在岗核验，不证成员进展（假进展口径不破）；
     报警分型：监督失联=机制/处置问题须接替，成员不存在=账本契约
-    缺口，文案分开不混报。返回 alerts [{type,id,detail}]。"""
+    缺口，文案分开不混报。返回 alerts [{type,id,detail}]。
+    监督存活规格（2026-12-19）：进行中批次成员另过
+    supervisor_liveness.assess_member 实际动作判定（只认 workers
+    startedAt/finishedAt、证据文件 mtime、账本更新时间；成员
+    heartbeatAt 新鲜与任务/状态自报文字一律不作进展证据），
+    静默超同 fn 历史代理阈值报「批次成员疑似卡死」；finished
+    短路仅全部 worker finished 且无晚于最晚 finishedAt+60 秒的
+    更新/证据动作（刑部审条件1返工，旧 finished 不掩盖真卡死），
+    空状态判 unknown 不适用非 fail-closed（条件2）；unknown
+    不报警（缺口由成员不存在/无登记既有报警点名），监督中断
+    批次不判成员存活（已有专报警，恢复进行中后再判），已收口
+    不报。reconcile 与探针共用本函数不双判。"""
     alerts = []
     by_cid = {i.get("id"): i for i in doc.get("commitments", [])
               if isinstance(i, dict)}
@@ -3507,10 +2861,48 @@ def batch_supervisor_alerts(doc, workers_by_id, now,
                                      f"不在账本：{'、'.join(map(str, absent))}"
                                      "（账本契约缺口，补账或修批次记录，"
                                      "不默认清）"})
-        # 指南落地8 三方：未登记明标（旧批次兼容不判损坏）、
-        # 同人/兼任点名（登记闸已拦，报警兜旧账/接替塌陷）。
+        # 监督存活规格：进行中批次成员实际动作判定（只认系统留痕，
+        # 心跳新鲜不救、自报不算）；疑似卡死逐成员点名报警，
+        # unknown 不报（既有缺口报警管），不破坏既有报警口径。
+        if status == "进行中":
+            _all_workers = list((workers_by_id or {}).values())
+            for _cid in (batch.get("成员承诺ids") or []):
+                if _cid not in by_cid:
+                    continue
+                _lv = _liveness_assess(by_cid[_cid], workers_by_id,
+                                       _all_workers, now)
+                if _lv["verdict"] != "suspected_stuck":
+                    continue
+                _base_note = (
+                    f"基线=同 fn（{_lv['fn']}）历史总时长 p90="
+                    f"{_lv['baseline_p90_sec']} 秒、样本 "
+                    f"{_lv['baseline_samples']} 条（代理口径非真动作间隔）"
+                    if _lv["baseline"] == "history_p90" else
+                    f"基线=insufficient（同 fn（{_lv['fn']}）历史样本 "
+                    f"{_lv['baseline_samples']} 条不足，默认阈值）")
+                alerts.append({
+                    "type": "批次成员疑似卡死", "id": bid,
+                    "detail": f"批次 {bid}（监督 {sup}）成员 {_cid}"
+                              f"（登记 {'/'.join(_lv['worker_ids']) or '无'}）"
+                              f"疑似卡死：最后实际动作={_lv['last_action']}"
+                              f"（{_lv['last_action_source']}），安静 "
+                              f"{_lv['quiet_sec']} 秒超阈值 "
+                              f"{_lv['threshold_sec']} 秒，{_base_note}；"
+                              f"成员心跳={_lv['heartbeat_at'] or '无'} "
+                              "心跳新鲜不救、任务/状态自报不算进展"
+                              "（只认 startedAt/finishedAt/证据 mtime/"
+                              "账本更新时间）：监督当场核成员会话与落盘，"
+                              "真在干须落证据/迁账本留痕，无回应按升级"
+                              f"条件（{batch.get('升级条件')}）处置/换人"})
+        # 指南落地8+返工条件2 三方：未登记明标（旧批次兼容不判
+        # 损坏）；同人/兼任对已登记的每一方恒查（不进未登记
+        # else，半登记同人照报），接替人纳入同人/兼任判定
+        # （占位「待尚书另行登记」除外），报警兜旧账/接替塌陷。
         shang = str(batch.get("尚书真id") or "").strip()
         taizi = str(batch.get("太子真id") or "").strip()
+        succ = str(batch.get("失联接替人") or "").strip()
+        if succ == "待尚书另行登记":
+            succ = ""
         if not shang or not taizi:
             alerts.append({"type": "批次三方未登记", "id": bid,
                            "detail": f"批次 {bid} 尚书/太子真id未登记"
@@ -3518,25 +2910,30 @@ def batch_supervisor_alerts(doc, workers_by_id, now,
                                      f"{taizi or '未登记'}，监督={sup}）："
                                      "三方不同人未核，旧批次兼容运行，"
                                      "新批次 batch-register 须给 "
-                                     "--shangshu/--taizi 真id"})
-        else:
-            parties = [("尚书", shang), ("监督", str(sup or "")),
-                       ("太子", taizi)]
-            dup = [f"{a}与{b}同人（{x}）"
-                   for i, (a, x) in enumerate(parties)
-                   for b, y in parties[i + 1:] if x and x == y]
-            if dup:
-                alerts.append({"type": "批次三方同人", "id": bid,
-                               "detail": f"批次 {bid} 三方互异被破："
-                                         + "；".join(dup)
-                                         + "，尚书当场换人对账，"
-                                         "不默认清"})
-            for role, pid in (("尚书", shang), ("太子", taizi)):
-                for c in _batch_member_conflicts(
-                        doc, batch.get("成员承诺ids") or [], pid, role):
-                    alerts.append({"type": "批次三方兼任", "id": bid,
-                                   "detail": f"批次 {bid} {c}，"
-                                             "尚书当场换人对账"})
+                                     "--shangshu/--taizi 真id，旧批次"
+                                     "借 supervisor-handover 补登记/"
+                                     "补齐空缺一方处置"})
+        parties = [(r, v) for r, v in
+                   (("尚书", shang), ("监督", str(sup or "").strip()),
+                    ("太子", taizi), ("接替人", succ)) if v]
+        dup = [f"{a}与{b}同人（{x}）"
+               for i, (a, x) in enumerate(parties)
+               for b, y in parties[i + 1:] if x == y]
+        if dup:
+            alerts.append({"type": "批次三方同人", "id": bid,
+                           "detail": f"批次 {bid} 三方互异被破："
+                                     + "；".join(dup)
+                                     + "，尚书当场换人对账，"
+                                     "不默认清"})
+        for role, pid in (("尚书", shang), ("太子", taizi),
+                          ("接替人", succ)):
+            if not pid:
+                continue
+            for c in _batch_member_conflicts(
+                    doc, batch.get("成员承诺ids") or [], pid, role):
+                alerts.append({"type": "批次三方兼任", "id": bid,
+                               "detail": f"批次 {bid} {c}，"
+                                         "尚书当场换人对账"})
         hb = parse_time(batch.get("心跳时间戳"))
         first_check = parse_time(batch.get("首次检查期限"))
         checks = batch.get("逐路核验记录") or []
@@ -3573,17 +2970,37 @@ def batch_supervisor_alerts(doc, workers_by_id, now,
         # 与心跳新鲜度解耦（只处置心跳保鲜压不住核验过期）；
         # 无核验归首次逾期不重复报，时刻全不可解析报异常。
         if checks:
-            ats = [parse_time(c.get("at")) for c in checks
-                   if isinstance(c, dict)]
-            ats = [a for a in ats if a is not None]
-            if not ats:
+            ats_all = [parse_time(c.get("at")) for c in checks
+                       if isinstance(c, dict)]
+            ats_all = [a for a in ats_all if a is not None]
+            if not ats_all:
                 alerts.append({"type": "监督核验时刻不可解析", "id": bid,
                                "detail": f"批次 {bid} 监督 {sup} 逐路"
                                          "核验记录时刻全不可解析，核验"
                                          "新鲜度无法核：监督立即补逐路"
                                          "核验发 supervisor-heartbeat，"
                                          "账本记录待人工对账"})
-            elif int((now - max(ats)).total_seconds()) > ttl_sec:
+            # 返工条件3：未来核验时刻超容差报异常且不参与过期
+            # 判定（先剔除再取 max，其余按原口径判过期），未来
+            # 多久不许压住过期报警；容差内（时钟漂移）不误报。
+            future = [a for a in ats_all
+                      if (a - now).total_seconds()
+                      > CHECK_FUTURE_TOLERANCE_SEC]
+            if future:
+                alerts.append(
+                    {"type": "监督核验时刻在未来", "id": bid,
+                     "detail": f"批次 {bid} 监督 {sup} 逐路核验时刻"
+                               f"在未来：最近未来核验="
+                               f"{fmt_time(max(future))} 超 now 容差 "
+                               f"{CHECK_FUTURE_TOLERANCE_SEC} 秒"
+                               "（--now 误填/时钟漂移/手填），该时刻"
+                               "不参与核验过期判定：监督核时钟后立即"
+                               "补逐路核验发 supervisor-heartbeat，"
+                               "账本记录待人工对账"})
+            ats = [a for a in ats_all
+                   if (a - now).total_seconds()
+                   <= CHECK_FUTURE_TOLERANCE_SEC]
+            if ats and int((now - max(ats)).total_seconds()) > ttl_sec:
                 # 整秒判：时刻落盘秒精度，恰 ttl 分钟不报（微秒截断
                 # 不误报），超过 ttl 整秒才报。
                 alerts.append({"type": "监督核验过期", "id": bid,
@@ -4531,6 +3948,8 @@ def _refill_skip_reason(entry, kill_on=False, daily_left=None,
     if code == "review_capacity_full":
         return (f"审查席 {detail['reviewer']} 待审已达容量上限 "
                 f"{detail['capacity']}（现 {detail['load']}）")
+    if code == "batch_not_registered":
+        return "未入进行中监督批次不可派（先 batch-register 登记监督席）"
     if code == "fail_closed":
         return "预检判定不可用 fail-closed，不标可派"
     return "本轮补满名额已满，留待下一批"
@@ -4562,845 +3981,7 @@ _QUOTA_BLOCK_CODES = {
     "quota_bad_structure", "quota_stale", "quota_fetched_missing",
     "quota_fetched_future", "quota_fetched_stale",
 }
-# 目标/下一动作/阻塞原因/验收明示须外部条件才成立的动作：拆
-# 子项不得绕过。只扫目标+下一动作+阻塞原因+验收（范围/保留项
-# 常写「未推云端」等禁区，扫它会把禁区误判成待办；阻塞原因/
-# 验收写明外部条件与目标同义，必须扫）。判定三层（指南落地2
-# 返工4，刑部终复核封驳第四次同面后共现收口，不再逐词补表）：
-# ①外部模式：强词根后 0–4 字窗口（不跨分句）内出现后/以后/
-# 之后/完成/完毕/结束/成功/通过/生效/就绪即命中，任意短插入
-# （成功/通过/PR/进去/完等）不再逐个枚举；等/待/须/收到/拿到
-# +强词根同判；目的地/人称/英文/额度重置/通道恢复补齐。弱词
-# 根（同意/确认）不放窗口、只认人称或等/待/须语境，防误伤。
-# ②共现默认不可拆（_splittable_whitelist）：安全子项类型与外
-# 部域提及（强词根裸用+状态/决策词+外部域名词+英文域词）在扫
-# 描字段中共现即默认不可拆点名共现词——依赖换才/时/一旦/如果
-# /拍板/到手等任何说法都不再逐词追。
-# ③规范模板唯一 generated 路径（指南落地2返工10收口明示、
-# 返工11刑部终复核8后取消否定禁区自由文本 generated 路径、
-# 返工12刑部终复核9后规范化扩 C*/M*+compact 第二扫描）：
-# 明示只认下一动作经 _reserve_normalize（NFKC+剔 Unicode 类
-# 别 C* 全部与 M* 全部，三处扫描与模板判定共用同一函数）后
-# 严格全等规范模板「现在可独立做：只读核查/清单重冻/390核
-# 验/文档脱敏」且其它字段无未覆盖外部域提及/限定/否定语义/
-# 依赖标记（原分句文本与 compact 第二文本双扫，compact 只留
-# [a-z0-9\u4e00-\u9fff] 再跑四类检查、只加挡不加豁免，空白
-# 字形/分隔符/标点拆已知脏词同判）；自由
-# 文本声明与否定禁区自由文本（未推云端只读核查等）一律不算
-# 明示默认不可拆明标「非规范模板」，否定禁区提及仅作模板正
-# 例其它字段豁免。限定扩全文、尾扫补莫/甭/非/毋与分句末语
-# 素及状态子类保留。生成率下降属预期保守代价（一条一模板类
-# 型）；候选仍建议-only 派活核对模板属实。
-_EXT_STRONG_ROOT = (
-    r"(?:部署|上线|发布|发版|上架|切流|灰度|合并|并入|批准|审批|"
-    r"审核|授权|点头|登录|上传|推送|同步|付款|支付|充值|续费|"
-    r"开通|回复)")
-_EXT_WINDOW = r"[^；。，、：:/\n|,;.!?]{0,4}?"
-_EXT_SUFFIX = r"(?:以后|之后|后)"
-_EXT_RESULT = r"(?:完成|完毕|结束|成功|通过|生效|就绪)"
-_EXT_INSERT = (r"(?:了|完|结束|完毕|完成|好|同意|确认|过|上|"
-               r"看过|试过|验收|主干|主分支|main|到云端|到远程|"
-               r"到线上|到生产|云端|远程|线上|生产|仓库)*")
-_EXTERNAL_PATTERNS = tuple(re.compile(pat) for pat in (
-    # 强词根+0–4字窗口+后/以后/之后/完成/完毕/结束/成功/通过/
-    # 生效/就绪（部署成功后/审批通过后/合并PR后/登录进去以后/
-    # 支付完成以后/她回复后/账号开通后/上架后/切流后/灰度后）
-    _EXT_STRONG_ROOT + _EXT_WINDOW
-    + r"(?:以后|之后|后|完成|完毕|结束|成功|通过|生效|就绪)",
-    # 强词根+完/好了（部署完/上线好了，无后缀亦算）
-    _EXT_STRONG_ROOT + r"(?:完|好了)(?:了)?" + _EXT_SUFFIX + r"?",
-    # 上完线以后（上线词根被插入拆开）/上生产以后
-    r"上(?:完|好|了)?(?:线|生产)" + _EXT_INSERT + _EXT_SUFFIX,
-    # 等/待/须/收到/拿到(+她/用户/绽)+强词根（等授权/待批准/
-    # 须批准/等回复/收到回复后/拿到授权）
-    r"(?:等|待|须|收到|拿到)(?:她|用户|绽)?" + _EXT_STRONG_ROOT
-    + _EXT_WINDOW + _EXT_SUFFIX + r"?",
-    # 弱词根只认等/待/须语境（等同意/等确认；清单确认后不误判）
-    r"(?:等|待|须)(?:她|用户|绽)?(?:同意|确认)",
-    # 等/待/须+真机（等真机）
-    r"(?:等|待|须)(?:她|用户|绽)?真机",
-    # 额度重置/通道恢复算外部条件（返工3裁定）：等额度重置后/
-    # 通道恢复后/等额度/等通道恢复
-    r"额度[^；。，、：:/\n|,;.!?]{0,2}?重置|通道[^；。，、：:/\n|,;.!?]{0,2}?恢复",
-    r"(?:等|待|须)(?:额度|通道)(?:重置|恢复)?",
-    # 目的地：动作+(到/入/至)+云端/远程/线上/生产/正式环境/
-    # 生产环境/服务器/GitHub/仓库/主分支/分支/PR/main（推到
-    # GitHub后/上传到服务器以后/发布到生产环境后/更新到云端
-    # 以后/发到线上以后/传到云端以后/合并分支后）
-    r"(?:同步|推送|推|上传|部署|合并|并入|发布|更新|发|传)"
-    r"(?:到|入|至)"
-    r"(?:云端|远程|线上|生产环境|正式环境|生产|正式|服务器|"
-    r"github|仓库|主分支|分支|pr|main)"
-    + _EXT_INSERT + _EXT_SUFFIX + r"?",
-    # 无「到」目的地（推云端/同步到云端以后/合并主分支/推仓库）
-    r"(?:同步|推送|推|上传|部署|合并|并入)(?:到|入|至)?"
-    r"(?:云端|远程|线上|生产|服务器|github|主分支|分支|pr|"
-    r"主干|main|仓库)"
-    + _EXT_INSERT + _EXT_SUFFIX + r"?",
-    # 部署到（裸「部署到」亦为外部动作）
-    r"部署到",
-    # 正式上线/发布上线/部署上线
-    r"(?:正式|发布|部署)上线",
-    # 正式版/线上/空间/空间版/云端/正式环境/生产环境+更新
-    # （正式版更新后/线上更新后/空间更新后/云端更新后）
-    r"(?:正式版|线上|空间版|空间|云端|正式环境|生产环境)更新"
-    + _EXT_SUFFIX + r"?",
-    # 她/用户/绽+看过/试过/验收/回复/同意/确认/点头/批准/授权/
-    # 真机（她回复后/绽看过以后/用户看过后/她试过后/她同意以后）
-    r"(?:她|用户|绽)(?:看过|试过|验收|回复|同意|确认|点头|批准|"
-    r"授权|真机)" + _EXT_INSERT + _EXT_SUFFIX + r"?",
-    # 真机/手机(上)+看完/试完/看过/试过/验收/确认/后（真机看完
-    # 以后/真机上看过以后/手机上验收后/真机后）
-    r"(?:真机|手机)上?(?:看完|试完|看过|试过|验收|确认)?(?:了)?"
-    + _EXT_SUFFIX,
-    r"真机(?:验收|看过|试过|确认|看完|试完)",
-    # 登录账号/重新登录/用户登录/登进去以后/登上账号以后
-    r"登录账号|重新登录|用户登录|登上账号",
-    r"登(?:进去|入|上)" + _EXT_INSERT + _EXT_SUFFIX,
-    # 换(新/了新/好/了)钥匙/密钥（换新钥匙以后/换了新密钥后）
-    r"换(?:了新|新|好|了)?(?:钥匙|密钥)(?:了)?" + _EXT_SUFFIX + r"?",
-    # 付(完)款（付完款以后）；裸付款/充值亦为外部动作（原88词）
-    r"付(?:完|了)?款(?:了)?" + _EXT_SUFFIX + r"?|充值|付款",
-    # 真发后/真回复
-    r"真发" + _EXT_SUFFIX + r"|真回复",
-    # 英文 deploy/push/merge+0–4字窗口+后/以后（deploy完以后/
-    # deploy成功后/push到远程以后）；deployed/merged/pushed/
-    # released+后/以后
-    r"(?:deploy|push|merge)" + _EXT_WINDOW + _EXT_SUFFIX,
-    r"(?:deployed|merged|pushed|released)" + _EXT_SUFFIX,
-))
-# 分句分隔符：否定不跨分句（；。，、：:/换行| 全认，指南落地2
-# 返工2刑部复审封驳：换分隔符不得吞外部条件）。
-_EXT_CLAUSE_SEPS = "；。，、：:/\n|,;.!?"
-# 否定只认紧邻命中词前（未推云端/禁止推云端/不得推云端/不推
-# 云端）；不只是/不难等非紧邻否定不吞；不得不/不能不为双重
-# 否定不吞命中（不得不等部署后/不能不等授权后仍为外部条件）。
-_EXT_NEGATIONS = ("禁止", "不得", "不能", "不", "未", "勿", "禁")
-# 否定语义例外（返工9尾扫补齐，刑部终复核6封驳项2）：提及/
-# 命中/声明之后出现否定语义形态任一，否定不覆盖/声明不算明示
-# ——「未推云端只读核查，难搞/未上线只读核查，未能进行/不部
-# 署只读核查，不通/现在可独立做只读核查，别做/与部署无关只
-# 读核查，禁止进行/现在可独立做只读核查，有困难/先搁置/暂
-# 停/受阻/卡住了/暂缓进行/有障碍/推迟进行/条件欠缺/
-# impossible」语义恰是做不了，不得被否定禁区豁免或明示放行。
-# 语义判定结构化为形态类+状态闭类词，不再逐说法补表：任意汉
-# 字+不+任意汉字（X不Z，行不通/做不来同判）+分句起头（分隔
-# 符后/扫描尾起头）不+任意汉字（，不通/，不成同判）+没/无/
-# 未/难/别/勿/禁+任意汉字（没戏/无力/未能/难搞/别做/勿推
-# 进/禁止进行同判，与没/无同构泛化）+状态类闭类词（搁置/暂
-# 停/停滞/受阻/遇阻/卡住/暂缓/推迟/障碍/阻碍/僵局/瓶颈/欠
-# 缺/尚缺/困难等+英文 impossible/cannot/stuck 等）。扫描前剔
-# 除有效明示声明片段与否定禁区提及片段（不依赖上线内「不」/
-# 与部署无关内「无」/双禁区未推云端，未上线内后一禁区的
-# 「未」不自伤，剔除处以分句分隔符占位防跨界拼形；伪明示不
-# 剔除、不作盾），跨分句分隔符（；。，、：:/换行|）续看至扫
-# 描文本尾，不以安全子项为停点（语义在安全子项之后照判，安
-# 全子项写法不作盾）。三处判定（_external_action_hit 外部模
-# 式/_domain_mention_negated 共现否定覆盖/_valid_declaration
-# _spans 声明后否决）共用同一形态与尾扫；真禁区（未推云端只
-# 读核查/禁止推云端清单重冻/不部署只读核查现状/未上线/不登
-# 录）尾部无此形态仍豁免。保守误挡明标接受：尾部带未定/难
-# 得/别名/禁区/查不改/无误类字样亦挡，生成率下降属预期保守
-# 代价，与甲保守口径一致。不宣称状态同义全覆盖。
-_NEGATION_STATE_WORDS = (
-    "搁置", "暂停", "停滞", "停摆", "受阻", "遇阻", "卡住",
-    "卡壳", "暂缓", "推迟", "延后", "延期", "障碍", "阻碍",
-    "僵局", "瓶颈", "欠缺", "尚缺", "困难", "难题", "困境",
-    "受限", "中断", "中止", "悬置", "挂起", "待定", "堵塞",
-    "堵住", "悬着", "黄了", "泡汤", "告吹", "瘫痪", "趴窝",
-    "冻住", "停工", "崩了", "挂了", "举步维艰", "干瞪眼",
-    "爱莫能助", "是假的", "纯属虚构", "空谈",
-    "impossible", "cannot", "can't", "unable", "stuck",
-    "postponed", "delayed", "suspended", "onhold", "failed",
-    "broken", "unavailable", "notpossible")
-_NEGATION_SEMANTIC_RE = re.compile(
-    r"[\u4e00-\u9fff]不[\u4e00-\u9fff]"
-    r"|(?:^|[；。，、：:/\n|,;.!?])不[\u4e00-\u9fff]"
-    r"|[没无未难别勿禁莫甭非毋][\u4e00-\u9fff]"
-    r"|[不没未难别勿禁莫甭非毋无](?=[；。，、：:/\n|,;.!?]|$)"
-    r"|" + "|".join(re.escape(w) for w in _NEGATION_STATE_WORDS))
-
-
-def _strip_declaration_spans(text, spans, start=0):
-    """text[start:] 剔除 spans 片段（以；占位防跨界拼形）后返回。"""
-    parts, prev = [], start
-    for s, e in sorted(spans):
-        if e <= start or e <= prev:
-            continue
-        s = max(s, start)
-        if s < prev:
-            prev = e
-            continue
-        parts.append(text[prev:s])
-        parts.append("；")
-        prev = e
-    parts.append(text[prev:])
-    return "".join(parts)
-
-
-def _negation_semantic_after(text, end):
-    """end 之后（跨分句至文本尾）有无泛化否定语义。
-
-    扫描前剔除有效明示声明片段与否定禁区提及片段
-    （_valid_declaration_spans/_semantic_tail_hit 定义在下方，
-    调用时已加载；伪明示不剔除、不作盾，双禁区后一禁区的未/
-    禁不自伤），不以安全子项为停点（语义在安全子项之后照
-    判），保真禁区正例（未推云端只读核查后文处置/验收字样无
-    语义形态不误挡）。声明后否决在 _valid_declaration_spans
-    内以同一尾扫只查声明之后（右至左逐命中剔除其后有效声明
-    片段），不经本函数防递归。"""
-    return _semantic_tail_hit(text, end, _valid_declaration_spans(text))
-# 厂商家族组键（指南落地2返工，刑部封驳2）：家族按厂商模型线计，
-# 同厂商不同通道同组不得配对。只用于候选建议配对判定，不改
-# 预检/Rust 判定口径。余通道各组（组键=通道键）。
-_VENDOR_FAMILY_GROUPS = {
-    "antigravity": "google-gemini", "gemini-cli": "google-gemini",
-    "claude-code": "anthropic-claude", "muse-host": "anthropic-claude",
-    "qoder": "qoder", "qoder-cn": "qoder",
-}
-# 壳通道（指南落地2返工2附带项）：zcode 跑 GLM 模型线、
-# opencode-go 为多模型壳，背后模型线未核实前不列可用、不参与
-# 配对（配对独立性与「不依赖 GLM」均无据），明标原因；绑定
-# 真相源带已核模型线后再按模型线组键判，不在此猜。
-_SHELL_CHANNELS_UNVERIFIED = {"zcode", "opencode-go"}
-
-
-def _vendor_family_group(chan):
-    key = _family_key(chan) if chan else ""
-    return _VENDOR_FAMILY_GROUPS.get(key, key)
-
-
-_NON_GLM_SUBTASK_TYPES = {
-    "只读核查": "只读核对现状/证据/入口并落盘结论，不改生产、不编码",
-    "清单重冻": "重冻清单/对账口径并逐项标注差异，不改账本真相",
-    "390核验": "390px 视口只读核验布局/溢出/触控并留截图证据",
-    "文档脱敏": "文档/仓库文本脱敏核查（路径/密钥/私人信息扫描）",
-}
-
-
-_RESERVE_SCAN_FIELDS = ("目标", "下一动作", "阻塞原因", "验收")
-
-
-def _reserve_normalize(raw, strip_only=False):
-    """储备判定规范化唯一函数（返工11 NFKC+类别剔除、返工12
-    刑部终复核9封驳项1扩类别全收）：unicodedata.normalize
-    ("NFKC", raw) 后小写，再按 Unicode 类别剔除 C* 全部
-    （Cc/Cf/Co/Cn/Cs）与 M* 全部（Mn/Mc/Me）（保守剔除明
-    标：扫描判定文本中控制/格式/私用/未赋值/代理与组合记号
-    一律剔除，按类别收口不逐字符补表；模板被 C/M 类字符拆
-    字/尾随经剔除后认模板，与原 Cf/Mn 同口径明标），分句分
-    隔符保留（全角；，：？经 NFKC 折半角同认；换行属 Cc 剔
-    除）。外部模式/共现否定覆盖/规范模板其它字段三处扫描文
-    本与模板判定同源共用本函数：扫描文本去全部空白
-    （strip_only=False，推 云端/deploy 以后同判）；模板判定
-    只剔首尾空白、保留内部空白（strip_only=True，内部空格仍
-    为近似模板不可拆）。全角/圈字/数学粗体 maybe、零宽与未
-    列格式字符（U+2064/U+200E/U+2061 等 Cf）、Mc U+093E/
-    Cc U+0000/U+0001/Co U+E000/Cn U+0378/Me 等拆可能/暂
-    停/未能/部署/maybe、组合记号 U+0301 拆可能，规范化后
-    与已知脏词同判；空白字形（Lo U+3164/U+115F、So
-    U+2800）与分隔符/标点拆词由 compact 第二扫描收口（见
-    _compact_scan_reason）；全角数字３９０/全角冒号经 NFKC
-    折半角照认模板。"""
-    text = unicodedata.normalize("NFKC", str(raw or "")).lower()
-    text = "".join(ch for ch in text
-                   if unicodedata.category(ch)[0] not in ("C", "M"))
-    if strip_only:
-        return text.strip()
-    return "".join(text.split())
-
-
-def _reserve_scan_text(item):
-    raw = "；".join(str(item.get(k) or "")
-                    for k in _RESERVE_SCAN_FIELDS)
-    return _reserve_normalize(raw)
-
-
-def _external_action_hit(item):
-    """目标/下一动作/阻塞原因/验收含外部条件模式时返回命中文本。
-
-    匹配前去空格并小写（推 云端/部署 后/deploy 以后同判）；
-    字段间以分句分隔符拼接，否定不跨字段/分句。否定只认同
-    分句内紧邻命中词前的未/不/勿/禁止/不得/不能/禁，且
-    不得不/不能不双重否定不吞命中。逐个命中判定：前一命中
-    被否定吞掉时继续看后一命中（未等授权…等授权后登记）。
-    范围/保留项不扫（禁区表述不误判成待办）。"""
-    text = _reserve_scan_text(item)
-    hits = []
-    for pat in _EXTERNAL_PATTERNS:
-        for m in pat.finditer(text):
-            hits.append((m.start(), m.end(), m.group()))
-    # 左most优先；同起点长命中优先（等授权后胜等授权），原因点名更准
-    hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
-    for start, end, word in hits:
-        clause_start = max(text.rfind(sep, 0, start)
-                           for sep in _EXT_CLAUSE_SEPS) + 1
-        before = text[clause_start:start]
-        if before.endswith(("不得不", "不能不")):
-            return word
-        if not any(before.endswith(n) for n in _EXT_NEGATIONS):
-            return word
-        # 否定语义/限定例外（返工9，刑部终复核6）：命中后跨分
-        # 句尾扫（至文本尾，剔除有效声明与禁区提及片段后扫，
-        # 不以安全子项为停点）出现泛化语义形态（X不Z/分句起
-        # 头不Z/没无未难别勿禁+汉字/状态闭类词），或命中分句
-        # 及紧邻前后分句有限定闭类词（疑问/推测/传闻假设/程
-        # 度/非现在意愿/英文，与声明同口径）时否定不吞——
-        # 「未推云端只读核查，难搞/未上线只读核查，未能进行/
-        # 可能未推云端只读核查」语义恰是必须做外部动作或禁区
-        # 未明示。真禁区尾部干净且无限定照吞。
-        if _negation_semantic_after(text, end):
-            return word
-        if _qualifier_around(text, start, end):
-            return word
-        continue
-    return None
-
-
-# 保守白名单+共现默认不可拆+规范模板唯一路径（指南落地2返
-# 工11）：generated 只认规范模板一条路（下一动作严格全等且其
-# 它字段干净），否定禁区自由文本 generated 路径已取消、禁区
-# 提及仅作其它字段豁免（全部提及均在否定禁区内才豁免，限定
-# 全文/尾扫语素状态三处共用）；自由文本声明与否定自由文本均
-# 不算明示，任一提及未被否定覆盖即共现不可拆点名共现词。依
-# 赖标记表为第二层。模式不宣称同义变体全覆盖，候选仍建议-
-# only 派活核对。
-_SAFE_SUBTASK_PATTERNS = (
-    ("只读核查", re.compile(r"只读(?:核查|核对|盘点|采样|核验|验证)")),
-    ("清单重冻", re.compile(
-        r"清单(?:重冻|核查|核对|盘点|对账)|重冻清单|"
-        r"(?:账本|名册)对账")),
-    ("390核验", re.compile(r"390(?:px)?(?:核验|核查|验证|检查)")),
-    ("文档脱敏", re.compile(r"文档脱敏|脱敏(?:核查|扫描|检查)|隐私扫描")),
-)
-# 外部域提及：强词根裸用（不再要求后/完成/成功等后缀）+状态/
-# 决策词+外部域名词+英文域词。长词在前防短词先吞（空间版先于
-# 空间类、推送先于推类、deployment 先于 deploy）。
-_EXTERNAL_DOMAIN_WORDS = (
-    # 强词根裸用
-    "部署", "上线", "发布", "发版", "上架", "切流", "灰度", "合并",
-    "并入", "批准", "审批", "审核", "授权", "点头", "登录", "上传",
-    "推送", "同步", "付款", "支付", "充值", "续费", "开通", "回复",
-    # 状态/决策词
-    "拍板", "定夺", "批复", "看完", "试完", "到手", "到位", "切过去",
-    "弄好", "能登", "回来", "通了", "发出去", "定下来", "到账",
-    # 外部域名词
-    "正式环境", "生产环境", "空间版", "正式版", "真机", "手机",
-    "云端", "服务器", "新版", "额度", "通道", "钥匙", "密钥",
-    "账号", "名单",
-    # 英文域词
-    "deployment", "deployed", "deploy", "approval", "approved",
-    "approve", "pending", "awaiting", "blocked", "released",
-    "release", "merged", "merge", "pushed", "push",
-)
-_EXTERNAL_DOMAIN_RE = re.compile("|".join(
-    re.escape(w) for w in sorted(_EXTERNAL_DOMAIN_WORDS,
-                                 key=len, reverse=True)))
-# 否定禁区提及片段（返工9尾扫防自伤）：否定+可选动作动词+外
-# 部域词（未推云端/禁止推云端/不部署/未上线/不登录）。尾扫
-# 前剔除之，双禁区（未推云端，未上线只读核查）后一禁区的
-# 未/禁不误伤前一提及/声明；未能上线（未后非域词）/禁止进
-# 行（进行非域词）不剔除，照被尾扫语素判。剔除只防自伤，不
-# 作盾：片段外语义（行不通/难搞/暂停等）照判。
-_FORBIDDEN_MENTION_RE = re.compile(
-    r"(?:禁止|不得|不能|不|未|勿|禁)"
-    r"(?:推送|推|上传|同步|部署|发布|上线|发|传)?(?:"
-    + "|".join(re.escape(w) for w in sorted(
-        _EXTERNAL_DOMAIN_WORDS, key=len, reverse=True)) + r")")
-
-
-def _forbidden_mention_spans(text):
-    return [(m.start(), m.end())
-            for m in _FORBIDDEN_MENTION_RE.finditer(text)]
-
-
-def _semantic_tail_hit(text, start, valid_spans):
-    """start 后尾扫共用判定（三处共用，返工9）：剔除有效声明
-    与否定禁区提及片段（；占位防跨界拼形）后查泛化语义形态
-    +状态闭类词，跨分句至文本尾、不以安全子项为停点。"""
-    tail = _strip_declaration_spans(
-        text, list(valid_spans) + _forbidden_mention_spans(text),
-        start)
-    return bool(_NEGATION_SEMANTIC_RE.search(tail))
-
-
-# 明示独立声明：有效命中片段从共现/依赖扫描中剔除后，余文仍
-# 有外部域提及或依赖标记照样不可拆（与部署无关+上线时只读核查
-# 仍挡）；声明本身含的依赖字样（不依赖上线）不自挡。一票否决
-# 守卫（返工9，刑部终复核6封驳项1）：逐命中判定（右至左，保
-# 逐命中不吞真明示与双声明），任一成立即该命中不算明示且不得
-# 从余文剔除——①限定检查扩到声明分句+紧邻前/后非空分句任
-# 一处出现限定闭类词（前分句不再要求独占：可能吧/情况也许会
-# 变，与部署无关照挡；后分句不确定照挡：与部署无关只读核查，
-# 未必/可能有变照挡；同分句照挡：是否与部署无关/与部署无关
-# 吗/现在可独立做只读核查？/据称可独立做/理论上可独立做/将
-# 来可独立做/maybe可独立做照挡）。限定闭类词按词类补齐非逐
-# 说法补表：疑问（是否/能否/可否/是不是/会不会/吗/？/?）、
-# 推测情态（可能/也许/或许/兴许/大概/恐怕/疑似/应该+未必/
-# 不见得/不好说/难以/难说/难讲/说不准/存疑/谁知道/似乎/好
-# 像/看似/貌似/仿佛/想必/估计/多半/八成/怕是等）、传闻假设
-# （据称/号称/自称/声称/宣称/所谓/听说/据说/假设/假定/设想
-# 等）、程度限定（理论上/原则上/名义上/表面上/基本/大体/几
-# 乎/算是/姑且等）、非现在/意愿（将来/曾经/以前/原先/迟早/
-# 终将/预计/预期/有望/争取/打算/希望/但愿等）、英文（maybe/
-# perhaps/probably/possibly/likely/seem 等）。只查限定词类、
-# 不查否定语素全表于紧邻分句，保逐命中正例（现在不可独立
-# 做，但与部署无关只读核查现状：前分句无限定词照认）与双声
-# 明正例（同分句/紧邻分句声明片段剔除后无限定照认）。否定
-# 禁区路径同口径：提及分句/紧邻分句有限定词时禁区不算全覆
-# 盖（可能未推云端类照挡），真禁区无限定照豁免。②声明同分
-# 句余文（剔除声明片段与安全子项类型词）含否定语素（不/没/
-# 未/非/难/别/勿/禁/无）；③声明后紧跟不/没/未/难/别/勿/禁
-# 起头；④声明后跨分句至扫描文本尾尾扫（剔除其后有效声明与
-# 禁区提及片段，与两处否定判定共用泛化语义形态+状态闭类
-# 词）出现否定语义（现在可独立做只读核查，未能进行/难搞/不
-# 通/别做/禁止进行/有困难/先搁置/暂停/受阻/impossible 照
-# 挡）——只查声明之后不查之前，保逐命中与双声明正例（现在
-# 可独立做不依赖上线只读核查：其后有效声明剔除后无语义照
-# 认）。不依赖上线内「不」/与部署无关内「无」随片段剔除不误
-# 伤；真明示三处分句无限定、余文干净、声明后无语义照认。同
-# 分句真禁区+明示（不推云端现在可独立做）声明被否决时靠否
-# 定禁区全覆盖路径判，保守误挡（紧邻分句带希望/基本、尾部
-# 带未定/难得/别名类字样）明标接受、生成率下降属预期。不宣
-# 称限定/状态同义全覆盖。
-_DECLARATION_OBJECTS = (
-    r"(?:部署|上线|发布|发版|上架|合并|推送|同步|登录|云端|"
-    r"线上|生产|正式服|正式版|空间版|服务器|真机|手机|授权|"
-    r"批准|审批|外部条件|额度|通道|账号|密钥|钥匙|名单|合同)")
-_INDEPENDENT_DECLARATION_RE = re.compile(
-    r"与" + _DECLARATION_OBJECTS + r"无关"
-    + r"|不依赖" + _DECLARATION_OBJECTS
-    + r"|(?:部署|上线|发布|发版|推云端|上传云端|上生产|授权|"
-      r"批准|登录|合并|真机|云端)前可独立(?:做|进行|完成)?"
-    + r"|(?:现在|现|当前|此刻)(?:就)?可独立(?:做|进行|完成)?"
-    + r"|可独立(?:做|进行|完成)|独立(?:可做|进行|完成)")
-_DECLARATION_VETO_MORPHEMES = "不没未非难别勿禁无"
-# 限定闭类词（返工9）：声明/提及分句+紧邻前后分句任一含任一
-# 即否决明示/禁区全覆盖。按词类分组，非逐说法补表。
-_DECLARATION_QUALIFIER_WORDS = (
-    # 疑问
-    "是否", "能否", "可否", "是不是", "会不会", "吗", "？", "?",
-    # 推测情态
-    "可能", "也许", "或许", "兴许", "大概", "恐怕", "疑似",
-    "应该", "未必", "不见得", "不好说", "难以", "难说", "难讲",
-    "说不准", "说不好", "说不定", "不一定", "存疑", "谁知道",
-    "似乎", "好像", "看似", "貌似", "仿佛", "想必", "估计",
-    "多半", "八成", "怕是", "莫非", "难道", "大约", "差不多",
-    "怀疑", "猜测", "推测", "说不上", "算不上", "不能说",
-    # 传闻假设
-    "据称", "号称", "自称", "声称", "宣称", "所谓", "听说",
-    "据说", "据传", "传闻", "假设", "假定", "设想", "假如",
-    "如果", "若是", "倘若", "万一",
-    # 程度限定
-    "理论上", "原则上", "名义上", "表面上", "形式上", "基本",
-    "大体", "大抵", "几乎", "算是", "姑且", "勉强", "大致",
-    "某种程度上", "一定程度上",
-    # 非现在/意愿
-    "将来", "未来", "今后", "曾经", "以前", "原先", "过去",
-    "以往", "从前", "迟早", "终将", "预计", "预期", "有望",
-    "争取", "打算", "希望", "但愿", "想要", "愿意", "力争",
-    "计划", "预定",
-    # 推测/传闻/假设/情态/临时/非现在补齐（返工10，终复核7）
-    "十有八九", "没准", "指不定", "保不齐", "大概率", "据悉",
-    "传言", "他说", "有人说", "要是", "假使", "假若", "设若",
-    "应当", "按理", "看来", "感觉", "暂时", "暂且", "改天",
-    "此前", "当初", "总体上", "某种意义上", "口头上", "日后",
-    "吧", "呢",
-    # 英文（扫描文本已规范化小写去空格，子串判）
-    "maybe", "perhaps", "probably", "possibly", "likely",
-    "tentatively", "conditionally", "unclear", "assuming",
-    "seem", "apparently", "presumably", "supposedly",
-    "allegedly", "reportedly", "hypothetically",
-    "theoretically", "basically", "almost", "nearly",
-    "hopefully", "eventually")
-
-
-def _clause_bounds(text, start, end):
-    clause_start = max(text.rfind(sep, 0, start)
-                       for sep in _EXT_CLAUSE_SEPS) + 1
-    ends = [i for i in (text.find(sep, end)
-                        for sep in _EXT_CLAUSE_SEPS) if i != -1]
-    return clause_start, (min(ends) if ends else len(text))
-
-
-def _adjacent_clause_texts(text, clause_start, clause_end):
-    """紧邻前/后非空分句文本（跳过空分句/字段占位）。"""
-    out = []
-    end = clause_start - 1
-    while end >= 0:
-        start = max(text.rfind(sep, 0, end)
-                    for sep in _EXT_CLAUSE_SEPS) + 1
-        if text[start:end]:
-            out.append(text[start:end])
-            break
-        end = start - 1
-    start = clause_end + 1
-    while start <= len(text):
-        ends = [i for i in (text.find(sep, start)
-                            for sep in _EXT_CLAUSE_SEPS) if i != -1]
-        end = min(ends) if ends else len(text)
-        if text[start:end]:
-            out.append(text[start:end])
-            break
-        if end >= len(text):
-            break
-        start = end + 1
-    return out
-
-
-def _qualifier_hit(segment):
-    """分句片段（剔除声明片段与安全子项类型词后）有限定词否。
-
-    剔除声明片段保双声明（紧邻分句是另一声明时不自伤）；限
-    定词在声明外（可能与部署无关剔除后剩可能）照判。"""
-    rest = _INDEPENDENT_DECLARATION_RE.sub("", segment)
-    for _t, pat in _SAFE_SUBTASK_PATTERNS:
-        rest = pat.sub("", rest)
-    return any(w in rest for w in _DECLARATION_QUALIFIER_WORDS)
-
-
-def _qualifier_around(text, start, end):
-    """扫描文本全文任一分句有限定词否（返工10，终复核7封驳项1：
-    限定隔填充句/重复洗白照挡，不再只查紧邻分句）。
-
-    否定禁区提及/外部命中/规范模板其它字段共用同口径；只查
-    限定词类，声明/安全子项片段剔除后判（_qualifier_hit）。
-    保守误挡明标接受：其它字段带希望/基本/吧/呢类字样亦挡，
-    生成率下降属预期。start/end 保留签名兼容三处调用。"""
-    return _qualifier_hit(text)
-
-
-def _valid_declaration_spans(text):
-    """逐命中过一票否决守卫的明示声明片段 [(start, end), …]。
-
-    右至左逐命中判定（其后有效声明先定，声明后尾扫剔除之，
-    双声明不互伤）：声明分句+紧邻前后分句有限定闭类词（前分
-    句不要求独占、后分句照查）、同分句余文含否定语素、声明
-    后紧跟否定语素起头、或声明后跨分句至文本尾尾扫（剔除其
-    后有效声明与禁区提及片段）出现泛化否定语义/状态词，任一
-    成立该命中不入列、不从余文剔除（是否与部署无关/可能吧，
-    与部署无关/与部署无关只读核查，未必/将来可独立做/现在可
-    独立做只读核查，未能进行等伪明示）；真明示三处分句无限
-    定、余文干净且声明后无语义照常入列。尾扫只查声明之后不
-    查之前，一处伪明示不吞另一分句真明示（前分句无限定词
-    时）。"""
-    matches = list(_INDEPENDENT_DECLARATION_RE.finditer(text))
-    spans = []
-    for m in reversed(matches):
-        if text[m.end():].startswith(
-                ("不", "没", "未", "难", "别", "勿", "禁")):
-            continue
-        if _qualifier_around(text, m.start(), m.end()):
-            continue
-        clause_start, clause_end = _clause_bounds(
-            text, m.start(), m.end())
-        parts, prev = [], clause_start
-        for other in matches:
-            if (clause_start <= other.start()
-                    and other.end() <= clause_end
-                    and other.start() >= prev):
-                parts.append(text[prev:other.start()])
-                prev = other.end()
-        parts.append(text[prev:clause_end])
-        remainder = "".join(parts)
-        for _t, pat in _SAFE_SUBTASK_PATTERNS:
-            remainder = pat.sub("", remainder)
-        if any(ch in remainder for ch in _DECLARATION_VETO_MORPHEMES):
-            continue
-        if _semantic_tail_hit(text, m.end(), spans):
-            continue
-        spans.append((m.start(), m.end()))
-    return sorted(spans)
-
-
-# 依赖标记第二层：补齐才/届时/到时/一旦/如果/若/假如/前提/取
-# 决于/卡在/阻塞在/尚未/还没/明日/今晚/下周/预定/计划/upon/
-# when/pending/awaiting/post-（时/就/没单字不入表，靠共现）。
-_DEPENDENCY_MARKERS = (
-    "以后", "之后", "才能", "方可", "取决于", "阻塞在", "假如",
-    "如果", "前提", "卡在", "尚未", "还没", "届时", "到时",
-    "一旦", "明日", "明天", "今晚", "下周", "预定", "计划",
-    "依赖", "前置", "完成", "完毕", "成功", "通过", "生效",
-    "就绪", "收到", "拿到", "接着", "awaiting", "pending",
-    "after", "once", "upon", "when", "post-",
-    "后", "等", "待", "须", "需", "再", "才", "若")
-# 否定禁区覆盖：提及紧邻前为否定（不部署/未上线），或否定+动
-# 作动词（未推云端/禁止推云端/不得推云端/不推云端）；不得不/
-# 不能不双重否定不覆盖，提及后跨分句尾扫（至文本尾，剔除有效
-# 明示声明与禁区提及片段后扫，不以安全子项为停点）出现泛化否
-# 定语义形态+状态闭类词（X不Z/分句起头不Z/没无未难别勿禁+
-# 汉字/搁置暂停受阻卡住暂缓障碍推迟欠缺困难等）时否定不覆
-# 盖（未推云端只读核查，难搞/未上线只读核查，未能进行/不部
-# 署只读核查，不通/未推云端只读核查，暂停语义恰是必须做），
-# 提及分句+紧邻前后分句有限定闭类词时亦不覆盖（可能未推云
-# 端/未上线只读核查，也许类禁区未明示，与声明同口径返工9），
-# 与外部模式判定、声明后否决三处共用同一尾扫与限定检查。真
-# 禁区尾部干净且三处分句无限定照覆盖，双禁区后一禁区剔除防
-# 自伤（未推云端，未上线只读核查照认）。
-_DOMAIN_NEGATION_RE = re.compile(
-    r"(?:禁止|不得|不能|不|未|勿|禁)"
-    r"(?:推送|推|上传|同步|部署|发布|上线|发|传)?$")
-
-
-def _domain_mention_negated(text, start, end):
-    clause_start = max(text.rfind(sep, 0, start)
-                       for sep in _EXT_CLAUSE_SEPS) + 1
-    before = text[clause_start:start]
-    if before.endswith(("不得不", "不能不")):
-        return False
-    if not _DOMAIN_NEGATION_RE.search(before):
-        return False
-    if _negation_semantic_after(text, end):
-        return False
-    if _qualifier_around(text, start, end):
-        return False
-    return True
-
-
-# 规范模板唯一 generated 路径（指南落地2返工11，刑部终复核8
-# 封驳项1按改法(a)取消否定禁区自由文本 generated 路径；返工
-# 12刑部终复核9规范化扩 C*/M*+compact 第二扫描）：明示独立
-# 声明只认下一动作字段经 _reserve_normalize（NFKC+剔 C* 全
-# 部与 M* 全部、首尾空白剔除，内部多字/限定/重复一律不算，
-# C/M 类拆模板字/尾随剔除后认模板明标）后与模板
-# 严格全等 ^现在可独立做[:：](只读核查|清单重冻|390核验|文档
-# 脱敏)$，且目标/阻塞原因/验收无未覆盖外部域提及（否定禁区内
-# 提及除外，见下）/限定/否定语义/依赖标记。自由文本声明（与
-# 部署无关/不依赖上线/部署前可独立做/现在可独立做只读核查等）
-# 与否定禁区自由文本（未推云端只读核查/禁止推云端清单重冻/不
-# 部署只读核查现状等）一律不算明示、默认不可拆明标「非规范模
-# 板」——机器不再从自由文本猜独立性，限定/状态/伪装同义尾巴
-# （凉了/已取消/假装/估摸着等）枚举循环在两条自由文本路径一
-# 并终结，不再逐说法补表。否定禁区提及只保留其它字段豁免作
-# 用：模板正例目标/阻塞写未推云端等禁区提及不误挡（全部提及
-# 均在否定禁区内才豁免，任一未覆盖即共现不可拆），但禁区全
-# 覆盖本身不再生成候选。生成率代价明标：一条只认一个模板子
-# 项类型、旧自由文本明示与否定自由文本与多类型并写不再生成，
-# 派活方须按模板填写下一动作（禁区信息可写目标，不影响模板
-# 判定）；候选仍建议-only，模板属实须派活方核对。
-_CANONICAL_TEMPLATE_RE = re.compile(
-    r"^现在可独立做[:：](只读核查|清单重冻|390核验|文档脱敏)$")
-
-
-def _canonical_template_type(item):
-    """下一动作规范化后严格全等规范模板时返回子项类型，否则 None。
-
-    与扫描文本共用 _reserve_normalize（NFKC+剔 C*/M* 全部类
-    别），只剔首尾空白、不去内部空白、不容多字/限定/重复/尾
-    随标点（近似模板不可拆）；全角冒号/数字经 NFKC 折半角照
-    认、零宽与 C/M 类字符拆模板字/尾随剔除后照认明标。"""
-    normalized = _reserve_normalize(item.get("下一动作"),
-                                    strip_only=True)
-    m = _CANONICAL_TEMPLATE_RE.match(normalized)
-    return m.group(1) if m else None
-
-
-# compact 第二扫描文本（指南落地2返工12，刑部终复核9封驳项1
-# 改法②）：规范化后扫描文本只保留已知词脚本集
-# [a-z0-9\u4e00-\u9fff]（限定/否定语义状态词/外部域词/依赖
-# 标记的全部已知词均在此集内，含标点的已知词 can't/post-/
-# ？按同一 compact 变换 cant/post/剔除后判），在 compact 文
-# 本上再跑限定词/否定语义/外部域提及（含 compact 内否定禁
-# 区覆盖判定，保未推云端等真禁区正例不误挡）/依赖标记检
-# 查，任一命中即不可拆点名。原分句文本保留作外部模式/否定
-# 作用域/分句语素判定，compact 只加挡不加豁免：compact 内
-# 禁区覆盖只防 compact 误挡真禁区正例，原文本已挡者（未。推
-# 云端等标点拆禁区）不因 compact 覆盖而放行。空白字形
-# （Lo U+3164/U+115F、So U+2800）、分隔符、标点、符号插入
-# 拆已知脏词（可。能/may-be/m.a.y.b.e/暂|停/部·署/未*能/
-# 莫#推进）在 compact 中全部塌缩、已知词同判，不逐字符/逐
-# 标点补表。compact 守规范模板唯一 generated 出口
-# （_splittable_whitelist 放行前最后一查；非模板/共现/依赖
-# 等既有挡不经 compact 解除），故全部 generated 均过双扫。
-# 跨字段/跨分句拼形（如阻塞末「可」+验收首「能」）保守误挡
-# 明标接受、生成率代价同既有口径。不宣称表外同义全覆盖。
-_COMPACT_STRIP_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]")
-
-
-def _reserve_compact_text(text):
-    return _COMPACT_STRIP_RE.sub("", text)
-
-
-def _compact_word(word):
-    return _reserve_compact_text(word.lower())
-
-
-_COMPACT_QUALIFIER_WORDS = tuple(
-    w for w in (_compact_word(w)
-                for w in _DECLARATION_QUALIFIER_WORDS) if w)
-_COMPACT_DEPENDENCY_MARKERS = tuple(
-    w for w in (_compact_word(w) for w in _DEPENDENCY_MARKERS)
-    if w)
-_COMPACT_NEGATION_SEMANTIC_RE = re.compile(
-    r"[\u4e00-\u9fff]不[\u4e00-\u9fff]"
-    r"|(?:^|[；。，、：:/\n|,;.!?])不[\u4e00-\u9fff]"
-    r"|[没无未难别勿禁莫甭非毋][\u4e00-\u9fff]"
-    r"|[不没未难别勿禁莫甭非毋无](?=[；。，、：:/\n|,;.!?]|$)"
-    r"|" + "|".join(re.escape(_compact_word(w))
-                    for w in _NEGATION_STATE_WORDS
-                    if _compact_word(w)))
-
-
-def _compact_scan_reason(text, safe):
-    """compact 第二文本四类检查，命中返回不可拆原因，否则 None。
-
-    只加挡不加豁免：调用方在规范模板原文本四类检查全过、放
-    行前调用；compact 未命中不解除任何既有挡。否定语义扫前
-    剔除 compact 内有效声明与否定禁区提及片段（；占位防跨界
-    拼形，与原文本尾扫同口径），域提及逐个判 compact 内否定
-    禁区覆盖（_domain_mention_negated 同函数，含 compact 内
-    尾扫语义与全文限定），真禁区正例（未推云端写目标/阻塞）
-    不误挡。"""
-    compact = _reserve_compact_text(text)
-    rest = _INDEPENDENT_DECLARATION_RE.sub("", compact)
-    for _t, pat in _SAFE_SUBTASK_PATTERNS:
-        rest = pat.sub("", rest)
-    word = next((w for w in _COMPACT_QUALIFIER_WORDS
-                 if w in rest), None)
-    if word:
-        return (f"含限定词「{word}」不可拆：compact 第二文本"
-                "（只留 [a-z0-9\\u4e00-\\u9fff]）检出限定/推测/"
-                "传闻/非现在语义，空白字形/分隔符/标点插入拆限"
-                "定词与明写同判，规范模板不覆盖限定，默认不可"
-                "拆；清掉限定说法后再判")
-    tail = _strip_declaration_spans(
-        compact, _valid_declaration_spans(compact)
-        + _forbidden_mention_spans(compact), 0)
-    if _COMPACT_NEGATION_SEMANTIC_RE.search(tail):
-        return ("含否定语义不可拆：compact 第二文本（只留 "
-                "[a-z0-9\\u4e00-\\u9fff]）检出做不了/受阻/暂停类"
-                "否定语义，空白字形/分隔符/标点插入拆否定语义"
-                "词与明写同判，规范模板不覆盖否定语义，默认不"
-                "可拆；清掉否定语义或外部条件闭环后再判")
-    mentions = [(m.start(), m.end(), m.group())
-                for m in _EXTERNAL_DOMAIN_RE.finditer(compact)]
-    uncovered = [w for s_, e_, w in mentions
-                 if not _domain_mention_negated(compact, s_, e_)]
-    if uncovered:
-        words = "、".join(dict.fromkeys(uncovered))
-        return (f"共现默认不可拆：安全子项类型"
-                f"（{'/'.join(safe)}）与外部域提及「{words}」在 "
-                "compact 第二文本（只留 [a-z0-9\\u4e00-\\u9fff]）"
-                "中共现且未全在否定禁区内，空白字形/分隔符/标"
-                "点插入拆外部域词与明写同判，默认按被外部条件"
-                "限定判不可拆，子项不得绕未闭环条件；其它字段"
-                "清掉提及或外部条件闭环后再判")
-    found = [(compact.find(m), m)
-             for m in _COMPACT_DEPENDENCY_MARKERS if m in compact]
-    if found:
-        _pos, marker = min(found, key=lambda x: (x[0], -len(x[1])))
-        return (f"含依赖标记「{marker}」不可拆：compact 第二文"
-                "本（只留 [a-z0-9\\u4e00-\\u9fff]）检出依赖标记，"
-                "空白字形/分隔符/标点插入拆依赖标记与明写同判，"
-                "保守白名单默认不可拆，子项不得绕未闭环条件")
-    return None
-
-
-def _splittable_whitelist(item):
-    """规范模板唯一路径判定：返回 (safe_types, reason)。
-
-    generated 只认规范模板一条路（返工11取消否定禁区自由文本
-    generated 路径）：下一动作严格全等模板且目标/阻塞原因/验
-    收无未覆盖外部域提及/限定/否定语义/依赖标记，建议子项只
-    给模板类型。否定禁区提及仅作其它字段豁免（模板+未推云端
-    写进目标/阻塞不误挡），禁区全覆盖本身不生成。自由文本声
-    明与否定自由文本一律不算明示，非规范模板默认不可拆明标
-    「非规范模板/缺明示独立声明」。外部模式命中由候选判定先
-    查，本函数不重复判。共现/依赖标记原因优先点名（既有具名
-    原因不回归），非模板时原因尾部同标非规范模板。"""
-    text = _reserve_scan_text(item)
-    template_type = _canonical_template_type(item)
-    safe = [t for t, pat in _SAFE_SUBTASK_PATTERNS if pat.search(text)]
-    if template_type and template_type not in safe:
-        safe = [template_type] + safe
-    if not safe:
-        return [], ("保守白名单未命中不可拆（非规范模板）：目标/"
-                    "下一动作/阻塞原因/验收未明确含安全子项类型"
-                    "（只读核查/清单重冻/390核验/文档脱敏），默认"
-                    "不可拆，generated 假储备宁缺毋滥；下一动作按"
-                    "规范模板填「现在可独立做：只读核查」等后再判")
-    mentions = [(m.start(), m.end(), m.group())
-                for m in _EXTERNAL_DOMAIN_RE.finditer(text)]
-    uncovered = [w for s_, e_, w in mentions
-                 if not _domain_mention_negated(text, s_, e_)]
-    if uncovered:
-        words = "、".join(dict.fromkeys(uncovered))
-        return safe, (f"共现默认不可拆：安全子项类型"
-                      f"（{'/'.join(safe)}）与外部域提及「{words}」"
-                      "在目标/下一动作/阻塞原因/验收中共现，提及未"
-                      "全在否定禁区内（自由文本声明不算明示、规范"
-                      "模板不覆盖其它字段提及），默认按被外部条件"
-                      "限定判不可拆，子项不得绕未闭环条件；其它字"
-                      "段清掉提及或外部条件闭环后再判"
-                      + ("" if template_type else
-                         "（非规范模板：下一动作未严格等于规范"
-                         "模板，自由文本声明与否定禁区自由文本均"
-                         "不算明示）"))
-    # 自由文本声明子串（仅作原因优先：非规范模板点名，不让余文
-    # 依赖标记抢先，如无法独立完成类；声明本身不算明示不剔除）
-    has_free_declaration = bool(
-        _INDEPENDENT_DECLARATION_RE.search(text))
-    noncanonical_reason = (
-        f"非规范模板不可拆：条目虽明确含安全子项类型"
-        f"（{'/'.join(safe)}），但下一动作未严格等于规范模板"
-        "「现在可独立做：只读核查/清单重冻/390核验/文档脱敏」"
-        "之一，缺明示独立声明（自由文本声明与部署无关/不依赖"
-        "上线/现在可独立做、否定禁区自由文本未推云端只读核查"
-        "等一律不算明示，generated 只认规范模板一条路）；默认"
-        "不可拆，派活方按规范模板填写下一动作且目标/阻塞原因/"
-        "验收清掉未覆盖外部域提及/限定/否定语义后再判")
-    if has_free_declaration and not template_type:
-        return safe, noncanonical_reason
-    found = [(text.find(m), m) for m in _DEPENDENCY_MARKERS
-             if m in text]
-    if found:
-        _pos, marker = min(found, key=lambda x: (x[0], -len(x[1])))
-        return safe, (f"含依赖标记「{marker}」不可拆：条目虽明确含"
-                      f"安全子项类型（{'/'.join(safe)}），但目标/下一"
-                      "动作/阻塞原因/验收带依赖标记（后/等/待/须/"
-                      "需/才能/方可/才/如果/前提/尚未/明日/upon/"
-                      "when 等），保守白名单默认不可拆，子项不得绕"
-                      "未闭环条件"
-                      + ("" if template_type else
-                         "（非规范模板：下一动作未严格等于规范"
-                         "模板）"))
-    if not template_type:
-        return safe, noncanonical_reason
-    # 规范模板仍须全文干净：限定词（全文任一分句，隔句/重复洗
-    # 白照挡）或否定语义（剔除否定禁区提及与声明片段防自伤后
-    # 扫，莫/甭/非/毋/分句末语素/状态子类同判）任一命中即不
-    # 可拆——模板不作整条放行证，否定禁区提及豁免不覆盖限定/
-    # 否定语义。
-    if _qualifier_hit(text):
-        word = next((w for w in _DECLARATION_QUALIFIER_WORDS
-                     if w in _INDEPENDENT_DECLARATION_RE.sub("", text)),
-                    "限定")
-        return safe, (f"含限定词「{word}」不可拆：目标/阻塞原因/验收"
-                      "带限定/推测/传闻/非现在语义，规范模板不覆盖"
-                      "限定，默认不可拆；清掉限定说法后再判")
-    tail = _strip_declaration_spans(
-        text, _valid_declaration_spans(text)
-        + _forbidden_mention_spans(text), 0)
-    if _NEGATION_SEMANTIC_RE.search(tail):
-        return safe, ("含否定语义不可拆：目标/阻塞原因/验收带做不"
-                      "了/受阻/暂停类否定语义，规范模板不覆盖否定"
-                      "语义，默认不可拆；清掉否定语义或外部条件闭"
-                      "环后再判")
-    # compact 第二扫描（返工12，刑部终复核9）：原分句文本四类
-    # 检查全过后、放行前再跑 compact 文本限定/否定语义/域提
-    # 及（含 compact 内禁区覆盖）/依赖标记，只加挡不加豁免，
-    # 空白字形/分隔符/标点拆已知脏词同判；compact 未命中不解
-    # 除任何既有挡。
-    compact_reason = _compact_scan_reason(text, safe)
-    if compact_reason:
-        return safe, compact_reason
-    return [template_type], ""
-
-def _suggested_subtask_types(safe_types):
-    # 建议子项只给条目明确写出的安全子项类型（保守白名单），
-    # 不再按界面/文档/清单等关键词猜型、更不恒加只读核查凑型。
-    return [{"type": t, "scope": _NON_GLM_SUBTASK_TYPES[t],
-             "depends_on_glm_coding": False} for t in safe_types]
+# 储备扫描簇已抽至 execution_loop_reserve_scan.py（外审修复11 第四刀，逐字搬移）；上方 import re-export。
 
 
 def non_glm_reserve_candidates(doc, skipped_entries, reserve_needed,
@@ -5767,6 +4348,7 @@ def reserve_assessment(doc, ledger_running_count, now, kill_on=False,
             plan = _refill_decide(facts)
         else:
             plan = rust
+        _apply_batch_gate_to_plan(doc, plan)  # 指南11：未入批不计储备
     except ValueError as e:
         rust_check, plan = "fail_closed", None
         fail_reason = str(e)
@@ -5871,7 +4453,9 @@ def _finalize_prepare(ledger_path, cid, token, state_at_claim, now, ok,
                       reason="", task_path=None, seats=None, fingerprint=""):
     """prepare 收尾 mutate 复检（刑部条件8）：claim token、状态、待批准、
     任务书指纹任一在子进程期间被改，都拒绝覆盖（只清自己的 claim）。
-    返回 (是否落账, 承诺dict或拒绝原因)。"""
+    返回 (是否落账, 承诺dict或拒绝原因)。批次闸收尾拒放行同为清理
+    落账（清准备 claim/可派置否，version 涨），文案明标非账本不变
+    （指南11返工条件2；账本不变口径限三入口预检/锁内复检）。"""
     def apply(doc):
         it = find_item(doc, cid)
         if it is None:
@@ -5884,6 +4468,18 @@ def _finalize_prepare(ledger_path, cid, token, state_at_claim, now, ok,
             return False, (f"承诺 {cid} 在 prepare 期间状态已变"
                            f"（{state_at_claim}→{it.get('状态')}，"
                            f"待批准={bool(it.get('待批准'))}），拒绝覆盖回待派/阻塞")
+        if ok:
+            _bg = _batch_gate_reason(doc, cid)  # 指南11收尾复检
+            if _bg:
+                it["可派"] = False
+                # 返工条件2：收尾拒放行已清准备 claim（上）+可派置否
+                # 并经 mutate 落账，文案不得称账本不变（_bg 模板含
+                # 「拒绝派发，账本不变」，收尾路径改写+明标清理落账）。
+                return False, (_bg.replace("拒绝派发，账本不变",
+                                            "拒绝放行")
+                               + "（收尾清理已落账：准备中 claim 已清、"
+                                 "可派置否，账本 version 已涨，"
+                                 "非账本不变）")
         if ok and (not Path(task_path).is_file()
                    or file_sha256(task_path) != fingerprint):
             it["可派"] = False
@@ -5915,12 +4511,21 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
                      kill_switch=None,
                      daily_spawn_limit=DAILY_SPAWN_HARD_CAP,
                      timeout_sec=PREPARE_TIMEOUT_SEC, quota_live=None,
-                     seat_bindings=None,
+                     seat_bindings=None, skills_dir=None,
                      claim_token=None):
     """注入→闸门双过才放行。返回 (exit_code, 输出文本)。
 
     任一步不过：账本标阻塞写明原因、exit 1、输出绝不含派发清单。
-    不传任何闸门放宽参数；--record-dir 只是落盘位置。席位/名册只认白名单
+    不传任何闸门放宽参数；--record-dir 只是落盘位置。闸门子进程
+    透传 --seat-bindings（本函数 seat_bindings 或缺省真相源，与预检
+    同一份文件，指南落地10刑部审条件2）：预检读调用方指定真相源、
+    闸门检查11读同一份，不再各读各的、也不受环境变量改道。闸门
+    检查12罗盘基准透传 --ledger 本账本（指南落地13）：基准就存
+    本账本 top-level，罗盘目录走闸门默认 ~ / CONSOLE_COMPASS_DIR。注入子进程
+    透传 --skills-dir（skills_dir 或缺省 ~/workspace/custom-skills，
+    生产只认默认目录，临时夹具仅限账本同在/tmp的自测语境且临时根钉死/tmp不认TMPDIR）：干净克隆自测在临时目录造
+    SEAT_SKILLS 占位文件传入，不再隐式耦合宿主技能目录（高端审查
+    已知未闭11根因）。席位/名册只认白名单
     （刑部条件5）；kill switch/单日上限先拦（条件4）；同 id 准备中 claim
     防双清单、收尾 mutate 复检、子进程超时（条件8）；双过记任务书指纹+
     席位+时刻，重复 prepare 幂等不双清单（条件3，--force 才重备）。
@@ -5937,6 +4542,12 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
         return 1, (f"✗ 派发包装器拒绝：--roster {roster} 非白名单名册来源"
                    f"（只认 {'、'.join(str(x) for x in ROSTER_WHITELIST)}），"
                    "假名册不双过，账本不变")
+    if skills_dir is not None and not _skills_dir_allowed(
+            skills_dir, ledger_path):
+        return 1, (f"✗ 派发包装器拒绝：--skills-dir {skills_dir} 非白名单技能来源"
+                   f"（生产只认 {DEFAULT_SKILLS_DIR}；临时夹具仅限"
+                   "账本同在 /tmp 的自测语境），"
+                   "假技能目录不双过，账本不变")
     if not seats:
         return 2, "✗ 派发包装器拒绝：缺席位 slug 列表（施工与审查席都要注）"
     task_path = Path(task_path).expanduser()
@@ -5993,6 +4604,9 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
                          f"入账或等 quota-live 真读刷新后再派，查不到不编数。{drift}")
         return 1, (f"✗ 派发包装器拒绝：承诺 {cid} prepare 纯判定拒绝 "
                    f"[{code}]，账本不变{drift}")
+    _bg = _batch_gate_reason(doc, cid)  # 指南11事前硬拦（锁外先拦）
+    if _bg:
+        return 1, f"✗ 派发包装器拒绝：{_bg}"
     if outcome == "idempotent":
         return 0, (f"✓ 承诺 {cid} 已准备（幂等）：任务书指纹/席位/当日未变，"
                    "不重复输出派发清单；需重备加 --force，派活方按原清单执行。"
@@ -6019,8 +4633,6 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
             raise _PrepareRefuse(str(e))
         claim_rust["check"] = rust_check
         claim_rust["drift"] = drift
-        if outcome == "idempotent":
-            raise _PrepareIdempotent()
         if outcome == "reject":
             if code == "status_not_preparable":
                 raise _PrepareRefuse(
@@ -6046,6 +4658,15 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
                     f"同 id 并发只许一清单，本路拒绝{drift}")
             raise _PrepareRefuse(
                 f"承诺 {cid} prepare 纯判定拒绝 [{code}]{drift}")
+        # 指南11返工条件1：锁内批次闸在幂等判定前（reject 后）——
+        # 锁外预检时批次进行中、锁内并发路已 prepare 完成且批次恰
+        # 收口/中断时，幂等成功返回「按原清单执行」即派发授权，
+        # 不过闸不得回放，拒绝且账本不变（mutate 抛错不写）。
+        _bg = _batch_gate_reason(doc, cid)  # 指南11锁内复检
+        if _bg:
+            raise _PrepareRefuse(_bg)
+        if outcome == "idempotent":
+            raise _PrepareIdempotent()
         it["准备中"] = {"token": token, "pid": os.getpid(),
                         "at": fmt_time(now)}
         return it.get("状态")
@@ -6062,10 +4683,17 @@ def dispatch_prepare(ledger_path, cid, task_path, seats, seats_dir, now,
     steps = [
         ("常驻指令注入", [sys.executable, str(HERE / "seat-instruction.py"),
                           str(task_path), *seats,
-                          "--seats-dir", str(Path(seats_dir).expanduser())]),
+                          "--seats-dir", str(Path(seats_dir).expanduser()),
+                          "--skills-dir",
+                          str(Path(skills_dir or DEFAULT_SKILLS_DIR)
+                              .expanduser())]),
         ("派活闸门", [sys.executable, str(HERE / "gate-dispatch.py"),
                       str(task_path),
-                      "--seats-dir", str(Path(seats_dir).expanduser())]
+                      "--seats-dir", str(Path(seats_dir).expanduser()),
+                      "--seat-bindings",
+                      str(Path(seat_bindings
+                               or DEFAULT_SEAT_BINDINGS).expanduser()),
+                      "--ledger", str(Path(ledger_path).expanduser())]
                      + (["--roster", str(roster)] if roster else [])
                      + (["--record-dir", str(record_dir)] if record_dir else [])),
     ]
@@ -6201,6 +4829,7 @@ def refill_plan(ledger_path, workers_path, target, now, review_capacity=3,
         rust_check, plan = "fail_closed", None
         alerts.append(f"{e}；本轮不推荐补派（fail-closed）")
         shrink_reasons.append("Rust refill-check 不可用 fail-closed 不推荐")
+    _apply_batch_gate_to_plan(doc, plan)  # 指南11：未入批不推荐
     spawned_today = facts["_spawned_today"] if facts else 0
     if plan is not None:
         gap, daily_left = plan["gap"], plan["daily_left"]
@@ -6527,6 +5156,10 @@ def _selftest():
     import contextlib
     import io
     import threading
+    # 指南11：既有夹具大量未登记批次，仅本自测进程内显式绕过批次
+    # 硬拦；指南11专例关回开关真测，结束恢复默认硬拦。
+    global _BATCH_GATE_SELFTEST_BYPASS
+    _BATCH_GATE_SELFTEST_BYPASS = True
     ok = True
 
     def check(name, cond, extra=""):
@@ -6545,6 +5178,21 @@ def _selftest():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         ledger, workers = td / "commitments.json", td / "workers-live.json"
+        # 检查12罗盘夹具（指南落地13）：临时罗盘五件+基准登记进临时
+        # 账本，dispatch-prepare 闸门子进程经 --ledger 读本账基准、
+        # 经 CONSOLE_COMPASS_DIR 读临时罗盘，与真账本/真罗盘隔离。
+        from compass_fingerprint import COMPASS_FILES as _CF
+        from compass_fingerprint import register_baseline as _reg_base
+        _compass_dir = td / "compass"
+        _compass_dir.mkdir()
+        for _n in _CF:
+            (_compass_dir / _n).write_text(f"# {_n}\n自测罗盘\n",
+                                           encoding="utf-8")
+        _reg_base(ledger, _compass_dir, version="selftest",
+                  rulings=["每项必审"], registrar="尚书",
+                  confirmed_by="Muse")
+        _old_compass_env = os.environ.get("CONSOLE_COMPASS_DIR")
+        os.environ["CONSOLE_COMPASS_DIR"] = str(_compass_dir)
         quota_live = td / "quota-live.json"
         quota_live.write_text(json.dumps({
             "fetched_at": fmt_time(now), "stale": False, "providers": [
@@ -6557,7 +5205,12 @@ def _selftest():
                     {"remain_week_pct": 50}]},
             ]}), encoding="utf-8")
         # 席位绑定真相源夹具（临时副本，不污染真真相源）：工部双席
-        # gongbu-1=minimax/gongbu-2=glm，刑部=minimax，门下=glm
+        # gongbu-1=minimax/gongbu-2=glm，刑部=minimax，门下=glm。
+        # 好任务书声明工部（注入定席 gongbu-1）+刑部：两席补齐
+        # 已核实已上岗四字段（verificationStatus/bindingVerified/
+        # verifiedAt 可解析/onboarded），使 dispatch-prepare 闸门
+        # 检查11只依赖本夹具、与真真相源隔离（指南落地10条件2）；
+        # gongbu-2/门下保留未核实，预检未核实明标口径照旧有例。
         seat_bindings = td / "seat-bindings.json"
 
         def write_bindings(path, doc, resign=True):
@@ -6573,18 +5226,33 @@ def _selftest():
             "seats": [
                 {"slug": "gongbu-1", "role": "工部", "family": "MiniMax",
                  "channel": "minimax", "claimedProvider": "minimax",
-                 "verificationStatus": "未核实", "bindingVerified": False},
+                 "verificationStatus": "已核实", "bindingVerified": True,
+                 "verifiedAt": now.date().isoformat(),
+                 "onboarded": True, "status": "已上岗"},
                 {"slug": "gongbu-2", "role": "工部", "family": "GLM",
                  "channel": "glm", "claimedProvider": "glm",
                  "verificationStatus": "未核实", "bindingVerified": False},
                 {"slug": "xingbu", "role": "刑部", "family": "MiniMax",
                  "channel": "minimax", "claimedProvider": "minimax",
-                 "verificationStatus": "未核实", "bindingVerified": False},
+                 "verificationStatus": "已核实", "bindingVerified": True,
+                 "verifiedAt": now.date().isoformat(),
+                 "onboarded": True, "status": "已上岗"},
                 {"slug": "menxia", "role": "门下", "family": "GLM",
                  "channel": "glm", "claimedProvider": "glm",
                  "verificationStatus": "未核实", "bindingVerified": False},
             ]})
         seats_dir = REPO / "bots"  # 标准白名单席位（真席位，不造假目录放行）
+        # 高端审查已知未闭11：技能文件只核存在、不注入内容，自测在
+        # 临时目录按 SEAT_SKILLS 同表造占位夹具（明标非宿主技能），
+        # 经 skills_dir 透传注入子进程；干净克隆无宿主
+        # ~/workspace/custom-skills 亦可跑，不隐式耦合。
+        skills_dir = td / "custom-skills"
+        for _rel in sorted({r for _rels in SEAT_SKILLS.values()
+                            for r in _rels}):
+            _sp = skills_dir / _rel
+            _sp.parent.mkdir(parents=True, exist_ok=True)
+            _sp.write_text("# 自测技能夹具占位（非宿主技能，只核存在）\n",
+                           encoding="utf-8")
         base = {"目标": "自测目标", "授权来源": "自测授权", "根目标及版本": "根 v1",
                 "范围/保留项": "只动自测", "预算": "订阅内", "验收": "自测过",
                 "负责席": "工部", "审查席": "刑部", "状态": "待派",
@@ -6619,6 +5287,7 @@ def _selftest():
         def prepare(cid, task=good, seats=("gongbu-1", "xingbu"), **kw):
             kw.setdefault("quota_live", quota_live)
             kw.setdefault("seat_bindings", seat_bindings)
+            kw.setdefault("skills_dir", skills_dir)
             return dispatch_prepare(ledger, cid, task, list(seats), seats_dir,
                                     now, record_dir=td / "receipts", **kw)
 
@@ -6996,6 +5665,44 @@ def _selftest():
         check("条件5假名册拒绝不双过账本不变",
               rc != 0 and "非白名单" in out and "可 spawn" not in out
               and state_of("T-fake")["状态"] == "待派")
+        rc, out = prepare("T-fake", skills_dir=REPO)
+        check("假技能目录非白名单拒绝不双过账本不变",
+              rc != 0 and "非白名单技能来源" in out
+              and "可 spawn" not in out
+              and state_of("T-fake")["状态"] == "待派")
+        # 刑部封驳负例1：TMPDIR 指向任意目录不洗白白名单（临时根钉死 /tmp）
+        _old_tmpdir = os.environ.get("TMPDIR")
+        os.environ["TMPDIR"] = str(REPO)
+        try:
+            rc, out = prepare("T-fake", skills_dir=REPO)
+        finally:
+            if _old_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = _old_tmpdir
+        check("TMPDIR改道任意目录仍非白名单拒绝",
+              rc != 0 and "非白名单技能来源" in out
+              and state_of("T-fake")["状态"] == "待派")
+        # 刑部封驳负例2：生产位置账本指临时伪造技能目录拒绝、账本不变
+        _prod_ledger = REPO / "backend" / "data" / "commitments.json"
+        _prod_before = (_prod_ledger.read_bytes()
+                        if _prod_ledger.is_file() else None)
+        rc, out = dispatch_prepare(
+            _prod_ledger, "T-fake", good, ["gongbu-1", "xingbu"],
+            seats_dir, now, record_dir=td / "receipts",
+            quota_live=quota_live, seat_bindings=seat_bindings,
+            skills_dir=skills_dir)
+        check("生产账本指临时伪造技能目录拒绝账本不变",
+              rc != 0 and "非白名单技能来源" in out
+              and "可 spawn" not in out
+              and (_prod_before is None
+                   or _prod_ledger.read_bytes() == _prod_before))
+        add_item(ledger, {**base, "id": "T-noskill", "优先级": 97}, now)
+        rc, out = prepare("T-noskill", skills_dir=td / "no-skills")
+        check("临时技能目录缺文件注入拦截标阻塞不放行",
+              rc != 0 and "技能文件缺失" in out
+              and "可 spawn" not in out
+              and state_of("T-noskill")["状态"] == "阻塞")
         # ---- 条件1 完成须审查回执；证据待补迁待审拒
         add_item(ledger, {**base, "id": "T-dep-done", "优先级": 1}, now)
         good_run, extra = make_running("T-dep-done", "route-dep")
@@ -7320,9 +6027,9 @@ def _selftest():
         # ---- 席位绑定真相源预检（2026-12-19 工部接线，临时夹具）----
         sb_ok, sb_reasons, sb_detail = family_quota_precheck(
             pq_item, quota_live, now, seat_bindings=seat_bindings)
-        check("绑定真相源一致放行且未核实明标",
+        check("绑定真相源一致放行且未核实明标(只剩gongbu-2,刑部夹具已核实)",
               sb_ok and sb_detail["seat_bindings"]["seats"]["负责席"]["slug"]
-              == "gongbu-2" and len(sb_detail["seat_bindings"]["unverified"]) == 2,
+              == "gongbu-2" and len(sb_detail["seat_bindings"]["unverified"]) == 1,
               f" reasons={sb_reasons}")
         sb_missing = td / "seat-bindings-missing.json"
         write_bindings(sb_missing, {
@@ -8564,6 +7271,40 @@ def _selftest():
             _del_ok = "指纹不符" in str(e)
         check("落地4指纹含batches手改/删batches检出拒绝",
               _tamper_ok and _del_ok)
+        # 指南落地13：指纹含 compass_baseline，删基准/非对象检出；
+        # empty_ledger 不预置基准（未登记明标由派发闸拦）
+        _cbase = {"version": "v-test", "fingerprint": "0" * 64}
+        _cdoc = {"schema": "console-commitments/v1",
+                 "meta": {"daily_spawn": {}, "version": 1},
+                 "commitments": [], "batches": [],
+                 "compass_baseline": _cbase}
+        _cdoc["meta"]["fingerprint"] = _ledger_fingerprint(_cdoc)
+        _cpath = td / "compass-ledger.json"
+        _cpath.write_text(json.dumps(_cdoc, ensure_ascii=False),
+                          encoding="utf-8")
+        _c_ok = read_ledger(_cpath)["compass_baseline"] == _cbase
+        _cdel = json.loads(json.dumps(_cdoc))
+        del _cdel["compass_baseline"]
+        _cdel_path = td / "compass-deleted.json"
+        _cdel_path.write_text(json.dumps(_cdel, ensure_ascii=False),
+                              encoding="utf-8")
+        try:
+            read_ledger(_cdel_path); _cdel_ok = False
+        except LedgerCorrupt as e:
+            _cdel_ok = "指纹不符" in str(e)
+        _cbad = json.loads(json.dumps(_cdoc))
+        _cbad["compass_baseline"] = "手改字符串"
+        _cbad["meta"]["fingerprint"] = _ledger_fingerprint(_cbad)
+        _cbad_path = td / "compass-badshape.json"
+        _cbad_path.write_text(json.dumps(_cbad, ensure_ascii=False),
+                              encoding="utf-8")
+        try:
+            read_ledger(_cbad_path); _cbad_ok = False
+        except LedgerCorrupt as e:
+            _cbad_ok = "compass_baseline 不是对象" in str(e)
+        check("落地13指纹含compass_baseline删基准/非对象检出+空账不预置",
+              _c_ok and _cdel_ok and _cbad_ok
+              and "compass_baseline" not in empty_ledger())
         # 旧账兼容：无 batches 键+旧口径指纹载入，首次机制写入迁移
         _legacy = td / "legacy-nobatches.json"
         _ldoc = {"schema": "console-commitments/v1",
@@ -8840,6 +7581,51 @@ def _selftest():
               and "监督核验时刻不可解析" in _types2
               and "监督核验过期" not in _types2,
               f" types={_types} types2={_types2}")
+        # 监督存活规格：成员心跳新鲜+自报在干但实际动作久远 ->
+        # 批次成员疑似卡死（文案点名心跳不救/自报不算/最后动作/
+        # 安静时长/阈值/基线样本）；已收口同成员不报。
+        _lv_member = dict(find_item(read_ledger(ledger), "B-m1"))
+        _lv_member.update({"状态": "在跑", "登记id": "route-b1",
+                           "负责席": "工部一席", "证据路径": "",
+                           "更新时间": fmt_time(now - timedelta(hours=3)),
+                           "目标": "自报在干马上交"})
+        _lv_batch = {"batch_id": "BATCH-LV", "成员承诺ids": ["B-m1"],
+                     "监督真id": "sup-lv", "尚书真id": "shang-1",
+                     "太子真id": "taizi-1",
+                     "首次检查期限": fmt_time(now + timedelta(minutes=30)),
+                     "失联接替人": "sup-lv2", "升级条件": "升级尚书",
+                     "心跳时间戳": fmt_time(now),
+                     "逐路核验记录": [{"at": fmt_time(now), "by": "sup-lv",
+                                       "detail": "B-m1已核"}],
+                     "处置记录": [], "状态": "进行中"}
+        _lv_workers = {"sup-lv": {"id": "sup-lv", "fn": "尚书",
+                                  "heartbeatAt": fmt_time(now)},
+                       "route-b1": {"id": "route-b1", "fn": "工部",
+                                    "task": "正在干活",
+                                    "startedAt": fmt_time(
+                                        now - timedelta(hours=3)),
+                                    "heartbeatAt": fmt_time(now)}}
+        _lv_alerts = batch_supervisor_alerts(
+            {"commitments": [_lv_member], "batches": [_lv_batch]},
+            _lv_workers, now)
+        _lv_stuck = [a for a in _lv_alerts
+                     if a["type"] == "批次成员疑似卡死"]
+        _lv_closed = batch_supervisor_alerts(
+            {"commitments": [_lv_member],
+             "batches": [dict(_lv_batch, 状态="已收口")]},
+            _lv_workers, now)
+        check("监督存活成员心跳新鲜无实际动作报疑似卡死+文案齐",
+              len(_lv_stuck) == 1
+              and "心跳新鲜不救" in _lv_stuck[0]["detail"]
+              and "自报不算" in _lv_stuck[0]["detail"]
+              and "最后实际动作=" in _lv_stuck[0]["detail"]
+              and "安静 10800 秒超阈值 1800 秒" in _lv_stuck[0]["detail"]
+              and "基线=insufficient" in _lv_stuck[0]["detail"]
+              and "样本 0 条" in _lv_stuck[0]["detail"],
+              f" alerts={_lv_alerts}")
+        check("监督存活已收口批次不报成员卡死",
+              not any(a["type"] == "批次成员疑似卡死"
+                      for a in _lv_closed))
         # 旧批次三方补登记处置入口：空缺借接替补齐，已登记不许改人
         batch_register(ledger, "BATCH-8C", ["B-m1"], "sup-8c", _fc8,
                        "sup-9c", "升级尚书", now)
@@ -8865,8 +7651,818 @@ def _selftest():
               and "不许借接替改人" in _err2
               and ledger.read_bytes() == _bb,
               f" err={_err} err2={_err2}")
+        # ---- 指南落地8返工（刑部三条件，待复核）
+        # 条件1：矛盾未覆盖相交拒绝（文本/checked/否定紧贴）账本
+        # 不变；否定形不算覆盖明标入账；旧记录矛盾复算拒收口。
+        batch_register(ledger, "BATCH-8D", ["B-m1", "B-m2"], "sup-8d",
+                       _fc8, "sup-9d", "升级尚书", now,
+                       shangshu="shang-1", taizi="taizi-1")
+        _bb = ledger.read_bytes()
+        _errs = [
+            refused(lambda: supervisor_heartbeat(
+                ledger, "BATCH-8D", "sup-8d",
+                "B-m1已核 B-m2已核；未覆盖：B-m2", "", now)),
+            refused(lambda: supervisor_heartbeat(
+                ledger, "BATCH-8D", "sup-8d", "未覆盖：B-m2", "",
+                now, checked_members=["B-m1", "B-m2"])),
+            refused(lambda: supervisor_heartbeat(
+                ledger, "BATCH-8D", "sup-8d",
+                "B-m1已核 B-m2已核 B-m2未核", "", now)),
+        ]
+        check("落地8返工1矛盾未覆盖文本/checked/否定紧贴相交拒绝账本不变",
+              all("核验覆盖矛盾" in e and "B-m2" in e for e in _errs)
+              and ledger.read_bytes() == _bb,
+              f" errs={_errs}")
+        _batch = supervisor_heartbeat(
+            ledger, "BATCH-8D", "sup-8d", "B-m1已核 B-m2未核",
+            "催办B-m2", now)
+        _rec = _batch["逐路核验记录"][-1]
+        _batch = supervisor_heartbeat(
+            ledger, "BATCH-8D", "sup-8d", "B-m1没检查 B-m2已核",
+            "催办B-m1", now)
+        _rec2 = _batch["逐路核验记录"][-1]
+        check("落地8返工1未核/没检查否定紧贴形不算覆盖明标入账",
+              _rec["覆盖成员"] == ["B-m1"]
+              and _rec["未覆盖成员"] == ["B-m2"]
+              and _rec2["覆盖成员"] == ["B-m2"]
+              and _rec2["未覆盖成员"] == ["B-m1"])
+        def _forge_old_check(doc):
+            _b = find_batch(doc, "BATCH-8D")
+            _b.setdefault("逐路核验记录", []).append(
+                {"at": fmt_time(now), "by": "sup-8d",
+                 "detail": "B-m1已核 B-m2已核；未覆盖：B-m2",
+                 "覆盖成员": ["B-m1", "B-m2"], "未覆盖成员": []})
+            _b.setdefault("逐路核验记录", []).append(
+                {"at": fmt_time(now), "by": "sup-8d",
+                 "detail": "B-m1已核 B-m2已核；未覆盖：B-m2"})
+            return dict(_b)
+        mutate_ledger(ledger, _forge_old_check)
+        _bb = ledger.read_bytes()
+        _err = refused(lambda: batch_close(
+            ledger, "BATCH-8D", "sup-8d", "想凭矛盾旧记录收口", now))
+        _old_cov = _record_coverage(
+            ["B-m1", "B-m2"],
+            {"detail": "B-m1已核 B-m2已核；未覆盖：B-m2",
+             "覆盖成员": ["B-m1", "B-m2"]})
+        _unchanged8 = ledger.read_bytes() == _bb
+        supervisor_heartbeat(ledger, "BATCH-8D", "sup-8d",
+                             "B-m1已核 B-m2已核", "", now)
+        _batch = batch_close(ledger, "BATCH-8D", "sup-8d",
+                             "真全覆盖后收口", now)
+        check("落地8返工1旧记录矛盾复算以未覆盖为准拒收口账本不变+真全覆盖收口",
+              "最近核验未覆盖全成员" in _err and "B-m2" in _err
+              and _unchanged8
+              and _old_cov == (["B-m1"], ["B-m2"])
+              and _batch["状态"] == "已收口")
+        # 条件2：接替人=尚书旧账报警、半登记同人报警、半登记
+        # 补齐空缺放行+改已登记值拒绝。
+        def _alert_types(batch):
+            _doc = {"commitments": [dict(find_item(
+                read_ledger(ledger), "B-m1"))], "batches": [batch]}
+            return {a["type"] for a in batch_supervisor_alerts(
+                _doc, {"sup-old": {"id": "sup-old",
+                                   "heartbeatAt": fmt_time(now)}},
+                now)}
+        _base_old = {"batch_id": "BATCH-OLD2",
+                     "成员承诺ids": ["B-m1"],
+                     "监督真id": "sup-old",
+                     "首次检查期限": fmt_time(now),
+                     "升级条件": "升级尚书",
+                     "心跳时间戳": fmt_time(now),
+                     "逐路核验记录": [{"at": fmt_time(now),
+                                       "by": "sup-old",
+                                       "detail": "B-m1已核"}],
+                     "处置记录": [], "状态": "进行中"}
+        _t_succ = _alert_types(dict(
+            _base_old, 尚书真id="shang-1", 太子真id="taizi-1",
+            失联接替人="shang-1"))
+        _t_half = _alert_types(dict(
+            _base_old, 尚书真id="sup-old", 太子真id="",
+            失联接替人="sup-old2"))
+        _t_placeholder = _alert_types(dict(
+            _base_old, 尚书真id="shang-1", 太子真id="taizi-1",
+            失联接替人="待尚书另行登记"))
+        check("落地8返工2接替人等于尚书旧账报三方同人+半登记同人照报+占位接替不误报",
+              "批次三方同人" in _t_succ
+              and "批次三方未登记" not in _t_succ
+              and "批次三方同人" in _t_half
+              and "批次三方未登记" in _t_half
+              and "批次三方同人" not in _t_placeholder,
+              f" succ={_t_succ} half={_t_half}")
+        batch_register(ledger, "BATCH-8E", ["B-m1"], "sup-8e", _fc8,
+                       "sup-9e", "升级尚书", now)
+        def _make_half(doc):
+            _b = find_batch(doc, "BATCH-8E")
+            _b["尚书真id"] = "shang-1"
+            _b["太子真id"] = ""
+            return dict(_b)
+        mutate_ledger(ledger, _make_half)
+        supervisor_heartbeat(ledger, "BATCH-8E", "sup-8e",
+                             "B-m1已核", "", now)
+        _bb = ledger.read_bytes()
+        _errs = [
+            refused(lambda: supervisor_handover(
+                ledger, "BATCH-8E", "sup-9e", "已对账", "失联", now,
+                shangshu="shang-2", taizi="taizi-1")),
+            refused(lambda: supervisor_handover(
+                ledger, "BATCH-8E", "sup-9e", "已对账", "失联", now,
+                shangshu="shang-1")),
+        ]
+        _unchanged8 = ledger.read_bytes() == _bb
+        _batch = supervisor_handover(
+            ledger, "BATCH-8E", "sup-9e", "已对账原批次保留",
+            "原监督失联", now, next_successor="sup-10e",
+            taizi="taizi-1")
+        check("落地8返工2半登记只给空缺补齐放行留痕+改已登记值/只给已登记方拒绝账本不变",
+              "不许借接替改人" in _errs[0]
+              and "须同给" in _errs[1] and _unchanged8
+              and _batch["尚书真id"] == "shang-1"
+              and _batch["太子真id"] == "taizi-1"
+              and any("三方补登记补齐空缺" in d["detail"]
+                      for d in _batch["处置记录"]),
+              f" errs={_errs}")
+        batch_register(ledger, "BATCH-8F", ["B-m1"], "sup-8f", _fc8,
+                       "sup-9f", "升级尚书", now)
+        def _make_half2(doc):
+            _b = find_batch(doc, "BATCH-8F")
+            _b["尚书真id"] = ""
+            _b["太子真id"] = "taizi-1"
+            return dict(_b)
+        mutate_ledger(ledger, _make_half2)
+        _batch = supervisor_handover(
+            ledger, "BATCH-8F", "sup-9f", "已对账原批次保留",
+            "原监督失联", now, shangshu="shang-1", taizi="taizi-1")
+        check("落地8返工2半登记同给两方已登记全等补齐空缺放行",
+              _batch["尚书真id"] == "shang-1"
+              and _batch["太子真id"] == "taizi-1"
+              and any("三方补登记补齐空缺" in d["detail"]
+                      for d in _batch["处置记录"]))
+        # 条件3：未来核验时刻超容差报异常且不压过期；恰容差不误报。
+        _t_future = _alert_types(dict(
+            _base_old, 尚书真id="shang-1", 太子真id="taizi-1",
+            失联接替人="sup-old2",
+            逐路核验记录=[
+                {"at": fmt_time(now - timedelta(minutes=11)),
+                 "by": "sup-old", "detail": "B-m1已核"},
+                {"at": fmt_time(now + timedelta(hours=2)),
+                 "by": "sup-old", "detail": "B-m1已核"}]))
+        _t_tol = _alert_types(dict(
+            _base_old, 尚书真id="shang-1", 太子真id="taizi-1",
+            失联接替人="sup-old2",
+            逐路核验记录=[
+                {"at": fmt_time(now + timedelta(
+                    seconds=CHECK_FUTURE_TOLERANCE_SEC)),
+                 "by": "sup-old", "detail": "B-m1已核"}]))
+        _t_future_only = _alert_types(dict(
+            _base_old, 尚书真id="shang-1", 太子真id="taizi-1",
+            失联接替人="sup-old2",
+            逐路核验记录=[
+                {"at": fmt_time(now + timedelta(hours=2)),
+                 "by": "sup-old", "detail": "B-m1已核"}]))
+        check("落地8返工3未来核验时刻报异常不压过期+恰容差60秒不误报+全未来不报过期不可解析",
+              "监督核验时刻在未来" in _t_future
+              and "监督核验过期" in _t_future
+              and "监督核验时刻在未来" not in _t_tol
+              and "监督核验过期" not in _t_tol
+              and "监督核验时刻在未来" in _t_future_only
+              and "监督核验过期" not in _t_future_only
+              and "监督核验时刻不可解析" not in _t_future_only,
+              f" future={_t_future} tol={_t_tol}")
+        # ---- 指南落地11 批次事前硬拦专例（关回自测开关真测，
+        # 独立临时账本，不污染既有夹具；结束恢复绕过供手改检出段）
+        _BATCH_GATE_SELFTEST_BYPASS = False
+        _gl = td / "guide11.json"
+        _reg_base(_gl, _compass_dir, version="selftest",
+                  rulings=["每项必审"], registrar="尚书",
+                  confirmed_by="Muse")  # 检查12基准夹具（指南落地13）
+        for _gid in ("G1", "G2", "G3"):
+            add_item(_gl, {**base, "id": _gid, "优先级": 1,
+                           "登记id": f"route-{_gid.lower()}"}, now)
+        _gv = read_ledger(_gl)["meta"]["version"]
+        _gerr = refused(lambda: claim_item(_gl, "G1", "路G", now))
+        _grc, _gout = dispatch_prepare(
+            _gl, "G1", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir)
+        check("落地11未入批claim+prepare硬拦点名batch-register账本不变",
+              "G1" in _gerr and "batch-register" in _gerr
+              and _grc == 1 and "batch-register" in _gout
+              and read_ledger(_gl)["meta"]["version"] == _gv
+              and find_item(read_ledger(_gl), "G1")["状态"] == "待派",
+              f" err={_gerr} rc={_grc}")
+        _gplan = refill_plan(_gl, workers, 2, now, quota_live=quota_live,
+                             seat_bindings=seat_bindings)
+        _gres = reserve_assessment(read_ledger(_gl), 0, now,
+                                   quota_live=quota_live,
+                                   seat_bindings=seat_bindings)
+        check("落地11refill不推荐未入批+储备不计未入批明标skipped",
+              not _gplan["recommend"]
+              and any(x["id"] == "G1" and "batch-register" in x["reason"]
+                      for x in _gplan["skipped"])
+              and _gres["dispatchable_pool_count"] == 0
+              and any(x["id"] == "G1" for x in _gres["skipped"]),
+              f" plan={_gplan['recommend']} skipped={_gplan['skipped']}")
+        _gfc = fmt_time(now + timedelta(minutes=30))
+        batch_register(_gl, "BG1", ["G1"], "sup-g1", _gfc, "sup-g1b",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+        _gclaim = claim_item(_gl, "G1", "路G", now)
+        _grc, _gout = dispatch_prepare(
+            _gl, "G1", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir,
+            claim_token=_gclaim["claim_token"])
+        register("route-g1")
+        _grun = refused(lambda: update_status(
+            _gl, "G1", "在跑", now, workers_path=workers,
+            worker_id="route-g1", claim_token=_gclaim["claim_token"]))
+        check("落地11入进行中批次claim+prepare+迁在跑放行",
+              _grc == 0 and not _grun
+              and find_item(read_ledger(_gl), "G1")["状态"] == "在跑",
+              f" rc={_grc} err={_grun} out尾={_gout[-200:]}")
+        # 存量不追溯：批次收口后在跑迁待审/完成不拦
+        supervisor_heartbeat(_gl, "BG1", "sup-g1", "G1已开工落盘",
+                             "继续盯", now)
+        batch_close(_gl, "BG1", "sup-g1", "证据收齐送独审", now)
+        _gerr = refused(lambda: update_status(_gl, "G1", "待审", now))
+        _gerr2 = refused(lambda: update_status(
+            _gl, "G1", "完成", now, review_receipt=str(receipt)))
+        check("落地11存量在跑批次已收口迁待审完成不追溯拦",
+              not _gerr and not _gerr2
+              and find_item(read_ledger(_gl), "G1")["状态"] == "完成",
+              f" err={_gerr} err2={_gerr2}")
+        # 监督中断拦、接替心跳恢复放行
+        batch_register(_gl, "BG2", ["G2"], "sup-g2", _gfc, "sup-g2b",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+        supervisor_handover(_gl, "BG2", "sup-g2b", "已对账原批次保留",
+                            "原监督失联", now, next_successor="sup-g2c")
+        _gerr = refused(lambda: claim_item(_gl, "G2", "路G", now))
+        supervisor_heartbeat(_gl, "BG2", "sup-g2b", "G2已核待派",
+                             "接替恢复监督", now)
+        _gclaim2 = claim_item(_gl, "G2", "路G", now)
+        check("落地11监督中断claim硬拦点名接替恢复+心跳恢复后放行",
+              "监督中断" in _gerr and "supervisor-heartbeat" in _gerr
+              and bool(_gclaim2["claim_token"]),
+              f" err={_gerr}")
+        # 迁在跑入口同拦：prepare 后监督中断，迁在跑拒绝账本不变；
+        # 接替心跳恢复进行中后放行
+        _grc, _gout = dispatch_prepare(
+            _gl, "G2", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir,
+            claim_token=_gclaim2["claim_token"])
+        register("route-g2")
+        supervisor_handover(_gl, "BG2", "sup-g2c", "已对账原批次保留",
+                            "接替人失联", now, next_successor="sup-g2d")
+        _gv = read_ledger(_gl)["meta"]["version"]
+        _gerr = refused(lambda: update_status(
+            _gl, "G2", "在跑", now, workers_path=workers,
+            worker_id="route-g2", claim_token=_gclaim2["claim_token"]))
+        _gblocked = ("监督中断" in _gerr
+                     and read_ledger(_gl)["meta"]["version"] == _gv
+                     and find_item(read_ledger(_gl), "G2")["状态"] == "待派")
+        supervisor_heartbeat(_gl, "BG2", "sup-g2c", "G2已核可派",
+                             "接替恢复监督", now)
+        _gerr2 = refused(lambda: update_status(
+            _gl, "G2", "在跑", now, workers_path=workers,
+            worker_id="route-g2", claim_token=_gclaim2["claim_token"]))
+        check("落地11监督中断迁在跑硬拦账本不变+恢复进行中放行",
+              _grc == 0 and _gblocked and not _gerr2
+              and find_item(read_ledger(_gl), "G2")["状态"] == "在跑",
+              f" rc={_grc} err={_gerr} err2={_gerr2}")
+        unregister("route-g2")
+        # 封驳返工批次已收口：prepare 拦、须新批重新登记后放行
+        batch_register(_gl, "BG3", ["G3"], "sup-g3", _gfc, "sup-g3b",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+        _grc, _gout = dispatch_prepare(
+            _gl, "G3", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir)
+        register("route-g3")
+        update_status(_gl, "G3", "在跑", now, workers_path=workers,
+                      worker_id="route-g3")
+        update_status(_gl, "G3", "待审", now)
+        _greject = td / "guide11-reject.json"
+        _greject.write_text(
+            '{"schema":"console-receipt/v1","result":"封驳"}',
+            encoding="utf-8")
+        update_status(_gl, "G3", "封驳返工", now,
+                      review_receipt=str(_greject))
+        supervisor_heartbeat(_gl, "BG3", "sup-g3", "G3已封驳返工",
+                             "收口送返工", now)
+        batch_close(_gl, "BG3", "sup-g3", "本批收口", now)
+        _gv = read_ledger(_gl)["meta"]["version"]
+        _grc, _gout = dispatch_prepare(
+            _gl, "G3", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir)
+        _gblocked = (_grc == 1 and "已收口" in _gout
+                     and "batch-register" in _gout
+                     and read_ledger(_gl)["meta"]["version"] == _gv)
+        batch_register(_gl, "BG3R", ["G3"], "sup-g3r", _gfc, "sup-g3rb",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+        _grc2, _gout2 = dispatch_prepare(
+            _gl, "G3", good, ["gongbu-1", "xingbu"], seats_dir, now,
+            record_dir=td / "receipts", quota_live=quota_live,
+            seat_bindings=seat_bindings, skills_dir=skills_dir)
+        check("落地11封驳返工批次已收口prepare硬拦+新批重新登记放行",
+              _gblocked and _grc2 == 0
+              and find_item(read_ledger(_gl), "G3")["可派"],
+              f" rc={_grc} rc2={_grc2} out尾={_gout2[-200:]}")
+        # 返工条件1：锁内幂等+批次已收口竞态——锁外预检 proceed 时
+        # 批次进行中，首次 mutate（锁内 claim）前模拟并发路已
+        # prepare 完成且批次恰收口，锁内 outcome 转幂等仍须先过
+        # 批次闸，拒绝且账本不变、不回放「按原清单执行」。
+        add_item(_gl, {**base, "id": "G4", "优先级": 1,
+                       "登记id": "route-g4"}, now)
+        batch_register(_gl, "BG4", ["G4"], "sup-g4", _gfc, "sup-g4b",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+        _grace = {}
+        _orig_mutate = globals()["mutate_ledger"]
+
+        def _race_mutate(path, fn, **kw):
+            if not _grace.get("done"):
+                _grace["done"] = True
+
+                def _concurrent(doc):
+                    _it = find_item(doc, "G4")
+                    _it["状态"] = "待派"
+                    _it["可派"] = True
+                    _it["任务书"] = str(good)
+                    _it["任务书指纹"] = file_sha256(good)
+                    _it["准备席位"] = ["gongbu-1", "xingbu"]
+                    _it["准备时刻"] = fmt_time(now)
+                    find_batch(doc, "BG4")["状态"] = "已收口"
+                _orig_mutate(path, _concurrent)
+                _grace["version"] = read_ledger(path)["meta"]["version"]
+            return _orig_mutate(path, fn, **kw)
+        globals()["mutate_ledger"] = _race_mutate
+        try:
+            _grc, _gout = dispatch_prepare(
+                _gl, "G4", good, ["gongbu-1", "xingbu"], seats_dir, now,
+                record_dir=td / "receipts", quota_live=quota_live,
+                seat_bindings=seat_bindings)
+        finally:
+            globals()["mutate_ledger"] = _orig_mutate
+        check("落地11返工1锁内幂等批次已收口prepare拒账本不变不回放",
+              _grc == 1 and "已收口" in _gout
+              and "batch-register" in _gout
+              and "已准备（幂等）" not in _gout
+              and read_ledger(_gl)["meta"]["version"]
+              == _grace.get("version"),
+              f" rc={_grc} out尾={_gout[-200:]}")
+        # 返工条件2：收尾批次闸拒放行文案明标清理落账——prepare
+        # 期间批次收口，_finalize 清准备 claim/可派置否落账
+        # （version 涨），文案不称账本不变。
+        add_item(_gl, {**base, "id": "G5", "优先级": 1,
+                       "登记id": "route-g5"}, now)
+        batch_register(_gl, "BG5", ["G5"], "sup-g5", _gfc, "sup-g5b",
+                       "升级尚书", now, shangshu="shang-g",
+                       taizi="taizi-g")
+
+        def _prep_g5(doc):
+            _it = find_item(doc, "G5")
+            _it["准备中"] = {"token": "tok-g5", "pid": 0,
+                             "at": fmt_time(now)}
+            _it["可派"] = True
+            find_batch(doc, "BG5")["状态"] = "已收口"
+        mutate_ledger(_gl, _prep_g5)
+        _gv = read_ledger(_gl)["meta"]["version"]
+        _applied, _res = _finalize_prepare(
+            _gl, "G5", "tok-g5", "待派", now, True, task_path=good,
+            seats=["gongbu-1", "xingbu"],
+            fingerprint=file_sha256(good))
+        _g5 = find_item(read_ledger(_gl), "G5")
+        check("落地11返工2收尾批次闸拒文案明标清理落账非账本不变",
+              not _applied and "清理已落账" in _res
+              and "非账本不变" in _res
+              and "拒绝派发，账本不变" not in _res
+              and read_ledger(_gl)["meta"]["version"] == _gv + 1
+              and _g5["准备中"] == "" and _g5["可派"] is False,
+              f" applied={_applied} res={_res}")
+        unregister("route-g1"); unregister("route-g3")
+        _BATCH_GATE_SELFTEST_BYPASS = True
         unregister("sup-1"); unregister("sup-2")
         unregister("route-b1"); unregister("route-b2")
+        # ---- 指南落地16 送达/干预登记 + guide_metrics 联动（隔离账本）
+        g16_dir = td / "guide16"
+        g16_dir.mkdir()
+        g16 = g16_dir / "commitments.json"
+        add_item(g16, {**base, "id": "G16-1", "优先级": 1}, now)
+        (g16_dir / "r16.json").write_text(json.dumps(
+            {"result": "pass",
+             "at": fmt_time(now - timedelta(hours=1))}), encoding="utf-8")
+
+        def _g16_done(doc):
+            _it = find_item(doc, "G16-1")
+            _it["状态"] = "完成"
+            _it["审查回执"] = "r16.json"
+            _it["创建时间"] = fmt_time(now - timedelta(hours=3))
+            _it["迁移留痕"] = [
+                {"at": fmt_time(now - timedelta(hours=2)),
+                 "action": "claim", "detail": "自测领取"},
+                {"at": fmt_time(now - timedelta(minutes=30)),
+                 "action": "adjudicate 待审→完成", "detail": "自测完成"}]
+        mutate_ledger(g16, _g16_done)
+        import guide_metrics as _gm16
+        _m_before = _gm16.compute(g16, g16_dir, g16_dir)
+        check("落地16登记前合格/干预/交付unknown明标",
+              _m_before["qualified_deliveries"]["value"] is None
+              and _m_before["metrics"]["interventions"]["value"] is None
+              and _m_before["metrics"]["delivery_time"]
+              ["median_seconds"] is None)
+        _iv1 = record_intervention(g16, "G16-1", "催办", "尚书",
+                                   "催一次落盘", now)
+        _dl1 = record_delivery(
+            g16, "G16-1", fmt_time(now - timedelta(minutes=10)),
+            "主聊天", "evidence-g16.md", now, recorded_by="太子")
+        _g16_item = find_item(read_ledger(g16), "G16-1")
+        check("落地16完成终态补送达+干预登记成功字段同步留痕",
+              _g16_item["状态"] == "完成"
+              and _g16_item["送达时间"]
+              == fmt_time(now - timedelta(minutes=10))
+              and _g16_item["送达记录"][0]["channel"] == "主聊天"
+              and _g16_item["送达记录"][0]["recorded_by"] == "太子"
+              and _g16_item["干预次数"] == 1
+              and len(_g16_item["干预记录"]) == 1
+              and _g16_item["干预记录"][0]["kind"] == "催办"
+              and [e["action"] for e in _g16_item["迁移留痕"][-2:]]
+              == ["record-intervention", "record-delivery"]
+              and _iv1["recorded"]["kind"] == "催办"
+              and _dl1["recorded"]["evidence"] == "evidence-g16.md")
+        record_intervention(g16, "G16-1", "改派", "尚书", "改派续跑",
+                            now, at=fmt_time(now - timedelta(minutes=5)))
+        _g16_item = find_item(read_ledger(g16), "G16-1")
+        _m_after = _gm16.compute(g16, g16_dir, g16_dir)
+        check("落地16登记后干预次数=len且指标从unknown变可算",
+              _g16_item["干预次数"] == len(_g16_item["干预记录"]) == 2
+              and _m_after["qualified_deliveries"]["value"] == 1
+              and _m_after["qualified_deliveries"]["status"] == "known"
+              and _m_after["metrics"]["interventions"]["value"] == 2
+              and _m_after["metrics"]["interventions"]["status"] == "known"
+              and _m_after["metrics"]["delivery_time"]
+              ["median_seconds"] == 6600
+              and _m_after["metrics"]["delivery_time"]["status"] == "known")
+        _g16_before = g16.read_bytes()
+        # 指南落地17：同值重复改幂等成功（16 原拒绝口径收紧修正）
+        _dup17 = record_delivery(
+            g16, "G16-1", fmt_time(now - timedelta(minutes=10)),
+            "主聊天", "evidence-g16.md", now)
+        _e_future = refused(lambda: record_delivery(
+            g16, "G16-1", fmt_time(now + timedelta(hours=1)),
+            "主聊天", "evidence-g16.md", now))
+        _e_empty = refused(lambda: record_delivery(
+            g16, "G16-1", fmt_time(now), "  ", "evidence-g16.md", now))
+        _e_kind = refused(lambda: record_intervention(
+            g16, "G16-1", "骂人", "尚书", "探针", now))
+        _e_note = refused(lambda: record_intervention(
+            g16, "G16-1", "催办", "尚书", "  ", now))
+        _e_ivfuture = refused(lambda: record_intervention(
+            g16, "G16-1", "催办", "尚书", "探针", now,
+            at=fmt_time(now + timedelta(hours=1))))
+        _e_noid = refused(lambda: record_delivery(
+            g16, "G16-不存在", fmt_time(now), "主聊天", "e.md", now))
+        _e_cas = refused(lambda: record_intervention(
+            g16, "G16-1", "催办", "尚书", "探针", now,
+            expected_version=999999))
+        check("落地16同值幂等成功/未来at/空渠道/kind白名单/空note/"
+              "干预未来/无id/CAS冲突拒绝账本不变",
+              _dup17.get("idempotent") is True
+              and "未来" in _e_future
+              and "--channel" in _e_empty and "白名单" in _e_kind
+              and "--note" in _e_note and "未来" in _e_ivfuture
+              and "无此 id" in _e_noid and "CAS 冲突" in _e_cas
+              and g16.read_bytes() == _g16_before)
+        add_item(g16, {**base, "id": "G16-P", "目标": "种种暂停自测",
+                       "优先级": 2}, now)
+        _g16_before = g16.read_bytes()
+        _e_paused_d = refused(lambda: record_delivery(
+            g16, "G16-P", fmt_time(now), "主聊天", "e.md", now))
+        _e_paused_i = refused(lambda: record_intervention(
+            g16, "G16-P", "催办", "尚书", "探针", now))
+        _e_intro = refused(lambda: record_intervention(
+            g16, "G16-1", "其他", "尚书", "等种种恢复", now))
+        check("落地16暂停条目两命令拒绝+登记文本引入暂停词拒绝账本不变",
+              "暂停" in _e_paused_d and "暂停" in _e_paused_i
+              and "暂停" in _e_intro
+              and g16.read_bytes() == _g16_before)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _rc_cli = main(["--ledger", str(g16), "record-intervention",
+                            "--id", "G16-1", "--kind", "补信息",
+                            "--by", "太子", "--note", "CLI探针登记"])
+            _rc_cli_bad = main(["--ledger", str(g16),
+                                "record-delivery", "--id", "G16-1",
+                                "--at", fmt_time(
+                                    now - timedelta(minutes=10)),
+                                "--channel", "主聊天",
+                                "--evidence", "evidence-g16.md"])
+        _g16_item = find_item(read_ledger(g16), "G16-1")
+        check("落地16 CLI两命令真跑(干预成功exit0/同值送达幂等exit0)",
+              _rc_cli == 0 and _rc_cli_bad == 0
+              and _g16_item["干预次数"] == 3
+              and len(_g16_item["干预记录"]) == 3)
+        # ---- 指南落地16返工（刑部conditional两条件）
+        _iv_hist = {"at": fmt_time(now - timedelta(hours=1)),
+                    "kind": "催办", "by": "尚书", "note": "历史催办"}
+        add_item(g16, {**base, "id": "G16-A", "优先级": 2}, now)
+        add_item(g16, {**base, "id": "G16-A2", "优先级": 2}, now)
+        add_item(g16, {**base, "id": "G16-A3", "优先级": 2}, now)
+
+        def _g16_alias(doc):
+            find_item(doc, "G16-A")["interventions"] = [
+                dict(_iv_hist), dict(_iv_hist, kind="纠错")]
+            _a2 = find_item(doc, "G16-A2")
+            _a2["干预记录"] = [dict(_iv_hist)]
+            _a2["干预次数"] = 1
+            _a2["interventions"] = [dict(_iv_hist)]
+            find_item(doc, "G16-A3")["interventions"] = "不是列表"
+        mutate_ledger(g16, _g16_alias)
+        _g16_before = g16.read_bytes()
+        _e_alias = refused(lambda: record_intervention(
+            g16, "G16-A", "催办", "尚书", "探针", now))
+        _e_alias2 = refused(lambda: record_intervention(
+            g16, "G16-A2", "催办", "尚书", "探针", now))
+        _e_alias3 = refused(lambda: record_intervention(
+            g16, "G16-A3", "催办", "尚书", "探针", now))
+        check("落地16返工alias interventions在场拒绝先对账账本不变",
+              "interventions" in _e_alias and "2 条" in _e_alias
+              and "interventions" in _e_alias2
+              and "interventions" in _e_alias3
+              and "非列表" in _e_alias3
+              and g16.read_bytes() == _g16_before,
+              f" err={_e_alias} | {_e_alias2} | {_e_alias3}")
+        add_item(g16, {**base, "id": "G16-G", "优先级": 2}, now)
+        _g16_garbage = [
+            [{"garbage": 1}],
+            [dict(_iv_hist, at="不可解析")],
+            [dict(_iv_hist, kind="骂人")],
+            [dict(_iv_hist, kind=" 催办")],
+            [dict(_iv_hist, by="  ")],
+            [dict(_iv_hist, note=123)],
+        ]
+        _e_garbage = []
+        _g16_garbage_unchanged = True
+        for _bad in _g16_garbage:
+            def _g16_set_bad(doc, _bad=_bad):
+                _it = find_item(doc, "G16-G")
+                _it["干预记录"] = _bad
+                _it["干预次数"] = len(_bad)
+            mutate_ledger(g16, _g16_set_bad)
+            _snap = g16.read_bytes()
+            _e_garbage.append(refused(lambda: record_intervention(
+                g16, "G16-G", "催办", "尚书", "探针", now)))
+            _g16_garbage_unchanged = _g16_garbage_unchanged \
+                and g16.read_bytes() == _snap
+
+        def _g16_normal(doc):
+            _it = find_item(doc, "G16-G")
+            _it["干预记录"] = [dict(_iv_hist)]
+            _it["干预次数"] = 1
+            _it["interventions"] = []
+        mutate_ledger(g16, _g16_normal)
+        record_intervention(g16, "G16-G", "纠错", "刑部", "正常续登",
+                            now)
+        _g16_item = find_item(read_ledger(g16), "G16-G")
+        check("落地16返工垃圾dict等畸形条目拒绝不变+正常历史放行同步len",
+              all("畸形" in _e for _e in _e_garbage)
+              and _g16_garbage_unchanged
+              and _g16_item["干预次数"]
+              == len(_g16_item["干预记录"]) == 2
+              and _g16_item["干预记录"][0] == _iv_hist,
+              f" err={_e_garbage}")
+        # ---- 指南落地17 送达收紧（仅完成/回执时序/幂等冲突/单侧）
+        def _g17_add(cid, status="完成", receipt="r16.json", **extra):
+            add_item(g16, {**base, "id": cid, "优先级": 3, **extra}, now)
+
+            def _set(doc, cid=cid, status=status, receipt=receipt):
+                _it = find_item(doc, cid)
+                _it["状态"] = status
+                _it["审查回执"] = receipt
+            mutate_ledger(g16, _set)
+        _g17_add("G17-1")
+        _g17_before = g16.read_bytes()
+        _e_early = refused(lambda: record_delivery(
+            g16, "G17-1", fmt_time(now - timedelta(hours=2)),
+            "主聊天", "e.md", now))
+        check("落地17送达早于回执at拒绝账本不变",
+              "早于审查回执" in _e_early
+              and g16.read_bytes() == _g17_before, f" err={_e_early}")
+        _dl17 = record_delivery(
+            g16, "G17-1", fmt_time(now - timedelta(minutes=30)),
+            "主聊天", None, now, reason="主聊天已送达报告")
+        _g17_item = find_item(read_ledger(g16), "G17-1")
+        check("落地17完成+reason留痕两处一致留痕action",
+              _dl17.get("idempotent") is False
+              and _g17_item["送达时间"]
+              == fmt_time(now - timedelta(minutes=30))
+              and _g17_item["送达记录"][0]["at"] == _g17_item["送达时间"]
+              and _g17_item["送达记录"][0]["reason"] == "主聊天已送达报告"
+              and _g17_item["迁移留痕"][-1]["action"] == "record-delivery"
+              and "已核送达不早于回执"
+              in _g17_item["迁移留痕"][-1]["detail"])
+        _g17_before = g16.read_bytes()
+        _dup17b = record_delivery(
+            g16, "G17-1", fmt_time(now - timedelta(minutes=30)),
+            "主聊天", None, now, reason="主聊天已送达报告")
+        _e_conflict = refused(lambda: record_delivery(
+            g16, "G17-1", fmt_time(now - timedelta(minutes=20)),
+            "主聊天", "e2.md", now))
+        _e_conflict2 = refused(lambda: record_delivery(
+            g16, "G17-1", fmt_time(now - timedelta(minutes=30)),
+            "邮件", None, now, reason="主聊天已送达报告"))
+        check("落地17同值幂等账本不变/异值冲突拒绝账本不变",
+              _dup17b.get("idempotent") is True
+              and "异值冲突" in _e_conflict
+              and "异值冲突" in _e_conflict2
+              and g16.read_bytes() == _g17_before)
+        _g17_add("G17-2", status="待派")
+        _e_unfin = refused(lambda: record_delivery(
+            g16, "G17-2", fmt_time(now), "主聊天", "e.md", now))
+
+        def _g17_unknown(doc):
+            find_item(doc, "G17-2")["状态"] = "未知"
+        mutate_ledger(g16, _g17_unknown)
+        _e_unknown = refused(lambda: record_delivery(
+            g16, "G17-2", fmt_time(now), "主聊天", "e.md", now))
+        _g17_add("G17-P", **{"目标": "种种暂停完成自测"})
+        _e_paused_done = refused(lambda: record_delivery(
+            g16, "G17-P", fmt_time(now), "主聊天", "e.md", now))
+        check("落地17未完成/未知/暂停完成全拒绝",
+              "非完成" in _e_unfin and "非完成" in _e_unknown
+              and "暂停" in _e_paused_done)
+        _g17_add("G17-3")
+        _dl_future = record_delivery(
+            g16, "G17-3", fmt_time(now + timedelta(seconds=30)),
+            "主聊天", "e.md", now)
+        _g17_item = find_item(read_ledger(g16), "G17-3")
+        check("落地17容差内未来送达明标入记录与留痕",
+              "未来容差明标" in _g17_item["送达记录"][0]
+              and "容差明标" in _g17_item["迁移留痕"][-1]["detail"]
+              and _dl_future["recorded"]["at"]
+              == fmt_time(now + timedelta(seconds=30)))
+        _g17_add("G17-5")
+        _g17_add("G17-6")
+
+        def _g17_partial(doc):
+            find_item(doc, "G17-5")["送达时间"] = fmt_time(now)
+            find_item(doc, "G17-6")["送达记录"] = [
+                {"at": fmt_time(now), "channel": "主聊天",
+                 "evidence": "e.md"}]
+        mutate_ledger(g16, _g17_partial)
+        _g17_before = g16.read_bytes()
+        _e_partial1 = refused(lambda: record_delivery(
+            g16, "G17-5", fmt_time(now), "主聊天", "e.md", now))
+        _e_partial2 = refused(lambda: record_delivery(
+            g16, "G17-6", fmt_time(now), "主聊天", "e.md", now))
+        check("落地17既有单侧送达字段拒绝洗白账本不变",
+              "单侧" in _e_partial1 and "单侧" in _e_partial2
+              and g16.read_bytes() == _g17_before)
+        _g17_add("G17-7")
+        _e_nochan = refused(lambda: record_delivery(
+            g16, "G17-7", fmt_time(now), " ", "e.md", now))
+        _e_noev = refused(lambda: record_delivery(
+            g16, "G17-7", fmt_time(now), "主聊天", None, now))
+        _e_badat = refused(lambda: record_delivery(
+            g16, "G17-7", "明天", "主聊天", "e.md", now))
+        _e_cas17 = refused(lambda: record_delivery(
+            g16, "G17-7", fmt_time(now), "主聊天", "e.md", now,
+            expected_version=999999))
+        _dl17c = record_delivery(g16, "G17-7", fmt_time(now),
+                                 "主聊天", "e.md", now)
+        check("落地17空渠道/无证据理由/坏at/CAS冲突拒绝后正规登记通",
+              "--channel" in _e_nochan and "至少一" in _e_noev
+              and "不可解析" in _e_badat and "CAS 冲突" in _e_cas17
+              and _dl17c.get("idempotent") is False)
+        _g17_add("G17-9", receipt="")
+        record_delivery(g16, "G17-9", fmt_time(now), "主聊天",
+                        "e.md", now)
+        _g17_item = find_item(read_ledger(g16), "G17-9")
+        check("落地17回执不可读明标未核不编时序",
+              "时序未核" in _g17_item["迁移留痕"][-1]["detail"])
+        # 指南落地17返工（刑部conditional1）：亚秒截断边界——容差/回执
+        # 时序用截断前 raw_at 比较，归一秒只存储。
+        _now_sub = parse_time(fmt_time(now))
+        _g17_add("G17-10")
+        _g17_add("G17-11")
+        _g17_add("G17-12")
+        _g17_before = g16.read_bytes()
+        _e_sub_future = refused(lambda: record_delivery(
+            g16, "G17-10",
+            (_now_sub + timedelta(seconds=60.9)).isoformat(),
+            "主聊天", "e.md", _now_sub))
+        _e_sub_receipt = refused(lambda: record_delivery(
+            g16, "G17-12",
+            (parse_time(fmt_time(now - timedelta(hours=1)))
+             - timedelta(seconds=0.5)).isoformat(),
+            "主聊天", "e.md", _now_sub))
+        _e_sub_iv = refused(lambda: record_intervention(
+            g16, "G17-10", "催办", "尚书", "亚秒探针", _now_sub,
+            at=(_now_sub + timedelta(seconds=60.9)).isoformat()))
+        check("落地17返工亚秒now+60.9/回执at-0.5s/干预+60.9拒绝账本不变",
+              "未来" in _e_sub_future
+              and "早于审查回执" in _e_sub_receipt
+              and "未来" in _e_sub_iv
+              and g16.read_bytes() == _g17_before,
+              f" err={_e_sub_future} | {_e_sub_receipt} | {_e_sub_iv}")
+        _dl_sub60 = record_delivery(
+            g16, "G17-11",
+            (_now_sub + timedelta(seconds=60)).isoformat(),
+            "主聊天", "e.md", _now_sub)
+        _g17_item = find_item(read_ledger(g16), "G17-11")
+        check("落地17返工now+60.0恰等容差明标放行存储归一秒",
+              _dl_sub60.get("idempotent") is False
+              and "未来容差明标" in _g17_item["送达记录"][0]
+              and "约 60 秒" in _g17_item["送达记录"][0]["未来容差明标"]
+              and _g17_item["送达时间"]
+              == fmt_time(_now_sub + timedelta(seconds=60))
+              and _g17_item["送达记录"][0]["at"] == _g17_item["送达时间"])
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _rc17_cli = main(["--ledger", str(g16), "record-delivery",
+                              "--id", "G17-1", "--at",
+                              fmt_time(now - timedelta(minutes=30)),
+                              "--channel", "主聊天",
+                              "--reason", "主聊天已送达报告"])
+            _rc17_bad = main(["--ledger", str(g16), "record-delivery",
+                              "--id", "G17-2", "--at", fmt_time(now),
+                              "--channel", "主聊天",
+                              "--evidence", "e.md"])
+        check("落地17 CLI幂等exit0/未知exit1",
+              _rc17_cli == 0 and _rc17_bad == 1)
+        # ---- 指南落地18 干预同值幂等/--force-new/时区口径
+        add_item(g16, {**base, "id": "G18-1", "优先级": 3}, now)
+        _g18_at = now - timedelta(minutes=10)
+        _g18_aware = fmt_time(_g18_at)
+        _g18_naive = _g18_aware[:19]
+        _g18_z = _g18_at.astimezone(timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+        _iv18 = record_intervention(g16, "G18-1", "催办", " 尚书 ",
+                                    " 催落盘 ", now, at=_g18_naive)
+        _g18_snap = g16.read_bytes()
+        _g18_ver = read_ledger(g16)["meta"]["version"]
+        _iv18_retry = record_intervention(g16, "G18-1", "催办", "尚书",
+                                          "催落盘", now, at=_g18_aware)
+        _iv18_z = record_intervention(g16, "G18-1", "催办", "尚书",
+                                      "催落盘", now, at=_g18_z)
+        _iv18_sub = record_intervention(
+            g16, "G18-1", "催办", "尚书", "催落盘", now,
+            at=_g18_naive + ".999")
+        check("落地18同值幂等naive/+08/Z/亚秒归秒账本不变不涨版明标",
+              _iv18.get("idempotent") is False
+              and _iv18["recorded"]["at"] == _g18_aware
+              and _iv18["recorded"]["by"] == "尚书"
+              and _iv18_retry.get("idempotent") is True
+              and "幂等" in _iv18_retry.get("note", "")
+              and "--force-new" in _iv18_retry.get("note", "")
+              and _iv18_z.get("idempotent") is True
+              and _iv18_sub.get("idempotent") is True
+              and g16.read_bytes() == _g18_snap
+              and read_ledger(g16)["meta"]["version"] == _g18_ver
+              and find_item(read_ledger(g16), "G18-1")["干预次数"] == 1)
+        _iv18_diff = record_intervention(g16, "G18-1", "催办", "尚书",
+                                         "再催一次", now, at=_g18_aware)
+        _iv18_force = record_intervention(g16, "G18-1", "催办", "尚书",
+                                          "催落盘", now, at=_g18_aware,
+                                          force_new=True)
+        _g18_item = find_item(read_ledger(g16), "G18-1")
+        check("落地18异值照常追加+force-new同值真干预追加留痕明标",
+              _iv18_diff.get("idempotent") is False
+              and _iv18_force.get("idempotent") is False
+              and _g18_item["干预次数"]
+              == len(_g18_item["干预记录"]) == 3
+              and "--force-new" in _g18_item["迁移留痕"][-1]["detail"])
+        _g18_date = (now - timedelta(days=1)).date().isoformat()
+        record_intervention(g16, "G18-1", "其他", "尚书", "纯日期干预",
+                            now, at=_g18_date)
+        _g18_snap = g16.read_bytes()
+        _iv18_date = record_intervention(
+            g16, "G18-1", "其他", "尚书", "纯日期干预", now,
+            at=_g18_date + "T00:00:00+08:00")
+        check("落地18纯日期午夜+08归一同值幂等",
+              _iv18_date.get("idempotent") is True
+              and _iv18_date["recorded"]["at"]
+              == _g18_date + "T00:00:00+08:00"
+              and g16.read_bytes() == _g18_snap)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _rc18_cli = main(["--ledger", str(g16), "record-intervention",
+                              "--id", "G18-1", "--kind", "催办",
+                              "--by", "尚书", "--note", "催落盘",
+                              "--at", _g18_naive])
+            _g18_cli_same = g16.read_bytes() == _g18_snap
+            _rc18_force = main(["--ledger", str(g16),
+                                "record-intervention",
+                                "--id", "G18-1", "--kind", "催办",
+                                "--by", "尚书", "--note", "催落盘",
+                                "--at", _g18_naive, "--force-new"])
+        check("落地18 CLI同值幂等exit0不变/--force-new exit0追加",
+              _rc18_cli == 0 and _g18_cli_same and _rc18_force == 0
+              and find_item(read_ledger(g16), "G18-1")["干预次数"] == 5)
         # 手改账本指纹检出
         raw = json.loads(ledger.read_text(encoding="utf-8"))
         raw["commitments"][0]["目标"] = "手改污染"
@@ -8886,6 +8482,11 @@ def _selftest():
             check("损坏账本备份留证不覆盖",
                   len(baks) == 1 and "坏掉" in baks[0].read_text(encoding="utf-8")
                   and ledger.read_text(encoding="utf-8") == "{坏掉的账本")
+    _BATCH_GATE_SELFTEST_BYPASS = False
+    if _old_compass_env is None:
+        os.environ.pop("CONSOLE_COMPASS_DIR", None)
+    else:
+        os.environ["CONSOLE_COMPASS_DIR"] = _old_compass_env
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
 
@@ -9001,6 +8602,46 @@ def main(argv=None):
     p.add_argument("--expect-fingerprint", default=None,
                    help="CAS 期望账本指纹")
 
+    p = sub.add_parser(
+        "record-delivery",
+        help="登记送达（指南落地17：仅完成可记，送达时间+送达记录"
+             "两处一致；同值幂等、异值冲突/单侧既有/暂停/未知拒绝）")
+    p.add_argument("--id", required=True)
+    p.add_argument("--at", required=True,
+                   help="送达时刻 ISO（不晚于now+60秒容差，容差内明标；"
+                        "回执at可读时须≥回执at）")
+    p.add_argument("--channel", required=True, help="送达渠道（非空）")
+    p.add_argument("--evidence", default=None,
+                   help="证据路径/说明（与--reason至少一必填）")
+    p.add_argument("--reason", default=None,
+                   help="送达理由/说明（与--evidence至少一必填）")
+    p.add_argument("--by", default=None, help="登记席（可选，给了须非空）")
+    p.add_argument("--expect-version", type=int, default=None,
+                   help="CAS 期望账本版本")
+    p.add_argument("--expect-fingerprint", default=None,
+                   help="CAS 期望账本指纹")
+
+    p = sub.add_parser(
+        "record-intervention",
+        help="登记干预（指南落地16：追加干预记录+同步干预次数=len；"
+             "kind白名单，暂停拒绝）")
+    p.add_argument("--id", required=True)
+    p.add_argument("--kind", required=True,
+                   help="催办|纠错|改派|补信息|其他")
+    p.add_argument("--by", required=True, help="登记席（非空）")
+    p.add_argument("--note", required=True, help="说明（非空）")
+    p.add_argument("--at", default=None,
+                   help="干预时刻 ISO（缺省 now，不晚于now+60秒容差；"
+                        "naive 按+08、纯日期午夜+08）")
+    p.add_argument("--force-new", action="store_true",
+                   help="同值真干预显式追加（指南落地18：默认同值"
+                        "at/kind/by/note 全等幂等不追加不涨版；"
+                        "带 force 重试会再追加，幂等重试勿带）")
+    p.add_argument("--expect-version", type=int, default=None,
+                   help="CAS 期望账本版本")
+    p.add_argument("--expect-fingerprint", default=None,
+                   help="CAS 期望账本指纹")
+
     p = sub.add_parser("claim", help="原子独占领取（租约+凭据，重复触发不双派）")
     p.add_argument("--id", required=True)
     p.add_argument("--holder", required=True, help="领取席/路")
@@ -9048,6 +8689,9 @@ def main(argv=None):
     p.add_argument("--task", required=True)
     p.add_argument("--seats", nargs="+", required=True)
     p.add_argument("--seats-dir", default=str(REPO / "bots"))
+    p.add_argument("--skills-dir", default=None,
+                   help="已审技能目录（缺省 ~/workspace/custom-skills；"
+                        "生产只认默认目录，临时夹具仅限账本同在/tmp的自测语境且临时根钉死/tmp不认TMPDIR）")
     p.add_argument("--roster", default=None)
     p.add_argument("--record-dir", default=None,
                    help="闸门违规回执目录（缺省走闸门默认落盘，不放宽）")
@@ -9083,7 +8727,7 @@ def main(argv=None):
     p.add_argument("--batch-id", required=True)
     p.add_argument("--supervisor", required=True, help="监督真id（须与批次现任一致）")
     p.add_argument("--check", default="",
-                   help="逐路核验结果文本（须覆盖全部成员id或写「未覆盖：ids」明标）")
+                   help="逐路核验结果文本（须覆盖全部成员id或写「未覆盖：ids」/「<id>未核」明标；已核与显式未覆盖矛盾拒绝）")
     p.add_argument("--checked-members", default=None,
                    help="结构化已核成员ids逗号分隔（补--check覆盖判定）")
     p.add_argument("--uncovered-members", default=None,
@@ -9104,9 +8748,9 @@ def main(argv=None):
     p.add_argument("--override-reason", default="",
                    help="override 理由（与 --override-successor 同给，入处置记录留痕）")
     p.add_argument("--shangshu", default="",
-                   help="旧批次三方补登记尚书真id（与--taizi同给，仅空缺可补）")
+                   help="旧批次三方补登记尚书真id（双空缺与--taizi同给；半登记可只给空缺一方或同给且已登记值全等）")
     p.add_argument("--taizi", default="",
-                   help="旧批次三方补登记太子真id（与--shangshu同给，仅空缺可补）")
+                   help="旧批次三方补登记太子真id（双空缺与--shangshu同给；半登记可只给空缺一方或同给且已登记值全等）")
     p.add_argument("--expect-version", type=int, default=None)
     p.add_argument("--expect-fingerprint", default=None)
 
@@ -9139,6 +8783,7 @@ def main(argv=None):
         now = now_dt(args.now)
         if drill and not getattr(args, "json", False) \
                 and args.cmd not in ("add", "update-status", "update-fields",
+                                 "record-delivery", "record-intervention",
                                  "claim", "heartbeat",
                                  "release", "adjudicate", "remove-test",
                                  "adopt-legacy", "batch-register",
@@ -9222,6 +8867,26 @@ def main(argv=None):
                 item = {**item, "_演练时刻": args.now}
             print(json.dumps(item, ensure_ascii=False, indent=1))
             return 0
+        if args.cmd == "record-delivery":
+            item = record_delivery(
+                ledger, args.id, args.at, args.channel, args.evidence,
+                now, recorded_by=args.by, reason=args.reason,
+                expected_version=args.expect_version,
+                expected_fingerprint=args.expect_fingerprint)
+            if drill:
+                item = {**item, "_演练时刻": args.now}
+            print(json.dumps(item, ensure_ascii=False, indent=1))
+            return 0
+        if args.cmd == "record-intervention":
+            item = record_intervention(
+                ledger, args.id, args.kind, args.by, args.note, now,
+                at=args.at, force_new=args.force_new,
+                expected_version=args.expect_version,
+                expected_fingerprint=args.expect_fingerprint)
+            if drill:
+                item = {**item, "_演练时刻": args.now}
+            print(json.dumps(item, ensure_ascii=False, indent=1))
+            return 0
         if args.cmd == "claim":
             out = claim_item(ledger, args.id, args.holder, now,
                              lease_seconds=args.lease_seconds,
@@ -9283,6 +8948,7 @@ def main(argv=None):
                                        timeout_sec=args.timeout_seconds,
                                        quota_live=args.quota_live,
                                        seat_bindings=args.seat_bindings,
+                                       skills_dir=args.skills_dir,
                                        claim_token=args.claim_token)
             print(out)
             return rc

@@ -8,4 +8,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+# 外审修复8: 残余整数溢出不许 release 静默回绕成错误判定, fail-stop;
+# 外部可达算术已逐处 checked/守卫走错误返回, 意向回绕均显式 wrapping_*。
+overflow-checks = true
 strip = true

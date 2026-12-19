@@ -68,8 +68,18 @@
   明标未核实、不冒充已验、也不单独拦派，严格上岗口径仍走本入口
   默认模式。
 
+名册自动跟随（指南落地12，2026-12-19）：generate 写真相源成功后
+自动调 agent_roster.regenerate 重生成名册（默认与真相源同目录
+agent-roster.json，--roster-out 可覆；org 读 <data-dir>/
+organization.json），状态 regenerated/skipped/failed 明标输出；
+名册失败/自动开关 AGENT_ROSTER_AUTO_REGEN=0 时 exit 1 明标
+「真相源已写、名册未跟上」不报成功，旧名册不覆盖，下轮
+bot_quota 保鲜或重跑 generate 每次全量对账自动修复（skipped
+须现有内容复算指纹=字段指纹=新构建指纹三者相等）。
+
 用法：
   python3 scripts/seat_bindings.py generate [--seats-dir DIR] [--out PATH]
+                                            [--roster-out PATH]
   python3 scripts/seat_bindings.py check    [--max-quota-age-hours 26]
                                             [--max-claim-age-days 7]
   python3 scripts/seat_bindings.py table    # 逐席上岗判据表（Markdown）
@@ -722,7 +732,11 @@ def selftest():
             (skills / rel).write_text("# 必须调用\n", encoding="utf-8")
         data.mkdir()
         (data / "organization.json").write_text(json.dumps(
-            {"seats": {v[0]: {"bindings": []} for v in SEATS.values()}}), encoding="utf-8")
+            {"version": 1, "seats": {
+                v[0]: {"id": v[0], "role": v[1],
+                       "displayName": f"{v[1]}·{v[0].rsplit('.', 1)[1]}",
+                       "bindings": []} for v in SEATS.values()}},
+            ensure_ascii=False), encoding="utf-8")
         (data / "quota-live.json").write_text(json.dumps(
             {"fetched_at": "2020-01-01T00:00:00+00:00",
              "providers": [{"provider": "glm", "ok": True}]}), encoding="utf-8")
@@ -872,11 +886,71 @@ def selftest():
                 assert any(kw in p for p in s_["evidenceProblems"]), \
                     (name, s_["evidenceProblems"])
                 assert any(kw in p for p in check(d_)), name
+        # 名册自动跟随（指南落地12）：generate 成功名册同目录自动生成；
+        # 自动开关关时 exit1 明标半更新且旧名册不变。夹具 muse 席原
+        # 全 GLM 口径与名册 muse=native 冲突，先改回 Muse 本体并清证据
+        (seats / "muse" / "BOT.md").write_text(
+            "# x\n- 持续来源：Muse 本体\n- 状态：2020-01-01 落位\n",
+            encoding="utf-8")
+        for p in ev.iterdir():
+            p.unlink()
+        gen_args = ["generate", "--seats-dir", str(seats),
+                    "--skills-dir", str(skills), "--data-dir", str(data),
+                    "--out", str(data / "seat-bindings.json")]
+        assert main(gen_args) == 0
+        roster_path = data / "agent-roster.json"
+        roster_doc = json.loads(roster_path.read_text(encoding="utf-8"))
+        truth_doc = json.loads(
+            (data / "seat-bindings.json").read_text(encoding="utf-8"))
+        assert roster_doc["sources"]["seatBindings"]["fingerprint"] == \
+            truth_doc["fingerprint"] and len(roster_doc["agents"]) == 58, \
+            roster_doc["sources"]
+        roster_before = roster_path.read_bytes()
+        os.environ["AGENT_ROSTER_AUTO_REGEN"] = "0"
+        try:
+            assert main(gen_args) == 1  # 名册未跟上不报成功
+        finally:
+            os.environ.pop("AGENT_ROSTER_AUTO_REGEN", None)
+        assert roster_path.read_bytes() == roster_before
+        assert main(gen_args) == 0  # 开关恢复后自动跟上
+        # 刑部审必改: 手改名册内容不动指纹字段, generate 跟随
+        # 全量对账修复 (skipped 三指纹相等才成立, 不信任自带字段)
+        tamper = json.loads(roster_path.read_text(encoding="utf-8"))
+        {a["name"]: a for a in tamper["agents"]}["Muse"]["kind"] = "external"
+        roster_path.write_text(json.dumps(tamper, ensure_ascii=False),
+                               encoding="utf-8")
+        assert main(gen_args) == 0
+        healed = json.loads(roster_path.read_text(encoding="utf-8"))
+        assert {a["name"]: a for a in healed["agents"]}["Muse"]["kind"] \
+            == "native", healed["agents"][0]
         print(f"selftest ok：14席/点名{len(probs)}条/已落席十四席技能闸过仍0上岗；"
               "夹具四闸齐判上岗、缺一/伪造/过期/有条件/不一致/旧审失效"
               "六例仍候选；预检严格口径同家族拦/异家族放、"
-              "binding-only口径分开且只读")
+              "binding-only口径分开且只读；generate名册自动跟随"
+              "58条指纹对齐、开关关exit1旧册不变")
     return 0
+
+
+def regenerate_roster(bindings_path, data_dir, roster_out=None,
+                      bindings_doc=None):
+    """真相源写后自动重生成名册（指南落地12，唯一入口在 agent_roster）。
+
+    函数内延迟导入避循环（agent_roster import 本模块指纹函数）；
+    名册默认与真相源同目录，org 读 <data-dir>/organization.json。
+    返回 agent_roster.regenerate 状态 dict（regenerated/skipped/
+    failed + ok），导入/调用异常亦转 failed 明标不穿透造绿。
+    """
+    out = Path(roster_out) if roster_out else \
+        Path(bindings_path).parent / "agent-roster.json"
+    try:
+        import agent_roster
+        return agent_roster.regenerate(
+            bindings_path, Path(data_dir) / "organization.json",
+            agent_roster.DEFAULT_GATE, out,
+            bindings_doc=bindings_doc, force=True, auto=True)
+    except Exception as e:  # noqa: BLE001 失败明标，上层 exit1
+        return {"out": str(out), "status": "failed", "ok": False,
+                "error": f"{type(e).__name__}: {e}（旧名册未覆盖）"}
 
 
 def main(argv=None):
@@ -889,6 +963,9 @@ def main(argv=None):
     ap.add_argument("--evidence-dir", default=None,
                     help="证据清单目录（缺省 <data-dir>/seat-evidence）")
     ap.add_argument("--out", default=str(DATA / "seat-bindings.json"))
+    ap.add_argument("--roster-out", default=None,
+                    help="名册自动重生成输出（缺省与真相源同目录 "
+                         "agent-roster.json）")
     ap.add_argument("--max-quota-age-hours", type=float, default=26)
     ap.add_argument("--max-claim-age-days", type=float, default=7)
     ap.add_argument("--seat", default=None, help="template 的席位 slug")
@@ -943,6 +1020,15 @@ def main(argv=None):
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, out)  # 原子替换，读者不读半截
         print(f"已生成 {out} 指纹 {doc['fingerprint'][:16]}… 汇总 {doc['summary']}")
+        roster = regenerate_roster(out, a.data_dir,
+                                   roster_out=a.roster_out, bindings_doc=doc)
+        print(f"名册自动重生成：{roster['status']} {roster['out']}"
+              f"（{roster.get('reason') or roster.get('error')}）")
+        if not roster["ok"]:
+            print("✗ 真相源已写、名册未跟上（半更新明标不报成功）；"
+                  "修因后重跑 generate 或等 bot_quota 保鲜下轮自动修复",
+                  file=sys.stderr)
+            return 1
         return 0
     if a.cmd == "table":
         print(table(doc))

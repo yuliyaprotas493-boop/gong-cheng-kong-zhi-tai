@@ -71,6 +71,32 @@ def _age_sec(iso, now):
         return None
 
 
+def _roster_sync(data_dir, truth_doc=None, force=False):
+    """名册自动重生成 (指南落地12): 共用 agent_roster.regenerate 唯一
+    入口, 异常转 failed 明标不穿透投影。force 仅兼容透传: 每轮
+    (含新鲜轮) 都全量重构建对账, skipped 须三指纹相等 (现有
+    内容复算=字段=新构建), 手改/org 单独变更/伪造回填均修复。"""
+    data_dir = pathlib.Path(data_dir)
+    out = data_dir / "agent-roster.json"
+    scripts = HERE.parent.parent / "scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        import agent_roster
+        return agent_roster.regenerate(
+            data_dir / "seat-bindings.json",
+            data_dir / "organization.json", agent_roster.DEFAULT_GATE,
+            out, bindings_doc=truth_doc, force=force, auto=True)
+    except Exception as exc:  # noqa: BLE001 失败明标不造绿
+        return {"out": str(out), "status": "failed", "ok": False,
+                "error": f"{type(exc).__name__}: {exc} (旧名册未覆盖)"}
+    finally:
+        sys.path.remove(str(scripts))
+
+
+def _roster_skipped(reason):
+    return {"status": "skipped", "ok": False, "reason": reason}
+
+
 def ensure_truth_fresh(data_dir=DATA, now=None):
     """投影 unbound 真相源自动刷新 (加速前端10)。
 
@@ -82,13 +108,22 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
     对账 (flock 单写者, 原子替换)。席位档案目录不存在 (开箱 clone)
     不生成、不覆盖旧文件, 明标 skipped; 失败明标 error 不造绿。
     BOT_QUOTA_TRUTH_REFRESH=0 关自动 (降级明标)。
+    名册自动跟随 (指南落地12): 真相源重生成后同轮调
+    agent_roster.regenerate 重生成 agent-roster.json; 真相源新鲜轮
+    亦每次全量重构建对账 (skipped 须三指纹相等), 手改/org 单独
+    变更/伪造回填/漂移/缺失/半更新自动修复, 一致 skipped 可观测。
+    名册 failed/开关关 -> ok=False 明标不
+    报成功, 旧名册不覆盖。状态透传 truthRefresh.roster。
     返回状态 dict 透传投影 truthRefresh。
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     data_dir = pathlib.Path(data_dir)
     if os.environ.get("BOT_QUOTA_TRUTH_REFRESH", "").strip() == "0":
         return {"ok": False, "skipped": True,
-                "reason": "BOT_QUOTA_TRUTH_REFRESH=0 已关真相源自动刷新"}
+                "reason": "BOT_QUOTA_TRUTH_REFRESH=0 已关真相源自动刷新",
+                "roster": {"status": "skipped", "ok": False,
+                           "reason": "真相源自动刷新已关, 名册亦不自动跟随"
+                                     " (降级明标)"}}
     truth = _read_json_doc(data_dir / "seat-bindings.json")
     recon = read_truth_reconcile(data_dir)
     age = _age_sec(truth.get("generatedAt"), now) if truth else None
@@ -102,8 +137,40 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
     elif truth is not None and recon.get("truthFingerprint") != truth.get("fingerprint"):
         reasons.append("对账 truthFingerprint 与真相源不一致(过期投影)")
     if not reasons:
-        return {"ok": True, "refreshed": False, "truthAgeSec": age,
-                "truthFingerprint": truth.get("fingerprint")}
+        # 真相源新鲜轮亦全量对账名册 (指南落地12 返工): 手改/org
+        # 单独变更/伪造回填/半更新/漂移/缺失自动修复, 三指纹一致
+        # 才 skipped。持真相源锁防与另一进程刷新竞态写旧册;
+        # 锁忙明标 skipped (刷新进程同轮会重生成名册)。
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            lock_f = open(data_dir / ".truth-refresh.lock", "a+")
+        except OSError as exc:
+            roster = {"status": "failed", "ok": False,
+                      "error": f"{type(exc).__name__}: {exc}"}
+            return {"ok": False, "refreshed": False, "truthAgeSec": age,
+                    "truthFingerprint": truth.get("fingerprint"),
+                    "roster": roster,
+                    "error": f"名册自动重生成失败: {roster['error']}"}
+        try:
+            try:
+                fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return {"ok": True, "refreshed": False, "truthAgeSec": age,
+                        "truthFingerprint": truth.get("fingerprint"),
+                        "roster": {"status": "skipped", "ok": True,
+                                   "reason": "另一进程正在刷新真相源, "
+                                             "名册由其同轮重生成"}}
+            roster = _roster_sync(data_dir, truth_doc=truth, force=False)
+        finally:
+            lock_f.close()
+        result = {"ok": roster["ok"], "refreshed": False,
+                  "truthAgeSec": age,
+                  "truthFingerprint": truth.get("fingerprint"),
+                  "roster": roster}
+        if not roster["ok"]:
+            result["error"] = ("名册自动重生成未跟上: "
+                               f"{roster.get('error') or roster.get('reason')}")
+        return result
     seats_dir = pathlib.Path(os.environ.get(
         "SEAT_BINDINGS_SEATS_DIR",
         pathlib.Path.home() / "workspace" / "bots")).expanduser()
@@ -117,20 +184,24 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
         valid_seats = False
     if not valid_seats:
         return {"ok": False, "skipped": True, "reasons": reasons,
-                "reason": f"席位档案目录无有效席位(INSTRUCTION.md): {seats_dir}, 不生成不覆盖"}
+                "reason": f"席位档案目录无有效席位(INSTRUCTION.md): {seats_dir}, 不生成不覆盖",
+                "roster": _roster_skipped("真相源未重生成, 名册未动")}
     # 条件1: mkdir/锁 open 纳入失败明标, 不穿透崩投影
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
         lock_f = open(data_dir / ".truth-refresh.lock", "a+")
     except OSError as exc:
         return {"ok": False, "refreshed": False, "reasons": reasons,
-                "error": f"{type(exc).__name__}: {exc}"}
+                "error": f"{type(exc).__name__}: {exc}",
+                "roster": _roster_skipped("真相源未重生成, 名册未动")}
     try:
         try:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return {"ok": False, "skipped": True, "reasons": reasons,
-                    "reason": "另一进程正在刷新真相源, 本轮跳过"}
+                    "reason": "另一进程正在刷新真相源, 本轮跳过",
+                    "roster": {"status": "skipped", "ok": True,
+                               "reason": "另一进程刷新中, 名册由其同轮重生成"}}
         scripts = HERE.parent.parent / "scripts"
         sys.path.insert(0, str(scripts))
         try:
@@ -145,7 +216,8 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
         new_verified = (doc.get("summary") or {}).get("verified", 0)
         if old_verified and not new_verified:
             return {"ok": False, "skipped": True, "reasons": reasons,
-                    "reason": f"新真相源 verified {old_verified}->0 骤降疑档案损坏, 不覆盖旧真相源"}
+                    "reason": f"新真相源 verified {old_verified}->0 骤降疑档案损坏, 不覆盖旧真相源",
+                    "roster": _roster_skipped("真相源未重生成, 名册未动")}
         for name, payload in (("seat-bindings.json", doc),):
             out = data_dir / name
             tmp = out.with_suffix(".json.tmp")
@@ -159,13 +231,22 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
         tmp.write_text(json.dumps(recon_doc, ensure_ascii=False, indent=1) + "\n",
                        encoding="utf-8")
         os.replace(tmp, out)
-        return {"ok": True, "refreshed": True, "reasons": reasons,
-                "truthFingerprint": doc.get("fingerprint"),
-                "summary": doc.get("summary"),
-                "reconcileSummary": recon_doc.get("summary")}
+        # 名册同轮自动跟随 (指南落地12): 失败 ok=False 明标半更新,
+        # 旧名册不覆盖, 下轮新鲜轮全量对账自动修复
+        roster = _roster_sync(data_dir, truth_doc=doc, force=True)
+        result = {"ok": roster["ok"], "refreshed": True, "reasons": reasons,
+                  "truthFingerprint": doc.get("fingerprint"),
+                  "summary": doc.get("summary"),
+                  "reconcileSummary": recon_doc.get("summary"),
+                  "roster": roster}
+        if not roster["ok"]:
+            result["error"] = ("真相源已重生成、名册未跟上: "
+                               f"{roster.get('error') or roster.get('reason')}")
+        return result
     except Exception as exc:  # 失败明标, 旧真相源/对账不覆盖不造绿
         return {"ok": False, "refreshed": False, "reasons": reasons,
-                "error": f"{type(exc).__name__}: {exc}"}
+                "error": f"{type(exc).__name__}: {exc}",
+                "roster": _roster_skipped("刷新异常, 名册未同步明标")}
     finally:
         lock_f.close()
 

@@ -1148,6 +1148,22 @@ def load_baseline(path):
     return doc
 
 
+def _anchor_warnings(cases, repo_root):
+    """file_contains 锚点脆弱性警告（只警告，不改 pass/fail 与基线语义）。
+
+    锚点仅剩注释/docstring（实现拆走后靠属实描述撑绿）或目标为巨型
+    待拆文件时点名，拆分/精简前提前发现；判定实现见
+    eval_anchor_audit.py，校验器不可用明标 audit_unavailable 不假绿。
+    """
+    try:
+        import eval_anchor_audit
+        return eval_anchor_audit.audit_cases(cases, repo_root)["warnings"]
+    except Exception as e:
+        return [{"case_id": None, "target_file": None, "pattern": None,
+                 "kind": "audit_unavailable", "occurrences": [],
+                 "detail": f"锚点校验器不可用：{e}"}]
+
+
 def cmd_eval_run(args):
     check_at(args)
     store = store_dir_of(args)
@@ -1182,6 +1198,7 @@ def cmd_eval_run(args):
                     "new_failures": deleted_cases, "known_failures": [],
                     "deleted_cases": deleted_cases, "changed_cases": [],
                     "baseline": str(empty_baseline_path), "results": [],
+                    "anchor_warnings": [],
                 }, ensure_ascii=False))
                 print(f"回归拦截：评测集被删至空集，被删用例 "
                       f"deleted_cases {deleted_cases}，不许删用例凑绿；"
@@ -1231,6 +1248,7 @@ def cmd_eval_run(args):
             "deleted_cases": deleted_cases, "changed_cases": changed_cases,
             "baseline": str(baseline_path) if baseline else None,
             "results": results,
+            "anchor_warnings": _anchor_warnings(cases, repo_root),
         }
         if args.write_baseline:
             absorbed = {"absorbed_failures": failing,
@@ -1256,6 +1274,12 @@ def cmd_eval_run(args):
                       f"被删用例 {deleted_cases}、变更用例 {changed_cases}",
                       file=sys.stderr)
     print(json.dumps(out, ensure_ascii=False))
+    for w in out.get("anchor_warnings", []):
+        if w.get("kind") in ("fragile", "missing", "parse_error",
+                             "audit_unavailable"):
+            print(f"锚点警告[{w['kind']}] {w.get('case_id')} "
+                  f"{w.get('target_file')} pattern={w.get('pattern')!r}："
+                  f"{w.get('detail')}", file=sys.stderr)
     if new_failures:
         print(f"回归拦截：新失败 {new_failures}（含被删用例 {deleted_cases}、"
               f"变更用例 {changed_cases}），不许生效，先修或回滚；"

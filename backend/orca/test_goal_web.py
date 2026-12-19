@@ -147,6 +147,58 @@ class OwnerApi(unittest.TestCase):
         self.assertEqual(request(dict(action,command="shell"))[0],409)
         self.assertEqual(request(dict(query,id="other"))[0],409)
 
+    def test_goal_control_error_classification(self):
+        # 外审修复2：坏 JSON 400、业务校验 409、服务端故障 500+日志。
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        server.auth = b"Bearer test-secret"
+        server.config = self.file
+        server.policy = server.repository = None
+        server.github_issue_policy = server.github_issue_queue = None
+        server.github_check_run_policy = server.github_check_run_queue = None
+        server.github_review_policy = server.github_review_queue = None
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def raw(body):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+            try:
+                conn.request("POST", "/api/goal-control", body, {
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-secret",
+                    "Origin": "http://127.0.0.1:" + str(server.server_port)})
+                r = conn.getresponse()
+                return r.status, json.loads(r.read())
+            finally:
+                conn.close()
+
+        self.assertEqual(raw("{not json"), (400, {"error": "invalid_request"}))
+        # 缺 Content-Length 不崩断连，回 400。
+        conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+        try:
+            conn.putrequest("POST", "/api/goal-control", skip_host=False)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Authorization", "Bearer test-secret")
+            conn.putheader("Origin",
+                           "http://127.0.0.1:" + str(server.server_port))
+            conn.endheaders()
+            r = conn.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())),
+                             (400, {"error": "invalid_request"}))
+        finally:
+            conn.close()
+        with self.assertLogs("goal_web", level="WARNING"):
+            self.assertEqual(raw(json.dumps({"id": "other", "action": "detail"})),
+                             (409, {"error": "refresh_required"}))
+        with patch.object(web, "dispatch", side_effect=OSError("disk gone")):
+            with self.assertLogs("goal_web", level="ERROR"):
+                self.assertEqual(raw(json.dumps({"action": "list"})),
+                                 (500, {"error": "internal_error"}))
+        with patch.object(web, "dispatch", return_value={"x": object()}):
+            with self.assertLogs("goal_web", level="ERROR"):
+                self.assertEqual(raw(json.dumps({"action": "list"})),
+                                 (500, {"error": "internal_error"}))
+
     def test_owner_api_handoff_exposes_only_eligible_seats_and_preserves_authorization(self):
         store = web.mobile.ChannelTasks(self.db)
         store.update_channel("work", add_members=["bing.2"])

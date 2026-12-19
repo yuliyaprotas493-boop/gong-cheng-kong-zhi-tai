@@ -62,7 +62,9 @@ pub struct Conf {
 fn default_conf() -> Conf {
     Conf {
         private_names: vec!["demo_private_a".into(), "demo_private_b".into()],
-        placeholder_path_users: ["demo", "user", "example", "examples", "sample", "samples", "test"]
+        // someone/x 为通用假用户段 (夹具与文档示例惯用), 与 demo 同级占位;
+        // 真用户名不等于这两词, 照拦 (同步上传准备2 gate51 处置)。
+        placeholder_path_users: ["demo", "user", "example", "examples", "sample", "samples", "test", "someone", "x"]
             .iter().map(|s| s.to_string()).collect(),
         snapshot_placeholder_dates: vec!["2026-01-01".into(), "1970-01-01".into()],
         self_exempt: [
@@ -214,8 +216,15 @@ pub fn list_scanned_files(root: &Path) -> Vec<String> {
     })();
     if git_ok.is_none() {
         files.clear();
-        fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
+        // 迭代遍历 + 已访目录规范路径去重: 符号链接环不许递归爆栈/重复扫,
+        // 深目录不靠调用栈; 覆盖面与原递归一致 (链接目录仍跟随一次)。
+        let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
+        let mut visited: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+        while let Some(dir) = stack.pop() {
+            if let Ok(canon) = std::fs::canonicalize(&dir) {
+                if !visited.insert(canon) { continue; }
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
                 let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
@@ -223,13 +232,12 @@ pub fn list_scanned_files(root: &Path) -> Vec<String> {
                     let name = e.file_name().to_string_lossy().into_owned();
                     if [".git", "node_modules", "dist", "__pycache__", ".venv", "target", ".cache", "build"]
                         .contains(&name.as_str()) { continue; }
-                    walk(&p, root, out);
+                    stack.push(p);
                 } else if p.is_file() {
-                    out.push(rel);
+                    files.push(rel);
                 }
             }
         }
-        walk(root, root, &mut files);
     }
     files.sort();
     files
@@ -242,7 +250,7 @@ fn clip(line: &str) -> String {
 // ---- 本机路径: /home/ /root/ /Users/ 或盘符 Users, 捕获用户段 ----
 /// 本机路径全部匹配: (整段字面量, 用户段小写)。自豁免精确白名单按
 /// 整段相等放行, 故须回带字面量原文 (如规则示例段), 真用户段不相等照拦。
-fn local_path_matches(line: &str) -> Vec<(String, String)> {
+fn local_path_matches(line: &str) -> Vec<(String, String, usize, usize)> {
     let b = line.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -267,7 +275,7 @@ fn local_path_matches(line: &str) -> Vec<(String, String)> {
         if let Some(st) = seg_start {
             let mut e = st;
             while e < b.len() && (b[e].is_ascii_alphanumeric() || matches!(b[e], b'.' | b'_' | b'-')) { e += 1; }
-            out.push((line[i..e].to_string(), line[st..e].to_ascii_lowercase()));
+            out.push((line[i..e].to_string(), line[st..e].to_ascii_lowercase(), i, e));
             i = e.max(i + 1);
             continue;
         }
@@ -276,13 +284,71 @@ fn local_path_matches(line: &str) -> Vec<(String, String)> {
     out
 }
 
-fn local_path_hit(line: &str, placeholders: &BTreeSet<String>) -> Option<bool> {
-    // 返回 Some(有用户段) 命中; None 不命中。占位段跳过继续找下一处。
-    for (_token, seg) in local_path_matches(line) {
-        if !seg.is_empty() && placeholders.contains(&seg) { continue; }
-        return Some(!seg.is_empty());
+/// 本机路径逐匹配分类 (同步上传准备2 gate51 处置, 精确上下文):
+/// Error=真用户段照拦; Warn=无真段的模式提及降告警明标 (脱敏正则
+/// 字面量 /home/[^..]、尖括号占位 /home/<user>、裸根提及 "/home/"、
+/// 夹具假段 secret); Skip=占位段或 URL 路径段 (https://host/home/page
+/// 是网址路径不是本机路径)。同行任一 Error 即整行拦截, Warn 不掩盖
+/// 真段——把真路径包进正则/URL/夹具仍拦 (负例守)。
+#[derive(PartialEq)]
+enum PathClass { Skip, Warn(&'static str), Error(bool) }
+
+fn classify_local_path(line: &str, seg: &str, start: usize, end: usize,
+                       placeholders: &BTreeSet<String>, fixture: bool) -> PathClass {
+    if !seg.is_empty() && placeholders.contains(seg) { return PathClass::Skip; }
+    // URL 上下文: 匹配前同一无空白/引号片段含 :// 即网址路径段
+    let before = &line[..start];
+    let span_start = before.rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | '[' | '<'))
+        .map(|i| i + before[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
+    if before[span_start..].contains("://") { return PathClass::Skip; }
+    if seg.is_empty() {
+        let rest = &line[end..];
+        if rest.starts_with('[') { return PathClass::Warn("脱敏正则字面量（无真用户段）降告警明标"); }
+        if rest.starts_with('<') { return PathClass::Warn("尖括号占位段提及（无真用户段）降告警明标"); }
+        return PathClass::Warn("裸本机路径根提及（无真用户段）降告警明标");
     }
-    None
+    if fixture && seg == "secret" {
+        return PathClass::Warn("夹具假用户段 secret 降告警明标");
+    }
+    PathClass::Error(true)
+}
+
+/// 整行本机路径判定: 返回 (拦截规则, 告警规则), 至多各一。
+fn local_path_verdict(line: &str, placeholders: &BTreeSet<String>, fixture: bool)
+    -> (Option<String>, Option<&'static str>) {
+    let mut warn = None;
+    for (_token, seg, start, end) in local_path_matches(line) {
+        match classify_local_path(line, &seg, start, end, placeholders, fixture) {
+            PathClass::Skip => {}
+            PathClass::Warn(r) => { if warn.is_none() { warn = Some(r); } }
+            PathClass::Error(has_seg) => {
+                return (Some(if has_seg { "真实用户目录段".into() } else { "裸本机路径根".into() }), None);
+            }
+        }
+    }
+    (None, warn)
+}
+
+/// GitHub 令牌正则字面量判定: 本行全部令牌前缀出现处都紧跟字符类 [
+/// (如脱敏正则 github_pat_[A-Za-z..]{8,}) 才算模式字面量; 任一前缀
+/// 后跟真令牌字符即不成立, 照拦。
+fn github_pattern_literal_only(line: &str) -> bool {
+    let mut seen = false;
+    for pat in [concat!("gh", "p_"), concat!("gh", "o_"), concat!("github_", "pat_")] {
+        let mut from = 0;
+        while let Some(pos) = line[from..].find(pat) {
+            seen = true;
+            let after = from + pos + pat.len();
+            // 前缀后紧跟非令牌字符 ([ 字符类、/ 枚举分隔、空白/引号)
+            // 是模式提及不是令牌; 后跟令牌字符 (哪怕短) 照拦
+            let next = line[after..].chars().next();
+            if matches!(next, Some(c) if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                return false;
+            }
+            from = after;
+        }
+    }
+    seen
 }
 
 /// 自豁免文件规则字面量精确白名单 (整段相等才放行): 闸门源码/自测
@@ -569,7 +635,7 @@ fn fin_hit(line: &str) -> Option<&'static str> {
 
 fn is_fixture_path(rel: &str) -> bool {
     let base = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
-    base.starts_with("test_") || base.contains("_test.") || base.contains(".example.")
+    base.starts_with("test_") || base.starts_with("test-") || base.contains("_test.") || base.contains(".example.")
         || rel.to_ascii_lowercase().contains("/examples/")
         || rel.to_ascii_lowercase().starts_with("examples/")
 }
@@ -641,9 +707,12 @@ pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, V
     let mut has_demo_false = false;
     for (n, line) in text.lines().enumerate() {
         let n = n + 1;
-        if let Some(has_seg) = local_path_hit(line, &placeholders) {
-            hit(&mut errors, n, "本机路径",
-                if has_seg { "真实用户目录段".into() } else { "裸本机路径根".into() }, clip(line));
+        let (path_err, path_warn) = local_path_verdict(line, &placeholders, fixture);
+        if let Some(rule) = path_err {
+            hit(&mut errors, n, "本机路径", rule, clip(line));
+        } else if let Some(rule) = path_warn {
+            warns.push(GateHit { file: rel.to_string(), line: n, category: "本机路径",
+                rule: rule.into(), snippet: clip(line) });
         }
         let low = line.to_ascii_lowercase();
         for name in &conf.private_names {
@@ -657,7 +726,11 @@ pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, V
         }
         for h in scan::scan_line(n, line) {
             if h.category != "密钥形状" { continue; }
-            if !fixture {
+            if h.rule == "GitHub令牌" && github_pattern_literal_only(line) {
+                warns.push(GateHit { file: rel.to_string(), line: n, category: "密钥形状",
+                    rule: "GitHub令牌模式提及（前缀后无令牌字符）降告警明标".into(),
+                    snippet: "（不回显原文）".into() });
+            } else if !fixture {
                 hit(&mut errors, n, "密钥形状", h.rule.into(), "（密钥形状命中，不回显原文）".into());
             } else if is_high_confidence_secret(h.rule) && !fixture_placeholder_only(h.rule, line) {
                 // 条件1+复审: 夹具高置信真密钥形状仍拦截, 不因 test/example
@@ -687,7 +760,11 @@ pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, V
             hit(&mut errors, 0, "真实快照", "generated 文件声明 demo:false".into(), rel.to_string());
         }
     } else if let Some((n, d, s)) = real.first() {
-        if !has_demo_mark {
+        if fixture && !has_demo_mark {
+            // 夹具写死日期是测试数据不是运行快照; 非夹具照拦, generated 照拦
+            warns.push(GateHit { file: rel.to_string(), line: *n, category: "真实快照",
+                rule: format!("夹具写死日期 {d} 降告警明标"), snippet: s.clone() });
+        } else if !has_demo_mark {
             hit(&mut errors, *n, "真实快照",
                 format!("运行快照带非占位日期 {d} 且无示例声明"), s.clone());
         } else {
@@ -776,19 +853,32 @@ pub fn run_gate_files(root: &Path, layers: &[(PathBuf, bool)],
                         break;
                     }
                 }
-                for (token, seg) in local_path_matches(line) {
+                for (token, seg, st, en) in local_path_matches(line) {
                     if SELF_EXEMPT_LITERAL_WHITELIST.contains(&token.as_str()) { continue; }
-                    if !seg.is_empty() && placeholders.contains(&seg) { continue; }
-                    errors.push(GateHit { file: rel.clone(), line: n, category: "本机路径",
-                        rule: "自豁免文件真实用户目录段（豁免不豁免泄露）".into(),
-                        snippet: clip(line) });
-                    break;
+                    match classify_local_path(line, &seg, st, en, &placeholders, false) {
+                        PathClass::Skip => {}
+                        PathClass::Warn(r) => warns.push(GateHit {
+                            file: rel.clone(), line: n, category: "本机路径",
+                            rule: r.into(), snippet: clip(line) }),
+                        PathClass::Error(_) => {
+                            errors.push(GateHit { file: rel.clone(), line: n, category: "本机路径",
+                                rule: "自豁免文件真实用户目录段（豁免不豁免泄露）".into(),
+                                snippet: clip(line) });
+                            break;
+                        }
+                    }
                 }
                 for h in scan::scan_line(n, line) {
                     if h.category == "密钥形状" {
-                        errors.push(GateHit { file: rel.clone(), line: n, category: "密钥形状",
-                            rule: format!("{}（自豁免文件仍扫密钥）", h.rule),
-                            snippet: "（密钥形状命中，不回显原文）".into() });
+                        if h.rule == "GitHub令牌" && github_pattern_literal_only(line) {
+                            warns.push(GateHit { file: rel.clone(), line: n, category: "密钥形状",
+                                rule: "GitHub令牌模式提及（前缀后无令牌字符）降告警明标".into(),
+                                snippet: "（不回显原文）".into() });
+                        } else {
+                            errors.push(GateHit { file: rel.clone(), line: n, category: "密钥形状",
+                                rule: format!("{}（自豁免文件仍扫密钥）", h.rule),
+                                snippet: "（密钥形状命中，不回显原文）".into() });
+                        }
                     }
                 }
             }
@@ -832,7 +922,7 @@ pub fn run_gate_files(root: &Path, layers: &[(PathBuf, bool)],
     println!("配置来源：内置默认 + {}（私人名单 {} 条，外接 {} 条含自豁免复核）",
         if loaded.is_empty() { "无外部配置".to_string() } else { loaded.join("、") },
         conf.private_names.len(), external.len());
-    println!("判定引擎：console-core gate-scan (Rust) 单判定；夹具 {} 个文件（高置信密钥含Bearer仍拦截、仅令牌内占位标记/密码赋值降告警），自豁免仍扫密钥/本机路径，运行态/备份路径硬拦（不看内容），大文件不静默跳过", fixture_files);
+    println!("判定引擎：console-core gate-scan (Rust) 单判定；夹具 {} 个文件（高置信密钥含Bearer仍拦截、令牌内占位标记/密码赋值/夹具假段与写死日期降告警明标；脱敏正则字面量与裸根提及降告警、真用户段/真令牌照拦），自豁免仍扫密钥/本机路径，运行态/备份路径硬拦（不看内容），大文件不静默跳过", fixture_files);
     errors.sort_by(|a, b| (a.category, &a.file, a.line).cmp(&(b.category, &b.file, b.line)));
     for h in &errors {
         println!("  ✗ {}:{} [{}] {} → {}", h.file, h.line, h.category, h.rule, h.snippet);
@@ -1052,5 +1142,54 @@ mod tests {
         // 错误不回显条目内容
         let err = ok(r#"{"private_names":["秘密甲项目 "]}"#, true).unwrap_err();
         assert!(!err.contains("秘密甲项目"), "错误不得回显条目: {err}");
+    }
+
+    #[test]
+    fn gate51_pattern_context_downgrade_and_real_still_blocked() {
+        // 同步上传准备2: 模式提及降告警明标, 真段/真令牌/真快照照拦
+        let warn_only = |rel: &str, line: &str| {
+            let (e, w) = scan_file_content(rel, line, &conf());
+            assert!(e.is_empty(), "{rel} {line} 不应拦截: {e:?}");
+            assert!(!w.is_empty(), "{rel} {line} 应降告警明标");
+        };
+        // 脱敏正则字面量 / 尖括号占位 / 裸根提及 / 夹具假段 secret
+        warn_only("src/a.py", "msg = re.sub(r\"/home/[^/\\s]+\", \"~\", msg)\n");
+        warn_only("src/a.py", "# 剥 /home/<user> 与仓根\n");
+        warn_only("src/a.py", "assert \"/home/\" not in text\n");
+        warn_only("scripts/test_a.py", &format!("w = \"x /ho{}/secret/path\"\n", "me"));
+        // GitHub 令牌正则字面量 (前缀紧跟字符类)
+        warn_only("src/a.py", &format!("RE = r\"{}{}[A-Za-z0-9]{{8,}}\"\n", "github_", "pat_"));
+        warn_only("docs/a.md", &format!("剥 {}_/JWT/Bearer 形\n", "ghp"));
+        // 夹具写死日期
+        warn_only("backend/orca/test_a.py",
+            "json.dump({\"generatedAt\": \"2026-12-19T00:00:00Z\"}, f)\n");
+        // 占位段 someone/x 与 URL 路径段静默放行 (无告警)
+        for line in ["p = \"/home/someone/repo\"\n", "note:/home/x 冒号形\n",
+                     "见 https://example.com/home/page\n"] {
+            let (e, w) = scan_file_content("src/a.py", line, &conf());
+            assert!(e.is_empty() && w.is_empty(), "{line}: {e:?} {w:?}");
+        }
+        // 负例: 真用户段 (含包进正则/同行混模式提及/夹具内) 照拦
+        let real = format!("/ho{}/alice/repo", "me");
+        for (rel, line) in [
+            ("src/a.py", format!("p = \"{real}\"\n")),
+            ("scripts/test_a.py", format!("p = \"{real}\"\n")),
+            ("src/a.py", format!("re.sub(r\"/home/[^/]+\", \"~\", \"{real}\")\n")),
+            ("src/a.py", format!("p = \"/ho{}/secret/path\"\n", "me")), // 非夹具 secret 照拦
+        ] {
+            let (e, _) = scan_file_content(rel, &line, &conf());
+            assert!(e.iter().any(|h| h.category == "本机路径"), "{rel} {line} 真段须拦");
+        }
+        // 负例: 真 GitHub 令牌 (含与正则字面量同行) 照拦
+        let tok = format!("{}{}", concat!("github_", "pat_"), "Z9x8Y7w6V5u4T3s2R1q0P9o8");
+        for line in [format!("T = \"{tok}\"\n"),
+                     format!("RE = r\"{}{}[A-Za-z]{{8,}}\"; T = \"{tok}\"\n", "github_", "pat_")] {
+            let (e, _) = scan_file_content("src/a.py", &line, &conf());
+            assert!(e.iter().any(|h| h.category == "密钥形状"), "真令牌须拦: {line}");
+        }
+        // 负例: 非夹具真快照日期照拦
+        let (e, _) = scan_file_content("src/a.py",
+            "json.dump({\"generatedAt\": \"2026-12-19T00:00:00Z\"}, f)\n", &conf());
+        assert!(e.iter().any(|h| h.category == "真实快照"), "非夹具真快照须拦");
     }
 }

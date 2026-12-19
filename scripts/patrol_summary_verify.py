@@ -42,20 +42,36 @@ cron 第8/10步定式契约重写（十码/note 枚举/步号域/时刻合法性
       ensure exit2 轮 patrol 须降级定式（第10步③无 anchors 直接
       降级，不跑分类器冒充本轮）。
 
-判定：exit 0=双行齐且自洽；1=摘要证据缺失/矛盾（空摘要、缺行、
+  succession_rerun（第6步g收尾明标，续批31定式、续批33尾检）：
+    succession_rerun=done seq=<正整数,无前导零> exit=<0|1|2>
+    或 succession_rerun=none
+        reason=<probe-exit0|probe-exit2|probe-unavailable|round-aborted>
+
+--tail（续批33）：在双行校验之上机械核末三行——succession_rerun/
+ensure_watch/patrol_attribution 恰各一行、为摘要最后三行且顺序
+succession_rerun→ensure_watch→patrol_attribution 连续无空行间隔、
+patrol 为末行其后无任何文字（仅容忍文末单个换行终止符，patrol 后
+空行/文字均拒）、三行行首行尾无空格、succession 格式合法（上式）。
+不带 --tail 时旧行为逐字不变（不核 succession 行、不核末行位置）。
+
+判定：exit 0=双行齐且自洽（--tail 时另须末三行齐序）；1=摘要证据缺失/矛盾（空摘要、缺行、
 重复行、anchor 不对齐、exit/verdict/步表/短码矛盾）——只证摘要证据
 不成立，不等于巡检机制失败，机制定性仍归 patrol_attribution；
 2=用法错误。永不写文件、不改 cron、不跑分类器补行。
 caller 自报不可区分手动冒充不在本校验器能力内（摘要本身可伪造），
 证据强度仍是 scheduled 触发+时刻链+日志互证，明标不冒充。
 用法：python3 scripts/patrol_summary_verify.py --anchor HHMMSS
-      (--summary-file PATH | --summary-text TEXT) [--json]
+      (--summary-file PATH | --summary-text TEXT) [--tail] [--json]
       --selftest 跑隔离夹具。
 """
 import argparse
 import json
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from freepool_utils import fmt_bytes, safe_text, truncate_text  # noqa: E402  免费池7接入（待刑部审）
 
 VERDICT_BY_EXIT = {0: "ok", 1: "mechanism_failed", 2: "unknown",
                    3: "business_blocked"}
@@ -91,6 +107,12 @@ PATROL_RE = re.compile(
     r"(?: note=(" + _NOTE + r")(?:,(" + _NOTE + r"))*)?$")
 
 
+SUCCESSION_RE = re.compile(
+    r"^succession_rerun=(?:done seq=([1-9]\d*) exit=([012])"
+    r"|none reason=(probe-exit0|probe-exit2|probe-unavailable|round-aborted))$")
+TAIL_PREFIXES = ("succession_rerun", "ensure_watch ", "patrol_attribution ")
+
+
 def _time_ok(hhmmss):
     return (int(hhmmss[0:2]) < 24 and int(hhmmss[2:4]) < 60
             and int(hhmmss[4:6]) < 60)
@@ -110,14 +132,21 @@ def _steps(s, label, domain, errors):
     return out
 
 
-def verify(summary, anchor_hhmmss):
-    """返回 (ok, errors)。summary 为 None/空=证据缺失。"""
+def verify(summary, anchor_hhmmss, tail=False):
+    """返回 (ok, errors)。summary 为 None/空=证据缺失。
+
+    tail=True（续批33）另核末三行恰各一行、顺序
+    succession_rerun→ensure_watch→patrol_attribution 连续居末、
+    patrol 为末行其后无文字、succession 格式合法；默认 False
+    时旧行为逐字不变。
+    """
     errors = []
     if not re.fullmatch(r"\d{6}", anchor_hhmmss or ""):
         return False, ["anchor 须为 HHMMSS 六位"]
     if not _time_ok(anchor_hhmmss):
         return False, [f"anchor {anchor_hhmmss} 时刻不合法（HH<24、MM<60、SS<60）"]
-    if summary is None or not summary.strip():
+    summary = safe_text(summary)  # 非字符串按空摘要判错（原为 AttributeError 崩溃）
+    if not summary.strip():
         return False, ["摘要为空：双定式行缺失，摘要证据不成立"
                        "（不等于机制失败，机制定性归分类器日志判定）"]
     lines = [ln.strip() for ln in summary.split("\n")]
@@ -133,16 +162,16 @@ def verify(summary, anchor_hhmmss):
     notes = []
     if pm:
         # note 组合尾段在 group(8) 之后无法逐组捕获，改从行尾切分复核。
-        tail = patrol[0].split(" note=", 1)
-        if len(tail) == 2:
-            notes = tail[1].split(",")
+        note_tail = patrol[0].split(" note=", 1)
+        if len(note_tail) == 2:
+            notes = note_tail[1].split(",")
     mismatch_marked = "anchor-mismatch" in notes
 
     ensure_exit2 = False
     if ensure:
         m = ENSURE_RE.match(ensure[0])
         if not m:
-            errors.append(f"ensure_watch 行格式不合定式: {ensure[0][:120]}")
+            errors.append(f"ensure_watch 行格式不合定式: {truncate_text(ensure[0], 120)}")
         elif m.group(1) is not None:  # exit0/1 形
             code = int(m.group(1))
             pairs = [p.split("=", 1) for p in m.group(2).split(",")]
@@ -167,7 +196,7 @@ def verify(summary, anchor_hhmmss):
 
     if patrol:
         if not pm:
-            errors.append(f"patrol_attribution 行格式不合定式: {patrol[0][:160]}")
+            errors.append(f"patrol_attribution 行格式不合定式: {truncate_text(patrol[0], 160)}")
         else:
             code, verdict, anchor = int(pm.group(1)), pm.group(2), pm.group(3)
             fail = _steps(pm.group(4), "fail_steps", STEP_DOMAIN, errors)
@@ -208,7 +237,53 @@ def verify(summary, anchor_hhmmss):
             seen = fail + biz + unk
             if len(seen) != len(set(seen)):
                 errors.append("步号在三表中重复")
+    if tail:
+        errors.extend(_tail_errors(summary))
     return not errors, errors
+
+
+def _tail_errors(summary):
+    """末三行尾检（续批33）：恰各一行、连续居末、顺序固定、patrol 末行。"""
+    errors = []
+    raw = summary.split("\n")
+    # 仅容忍文末单个换行终止符；patrol 后空行（即末尾双换行）仍拒。
+    if raw and raw[-1] == "":
+        raw = raw[:-1]
+    raw = [ln[:-1] if ln.endswith("\r") else ln for ln in raw]
+    succ = [ln for ln in raw if ln.strip().startswith("succession_rerun")]
+    if len(succ) != 1:
+        errors.append(f"succession_rerun 定式行须恰一行，实得 {len(succ)} 行")
+    elif not SUCCESSION_RE.match(succ[0].strip()):
+        errors.append("succession_rerun 行格式不合定式（须 "
+                      "succession_rerun=done seq=<正整数> exit=<0|1|2> 或 "
+                      "succession_rerun=none reason=<probe-exit0|probe-exit2|"
+                      f"probe-unavailable|round-aborted>）: {truncate_text(succ[0].strip(), 120)}")
+    if len(raw) < 3:
+        errors.append("摘要不足三行，末三行尾检不成立")
+        return errors
+    last3 = raw[-3:]
+    for ln, prefix in zip(last3, TAIL_PREFIXES):
+        if not ln.startswith(prefix):
+            errors.append(
+                "末三行顺序/位置不合（须依次 succession_rerun→ensure_watch→"
+                f"patrol_attribution 连续居末、patrol 为末行其后无文字），"
+                f"实得末三行首词: {[x.split(' ')[0].split('=')[0] for x in last3]}")
+            break
+    for ln in last3:
+        if ln != ln.strip():
+            errors.append(f"末三行行首/行尾不得有空格: {truncate_text(ln, 120)!r}")
+            break
+    return errors
+
+
+def verify_tail_lines(succession, ensure, patrol, anchor_hhmmss):
+    """三行原文尾检（patrol_tail_record 落盘前/核验共用同一逻辑）。"""
+    for label, ln in (("succession", succession), ("ensure", ensure),
+                      ("patrol", patrol)):
+        if not isinstance(ln, str) or not ln or "\n" in ln or "\r" in ln:
+            return False, [f"{label} 行须为单行非空字符串"]
+    return verify("\n".join((succession, ensure, patrol)),
+                  anchor_hhmmss, tail=True)
 
 
 def selftest():
@@ -433,13 +508,66 @@ def selftest():
          "patrol_attribution exit=2 verdict=unknown anchor=223152 "
          "fail_steps=8 biz_steps=5 unknown_steps=7", "223152", True),
     ]
+    # --- 续批33 --tail 尾检 ---
+    succ_done = "succession_rerun=done seq=77 exit=1"
+    succ_none = "succession_rerun=none reason=probe-exit0"
+    tail_good = "散文一句\n" + succ_done + "\n" + ensure_ok + "\n" + patrol_ok
+    tail_cases = [
+        ("tail正常done", tail_good, True),
+        ("tail正常none", succ_none + "\n" + ensure_ok + "\n" + patrol_ok, True),
+        ("tail末尾单换行", tail_good + "\n", True),
+        ("tail缺succession", ensure_ok + "\n" + patrol_ok, False),
+        ("tail错序", ensure_ok + "\n" + succ_done + "\n" + patrol_ok, False),
+        ("tail patrol后跟文字", tail_good + "\n关键文件清单", False),
+        ("tail patrol后空行", tail_good + "\n\n", False),
+        ("tail三行间空行",
+         succ_done + "\n\n" + ensure_ok + "\n" + patrol_ok, False),
+        ("tail none乱码",
+         "succession_rerun=none reason=乱写\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail done缺seq",
+         "succession_rerun=done exit=1\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail done seq0",
+         "succession_rerun=done seq=0 exit=1\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail done seq前导零",
+         "succession_rerun=done seq=007 exit=1\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail done exit3",
+         "succession_rerun=done seq=77 exit=3\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail succession重复",
+         succ_done + "\n" + succ_done + "\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+        ("tail patrol行首空格", tail_good.replace("\npatrol", "\n patrol"), False),
+        ("tail succession空格形",
+         "succession_rerun done seq=77 exit=1\n" + ensure_ok + "\n" + patrol_ok,
+         False),
+    ]
     bad = 0
     for name, summary, anchor, want in cases:
         ok, errors = verify(summary, anchor)
         if ok != want:
             bad += 1
             print(f"FAIL {name}: ok={ok} want={want} errors={errors}")
-    print(f"selftest {len(cases) - bad}/{len(cases)}")
+    for name, summary, want in tail_cases:
+        ok, errors = verify(summary, "223152", tail=True)
+        if ok != want:
+            bad += 1
+            print(f"FAIL {name}: ok={ok} want={want} errors={errors}")
+    # 不带 --tail 旧行为不变：缺 succession / patrol 后跟文字仍只核双行。
+    old_cases = [
+        ("无tail缺succession旧行为", ensure_ok + "\n" + patrol_ok, True),
+        ("无tail patrol后跟文字旧行为", tail_good + "\n关键文件清单", True),
+    ]
+    for name, summary, want in old_cases:
+        ok, errors = verify(summary, "223152")
+        if ok != want:
+            bad += 1
+            print(f"FAIL {name}: ok={ok} want={want} errors={errors}")
+    total = len(cases) + len(tail_cases) + len(old_cases)
+    print(f"selftest {total - bad}/{total}")
     return 1 if bad else 0
 
 
@@ -448,6 +576,9 @@ def main(argv=None):
     ap.add_argument("--anchor", help="本轮锚点 HHMMSS（CST）")
     ap.add_argument("--summary-file")
     ap.add_argument("--summary-text")
+    ap.add_argument("--tail", action="store_true",
+                    help="另核末三行 succession_rerun→ensure_watch→"
+                         "patrol_attribution 恰各一行连续居末、patrol 为末行")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
@@ -466,14 +597,19 @@ def main(argv=None):
             return 2
     else:
         summary = args.summary_text
-    ok, errors = verify(summary, args.anchor)
+    ok, errors = verify(summary, args.anchor, tail=args.tail)
     if args.json:
-        print(json.dumps({"ok": ok, "anchor": args.anchor, "errors": errors,
+        payload = {"ok": ok, "anchor": args.anchor, "errors": errors,
+                          "summary_size": fmt_bytes(
+                              len(safe_text(summary).encode("utf-8"))),
                           "note": "摘要证据校验，不等于机制定性；"
-                                  "caller自报不可区分手动冒充"},
-                         ensure_ascii=False))
+                                  "caller自报不可区分手动冒充"}
+        if args.tail:
+            payload["tail"] = True
+        print(json.dumps(payload, ensure_ascii=False))
     else:
-        print("ok 双定式行齐且自洽" if ok else "FAIL " + "；".join(errors))
+        ok_msg = "ok 末三行齐序且自洽" if args.tail else "ok 双定式行齐且自洽"
+        print(ok_msg if ok else "FAIL " + "；".join(errors))
     return 0 if ok else 1
 
 

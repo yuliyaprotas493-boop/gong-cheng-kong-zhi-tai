@@ -5,9 +5,10 @@
 覆盖：校验拦截/收件分工/空缺直达/指纹去重/解决重开/ack/逾期升级/
 汇总卡一张+outbox 未真投递/summary 同刻重跑幂等（同 id 同指纹不重复
 追加、内容变才新条）/并发去重/写侧隔离迁移（审查修复4：形状坏行
-隔离 sidecar raw_b64 逐字保留+去重重跑不重复、语义坏仍整文件
-Reject 不隔离、summary 隔离总数提醒同刻幂等、sidecar 写失败主
-文件不动、严格只读版不变）/默认路径口径/
+隔离 sidecar raw_b64 逐字保留+去重重跑不重复、审查修复5语义坏
+逐行隔离好行继续+重复id全隔离防洗白、summary 隔离总数提醒同刻幂等、sidecar 写失败主
+文件不动、严格只读版不变、审查修复6 sidecar 轮转 marker 累计/
+去重跨归档/失败主文件不动）/默认路径口径/
 deliver 真投递（publish_web 双发字节一致+回读 hash 后才回写
 delivered、发布失败与回读不一致不标送达、损坏 outbox 拒绝、
 已投递不重复发布）。
@@ -435,6 +436,40 @@ class LearningAlarmsTest(unittest.TestCase):
             {r["outbox_id"] for r in results},
             {self.outbox_entries()[0]["id"]})
 
+    def test_summary_duplicate_semantic_bad_not_delivered(self):
+        # 审查修复5返工条件2：summary duplicate 回读存量先过
+        # _semantic_reason——delivered=true 但 status=not_delivered
+        # 矛盾存量不报 delivered=true，带 stored_semantic_reason
+        # 明标；已真送达 duplicate 仍报 true 不回归。
+        self.emit()
+        code, first, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        contra = dict(self.outbox_entries()[0], delivered=True)
+        self.outbox.write_text(
+            json.dumps(contra, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        code, out, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["duplicate"])
+        self.assertFalse(out["delivered"],
+                         "语义矛盾存量不得报已送达洗白")
+        self.assertEqual(out["stored_semantic_reason"],
+                         "delivered_contradiction")
+        self.assertEqual(out["delivery_status"], "not_delivered")
+        self.assertEqual(len(self.outbox_entries()), 1,
+                         "summary 只明标不迁移，隔离在 deliver 把关")
+        # 已真送达存量：duplicate 仍报 delivered=true、无明标
+        done = dict(contra, delivery_status="delivered",
+                    delivered_at=T0, delivery_evidence_hash="1" * 64)
+        self.outbox.write_text(
+            json.dumps(done, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        code, out, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["duplicate"])
+        self.assertTrue(out["delivered"])
+        self.assertNotIn("stored_semantic_reason", out)
+
     def test_concurrent_emit_dedup_under_lock(self):
         results = []
 
@@ -627,12 +662,32 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertEqual(self.outbox.read_bytes(), b"")
         self.assertFalse(
             (self.root / "public" / "alarm-summary-live.json").exists())
+        # 语义坏逐行隔离（审查修复5）：不发布、不标 delivered、
+        # 主文件只留好行（此处无好行）、sidecar 原文保留
+        def expect_quarantine(entry, reason):
+            raw = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
+            self.outbox.write_bytes(raw)
+            code, out, _, err = self.deliver()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out["delivered_now"], 0)
+            self.assertFalse(out["published"])
+            self.assertEqual(out["quarantined_count"], 1)
+            self.assertEqual([q["reason"] for q in out["quarantined"]],
+                             [reason])
+            self.assertEqual(self.outbox.read_bytes(), b"")
+            docs = self.sidecar_docs(
+                "alarm-outbox.jsonl.quarantine.jsonl")
+            self.assertEqual(base64.b64decode(docs[-1]["raw_b64"]),
+                             raw.rstrip(b"\n"))
+            self.assertFalse(
+                (self.root / "public"
+                 / "alarm-summary-live.json").exists(),
+                "只有语义坏行时不发布、不假装送达")
+
         tampered = dict(good, markdown="# 被改过的卡\n")
-        expect_reject((json.dumps(tampered, ensure_ascii=False)
-                       + "\n").encode(), "复算不符")
+        expect_quarantine(tampered, "fingerprint_mismatch")
         contra = dict(good, delivered=True)  # status 仍 not_delivered
-        expect_reject((json.dumps(contra, ensure_ascii=False)
-                       + "\n").encode(), "自相矛盾")
+        expect_quarantine(contra, "delivered_contradiction")
         no_md = {k: v for k, v in good.items() if k != "markdown"}
         self.outbox.write_text(json.dumps(no_md, ensure_ascii=False)
                                + "\n", encoding="utf-8")
@@ -640,12 +695,9 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual([q["reason"] for q in out["quarantined"]],
                          ["missing_fields"], "缺 markdown 属形状坏行隔离")
-        dup = (json.dumps(good, ensure_ascii=False) + "\n") * 2
-        expect_reject(dup.encode(), "id 重复")
         fake_done = dict(good, delivered=True,
                          delivery_status="delivered")  # 缺时刻/证据
-        expect_reject((json.dumps(fake_done, ensure_ascii=False)
-                       + "\n").encode(), "缺 delivered_at")
+        expect_quarantine(fake_done, "delivered_missing_evidence")
 
     def test_deliver_legacy_pending_home_path_migrated_with_trace(self):
         # 条件2旧条目：未投递旧条目 markdown 含本机 home 绝对路径，
@@ -872,40 +924,147 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertTrue(all(e["delivered"]
                             for e in self.outbox_entries()))
 
-    def test_semantic_corrupt_rejected_not_quarantined(self):
+    def test_semantic_quarantine_good_lines_continue(self):
+        # 审查修复5：语义坏+形状坏并存逐行隔离，好行继续 deliver；
+        # 重复 id 全隔离（delivered+pending critical 同 id 内容不同
+        # 亦然），被隔离行不标 delivered、不进发布载荷 entries，
+        # 载荷与结果带计数明细防洗白。
         self.emit()
         self.summary()
         good = self.outbox_entries()[0]
-        sidecar = self.root / "alarm-outbox.jsonl.quarantine.jsonl"
-        # 指纹不符 + 形状坏行并存：语义坏整文件 Reject，
-        # 形状坏行亦不隔离、主文件逐字不动、无 sidecar
+        # 第二张好卡（不同时刻 summary）
+        code, _o, _, err = self.summary(
+            now="2026-12-19T10:00:00+08:00")
+        self.assertEqual(code, 0, err)
+        good2 = self.outbox_entries()[1]
+        tampered = dict(good, id="alarm-summary-tampered01",
+                        markdown="# 被改过的卡\n")
+        contra = dict(good, id="alarm-summary-contra0001",
+                      delivered=True)  # status not_delivered 矛盾
+        fake_done = dict(good, id="alarm-summary-fakedone01",
+                         delivered=True, delivery_status="delivered")
+        bad_time = dict(good, id="alarm-summary-badtime001",
+                        delivered=True, delivery_status="delivered",
+                        delivered_at="不是时间",
+                        delivery_evidence_hash="0" * 64)
+        # 重复 id：一已 delivered、一 pending critical 内容不同。
+        # 两行指纹各自自洽（改 markdown 同步改指纹），只因同 id 隔离。
+        dup_md = "# pending critical 卡\n"
+        dup_fp = hashlib.sha256(
+            f"{good['created_at']}\x00{dup_md}".encode()).hexdigest()
+        dup_pending = dict(good, markdown=dup_md,
+                           summary_fingerprint=dup_fp,
+                           direct_to_user=True, undisposed_count=1)
+        dup_delivered = dict(good, delivered=True,
+                             delivery_status="delivered",
+                             delivered_at=T0,
+                             delivery_evidence_hash="1" * 64)
+        lines = [tampered, good2, contra, fake_done, bad_time,
+                 dup_delivered, dup_pending]
+        raw = b"".join((json.dumps(e, ensure_ascii=False)
+                        + "\n").encode() for e in lines) \
+            + b"{bad json\n"
+        self.outbox.write_bytes(raw)
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["delivered_now"], 1, "只有好卡投递")
+        self.assertEqual(out["delivered_ids"], [good2["id"]])
+        self.assertEqual(out["already_delivered"], 0,
+                         "重复 id 的 delivered 行被隔离不算已送达")
+        self.assertEqual(out["quarantined_count"], 7)
+        self.assertEqual(
+            [q["reason"] for q in out["quarantined"]],
+            ["fingerprint_mismatch", "delivered_contradiction",
+             "delivered_missing_evidence", "delivered_bad_time",
+             "duplicate_id", "duplicate_id", "bad_json"])
+        self.assertEqual([q["lineno"] for q in out["quarantined"]],
+                         [1, 3, 4, 5, 6, 7, 8])
+        entries = self.outbox_entries()
+        self.assertEqual([e["id"] for e in entries], [good2["id"]])
+        self.assertTrue(entries[0]["delivered"])
+        # 发布载荷：entries 只含好卡，隔离计数明细随载荷明标
+        doc = json.loads(self.live_bytes("public"))
+        self.assertEqual([e["id"] for e in doc["entries"]],
+                         [good2["id"]])
+        self.assertEqual(doc["quarantined_count"], 7)
+        self.assertEqual(len(doc["quarantined"]), 7)
+        self.assertIn("隔离不算送达", doc["delivery"]["note"])
+        # sidecar 原文逐字（语义坏行 raw_b64 与原行一致）
+        docs = self.sidecar_docs("alarm-outbox.jsonl.quarantine.jsonl")
+        self.assertEqual(len(docs), 7)
+        raw_lines = raw.split(b"\n")
+        for doc_q in docs:
+            self.assertEqual(
+                base64.b64decode(doc_q["raw_b64"]),
+                raw_lines[doc_q["lineno"] - 1])
+            self.assertEqual(doc_q["sha256"],
+                             hashlib.sha256(raw_lines[
+                                 doc_q["lineno"] - 1]).hexdigest())
+        # 重跑 deliver：无新隔离、已投递不重复发布
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["delivered_now"], 0)
+        self.assertNotIn("quarantined", out)
+        self.assertEqual(
+            len(self.sidecar_docs(
+                "alarm-outbox.jsonl.quarantine.jsonl")), 7)
+
+    def test_semantic_quarantine_crash_dedup_and_sidecar_failure(self):
+        self.emit()
+        self.summary()
+        good = self.outbox_entries()[0]
         tampered = dict(good, markdown="# 被改过的卡\n")
-        raw = (json.dumps(tampered, ensure_ascii=False) + "\n"
-               ).encode() + b"{bad json\n"
-        self.outbox.write_bytes(raw)
+        raw_line = (json.dumps(tampered, ensure_ascii=False)).encode()
+        self.outbox.write_bytes(raw_line + b"\n")
+        # 崩溃窗口模拟：sidecar 已落该行（lineno+sha）但主文件未重写，
+        # 重跑不重复追加 sidecar、主文件清掉坏行
+        sidecar = self.root / "alarm-outbox.jsonl.quarantine.jsonl"
+        sidecar.write_text(json.dumps({
+            "schema": "learning-alarm-quarantine/v1",
+            "source_file": "alarm-outbox.jsonl", "lineno": 1,
+            "sha256": hashlib.sha256(raw_line).hexdigest(),
+            "byte_len": len(raw_line),
+            "raw_b64": base64.b64encode(raw_line).decode(),
+            "reason": "fingerprint_mismatch",
+            "quarantined_at": T0}) + "\n", encoding="utf-8")
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["quarantined_count"], 1)
+        self.assertEqual(self.outbox.read_bytes(), b"")
+        self.assertEqual(
+            len(self.sidecar_docs(
+                "alarm-outbox.jsonl.quarantine.jsonl")), 1,
+            "崩溃重跑去重不重复追加")
+        # sidecar 写失败：语义坏亦 Reject、主文件逐字不动
+        self.outbox.write_bytes(raw_line + b"\n")
+        sidecar.unlink()
+        sidecar.mkdir()
         code, _out, _stdout, err = self.deliver()
         self.assertEqual(code, 1)
-        self.assertIn("复算不符", err)
-        self.assertIn("不隔离", err)
-        self.assertEqual(self.outbox.read_bytes(), raw)
-        self.assertFalse(sidecar.exists())
-        # id 重复同口径
-        dup = (json.dumps(good, ensure_ascii=False) + "\n").encode() * 2
-        self.outbox.write_bytes(dup)
-        code, _out, _stdout, err = self.deliver()
-        self.assertEqual(code, 1)
-        self.assertIn("id 重复", err)
-        self.assertEqual(self.outbox.read_bytes(), dup)
-        self.assertFalse(sidecar.exists())
-        # delivered/status 矛盾同口径
-        contra = dict(good, delivered=True)
-        raw = (json.dumps(contra, ensure_ascii=False) + "\n").encode()
-        self.outbox.write_bytes(raw)
-        code, _out, _stdout, err = self.deliver()
-        self.assertEqual(code, 1)
-        self.assertIn("自相矛盾", err)
-        self.assertEqual(self.outbox.read_bytes(), raw)
-        self.assertFalse(sidecar.exists())
+        self.assertIn("sidecar", err)
+        self.assertEqual(self.outbox.read_bytes(), raw_line + b"\n",
+                         "sidecar 写失败主文件逐字不动")
+
+    def test_duplicate_id_identical_lines_all_quarantined(self):
+        # 完全相同的重复行亦全隔离：不留首条（真伪/状态不可判的
+        # 统一口径），summary 同刻重跑可重新追加好卡不假报送达。
+        self.emit()
+        self.summary()
+        line = self.outbox.read_bytes()
+        self.outbox.write_bytes(line * 2)
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["delivered_now"], 0)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["duplicate_id", "duplicate_id"])
+        self.assertEqual(self.outbox_entries(), [])
+        code, out, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["outbox_appended"],
+                        "隔离后同刻 summary 重新追加，不冒认 duplicate 已送达")
+        self.assertFalse(out["delivered"])
+        self.assertIn("隔离提醒", out["markdown"])
+        self.assertIn("隔离不算送达", out["markdown"])
 
     def test_summary_quarantine_reminder_same_moment_idempotent(self):
         self.emit()
@@ -980,6 +1139,561 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertIn('"alarm-outbox.jsonl"', src)
         self.assertIn('"alarm-summary-live.json"', src)
         self.assertIn('"backend" / "hud" / "publish_web.py"', src)
+
+
+class QuarantineRotationTest(unittest.TestCase):
+    """审查修复6 sidecar 轮转：进程内 monkeypatch 阈值/保留数，
+    全在临时目录，不碰生产。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.store = self.root / "alarms.jsonl"
+        self.sidecar = self.root / "alarms.jsonl.quarantine.jsonl"
+        spec = importlib.util.spec_from_file_location(
+            "learning_alarms", SCRIPT)
+        self.la = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.la)
+        self.la.QUARANTINE_ROTATE_BYTES = 400
+        self.la.QUARANTINE_KEEP_ARCHIVES = 2
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def qline(self, lineno, raw, pad=0):
+        return (json.dumps({
+            "schema": "learning-alarm-quarantine/v1",
+            "source_file": "alarms.jsonl", "lineno": lineno,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "byte_len": len(raw),
+            "raw_b64": base64.b64encode(raw).decode("ascii"),
+            "reason": "bad_json", "quarantined_at": T0,
+            "pad": "x" * pad}, ensure_ascii=False) + "\n").encode()
+
+    def marker(self, cumulative, tokens=()):
+        return (json.dumps({
+            "schema": "learning-alarm-quarantine-rotation/v1",
+            "source_file": "alarms.jsonl",
+            "dropped_cumulative": cumulative,
+            "dropped_tokens": list(tokens), "rotated_at": T0,
+            "keep_archives": 2, "rotate_bytes": 400}) + "\n").encode()
+
+    def load(self):
+        with self.la.locked(self.store):
+            return self.la.load_records_isolated(self.store)
+
+    def docs(self, path):
+        if not path.exists():
+            return []
+        return [json.loads(l) for l in
+                path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def archive(self, idx):
+        return self.root / f"alarms.jsonl.quarantine.jsonl.{idx}"
+
+    def test_rotate_at_threshold_new_line_lands_in_new_current(self):
+        self.sidecar.write_bytes(self.qline(1, b"old-a", pad=400))
+        self.store.write_bytes(b"{new-bad\n")
+        _good, detail, total = self.load()
+        self.assertEqual(len(detail), 1)
+        self.assertEqual(total, 2, "轮转+新行总数=旧1+新1")
+        current = self.docs(self.sidecar)
+        self.assertEqual(current[0]["schema"],
+                         "learning-alarm-quarantine-rotation/v1",
+                         "新当前首行 rotation marker")
+        self.assertEqual(current[0]["dropped_cumulative"], 0)
+        self.assertEqual(current[1]["lineno"], 1, "新隔离行进新当前文件")
+        self.assertEqual(
+            base64.b64decode(current[1]["raw_b64"]), b"{new-bad")
+        archived = self.docs(self.archive(1))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(base64.b64decode(archived[0]["raw_b64"]), b"old-a")
+        self.assertEqual(self.store.read_bytes(), b"", "主文件只留好行")
+
+    def test_below_threshold_no_rotate(self):
+        self.sidecar.write_bytes(self.qline(1, b"old-a"))
+        self.store.write_bytes(b"{new-bad\n")
+        _good, _detail, total = self.load()
+        self.assertEqual(total, 2)
+        self.assertFalse(self.archive(1).exists(), "未达阈值不轮转")
+        docs = self.docs(self.sidecar)
+        self.assertEqual(len(docs), 2)
+        self.assertNotIn("rotation", docs[0]["schema"])
+
+    def test_archive_full_drop_marker_cumulative_total_not_regress(self):
+        # keep=2：当前(1条,达阈值) + .1(1条) + .2(marker累计10+2条)
+        # 总数=1+1+2+10=14；轮转淘汰 .2，.1->.2，当前->.1，
+        # 新 marker 累计=10+2=12（旧 marker 不算条目、累计经 max
+        # 并入），总数仍 14 不回退。
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(
+            self.marker(10) + self.qline(3, b"a2") + self.qline(4, b"a3"))
+        self.store.write_bytes(b"")
+        _good, detail, total = self.load()
+        self.assertEqual(detail, [], "无新坏行不假报隔离")
+        self.assertEqual(total, 14, "淘汰后总数不回退")
+        self.assertFalse(self.archive(3).exists(), "不留超 keep 归档")
+        current = self.docs(self.sidecar)
+        self.assertEqual(len(current), 1, "新当前只有 marker")
+        self.assertEqual(current[0]["dropped_cumulative"], 12)
+        self.assertEqual(
+            base64.b64decode(self.docs(self.archive(1))[0]["raw_b64"]),
+            b"cur")
+        self.assertEqual(
+            base64.b64decode(self.docs(self.archive(2))[0]["raw_b64"]),
+            b"a1")
+        # 再轮转一轮：marker 进 .1，多份 marker 取 max 不取 sum，
+        # 总数仍不回退不双计（淘汰 .2 的 a1 后累计 13，现存 cur 1）
+        with open(self.sidecar, "ab") as fh:
+            fh.write(self.qline(5, b"cur2", pad=400))
+        _good, _detail, total = self.load()
+        self.assertEqual(total, 15, "14+新追加1，marker 多份不双计")
+        current = self.docs(self.sidecar)
+        self.assertEqual(current[0]["dropped_cumulative"], 13)
+
+    def test_dedup_across_archives_after_rotation_rerun(self):
+        # 坏行已隔离且随轮转进归档：主文件同行号同内容再现
+        # （崩溃在重写主文件前重跑）不重复追加、总数不变。
+        bad = b"{dup-bad"
+        self.sidecar.write_bytes(self.qline(1, bad, pad=400))
+        self.store.write_bytes(bad + b"\n")
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 1))
+        self.assertTrue(self.archive(1).exists(), "已轮转进归档")
+        self.store.write_bytes(bad + b"\n")     # 崩溃窗口重演
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 1),
+                         "去重键跨归档：重跑不重复追加")
+        self.assertEqual(len(self.docs(self.sidecar)), 1,
+                         "新当前只有 marker，无重复条目")
+        self.assertEqual(self.store.read_bytes(), b"")
+
+    def test_rotation_rename_failure_main_untouched_no_loss(self):
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(self.qline(3, b"a2"))
+        self.store.write_bytes(b"{new-bad\n")
+        before = self.store.read_bytes()
+        real_rename = self.la.os.rename
+        calls = {"n": 0}
+
+        def flaky_rename(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:     # 淘汰改名已发生、shift 时失败
+                raise OSError("模拟 rename 失败")
+            return real_rename(src, dst)
+
+        self.la.os.rename = flaky_rename
+        try:
+            with self.assertRaises(self.la.Reject):
+                self.load()
+        finally:
+            self.la.os.rename = real_rename
+        self.assertEqual(self.store.read_bytes(), before,
+                         "轮转失败主文件逐字不动")
+        # 重跑：holding 未计条目照常计数，新行只追加一次，总数
+        # =旧3+新1，不丢不重复。
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 4))
+        self.assertEqual(self.store.read_bytes(), b"")
+
+    def test_marker_write_failure_main_untouched_no_loss(self):
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(self.qline(3, b"a2"))
+        self.store.write_bytes(b"{new-bad\n")
+        before = self.store.read_bytes()
+        real_replace = self.la.os.replace
+
+        def failing_replace(src, dst):
+            raise OSError("模拟 marker 落位失败")
+
+        self.la.os.replace = failing_replace
+        try:
+            with self.assertRaises(self.la.Reject):
+                self.load()
+        finally:
+            self.la.os.replace = real_replace
+        self.assertEqual(self.store.read_bytes(), before,
+                         "marker 写失败主文件逐字不动")
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 4),
+                         "重跑不丢条目不重复追加")
+        # 未计 holding 留待下轮轮转并入累计（总数已正确计数）；
+        # 填满当前再轮转一轮后 holding/tmp 清干净、总数不回退。
+        with open(self.sidecar, "ab") as fh:
+            fh.write(self.qline(9, b"fill", pad=400))
+        _good, _detail, total = self.load()
+        self.assertEqual(total, 5, "旧4+fill1，holding 并入不双计")
+        leftovers = [p.name for p in self.root.iterdir()
+                     if "dropping-" in p.name or "rotate-tmp-" in p.name]
+        self.assertEqual(leftovers, [], "轮转后 holding/tmp 清干净")
+
+    def test_rotate_without_new_bad_main_byte_identical(self):
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.store.write_bytes(b"")     # 无坏行（好行口径同理不动）
+        before = self.store.read_bytes()
+        _good, detail, total = self.load()
+        self.assertEqual((detail, total), ([], 1))
+        self.assertEqual(self.store.read_bytes(), before,
+                         "无新坏行轮转不改主文件")
+        self.assertTrue(self.archive(1).exists())
+        # 主文件不存在也轮转、不建主文件
+        self.store.unlink()
+        with open(self.sidecar, "ab") as fh:
+            fh.write(self.qline(2, b"cur2", pad=400))
+        _good, detail, total = self.load()
+        self.assertEqual((detail, total), ([], 2))
+        self.assertFalse(self.store.exists())
+
+    def test_single_line_over_threshold_no_loop(self):
+        big_bad = b"{" + b"x" * 1000   # 单行远超阈值 400
+        self.store.write_bytes(big_bad + b"\n")
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 1))
+        self.assertFalse(self.archive(1).exists(),
+                         "当前为空不轮转、照常写入")
+        self.assertGreater(self.sidecar.stat().st_size, 400)
+        _good, detail, total = self.load()   # 下轮轮转一次即返回
+        self.assertEqual((detail, total), ([], 1))
+        self.assertTrue(self.archive(1).exists())
+        self.assertLess(self.sidecar.stat().st_size, 400)
+
+    def test_strict_readonly_no_rotate_no_files(self):
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        before = self.sidecar.read_bytes()
+        extras = {}
+        for name in ("alarms.jsonl.quarantine.jsonl.1",
+                     "alarms.jsonl.quarantine.jsonl.dropping-tok",
+                     "alarms.jsonl.quarantine.jsonl.rotate-tmp-abc",
+                     "alarms.jsonl.quarantine.jsonl.rotate-intent"):
+            extras[name] = self.qline(2, b"keep-me")
+            (self.root / name).write_bytes(extras[name])
+        self.store.write_bytes(b"{bad\n")
+        with self.assertRaises(self.la.Reject):
+            self.la.load_records(self.store)
+        self.assertEqual(self.sidecar.read_bytes(), before,
+                         "严格只读版不轮转")
+        for name, data in extras.items():
+            self.assertEqual((self.root / name).read_bytes(), data,
+                             f"严格只读版不动 {name}")
+        outbox = self.root / "alarm-outbox.jsonl"
+        outbox.write_bytes(b"{bad\n")
+        with self.assertRaises(self.la.Reject):
+            self.la.load_outbox(outbox)
+        self.assertFalse(
+            (self.root / "alarm-outbox.jsonl.quarantine.jsonl").exists())
+
+    def test_crash_after_rotation_before_main_rewrite_dedup(self):
+        # 轮转已落 marker、holding 未删、主文件坏行还在（崩溃在
+        # 重写主文件前）：去重键在 counted holding 里，重跑不
+        # 重复追加，总数不变，holding 随后清理。
+        bad = b"{dropped-bad"
+        self.sidecar.write_bytes(
+            self.marker(1, tokens=["tok1"]))
+        (self.root / "alarms.jsonl.quarantine.jsonl.dropping-tok1"
+         ).write_bytes(self.qline(1, bad))
+        self.store.write_bytes(bad + b"\n")
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 1),
+                         "counted holding 去重键防重复追加")
+        self.assertEqual(len(self.docs(self.sidecar)), 1,
+                         "新当前只有 marker")
+        self.assertFalse(
+            (self.root / "alarms.jsonl.quarantine.jsonl.dropping-tok1"
+             ).exists(), "主文件重写后 holding 清理")
+        self.assertEqual(self.store.read_bytes(), b"")
+
+    def test_holding_counted_vs_uncounted_and_archive_bad_lines(self):
+        # 已被 marker 引用的 holding 条目已计入累计不双计；
+        # 未引用 holding（崩溃在 marker 落位前）照常计数；
+        # 归档内坏行计数不毒化。
+        self.sidecar.write_bytes(self.marker(5, tokens=["tok-counted"]))
+        (self.root / "alarms.jsonl.quarantine.jsonl.dropping-tok-counted"
+         ).write_bytes(self.qline(1, b"counted-a")
+                       + self.qline(2, b"counted-b"))
+        (self.root / "alarms.jsonl.quarantine.jsonl.dropping-tok-orphan"
+         ).write_bytes(self.qline(3, b"orphan"))
+        self.archive(1).write_bytes(b"garbage-not-json\n"
+                                    + self.qline(4, b"a1"))
+        self.store.write_bytes(b"")
+        _good, detail, total = self.load()
+        # 累计5 + 未引用holding1 + 归档2（坏行计1）= 8
+        self.assertEqual((detail, total), ([], 8))
+
+
+    def residue(self):
+        return sorted(q.name for q in self.root.iterdir()
+                      if "dropping-" in q.name
+                      or "rotate-tmp-" in q.name
+                      or "rotate-intent" in q.name)
+
+    def raw_of(self, path):
+        for doc in self.docs(path):
+            if "raw_b64" in doc:
+                return base64.b64decode(doc["raw_b64"])
+        return None
+
+    def archive_indices(self):
+        prefix = self.sidecar.name + "."
+        return sorted(int(q.name[len(prefix):])
+                      for q in self.root.iterdir()
+                      if q.name.startswith(prefix)
+                      and q.name[len(prefix):].isascii()
+                      and q.name[len(prefix):].isdigit())
+
+    def test_rotation_rename_failure_each_point_resume_keep5(self):
+        # 返工条件一验收：keep=5 满归档，6 个 rename 点（淘汰
+        # 改名/4 个 shift/current->.1）逐点失败且同点连败两次，
+        # 重试按 intent 续跑不多淘汰：归档恰 .1-.5 内容
+        # cur/a1/a2/a3/a4、cumulative=1、total=7、无残留；
+        # 其后连转 2 轮归档恒 5 份。
+        for fail_at in range(1, 7):
+            with self.subTest(fail_at=fail_at):
+                self.tearDown()
+                self.setUp()
+                self.la.QUARANTINE_KEEP_ARCHIVES = 5
+                self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+                for idx in range(1, 6):
+                    self.archive(idx).write_bytes(
+                        self.qline(idx + 1, f"a{idx}".encode()))
+                self.store.write_bytes(b"{new-bad\n")
+                before = self.store.read_bytes()
+                if fail_at == 1:
+                    def hit(dst):
+                        return ".dropping-" in str(dst)
+                else:
+                    suffix = f".{7 - fail_at}"
+                    def hit(dst, suffix=suffix):
+                        return str(dst).endswith(
+                            "quarantine.jsonl" + suffix)
+                real_rename = self.la.os.rename
+                failures = {"left": 2}     # 同点连败两次
+
+                def flaky_rename(src, dst):
+                    if failures["left"] and hit(dst):
+                        failures["left"] -= 1
+                        raise OSError("模拟 rename 失败")
+                    return real_rename(src, dst)
+
+                self.la.os.rename = flaky_rename
+                try:
+                    for _ in range(2):
+                        with self.assertRaises(self.la.Reject):
+                            self.load()
+                        self.assertEqual(
+                            self.store.read_bytes(), before,
+                            "失败时主文件逐字不动")
+                    _good, detail, total = self.load()
+                finally:
+                    self.la.os.rename = real_rename
+                self.assertEqual((len(detail), total), (1, 7))
+                self.assertEqual(self.archive_indices(), [1, 2, 3, 4, 5])
+                self.assertEqual(
+                    [self.raw_of(self.archive(i)) for i in range(1, 6)],
+                    [b"cur", b"a1", b"a2", b"a3", b"a4"],
+                    "不多淘汰一代、无空洞")
+                current = self.docs(self.sidecar)
+                self.assertEqual(current[0]["dropped_cumulative"], 1)
+                self.assertEqual(
+                    base64.b64decode(current[1]["raw_b64"]), b"{new-bad")
+                self.assertEqual(self.residue(), [], "无 holding/tmp/intent 残留")
+                for round_no, want_total in ((1, 8), (2, 9)):
+                    with open(self.sidecar, "ab") as fh:
+                        fh.write(self.qline(20 + round_no,
+                                            f"fill{round_no}".encode(),
+                                            pad=400))
+                    _good, _detail, total = self.load()
+                    self.assertEqual(total, want_total)
+                    self.assertEqual(self.archive_indices(),
+                                     [1, 2, 3, 4, 5],
+                                     "连转归档恒 5 份")
+                    self.assertEqual(self.residue(), [])
+
+    def test_marker_replace_failure_resumes_intent(self):
+        # marker 落位失败：intent 保留，重试续跑补 marker，
+        # holding 合并累计不双计（C2 总数口径不回归）。
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(self.qline(3, b"a2"))
+        self.store.write_bytes(b"{new-bad\n")
+        before = self.store.read_bytes()
+        real_replace = self.la.os.replace
+        failures = {"left": 1}
+
+        def flaky_replace(src, dst):
+            if failures["left"] and str(dst) == str(self.sidecar):
+                failures["left"] -= 1
+                raise OSError("模拟 marker 落位失败")
+            return real_replace(src, dst)
+
+        self.la.os.replace = flaky_replace
+        try:
+            with self.assertRaises(self.la.Reject):
+                self.load()
+        finally:
+            self.la.os.replace = real_replace
+        self.assertEqual(self.store.read_bytes(), before)
+        intent = self.root / "alarms.jsonl.quarantine.jsonl.rotate-intent"
+        self.assertTrue(intent.exists(), "失败后 intent 保留供续跑")
+        _good, detail, total = self.load()
+        self.assertEqual((len(detail), total), (1, 4))
+        self.assertEqual([self.raw_of(self.archive(i)) for i in (1, 2)],
+                         [b"cur", b"a1"])
+        self.assertEqual(self.docs(self.sidecar)[0]["dropped_cumulative"], 1)
+        self.assertEqual(self.residue(), [])
+        with open(self.sidecar, "ab") as fh:
+            fh.write(self.qline(9, b"fill", pad=400))
+        _good, _detail, total = self.load()
+        self.assertEqual(total, 5, "填满再轮转总数不回退不双计")
+        self.assertEqual(self.residue(), [])
+
+    def test_legacy_uncounted_holding_merges_next_rotation(self):
+        # 无 intent 的未计 holding（旧版崩溃残留，C2 口径）：
+        # 下轮轮转与淘汰归档一并并入累计，总数不变。
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(self.qline(3, b"a2"))
+        (self.root / "alarms.jsonl.quarantine.jsonl.dropping-orphan"
+         ).write_bytes(self.qline(4, b"orphan"))
+        self.store.write_bytes(b"")
+        _good, detail, total = self.load()
+        self.assertEqual((detail, total), ([], 4))
+        self.assertEqual(self.docs(self.sidecar)[0]["dropped_cumulative"], 2,
+                         "淘汰 .2 与未计 holding 各 1 条并入累计")
+        self.assertEqual([self.raw_of(self.archive(i)) for i in (1, 2)],
+                         [b"cur", b"a1"])
+        self.assertEqual(self.residue(), [])
+
+    def test_noncanonical_archive_suffix_ignored_deterministic(self):
+        # 返工条件三：.01/.0/unicode digit 与 .1 并存只计规范
+        # 文件，多次 load 结果确定一致，不静默吞规范归档。
+        self.sidecar.write_bytes(self.qline(1, b"cur"))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        (self.root / "alarms.jsonl.quarantine.jsonl.01").write_bytes(
+            self.qline(3, b"x1") + self.qline(4, b"x2"))
+        (self.root / "alarms.jsonl.quarantine.jsonl.0").write_bytes(
+            self.qline(5, b"x0"))
+        (self.root / "alarms.jsonl.quarantine.jsonl.\u00b2").write_bytes(
+            self.qline(6, b"x9"))
+        self.store.write_bytes(b"")
+        for _ in range(2):
+            _good, detail, total = self.load()
+            self.assertEqual((detail, total), ([], 2),
+                             "只计当前+.1 规范文件")
+
+    def test_over_keep_archive_still_dropped_on_rotation(self):
+        # 超 keep 序号（.6）轮转淘汰口径不回归。
+        self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+        self.archive(1).write_bytes(self.qline(2, b"a1"))
+        self.archive(2).write_bytes(self.qline(3, b"a2"))
+        self.archive(6).write_bytes(self.qline(4, b"a6"))
+        self.store.write_bytes(b"")
+        _good, _detail, total = self.load()
+        self.assertEqual(total, 4, "淘汰不回退总数")
+        self.assertEqual(self.docs(self.sidecar)[0]["dropped_cumulative"], 2)
+        self.assertEqual(self.archive_indices(), [1, 2])
+        self.assertEqual(self.residue(), [])
+
+    def write_intent(self, moves, tokens=(), keep=5, cumulative=1):
+        intent = self.root / "alarms.jsonl.quarantine.jsonl.rotate-intent"
+        intent.write_text(json.dumps({
+            "schema": "learning-alarm-quarantine-rotation-intent/v1",
+            "source_file": "alarms.jsonl", "rotation_token": "rottok",
+            "moves": moves, "dropped_cumulative": cumulative,
+            "dropped_tokens": list(tokens), "rotated_at": T0,
+            "keep_archives": keep, "rotate_bytes": 400},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+        return intent
+
+    def test_semantically_impossible_intent_rejected_no_loss(self):
+        # 复核 conditional 三例：形状合法但语义不可能的 intent
+        # 不得静默覆盖当前 sidecar 丢 cur 条目——空 moves、缺
+        # current move、完整计划+假 holding 预置（目标槽位全
+        # 被占、续跑点误判全部完成，落 marker 前断言当前仍在
+        # 兜底）均 Reject，主文件与当前 sidecar 逐字不动、
+        # intent 保留。
+        complete = [[".5", ".dropping-tokx"], [".4", ".5"],
+                    [".3", ".4"], [".2", ".3"], [".1", ".2"],
+                    ["", ".1"]]
+        cases = [("empty-moves", [], [], False),
+                 ("missing-current", [[".5", ".dropping-tokx"]],
+                  ["tokx"], False),
+                 ("fake-holding", complete, ["tokx"], True)]
+        for name, moves, tokens, fake_holding in cases:
+            with self.subTest(case=name):
+                self.tearDown()
+                self.setUp()
+                self.la.QUARANTINE_KEEP_ARCHIVES = 5
+                self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+                for idx in range(1, 6):
+                    self.archive(idx).write_bytes(
+                        self.qline(idx + 1, f"a{idx}".encode()))
+                self.store.write_bytes(b"{new-bad\n")
+                holding = (self.root
+                           / "alarms.jsonl.quarantine.jsonl.dropping-tokx")
+                if fake_holding:
+                    holding.write_bytes(self.qline(99, b"fake"))
+                intent = self.write_intent(moves, tokens)
+                before_main = self.store.read_bytes()
+                before_current = self.sidecar.read_bytes()
+                before_intent = intent.read_bytes()
+                before_holding = holding.read_bytes() \
+                    if holding.exists() else None
+                with self.assertRaises(self.la.Reject):
+                    self.load()
+                self.assertEqual(self.store.read_bytes(), before_main,
+                                 "Reject 主文件逐字不动")
+                self.assertEqual(self.sidecar.read_bytes(), before_current,
+                                 "当前 sidecar 逐字不动、cur 条目不丢")
+                self.assertTrue(intent.exists(), "intent 保留等人工处置")
+                self.assertEqual(intent.read_bytes(), before_intent)
+                if before_holding is not None:
+                    self.assertEqual(holding.read_bytes(), before_holding)
+
+    def test_implausible_intent_variants_rejected(self):
+        # 计划合理性其余规则：current 目标与 keep 不一致、
+        # keep=0 有 shift、归档目标非 .N+1、holding 作源、
+        # holding 目标 token 不在 dropped_tokens，均 Reject
+        # 且主文件/当前 sidecar 不动。
+        cases = [
+            ("current-dst-not-1", [["", ".2"]], [], 5),
+            ("keep0-current-to-archive", [["", ".1"]], [], 0),
+            ("keep0-shift", [[".1", ".2"], ["", ".dropping-tokx"]],
+             ["tokx"], 0),
+            ("archive-dst-not-next", [[".2", ".4"], ["", ".1"]], [], 5),
+            ("holding-as-source",
+             [[".dropping-tokx", ".1"], ["", ".dropping-toky"]],
+             ["toky"], 5),
+            ("holding-token-not-dropped",
+             [[".5", ".dropping-tokx"], ["", ".1"]], [], 5),
+        ]
+        for name, moves, tokens, keep in cases:
+            with self.subTest(case=name):
+                self.tearDown()
+                self.setUp()
+                self.sidecar.write_bytes(self.qline(1, b"cur", pad=400))
+                self.store.write_bytes(b"{new-bad\n")
+                intent = self.write_intent(moves, tokens, keep=keep)
+                before_main = self.store.read_bytes()
+                before_current = self.sidecar.read_bytes()
+                with self.assertRaises(self.la.Reject):
+                    self.load()
+                self.assertEqual(self.store.read_bytes(), before_main)
+                self.assertEqual(self.sidecar.read_bytes(), before_current)
+                self.assertTrue(intent.exists(), "intent 保留")
+
+    def test_summary_markdown_quarantine_wording(self):
+        # 返工条件二：文案提归档+淘汰累计，不无条件称原文
+        # 完整保留。
+        md = self.la.summary_markdown(
+            [], self.la.parse_time(T0), self.root / "alarm-outbox.jsonl",
+            quarantine_total=3)
+        self.assertIn("归档", md)
+        self.assertIn("已淘汰累计", md)
+        self.assertIn("淘汰条目仅计入", md)
+        self.assertNotIn("原文 raw_b64 完整保留", md)
 
 
 if __name__ == "__main__":

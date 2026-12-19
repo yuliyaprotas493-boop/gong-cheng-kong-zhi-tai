@@ -40,6 +40,41 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
+# 日志自身失败只计数不连坐主流程。计数读取面: stderr 降级行 +
+# run_all()/main() report (acp-live.json) 顶层 degradedCounts (外审修复6 状态面接线);
+# 键 site:ExcType 无路径/原文/pid; 进程内计数, 重启清零不假装持久。
+_DEGRADED_COUNTS = {}
+def _degraded(site, exc):
+    key = site + ":" + type(exc).__name__
+    n = _DEGRADED_COUNTS.get(key, 0) + 1
+    _DEGRADED_COUNTS[key] = n
+    if n == 1 or n % 100 == 0:
+        try:
+            print(json.dumps({"degraded": True, "module": __name__,
+                              "site": site, "error": type(exc).__name__,
+                              "message": _degraded_msg(exc), "count": n,
+                              "at": int(time.time())}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            _DEGRADED_COUNTS[key + ":logfail"] = \
+                _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
+
+def _degraded_msg(exc):
+    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
+    import re as _re
+    msg = str(exc)[:400].replace(str(Path.home()), "~")
+    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
+    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
+    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
+                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
+                  r"\1\2***", msg)
+    return msg[:200]
+def degraded_counts():
+    return dict(_DEGRADED_COUNTS)
+
+
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 PROMPT_TEXT = "只回复 ok 两个字母, 不要调用任何工具。"
@@ -70,8 +105,8 @@ def _gemini_env():
         key = json.loads(cfg.read_text()).get("apiKey")
         if key:
             env["GEMINI_API_KEY"] = key  # 只进子进程环境, 永不打印/落盘
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("acp_client._gemini_env:73", _degraded_exc)
     return env
 
 
@@ -207,8 +242,8 @@ class AcpClient:
             self._reader_done.set()
             try:
                 self.q.put_nowait(None)  # EOF 哨兵; 不得阻塞 reader
-            except queue.Full:
-                pass
+            except queue.Full as _degraded_exc:
+                _degraded("acp_client._reader:210", _degraded_exc)
 
     def _err_reader(self):
         try:
@@ -218,8 +253,8 @@ class AcpClient:
                     break
                 self.stderr_tail = (self.stderr_tail +
                                     [ln[:MAX_ACP_STDERR_LINE_CHARS].rstrip()])[-8:]
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("acp_client._err_reader:221", _degraded_exc)
 
     def send(self, obj):
         self.p.stdin.write(json.dumps(obj) + "\n")
@@ -260,13 +295,13 @@ class AcpClient:
                 try:
                     self.send({"jsonrpc": "2.0", "method": "session/cancel",
                                "params": {"sessionId": session_id}})
-                except Exception:
-                    pass
+                except Exception as _degraded_exc:
+                    _degraded("acp_client._stream_limit_failure:263", _degraded_exc)
         try:
             if self.p.poll() is None:
                 self.p.terminate()
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("acp_client._stream_limit_failure:268", _degraded_exc)
         return {"error": {"code": -32002, "message": reason}}
 
     def call(self, method, params, timeout):
@@ -310,8 +345,9 @@ class AcpClient:
                 return None
             try:
                 m = json.loads(ln)
-            except Exception:
-                continue  # 非 JSON 行 (banner 等) 跳过
+            except Exception as _degraded_exc:
+                _degraded("acp_client.call:313", _degraded_exc)
+                continue
             if not isinstance(m, dict):
                 continue
             if m.get("id") == rid and ("result" in m or "error" in m):
@@ -343,8 +379,8 @@ class AcpClient:
                         try:
                             self.send({"jsonrpc": "2.0", "method": "session/cancel",
                                        "params": {"sessionId": self.bound_session_id}})
-                        except Exception:
-                            pass
+                        except Exception as _degraded_exc:
+                            _degraded("acp_client.call:346", _degraded_exc)
                         return {"error": {"code": -32000, "message": "bound model or effort violated"}}
                 if kind == "agent_message_chunk":
                     content = upd.get("content") or {}
@@ -379,27 +415,27 @@ class AcpClient:
             result if error is None else error
         try:
             self.send(msg)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("acp_client._reply:382", _degraded_exc)
 
     def close(self):
         try:
             self.p.stdin.close()
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("acp_client.close:388", _degraded_exc)
         try:
             self.p.wait(timeout=5)
         except Exception:
             self.p.kill()
             try:
                 self.p.wait(timeout=5)
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("acp_client.close:396", _degraded_exc)
         for f in (self.p.stdout, self.p.stderr):
             try:
                 f.close()
-            except Exception:
-                pass
+            except Exception as _degraded_exc:
+                _degraded("acp_client.close:401", _degraded_exc)
 
 
 def _err_of(resp):
@@ -562,6 +598,7 @@ def run_all(only=None, do_prompt=True, timeout=120):
                     "failedProviders": [r["provider"] for r in results
                                         if not r["ok"]]},
         "providers": results,
+        "degradedCounts": degraded_counts(),
     }
 
 
@@ -591,8 +628,9 @@ def main():
                 "okProviders": [r["provider"] for r in merged if r["ok"]],
                 "failedProviders": [r["provider"] for r in merged
                                     if not r["ok"]]}
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("acp_client.main:594", _degraded_exc)
+    report["degradedCounts"] = degraded_counts()
     Path(a.out).write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if report["summary"]["ok"] else 1

@@ -433,8 +433,9 @@ fn select_binding(
     allow_paid: &V,
 ) -> Result<J, Exc> {
     validate_bindings(bindings)?;
+    // 外审修复5: validate_bindings 已保证 list; 万一到达按其同一 ValueError fail-closed
     let V::Arr(binding_items) = bindings else {
-        unreachable!("validate_bindings 已保证 list")
+        return Err(value_err("bindings must be a list"));
     };
     for (index, binding) in binding_items.iter().enumerate() {
         // matches = [m for m in inventory if all(m.get(k) == binding[k])]

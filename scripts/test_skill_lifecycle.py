@@ -756,9 +756,14 @@ class CliFlow(unittest.TestCase):
         # 条件2：生产口径（store 在 ROOT 内）拒临时目录/敏感隐藏目录
         # 证据；隔离口径许临时证据但敏感目录任何口径均拒；符号链接
         # store 指向 ROOT 内仍生产口径，参数绕不过
+        # 干净克隆无 backend/data/learning（运行态目录不入仓）：
+        # 先建父目录再 mkdtemp；finally 只删本测试临时子目录，
+        # 不删既有生产目录内容。
+        learning_dir = sl.ROOT / "backend" / "data" / "learning"
+        learning_dir.mkdir(parents=True, exist_ok=True)
         prod_dir = Path(tempfile.mkdtemp(
             prefix="learn22-rework-test-",
-            dir=str(sl.ROOT / "backend" / "data" / "learning")))
+            dir=str(learning_dir)))
         try:
             prod_store = prod_dir / "skills.jsonl"
             self.assertTrue(sl.is_production_store(prod_store))

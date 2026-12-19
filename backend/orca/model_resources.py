@@ -7,6 +7,33 @@ No SDK fork, no new model gateway. Local operator config is the authority for
 funding and capability allowlists; ACP metadata is NOT a quota/billing proof.
 This entry point is for bounded text calls, not a substitute for engineering
 agents' tool/approval runtime. A sent prompt is never replayed automatically.
+
+选择判定单源为 Rust ``console-core model-resources-check --stdin``
+(backend/core-rust/src/model_resources.rs, 加速Rust17-A):
+goal_funding_allowed/goal_bindings (席位/通道/额度选择) 与
+option_values/find_option/confirm (ACP option 选择) 判定都在
+Rust。Python 薄壳只提取事实并保 oracle 访问/短路顺序:
+source/binding/option 的 .get 与下标访问、KeyError/
+AttributeError/TypeError 原样传播在提取阶段发生; funding 只
+送类别、allow 只送 is-True 布尔、quotaProvider 只送真值布尔
+(短路未访问送 null), option value/id/currentValue 正文不入
+stdin (value 只送 sha256+string 布尔, category/current 相等
+只送布尔), env 仅 PATH。原判定留 *_python 作 oracle/回滚
+(显式 MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级非等价明
+标, 只许限时应急, 恢复后立即切回, 先 cargo build
+--release)。fail-closed: 二进制缺失/超时/畸形/假 verdict 护
+栏拒绝时 funding/confirm 返回 False、bindings/option_values
+返回 []、find_option 返回 None 并记 LAST_RUST_ERROR, 不选未
+授权路由不造绿。假 verdict 护栏: verdict 须与全部单事实类
+别一致 (guard 只拒不放行, 放行仍须 Rust verdict); 语义级假
+verdict 属二进制信任边界, 不宣称全拦。未迁明标: source_index
+注册表校验、quota_delay、effort 档位选择 (bind/transport 耦
+合 session/IO)、string/identifier 等事实谓词、全部 IO/锁/
+模型回调留 Python。编码残余同既有判定核: 子类与基类不可区
+分、dict 子类 .get 副作用只提取一次 (oracle funding 读两
+次)、confirm 非 str 或 str 子类自定义相等; 孤立代理 value
+以 surrogatepass 哈希区分不入正文。
+全量矩阵 scripts/matrix-model-resources.py (CI 跑 --quick)。
 """
 from __future__ import annotations
 
@@ -21,6 +48,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -85,8 +113,17 @@ def source_index(raw):
             if not ordered_strings(m["effortOrder"]) or not ordered_strings(m["capabilities"]) or "text" not in m["capabilities"]:
                 raise ValueError("model requires explicit native effort order and text capability")
             prefix = ADAPTER_MODEL_PREFIX.get(s["adapter"])
-            if prefix and not m["id"].startswith(prefix):
-                raise ValueError("model family not authorized for adapter")
+            if prefix:
+                # startswith alone admits the bare prefix ("gemini-",
+                # "minimax/MiniMax-") and whitespace-padded ids
+                # ("minimax/MiniMax-M1 ", "gemini- "), which name no real
+                # model and would corrupt family/quota accounting. Require
+                # a non-empty suffix and no whitespace/control/format
+                # characters anywhere in the id (isprintable excludes
+                # zero-width and direction controls that isspace misses).
+                suffix = m["id"][len(prefix):] if m["id"].startswith(prefix) else ""
+                if not suffix or any(c.isspace() or not c.isprintable() for c in m["id"]):
+                    raise ValueError("model family not authorized for adapter")
             identity = (s["adapter"], m["id"])
             if identity in adapter_models:
                 raise ValueError("adapter/model aliases cannot identify distinct real credentials")
@@ -128,7 +165,7 @@ def quota_delay(error):
     return max(1, min(86400, float(value))) if type(value) in (int, float) and 0 < value < float("inf") else 300
 
 
-def option_values(option):
+def _option_values_python(option):
     if not isinstance(option, dict) or option.get("type", "select") != "select":
         return []
     options = option.get("options")
@@ -145,7 +182,7 @@ def option_values(option):
     return vals if len(vals) == len(set(vals)) else []
 
 
-def find_option(options, category, ids):
+def _find_option_python(options, category, ids):
     if not isinstance(options, list):
         return None
     candidates = [o for o in options if isinstance(o, dict) and string(o.get("id"))
@@ -161,9 +198,242 @@ def effort_option(options):
     return find_option(options, "thought_level", EFFORT_IDS)
 
 
-def confirm(options, get_option, value):
+def _confirm_python(options, get_option, value):
     option = get_option(options)
-    return bool(option and option.get("currentValue") == value and value in option_values(option))
+    return bool(option and option.get("currentValue") == value and value in _option_values_python(option))
+
+
+# ---- Rust 单判定薄壳（加速Rust17-A，工部施工） ----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 2
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("MODEL_RESOURCES_RUST_CHECK", "").strip() == "0"
+
+
+def _judge(case, guard):
+    """单 case spawn Rust 判定；故障/假 verdict 抛
+    _RustUnavailable（调用方按件收敛 fail-closed）。"""
+    binp = org._console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "model-resources-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable(
+            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _RustUnavailable(
+            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
+            f"{str(doc)[:200]}")
+    verdict = doc["results"][0]["value"]
+    guard(verdict)
+    return verdict
+
+
+def _funding_fact(source, allow_subscription):
+    """按 oracle 短路顺序提取 funding 事实：free 立即真不访问
+    quotaProvider；allow 非 True 或 funding 非 subscription
+    亦不访问（送 null）。source.get 异常原样传播。"""
+    funding = source.get("funding")
+    allow = allow_subscription is True
+    # oracle 短路: allow 非 True 时根本不比 subscription
+    # (funding 自定义 __eq__ 比 subscription 抛错时 allow=False
+    # 须返 False 不抛, allow=True 与 oracle 同抛)。
+    kind = ("free" if funding == "free"
+            else "subscription" if allow and funding == "subscription"
+            else "other")
+    quota = (bool(source.get("quotaProvider"))
+             if kind == "subscription" else None)
+    return {"fundingKind": kind, "allowIsTrue": allow, "quotaTruthy": quota}
+
+
+def _funding_expected(fact):
+    return (fact["fundingKind"] == "free"
+            or (fact["fundingKind"] == "subscription"
+                and fact["allowIsTrue"] and fact["quotaTruthy"] is True))
+
+
+def _hash(value):
+    return hashlib.sha256(
+        value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _option_values_facts(option):
+    """按 oracle 顺序提取 option_values 事实 + 原值表：首个
+    非法 item 后停止提取（oracle 短路返 []）。value 正文不入
+    事实，只送 string 布尔与 sha256。"""
+    if not isinstance(option, dict):
+        return {"shape": "not_dict", "items": []}, []
+    if option.get("type", "select") != "select":
+        return {"shape": "type_not_select", "items": []}, []
+    options = option.get("options")
+    if not isinstance(options, list):
+        return {"shape": "options_not_list", "items": []}, []
+    items, vals = [], []
+    for entry in options:
+        group = entry.get("options") if isinstance(entry, dict) else None
+        for item in group if isinstance(group, list) else [entry]:
+            v = item.get("value") if isinstance(item, dict) else item
+            if not string(v):
+                items.append({"string": False, "hash": None})
+                return {"shape": "ok", "items": items}, vals
+            items.append({"string": True, "hash": _hash(v)})
+            vals.append(v)
+    return {"shape": "ok", "items": items}, vals
+
+
+def _option_values_expected(fact):
+    if fact["shape"] != "ok":
+        return False
+    hashes = []
+    for item in fact["items"]:
+        if not item["string"] or item["hash"] in hashes:
+            return False
+        hashes.append(item["hash"])
+    return True
+
+
+def option_values(option):
+    """Rust 单判定；判定故障 fail-closed 返回 []。回滚
+    MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _option_values_python(option)
+    fact, vals = _option_values_facts(option)
+    expected = "values" if _option_values_expected(fact) else "empty"
+
+    def guard(verdict):
+        if verdict != expected:
+            raise _RustUnavailable(
+                "malformed_result: option_values verdict contradicts facts")
+
+    try:
+        verdict = _judge({"kind": "option_values", **fact}, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return []
+    LAST_RUST_ERROR = None
+    return vals if verdict == "values" else []
+
+
+def find_option(options, category, ids):
+    """Rust 单判定；判定故障 fail-closed 返回 None。回滚
+    MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _find_option_python(options, category, ids)
+    if not isinstance(options, list):
+        fact = {"kind": "find_option", "isList": False, "items": []}
+        expected = "none"
+    else:
+        items = []
+        for o in options:
+            is_dict = isinstance(o, dict)
+            id_string = bool(is_dict and string(o.get("id")))
+            # oracle 短路：id 非 string 不查 category；category
+            # 匹配不查 ids 成员（ids 异常只在确需查时传播）。
+            category_match = (bool(o.get("category") == category)
+                              if id_string else None)
+            id_in_ids = (bool(o["id"] in ids)
+                         if id_string and not category_match else None)
+            items.append({"isDict": is_dict, "idString": id_string,
+                          "categoryMatch": category_match,
+                          "idInIds": id_in_ids})
+        fact = {"kind": "find_option", "isList": True, "items": items}
+        candidates = [i for i, it in enumerate(items)
+                      if it["isDict"] and it["idString"]
+                      and (it["categoryMatch"] or it["idInIds"])]
+        expected = (f"index:{candidates[0]}"
+                    if len(candidates) == 1 else "none")
+
+    def guard(verdict):
+        if verdict != expected:
+            raise _RustUnavailable(
+                "malformed_result: find_option verdict contradicts facts")
+
+    try:
+        verdict = _judge(fact, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return None
+    LAST_RUST_ERROR = None
+    return options[int(verdict.split(":", 1)[1])] \
+        if verdict.startswith("index:") else None
+
+
+def confirm(options, get_option, value):
+    """Rust 单判定；get_option/currentValue 访问留薄壳保 oracle
+    短路与异常顺序，判定故障 fail-closed 返回 False。回滚
+    MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _confirm_python(options, get_option, value)
+    option = get_option(options)
+    nested_error = LAST_RUST_ERROR
+    if not option:
+        fact = {"kind": "confirm", "optionTruthy": False,
+                "currentEquals": None, "valueHash": None, "values": None}
+        expected = "false"
+    else:
+        current_equals = bool(option.get("currentValue") == value)
+        if not current_equals:
+            fact = {"kind": "confirm", "optionTruthy": True,
+                    "currentEquals": False, "valueHash": None,
+                    "values": None}
+            expected = "false"
+        else:
+            values_fact, vals = _option_values_facts(option)
+            fact = {"kind": "confirm", "optionTruthy": True,
+                    "currentEquals": True,
+                    "valueHash": _hash(value) if isinstance(value, str)
+                    else None,
+                    "values": values_fact}
+            expected = ("true" if _option_values_expected(values_fact)
+                        and value in vals else "false")
+
+    def guard(verdict):
+        if verdict != expected:
+            raise _RustUnavailable(
+                "malformed_result: confirm verdict contradicts facts")
+
+    try:
+        verdict = _judge(fact, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False
+    # get_option 内层判定故障（如 find_option fail-closed 返
+    # None）不被本层成功清掉，保留故障明标。
+    LAST_RUST_ERROR = nested_error
+    return verdict == "true"
 
 
 class BoundSession:
@@ -370,7 +640,7 @@ def agent_capacity(root, agent, limit):
         yield allowed
 
 
-def goal_funding_allowed(source, allow_subscription):
+def _goal_funding_allowed_python(source, allow_subscription):
     """A new autonomous goal may only use an existing mapped subscription.
     Legacy direct calls retain their separate explicit funding policy.
     """
@@ -379,8 +649,66 @@ def goal_funding_allowed(source, allow_subscription):
              and bool(source.get("quotaProvider"))))
 
 
+def _goal_bindings_python(bindings, index, allow_subscription):
+    return [b for b in bindings if _goal_funding_allowed_python(index.get(b["sourceId"], {}), allow_subscription)]
+
+
+def goal_funding_allowed(source, allow_subscription):
+    """A new autonomous goal may only use an existing mapped subscription.
+    Legacy direct calls retain their separate explicit funding policy.
+
+    Rust 单判定；判定故障 fail-closed 返回 False（不选未授权
+    路由）。回滚 MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级
+    非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _goal_funding_allowed_python(source, allow_subscription)
+    fact = _funding_fact(source, allow_subscription)
+    expected = "true" if _funding_expected(fact) else "false"
+
+    def guard(verdict):
+        if verdict != expected:
+            raise _RustUnavailable(
+                "malformed_result: funding verdict contradicts facts")
+
+    try:
+        verdict = _judge({"kind": "funding", **fact}, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False
+    LAST_RUST_ERROR = None
+    return verdict == "true"
+
+
 def goal_bindings(bindings, index, allow_subscription):
-    return [b for b in bindings if goal_funding_allowed(index.get(b["sourceId"], {}), allow_subscription)]
+    """Rust 单判定（一次 spawn 判全表）；binding/source 访问
+    顺序与 oracle 逐项一致，KeyError/AttributeError 原样传
+    播；判定故障 fail-closed 返回 []。回滚
+    MODEL_RESOURCES_RUST_CHECK=0 纯 Python 降级非等价。"""
+    global LAST_RUST_ERROR
+    if _rust_disabled():
+        return _goal_bindings_python(bindings, index, allow_subscription)
+    rows, facts = [], []
+    for b in bindings:
+        source = index.get(b["sourceId"], {})
+        facts.append(_funding_fact(source, allow_subscription))
+        rows.append(b)
+    expected = "indices:" + ",".join(
+        str(i) for i, f in enumerate(facts) if _funding_expected(f))
+
+    def guard(verdict):
+        if verdict != expected:
+            raise _RustUnavailable(
+                "malformed_result: bindings verdict contradicts facts")
+
+    try:
+        verdict = _judge({"kind": "bindings", "items": facts}, guard)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return []
+    LAST_RUST_ERROR = None
+    picked = verdict.split(":", 1)[1]
+    return [rows[int(i)] for i in picked.split(",")] if picked else []
 
 
 def goal_quota_wait(root, index, bindings, allow_subscription):

@@ -30,9 +30,12 @@ Last-Event-ID 续传，零前端依赖。
   字段白名单写死、无路径参数；seq/hash 由快车道 11 字段真文件派生。
 安全处置（刑部审 E2 条件 2）：普通 action 能摸回环后源 IP 校验失效——
   POST /publish 无真实调用方，已删除；/snapshot 无生产调用方，已删除；
-  /sse 别名已删除；/events 只剩 watchdog 探活在用，加宿主私有令牌头
-  X-Console-Token（令牌只存宿主私有文件 0600，空间永不持有）；
-  /healthz 只回状态无数据，保留给 watchdog/doctor。只绑 127.0.0.1，
+  /sse 别名已删除；/events、/meta、/fast、/slow 一律加宿主私有令牌头
+  X-Console-Token（令牌只存宿主私有文件 0600）+ Host 白名单校验
+  （只认 127.0.0.1/localhost，带端口须等于本服务端口，防 DNS rebinding；
+  外审修复2，2026-12-19）。直拉调用方（空间 action/doctor）须读令牌文件
+  带头，未带头回 403、页面降级存量明标，不留无令牌临时通道；
+  /healthz 只回状态无数据，保留给 watchdog/doctor，仍校验 Host。只绑 127.0.0.1，
   --host 传 ::1/localhost/0.0.0.0 一律拒绝（刑部条件 6 收紧）。
   载荷上限 stat 预检：/fast、/slow 先按文件大小合计判超限 413，
   /meta 单字段超限不读内容、明标 torn+oversize，不全读后才判。
@@ -56,11 +59,13 @@ Last-Event-ID 续传，零前端依赖。
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from collections import deque
@@ -157,22 +162,193 @@ def default_token_file(base: str) -> str:
     return os.path.join(base, ".sse-host-token")
 
 
+def _open_token_parent_dir(dir_part: str) -> int:
+    """逐级 dir_fd 打开 token 父目录，返回钉住的目录 fd。
+
+    取舍（Gemini 止血采纳续）：父目录本身是 symlink 一律拒绝；祖先
+    组件是 symlink 默认拒绝，只放行系统级链接——链接与所在目录均
+    root 所有、所在目录 group/other 不可写，且非 root 进程时才以
+    属主为据（root 进程下任何人造的链接都属 root，属主证明不了
+    来源，只放行根目录下的系统链接如 macOS /tmp、/var）。放行时
+    先 realpath 解析该前缀再从根逐级 O_NOFOLLOW 重走，解析后被
+    换成链接会在重走时被拒。合法部署若把 workspace/data 做成
+    用户 symlink，须改指真实路径（CONSOLE_HOST_TOKEN_FILE 指真实
+    目录下的文件），否则 fail-closed 拒绝启动，不跟随到目录外写。
+    ".." 不做词法消除，靠 dir_fd 相对打开由内核从钉住的目录上行，
+    链接组件在到达 ".." 前已被逐级校验。
+    """
+    if not os.path.isabs(dir_part):
+        dir_part = os.path.join(os.getcwd(), dir_part)
+    components = [c for c in dir_part.split(os.sep) if c not in ("", ".")]
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    root_st = os.stat(os.sep)
+    restarts = 0
+    while True:
+        fd = os.open(os.sep, flags)
+        restart = False
+        try:
+            for i, comp in enumerate(components):
+                st = os.stat(comp, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode):
+                    if i == len(components) - 1:
+                        raise OSError(
+                            errno.ELOOP,
+                            f"refusing symlink token parent directory: "
+                            f"{dir_part}")
+                    parent_st = os.fstat(fd)
+                    at_root = (parent_st.st_dev, parent_st.st_ino) == (
+                        root_st.st_dev, root_st.st_ino)
+                    system_link = (
+                        st.st_uid == 0 and parent_st.st_uid == 0
+                        and not parent_st.st_mode & 0o022
+                        and (os.geteuid() != 0 or at_root))
+                    if not system_link or restarts >= 8:
+                        raise OSError(
+                            errno.ELOOP,
+                            f"refusing symlink in token parent path: "
+                            f"{comp} in {dir_part}")
+                    restarts += 1
+                    prefix = os.sep + os.sep.join(components[:i + 1])
+                    resolved = os.path.realpath(prefix)
+                    components = (
+                        [c for c in resolved.split(os.sep)
+                         if c not in ("", ".")]
+                        + components[i + 1:])
+                    restart = True
+                    break
+                next_fd = os.open(comp, flags, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+        except BaseException:
+            os.close(fd)
+            raise
+        if not restart:
+            return fd
+        os.close(fd)
+
+
 def load_or_create_token(path: str) -> str:
+    # token 路径是符号链接一律拒读拒写（短/悬空/有效 token 链接都拒，
+    # 不跟随读植入值、不截断链接目标）；父目录逐级 dir_fd 校验见
+    # _open_token_parent_dir。读侧 O_PATH/O_NONBLOCK+fstat 拒 FIFO 等
+    # 非普通文件与硬链接（不阻塞、不跟随）；写侧同目录临时文件
+    # O_EXCL+O_NOFOLLOW 写后 os.replace 原子替换，永不截断既有
+    # inode，硬链接另一名字不受影响。Gemini 止血 hunk1+刑部必改+续。
+    if os.path.islink(path):
+        raise OSError(f"refusing symlink token path: {path}")
+    dir_part, base = os.path.split(path)
+    if base in ("", ".", ".."):
+        raise OSError(f"refusing invalid token path: {path}")
+    dir_fd = _open_token_parent_dir(dir_part or ".")
     try:
-        with open(path, encoding="utf-8") as f:
-            tok = f.read().strip()
+        try:
+            # O_PATH 先探类型不触发 FIFO/设备打开副作用；无 O_PATH
+            # 平台退化为 O_NONBLOCK 打开后 fstat，FIFO 亦不阻塞。
+            probe_st = None
+            o_path = getattr(os, "O_PATH", 0)
+            if o_path:
+                pfd = os.open(
+                    base,
+                    o_path | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=dir_fd)
+                try:
+                    probe_st = os.fstat(pfd)
+                finally:
+                    os.close(pfd)
+                if (not stat.S_ISREG(probe_st.st_mode)
+                        or probe_st.st_nlink != 1):
+                    raise OSError(
+                        f"refusing non-regular or hardlinked token "
+                        f"path: {path}")
+            fd = os.open(
+                base,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+                dir_fd=dir_fd)
+            try:
+                st = os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                        or (probe_st is not None
+                            and (st.st_dev, st.st_ino)
+                            != (probe_st.st_dev, probe_st.st_ino))):
+                    raise OSError(
+                        f"refusing non-regular or hardlinked token "
+                        f"path: {path}")
+                with os.fdopen(fd, encoding="utf-8") as f:
+                    fd = None
+                    tok = f.read().strip()
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        except FileNotFoundError:
+            tok = ""
+        except OSError as exc:
+            if exc.errno == errno.ELOOP or os.path.islink(path):
+                raise OSError(
+                    f"refusing symlink token path: {path}") from None
+            raise
         if len(tok) >= 32:
             return tok
-    except OSError:
-        pass
-    tok = secrets.token_hex(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, (tok + "\n").encode())
+        if os.path.islink(path):
+            raise OSError(f"refusing symlink token path: {path}")
+        tok = secrets.token_hex(32)
+        tmp = None
+        fd = None
+        try:
+            for _ in range(16):
+                tmp = f".{base}.tmp-{secrets.token_hex(8)}"
+                try:
+                    fd = os.open(
+                        tmp,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0),
+                        0o600, dir_fd=dir_fd)
+                    break
+                except FileExistsError:
+                    tmp = None
+            if fd is None:
+                raise OSError(f"cannot create token temp file in: {path}")
+            # fchmod 绑已打开的 fd，防 chmod(path) 时路径已被换掉的 TOCTOU。
+            os.fchmod(fd, 0o600)
+            data = (tok + "\n").encode()
+            while data:
+                data = data[os.write(fd, data):]
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            # 替换前复查目标：竞态中被换成链接/FIFO/硬链接则拒绝；
+            # 复查与 replace 之间再被换，replace 也只换目录项本身，
+            # 不跟随链接、不截断共享 inode。
+            try:
+                st = os.stat(base, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            if st is not None and (not stat.S_ISREG(st.st_mode)
+                                   or st.st_nlink != 1):
+                raise OSError(
+                    f"refusing non-regular or hardlinked token "
+                    f"path: {path}")
+            os.replace(tmp, base, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            tmp = None
+            try:
+                os.fsync(dir_fd)
+            except OSError:
+                pass  # 目录 fsync 只为耐久性，失败不否定已落盘 token
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if tmp is not None:
+                try:
+                    os.unlink(tmp, dir_fd=dir_fd)
+                except OSError:
+                    pass
+        return tok
     finally:
-        os.close(fd)
-    os.chmod(path, 0o600)
-    return tok
+        os.close(dir_fd)
 
 
 class HostFiles:
@@ -557,13 +733,30 @@ class _Handler(BaseHTTPRequestHandler):
         if not tok:
             return False
         given = self.headers.get("X-Console-Token") or ""
-        return secrets.compare_digest(given, tok)
+        # bytes 比较：非 ASCII 令牌不抛 TypeError 断连，一律 403。
+        return secrets.compare_digest(given.encode("utf-8", "surrogatepass"),
+                                      tok.encode("utf-8"))
+
+    def _host_ok(self) -> bool:
+        # 防 DNS rebinding：只认回环 Host，带端口须等于本服务端口；
+        # 缺失/伪造/X-Forwarded-Host 一律不认。
+        host = (self.headers.get("Host") or "").strip().lower()
+        m = re.fullmatch(r"(127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?", host)
+        if not m:
+            return False
+        return m.group(2) is None or int(m.group(2)) == self.app.port
+
+    def _data_auth_ok(self) -> bool:
+        return self._host_ok() and self._token_ok()
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path in ("/events", "/meta", "/fast", "/slow"):
+            if not self._data_auth_ok():
+                return self._json(403, {"error": "requires host token"})
+        elif not self._host_ok():
+            return self._json(403, {"error": "bad host"})
         if parsed.path == "/events":
-            if not self._token_ok():
-                return self._json(403, {"error": "events requires host token"})
             self._serve_sse(parsed)
         elif parsed.path == "/meta":
             self._json(200, self.app.host.meta())
@@ -607,8 +800,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # POST /publish 已删除（无真实调用方，源 IP 校验在回环主体
-        # 变化后失效）；一切 POST 一律 404，不留写入口。
+        # 变化后失效）；一切 POST 一律 404，不留写入口。Host 先校验。
         self.close_connection = True
+        if not self._host_ok():
+            return self._json(403, {"error": "bad host"})
         return self._json(404, {"error": "not found"})
 
     def _serve_sse(self, parsed):

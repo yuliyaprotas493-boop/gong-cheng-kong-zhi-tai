@@ -448,7 +448,8 @@ pub fn bot_quota_case(case: &J) -> Result<J, String> {
             && !eq(&status, &s("quota_ok"))
             && !eq(&status, &s("quota_unmapped"))
         {
-            let primary_provider = primary.unwrap().provider.clone();
+            // 外审修复5: is_some 守卫已保证 Some; map+unwrap_or 去 panic 路径
+            let primary_provider = primary.map(|p| p.provider.clone()).unwrap_or(J::Null);
             let mut nxt: Option<&Route> = None;
             for r in routes.iter().skip(1) {
                 let Some(r_status) = &r.status else {

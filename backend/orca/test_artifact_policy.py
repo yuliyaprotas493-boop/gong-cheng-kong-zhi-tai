@@ -1,9 +1,8 @@
 """artifact_policy Rust 单判定薄壳测试 (加速并行路2-A)。
 
 全量矩阵 (策略组合+全 Unicode 码点) 见仓内
-scripts/matrix-artifact-policy.py (锚 Python 3.12 / Unicode 15.0,
-升级 Python 或 Rust 必重跑全量; CI 跑 --quick 抽样档),
-不进日常单测。
+scripts/matrix-artifact-policy.py (冻结共享码点表, 任意 Python
+版本应 exit 0; CI 跑 --quick 抽样档), 不进日常单测。
 """
 import unittest
 from pathlib import Path
@@ -30,6 +29,17 @@ class ArtifactPolicyRustTest(unittest.TestCase):
                      None, 123, True, ["a.txt"]):
             self.assertFalse(artifact_policy.valid_attachment_name(name),
                              repr(name))
+
+    def test_frozen_word_table_probes(self):
+        # 高端审查 F4: Unicode 14 未分配码点在冻结表 (U15) 内,
+        # Python 回滚与 Rust 生产判定两侧同放; 组合记号同拒。
+        for name in ("\U000319cc.txt", "\U00031a31.txt"):
+            self.assertTrue(
+                artifact_policy._valid_python(
+                    name, artifact_policy.ATTACHMENT_EXTENSIONS), name)
+            self.assertTrue(artifact_policy.valid_attachment_name(name), name)
+        self.assertFalse(artifact_policy._valid_python(
+            "e\u0301.txt", artifact_policy.ATTACHMENT_EXTENSIONS))
 
     def test_batch_and_surrogate(self):
         self.assertEqual(

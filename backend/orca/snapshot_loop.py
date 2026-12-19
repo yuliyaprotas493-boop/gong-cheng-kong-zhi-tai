@@ -72,6 +72,31 @@
      失败/源缺失/state=degraded/过期 (>300s)/同源不一致进心跳
      advisoryError 明标不连坐快照, advisory 永不改既有判定。
      SNAPSHOT_ADVISORY_REFRESH=0 关整步。
+  2h. scripts/supervisor_liveness_live.py 只读组装 + publish_web.py
+     --files supervisor-liveness-live.json 同源双发 public 与已存在
+     的 dist (2026-12-20 免费池11: 监督存活 display 前端读取方)。
+     每轮生产 (只读账本+登记复用唯一判定, 无节流), 生成器源读不到
+     state=degraded 明标照发 rc=1 不是崩溃, 疑似卡死是业务判定
+     rc=0。生产失败/源缺失/state=degraded/过期 (>300s)/同源不一致
+     进心跳 supervisorLivenessError 明标不连坐快照。
+     SNAPSHOT_SUPERVISOR_LIVENESS_REFRESH=0 关整步。
+  2g. 心跳脱敏投影 (加速学习27): 心跳含 pid/本机绝对路径/指纹,
+     严禁原样发布; 第 4 步心跳首写后跑
+     scripts/heartbeat_projection.py 只读心跳文件白名单投影产
+     backend/data/snapshot-loop-public.json
+     (snapshot-loop-public/v1, 源坏 degraded 明标照发 rc=1 不是
+     崩溃), 再经 publish_web 唯一写者同源双发 public 与已存在
+     的 dist; 投影结果 heartbeatProjectionState/Error 回写心跳
+     (不在投影白名单内, 下轮投影不含之, 无递归), 失败明标不
+     连坐快照 ok。SNAPSHOT_HEARTBEAT_PROJECTION_REFRESH=0 关整步。
+  同型非对象守卫 (加速学习26): 2c bot-quota/2e tasks/2f advisory
+  源为合法 JSON 非对象 (list/str/num/bool/null) 时经共用
+  load_json_object 置 {} 不崩 cycle/心跳, 对应
+  botQuotaError/tasksError/advisoryError 明标源形状不对 (与既有
+  错误并存追加), 透传字段恒 None 不假绿 (botQuotaStale=None
+  是未知, 不是 stale=false), 不连坐快照 ok; advisory 节流探针
+  adv_doc0 非对象年龄恒 None 触发重产自愈, 终局以 adv_doc
+  明标为准; advisory reasons 非字符串项安全拼接不崩 join。
   3. 校验 public/console-snapshot.json 与 data 版逐字节一致且 generatedAt 新鲜
   4. 写心跳 backend/data/snapshot-loop-live.json (lastOk/lastError/cycles/pid
      + contextGeneratedAt/contextAgeSec/contextError)
@@ -99,6 +124,41 @@
 import argparse, fcntl, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
+
+# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
+# 日志自身失败只计数不连坐主流程。计数现读取面为 stderr 降级行;
+# degraded_counts() 为 accessor (snapshot_loop 已接心跳 degradedCounts,
+# 其余模块未接状态面、重启清零, 明标不冒充已接)。
+_DEGRADED_COUNTS = {}
+def _degraded(site, exc):
+    key = site + ":" + type(exc).__name__
+    n = _DEGRADED_COUNTS.get(key, 0) + 1
+    _DEGRADED_COUNTS[key] = n
+    if n == 1 or n % 100 == 0:
+        try:
+            print(json.dumps({"degraded": True, "module": __name__,
+                              "site": site, "error": type(exc).__name__,
+                              "message": _degraded_msg(exc), "count": n,
+                              "at": int(time.time())}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            _DEGRADED_COUNTS[key + ":logfail"] = \
+                _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
+
+def _degraded_msg(exc):
+    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
+    import re as _re
+    msg = str(exc)[:400].replace(str(Path.home()), "~")
+    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
+    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
+    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
+                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
+                  r"\1\2***", msg)
+    return msg[:200]
+def degraded_counts():
+    return dict(_DEGRADED_COUNTS)
+
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -145,6 +205,16 @@ ADVISORY_REFRESH = os.environ.get("SNAPSHOT_ADVISORY_REFRESH", "1") != "0"
 ADVISORY_MIN_INTERVAL_SEC = float(
     os.environ.get("SNAPSHOT_ADVISORY_MIN_INTERVAL_SEC", "90"))
 ADVISORY_STALE_SEC = 300
+SUPERVISOR_LIVENESS_LIVE_PY = _env_path(
+    "SUPERVISOR_LIVENESS_LIVE_PY",
+    REPO / "scripts/supervisor_liveness_live.py")
+SUPERVISOR_LIVENESS_REFRESH = os.environ.get(
+    "SNAPSHOT_SUPERVISOR_LIVENESS_REFRESH", "1") != "0"
+SUPERVISOR_LIVENESS_STALE_SEC = 300  # 每轮生产, 超 300s 未推进明标过期
+HEARTBEAT_PROJECTION_PY = _env_path(
+    "HEARTBEAT_PROJECTION_PY", REPO / "scripts/heartbeat_projection.py")
+HEARTBEAT_PROJECTION_REFRESH = \
+    os.environ.get("SNAPSHOT_HEARTBEAT_PROJECTION_REFRESH", "1") != "0"
 SNAPSHOT = DATA / "console-snapshot.json"
 PUBLISHED = PUBLISH_OUT / "console-snapshot.json"
 HEARTBEAT = DATA / "snapshot-loop-live.json"
@@ -191,6 +261,36 @@ def age_sec(iso):
         return round((datetime.now(timezone.utc) - dt).total_seconds(), 1)
     except Exception:
         return None
+
+
+def load_json_object(path):
+    """读供给 JSON 并守卫顶层形状 (加速学习26, 与学习25 sr_doc
+    同口径推广到 bq/tk/adv): 返回 (doc, parsed, non_object)。
+    合法 JSON 非对象 (list/str/num/bool/null) 时 doc={} 不崩
+    cycle/心跳, non_object=True 强制调用方在对应 *Error 明标
+    形状问题, 不当合法空源假绿; 缺失/坏 JSON parsed=False,
+    走既有缺失明标不叠噪声。"""
+    try:
+        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return {}, False, False
+    if isinstance(loaded, dict):
+        return loaded, True, False
+    return {}, True, True
+
+
+def append_error(result, key, note):
+    """形状/degraded 明标追加: 与既有错误并存不覆盖。"""
+    result[key] = (result[key] + "; " + note
+                   if result.get(key) else note)
+
+
+def reasons_text(value):
+    """advisory reasons 安全拼接: list 逐项 str(), 非 list
+    str() 截断; reasons=[1,2]/字符串时不崩 join。"""
+    if isinstance(value, list):
+        return "; ".join(str(x) for x in value)[:200]
+    return str(value or "")[:200]
 
 
 _current = {"proc": None}
@@ -313,8 +413,8 @@ def cycle(state):
         try:
             at = json.loads((o / "health-live.json").read_text(
                 encoding="utf-8")).get("at")
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:354", _degraded_exc)
         health_rows.append({"out": str(o), "at": at, "ageSec": age_sec(at)})
     result["healthOuts"] = health_rows
     health_at = health_rows[0]["at"] if health_rows else None
@@ -364,11 +464,7 @@ def cycle(state):
             if not pstep["ok"]:
                 result["botQuotaError"] = ("bot-quota 同源发布失败: "
                                            + (pstep["err"] or f"rc={pstep['rc']}"))
-    bq_doc = {}
-    try:
-        bq_doc = json.loads(bq_file.read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    bq_doc, _bq_parsed, bq_non_object = load_json_object(bq_file)
     result["botQuotaCheckedAt"] = bq_doc.get("checkedAt")
     result["botQuotaAgeSec"] = age_sec(bq_doc.get("checkedAt"))
     result["botQuotaQuotaFetchedAt"] = bq_doc.get("quotaFetchedAt")
@@ -382,8 +478,8 @@ def cycle(state):
             at = json.loads((o / "bot-quota-live.json").read_text(
                 encoding="utf-8")).get("checkedAt")
             same = bq_file.exists() and sha256(o / "bot-quota-live.json") == sha256(bq_file)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:419", _degraded_exc)
         bq_rows.append({"out": str(o), "checkedAt": at,
                         "ageSec": age_sec(at), "matchesData": same})
     result["botQuotaOuts"] = bq_rows
@@ -394,6 +490,12 @@ def cycle(state):
             result["botQuotaError"] = ("bot-quota 同源副本与 data 版不一致: "
                                        + "; ".join(f"{r['out']} checkedAt={r['checkedAt']}"
                                                    for r in bq_rows))
+    if bq_non_object:
+        # 合法 JSON 非对象: checkedAt/stale 等恒 None (未知不假绿,
+        # stale=None 不是 stale=false), 形状明标与既有错误并存追加
+        append_error(result, "botQuotaError",
+                     "bot-quota-live.json 源形状不对 (非对象, 合法 JSON "
+                     "但不是对象), 席位额度读不到不假绿")
     # 2d) skill-registry-live 周期同源双发 (加速学习9-B, 失败明标不连坐):
     # 生产归 live_producers_loop skills 步 (每 120s 产 backend/data 版),
     # 本步只经 publish_web 唯一写者一次调用双发 public+已存在 dist,
@@ -422,21 +524,10 @@ def cycle(state):
         if not sr_step["ok"]:
             result["skillRegistryError"] = ("skill-registry 同源发布失败: "
                                             + (sr_step["err"] or f"rc={sr_step['rc']}"))
-    sr_doc = {}
-    sr_parsed = False
-    sr_non_object = False
-    try:
-        sr_loaded = json.loads(sr_file.read_text(encoding="utf-8"))
-        sr_parsed = True
-        if isinstance(sr_loaded, dict):
-            sr_doc = sr_loaded
-        else:
-            # 合法 JSON 非对象 ([]/null/字符串): 守卫置 {} 不崩
-            # cycle/心跳 (返工条件1), shape 标记强制走下方明标
-            # 错误路径, 不当合法空源假绿; degraded 恒 null+[]+null。
-            sr_non_object = True
-    except Exception:
-        pass
+    # 合法 JSON 非对象守卫 (学习25返工条件1, 学习26抽共用
+    # load_json_object): 非对象置 {} 不崩, shape 标记强制走
+    # 下方明标, degraded 恒 null+[]+null 不假绿。
+    sr_doc, sr_parsed, sr_non_object = load_json_object(sr_file)
     result["skillRegistryGeneratedAt"] = sr_doc.get("generatedAt")
     result["skillRegistryAgeSec"] = age_sec(sr_doc.get("generatedAt"))
     result["skillRegistryState"] = sr_doc.get("state")
@@ -452,8 +543,8 @@ def cycle(state):
             gen = json.loads((o / "skill-registry-live.json").read_text(
                 encoding="utf-8")).get("generatedAt")
             same = sr_file.exists() and sha256(o / "skill-registry-live.json") == sha256(sr_file)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:484", _degraded_exc)
         sr_rows.append({"out": str(o), "generatedAt": gen,
                         "ageSec": age_sec(gen), "matchesData": same})
     result["skillRegistryOuts"] = sr_rows
@@ -560,11 +651,7 @@ def cycle(state):
                     + "tasks 同源发布失败: " + (tk_step["err"] or f"rc={tk_step['rc']}")
             elif tk_produce_err:
                 result["tasksError"] = tk_produce_err + ", 本轮照发旧供给"
-    tk_doc = {}
-    try:
-        tk_doc = json.loads(tk_file.read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    tk_doc, _tk_parsed, tk_non_object = load_json_object(tk_file)
     result["tasksGeneratedAt"] = tk_doc.get("generatedAt")
     result["tasksAgeSec"] = age_sec(tk_doc.get("generatedAt"))
     result["tasksState"] = tk_doc.get("state")
@@ -579,8 +666,8 @@ def cycle(state):
             gen = json.loads((o / "tasks-live.json").read_text(
                 encoding="utf-8")).get("generatedAt")
             same = tk_file.exists() and sha256(o / "tasks-live.json") == sha256(tk_file)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:607", _degraded_exc)
         tk_rows.append({"out": str(o), "generatedAt": gen,
                         "ageSec": age_sec(gen), "matchesData": same})
     result["tasksOuts"] = tk_rows
@@ -606,6 +693,10 @@ def cycle(state):
         result["tasksError"] = ("tasks 同源副本与 data 版不一致: "
                                 + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
                                             for r in tk_rows))
+    if tk_non_object:
+        append_error(result, "tasksError",
+                     "tasks-live.json 源形状不对 (非对象, 合法 JSON "
+                     "但不是对象), 任务真源读不到不假绿")
     # 2f) advisory-live 节流生产+同源双发 (DeepSeek编码5, 失败明标
     # 不连坐): 生成器只读组装 (succession_probe --no-trace + alarm
     # 只读字段函数 + store 原始记录, 不写账本/store、不跑 tick),
@@ -620,11 +711,7 @@ def cycle(state):
                                   "err": result["advisoryProduceStep"]["err"]}
         result["advisoryError"] = result["advisoryStep"]["err"]
     else:
-        adv_doc0 = {}
-        try:
-            adv_doc0 = json.loads(adv_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        adv_doc0, _a0_parsed, _a0_non_object = load_json_object(adv_file)
         adv_age0 = age_sec(adv_doc0.get("generatedAt"))
         if adv_age0 is not None and 0 <= adv_age0 < ADVISORY_MIN_INTERVAL_SEC:
             result["advisoryProduceStep"] = {
@@ -667,11 +754,7 @@ def cycle(state):
                                            + (adv_step["err"] or f"rc={adv_step['rc']}"))
             elif adv_produce_err:
                 result["advisoryError"] = adv_produce_err + ", 本轮照发旧供给"
-    adv_doc = {}
-    try:
-        adv_doc = json.loads(adv_file.read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    adv_doc, _adv_parsed, adv_non_object = load_json_object(adv_file)
     result["advisoryGeneratedAt"] = adv_doc.get("generatedAt")
     result["advisoryAgeSec"] = age_sec(adv_doc.get("generatedAt"))
     result["advisoryState"] = adv_doc.get("state")
@@ -683,15 +766,15 @@ def cycle(state):
             gen = json.loads((o / "advisory-live.json").read_text(
                 encoding="utf-8")).get("generatedAt")
             same = adv_file.exists() and sha256(o / "advisory-live.json") == sha256(adv_file)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:707", _degraded_exc)
         adv_rows.append({"out": str(o), "generatedAt": gen,
                          "ageSec": age_sec(gen), "matchesData": same})
     result["advisoryOuts"] = adv_rows
     if "advisoryError" in result:
         if adv_doc.get("state") == "degraded":
             result["advisoryError"] += ("; 供给 state=degraded: "
-                                        + "; ".join(adv_doc.get("reasons") or [])[:200])
+                                        + reasons_text(adv_doc.get("reasons")))
         elif (result["advisoryAgeSec"] is not None
               and (result["advisoryAgeSec"] > ADVISORY_STALE_SEC
                    or result["advisoryAgeSec"] < -5)):
@@ -702,7 +785,7 @@ def cycle(state):
         result["advisoryError"] = "advisory-live.json 不存在或无 generatedAt, advisory 读不到"
     elif adv_doc.get("state") == "degraded":
         result["advisoryError"] = ("advisory 供给 state=degraded: "
-                                   + "; ".join(adv_doc.get("reasons") or [])[:200])
+                                   + reasons_text(adv_doc.get("reasons")))
     elif result["advisoryAgeSec"] is None or result["advisoryAgeSec"] > ADVISORY_STALE_SEC or result["advisoryAgeSec"] < -5:
         result["advisoryError"] = (f"advisory 供给过期: generatedAt={adv_doc.get('generatedAt')} "
                                    f"年龄={result['advisoryAgeSec']}s > {ADVISORY_STALE_SEC}s, "
@@ -711,6 +794,127 @@ def cycle(state):
         result["advisoryError"] = ("advisory 同源副本与 data 版不一致: "
                                    + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
                                                for r in adv_rows))
+    if adv_non_object:
+        append_error(result, "advisoryError",
+                     "advisory-live.json 源形状不对 (非对象, 合法 JSON "
+                     "但不是对象), advisory 读不到不假绿")
+    # 2h) supervisor-liveness-live 每轮生产+同源双发 (免费池11, 失败
+    # 明标不连坐): 生成器只读组装监督存活判定+display, rc=1 是
+    # state=degraded 明标照发不是崩溃, 疑似卡死 rc=0 业务判定。
+    sl_outs = health_outs()
+    sl_file = DATA / "supervisor-liveness-live.json"
+    sl_produce_err = None
+    if not SUPERVISOR_LIVENESS_REFRESH:
+        result["supervisorLivenessProduceStep"] = {
+            "ok": False, "skipped": True,
+            "err": "SNAPSHOT_SUPERVISOR_LIVENESS_REFRESH=0 已关监督存活生产+发布整步"}
+        result["supervisorLivenessStep"] = {
+            "ok": False, "skipped": True,
+            "err": result["supervisorLivenessProduceStep"]["err"]}
+        result["supervisorLivenessError"] = \
+            result["supervisorLivenessStep"]["err"]
+    else:
+        if not SUPERVISOR_LIVENESS_LIVE_PY.exists():
+            result["supervisorLivenessProduceStep"] = {
+                "ok": False,
+                "err": f"supervisor_liveness_live.py 不在: {SUPERVISOR_LIVENESS_LIVE_PY}"}
+            sl_produce_err = result["supervisorLivenessProduceStep"]["err"]
+        else:
+            sl_prod = run([sys.executable,
+                           str(SUPERVISOR_LIVENESS_LIVE_PY),
+                           "--data-dir", str(DATA)], timeout=60)
+            result["supervisorLivenessProduceStep"] = sl_prod
+            if sl_prod["rc"] not in (0, 1):
+                sl_produce_err = ("监督存活生产失败: "
+                                  + (sl_prod["err"]
+                                     or f"rc={sl_prod['rc']}"))
+        if not sl_file.exists():
+            result["supervisorLivenessStep"] = {
+                "ok": False,
+                "err": f"supervisor-liveness-live.json 源缺失: {sl_file} (本步生产未产出)"}
+            result["supervisorLivenessError"] = \
+                ((sl_produce_err + "; ") if sl_produce_err else "") \
+                + result["supervisorLivenessStep"]["err"] \
+                + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+        elif not PUBLISH_WEB.exists():
+            result["supervisorLivenessStep"] = {
+                "ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+            result["supervisorLivenessError"] = \
+                ((sl_produce_err + "; ") if sl_produce_err else "") \
+                + result["supervisorLivenessStep"]["err"]
+        else:
+            sl_cmd = [sys.executable, str(PUBLISH_WEB)]
+            for o in sl_outs:
+                sl_cmd += ["--out", str(o)]
+            sl_cmd += ["--files", "supervisor-liveness-live.json"]
+            sl_step = run(sl_cmd, timeout=60,
+                          env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["supervisorLivenessStep"] = sl_step
+            if not sl_step["ok"]:
+                result["supervisorLivenessError"] = (
+                    "监督存活同源发布失败: "
+                    + (sl_step["err"] or f"rc={sl_step['rc']}"))
+            elif sl_produce_err:
+                result["supervisorLivenessError"] = \
+                    sl_produce_err + ", 本轮照发旧供给"
+    sl_doc, _sl_parsed, sl_non_object = load_json_object(sl_file)
+    result["supervisorLivenessGeneratedAt"] = sl_doc.get("generatedAt")
+    result["supervisorLivenessAgeSec"] = age_sec(sl_doc.get("generatedAt"))
+    result["supervisorLivenessState"] = sl_doc.get("state")
+    result["supervisorLivenessCounts"] = sl_doc.get("counts")
+    sl_rows = []
+    for o in sl_outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads(
+                (o / "supervisor-liveness-live.json").read_text(
+                    encoding="utf-8")).get("generatedAt")
+            same = sl_file.exists() and sha256(
+                o / "supervisor-liveness-live.json") == sha256(sl_file)
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:supervisorLiveness", _degraded_exc)
+        sl_rows.append({"out": str(o), "generatedAt": gen,
+                        "ageSec": age_sec(gen), "matchesData": same})
+    result["supervisorLivenessOuts"] = sl_rows
+    if "supervisorLivenessError" in result:
+        if sl_doc.get("state") == "degraded":
+            result["supervisorLivenessError"] += (
+                "; 供给 state=degraded: "
+                + reasons_text(sl_doc.get("reasons")))
+        elif (result["supervisorLivenessAgeSec"] is not None
+              and (result["supervisorLivenessAgeSec"]
+                   > SUPERVISOR_LIVENESS_STALE_SEC
+                   or result["supervisorLivenessAgeSec"] < -5)):
+            result["supervisorLivenessError"] += (
+                f"; 旧供给已过期: generatedAt={sl_doc.get('generatedAt')} "
+                f"年龄={result['supervisorLivenessAgeSec']}s > "
+                f"{SUPERVISOR_LIVENESS_STALE_SEC}s, 明标不假绿")
+    elif not sl_doc.get("generatedAt"):
+        result["supervisorLivenessError"] = \
+            "supervisor-liveness-live.json 不存在或无 generatedAt, 监督存活读不到"
+    elif sl_doc.get("state") == "degraded":
+        result["supervisorLivenessError"] = (
+            "监督存活供给 state=degraded: "
+            + reasons_text(sl_doc.get("reasons")))
+    elif (result["supervisorLivenessAgeSec"] is None
+          or result["supervisorLivenessAgeSec"]
+          > SUPERVISOR_LIVENESS_STALE_SEC
+          or result["supervisorLivenessAgeSec"] < -5):
+        result["supervisorLivenessError"] = (
+            f"监督存活供给过期: generatedAt={sl_doc.get('generatedAt')} "
+            f"年龄={result['supervisorLivenessAgeSec']}s > "
+            f"{SUPERVISOR_LIVENESS_STALE_SEC}s, snapshot_loop 2h 生产步"
+            "未推进, 照发旧供给明标不假绿")
+    elif any(not r["matchesData"] for r in sl_rows):
+        result["supervisorLivenessError"] = (
+            "监督存活同源副本与 data 版不一致: "
+            + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                        for r in sl_rows))
+    if sl_non_object:
+        append_error(result, "supervisorLivenessError",
+                     "supervisor-liveness-live.json 源形状不对 (非对象, "
+                     "合法 JSON 但不是对象), 监督存活读不到不假绿")
     prev_gen = snapshot_generated_at(SNAPSHOT) if SNAPSHOT.exists() else None
     if not CORE_BIN.exists():
         result["error"] = f"console-core 未构建: {CORE_BIN} (backend/core-rust 里 cargo build --release)"
@@ -749,7 +953,7 @@ def cycle(state):
         state["failures"] += 1
         state["lastError"] = result["error"]
         state["lastErrorAt"] = result["at"]
-    atomic_write_json(HEARTBEAT, {
+    heartbeat_doc = {
         "schema": "snapshot-loop/v1", "pid": os.getpid(),
         "intervalSec": state.get("intervalSec", DEFAULT_INTERVAL),
         "cycles": state["cycles"], "consecutiveFailures": state["failures"],
@@ -757,6 +961,7 @@ def cycle(state):
         "lastGeneratedAt": state.get("lastGeneratedAt"),
         "lastError": state.get("lastError"), "lastErrorAt": state.get("lastErrorAt"),
         "stale": not result["ok"],
+        "degradedCounts": degraded_counts(),
         "healthAt": result.get("healthAt"),
         "healthAgeSec": result.get("healthAgeSec"),
         "healthOuts": result.get("healthOuts"),
@@ -791,11 +996,103 @@ def cycle(state):
         "advisoryState": result.get("advisoryState"),
         "advisoryOuts": result.get("advisoryOuts"),
         "advisoryError": result.get("advisoryError"),
+        "supervisorLivenessGeneratedAt":
+            result.get("supervisorLivenessGeneratedAt"),
+        "supervisorLivenessAgeSec": result.get("supervisorLivenessAgeSec"),
+        "supervisorLivenessState": result.get("supervisorLivenessState"),
+        "supervisorLivenessCounts": result.get("supervisorLivenessCounts"),
+        "supervisorLivenessOuts": result.get("supervisorLivenessOuts"),
+        "supervisorLivenessError": result.get("supervisorLivenessError"),
         "contextGeneratedAt": result.get("contextGeneratedAt"),
         "contextAgeSec": result.get("contextAgeSec"),
         "contextError": result.get("contextError"),
         "snapshot": str(SNAPSHOT), "published": str(PUBLISHED),
-    })
+    }
+    atomic_write_json(HEARTBEAT, heartbeat_doc)
+    # 2g) 心跳脱敏投影+同源双发 (加速学习27, 失败明标不连坐快照):
+    # 投影只读刚写的心跳文件, 白名单脱敏产 snapshot-loop-public.json
+    # (rc=1 是 degraded 明标照发不是崩溃), publish_web 唯一写者双发
+    # public 与已存在的 dist; 结果回写心跳 heartbeatProjection*
+    # (不在投影白名单, 无递归), 同源旧拷贝不一致/发布失败明标。
+    proj_file = DATA / "snapshot-loop-public.json"
+    proj_outs = health_outs()
+    proj_fresh = False  # 本轮新写才认 state/generatedAt, 旧文件不冒充
+    proj_before_mtime = proj_file.stat().st_mtime_ns \
+        if proj_file.exists() else None
+    if not HEARTBEAT_PROJECTION_REFRESH:
+        result["heartbeatProjectionStep"] = {
+            "ok": False, "skipped": True,
+            "err": "SNAPSHOT_HEARTBEAT_PROJECTION_REFRESH=0 已关投影+发布整步"}
+        result["heartbeatProjectionError"] = \
+            result["heartbeatProjectionStep"]["err"]
+    elif not HEARTBEAT_PROJECTION_PY.exists():
+        result["heartbeatProjectionStep"] = {
+            "ok": False,
+            "err": f"heartbeat_projection.py 不在: {HEARTBEAT_PROJECTION_PY}"}
+        result["heartbeatProjectionError"] = \
+            result["heartbeatProjectionStep"]["err"]
+    else:
+        proj = run([sys.executable, str(HEARTBEAT_PROJECTION_PY),
+                    "--data-dir", str(DATA)], timeout=60)
+        result["heartbeatProjectionProduceStep"] = proj
+        # 新鲜度校验 (返工1/5): rc=0/1 还须投影为本轮新写
+        # (mtime 推进 + generatedAt 年龄合理), 否则不发旧投影假绿
+        proj_age = age_sec(snapshot_generated_at(proj_file)) \
+            if proj_file.exists() else None
+        proj_fresh = proj_file.exists() and (
+            proj_before_mtime is None
+            or proj_file.stat().st_mtime_ns != proj_before_mtime) \
+            and proj_age is not None and -300 <= proj_age <= 600
+        if proj["rc"] not in (0, 1) or not proj_fresh:
+            result["heartbeatProjectionStep"] = {
+                "ok": False,
+                "err": "心跳投影生产失败或非本轮新写不发旧投影: "
+                       + (proj["err"] or f"rc={proj['rc']}")}
+            result["heartbeatProjectionError"] = \
+                result["heartbeatProjectionStep"]["err"]
+        elif not PUBLISH_WEB.exists():
+            result["heartbeatProjectionStep"] = {
+                "ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+            result["heartbeatProjectionError"] = \
+                result["heartbeatProjectionStep"]["err"]
+        else:
+            proj_cmd = [sys.executable, str(PUBLISH_WEB)]
+            for o in proj_outs:
+                proj_cmd += ["--out", str(o)]
+            proj_cmd += ["--files", "snapshot-loop-public.json"]
+            proj_step = run(proj_cmd, timeout=60,
+                            env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["heartbeatProjectionStep"] = proj_step
+            if not proj_step["ok"]:
+                result["heartbeatProjectionError"] = (
+                    "心跳投影同源发布失败: "
+                    + (proj_step["err"] or f"rc={proj_step['rc']}"))
+            elif any(not (o / "snapshot-loop-public.json").exists()
+                     or sha256(o / "snapshot-loop-public.json")
+                     != sha256(proj_file) for o in proj_outs):
+                result["heartbeatProjectionError"] = \
+                    "心跳投影同源副本与 data 版不一致"
+    proj_doc, _proj_parsed, proj_non_object = load_json_object(proj_file)
+    if not proj_fresh:
+        proj_doc, proj_non_object = {}, False  # 旧投影不冒充本轮状态
+    result["heartbeatProjectionState"] = proj_doc.get("state")
+    result["heartbeatProjectionGeneratedAt"] = proj_doc.get("generatedAt")
+    if proj_non_object:
+        append_error(result, "heartbeatProjectionError",
+                     "snapshot-loop-public.json 形状不对 (非对象), "
+                     "投影读不到不假绿")
+    elif proj_doc.get("state") == "degraded" \
+            and not result.get("heartbeatProjectionError"):
+        result["heartbeatProjectionError"] = (
+            "心跳投影 state=degraded: "
+            + reasons_text(proj_doc.get("reasons")))
+    heartbeat_doc["heartbeatProjectionState"] = \
+        result["heartbeatProjectionState"]
+    heartbeat_doc["heartbeatProjectionGeneratedAt"] = \
+        result["heartbeatProjectionGeneratedAt"]
+    heartbeat_doc["heartbeatProjectionError"] = \
+        result.get("heartbeatProjectionError")
+    atomic_write_json(HEARTBEAT, heartbeat_doc)
     return result
 
 
@@ -819,8 +1116,8 @@ def daemon_pid():
         cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
         if "snapshot_loop.py" in cmd and "--watch" in cmd:
             return pid
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("snapshot_loop.daemon_pid:847", _degraded_exc)
     return None
 
 
@@ -830,8 +1127,8 @@ def start(interval):
         actual = interval
         try:
             actual = json.loads(HEARTBEAT.read_text()).get("intervalSec", interval)
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.start:858", _degraded_exc)
         return {"loop": "already-running", "pid": pid, "intervalSec": actual}
     DATA.mkdir(parents=True, exist_ok=True)
     log = open(LOGFILE, "ab")
@@ -847,8 +1144,8 @@ def start(interval):
             if hb.get("pid") == p.pid and hb.get("cycles", 0) >= 1:
                 first = hb
                 break
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.start:875", _degraded_exc)
         time.sleep(1)
     if first is None and p.poll() is not None:
         existing = daemon_pid()
@@ -880,8 +1177,10 @@ def status():
     hb = None
     try:
         hb = json.loads(HEARTBEAT.read_text())
-    except Exception:
-        pass
+    except Exception as _degraded_exc:
+        _degraded("snapshot_loop.status:908", _degraded_exc)
+    if not isinstance(hb, dict):
+        hb = None  # 心跳合法 JSON 非对象: 当读不到, 不崩 status
     gen = snapshot_generated_at(PUBLISHED) if PUBLISHED.exists() else None
     pid = daemon_pid()
     hb_age = age_sec((hb or {}).get("lastCycleAt"))
@@ -893,8 +1192,8 @@ def status():
         try:
             at = json.loads((o / "health-live.json").read_text(
                 encoding="utf-8")).get("at")
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.status:923", _degraded_exc)
         h_rows.append({"out": str(o), "at": at, "ageSec": age_sec(at)})
     bq_rows = []
     for o in health_outs():
@@ -902,8 +1201,8 @@ def status():
         try:
             at = json.loads((o / "bot-quota-live.json").read_text(
                 encoding="utf-8")).get("checkedAt")
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.status:932", _degraded_exc)
         bq_rows.append({"out": str(o), "checkedAt": at, "ageSec": age_sec(at)})
     sr_rows = []
     for o in health_outs():
@@ -911,8 +1210,8 @@ def status():
         try:
             gen = json.loads((o / "skill-registry-live.json").read_text(
                 encoding="utf-8")).get("generatedAt")
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.status:941", _degraded_exc)
         sr_rows.append({"out": str(o), "generatedAt": gen, "ageSec": age_sec(gen)})
     tk_rows = []
     for o in health_outs():
@@ -920,8 +1219,8 @@ def status():
         try:
             gen = json.loads((o / "tasks-live.json").read_text(
                 encoding="utf-8")).get("generatedAt")
-        except Exception:
-            pass
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.status:950", _degraded_exc)
         tk_rows.append({"out": str(o), "generatedAt": gen, "ageSec": age_sec(gen)})
     return {"daemonPid": pid, "heartbeat": hb, "heartbeatAgeSec": hb_age, "stale": stale,
             "healthOuts": h_rows, "botQuotaOuts": bq_rows,
@@ -963,12 +1262,52 @@ def watch(interval):
 
 
 def selftest():
-    """隔离自测: 假 core 写新快照/失败两种, 假 publish 拷贝, 全在临时目录。"""
-    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY
+    """隔离自测: 假 core 写新快照/失败两种, 假 publish 拷贝, 全在临时目录。
+
+    提速 (2026-12-20, 刑部定位 conditional 改法): 原 43 轮 cycle 每轮
+    串行约 14-15 个 Python 子进程 (约 603 个, 高负载 529s 且零进度
+    像挂死)。现仅 selftest 内 monkeypatch run(): 首轮与中段恢复轮
+    全真子进程烟雾 (每步调用点真 fork/exec/env/超时语义至少一轮),
+    其余轮假生产者/假 publish/假 core 与真 heartbeat_projection
+    脚本进程内 exec 同一脚本文件 (独立命名空间, argv/env 注入,
+    SystemExit/异常/stderr 还原 rc/err, finally 恢复
+    argv/environ/cwd/sys.path/sys.modules 新增项); 白名单外命令
+    (如 shell 假 core) 仍真子进程。断言集不变 (55 条), 只换执行
+    载体不删场景。逐轮 stderr 进度 (动态序号 + checks 动态分母,
+    不写死总轮数), 末尾 JSON 不变。验收时限公式: 真子进程数
+    (约 31) x 当次单子进程 avg 上界 x 1.5 余量 + 进程内/IO 余量,
+    并记录 load; 不写死 180/900s (定位批实测 avg 0.87s/max 2.88s
+    时公式约 31x2.88x1.5=134s+余量)。生产 cycle/run 语义未改。
+    """
+    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run
     checks = []
     def check(name, cond):
         checks.append({"name": name, "ok": bool(cond)})
-    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY)
+    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run)
+    _t0 = time.time()
+    _prog = {"cycle": 0, "real": 0, "inproc": 0, "real_cycles": 0,
+             "inproc_enabled": False, "force_real": False, "by_script": {},
+             "inproc_by_script": {}}
+    _real_cycle = globals()["cycle"]  # 下方 def cycle 为本地遮蔽
+    def cycle(state):  # 逐轮 stderr 进度包装 (动态序号/分母, 不写死)
+        _prog["cycle"] += 1
+        n = _prog["cycle"]
+        mode = ("real" if (_prog["force_real"]
+                           or not _prog["inproc_enabled"]) else "inproc")
+        if mode == "real":
+            _prog["real_cycles"] += 1
+        print(f"selftest cycle {n} start mode={mode} "
+              f"elapsed={time.time() - _t0:.1f}s "
+              f"checks={sum(c['ok'] for c in checks)}/{len(checks)} "
+              f"subprocess_real={_prog['real']} inproc={_prog['inproc']}",
+              file=sys.stderr, flush=True)
+        result = _real_cycle(state)
+        print(f"selftest cycle {n} done ok={result.get('ok')} "
+              f"elapsed={time.time() - _t0:.1f}s "
+              f"checks={sum(c['ok'] for c in checks)}/{len(checks)} "
+              f"subprocess_real={_prog['real']} inproc={_prog['inproc']}",
+              file=sys.stderr, flush=True)
+        return result
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         DATA, PUBLISH_OUT = td / "data", td / "public"
@@ -1046,8 +1385,115 @@ def selftest():
                             "'generatedAt':datetime.now(timezone.utc).isoformat(),"
                             "'state':'ok','degraded':False,'reasons':[]}))\n")
         ADVISORY_LIVE_PY = fake_adv
+        SUPERVISOR_LIVENESS_REFRESH = True
+        # 假监督存活生产: 按 --data-dir 写 supervisor-liveness-live.json (2h 步)
+        fake_sl = td / "fake-supervisor-liveness-live.py"
+        fake_sl.write_text("import json,sys\n"
+                           "from datetime import datetime,timezone\n"
+                           "from pathlib import Path\n"
+                           "d=Path(sys.argv[sys.argv.index('--data-dir')+1])\n"
+                           "(d/'supervisor-liveness-live.json').write_text(json.dumps("
+                           "{'schema':'supervisor-liveness-live/v1',"
+                           "'generatedAt':datetime.now(timezone.utc).isoformat(),"
+                           "'state':'ok','degraded':False,'reasons':[],"
+                           "'counts':{'members':0,'suspected_stuck':0,'ok':0,'unknown':0},'members':[]}))\n")
+        SUPERVISOR_LIVENESS_LIVE_PY = fake_sl
+        # 心跳投影用真脚本 (只读临时心跳, 白名单脱敏, 2g 步)
+        HEARTBEAT_PROJECTION_PY = REPO / "scripts/heartbeat_projection.py"
+        HEARTBEAT_PROJECTION_REFRESH = True
+        # 进程内直调包装: 只认临时目录内假脚本与真投影脚本,
+        # 白名单外 (shell 假 core 等) 一律真子进程不冒充。
+        import contextlib as _ctx
+        import io as _io
+        import traceback as _tb
+        _real_run = saved[-1]
+        def _inproc_script(cmd):
+            if not cmd:
+                return None
+            if cmd[0] == sys.executable and len(cmd) > 1:
+                script = Path(cmd[1])
+            else:
+                script = Path(cmd[0])
+            try:
+                script = script.resolve()
+            except Exception:
+                return None
+            if not script.is_file():
+                return None
+            if script != HEARTBEAT_PROJECTION_PY.resolve() \
+                    and td.resolve() not in script.parents:
+                return None
+            try:
+                first = script.read_text(encoding="utf-8").splitlines()[0]
+            except Exception:
+                return None
+            if script.suffix != ".py" and "python" not in first:
+                return None  # shell 假 core 等非 Python 走真子进程
+            return script
+        def _exec_inproc(script, cmd, env):
+            t0 = time.time()
+            argv = ([str(script)] + list(cmd[2:])
+                    if cmd[0] == sys.executable else list(cmd))
+            out_io, err_io = _io.StringIO(), _io.StringIO()
+            saved_argv, saved_env = sys.argv, dict(os.environ)
+            saved_cwd, saved_path = os.getcwd(), list(sys.path)
+            saved_modules = set(sys.modules)
+            rc = 0
+            try:
+                sys.argv = argv
+                if env is not None:
+                    os.environ.clear()
+                    os.environ.update(env)
+                with _ctx.redirect_stdout(out_io), \
+                        _ctx.redirect_stderr(err_io):
+                    exec(compile(script.read_text(encoding="utf-8"),
+                                 str(script), "exec"),
+                         {"__name__": "__main__", "__file__": str(script),
+                          "__builtins__": __builtins__})
+            except SystemExit as e:
+                if e.code is None:
+                    rc = 0
+                elif isinstance(e.code, int):
+                    rc = e.code
+                else:
+                    rc = 1
+                    err_io.write(str(e.code) + "\n")
+            except BaseException:
+                rc = 1
+                err_io.write(_tb.format_exc())
+            finally:
+                sys.argv = saved_argv
+                os.environ.clear()
+                os.environ.update(saved_env)
+                os.chdir(saved_cwd)
+                sys.path[:] = saved_path
+                for _m in set(sys.modules) - saved_modules:
+                    del sys.modules[_m]
+            out, err = out_io.getvalue(), err_io.getvalue()
+            return {"ok": rc == 0, "rc": rc,
+                    "sec": round(time.time() - t0, 2),
+                    "err": "" if rc == 0
+                           else (err or out or "").strip()[-400:]}
+        def _selftest_run(cmd, timeout, env=None):
+            script = _inproc_script(cmd)
+            name = (script.name if script is not None
+                    else Path(cmd[1] if len(cmd) > 1
+                              and cmd[0] == sys.executable
+                              else cmd[0]).name)
+            if not _prog["inproc_enabled"] or _prog["force_real"] \
+                    or script is None:
+                _prog["real"] += 1
+                _prog["by_script"][name] = \
+                    _prog["by_script"].get(name, 0) + 1
+                return _real_run(cmd, timeout, env=env)
+            _prog["inproc"] += 1
+            _prog["inproc_by_script"][name] = \
+                _prog["inproc_by_script"].get(name, 0) + 1
+            return _exec_inproc(script, cmd, env)
+        run = _selftest_run
         state = {"cycles": 0, "failures": 0, "intervalSec": 30}
-        r1 = cycle(state)
+        r1 = cycle(state)  # 首轮全真子进程烟雾 (每步调用点真跑)
+        _prog["inproc_enabled"] = True
         check("正常轮 ok 且发布字节一致(缺其它文件不连坐)", r1["ok"] and sha256(PUBLISHED) == sha256(SNAPSHOT))
         check("水位步先刷且年龄进心跳", r1["contextStep"]["ok"] and r1["contextGeneratedAt"]
               and r1["contextAgeSec"] is not None and r1["contextAgeSec"] < 60
@@ -1296,6 +1742,40 @@ def selftest():
               and r1["advisoryState"] == "ok"
               and json.loads(HEARTBEAT.read_text())["advisoryState"] == "ok"
               and not r1.get("advisoryError"))
+        check("supervisor-liveness每轮生产+同源双发且心跳透传",
+              r1["supervisorLivenessProduceStep"]["ok"]
+              and r1["supervisorLivenessStep"]["ok"]
+              and (PUBLISH_OUT / "supervisor-liveness-live.json").read_bytes()
+                  == (DATA / "supervisor-liveness-live.json").read_bytes()
+              and (dist_out / "supervisor-liveness-live.json").read_bytes()
+                  == (DATA / "supervisor-liveness-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["supervisorLivenessOuts"])
+              and r1["supervisorLivenessState"] == "ok"
+              and r1["supervisorLivenessCounts"]["members"] == 0
+              and json.loads(HEARTBEAT.read_text())["supervisorLivenessState"] == "ok"
+              and not r1.get("supervisorLivenessError"))
+        proj_pub = PUBLISH_OUT / "snapshot-loop-public.json"
+        proj_text = proj_pub.read_text(encoding="utf-8") \
+            if proj_pub.exists() else ""
+        if not r1["heartbeatProjectionStep"].get("ok"):
+            print("心跳投影步诊断:", r1.get("heartbeatProjectionProduceStep"),
+                  r1["heartbeatProjectionStep"],
+                  r1.get("heartbeatProjectionError"), file=sys.stderr)
+        check("心跳投影生成+双发字节一致+无绝对路径无pid",
+              r1["heartbeatProjectionStep"]["ok"]
+              and proj_pub.read_bytes()
+                  == (DATA / "snapshot-loop-public.json").read_bytes()
+              and (dist_out / "snapshot-loop-public.json").read_bytes()
+                  == proj_pub.read_bytes()
+              and "/home/" not in proj_text and str(td) not in proj_text
+              and '"pid"' not in proj_text and "Outs" not in proj_text
+              and json.loads(proj_text)["schema"]
+                  == "snapshot-loop-public/v1"
+              and r1["heartbeatProjectionState"]
+                  == json.loads(proj_text)["state"]
+              and json.loads(HEARTBEAT.read_text())[
+                      "heartbeatProjectionState"]
+                  == r1["heartbeatProjectionState"])
         check("advisory节流窗内只双发不重产",
               r1d["advisoryProduceStep"].get("skipped")
               and r1d["advisoryStep"]["ok"]
@@ -1358,10 +1838,100 @@ def selftest():
               and "SNAPSHOT_TASKS_REFRESH=0" in (r1i.get("tasksError") or "")
               and (DATA / "tasks-live.json").read_bytes() == before_tasks)
         TASKS_REFRESH = True
+        _prog["force_real"] = True  # 中段恢复轮全真子进程复烟雾
         r1j = cycle(state)
+        _prog["force_real"] = False
         check("tasks恢复生产后供给回正",
               r1j["ok"] and r1j["tasksProduceStep"]["ok"]
               and r1j["tasksTotal"] == 31 and not r1j.get("tasksError"))
+        # 同型非对象残余 (加速学习26): 生产者产合法 JSON 非对象,
+        # cycle 不崩、心跳落盘、对应 Error 明标形状、不连坐 ok
+        for _form in ("[]", "null"):
+            _bad = td / "nonobj-bq.py"
+            _bad.write_text("import os,pathlib\n"
+                            "pathlib.Path(os.environ['CONSOLE_DATA_DIR'],"
+                            f"'bot-quota-live.json').write_text({_form!r})\n")
+            BOT_QUOTA_PY = _bad
+            _r = cycle(state)
+            check(f"bot-quota源非对象{_form}不崩明标不假绿",
+                  _r["ok"] and _r["botQuotaCheckedAt"] is None
+                  and _r["botQuotaStale"] is None
+                  and "非对象" in (_r.get("botQuotaError") or "")
+                  and "非对象" in (json.loads(HEARTBEAT.read_text())
+                                   .get("botQuotaError") or ""))
+        BOT_QUOTA_PY = fake_bq
+        _bad_tk = td / "nonobj-tasks.py"
+        _bad_tk.write_text("import os,pathlib\n"
+                           "pathlib.Path(os.environ['CONSOLE_DATA_DIR'],"
+                           "'tasks-live.json').write_text('123')\n")
+        TASKS_LIVE_PY = _bad_tk
+        _r = cycle(state)
+        check("tasks源非对象数字不崩明标不假绿",
+              _r["ok"] and _r["tasksGeneratedAt"] is None
+              and _r["tasksState"] is None
+              and "非对象" in (_r.get("tasksError") or "")
+              and "非对象" in (json.loads(HEARTBEAT.read_text())
+                               .get("tasksError") or ""))
+        TASKS_LIVE_PY = fake_tasks
+        # advisory 节流探针 adv_doc0 非对象: 年龄恒 None 触发重产自愈
+        (DATA / "advisory-live.json").write_text("[]")
+        _r = cycle(state)
+        check("advisory节流探针非对象不崩且重产自愈",
+              _r["ok"] and _r["advisoryProduceStep"]["ok"]
+              and not _r["advisoryProduceStep"].get("skipped")
+              and _r["advisoryState"] == "ok"
+              and not _r.get("advisoryError"))
+        # advisory 生产者产非对象 bool: 终局 adv_doc 明标形状
+        (DATA / "advisory-live.json").write_text(json.dumps(
+            {"generatedAt": "1970-01-01T00:00:00+00:00"}))
+        _bad_adv = td / "nonobj-adv.py"
+        _bad_adv.write_text("import sys,pathlib\n"
+                            "d=pathlib.Path(sys.argv[sys.argv.index("
+                            "'--data-dir')+1])\n"
+                            "(d/'advisory-live.json').write_text('true')\n")
+        ADVISORY_LIVE_PY = _bad_adv
+        _r = cycle(state)
+        check("advisory源非对象bool不崩明标不假绿",
+              _r["ok"] and _r["advisoryGeneratedAt"] is None
+              and _r["advisoryState"] is None
+              and "非对象" in (_r.get("advisoryError") or "")
+              and "非对象" in (json.loads(HEARTBEAT.read_text())
+                               .get("advisoryError") or ""))
+        # advisory reasons 非字符串项: 安全拼接不崩 join
+        (DATA / "advisory-live.json").write_text(json.dumps(
+            {"generatedAt": "1970-01-01T00:00:00+00:00"}))
+        _deg_adv = td / "deg-adv.py"
+        _deg_adv.write_text(
+            "import json,sys,pathlib\n"
+            "from datetime import datetime,timezone\n"
+            "d=pathlib.Path(sys.argv[sys.argv.index('--data-dir')+1])\n"
+            "(d/'advisory-live.json').write_text(json.dumps("
+            "{'generatedAt':datetime.now(timezone.utc).isoformat(),"
+            "'state':'degraded','reasons':[1,2]}))\n")
+        ADVISORY_LIVE_PY = _deg_adv
+        _r = cycle(state)
+        check("advisory reasons非字符串不崩join",
+              _r["ok"] and "1; 2" in (_r.get("advisoryError") or ""))
+        ADVISORY_LIVE_PY = fake_adv
+        (DATA / "advisory-live.json").write_text(json.dumps(
+            {"generatedAt": "1970-01-01T00:00:00+00:00"}))
+        cycle(state)  # 恢复 advisory 干净供给, 后续步不受影响
+        # supervisor-liveness 生产者产非对象: 不崩明标不假绿
+        _bad_sl = td / "nonobj-sl.py"
+        _bad_sl.write_text("import sys,pathlib\n"
+                           "d=pathlib.Path(sys.argv[sys.argv.index("
+                           "'--data-dir')+1])\n"
+                           "(d/'supervisor-liveness-live.json').write_text('[]')\n")
+        SUPERVISOR_LIVENESS_LIVE_PY = _bad_sl
+        _r = cycle(state)
+        check("supervisor-liveness源非对象不崩明标不假绿",
+              _r["ok"] and _r["supervisorLivenessGeneratedAt"] is None
+              and _r["supervisorLivenessState"] is None
+              and "非对象" in (_r.get("supervisorLivenessError") or "")
+              and "非对象" in (json.loads(HEARTBEAT.read_text())
+                               .get("supervisorLivenessError") or ""))
+        SUPERVISOR_LIVENESS_LIVE_PY = fake_sl
+        cycle(state)  # 恢复监督存活干净供给
         # bot-quota 步失败: 快照照常发布, botQuotaError 明标不连坐
         bad_bq = td / "bad-bot-quota.py"
         bad_bq.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n")
@@ -1425,8 +1995,24 @@ def selftest():
         # flock 单实例: 已持锁时第二把拿不到
         check("flock 首把拿到", acquire_lock())
         check("flock 第二把被拒(重复 watch 不双写)", not acquire_lock())
-    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY = saved
+    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run = saved
     ok = all(c["ok"] for c in checks)
+    # 计数守卫: 真子进程须降至约 150 以内且进程内/真烟雾真执行,
+    # 超标直接抛错不假绿 (不新增 check, 断言集保持 55 条不变)。
+    print(f"selftest done cycles={_prog['cycle']} "
+          f"real_cycles={_prog['real_cycles']} "
+          f"subprocess_real={_prog['real']} inproc={_prog['inproc']} "
+          f"by_script={json.dumps(_prog['by_script'], sort_keys=True)} "
+          f"inproc_by_script="
+          f"{json.dumps(_prog['inproc_by_script'], sort_keys=True)} "
+          f"checks={sum(c['ok'] for c in checks)}/{len(checks)} "
+          f"elapsed={time.time() - _t0:.1f}s",
+          file=sys.stderr, flush=True)
+    if _prog["real"] > 150 or _prog["inproc"] == 0 \
+            or _prog["real_cycles"] < 2:
+        raise AssertionError(
+            f"selftest 提速计数守卫失败: real={_prog['real']} "
+            f"inproc={_prog['inproc']} real_cycles={_prog['real_cycles']}")
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
     return 0 if ok else 1
 

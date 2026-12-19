@@ -79,7 +79,7 @@
   pool=337/--quick 178 零不一致 (CI 跑 --quick); 刑部三条件
   返工 (假 TypeError 类别核、repository/state 孤立代理
   encodeError 事实判 invalid_record、假 duplicate 非 None
-  hash 护栏) 已落, 待刑部复核。
+  hash 护栏) 已落, 刑部复核通过。
 - `goal-review-check --stdin`: goal_review decision 结构/
   due 单判定 (加速Rust16-A); Python
   `backend/orca/goal_review.py` 薄壳只提取事实
@@ -88,6 +88,39 @@
   exit 2, 回滚 `GOAL_REVIEW_RUST_CHECK=0` 纯 Python 降级
   非等价, 判定故障 fail-closed (decision 抛 ValueError、
   due 返回 False); 矩阵同上。
+- `model-resources-check --stdin`: model_resources 选择核
+  单判定 (goal_funding_allowed/goal_bindings 席位/通道/额度
+  选择 + option_values/find_option/confirm ACP option 选择,
+  加速Rust17-A 工部施工待刑部独立审); Python
+  `backend/orca/model_resources.py` 薄壳只提取事实并保
+  oracle 访问/短路顺序 (funding 类别/allow is-True/quota
+  真值, value 只送 sha256+string 布尔, category/current
+  相等只送布尔, 正文/密钥不入 stdin, env 仅 PATH),
+  source_index/quota_delay/effort 档位选择/IO/锁/回调留
+  Python 明标未迁; 畸形 exit 2, 回滚
+  `MODEL_RESOURCES_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed (funding/confirm False、bindings/
+  option_values []、find_option None, 记 LAST_RUST_ERROR),
+  假 verdict 护栏拒单事实矛盾类别; 矩阵
+  `scripts/matrix-model-resources.py` 全量 pool=716/
+  --quick 145 零不一致 (CI 跑 --quick)。
+- `cost-amount-check --stdin`: cost_amount 金额口径判定核
+  单判定 (_matches/channel_for 渠道匹配 +
+  _list_price_estimate 牌价估算 + 每渠道金额/status/
+  missing/perTokenRate/isEstimate/unknown, 加速Rust18-A
+  工部施工待刑部独立审); Python
+  `backend/orca/cost_amount.py` 薄壳只提取事实并保 oracle
+  访问/短路顺序 (agent/model/pattern/status 原文不入
+  stdin 只送布尔/类别码/排序名次, 数值保类型编码、浮点
+  verdict 按 bits 回传, env 仅 PATH), summary 批量一次
+  spawn, IO/聚合/totals/对账组装留 Python 明标未迁;
+  畸形 exit 2, 回滚 `COST_AMOUNT_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed (匹配 False/无渠道、
+  牌价 usd=null、金额 null+unknown 明标, 记
+  LAST_RUST_ERROR), 假 verdict 护栏全事实 expected 严格
+  比对只拒不放行; 矩阵 `scripts/matrix-cost-amount.py`
+  全量 pool=1854/--quick 266 零不一致
+  (CI 跑 --quick)。
 - `selftest`: 37 项(JSON 解析/密钥扫描/转译/快照/额度同步含等长改动与
   生产形幂等/账本对账/文件索引含原地 append 与 tab 文件名缓存反例/
   all 合并与摘要新鲜与 --only 子集/工作空间扫描)。
@@ -214,8 +247,11 @@ all 四段中位 8.9ms。
   切换, 刑部有条件通过2条返工待复审)。stdin 读 JSON
   `{policy:{attachmentExtensions:[...],textPreviewExtensions:[...]},
   names:[<文件名>,...]}`, 策略 schema/取值/必需格式校验与文件名
-  判定(`[\w-]{1,80}\.([A-Za-z0-9]{1,16})`, \w='_'或 Rust
-  alphanumeric 减 NOT_PYTHON_WORD 例外表, 扩展名小写后须在
+  判定(`[\w-]{1,80}\.([A-Za-z0-9]{1,16})`, \w 为冻结码点
+  白名单 `shared/orca-artifact-word-ranges.json`(Python 3.12
+  re \w/Unicode 15.0 一次冻结 748 区间/137936 码点, Rust
+  include_str! 内嵌、Python 读同一文件, 两侧不依赖运行时
+  Unicode 分类, 高端审查 F4), 扩展名小写后须在
   attachmentExtensions 内)唯一来源 Rust; Python
   `backend/orca/artifact_policy.py` 只读
   `shared/orca-artifact-policy.json` 解析组装、非字符串与孤代理名
@@ -232,11 +268,11 @@ all 四段中位 8.9ms。
   再部署 Python, 构建后冒烟
   `cd backend/orca && python3 -c "import seat_files, mobile_download"`
   (CI gate workflow 已加此步)。回滚 `ARTIFACT_RUST_CHECK=0`
-  纯 Python 原判定, ENGINE=python+DEGRADED=True 明标降级
-  非等价, 只许限时应急、恢复后切回。例外表锚 Python 3.12 /
-  Unicode 15.0, 升级 Python 或 Rust 必重跑仓内全量矩阵
-  `python3 scripts/matrix-artifact-policy.py`(CI 跑 --quick
-  抽样档守卫漂移)。
+  纯 Python 判定, 与 Rust 共读同一冻结码点表等价, 仍以
+  ENGINE=python+DEGRADED=True 明标降级, 只许限时应急、恢复
+  后切回。仓内全量矩阵 `python3 scripts/matrix-artifact-
+  policy.py` 任意 Python 版本应 exit 0(CI 跑 --quick 抽样
+  档守卫漂移), 改表须同步两侧计数/sha 锚并重跑全量。
 - `snapshot-check --stdin` / `quota-evidence-check --stdin`: 生产单判定
   (2026-12-19 加速Rust续切换, 待刑部审)。前者 snapshot_guard
   validate_snapshot 判定 (seq 单调/生成时刻倒退/心跳新鲜, 含

@@ -477,7 +477,9 @@ class ScheduleTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
 
         def send(body, auth="Bearer " + "schedule" + "-fixture"):
-            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            # schedule_workspace create 服务端要跑多次 git 子进程（clone 预算
+            # 120 秒），客户端 5 秒在并发负载下必然误超时；对齐到 60 秒仍有界。
+            conn = http.client.HTTPConnection(*server.server_address, timeout=60)
             try:
                 origin = "http://127.0.0.1:" + str(server.server_port)
                 conn.request("POST", "/api/goal-control", json.dumps(body), {

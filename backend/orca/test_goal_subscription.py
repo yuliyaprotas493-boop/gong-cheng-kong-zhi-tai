@@ -1,7 +1,11 @@
 """End-to-end goal routing policy: actual ledger + protocol substitute only."""
 import datetime
 import json
+import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goal_planner as gp
 import goal_runner as gr
@@ -25,7 +29,7 @@ class SubscriptionGoal(unittest.TestCase):
         sources = [
             mapped("planner", "opencode", "planner-pool", "go/model", "opencode-go"),
             mapped("free", "gemini", "free-pool", "free-model", "kimi", "free"),
-            mapped("worker", "mcode", "worker-pool", "model-m", "minimax"),
+            mapped("worker", "mcode", "worker-pool", "minimax/MiniMax-M1", "minimax"),
             mapped("reviewer", "qoder-cn", "review-pool", "review-model", "qoder-cn"),
         ]
         rev = cfg.snapshot(self.root,mr)[3]
@@ -34,8 +38,8 @@ class SubscriptionGoal(unittest.TestCase):
         rev = cfg.change(self.root, mr, rev, sources={"version":1,"sources":sources})
         for seat, routes in (
             ("muse.1",[binding("planner","opencode","go/model")]),
-            ("bing.1",[binding("free","gemini","free-model"),binding("worker","mcode","model-m")]),
-            ("li_ritual.1",[binding("worker","mcode","model-m")]),
+            ("bing.1",[binding("free","gemini","free-model"),binding("worker","mcode","minimax/MiniMax-M1")]),
+            ("li_ritual.1",[binding("worker","mcode","minimax/MiniMax-M1")]),
             ("menxia.1",[binding("reviewer","qoder-cn","review-model")]),
         ):
             rev = cfg.change(self.root,mr,rev,seat=seat,bindings=routes)
@@ -46,7 +50,7 @@ class SubscriptionGoal(unittest.TestCase):
             "providers":[
                 {"provider":"opencode-go","ok":True,"lanes":[{"window":"weekly","used_pct":10}]},
                 {"provider":"kimi","ok":True,"lanes":[{"window":"limit_7d","used_ratio":1.0}]},
-                {"provider":"minimax","ok":True,"lanes":[{"model":"model-m","remain_week_pct":worker_remaining,"remain_5h_pct":worker_remaining}]},
+                {"provider":"minimax","ok":True,"lanes":[{"model":"minimax/MiniMax-M1","remain_week_pct":worker_remaining,"remain_5h_pct":worker_remaining}]},
                 {"provider":"qoder-cn","ok":True,"lanes":[{"window":"credits","total":100,"used":10,"remaining":90}]},
             ]})
 
@@ -147,6 +151,42 @@ class SubscriptionGoal(unittest.TestCase):
         with self.assertRaises(ValueError):
             gp.validate_request({**self.envelope,"allowSubscription":"yes"})
 
+    def test_mcode_illegal_model_prefix_rejected(self):
+        # ADAPTER_MODEL_PREFIX 强校验：mcode 只许 minimax/MiniMax- 前缀、
+        # agy 只许 gemini- 前缀，非法前缀在 source 注册期即 ValueError 拒，
+        # 不进路由。纯前缀/空后缀/前导尾随及内部空白同样拒（startswith
+        # 单独会放行 "minimax/MiniMax-"、"minimax/MiniMax-M1 " 等无真模型名）。
+        bad_models = [
+            ("mcode", "model-m"),
+            ("mcode", "minimax/"),
+            ("mcode", "minimax/MiniMax-"),
+            ("mcode", "minimax/MiniMax- "),
+            ("mcode", "minimax/MiniMax-M1 "),
+            ("mcode", " minimax/MiniMax-M1"),
+            ("mcode", "minimax/MiniMax-M 1"),
+            ("mcode", "minimax/MiniMax-M1\t"),
+            ("agy", "gemini-"),
+            ("agy", "gemini- "),
+            ("agy", "gemini-3.5-flash-lite "),
+            ("agy", " gemini-3.5-flash-lite"),
+            ("agy", "gemini-3.5 flash-lite"),
+            ("agy", "claude-sonnet"),
+        ]
+        for adapter, model in bad_models:
+            with self.subTest(adapter=adapter, model=model):
+                bad = policy("bad", adapter, "bad-pool", model)
+                with self.assertRaises(ValueError):
+                    mr.source_index({"version": 1, "sources": [bad]})
+        # 合法模型不误拒（硬化不改变既有通过行为）。
+        for adapter, model in [("mcode", "minimax/MiniMax-M1"),
+                               ("mcode", "minimax/MiniMax-M2.1"),
+                               ("agy", "gemini-3.5-flash-lite"),
+                               ("agy", "gemini-4-neon")]:
+            with self.subTest(adapter=adapter, model=model):
+                index = mr.source_index({"version": 1, "sources": [
+                    policy("ok", adapter, "ok-pool", model)]})
+                self.assertIn(model, index["ok"]["models"])
+
     def test_explicit_goal_flag_cannot_be_bypassed_by_direct_task_call(self):
         self.setup_routes()
         self.envelope["allowSubscription"]=True
@@ -165,13 +205,13 @@ class MixedFallback(unittest.TestCase):
     setUp = fixture.GoalPlannerTests.setUp
 
     def test_mapped_quota_failure_falls_back_to_unmapped_free(self):
-        sources = [mapped("sub", "mcode", "s-pool", "model-s", "minimax"),
+        sources = [mapped("sub", "mcode", "s-pool", "minimax/MiniMax-M2", "minimax"),
                    policy("free", "gemini", "f-pool", "free-model")]
         rev = cfg.snapshot(self.root,mr)[3]
         for seat in ("muse.1","bing.1","li_ritual.1"):
             rev = cfg.change(self.root,mr,rev,seat=seat,bindings=[],emergency_revoke=True)
         rev = cfg.change(self.root,mr,rev,sources={"version":1,"sources":sources})
-        routes = [binding("sub","mcode","model-s"),binding("free","gemini","free-model")]
+        routes = [binding("sub","mcode","minimax/MiniMax-M2"),binding("free","gemini","free-model")]
         cfg.change(self.root,mr,rev,seat="bing.1",bindings=routes)
         _, registry, index, _ = cfg.snapshot(self.root,mr)
         self.assertIsNone(mr.goal_quota_wait(self.root,index,routes,True))
@@ -186,12 +226,12 @@ class MixedFallback(unittest.TestCase):
         self.assertEqual(result["attempts"][-1]["sourceId"],"free")
 
     def test_mixed_routes_never_retry_after_prompt_uncertainty(self):
-        sources = [mapped("primary", "mcode", "s-pool", "model-s", "minimax", "free"),
+        sources = [mapped("primary", "mcode", "s-pool", "minimax/MiniMax-M2", "minimax", "free"),
                    policy("backup", "gemini", "f-pool", "free-model")]
         index = mr.source_index({"version":1,"sources":sources})
-        routes = [binding("primary","mcode","model-s"),binding("backup","gemini","free-model")]
+        routes = [binding("primary","mcode","minimax/MiniMax-M2"),binding("backup","gemini","free-model")]
         mr.atomic_json(self.root/"quota-live.json", {"fetched_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "providers":[{"id":"minimax","models":[{"id":"model-s","remainingPercent":80}]}]})
+            "providers":[{"id":"minimax","models":[{"id":"minimax/MiniMax-M2","remainingPercent":80}]}]})
         # Bypass quota reader only to isolate the post-send crash fence.
         from unittest.mock import patch
         sent=[]

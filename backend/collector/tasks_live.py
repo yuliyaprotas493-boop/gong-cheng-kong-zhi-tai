@@ -4,7 +4,7 @@
 真源：backend/data/commitments.json（承诺账本唯一真相，本程序只读、
 绝不写账本、不备份、不洗白）。指纹复算与 scripts/execution_loop.py
 _ledger_fingerprint 同公式（sha256 规范化 version+daily_spawn+
-commitments，含 batches 键时 batches 同入指纹——指南落地4）；指纹不符、或非空账本缺指纹，一律 state=error 明标，
+commitments，含 batches/compass_baseline 键时同入指纹——指南落地4/13）；指纹不符、或非空账本缺指纹，一律 state=error 明标，
 不静默重焊、不拿旧投影冒充。
 
 产物 backend/data/tasks-live.json（*-live.json 运行态，不入仓），由
@@ -92,6 +92,8 @@ def _ledger_fingerprint(doc):
                "commitments": doc.get("commitments", [])}
     if "batches" in doc:  # 指南落地4：与 execution_loop 同口径
         payload["batches"] = doc.get("batches")
+    if "compass_baseline" in doc:  # 指南落地13：罗盘基准同口径
+        payload["compass_baseline"] = doc.get("compass_baseline")
     return hashlib.sha256(json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode()).hexdigest()
@@ -208,7 +210,8 @@ def collect(ledger):
         return doc
     fingerprint = meta.get("fingerprint")
     nonempty = bool(book["commitments"]) or version > 0 \
-        or bool(meta.get("daily_spawn")) or bool(book.get("batches"))
+        or bool(meta.get("daily_spawn")) or bool(book.get("batches")) \
+        or bool(book.get("compass_baseline"))
     if nonempty and not (isinstance(fingerprint, str)
                          and fingerprint.strip()):
         doc["reason"] = ("非空账本缺 meta.fingerprint：疑似删指纹绕过"

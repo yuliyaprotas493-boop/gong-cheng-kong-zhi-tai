@@ -247,7 +247,8 @@ impl Item {
             "id" => &self.id,
             "task_id" => &self.task_id,
             "items" => &self.items,
-            _ => unreachable!(),
+            // 外审修复5: 内部调用方只传已知字段; 未知字段按缺键 fail-closed, 不 panic
+            _ => return Err(key_err_str(name)),
         };
         if !f.present {
             return Err(key_err_str(name));
@@ -521,7 +522,8 @@ fn judge_counts(case: &J) -> Result<Result<J, Exc>, String> {
                 }
             }
         }
-        let reply = counts.iter().find(|(n, _)| *n == "reply").unwrap().1;
+        // 外审修复5: counts 由 ATTENTION_TYPES(含 reply)构造; 缺失回退 0 不 panic
+        let reply = counts.iter().find(|(n, _)| *n == "reply").map(|(_, c)| *c).unwrap_or(0);
         let needs: i64 = counts.iter()
             .filter(|(n, _)| *n != "reply").map(|(_, c)| c).sum();
         Ok(obj(vec![
@@ -615,7 +617,8 @@ impl ChildTask {
         let f = match name {
             "parent" => &self.parent,
             "state" => &self.state,
-            _ => unreachable!(),
+            // 外审修复5: 未知字段按缺键 fail-closed, 不 panic
+            _ => return Err(key_err_str(name)),
         };
         if !f.present {
             return Err(key_err_str(name));

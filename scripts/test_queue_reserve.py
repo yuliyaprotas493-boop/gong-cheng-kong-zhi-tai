@@ -45,9 +45,11 @@ class ReserveCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def write(self, items, daily_spawn=None):
+        # 指南11：夹具统一登记进行中批次+监督席（未入批不可派）
         doc = {"schema": "console-commitments/v1",
                "meta": {"daily_spawn": daily_spawn or {}, "version": 1},
-               "commitments": items}
+               "commitments": items,
+               "batches": [{"batch_id": "B-FIXTURE", "成员承诺ids": [str(i.get("id")) for i in items], "监督真id": "sup-fixture", "尚书真id": "shang-fixture", "太子真id": "taizi-fixture", "首次检查期限": "2026-12-19T18:00:00+08:00", "失联接替人": "sup-fixture-b", "升级条件": "升级尚书", "心跳时间戳": "2026-12-19T15:00:00+08:00", "逐路核验记录": [{"at": "2026-12-19T15:00:00+08:00", "by": "sup-fixture", "detail": " ".join([str(i.get("id")) for i in items])}], "处置记录": [{"at": "2026-12-19T15:00:00+08:00", "by": "sup-fixture", "action": "登记", "detail": "夹具批次（指南11事前硬拦）"}], "状态": "进行中", "登记时刻": "2026-12-19T15:00:00+08:00"}]}
         doc["meta"]["fingerprint"] = el._ledger_fingerprint(doc)
         self.ledger.write_text(json.dumps(doc, ensure_ascii=False),
                                encoding="utf-8")

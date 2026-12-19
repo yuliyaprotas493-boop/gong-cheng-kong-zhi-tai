@@ -9,22 +9,34 @@ shared/orca-artifact-policy.json 并 json 解析、组装待判文件名、
 fail-closed: 二进制缺失/超时/畸形/退出码异常时导入期抛 RuntimeError
 (与原策略不可用同口径), 导入后判定一律 False 并记 LAST_RUST_ERROR,
 绝不回落 Python 造绿。回滚只许显式 ARTIFACT_RUST_CHECK=0: 纯 Python
-原判定, 降级运行非等价, ENGINE="python" + DEGRADED=True 明标,
-只许限时应急, 恢复后立即切回 (先 cargo build --release)。
-全量矩阵 scripts/matrix-artifact-policy.py (锚 Python 3.12 /
-Unicode 15.0, 升级 Python 或 Rust 必重跑全量, CI 跑 --quick)。
+判定, 与 Rust 共读同一冻结码点表 shared/orca-artifact-word-
+ranges.json (Python 3.12 re \\w / Unicode 15.0 一次冻结, 高端
+审查 F4), 文件名判定等价、不依赖运行时 Unicode 分类, 仍以
+ENGINE="python" + DEGRADED=True 明标降级, 只许限时应急, 恢复后
+立即切回 (先 cargo build --release)。
+全量矩阵 scripts/matrix-artifact-policy.py (任意 Python 版本
+应 exit 0, CI 跑 --quick)。
 """
 from __future__ import annotations
 
+from bisect import bisect_right
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 
-_POLICY_PATH = Path(__file__).resolve().parents[2] / "shared" / "orca-artifact-policy.json"
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
+_POLICY_PATH = _SHARED_DIR / "orca-artifact-policy.json"
+_WORD_RANGES_PATH = _SHARED_DIR / "orca-artifact-word-ranges.json"
 _EXTENSION = re.compile(r"[a-z0-9]{1,16}")
-_FILENAME = re.compile(r"[\w-]{1,80}\.([A-Za-z0-9]{1,16})")
+# 冻结 \\w 码点表锚 (高端审查 F4): 与 Rust artifact.rs 同表同锚,
+# 改表须同步两侧计数/sha 并重跑矩阵全量, 不得按运行时 Unicode 重生成。
+_WORD_RANGE_COUNT = 748
+_WORD_CODEPOINT_COUNT = 137936
+_WORD_RANGES_SHA256 = \
+    "a728abc1b5f2758b2f3a6752d45165a9811a79fffca46917026826fa77fecb10"
 _REQUIRED_KEYS = {"attachmentExtensions", "textPreviewExtensions"}
 ARTIFACT_RUST_TIMEOUT_SEC = 2
 LAST_RUST_ERROR = None
@@ -44,6 +56,52 @@ def _load_policy():
         return json.loads(_POLICY_PATH.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("artifact extension policy is unavailable") from exc
+
+
+def _load_word_ranges():
+    """冻结 \\w 码点白名单: 严格校验, 缺失/损坏/锚不符导入期抛错
+    fail-closed, 绝不回落运行时 re \\w (版本差分叉, 高端审查 F4)。"""
+    try:
+        doc = json.loads(_WORD_RANGES_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("artifact word ranges are unavailable") from exc
+    ranges = doc.get("ranges") if isinstance(doc, dict) else None
+    ok = (
+        isinstance(doc, dict)
+        and set(doc) == {"format", "source", "unicodeVersion", "rangeCount",
+                         "codepointCount", "rangesSha256", "ranges"}
+        and doc["format"] == "orca-artifact-word-ranges/v1"
+        and doc["unicodeVersion"] == "15.0.0"
+        and doc["rangeCount"] == _WORD_RANGE_COUNT
+        and doc["codepointCount"] == _WORD_CODEPOINT_COUNT
+        and doc["rangesSha256"] == _WORD_RANGES_SHA256
+        and isinstance(ranges, list)
+        and len(ranges) == _WORD_RANGE_COUNT
+        and all(isinstance(r, list) and len(r) == 2
+                and all(type(v) is int for v in r)
+                and 0 <= r[0] <= r[1] <= 0x10FFFF
+                and not (r[0] <= 0xDFFF and r[1] >= 0xD800)
+                for r in ranges)
+        and all(ranges[i][0] > ranges[i - 1][1] + 1
+                for i in range(1, len(ranges)))
+        and sum(hi - lo + 1 for lo, hi in ranges) == _WORD_CODEPOINT_COUNT
+        and hashlib.sha256(json.dumps(
+            ranges, separators=(",", ":")).encode()).hexdigest()
+        == _WORD_RANGES_SHA256
+    )
+    if not ok:
+        raise RuntimeError("artifact word ranges are invalid")
+    return tuple((lo, hi) for lo, hi in ranges)
+
+
+_WORD_RANGES = _load_word_ranges()
+_WORD_STARTS = tuple(lo for lo, _ in _WORD_RANGES)
+
+
+def _is_word_char(char):
+    cp = ord(char)
+    idx = bisect_right(_WORD_STARTS, cp) - 1
+    return idx >= 0 and cp <= _WORD_RANGES[idx][1]
 
 
 def _validate_policy_python(policy):
@@ -68,11 +126,22 @@ def _validate_policy_python(policy):
 
 
 def _valid_python(name, attachments):
-    """Python 原文件名判定, 仅供回滚与矩阵对照。"""
+    """Python 文件名判定, 仅供回滚与矩阵对照: 茎部 1-80 字符,
+    每字为 '-' 或冻结表 \\w 码点; 恰一个点; 扩展名 1-16 ASCII
+    字母数字, 小写后须在 attachments 内。与 Rust 同表等价。"""
     if not isinstance(name, str):
         return False
-    match = _FILENAME.fullmatch(name)
-    return bool(match and match.group(1).lower() in attachments)
+    parts = name.split(".")
+    if len(parts) != 2:
+        return False
+    stem, ext = parts
+    if not 1 <= len(stem) <= 80:
+        return False
+    if not all(char == "-" or _is_word_char(char) for char in stem):
+        return False
+    if not 1 <= len(ext) <= 16 or not ext.isascii() or not ext.isalnum():
+        return False
+    return ext.lower() in attachments
 
 
 def _run_rust(policy, names):
@@ -125,7 +194,7 @@ else:
         raise RuntimeError(
             "artifact extension policy is unavailable: Rust artifact-check "
             f"单判定不可用 fail-closed ({_err}); 回滚法 "
-            "ARTIFACT_RUST_CHECK=0 纯Python降级非等价, 只许限时应急")
+            "ARTIFACT_RUST_CHECK=0 纯Python等价共享表回滚明标降级, 只许限时应急")
     _POLICY = {
         "attachmentExtensions": frozenset(_doc["attachmentExtensions"]),
         "textPreviewExtensions": frozenset(_doc["textPreviewExtensions"]),
@@ -142,7 +211,7 @@ def valid_attachment_names(names):
     if DEGRADED:
         return [_valid_python(name, ATTACHMENT_EXTENSIONS) for name in names]
     # 事实过滤: 非字符串与含孤代理字符的名字原判定恒 False
-    # (孤代理非 \w 且非 ASCII 扩展名字符), 不送子进程免编码毒化整批。
+    # (孤代理不在冻结表内且非 ASCII 扩展名字符), 不送子进程免编码毒化整批。
     send = [i for i, name in enumerate(names)
             if isinstance(name, str)
             and not any(0xD800 <= ord(c) <= 0xDFFF for c in name)]

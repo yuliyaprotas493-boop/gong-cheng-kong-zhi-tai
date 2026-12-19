@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """artifact_policy Rust 单判定全量矩阵对照 (加速并行路2-A, 刑部条件1入仓)。
 
-锚点: 例外表 NOT_PYTHON_WORD 对齐 Python 3.12 / Unicode 15.0。
-升级 Python 或 Rust 必重跑本脚本全量复核例外表, 不得只靠注释记忆;
-CI 跑 --quick 抽样档作漂移守卫, 全量档为升级/改表时的验收口径。
+锚点: 冻结码点白名单 shared/orca-artifact-word-ranges.json
+(Python 3.12 re \\w / Unicode 15.0 一次冻结, 748 区间 / 137936
+码点, 高端审查 F4)。Rust include_str! 内嵌、Python 读同一文件,
+两侧均不依赖运行时 Unicode 分类, 本脚本在任意 Python/Rust 版本
+应 exit 0, 不再要求运行环境与锚点版本一致; 改表须同步两侧计数/
+sha 锚并重跑全量。CI 跑 --quick 抽样档作漂移守卫。
 
 用法:
   python3 scripts/matrix-artifact-policy.py           # 全量 (~44s)
@@ -29,6 +32,7 @@ CI 跑 --quick 抽样档作漂移守卫, 全量档为升级/改表时的验收�
    真实策略巧合。
 任一不一致打印前 20 例并 exit 1; 全零不一致 exit 0 并打印例数。
 """
+import hashlib
 import itertools
 import json
 import math
@@ -49,16 +53,34 @@ BIN = Path(os.environ.get("CONSOLE_CORE_BIN", "").strip()).expanduser() \
 mismatches = []
 counts = {"policy": 0, "names_real": 0, "names_minimal": 0}
 
-# 锚点核对: 不符不中止 (矩阵本身就是复核手段), 但明标警告;
-# 全量通过后须把文档锚点更新到新版本, 不通过须重生成例外表。
+# 锚点核对: 运行环境版本仅记录, 不作判定依据 (冻结共享表,
+# 任意 Python 版本应 exit 0); 表本身以计数+sha+探针写死断言,
+# 任一漂移即 exit 1, 改表须先改此处与两侧代码锚并说明。
 anchor = (f"Python {sys.version_info.major}.{sys.version_info.minor} "
           f"Unicode {unicodedata.unidata_version}")
-print("anchor check:", anchor, "| table anchor: Python 3.12 Unicode 15.0",
+print("runtime:", anchor,
+      "| frozen table: Python 3.12 re word / Unicode 15.0",
       "| mode:", "quick" if QUICK else "full")
-if (sys.version_info.major, sys.version_info.minor) != (3, 12) \
-        or unicodedata.unidata_version != "15.0.0":
-    print("WARNING: 运行环境与例外表锚点不一致, 本次即升级复核:"
-          "全量通过后更新锚点文档, 不通过重生成 NOT_PYTHON_WORD 表")
+_table = json.loads(
+    (ROOT / "shared/orca-artifact-word-ranges.json").read_text(
+        encoding="utf-8"))
+_ranges = _table["ranges"]
+_table_sha = hashlib.sha256(json.dumps(
+    _ranges, separators=(",", ":")).encode()).hexdigest()
+assert _table["format"] == "orca-artifact-word-ranges/v1"
+assert _table["unicodeVersion"] == "15.0.0"
+assert _table["rangeCount"] == len(_ranges) == 748
+assert _table["codepointCount"] == \
+    sum(hi - lo + 1 for lo, hi in _ranges) == 137936
+assert _table["rangesSha256"] == _table_sha == \
+    "a728abc1b5f2758b2f3a6752d45165a9811a79fffca46917026826fa77fecb10"
+# F4 分叉探针: Unicode 14 未分配的 U+319CC/U+31A31 在冻结表内,
+# 组合记号/emoji 不在; Python 侧先断言, Rust 侧由 B1 全码点覆盖。
+for _cp, _want in [(0x319CC, True), (0x31A31, True), (0x5F, True),
+                   (0x301, False), (0x1F600, False)]:
+    assert ap._is_word_char(chr(_cp)) is _want, hex(_cp)
+print("frozen table anchor ok: 748 ranges / 137936 codepoints /",
+      "sha256", _table_sha[:12])
 
 
 def rust(policy, names):

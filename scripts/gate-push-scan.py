@@ -82,8 +82,9 @@ from pathlib import Path
 DEFAULT_CONF = {
     # 内置名单只是演示占位；真实私人项目名放仓外私有配置合并。
     "private_names": ["demo_private_a", "demo_private_b"],
+    # someone/x 通用假用户段与 gate.rs 同表 (同步上传准备2)
     "placeholder_path_users": ["demo", "user", "example", "examples",
-                               "sample", "samples", "test"],
+                               "sample", "samples", "test", "someone", "x"],
     "snapshot_placeholder_dates": ["2026-01-01", "1970-01-01"],
     "self_exempt": ["scripts/gate-push-scan.py", "scripts/gate-dispatch.py",
                     "scripts/gate-complete.py", "scripts/gate-scan.conf.json",
@@ -136,6 +137,7 @@ def _is_test_or_example(rel):
     low = rel.lower()
     return ("tests" in parts[:-1]
             or fnmatch.fnmatch(name, "test_*.py")
+            or fnmatch.fnmatch(name, "test-*")
             or fnmatch.fnmatch(name, "*_test.*")
             or fnmatch.fnmatch(name, "*.example.*")
             or "/examples/" in low or low.startswith("examples/"))
@@ -373,6 +375,36 @@ def clip(line):
     return re.sub(r"\s+", " ", line).strip()[:90]
 
 
+def _local_path_verdict(line, low_place, fixture):
+    """本机路径逐匹配分类 (与 gate.rs classify_local_path 同口径):
+    返回 (拦截规则, 告警规则)。占位段/URL 路径段跳过; 脱敏正则字面量、
+    尖括号占位、裸根提及、夹具假段 secret 降告警明标; 真用户段照拦,
+    同行任一真段即整行拦截。"""
+    warn = None
+    for m in LOCAL_PATH_RE.finditer(line):
+        seg = m.group(2).lower()
+        if seg and seg in low_place:
+            continue
+        before = line[:m.start()]
+        span = re.split(r"[\s\"'`(<\[]", before)[-1]
+        if "://" in span:
+            continue
+        if not seg:
+            rest = line[m.end():]
+            if rest.startswith("["):
+                warn = warn or "脱敏正则字面量（无真用户段）降告警明标"
+            elif rest.startswith("<"):
+                warn = warn or "尖括号占位段提及（无真用户段）降告警明标"
+            else:
+                warn = warn or "裸本机路径根提及（无真用户段）降告警明标"
+            continue
+        if fixture and seg == "secret":
+            warn = warn or "夹具假用户段 secret 降告警明标"
+            continue
+        return "真实用户目录段", None
+    return None, warn
+
+
 def scan_file(rel, text, conf):
     """回滚判定单文件：四类 + 高置信密钥。返回 (errors, warnings)。"""
     errors, warns = [], []
@@ -391,12 +423,12 @@ def scan_file(rel, text, conf):
 
     snap_dates, has_demo_mark, has_demo_false = [], False, False
     for n, line in enumerate(text.splitlines(), 1):
-        for m in LOCAL_PATH_RE.finditer(line):
-            seg = m.group(2).lower()
-            if seg and seg in low_place:
-                continue
-            hit(n, "本机路径", "真实用户目录段" if seg else "裸本机路径根", clip(line))
-            break
+        path_err, path_warn = _local_path_verdict(line, low_place, fixture)
+        if path_err:
+            hit(n, "本机路径", path_err, clip(line))
+        elif path_warn:
+            warns.append({"file": rel, "line": n, "category": "本机路径",
+                          "rule": path_warn, "snippet": clip(line)})
         for name in conf["private_names"]:
             if name.lower() in line.lower():
                 hit(n, "私人项目名", f"内容含「{name}」", clip(line))
@@ -430,7 +462,11 @@ def scan_file(rel, text, conf):
         if has_demo_false:
             hit(0, "真实快照", "generated 文件声明 demo:false", rel)
     else:
-        if real_snaps and not has_demo_mark:
+        if real_snaps and fixture and not has_demo_mark:
+            n, d, s = real_snaps[0]
+            warns.append({"file": rel, "line": n, "category": "真实快照",
+                          "rule": f"夹具写死日期 {d} 降告警明标", "snippet": s})
+        elif real_snaps and not has_demo_mark:
             n, d, s = real_snaps[0]
             hit(n, "真实快照", f"运行快照带非占位日期 {d} 且无示例声明", s)
         elif real_snaps and has_demo_mark:
@@ -453,16 +489,16 @@ def _scan_exempt_file(rel, text, conf, external):
                                "rule": "自豁免文件携带配置名单真名（豁免不豁免泄露）",
                                "snippet": clip(line)})
                 break
-        for m in LOCAL_PATH_RE.finditer(line):
-            token, seg = m.group(1), m.group(2).lower()
-            if token in SELF_EXEMPT_LITERAL_WHITELIST:
-                continue
-            if seg and seg in low_place:
-                continue
+        # 与 Rust 同口径: 白名单整段先行, 其余走逐匹配分类
+        # (模式/URL/裸根不拦, 真段照拦); 回滚无告警通道, 降级项不报
+        rest = line
+        for token in SELF_EXEMPT_LITERAL_WHITELIST:
+            rest = rest.replace(token, " ")
+        path_err, _w = _local_path_verdict(rest, low_place, False)
+        if path_err:
             errors.append({"file": rel, "line": n, "category": "本机路径",
                            "rule": "自豁免文件真实用户目录段（豁免不豁免泄露）",
                            "snippet": clip(line)})
-            break
         for rule, _tokens in high_secret_hits(line):
             errors.append({"file": rel, "line": n, "category": "密钥形状",
                            "rule": f"{rule}（自豁免文件仍扫密钥）",
@@ -601,6 +637,17 @@ def _selftest():
     import contextlib
     import io
     import tempfile
+    # 入口先验二进制（外审修复3）：自测含生产 Rust 判定用例，缺失
+    # 优雅退 2 给构建命令，不抛 FileNotFoundError traceback、不假绿。
+    binp = console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        print(f"✗ Rust 二进制缺失或不可执行：{binp}（自测无法运行，拒绝假绿；"
+              f"先构建：cargo build --release "
+              f"--manifest-path backend/core-rust/Cargo.toml，"
+              f"或设 CONSOLE_CORE_BIN 指向已构建的 console-core）",
+              file=sys.stderr)
+        return 2
+    print(f"[自测] Rust 二进制：{binp}")
     fixtures = {
         "clean": {
             "src/dashboard.generated.ts":
@@ -638,7 +685,7 @@ def _selftest():
     def run_spec(spec, env=None):
         keys = ("GATE_RUST_SCAN", "CONSOLE_CORE_BIN", "GATE_SCAN_PRIVATE_CONF")
         saved = {k: os.environ.get(k) for k in keys}
-        for k in keys:
+        for k in ("GATE_RUST_SCAN", "GATE_SCAN_PRIVATE_CONF"):
             os.environ.pop(k, None)
         os.environ.update(env or {})
         try:
@@ -677,6 +724,40 @@ def _selftest():
     e, w = scan_file("backend/data/live.json",
                      fixtures["clean"]["src/live.json"], DEFAULT_CONF)
     case("demo:true 声明降告警不拦截（回滚判定同口径）", not e and len(w) == 1)
+    # 同步上传准备2 gate51: 模式提及降告警明标 / 真段真令牌真快照照拦
+    # (回滚判定直测 + 生产 Rust 入口各一轮, 双路同口径)
+    pat_lines = ('msg = re.sub(r"/home/[^/\\s]+", "~", msg)\n'
+                 '# 剥 /home/<user> 仓根, 见 https://example.com/home/page\n'
+                 'assert "/home/" not in text\n'
+                 'p = "/home/someone/repo"  # note:/home/x\n')
+    e, w = scan_file("src/a.py", pat_lines, DEFAULT_CONF)
+    case("回滚: 脱敏正则/占位/裸根/URL 降告警或放行不拦截",
+         not e and len(w) == 3)
+    e, w = scan_file("scripts/test_a.py",
+                     'w = "x /ho' + 'me/secret/path"\n'
+                     'json.dump({"generatedAt": "2026-12-19T00:00:00Z"}, f)\n',
+                     DEFAULT_CONF)
+    case("回滚: 夹具假段 secret 与写死日期降告警明标", not e and len(w) == 2)
+    e, _w = scan_file("src/a.py", real_home_line, DEFAULT_CONF)
+    case("回滚: 真用户段照拦", any(x["category"] == "本机路径" for x in e))
+    e, _w = scan_file("src/a.py",
+                      'json.dump({"generatedAt": "2026-12-19T00:00:00Z"}, f)\n',
+                      DEFAULT_CONF)
+    case("回滚: 非夹具真快照日期照拦",
+         any(x["category"] == "真实快照" for x in e))
+    gh_tok = "github" + "_pat_" + "Z9x8Y7w6" * 3
+    rc, out = run_spec({"src/a.py": pat_lines,
+                        "scripts/test_a.py": 'w = "x /ho' + 'me/secret/path"\n'})
+    case("生产Rust: 模式提及+夹具假段 exit0 且告警明标",
+         rc == 0 and "命中 0 条" in out and "降告警明标" in out)
+    rc, out = run_spec({"src/a.py": 'T = "' + gh_tok + '"\n'})
+    case("生产Rust: 真 GitHub 令牌照拦", rc == 1 and "[密钥形状]" in out)
+    rc, out = run_spec({"src/a.py":
+                        'RE = r"github' + '_pat_[A-Za-z0-9]{8,}"\n'})
+    case("生产Rust: 令牌正则字面量降告警 exit0",
+         rc == 0 and "模式提及" in out)
+    rc, out = run_spec({"scripts/test_a.py": real_home_line})
+    case("生产Rust: 夹具内真用户段照拦", rc == 1 and "[本机路径]" in out)
     rc, out = run_spec({"scripts/gate-push-scan.py":
                         'LOCAL = "/home/alice"\nN = "全预算 17%"\nn = "demo_private_a"\n'})
     case("自豁免规则字面量白名单放行（示例段精确相等）", rc == 0)
@@ -716,7 +797,7 @@ def _selftest():
         keys = ("GATE_RUST_SCAN", "CONSOLE_CORE_BIN",
                 "GATE_SCAN_PRIVATE_CONF")
         saved = {k: os.environ.get(k) for k in keys}
-        for k in keys:
+        for k in ("GATE_RUST_SCAN", "GATE_SCAN_PRIVATE_CONF"):
             os.environ.pop(k, None)
         if rollback:
             os.environ["GATE_RUST_SCAN"] = "0"

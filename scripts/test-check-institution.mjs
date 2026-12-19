@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -121,9 +122,75 @@ test("retired default gate: unconfigured missing external repo skips loudly, nev
     assert.match(result.stdout, /默认门禁已正式退役/);
     assert.match(result.stdout, /未运行任何子程序/);
     assert.match(result.stdout, /不代表制度已验收/);
-    assert.doesNotMatch(result.stdout, /^PASS |集成自测通过：/m);
+    // 本地标记在位时 PASS 本地标记一行不算集成自测通过（上方 SKIP 口径不变）。
+    assert.match(result.stdout, /PASS 本地标记/);
+    assert.doesNotMatch(result.stdout, /集成自测通过：/);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+
+  // 默认缺失但本地标记失败：SKIP 早退不许吞 failures，必须非 0 退出。
+  // 把检查器拷到无 package.json/docs 的隔离目录，本地标记必然失败，
+  // HOME 指向空目录使默认外部仓同样缺失。
+  const isolated = mkdtempSync(join(tmpdir(), "institution-check-localfail-"));
+  try {
+    const scriptsDir = join(isolated, "scripts");
+    mkdirSync(scriptsDir, { recursive: true });
+    const copied = join(scriptsDir, "check-institution.mjs");
+    copyFileSync(SCRIPT, copied);
+    const env = { ...process.env, HOME: isolated };
+    delete env.INFRA_UPGRADE_DIR;
+    const result = spawnSync(process.execPath, [copied], { encoding: "utf8", timeout: 15_000, env });
+    assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /FAIL 本地标记/);
+    assert.match(result.stdout, /SKIP（跳过，非通过）/);
+    assert.match(result.stderr, /SKIP 不吞失败，退出码 1/);
+  } finally {
+    rmSync(isolated, { recursive: true, force: true });
+  }
+});
+
+test("local marker exact-compares command values: echo ok rewrite fails exit 1, correct values pass", () => {
+  // 刑部条件2：只查键存在时把两命令改写为 echo ok 仍 PASS 假绿。
+  // 隔离目录放检查器副本 + package.json + docs，HOME 同目录使默认外部仓
+  // 缺失走 SKIP 路径；命令值异于现行真实命令必须 FAIL 本地标记 exit 1。
+  const CORRECT = {
+    "check:institution": "node scripts/check-institution.mjs",
+    "test:institution-check": "node --test scripts/test-check-institution.mjs",
+  };
+  const variants = [
+    { label: "only check:institution rewritten", scripts: { ...CORRECT, "check:institution": "echo ok" }, status: 1 },
+    { label: "only test:institution-check rewritten", scripts: { ...CORRECT, "test:institution-check": "echo ok" }, status: 1 },
+    { label: "both rewritten", scripts: { "check:institution": "echo ok", "test:institution-check": "echo ok" }, status: 1 },
+    { label: "trailing-space variant is not exact", scripts: { ...CORRECT, "check:institution": `${CORRECT["check:institution"]} ` }, status: 1 },
+    { label: "correct values", scripts: CORRECT, status: 0 },
+  ];
+  for (const variant of variants) {
+    const isolated = mkdtempSync(join(tmpdir(), "institution-check-rewrite-"));
+    try {
+      const scriptsDir = join(isolated, "scripts");
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(join(isolated, "docs"), { recursive: true });
+      const copied = join(scriptsDir, "check-institution.mjs");
+      copyFileSync(SCRIPT, copied);
+      writeFileSync(join(isolated, "package.json"), JSON.stringify({ scripts: variant.scripts }));
+      writeFileSync(join(isolated, "docs", "制度程序化.md"), "# fixture\n");
+      const env = { ...process.env, HOME: isolated };
+      delete env.INFRA_UPGRADE_DIR;
+      const result = spawnSync(process.execPath, [copied], { encoding: "utf8", timeout: 15_000, env });
+      assert.equal(result.status, variant.status, `${variant.label}\n${result.stdout}\n${result.stderr}`);
+      if (variant.status === 1) {
+        assert.match(result.stdout, /FAIL 本地标记/, variant.label);
+        assert.match(result.stdout, /命令值被改写/, variant.label);
+        assert.match(result.stdout, /SKIP（跳过，非通过）/, variant.label);
+        assert.match(result.stderr, /SKIP 不吞失败，退出码 1/, variant.label);
+      } else {
+        assert.match(result.stdout, /PASS 本地标记/, variant.label);
+        assert.match(result.stdout, /SKIP（跳过，非通过）/, variant.label);
+      }
+    } finally {
+      rmSync(isolated, { recursive: true, force: true });
+    }
   }
 });
 

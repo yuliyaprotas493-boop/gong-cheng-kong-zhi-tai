@@ -3,6 +3,7 @@ import argparse
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import mimetypes
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import repository_workspace
 import github_issue_queue
 
 mr = mobile.runner.mr
+log = logging.getLogger(__name__)
 
 
 def plan_view(result):
@@ -1061,11 +1063,18 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get_content_type() != "application/json"
                 or not hmac.compare_digest(self.headers.get("Authorization","").encode(), self.server.auth)):
             return self.reply(403,b"{}")
+        # 错误分类（外审修复2）：请求体格式错 400、业务校验/冲突 409、
+        # 服务端故障 500+日志，不再全伪装成 refresh_required。
         try:
             n = int(self.headers["Content-Length"])
             if not 0 < n <= 300000:
-                raise ValueError
+                raise ValueError("bad content length")
             self.connection.settimeout(12)
+            request = json.loads(self.rfile.read(n))
+        except (ValueError, KeyError, TypeError, OSError):
+            # 含 Content-Length 缺失 int(None) 的 TypeError，不崩断连。
+            return self.reply(400, b'{"error":"invalid_request"}')
+        try:
             github_queue_path = (getattr(self.server, "github_issue_queue", None)
                                  if getattr(self.server, "github_issue_policy", None) is not None else None)
             check_run_queue_path = (getattr(self.server, "github_check_run_queue", None)
@@ -1075,7 +1084,7 @@ class Handler(BaseHTTPRequestHandler):
             linear_queue_path = (getattr(self.server, "linear_issue_queue", None)
                                  if getattr(self.server, "linear_issue_policy", None) is not None else None)
             schedule_path = getattr(self.server, "schedule_registry", None)
-            result = dispatch(self.server.config, self.server.policy, json.loads(self.rfile.read(n)),
+            result = dispatch(self.server.config, self.server.policy, request,
                               self.server.repository, github_issue_queue_path=github_queue_path,
                               github_check_run_queue_path=check_run_queue_path,
                               github_review_queue_path=review_queue_path,
@@ -1083,12 +1092,38 @@ class Handler(BaseHTTPRequestHandler):
                               linear_issue_policy=getattr(self.server, "linear_issue_policy", None),
                               schedule_registry_path=schedule_path,
                               repository_workspace_source=getattr(self.server, "repository_workspace_source", None))
-            payload = json.dumps(result, ensure_ascii=False).encode()
         except Exception as exc:
             import seat_files
             if isinstance(exc, seat_files.MemoryConflict):
+                log.warning("goal-control memory conflict: %s", exc)
                 return self.reply(409,b'{"error":"memory_conflict"}')
-            return self.reply(409,b'{"error":"refresh_required"}')
+            if isinstance(exc, (ValueError, KeyError, TypeError, StopIteration)):
+                # dispatch 的业务校验/未知 id/版本冲突（既有前端契约 refresh_required）；
+                # 裸内建异常也可能掩盖内部故障，409 必须留日志不静默（刑部条件2）。
+                log.warning("goal-control business rejection %s: %s",
+                            type(exc).__name__, exc)
+                return self.reply(409,b'{"error":"refresh_required"}')
+            try:
+                import channel_tasks
+                business = (channel_tasks.NotFoundError,
+                            channel_tasks.ValidationError,
+                            channel_tasks.InvalidTransitionError,
+                            channel_tasks.BlockedError,
+                            channel_tasks.PartialApprovalError,
+                            channel_tasks.RevisionConflictError)
+            except Exception:
+                business = ()
+            if business and isinstance(exc, business):
+                log.warning("goal-control business rejection %s: %s",
+                            type(exc).__name__, exc)
+                return self.reply(409,b'{"error":"refresh_required"}')
+            log.exception("goal-control dispatch failed")
+            return self.reply(500,b'{"error":"internal_error"}')
+        try:
+            payload = json.dumps(result, ensure_ascii=False).encode()
+        except (TypeError, ValueError):
+            log.exception("goal-control result not serializable")
+            return self.reply(500,b'{"error":"internal_error"}')
         self.reply(200,payload)
 
 

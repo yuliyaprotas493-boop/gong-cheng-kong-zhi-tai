@@ -66,6 +66,16 @@
 //   console-core goal-review-check --stdin (生产单判定: goal_review
 //                              decision 结构/due 判定, evidence/conditions
 //                              正文不入 stdin 只送事实, 畸形 exit2)
+//   console-core model-resources-check --stdin (生产单判定:
+//                              model_resources 选择核 goal_funding_allowed/
+//                              goal_bindings + option_values/find_option/
+//                              confirm, value/id 正文不入 stdin 只送
+//                              类别/布尔/sha256 事实, 畸形 exit2)
+//   console-core cost-amount-check --stdin (生产单判定:
+//                              cost_amount 渠道匹配/牌价估算/每渠道
+//                              金额 status missing 判定, agent/model/
+//                              status 原文不入 stdin 只送布尔/类别/
+//                              数值编码, 畸形 exit2)
 //   console-core batch-check --stdin (批量判定: 一次 spawn 处理多条
 //                              channel-task/route-attention/goal-contract/
 //                              issue-event 判定可混批, 逐条
@@ -91,6 +101,8 @@ mod gate;
 mod goal_contract;
 mod goal_replan;
 mod goal_review;
+mod model_resources;
+mod cost_amount;
 mod goal_schedule;
 mod guard_evidence;
 mod health;
@@ -147,6 +159,7 @@ struct P<'a> {
     s: &'a str,
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
 impl<'a> P<'a> {
     #[inline(always)]
@@ -157,6 +170,18 @@ impl<'a> P<'a> {
         }
     }
     fn val(&mut self) -> Result<J, String> {
+        // 深度上限与 decode 512 同口径: 外部深嵌套 JSON 不许递归栈溢出 abort,
+        // 超限按解析失败 fail-closed (调用方 malformed/拒绝, 不造绿)。
+        self.depth += 1;
+        if self.depth > 512 {
+            self.depth -= 1;
+            return Err(format!("JSON 嵌套过深 @{}", self.i));
+        }
+        let r = self.val_inner();
+        self.depth -= 1;
+        r
+    }
+    fn val_inner(&mut self) -> Result<J, String> {
         self.ws();
         match self.b.get(self.i) {
             Some(b'{') => {
@@ -334,7 +359,14 @@ impl<'a> P<'a> {
                         {
                             self.i += 2;
                             let lo = h(self)?;
-                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            // lo 非低代理时不得做 lo-0xDC00 (u32 下溢, overflow-checks 下 abort);
+                            // 置 U+FFFD 且已消费的第二个转义不回退, 与旧 release 回绕后
+                            // char::from_u32=None 走 U+FFFD 的结果一致 (lo<0xDC00 时)。
+                            cp = if (0xDC00..=0xDFFF).contains(&lo) {
+                                0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                            } else {
+                                0xFFFD
+                            };
                         }
                         out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
                     }
@@ -378,6 +410,16 @@ impl<'a> P<'a> {
         Err("字符串未闭合".into())
     }
     fn skip_val(&mut self) -> Result<usize, String> {
+        self.depth += 1;
+        if self.depth > 512 {
+            self.depth -= 1;
+            return Err(format!("JSON 嵌套过深 @{}", self.i));
+        }
+        let r = self.skip_val_inner();
+        self.depth -= 1;
+        r
+    }
+    fn skip_val_inner(&mut self) -> Result<usize, String> {
         self.ws();
         match self.b.get(self.i) {
             Some(b'{') => {
@@ -459,7 +501,7 @@ impl<'a> P<'a> {
     }
 }
 pub(crate) fn validate_and_count_top_level(s: &str) -> Result<BTreeMap<String, usize>, String> {
-    let mut p = P { s, b: s.as_bytes(), i: 0 };
+    let mut p = P { s, b: s.as_bytes(), i: 0, depth: 0 };
     p.ws();
     let mut counts = BTreeMap::new();
     if p.b.get(p.i) == Some(&b'{') {
@@ -504,7 +546,7 @@ pub(crate) fn validate_and_count_top_level(s: &str) -> Result<BTreeMap<String, u
     Ok(counts)
 }
 pub(crate) fn parse(s: &str) -> Result<J, String> {
-    let mut p = P { s, b: s.as_bytes(), i: 0 };
+    let mut p = P { s, b: s.as_bytes(), i: 0, depth: 0 };
     let v = p.val()?;
     p.ws();
     if p.i != p.b.len() {
@@ -1832,6 +1874,8 @@ fn selftest() -> bool {
     check("json-parse", v.get("a").map(|a| a.count()) == Some(5));
     check("json-roundtrip", parse(&to_string(&v)).unwrap() == v);
     check("json-reject", parse("{bad").is_err());
+    check("json-surrogate-invalid-lo", parse(r#""\ud800\u0000""#).map(|v| v == J::Str("\u{fffd}".into())).unwrap_or(false)
+        && parse(r#""\ud800\ud800""#).map(|v| v == J::Str("\u{fffd}".into())).unwrap_or(false));
     check("secret-sk", has_secret_shape(&format!("key {}-abcdefghijklmnop1234", "sk")));
     check("secret-task-no-fp", !has_secret_shape(r#"{"title":"TASK-gemini-creation-beauty-20261218"}"#));
     check("secret-clean", !has_secret_shape(r#"{"task":"改按钮","n":3}"#));
@@ -1889,6 +1933,18 @@ fn selftest() -> bool {
     let outp = dir.join("console-snapshot.json");
     let (snap, sok) = snapshot(&dir, &outp);
     check("iso-utc", iso_utc_from_secs(0) == "1970-01-01T00:00:00Z");
+    // 外审修复8: 深嵌套 JSON 解析拒绝不栈溢出; 合法浅嵌套照常
+    check(
+        "json-depth-limit",
+        parse(&format!("{}1{}", "[".repeat(600), "]".repeat(600))).is_err()
+            && parse("[[[[1]]]]").is_ok()
+            && validate_and_count_top_level(&format!(
+                "{{\"a\":{}1{}}}",
+                "[".repeat(600),
+                "]".repeat(600)
+            ))
+            .is_err(),
+    );
     check(
         "proc-classify-worker",
         classify_agent_proc("agy", &["/usr/local/bin/agy".into(), "-p".into()])
@@ -3235,6 +3291,14 @@ fn main() -> ExitCode {
         Some("goal-review-check") => match args.get(2).map(|x| x.as_str()) {
             Some("--stdin") if args.len() == 3 => goal_review::goal_review_check_stdin_cli(),
             _ => { eprintln!("用法: console-core goal-review-check --stdin"); ExitCode::from(2) }
+        }
+        Some("model-resources-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => model_resources::model_resources_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core model-resources-check --stdin"); ExitCode::from(2) }
+        },
+        Some("cost-amount-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => cost_amount::cost_amount_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core cost-amount-check --stdin"); ExitCode::from(2) }
         },
         Some("batch-check") => match args.get(2).map(|x| x.as_str()) {
             Some("--stdin") if args.len() == 3 => batch::batch_check_stdin_cli(),
@@ -3733,8 +3797,26 @@ fn main() -> ExitCode {
             ExitCode::from(if ok { 0 } else { 1 })
         }
         _ => {
-            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest|health|scan|claim-check|transition-check|prepare-check|refill-check|artifact-check|snapshot-check|quota-evidence-check|bot-quota-check|goal-contract-check|issue-event-check|channel-task-check|route-attention-check|org-check|resource-config-check|goal-replan-check|goal-schedule-check|goal-review-check|batch-check|gate-scan|health-json|claim-decide> ...");
+            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest|health|scan|claim-check|transition-check|prepare-check|refill-check|artifact-check|snapshot-check|quota-evidence-check|bot-quota-check|goal-contract-check|issue-event-check|channel-task-check|route-attention-check|org-check|resource-config-check|goal-replan-check|goal-schedule-check|goal-review-check|model-resources-check|cost-amount-check|batch-check|gate-scan|health-json|claim-decide> ...");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod surrogate_tests {
+    use super::*;
+
+    #[test]
+    fn surrogate_pair_invalid_lo_is_replacement_not_overflow() {
+        // 高代理后跟非低代理: 原 lo-0xDC00 u32 下溢 (debug panic / release abort)。
+        assert_eq!(parse(r#""\ud800\u0000""#).unwrap(), J::Str("\u{fffd}".into()));
+        assert_eq!(parse(r#""\ud800\ud800""#).unwrap(), J::Str("\u{fffd}".into()));
+        // 合法上界与合法代理对不变。
+        assert_eq!(
+            parse(r#""\ud800\udfff""#).unwrap(),
+            J::Str(char::from_u32(0x103FF).unwrap().to_string())
+        );
+        assert_eq!(parse(r#""\ud83d\ude00""#).unwrap(), J::Str("\u{1F600}".into()));
     }
 }

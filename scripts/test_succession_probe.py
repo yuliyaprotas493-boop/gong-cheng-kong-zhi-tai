@@ -9,6 +9,7 @@
 """
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,12 +53,21 @@ class ProbeCase(unittest.TestCase):
             "goal_wakeup": "disabled", "ledger_corrupt": False,
             "kill_switch_on": False, "alarms_new": [],
         }, ensure_ascii=False), encoding="utf-8")
+        # 指南11：批次监督 sup-fixture 独立真登记新鲜（与施工 w-live
+        # 分开，监督不兼任施工；监督登记算无账在跑明标，断言已同步）
         self.workers.write_text(json.dumps({"workers": [{
             "id": "w-live", "name": "夹具路", "fn": "工部", "task": "夹具",
             "startedAt": "2026-12-19T14:55:00+08:00",
             "heartbeatAt": "2026-12-19T14:58:00+08:00",
+        }, {
+            "id": "sup-fixture", "name": "夹具监督", "fn": "刑部",
+            "task": "夹具监督", "startedAt": "2026-12-19T14:55:00+08:00",
+            "heartbeatAt": "2026-12-19T14:58:00+08:00",
         }]}, ensure_ascii=False), encoding="utf-8")
         # quota/bindings 夹具（稳定收口7：探针真预检，隔离不读真 quota）
+        # advisory 供给夹具（编码7：默认 ok 隔离真供给，状态用例覆写）
+        self.advisory = self.dir / "advisory-live.json"
+        self.write_advisory()
         self.quota = self.dir / "quota-live.json"
         self.bindings = self.dir / "seat-bindings.json"
         self.write_quota(1100)
@@ -76,6 +86,23 @@ class ProbeCase(unittest.TestCase):
         self.bindings.write_text(json.dumps(bdoc, ensure_ascii=False),
                                  encoding="utf-8")
 
+    def write_advisory(self, generated_at="2026-12-19T14:59:30+08:00",
+                       **over):
+        sec = {"advisory_only": True, "ok": True, "degraded": False,
+               "consistent": True, "warning": ""}
+        doc = {"schema": "advisory-live/v1", "generatedAt": generated_at,
+               "state": "ok", "degraded": False, "reasons": [],
+               "advisory_only": True}
+        for name in ("deepseek_reserve", "isolated_queue_plan",
+                     "deepseek_freshness", "deepseek_dedup",
+                     "isolated_health_summary"):
+            doc[name] = dict(sec)
+        doc["isolated_health_summary"]["consistent"] = None
+        doc.update(over)
+        self.advisory.write_text(json.dumps(doc, ensure_ascii=False),
+                                 encoding="utf-8")
+        return doc
+
     def write_quota(self, glm_remaining, stale=False):
         self.quota.write_text(json.dumps({
             "fetched_at": NOW, "stale": stale, "providers": [
@@ -89,11 +116,31 @@ class ProbeCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write_ledger(self, items, version=1, daily_spawn=None):
+    def write_ledger(self, items, version=1, daily_spawn=None,
+                     batch_at=NOW):
+        # 指南11：待派/封驳成员统一登记进行中批次+监督席（未入批
+        # 不可派、探针不标可领）；在跑/待审/完成存量不入批（迁收尾
+        # 不追溯、且监督 w-live 与在跑登记 id 兼任报警）；无池不建批。
+        pool = [str(i.get("id")) for i in items
+                if i.get("状态") in ("待派", "封驳返工")]
+        batches = []
+        if pool:
+            batches = [{
+                "batch_id": "B-FIXTURE", "成员承诺ids": pool,
+                "监督真id": "sup-fixture", "尚书真id": "shang-fixture",
+                "太子真id": "taizi-fixture",
+                "首次检查期限": "2026-12-19T18:00:00+08:00",
+                "失联接替人": "sup-fixture-b", "升级条件": "升级尚书",
+                "心跳时间戳": batch_at,
+                "逐路核验记录": [{"at": batch_at, "by": "sup-fixture",
+                                  "detail": " ".join(pool)}],
+                "处置记录": [{"at": batch_at, "by": "sup-fixture", "action": "登记",
+                              "detail": "夹具批次（指南11事前硬拦）"}],
+                "状态": "进行中", "登记时刻": batch_at}]
         doc = {"schema": "console-commitments/v1",
                "meta": {"daily_spawn": daily_spawn or {},
                         "version": version},
-               "commitments": items}
+               "commitments": items, "batches": batches}
         doc["meta"]["fingerprint"] = el._ledger_fingerprint(doc)
         self.ledger.write_text(json.dumps(doc, ensure_ascii=False),
                                encoding="utf-8")
@@ -101,6 +148,8 @@ class ProbeCase(unittest.TestCase):
 
     def run_probe(self, now=NOW, extra=()):
         extra = list(extra)
+        if "--advisory-live" not in extra:
+            extra += ["--advisory-live", str(self.advisory)]
         if "--quota-live" not in extra:
             extra += ["--quota-live", str(self.quota),
                       "--seat-bindings", str(self.bindings)]
@@ -158,7 +207,18 @@ class ProbeCase(unittest.TestCase):
             "id": "w-live", "name": "夹具路", "fn": "工部", "task": "夹具",
             "startedAt": "2026-12-19T14:55:00+08:00",
             "heartbeatAt": "2026-12-19T15:14:00+08:00",
+        }, {
+            "id": "sup-fixture", "name": "夹具监督", "fn": "刑部",
+            "task": "夹具监督", "startedAt": "2026-12-19T14:55:00+08:00",
+            "heartbeatAt": "2026-12-19T15:14:00+08:00",
         }]}, ensure_ascii=False), encoding="utf-8")
+        # 监督心跳/核验同步续到 15:14（批次记录重写夹具）
+        self.write_ledger([item("T-1", "待派", 领取={
+            "holder": "gongbu-test", "token_hash": "ab" * 32,
+            "claimed_at": NOW, "heartbeat_at": NOW,
+            "expires_at": "2026-12-19T15:15:00+08:00",
+            "lease_seconds": 900, "reclaims": 0}), running], version=3,
+            batch_at="2026-12-19T15:14:00+08:00")
         proc, out = self.run_probe(now="2026-12-19T15:16:00+08:00")
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(out["actions"][0]["category"], "待派可领")
@@ -264,8 +324,13 @@ class ProbeCase(unittest.TestCase):
         self.assertIn("尾行损坏", out4["prev_trace_note"])
 
     def clear_workers(self):
-        self.workers.write_text(json.dumps({"workers": []}),
-                                encoding="utf-8")
+        # 指南11：只清施工登记，批次监督 sup-fixture 仍真登记新鲜
+        # 在岗（监督无登记报警会压队列断档动作，非本夹具要测语义）
+        self.workers.write_text(json.dumps({"workers": [{
+            "id": "sup-fixture", "name": "夹具监督", "fn": "刑部",
+            "task": "夹具监督", "startedAt": "2026-12-19T14:55:00+08:00",
+            "heartbeatAt": "2026-12-19T14:58:00+08:00"}]}),
+            encoding="utf-8")
 
     def test_queue_starved_alarms_and_generates_reserve_action(self):
         # 2026-12-19 断档复现：只剩阻塞未完成、无在跑无待派无登记
@@ -299,7 +364,8 @@ class ProbeCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertFalse(out["queue"]["reserve_needed"])
         self.assertEqual(out["queue"]["ledger_running_counted"], 1)
-        self.assertEqual(out["queue"]["unledgered_running_ids"], [])
+        self.assertEqual(out["queue"]["unledgered_running_ids"],
+                         ["sup-fixture"])  # 仅监督登记
         # 全完成→无事；仅暂停未完成→无事（暂停不生成储备）
         self.clear_workers()
         self.write_ledger([item("T-DONE", "完成",
@@ -379,7 +445,8 @@ class ProbeCase(unittest.TestCase):
         self.assertFalse(out["queue"]["reserve_needed"])
         self.assertEqual(out["queue"]["reserve_basis"],
                          "dispatchable_refill_precheck")
-        self.assertEqual(out["queue"]["warning"], "")
+        self.assertIn("无账在跑 1 路（sup-fixture）",
+                      out["queue"]["warning"])  # 仅监督登记明标
 
     def test_reserve_all_quota_blocked_running0_not_silent(self):
         # 稳定收口7条件1核心：待派全被额度挡+登记无真在跑，
@@ -392,7 +459,8 @@ class ProbeCase(unittest.TestCase):
         q = out["queue"]
         self.assertEqual(proc.returncode, 1)
         self.assertTrue(out["wake_agent"])
-        self.assertEqual(q["workers_running"], 0)
+        # workers_running=1 仅批次监督 sup-fixture，施工登记已清零
+        self.assertEqual(q["workers_running"], 1)
         self.assertEqual(q["dispatchable_pool_count"], 0)
         self.assertEqual(q["nominal_pool_count"], 1)
         self.assertTrue(q["reserve_blocked"])
@@ -412,7 +480,7 @@ class ProbeCase(unittest.TestCase):
         self.assertEqual(q["dispatchable_pool_count"], 1)
         self.assertFalse(q["reserve_blocked"])
         self.assertFalse(q["reserve_needed"])
-        self.assertEqual(q["warning"], "")
+        self.assertIn("无账在跑 1 路（sup-fixture）", q["warning"])
 
     def test_reserve_gap_warning_and_quota_fail_closed(self):
         # 有账真在跑（gap 侧）+ 下一批全被额度挡：reserve_needed
@@ -423,7 +491,7 @@ class ProbeCase(unittest.TestCase):
                            item("T-B", "阻塞", 阻塞原因="等外部")])
         proc, out = self.run_probe(extra=("--no-trace",))
         q = out["queue"]
-        self.assertEqual(q["workers_running"], 1)
+        self.assertEqual(q["workers_running"], 2)  # 施工+监督
         self.assertFalse(q["reserve_needed"])
         self.assertTrue(q["reserve_blocked"])
         self.assertIn("下一批储备全被挡", q["warning"])
@@ -456,11 +524,12 @@ class ProbeCase(unittest.TestCase):
         proc, out = self.run_probe(extra=("--no-trace",))
         q = out["queue"]
         self.assertEqual(proc.returncode, 1)
-        self.assertEqual(q["workers_running"], 1)
+        self.assertEqual(q["workers_running"], 2)  # 施工+监督
         self.assertEqual(q["ledger_running"], 0)
         self.assertEqual(q["ledger_running_counted"], 0)
-        self.assertEqual(q["unledgered_running_ids"], ["w-live"])
-        self.assertEqual(q["unledgered_running_count"], 1)
+        self.assertEqual(q["unledgered_running_ids"],
+                         ["w-live", "sup-fixture"])
+        self.assertEqual(q["unledgered_running_count"], 2)
         self.assertIn("无账在跑", q["unledgered_running_warning"])
         self.assertTrue(q["reserve_needed"])
         self.assertTrue(q["reserve_blocked"])
@@ -475,7 +544,7 @@ class ProbeCase(unittest.TestCase):
         proc, out = self.run_probe(extra=("--no-trace",))
         q = out["queue"]
         self.assertEqual(q["ledger_running_counted"], 1)
-        self.assertEqual(q["unledgered_running_ids"], [])
+        self.assertEqual(q["unledgered_running_ids"], ["sup-fixture"])
         self.assertFalse(q["reserve_needed"])
         self.assertTrue(q["reserve_blocked"])
         self.assertIn("下一批储备全被挡", q["warning"])
@@ -630,6 +699,542 @@ class ProbeCase(unittest.TestCase):
         self.assertEqual(len(quota_full), 1)
         self.assertIn("本轮补满名额已满", quota_full[0]["reason"])
         self.assertEqual(proc.returncode, 1)
+
+
+    # ---- DeepSeek编码7：advisory 审计接巡检 ----
+    def _adv_actions(self, out):
+        return [a for a in out["actions"]
+                if a["category"] == "advisory供给"]
+
+    def test_advisory_ok_field_no_action_wake_unchanged(self):
+        self.write_ledger([item("T-DONE", "完成")])
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(proc.returncode, 0)
+        aa = out["advisory_audit"]
+        self.assertEqual((aa["state"], aa["audit_exit_code"],
+                          aa["warnings_count"]), ("ok", 0, 0))
+        self.assertEqual(aa["age_sec"], 30)
+        self.assertEqual(self._adv_actions(out), [])
+        self.assertFalse(out["wake_agent"])
+
+    def test_advisory_five_states_visible_never_wake(self):
+        # 无事账本（全完成）：五态中非 ok 恒 wake=false/exit0 可见列明
+        self.write_ledger([item("T-DONE", "完成")])
+        def make(state):
+            if state == "stale":
+                self.write_advisory(
+                    generated_at="2026-12-19T14:00:00+08:00")
+            else:
+                doc = self.write_advisory()
+                doc["deepseek_dedup"] = {
+                    "advisory_only": True, "ok": False,
+                    "degraded": True, "consistent": None,
+                    "warning": "x /home/secret/path"}
+                doc.update(state="degraded", degraded=True,
+                           reasons=["段降级"])
+                self.advisory.write_text(
+                    json.dumps(doc, ensure_ascii=False),
+                    encoding="utf-8")
+        for state, arc in (("stale", 1), ("degraded", 1)):
+            make(state)
+            proc, out = self.run_probe(extra=("--no-trace",))
+            self.assertEqual(out["advisory_audit"]["state"], state)
+            self.assertEqual(out["advisory_audit"]["audit_exit_code"], arc)
+            self.assertGreater(out["advisory_audit"]["warnings_count"], 0)
+            acts = self._adv_actions(out)
+            self.assertEqual(len(acts), 1)
+            self.assertFalse(acts[0]["wake"])
+            self.assertFalse(out["wake_agent"])  # 不改既有判定
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("/home/secret", json.dumps(out))
+        # missing / invalid
+        self.advisory.unlink()
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual((out["advisory_audit"]["state"],
+                          out["advisory_audit"]["audit_exit_code"],
+                          proc.returncode), ("missing", 2, 0))
+        self.assertEqual(len(self._adv_actions(out)), 1)
+        self.advisory.write_text("{坏", encoding="utf-8")
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual((out["advisory_audit"]["state"],
+                          proc.returncode), ("invalid", 0))
+        self.assertFalse(out["wake_agent"])
+
+    def test_advisory_does_not_suppress_real_wake(self):
+        # 真唤醒动作在场时 stale 供给不压 wake、不改 reserve 口径
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        self.write_ledger([item("T-PENDING", "待派")])
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue(out["wake_agent"])
+        self.assertEqual(out["advisory_audit"]["state"], "stale")
+        self.assertFalse(self._adv_actions(out)[0]["wake"])
+
+    def test_advisory_missing_ledger_still_audited(self):
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        proc, out = self.run_probe(extra=("--no-trace",))  # 无账本
+        self.assertEqual(proc.returncode, 0)
+        self.assertFalse(out["ledger"]["exists"])
+        self.assertEqual(out["advisory_audit"]["state"], "stale")
+        self.assertEqual(len(self._adv_actions(out)), 1)
+
+    def test_advisory_crash_degraded_probe_survives(self):
+        import succession_probe as sp
+        from datetime import datetime
+        now = datetime.fromisoformat(NOW)
+        orig = sys.modules.get("advisory_audit")
+        import types
+        fake = types.ModuleType("advisory_audit")
+        def boom(*a, **k):
+            raise SystemExit("secret /home/x")
+        fake.audit = boom
+        sys.modules["advisory_audit"] = fake
+        try:
+            aa = sp._advisory_audit_summary(self.advisory, 300, now)
+        finally:
+            if orig is not None:
+                sys.modules["advisory_audit"] = orig
+            else:
+                del sys.modules["advisory_audit"]
+        self.assertEqual(aa["state"], "degraded")
+        self.assertIsNone(aa["audit_exit_code"])
+        self.assertNotIn("/home/x", json.dumps(aa))
+        self.assertIn("SystemExit", aa["warnings"][0])
+
+    def test_advisory_trace_and_no_trace_identical(self):
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        self.write_ledger([item("T-DONE", "完成")])
+        p1, o1 = self.run_probe(extra=("--no-trace",))
+        p2, o2 = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(p1.stdout, p2.stdout)
+        trace = self.dir / "trace.jsonl"
+        proc, out = self.run_probe(extra=("--trace", str(trace)))
+        row = json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(row["advisory_audit"]["state"], "stale")
+        self.assertEqual(row["advisory_audit"]["warnings_count"],
+                         out["advisory_audit"]["warnings_count"])
+
+    def test_advisory_max_age_cli(self):
+        self.write_ledger([item("T-DONE", "完成")])
+        proc, out = self.run_probe(extra=(
+            "--no-trace", "--advisory-max-age-sec", "10"))
+        self.assertEqual(out["advisory_audit"]["state"], "stale")
+        # nan 比较恒假、inf 永不过期：只判 <=0 会把 stale 供给报
+        # ok 假绿（刑部审编码7必改），一律用法错 exit2 不得 ok。
+        for bad in ("0", "-5", "nan", "inf", "-inf"):
+            proc = subprocess.run(
+                [sys.executable, str(PROBE),
+                 "--advisory-max-age-sec", bad],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 2, bad)
+            self.assertNotIn('"state": "ok"', proc.stdout)
+
+    def test_advisory_max_age_direct_degraded_not_ok(self):
+        # probe() 直调入口守法：非有限/非正/非数值转 degraded
+        # 明标不进审计，stale 供给（age=3600s）绝不报 ok，
+        # max_age_sec 回显 null 保 json 合法（无 NaN/Infinity）。
+        import succession_probe as sp
+        from datetime import datetime
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        now = datetime.fromisoformat(NOW)
+        for bad in (float("nan"), float("inf"), float("-inf"),
+                    0, -5, True, "300", None):
+            aa = sp._advisory_audit_summary(self.advisory, bad, now)
+            self.assertEqual(aa["state"], "degraded", bad)
+            self.assertNotEqual(aa["state"], "ok")
+            self.assertIsNone(aa["max_age_sec"])
+            self.assertIsNone(aa["audit_exit_code"])
+            self.assertTrue(aa["degraded"])
+            self.assertEqual(aa["warnings_count"], 1)
+            json.dumps(aa, allow_nan=False)  # 不产非法 JSON
+        # 合法上限不回归：3600s 供给对 300s 上限仍 stale。
+        aa = sp._advisory_audit_summary(self.advisory, 300, now)
+        self.assertEqual(aa["state"], "stale")
+
+    # ---- DeepSeek编码8：advisory_line 一行定式 ----
+    _LINE_RE = re.compile(
+        r"advisory_audit state=(ok|stale|degraded|missing|invalid) "
+        r"age_sec=(-?\d+|none) warnings=(\d+)")
+
+    def _assert_line(self, out, state, age_s):
+        line = out["advisory_line"]
+        m = self._LINE_RE.fullmatch(line)
+        self.assertIsNotNone(m, line)
+        self.assertNotIn("\n", line)
+        self.assertEqual(m.group(1), state)
+        self.assertEqual(m.group(1), out["advisory_audit"]["state"])
+        self.assertEqual(m.group(2), age_s)
+        self.assertEqual(int(m.group(3)),
+                         out["advisory_audit"]["warnings_count"])
+        return line
+
+    def test_advisory_line_five_states_wake_unchanged(self):
+        # 无事账本：五态一行格式恒在，wake/exit 恒不被 advisory 改
+        self.write_ledger([item("T-DONE", "完成")])
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(self._assert_line(out, "ok", "30"),
+                         "advisory_audit state=ok age_sec=30 warnings=0")
+        self.assertEqual((proc.returncode, out["wake_agent"]), (0, False))
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self._assert_line(out, "stale", "3600")
+        self.assertEqual((proc.returncode, out["wake_agent"]), (0, False))
+        doc = self.write_advisory()
+        doc["deepseek_dedup"] = {
+            "advisory_only": True, "ok": False, "degraded": True,
+            "consistent": None, "warning": "x /home/secret/path"}
+        doc.update(state="degraded", degraded=True, reasons=["段降级"])
+        self.advisory.write_text(json.dumps(doc, ensure_ascii=False),
+                                 encoding="utf-8")
+        proc, out = self.run_probe(extra=("--no-trace",))
+        line = self._assert_line(out, "degraded", "30")
+        self.assertNotIn("/home/secret", line)  # warnings 只计数
+        self.assertEqual((proc.returncode, out["wake_agent"]), (0, False))
+        self.advisory.unlink()
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self._assert_line(out, "missing", "none")
+        self.assertEqual((proc.returncode, out["wake_agent"]), (0, False))
+        self.advisory.write_text("{坏", encoding="utf-8")
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self._assert_line(out, "invalid", "none")
+        self.assertEqual((proc.returncode, out["wake_agent"]), (0, False))
+
+    def test_advisory_line_bad_ledger_exit2_always_present(self):
+        # 坏账本 exit2 输出亦恒带 advisory_line（stale 供给照实）
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        self.ledger.write_text("{坏账本", encoding="utf-8")
+        proc, out = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(proc.returncode, 2)
+        self.assertTrue(out["wake_agent"])
+        self._assert_line(out, "stale", "3600")
+
+    def test_advisory_line_trace_and_no_trace_identical(self):
+        self.write_advisory(generated_at="2026-12-19T14:00:00+08:00")
+        self.write_ledger([item("T-DONE", "完成")])
+        p1, o1 = self.run_probe(extra=("--no-trace",))
+        p2, o2 = self.run_probe(extra=("--no-trace",))
+        self.assertEqual(p1.stdout, p2.stdout)  # 两轮逐字节一致
+        self.assertEqual(o1["advisory_line"], o2["advisory_line"])
+        trace = self.dir / "trace.jsonl"
+        proc, out = self.run_probe(extra=("--trace", str(trace)))
+        row = json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(row["advisory_line"], out["advisory_line"])
+        self._assert_line(row, "stale", "3600")
+
+    def test_advisory_line_age_untrusted_none_not_ok(self):
+        import succession_probe as sp
+        # 纯派生：age 非有限/非数值/超界一律 none，未知 state 降
+        # degraded 不报 ok，warnings 原文不进一行。
+        for age in (float("nan"), float("inf"), float("-inf"), True,
+                    "30", None, 10 ** 13):
+            line = sp._advisory_line(
+                {"state": "ok", "age_sec": age, "warnings_count": 0})
+            self.assertEqual(
+                line, "advisory_audit state=ok age_sec=none warnings=0",
+                age)
+        self.assertEqual(
+            sp._advisory_line({"state": "bogus", "age_sec": 30.5,
+                               "warnings": ["secret /home/x", "y"]}),
+            "advisory_audit state=degraded age_sec=31 warnings=2")
+        self.assertEqual(
+            sp._advisory_line({"state": "ok", "age_sec": -30.4,
+                               "warnings_count": -1, "warnings": []}),
+            "advisory_audit state=ok age_sec=-30 warnings=0")
+        self.assertEqual(
+            sp._advisory_line(None),
+            "advisory_audit state=degraded age_sec=none warnings=0")
+        # 审计返回 ok 却 age 非有限/缺失：摘要转 degraded 不假绿，
+        # 输出可 allow_nan=False 序列化（无非法 JSON）。
+        from datetime import datetime
+        import types
+        now = datetime.fromisoformat(NOW)
+        orig = sys.modules.get("advisory_audit")
+        for bad_age in (float("nan"), float("inf"), None, "30"):
+            fake = types.ModuleType("advisory_audit")
+            fake.audit = lambda *a, _age=bad_age, **k: (
+                {"state": "ok", "age_sec": _age, "warnings": []}, 0)
+            sys.modules["advisory_audit"] = fake
+            try:
+                aa = sp._advisory_audit_summary(self.advisory, 300, now)
+            finally:
+                if orig is not None:
+                    sys.modules["advisory_audit"] = orig
+                else:
+                    del sys.modules["advisory_audit"]
+            self.assertEqual(aa["state"], "degraded", bad_age)
+            self.assertIsNone(aa["age_sec"])
+            self.assertEqual(
+                sp._advisory_line(aa),
+                "advisory_audit state=degraded age_sec=none warnings=1")
+            json.dumps(aa, allow_nan=False)
+
+    def test_huge_int_age_max_age_no_overflow(self):
+        # 编码8返工（刑部 conditional）：age/max_age=10**400 超大
+        # int 原使 math.isfinite 抛 OverflowError，三处直调崩。
+        import succession_probe as sp
+        import advisory_audit as aa_mod
+        from datetime import datetime
+        huge = 10 ** 400
+        # ① _advisory_line 直调：age 超界明标 none 不抛，nan/inf 仍挡
+        self.assertEqual(
+            sp._advisory_line({"state": "degraded", "age_sec": huge,
+                               "warnings_count": 0}),
+            "advisory_audit state=degraded age_sec=none warnings=0")
+        for bad in (float("nan"), float("inf"), float("-inf"), -huge):
+            self.assertFalse(sp._valid_age_sec(bad), bad)
+            self.assertFalse(sp._valid_max_age_sec(bad), bad)
+            self.assertFalse(aa_mod._valid_max_age_sec(bad), bad)
+        self.assertTrue(sp._valid_age_sec(10 ** 12))
+        self.assertTrue(sp._valid_max_age_sec(300))
+        # warnings_count 同型：10**5000 原撞 int 转 str 位数限崩，
+        # 超界回退 len(warnings)
+        self.assertEqual(
+            sp._advisory_line({"state": "ok", "age_sec": 1,
+                               "warnings_count": 10 ** 5000,
+                               "warnings": ["a", "b"]}),
+            "advisory_audit state=ok age_sec=1 warnings=2")
+        # ② append_trace 带超大 age 摘要落行成功、行内 none
+        trace = self.dir / "trace-huge.jsonl"
+        out = {"advisory_audit": {"state": "degraded",
+                                  "age_sec": huge, "warnings_count": 1}}
+        self.assertEqual(
+            sp.append_trace(trace, out, 0, "test", None), 1)
+        row = json.loads(trace.read_text(encoding="utf-8"))
+        self.assertEqual(
+            row["advisory_line"],
+            "advisory_audit state=degraded age_sec=none warnings=1")
+        # ③ probe() 直调 advisory_max_age_sec=10**400 转 degraded
+        # 不崩、不报 ok、回显 null 保 json 合法；audit() 同型 invalid
+        self.write_ledger([item("T-DONE", "完成")])
+        now = datetime.fromisoformat(NOW)
+        result = sp.probe(
+            self.ledger, self.relay, self.workers, now,
+            sp.RELAY_MAX_AGE_MIN, quota_live=self.quota,
+            seat_bindings=self.bindings, advisory_live=self.advisory,
+            advisory_max_age_sec=huge)
+        aa = result["advisory_audit"]
+        self.assertEqual(aa["state"], "degraded")
+        self.assertIsNone(aa["max_age_sec"])
+        self.assertEqual(
+            result["advisory_line"],
+            "advisory_audit state=degraded age_sec=none warnings=1")
+        json.dumps(result, allow_nan=False)
+        summary, rc = aa_mod.audit(self.advisory, huge, now)
+        self.assertEqual((summary["state"], rc), ("invalid", 2))
+        self.assertIsNone(summary["max_age_sec"])
+
+    def test_append_trace_forged_advisory_huge_nan_inf(self):
+        # 编码9（编码8残余）：伪造 advisory_audit 含超大 int
+        # （10**5000 位数>4300 撞 int 转 str 限）/nan/inf 任意
+        # 嵌套位置，append_trace 直调原抛 ValueError 或落 NaN
+        # 非法 JSON 且 state=ok 假绿；现落行成功、合法 JSON、
+        # advisory_line degraded age_sec=none、坏值置 null。
+        import succession_probe as sp
+
+        def strict_loads(line):
+            def boom(x):
+                raise AssertionError(f"非法 JSON 常量 {x}")
+            return json.loads(line, parse_constant=boom)
+
+        huge = 10 ** 5000
+        cases = [
+            {"state": "ok", "age_sec": huge, "warnings_count": 0},
+            {"state": "ok", "age_sec": 1, "warnings_count": huge,
+             "warnings": ["a"]},
+            {"state": "ok", "age_sec": 1, "max_age_sec": huge},
+            {"state": "ok", "age_sec": 1,
+             "sections": {"total": 3, "detail": [{"n": huge}]}},
+            {"state": "ok", "age_sec": float("nan")},
+            {"state": "ok", "age_sec": 1,
+             "sections": {"x": float("inf"), "y": [float("-inf")]}},
+            {"state": "ok", "age_sec": 1, huge: "bad-key"},
+        ]
+        for i, aa in enumerate(cases):
+            trace = self.dir / f"trace-forged-{i}.jsonl"
+            out = {"advisory_audit": aa,
+                   "advisory_line": "advisory_audit state=ok "
+                                    "age_sec=1 warnings=0"}
+            self.assertEqual(
+                sp.append_trace(trace, out, 0, "test", None), 1, i)
+            row = strict_loads(trace.read_text(encoding="utf-8"))
+            self.assertTrue(
+                row["advisory_line"].startswith(
+                    "advisory_audit state=degraded age_sec=none "),
+                (i, row["advisory_line"]))
+            self.assertEqual(row["advisory_audit"]["state"],
+                             "degraded", i)
+        # 坏值置 null 明标（age/嵌套），不回显超大原文
+        trace = self.dir / "trace-forged-null.jsonl"
+        sp.append_trace(trace, {"advisory_audit": cases[3]},
+                        0, "test", None)
+        row = strict_loads(trace.read_text(encoding="utf-8"))
+        self.assertIsNone(
+            row["advisory_audit"]["sections"]["detail"][0]["n"])
+        self.assertEqual(row["advisory_audit"]["sections"]["total"], 3)
+        # 正常输入逐字不变：摘要等值、行定式照常、整行可重派生
+        normal = {"advisory_only": True, "state": "ok",
+                  "audit_exit_code": 0, "age_sec": 107.0,
+                  "max_age_sec": 300, "generatedAt": "2026-12-20",
+                  "degraded": False, "stale": False,
+                  "sections": {"total": 5, "present": 5, "ok": 5},
+                  "warnings": [], "warnings_count": 0}
+        trace = self.dir / "trace-normal.jsonl"
+        sp.append_trace(trace, {"advisory_audit": normal},
+                        0, "test", None)
+        line = trace.read_text(encoding="utf-8")
+        row = strict_loads(line)
+        self.assertEqual(row["advisory_audit"], normal)
+        self.assertEqual(
+            row["advisory_line"],
+            "advisory_audit state=ok age_sec=107 warnings=0")
+        self.assertEqual(
+            line, json.dumps(row, ensure_ascii=False,
+                             sort_keys=True) + "\n")
+
+    def test_append_trace_forged_record_other_fields(self):
+        # 编码10（编码9残余）：record 非 advisory 字段伪造超大
+        # int（>4300 位）/nan/inf/非 str 键/set/bytes/object/
+        # 环/超深/伪造容器，append_trace 直调原崩或落非法
+        # JSON；现整行净化落行成功、合法 JSON、坏值 null、
+        # 非 str 键丢弃；advisory state 不被整行净化改色
+        # （ok 仍 ok、degraded 仍 degraded），原对象不就地改，
+        # 正常 record 逐字不变。
+        import copy
+
+        import succession_probe as sp
+
+        def strict_loads(line):
+            def boom(x):
+                raise AssertionError(f"非法 JSON 常量 {x}")
+            return json.loads(line, parse_constant=boom)
+
+        huge = 10 ** 5000
+        deep = cur = []
+        for _ in range(200):
+            nxt = []
+            cur.append(nxt)
+            cur = nxt
+        cur.append(huge)
+        summary = {"n": huge, "x": float("nan"), huge: "bad-key",
+                   "s": {1, 2}, "b": b"xy", "o": object(),
+                   "deep": deep, "ok": 3}
+        summary["self"] = summary
+        prev = {"seq": 1}
+        prev["self"] = prev
+        out = {"at": "2026-12-20", "verdict": huge,
+               "wake_agent": True,
+               "ledger": {"exists": True, "version": huge,
+                          "fingerprint": "f", "count": 2,
+                          "by_status": {"a": huge, 1: "bad",
+                                        "b": 2}},
+               "relay": {"at": None, "goal_wakeup": False,
+                         "ok": {1}},
+               "summary": summary,
+               "advisory_audit": {"state": "ok", "age_sec": 1,
+                                  "warnings_count": 0},
+               "idle_refill_shadow": {"ok": True,
+                                      "gap": float("inf")},
+               "queue": {"q": [huge, float("-inf")]},
+               "actions": [{"id": huge, "category": {1},
+                            "wake": float("nan")}, {1, 2}],
+               "alarm": object()}
+        trace = self.dir / "trace-forged-record.jsonl"
+        self.assertEqual(
+            sp.append_trace(trace, out, huge, b"caller", prev), 2)
+        row = strict_loads(trace.read_text(encoding="utf-8"))
+        self.assertIsNone(row["verdict"])
+        self.assertIsNone(row["caller"])
+        self.assertIsNone(row["exit_code"])
+        self.assertIsNone(row["alarm"])
+        self.assertIsNone(row["ledger"]["version"])
+        self.assertEqual(row["ledger"]["by_status"],
+                         {"a": None, "b": 2})
+        self.assertIsNone(row["relay"]["ok"])
+        self.assertIsNone(row["idle_refill_shadow"]["gap"])
+        self.assertEqual(row["queue"], {"q": [None, None]})
+        self.assertEqual(
+            row["actions"],
+            [{"id": None, "category": None, "wake": None}] * 2)
+        self.assertEqual(row["summary"]["ok"], 3)
+        for k in ("n", "x", "s", "b", "o", "self"):
+            self.assertIsNone(row["summary"][k], k)
+        self.assertEqual(set(row["summary"]),
+                         {"n", "x", "s", "b", "o", "deep", "ok",
+                          "self"})
+        self.assertIsNone(row["prev"]["self"])
+        self.assertEqual(row["prev"]["seq"], 1)
+        # 非 advisory 净化不改 advisory 色：ok 仍 ok
+        self.assertEqual(row["advisory_audit"]["state"], "ok")
+        self.assertEqual(
+            row["advisory_line"],
+            "advisory_audit state=ok age_sec=1 warnings=0")
+        # 原对象不就地改
+        self.assertIs(summary["n"], huge)
+        self.assertIs(summary["self"], summary)
+        self.assertIs(prev["self"], prev)
+        self.assertIn(huge, summary)
+        # degraded 不被整行净化改绿
+        trace = self.dir / "trace-forged-record-deg.jsonl"
+        sp.append_trace(
+            trace,
+            {"summary": {"n": huge},
+             "advisory_audit": {"state": "degraded",
+                                "age_sec": None,
+                                "warnings_count": 0}},
+            0, "test", None)
+        row = strict_loads(trace.read_text(encoding="utf-8"))
+        self.assertEqual(row["advisory_audit"]["state"], "degraded")
+        self.assertTrue(row["advisory_line"].startswith(
+            "advisory_audit state=degraded age_sec=none "))
+        self.assertIsNone(row["summary"]["n"])
+        # 伪造容器/孤代理/prev seq 超大不抛错
+        for i, (o, pr) in enumerate([
+                ({"ledger": {1}, "relay": object(),
+                  "idle_refill_shadow": "x", "actions": {"a": 1},
+                  "queue": {1}, "alarm": b"x"}, {1}),
+                ({"actions": {1, 2}}, "prev"),
+                ({"summary": "\ud800",
+                  "queue": {"\ud800": 1}}, None),
+                ({}, {"seq": huge})]):
+            trace = self.dir / f"trace-forged-cont-{i}.jsonl"
+            sp.append_trace(trace, o, 0, "test", pr)
+            row = strict_loads(trace.read_text(encoding="utf-8"))
+            if i == 2:
+                self.assertIsNone(row["summary"])
+                self.assertEqual(row["queue"], {})
+            if i == 3:
+                self.assertIsNone(row["seq"])
+                self.assertEqual(row["prev"], {"seq": None})
+        # 正常 record 逐字不变、原对象不变、整行可重派生
+        normal = {"at": "2026-12-20T00:00:00+08:00",
+                  "verdict": "无事跳过", "wake_agent": False,
+                  "ledger": {"exists": True, "version": 3,
+                             "fingerprint": "abc", "count": 2,
+                             "by_status": {"done": 2}},
+                  "relay": {"at": "x", "goal_wakeup": False,
+                            "ok": True},
+                  "summary": {"done": 2},
+                  "advisory_audit": {"state": "ok", "age_sec": 1,
+                                     "warnings_count": 0},
+                  "idle_refill_shadow": {"ok": True, "gap": 0},
+                  "queue": {"target": 1},
+                  "actions": [{"id": "a", "category": "c",
+                               "wake": False}],
+                  "alarm": None}
+        before = copy.deepcopy(normal)
+        trace = self.dir / "trace-normal-record.jsonl"
+        self.assertEqual(
+            sp.append_trace(trace, normal, 0, "cron",
+                            {"seq": 4, "at": "y"}), 5)
+        line = trace.read_text(encoding="utf-8")
+        row = strict_loads(line)
+        self.assertEqual(normal, before)
+        self.assertEqual(row["seq"], 5)
+        self.assertEqual(row["summary"], {"done": 2})
+        self.assertEqual(row["ledger"]["by_status"], {"done": 2})
+        self.assertEqual(
+            line, json.dumps(row, ensure_ascii=False,
+                             sort_keys=True) + "\n")
 
     def test_missing_ledger_not_enabled_exit0(self):
         proc, out = self.run_probe()  # setUp 未写账本
