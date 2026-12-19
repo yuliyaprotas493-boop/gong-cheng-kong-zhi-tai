@@ -37,11 +37,14 @@ handoff/、decisions/…）含真实会话标题、本机路径与账号额度�
 
 ```bash
 python3 backend/hud/publish_web.py            # -> public/（vite dev 直接生效）
-npm run build && python3 backend/hud/publish_web.py --out dist   # 部署接线
+npm run build && python3 backend/hud/publish_web.py --out public --out dist  # 同源双发 (--out 可重复)
 python3 backend/hud/publish_web.py --check    # 巡检缺哪些（watchdog 可用）
 ```
 
-public/ 下的拷贝被 .gitignore 挡住。费用页圆环读的 snap.quota 字段目前由宿主
+public/ 下的拷贝被 .gitignore 挡住。注意 dist/ 里 build 带入的
+health-live.json 只是构建时一次性快照、不会自己推进：服务 dist 时靠
+snapshot_loop 每 30 秒一次调用 publish_web 同源双发 public+dist 持续供给
+（唯一写者，心跳 healthOuts 逐目录明标 at/年龄），不要只在部署时拷一次。费用页圆环读的 snap.quota 字段目前由宿主
 saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换——通道台账
 一律以 bot-quota-live.json（`bot-quota/v2`）为准，读不到明标未接通。
 
@@ -72,8 +75,8 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
 - `bots_map.py` + `bot_quota.py`：通道类型台账（11 条通道，类型/真测状态/操作入口）
   与 BOT 席位额度对照 → `bot-quota-live.json`（`bot-quota/v2`）。额度 stale（>900s）
   不出本轮结论；无额度/未注册与低额度同走换绑建议分支。
-- `publish_web.py [--out DIR] [--check]`：把数据目录白名单产物发布到页面同源根
-  （dev 用 public/，部署用 dist/），见「页面同源发布」。
+- `publish_web.py [--out DIR ...] [--check]`：把数据目录白名单产物发布到页面
+  同源根（--out 可重复多目录同源双发同一份字节），见「页面同源发布」。
 - `test_channel_ledger.py`：台账 12 项单测（沙箱 `CONSOLE_DATA_DIR`）。
 - `agent_mcp.py`：stdio JSON-RPC MCP，`send_message/list_messages/reply_message`，
   投递落同目录 `messages.jsonl`。
@@ -84,7 +87,8 @@ saveSnapshot 回写，仓内不做 quota-live.json→snap.quota 的形状转换�
 - `snapshot_loop.py [--once|--watch 秒|--start|--stop|--status|--selftest]`：常驻快照
   重产+发布循环（30s 一轮，只发 console-snapshot.json 到 public/，flock 单实例，
   心跳 snapshot-loop-live.json）；`refresh.py --start-watch/--stop-watch` 与 collector 同起同停，
-  `--status` 汇总心跳。dist/ 段不在本循环，部署时 publish_web --out dist 或 build 带入。
+  `--status` 汇总心跳与 healthOuts。health-live 每轮同源双发 public 与已存在的
+  dist（SNAPSHOT_HEALTH_EXTRA_OUTS 可改/关），dist 不再停在构建时快照。
 - `refresh_orca.py [--db PATH] [--out PATH]`：只读直读 Orca `orchestration.db`
   （`ORCA_DB`）→ `orca-live.json`；服务在跑与否靠进程表实测。工作线为示例值
   （文件头 `LINES`），改成自己的。
