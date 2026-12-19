@@ -32,9 +32,10 @@
   delivered=true、delivery_status=delivered、delivered_at 与
   delivery_evidence_hash；发布失败/回读缺失或 hash 不一致保持
   not_delivered 并 exit 1。已投递条目不重复发布（无未投递时
-  deliver 幂等空转、不动同源文件）。outbox 损坏（坏 JSON、条目
+  deliver 幂等空转、不动同源文件）。outbox 语义完整性损坏（条目
   指纹与 created_at+markdown 复算不符、delivered 与
-  delivery_status 自相矛盾、id 重复）拒绝投递且不覆盖原文件。
+  delivery_status 自相矛盾、id 重复）拒绝投递且不覆盖原文件、
+  不隔离（明标残余，须人工处置）；形状坏行走隔离迁移（见下）。
   前端已接读此文件（本地总览告警横幅），delivered只证供给面同源双发回读一致，≠用户已看到/已送达用户；空间部署+入口真验后才可报用户可见。
   发布载荷不带本机绝对路径：payload delivery.outs 与回写
   delivery_outs 只写同源根名（public/dist），summary markdown 内
@@ -53,7 +54,24 @@
 存储：默认 backend/data/learning/alarms.jsonl（运行态，不入仓），
 --store 可指文件或目录（目录则取其下 alarms.jsonl），--outbox 同理。
 每次读-改-写持 flock 独占锁，写临时文件后 fsync + os.replace 原子
-替换；存量记录损坏（坏 JSON/缺字段）时拒绝运行且不覆盖原文件。
+替换。写侧隔离迁移（审查修复4）：持锁 writer 路径（emit/list/ack/
+resolve/summary/append_outbox/deliver 及 alarm_schedule 的
+pending_outbox_ids）遇形状坏行（非 UTF-8、坏 JSON、深嵌套、非对象、
+缺字段、schema/status/category 枚举坏、时间坏、outbox 无 id）不整
+文件毒化——坏行原样移入同目录 sidecar <文件名>.quarantine.jsonl
+（schema/source_file 仅文件名/lineno/sha256/byte_len/raw_b64 原始
+字节完整保留/reason 只写分类码不回显原文/quarantined_at），先
+append sidecar+fsync 成功才原子重写主文件只留好行，sidecar 写失败
+Reject 且主文件不动；去重键 (lineno, sha256)，崩溃在重写前重跑不
+重复追加。按字节 b'\n' 切行（U+2028 不拆行），空白行跳过，好行
+语义保留（重写只规范化格式），sidecar 自身坏行不毒化（去重读容
+错、计数按非空行）。各 cmd 成功结果有隔离时带 quarantined 明细
+（lineno/sha256 前 12/reason/隔离文件名）；summary markdown 在
+sidecar 总数>0 时带隔离总数提醒（用总数保证同刻重试指纹不变、
+不追加第二卡）；deliver 隔离后发布失败的 Reject 带隔离数。语义
+完整性坏（outbox 指纹复算不符、delivered/status 矛盾、id 重复）
+仍整文件 Reject、不隔离不覆盖，明标残余须人工处置。直接
+load_records/load_outbox 保持严格只读（advisory_live 等不变）。
 
 用法：
   python3 scripts/learning_alarms.py emit --probe quota-glm \
@@ -72,6 +90,7 @@
 退出码：0 成功；1 业务拦截（校验不过/未知 id/存量损坏等）；2 用法错误。
 """
 import argparse
+import base64
 import fcntl
 import hashlib
 import json
@@ -88,6 +107,7 @@ from pathlib import Path
 SCHEMA_ALARM = "learning-alarm/v1"
 SCHEMA_OUTBOX = "learning-alarm-outbox/v1"
 SCHEMA_LIVE = "alarm-summary-live/v1"
+SCHEMA_QUARANTINE = "learning-alarm-quarantine/v1"
 LIVE_NAME = "alarm-summary-live.json"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STORE = REPO_ROOT / "backend" / "data" / "learning" / "alarms.jsonl"
@@ -289,9 +309,10 @@ def validate_record(rec, where="告警记录"):
         raise Reject(f"{where} 缺字段 {missing}，拒绝运行且不覆盖原文件")
     if rec["schema"] != SCHEMA_ALARM:
         raise Reject(f"{where} schema 不是 {SCHEMA_ALARM}：{rec['schema']!r}")
-    if rec["status"] not in STATUSES:
+    if not isinstance(rec["status"], str) or rec["status"] not in STATUSES:
         raise Reject(f"{where} status 不在枚举内：{rec['status']!r}")
-    if rec["category"] not in CATEGORY_RECIPIENTS:
+    if not isinstance(rec["category"], str) \
+            or rec["category"] not in CATEGORY_RECIPIENTS:
         raise Reject(f"{where} category 不在枚举内：{rec['category']!r}")
     parse_time(rec["first_seen"], "first_seen")
     parse_time(rec["last_seen"], "last_seen")
@@ -303,9 +324,10 @@ def load_records(path):
     if not path.exists():
         return []
     records = []
-    # 按 \n 切行（U+2028/U+2029 不拆行）；非 UTF-8/深嵌套收口 Reject
-    # 点名不抛栈（审查修复3）。writer 账本坏行仍整文件拒绝：跳过会
-    # 被 save_records 整文件重写永久丢条，超限明标另批设计隔离迁移。
+    # 严格只读版：按 \n 切行（U+2028/U+2029 不拆行）；非 UTF-8/深
+    # 嵌套收口 Reject 点名不抛栈。writer 持锁路径改走
+    # load_records_isolated 隔离迁移（审查修复4），本函数供
+    # advisory_live 等只读调用方，坏行仍整文件拒绝不迁移。
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
@@ -335,6 +357,12 @@ def save_records(path, records):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise Reject(f"{path} 原子写失败（{exc}），原文件未被半截覆盖")
     except BaseException:
         try:
             os.unlink(tmp)
@@ -403,8 +431,8 @@ def load_outbox(path):
     if not path.exists():
         return []
     entries = []
-    # 同 load_records：按 \n 切、非 UTF-8/深嵌套收口 Reject；坏行
-    # 跳过会破幂等去重且 deliver 整文件回写丢卡，仍整文件拒绝。
+    # 严格只读版同 load_records；writer 持锁路径改走
+    # load_outbox_isolated 隔离迁移（审查修复4）。
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
@@ -425,7 +453,219 @@ def load_outbox(path):
     return entries
 
 
-def append_outbox(path, entry):
+# ---------------------------------------------------------------- 隔离迁移
+# 审查修复4：writer 持锁路径形状坏行隔离迁移。句法/形状坏（非 UTF-8、
+# 坏 JSON、深嵌套、非对象、缺字段、schema/status/category 枚举坏、
+# 时间坏、outbox 无 id）原样移入同目录 sidecar
+# <文件名>.quarantine.jsonl（raw_b64 完整保留原始字节，reason 只写
+# 分类码不回显原文），先 append sidecar+fsync 成功才原子重写主文件
+# 只留好行；sidecar 写失败 Reject 且主文件不动。去重键 (lineno,
+# sha256)：崩溃在重写前重跑不重复追加，同内容同行号再现 sidecar
+# 已有原文不丢。语义完整性坏（outbox 指纹复算不符、delivered/status
+# 矛盾、id 重复）仍整文件 Reject、不隔离不覆盖（明标残余，须人工
+# 处置）。直接 load_records/load_outbox 保持严格只读口径不变
+# （advisory_live 等只读调用方不取锁、不迁移）。
+QUARANTINE_REASONS = ("non_utf8", "bad_json", "not_object",
+                      "missing_fields", "bad_schema", "bad_status",
+                      "bad_category", "bad_time", "no_id")
+
+
+def quarantine_sidecar_path(path):
+    return path.with_name(path.name + ".quarantine.jsonl")
+
+
+def _classify_store_line(raw):
+    """store 一行字节 -> (record, None) 或 (None, reason 分类码)。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "non_utf8"
+    try:
+        rec = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return None, "bad_json"
+    if not isinstance(rec, dict):
+        return None, "not_object"
+    if any(f not in rec for f in REQUIRED_FIELDS):
+        return None, "missing_fields"
+    if rec["schema"] != SCHEMA_ALARM:
+        return None, "bad_schema"
+    if not isinstance(rec["status"], str) or rec["status"] not in STATUSES:
+        return None, "bad_status"
+    if not isinstance(rec["category"], str) \
+            or rec["category"] not in CATEGORY_RECIPIENTS:
+        return None, "bad_category"
+    for field in ("first_seen", "last_seen", "deadline_at"):
+        try:
+            parse_time(rec[field], field)
+        except Reject:
+            return None, "bad_time"
+    return rec, None
+
+
+def _classify_outbox_line(raw):
+    """outbox 一行字节 -> (entry, None) 或 (None, reason 分类码)。
+
+    只判形状；指纹/delivered 矛盾/id 重复是语义完整性，另由
+    semantic_check 整文件 Reject，不在此隔离。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "non_utf8"
+    try:
+        entry = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return None, "bad_json"
+    if not isinstance(entry, dict):
+        return None, "not_object"
+    if not isinstance(entry.get("id"), str) or not entry["id"]:
+        return None, "no_id"
+    if entry.get("schema") not in (None, SCHEMA_OUTBOX):
+        return None, "bad_schema"
+    if not isinstance(entry.get("markdown"), str) \
+            or not entry["markdown"].strip() \
+            or not entry.get("created_at"):
+        return None, "missing_fields"
+    try:
+        parse_time(entry["created_at"], "created_at")
+    except Reject:
+        return None, "bad_time"
+    return entry, None
+
+
+def _read_sidecar(sidecar):
+    """读 sidecar 去重键与总数；自身坏行容错不毒化（计数按非空行，
+    去重键只认能解析出 lineno+sha256 的行）。返回 (keys, total,
+    ends_with_newline)。读失败 Reject（调用方主文件未动）。"""
+    if not sidecar.exists():
+        return set(), 0, True
+    try:
+        data = sidecar.read_bytes()
+    except OSError as exc:
+        raise Reject(f"隔离 sidecar {sidecar.name} 读取失败（{exc}），"
+                     "主文件未动，拒绝运行")
+    keys, total = set(), 0
+    for raw in data.split(b"\n"):
+        if not raw.strip():
+            continue
+        total += 1
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            continue
+        if isinstance(doc, dict) \
+                and isinstance(doc.get("lineno"), int) \
+                and not isinstance(doc.get("lineno"), bool) \
+                and isinstance(doc.get("sha256"), str):
+            keys.add((doc["lineno"], doc["sha256"]))
+    return keys, total, (not data or data.endswith(b"\n"))
+
+
+def _isolated_load(path, kind, at=None, semantic_check=False):
+    """持锁 writer 路径隔离版加载。调用方必须持 locked(path)。
+
+    返回 (好行列表, 本轮隔离明细, sidecar 总数)。明细条目：
+    {source_file, lineno, sha256(前12), reason, quarantine_file}。
+    semantic_check=True（deliver/pending）时语义完整性坏在隔离
+    任何一行之前整文件 Reject，形状坏行亦不迁移、主文件逐字不动。
+    """
+    sidecar = quarantine_sidecar_path(path)
+    keys, total, ends_nl = _read_sidecar(sidecar)
+    if not path.exists():
+        return [], [], total
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise Reject(f"{path} 读取失败（{exc}），拒绝运行且不覆盖原文件")
+    classify = _classify_store_line if kind == "store" \
+        else _classify_outbox_line
+    good, bad = [], []          # good: (lineno, obj)；bad: (lineno, raw, reason)
+    for lineno, raw in enumerate(data.split(b"\n"), 1):
+        if not raw.strip():
+            continue
+        obj, reason = classify(raw)
+        if reason is None:
+            good.append((lineno, obj))
+        else:
+            bad.append((lineno, raw, reason))
+    if semantic_check:
+        ids = [obj["id"] for _ln, obj in good]
+        if len(ids) != len(set(ids)):
+            raise Reject(f"{path} 条目 id 重复，拒绝投递且不覆盖原文件"
+                         "（语义完整性坏不隔离，须人工处置）")
+        for lineno, obj in good:
+            try:
+                validate_outbox_entry(obj, f"{path} 第 {lineno} 行")
+            except Reject as exc:
+                raise Reject(f"{exc}（语义完整性坏不隔离，须人工处置）")
+    detail = []
+    if bad:
+        at_iso = iso(at) if at is not None else iso(now_dt())
+        new_lines = []
+        for lineno, raw, reason in bad:
+            digest = hashlib.sha256(raw).hexdigest()
+            detail.append({"source_file": path.name, "lineno": lineno,
+                           "sha256": digest[:12], "reason": reason,
+                           "quarantine_file": sidecar.name})
+            if (lineno, digest) in keys:
+                continue        # 崩溃重跑/同内容同行号再现：原文已在 sidecar
+            keys.add((lineno, digest))
+            new_lines.append(json.dumps({
+                "schema": SCHEMA_QUARANTINE,
+                "source_file": path.name,
+                "lineno": lineno,
+                "sha256": digest,
+                "byte_len": len(raw),
+                "raw_b64": base64.b64encode(raw).decode("ascii"),
+                "reason": reason,
+                "quarantined_at": at_iso,
+            }, ensure_ascii=False).encode("utf-8") + b"\n")
+        if new_lines:
+            payload = (b"" if ends_nl else b"\n") + b"".join(new_lines)
+            try:
+                with open(sidecar, "ab") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError as exc:
+                raise Reject(
+                    f"隔离 sidecar {sidecar.name} 写入失败（{exc}），"
+                    f"主文件 {path.name} 未动，拒绝运行")
+            try:                # 新建 sidecar 的目录项落盘（尽力而为）
+                dir_fd = os.open(str(sidecar.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
+            total += len(new_lines)
+        try:
+            save_records(path, [obj for _ln, obj in good])
+        except Reject as exc:
+            raise Reject(f"{exc}；坏行已隔离至 {sidecar.name}，"
+                         "重跑将去重后重试重写主文件，好行不丢")
+    return [obj for _ln, obj in good], detail, total
+
+
+def load_records_isolated(path, at=None):
+    """store 隔离版（调用方持锁）：形状坏行隔离，好行照常返回。"""
+    return _isolated_load(path, "store", at=at)
+
+
+def load_outbox_isolated(path, at=None, semantic_check=False):
+    """outbox 隔离版（调用方持锁）：形状坏行隔离；semantic_check
+    时指纹不符/delivered 矛盾/id 重复整文件 Reject 不隔离。"""
+    return _isolated_load(path, "outbox", at=at,
+                          semantic_check=semantic_check)
+
+
+def _quarantined_field(detail):
+    return {"quarantined": detail} if detail else {}
+
+
+
+def append_outbox(path, entry, at=None):
     """outbox 只追加（持锁内查存量 + fsync）；条目自带未真投递标记。
 
     幂等（刑部审加速学习6改法4）：已有同 id 且同 summary_fingerprint
@@ -435,29 +675,40 @@ def append_outbox(path, entry):
     不会第三次追加。同 id 但指纹不同（哈希碰撞/存量被改）时新条
     id 追加指纹后续段改名，outbox 内 id 保持唯一。
     查存量与追加在同一把锁内，并发同刻 summary 只落一条。
+    存量形状坏行先隔离迁移（审查修复4）；语义完整性不在此判
+    （同 id 指纹不同碰撞改名口径不变，deliver/pending 才整表
+    语义校验 Reject）。返回 (appended, id, stored, quarantined)。
     """
     with locked(path):
-        existing = load_outbox(path)
-        fp = entry["summary_fingerprint"]
-        for old in existing:
-            if entry_fingerprint(old) == fp:
-                return False, old["id"], old
-        taken = {old["id"] for old in existing}
-        if entry["id"] in taken:
-            base, width = entry["id"], 20
-            candidate = f"{base}-{fp[12:width]}"
-            while candidate in taken:
-                if width < len(fp):
-                    width += 8
-                    candidate = f"{base}-{fp[12:width]}"
-                else:  # 指纹全段都撞上存量 id（只可能人为构造）
-                    candidate += "-x"
-            entry["id"] = candidate
+        return _append_outbox_locked(path, entry, at=at)
+
+
+def _append_outbox_locked(path, entry, at=None):
+    """append_outbox 持锁内本体（cmd_summary 已持 outbox 锁时用）。"""
+    existing, quarantined, _total = load_outbox_isolated(path, at=at)
+    fp = entry["summary_fingerprint"]
+    for old in existing:
+        if entry_fingerprint(old) == fp:
+            return False, old["id"], old, quarantined
+    taken = {old["id"] for old in existing}
+    if entry["id"] in taken:
+        base, width = entry["id"], 20
+        candidate = f"{base}-{fp[12:width]}"
+        while candidate in taken:
+            if width < len(fp):
+                width += 8
+                candidate = f"{base}-{fp[12:width]}"
+            else:  # 指纹全段都撞上存量 id（只可能人为构造）
+                candidate += "-x"
+        entry["id"] = candidate
+    try:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
-        return True, entry["id"], entry
+    except OSError as exc:
+        raise Reject(f"{path} 追加失败（{exc}），未追加汇总卡")
+    return True, entry["id"], entry, quarantined
 
 
 # ---------------------------------------------------------------- 判定层
@@ -616,7 +867,7 @@ def cmd_emit(args):
     fresh = build_alarm(data, at)
     store = resolve_store(args.store, "alarms.jsonl")
     with locked(store):
-        records = load_records(store)
+        records, quarantined, _qt = load_records_isolated(store, at=at)
         for rec in records:
             if rec["fingerprint"] != fresh["fingerprint"]:
                 continue
@@ -633,7 +884,8 @@ def cmd_emit(args):
                     rec[key] = fresh[key]
                 save_records(store, records)
                 return {"ok": True, "duplicate": True,
-                        "alarm": derived(rec, at), "store": str(store)}
+                        "alarm": derived(rec, at), "store": str(store),
+                        **_quarantined_field(quarantined)}
             # 已解决后同指纹再发生：新一轮重新打开，保留上一轮留痕
             fresh["reopen_count"] = rec.get("reopen_count", 0) + 1
             fresh["previous_resolved_at"] = rec.get("resolved_at")
@@ -641,23 +893,26 @@ def cmd_emit(args):
             rec.update(fresh)
             save_records(store, records)
             return {"ok": True, "duplicate": False, "reopened": True,
-                    "alarm": derived(rec, at), "store": str(store)}
+                    "alarm": derived(rec, at), "store": str(store),
+                    **_quarantined_field(quarantined)}
         records.append(fresh)
         save_records(store, records)
         return {"ok": True, "duplicate": False,
-                "alarm": derived(fresh, at), "store": str(store)}
+                "alarm": derived(fresh, at), "store": str(store),
+                **_quarantined_field(quarantined)}
 
 
 def cmd_list(args):
     at = now_dt(args.now)
     store = resolve_store(args.store, "alarms.jsonl")
     with locked(store):
-        records = load_records(store)
+        records, quarantined, _qt = load_records_isolated(store, at=at)
     alarms = [derived(r, at) for r in records
               if not args.status or r["status"] == args.status]
     return {"ok": True, "now": iso(at), "count": len(alarms),
             "undisposed": sum(1 for a in alarms if a["status"] != "resolved"),
-            "alarms": alarms, "store": str(store)}
+            "alarms": alarms, "store": str(store),
+            **_quarantined_field(quarantined)}
 
 
 def cmd_ack(args):
@@ -666,8 +921,15 @@ def cmd_ack(args):
     at = now_dt(args.now)
     store = resolve_store(args.store, "alarms.jsonl")
     with locked(store):
-        records = load_records(store)
-        rec = find_record(records, args.id)
+        records, quarantined, _qt = load_records_isolated(store, at=at)
+        try:
+            rec = find_record(records, args.id)
+        except Reject as exc:
+            if quarantined:
+                raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条"
+                             f"形状坏行至 {quarantine_sidecar_path(store).name}，"
+                             "好行保留）")
+            raise
         if rec["status"] == "resolved":
             raise Reject(f"告警 {rec['id']} 已解决，不能再 ack")
         rec["status"] = "acked"
@@ -675,7 +937,8 @@ def cmd_ack(args):
         rec["acked_by"] = norm(args.by)
         rec["ack_note"] = norm(args.note) or None
         save_records(store, records)
-        return {"ok": True, "alarm": derived(rec, at), "store": str(store)}
+        return {"ok": True, "alarm": derived(rec, at), "store": str(store),
+                **_quarantined_field(quarantined)}
 
 
 def cmd_resolve(args):
@@ -687,21 +950,30 @@ def cmd_resolve(args):
     at = now_dt(args.now)
     store = resolve_store(args.store, "alarms.jsonl")
     with locked(store):
-        records = load_records(store)
-        rec = find_record(records, args.id)
+        records, quarantined, _qt = load_records_isolated(store, at=at)
+        try:
+            rec = find_record(records, args.id)
+        except Reject as exc:
+            if quarantined:
+                raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条"
+                             f"形状坏行至 {quarantine_sidecar_path(store).name}，"
+                             "好行保留）")
+            raise
         if rec["status"] == "resolved":
             return {"ok": True, "already_resolved": True,
-                    "alarm": derived(rec, at), "store": str(store)}
+                    "alarm": derived(rec, at), "store": str(store),
+                    **_quarantined_field(quarantined)}
         rec["status"] = "resolved"
         rec["resolved_at"] = iso(at)
         rec["resolved_by"] = norm(args.by)
         rec["resolution"] = norm(args.resolution)
         save_records(store, records)
         return {"ok": True, "already_resolved": False,
-                "alarm": derived(rec, at), "store": str(store)}
+                "alarm": derived(rec, at), "store": str(store),
+                **_quarantined_field(quarantined)}
 
 
-def summary_markdown(alarms, at, outbox_path):
+def summary_markdown(alarms, at, outbox_path, quarantine_total=0):
     """一张汇总卡：未处置全汇总，直达用户项明标，不逐条刷屏。"""
     undisposed = [a for a in alarms if a["status"] != "resolved"]
     direct = [a for a in undisposed if a["direct_to_user"]]
@@ -718,8 +990,16 @@ def summary_markdown(alarms, at, outbox_path):
         "deliver 经 publish_web 发布 alarm-summary-live.json 并回读校验"
         "后才回写 delivered，本卡自述不作送达证据、不冒充已送达。"
         + SUPPLY_NOTE + "。",
-        "",
     ]
+    if quarantine_total > 0:
+        # 用 sidecar 总数（非本轮隔离数）：同刻重试总数不变，
+        # markdown 指纹不变，不追加第二卡（审查修复4）。
+        lines.append(
+            f"- 隔离提醒：告警 store/outbox 共有 {quarantine_total} 条"
+            "形状坏行已隔离至 sidecar（*.quarantine.jsonl，原文 "
+            "raw_b64 完整保留），好行照常汇总；语义完整性坏仍整"
+            "文件拒绝、须人工处置。")
+    lines.append("")
     if not undisposed:
         lines += ["## 未处置告警", "", "无。探针本轮无未处置告警。", ""]
         return "\n".join(lines)
@@ -771,31 +1051,43 @@ def cmd_summary(args):
     at = now_dt(args.now)
     store = resolve_store(args.store, "alarms.jsonl")
     outbox = resolve_store(args.outbox, "alarm-outbox.jsonl")
+    # 持 store 锁再持 outbox 锁（全仓唯一锁序 store->outbox，无反序）：
+    # 先隔离两文件形状坏行、按 sidecar 总数生成 markdown、再追加，
+    # 全程无并发 writer 插入坏行，同刻重试 markdown 指纹不变幂等。
     with locked(store):
-        records = load_records(store)
-    alarms = [derived(r, at) for r in records]
-    markdown = summary_markdown(alarms, at, outbox)
-    undisposed = [a for a in alarms if a["status"] != "resolved"]
-    fp = summary_fingerprint(iso(at), markdown)
-    entry = {
-        "schema": SCHEMA_OUTBOX,
-        "id": "alarm-summary-" + fp[:12],
-        "summary_fingerprint": fp,
-        "kind": "alarm_summary",
-        "created_at": iso(at),
-        "channel": "outbox-only",
-        "delivery_status": "not_delivered",
-        "delivered": False,
-        "delivery_note": "未真投递：仅落 outbox 文件，待 deliver 经 "
-                         "publish_web 发布并回读校验后回写，不冒充送达；"
-                         + SUPPLY_NOTE,
-        "direct_to_user": any(a["direct_to_user"] for a in undisposed),
-        "undisposed_count": len(undisposed),
-        "overdue_count": sum(1 for a in undisposed if a["overdue"]),
-        "alarm_ids": [a["id"] for a in undisposed],
-        "markdown": markdown,
-    }
-    appended, outbox_id, stored = append_outbox(outbox, entry)
+        records, q_store, store_q_total = load_records_isolated(
+            store, at=at)
+        with locked(outbox):
+            _existing, q_outbox, outbox_q_total = load_outbox_isolated(
+                outbox, at=at)
+            quarantine_total = store_q_total + outbox_q_total
+            alarms = [derived(r, at) for r in records]
+            markdown = summary_markdown(
+                alarms, at, outbox, quarantine_total=quarantine_total)
+            undisposed = [a for a in alarms if a["status"] != "resolved"]
+            fp = summary_fingerprint(iso(at), markdown)
+            entry = {
+                "schema": SCHEMA_OUTBOX,
+                "id": "alarm-summary-" + fp[:12],
+                "summary_fingerprint": fp,
+                "kind": "alarm_summary",
+                "created_at": iso(at),
+                "channel": "outbox-only",
+                "delivery_status": "not_delivered",
+                "delivered": False,
+                "delivery_note": "未真投递：仅落 outbox 文件，待 deliver 经 "
+                                 "publish_web 发布并回读校验后回写，不冒充送达；"
+                                 + SUPPLY_NOTE,
+                "direct_to_user": any(a["direct_to_user"]
+                                      for a in undisposed),
+                "undisposed_count": len(undisposed),
+                "overdue_count": sum(1 for a in undisposed if a["overdue"]),
+                "alarm_ids": [a["id"] for a in undisposed],
+                "markdown": markdown,
+            }
+            appended, outbox_id, stored, q_append = \
+                _append_outbox_locked(outbox, entry, at=at)
+    quarantined = q_store + q_outbox + q_append
     if args.json:
         # duplicate 时回读存量条目的真实投递状态（可能已被 deliver 送达），
         # 不拿新组装条目的 not_delivered 覆盖事实
@@ -809,6 +1101,9 @@ def cmd_summary(args):
                 "outbox": str(outbox), "outbox_id": outbox_id,
                 "summary_fingerprint": fp,
                 "duplicate": not appended, "outbox_appended": appended,
+                **({"quarantine_total": quarantine_total}
+                   if quarantine_total > 0 else {}),
+                **_quarantined_field(quarantined),
                 "markdown": markdown}
     if not appended:
         markdown += (f"\n> duplicate：同刻同汇总已在 outbox"
@@ -873,6 +1168,18 @@ def atomic_write_bytes(path, data):
 
 
 def cmd_deliver(args):
+    quarantined = []
+    try:
+        return _cmd_deliver(args, quarantined)
+    except Reject as exc:
+        if quarantined:
+            raise Reject(f"{exc}（本轮已隔离 {len(quarantined)} 条形状"
+                         f"坏行至 {quarantined[0]['quarantine_file']}，"
+                         "好行保留未丢）")
+        raise
+
+
+def _cmd_deliver(args, quarantined):
     """outbox 未投递汇总卡真投递：publish_web 双发 + 回读校验才标送达。
 
     全程持 outbox 锁（读-发布-回写），并发 deliver/summary 不双发、
@@ -901,10 +1208,11 @@ def cmd_deliver(args):
     publish_web = Path(args.publish_web).expanduser().resolve() \
         if args.publish_web else DEFAULT_PUBLISH_WEB
     with locked(outbox):
-        entries = load_outbox(outbox)
-        ids = [e["id"] for e in entries]
-        if len(ids) != len(set(ids)):
-            raise Reject(f"{outbox} 条目 id 重复，拒绝投递且不覆盖原文件")
+        # 形状坏行隔离；语义完整性坏（指纹不符/矛盾/id 重复）在
+        # 隔离前整文件 Reject、不隔离不覆盖（审查修复4残余明标）。
+        entries, detail, _qt = load_outbox_isolated(
+            outbox, at=at, semantic_check=True)
+        quarantined.extend(detail)
         pending, already = [], 0
         for i, entry in enumerate(entries, 1):
             if validate_outbox_entry(entry, f"{outbox} 第 {i} 条"):
@@ -915,6 +1223,7 @@ def cmd_deliver(args):
             return {"ok": True, "now": iso(at), "published": False,
                     "delivered_now": 0, "already_delivered": already,
                     "outbox": str(outbox),
+                    **_quarantined_field(quarantined),
                     "note": "无未投递汇总卡，已投递条目不重复发布，"
                             "同源文件未动；" + SUPPLY_NOTE}
         if not publish_web.is_file():
@@ -1046,6 +1355,7 @@ def cmd_deliver(args):
                 "source": str(source), "outs": verified,
                 "outbox": str(outbox),
                 "publish_web_output": (proc.stdout or "").strip(),
+                **_quarantined_field(quarantined),
                 "note": "已发布至同源根（outs 见上）并回读校验一致后"
                         "回写 delivered；" + SUPPLY_NOTE
                         + "；不报已上线"}

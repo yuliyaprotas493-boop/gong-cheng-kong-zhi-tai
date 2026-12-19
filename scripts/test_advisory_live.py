@@ -108,6 +108,59 @@ class AdvisoryLiveTest(unittest.TestCase):
         self.assertEqual(doc["state"], "ok")
         self.assertFalse(doc["deepseek_reserve"]["consistent"])
 
+    def test_ok_consistent_matrix_fail_closed(self):
+        # 12 组合矩阵（刑部条件1返工）：合法形仅 (ok,¬degraded,*)
+        # / (¬ok,degraded,null) / (¬ok,¬degraded,null)不适用；
+        # ok&&degraded 与 ¬ok&&consistent非null 全转 degraded。
+        legal = {(True, False, True), (True, False, False),
+                  (True, False, None), (False, True, None),
+                  (False, False, None)}
+        for ok in (True, False):
+            for degraded in (True, False):
+                for consistent in (True, False, None):
+                    raw = {"advisory_only": True, "ok": ok,
+                           "degraded": degraded,
+                           "consistent": consistent, "warning": "w"}
+                    section, reason = adv._check_section("s", raw)
+                    if (ok, degraded, consistent) in legal:
+                        self.assertIsNone(reason, raw)
+                        self.assertEqual(section["consistent"],
+                                         consistent, raw)
+                    else:
+                        self.assertIsNotNone(reason, raw)
+                        self.assertTrue(section["degraded"], raw)
+                        self.assertFalse(section["ok"], raw)
+                        self.assertIsNone(section["consistent"], raw)
+
+    def test_contradictory_section_degrades_whole_doc(self):
+        # 刑部探针形：ok=false/degraded=false/consistent=true
+        def probe():
+            got, auth, rc = good_probe()
+            got["deepseek_reserve"] = {
+                "advisory_only": True, "ok": False, "degraded": False,
+                "consistent": True, "warning": ""}
+            return got, auth, rc
+        doc = self.collect(probe_fn=probe)
+        self.assertEqual(doc["state"], "degraded")
+        self.assertTrue(doc["deepseek_reserve"]["degraded"])
+        self.assertIsNone(doc["deepseek_reserve"]["consistent"])
+        self.assertTrue(any("ok/consistent 矛盾" in r
+                            for r in doc["reasons"]))
+
+    def test_not_applicable_section_passthrough_with_warning(self):
+        def probe():
+            got, auth, rc = good_probe()
+            got["deepseek_reserve"] = {
+                "advisory_only": True, "ok": False, "degraded": False,
+                "consistent": None,
+                "warning": "账本未启用，deepseek reserve_status "
+                           "交叉核对不适用"}
+            return got, auth, rc
+        doc = self.collect(probe_fn=probe)
+        self.assertEqual(doc["state"], "ok")
+        self.assertFalse(doc["deepseek_reserve"]["ok"])
+        self.assertIn("不适用", doc["deepseek_reserve"]["warning"])
+
     def test_missing_store_dedup_degraded_no_zero(self):
         with tempfile.TemporaryDirectory() as td:
             sections = adv._alarm_sections(

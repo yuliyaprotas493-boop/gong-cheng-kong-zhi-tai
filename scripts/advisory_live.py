@@ -101,6 +101,18 @@ def _check_section(name, raw):
         return _degraded_section(
             f"{name} ok 与 degraded 同真自相矛盾，核对未做成"), \
             f"{name} ok/degraded 矛盾"
+    # ok=false 只合法伴 degraded=true（未核成）或 consistent=null
+    # （不适用）；ok=false 却声称 consistent true/false（已比出
+    # 一致/不一致）自相矛盾，含 ok=false/degraded=false/
+    # consistent=true 假绿形——转 degraded+consistent=null，
+    # 不计一致、不原样透传（刑部审DeepSeek编码5条件1返工，
+    # 12 组合矩阵：合法形仅 (ok,¬degraded,*)、(¬ok,degraded,
+    # null)、(¬ok,¬degraded,null)）。
+    if not raw["ok"] and consistent is not None:
+        return _degraded_section(
+            f"{name} ok=false 却 consistent={str(consistent).lower()}"
+            "自相矛盾，核对未做成"), \
+            f"{name} ok/consistent 矛盾"
     out = dict(raw)
     out["consistent"] = consistent
     out["warning"] = warning

@@ -39,8 +39,15 @@
      skillRegistryError 明标不假绿, 失败不连坐快照。
      心跳透传源 degraded/degradedReasons/residualCounts 为
      skillRegistryDegraded/DegradedReasons/ResidualCounts
-     (加速学习25, 归一口径与前端 normalizeSkillRegistryDegraded
-     一致: 畸形/缺失/跨字段矛盾 degraded=null 不假绿;
+     (加速学习25+返工, 判定面与前端 getSkillRegistry+
+     normalizeSkillRegistryDegraded 对齐: schema 须
+     console-skill-registry/v1、state 须四白名单
+     unregistered/empty/ok/error, 不符恒 null+[]+null 且
+     skillRegistryError 明标 schema/state 形状问题; 源为合法
+     JSON 非对象 ([]/null/字符串) 守卫不崩、心跳照落盘、
+     error 明标非对象; counts 任一键 >2^53-1 按畸形
+     degraded=null/counts=null、合格 reasons 照透传;
+     畸形/缺失/跨字段矛盾 degraded=null 不假绿;
      degraded=true 时 skillRegistryError 明标降级不背书,
      与既有过期/发布错误并存追加不覆盖, 不连坐快照 ok)。
      SNAPSHOT_SKILL_REGISTRY_REFRESH=0 可关。
@@ -211,20 +218,33 @@ def run(cmd, timeout, env=None):
 
 SKILL_RESIDUAL_KEYS = ("legacy", "noncanonical", "homeResidual",
                        "unbound", "invalid", "orphan")
+# 前端判定面 (src/api.ts getSkillRegistry 先验 schema+state 四白名单,
+# normalizeSkillRegistryDegraded counts 用 Number.isSafeInteger):
+# 心跳同口径, 坏供给不背书假绿 (加速学习25返工条件2)。
+SKILL_REGISTRY_SCHEMA = "console-skill-registry/v1"
+SKILL_REGISTRY_STATES = ("unregistered", "empty", "ok", "error")
+SKILL_RESIDUAL_MAX = 2 ** 53 - 1
 
 
 def skill_registry_degraded(doc):
-    """源 degraded 三字段归一透传 (加速学习25)。
+    """源 degraded 三字段归一透传 (加速学习25+返工)。
 
-    口径与前端 normalizeSkillRegistryDegraded 一致, 不另立第二套:
-    state 非 ok/empty (含源缺失/不可解析 doc={}) 恒 (None, [], None);
+    判定面与前端 getSkillRegistry+normalizeSkillRegistryDegraded
+    一致, 不另立第二套: doc 非 dict、schema 不符
+    console-skill-registry/v1、或 state 不在四白名单
+    (unregistered/empty/ok/error) 恒 (None, [], None);
+    error/unregistered (含源缺失/不可解析 doc={}) 恒同上;
     ok/empty 时 false 仅当 reasons 为空数组且 residualCounts 六键
-    齐全 (不多不少)、均为非负整数 (bool 不算 int) 且全 0; true
-    仅当 reasons 非空全非空字符串且 counts 至少一键 >0。degraded
-    非布尔、reasons/counts 缺失或畸形、或三字段跨字段矛盾, 一律
-    degraded=None (未知不假绿); reasons 形状合格才透传否则 [],
-    counts 形状合格才透传否则 None。"""
-    if not isinstance(doc, dict) or doc.get("state") not in ("ok", "empty"):
+    齐全 (不多不少)、均为 0..2^53-1 整数 (bool 不算 int,
+    超安全整数按畸形) 且全 0; true 仅当 reasons 非空全非空
+    字符串且 counts 至少一键 >0。degraded 非布尔、reasons/counts
+    缺失或畸形、或三字段跨字段矛盾, 一律 degraded=None
+    (未知不假绿); reasons 形状合格才透传否则 [], counts 形状
+    合格才透传否则 None。"""
+    if (not isinstance(doc, dict)
+            or doc.get("schema") != SKILL_REGISTRY_SCHEMA
+            or doc.get("state") not in SKILL_REGISTRY_STATES
+            or doc.get("state") not in ("ok", "empty")):
         return None, [], None
     reasons = doc.get("degradedReasons")
     reasons_ok = (isinstance(reasons, list)
@@ -234,7 +254,8 @@ def skill_registry_degraded(doc):
                  and set(counts) == set(SKILL_RESIDUAL_KEYS)
                  and all(isinstance(counts[k], int)
                          and not isinstance(counts[k], bool)
-                         and counts[k] >= 0 for k in SKILL_RESIDUAL_KEYS))
+                         and 0 <= counts[k] <= SKILL_RESIDUAL_MAX
+                         for k in SKILL_RESIDUAL_KEYS))
     if not isinstance(doc.get("degraded"), bool) or not reasons_ok or not counts_ok:
         return None, (reasons if reasons_ok else []), (counts if counts_ok else None)
     any_residual = any(counts[k] > 0 for k in SKILL_RESIDUAL_KEYS)
@@ -402,8 +423,18 @@ def cycle(state):
             result["skillRegistryError"] = ("skill-registry 同源发布失败: "
                                             + (sr_step["err"] or f"rc={sr_step['rc']}"))
     sr_doc = {}
+    sr_parsed = False
+    sr_non_object = False
     try:
-        sr_doc = json.loads(sr_file.read_text(encoding="utf-8"))
+        sr_loaded = json.loads(sr_file.read_text(encoding="utf-8"))
+        sr_parsed = True
+        if isinstance(sr_loaded, dict):
+            sr_doc = sr_loaded
+        else:
+            # 合法 JSON 非对象 ([]/null/字符串): 守卫置 {} 不崩
+            # cycle/心跳 (返工条件1), shape 标记强制走下方明标
+            # 错误路径, 不当合法空源假绿; degraded 恒 null+[]+null。
+            sr_non_object = True
     except Exception:
         pass
     result["skillRegistryGeneratedAt"] = sr_doc.get("generatedAt")
@@ -440,19 +471,42 @@ def cycle(state):
             result["skillRegistryError"] = ("skill-registry 同源副本与 data 版不一致: "
                                             + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
                                                         for r in sr_rows))
-    # degraded 明标追加 (不覆盖既有源缺失/过期/发布错误, 不连坐
-    # 快照 ok): true=降级不背书; ok/empty 但 null=未知不假绿。
-    # error/unregistered 的 null 是既定未知口径, 已由 state 明标,
-    # 不重复追加。
+    # 形状/degraded 明标追加 (不覆盖既有源缺失/过期/发布错误,
+    # 不连坐快照 ok): 非对象/schema/state 不符与前端拒读同口径
+    # 明标 (返工条件1/2); true=降级不背书; ok/empty 但
+    # null=未知不假绿。error/unregistered 正确 schema 的 null
+    # 是既定未知口径, 已由 state 明标, 不重复追加。源缺失/坏
+    # JSON (未解析) 只走既有缺失明标, 不叠加 schema/state 噪声。
     sr_deg_note = None
-    if result["skillRegistryDegraded"] is True:
+    if sr_non_object:
+        sr_deg_note = ("技能登记源形状不对 (非对象, 合法 JSON 但不是"
+                       "对象), 前端拒读, degraded=null+[]+null 不假绿")
+    elif sr_parsed and (sr_doc.get("schema") != SKILL_REGISTRY_SCHEMA
+                        or sr_doc.get("state") not in SKILL_REGISTRY_STATES):
+        sr_shape = []
+        if sr_doc.get("schema") != SKILL_REGISTRY_SCHEMA:
+            sr_shape.append(f"schema={sr_doc.get('schema')!r} 不是 "
+                            f"{SKILL_REGISTRY_SCHEMA}")
+        if sr_doc.get("state") not in SKILL_REGISTRY_STATES:
+            sr_shape.append(f"state={sr_doc.get('state')!r} 不在四白名单 "
+                            "unregistered/empty/ok/error")
+        sr_deg_note = ("技能登记源形状不对 (" + "; ".join(sr_shape)
+                       + "), 前端拒读, degraded=null+[]+null 不假绿")
+    elif result["skillRegistryDegraded"] is True:
         sr_deg_note = ("技能登记降级兼容读 (degraded=true, 不背书): "
                        + "、".join(result["skillRegistryDegradedReasons"])
                        + "; 计数照常透传, 残余未清不假绿")
     elif (sr_doc.get("state") in ("ok", "empty")
           and result["skillRegistryDegraded"] is None):
+        sr_counts = sr_doc.get("residualCounts")
+        sr_over = (isinstance(sr_counts, dict) and any(
+            isinstance(v, int) and not isinstance(v, bool)
+            and v > SKILL_RESIDUAL_MAX for v in sr_counts.values()))
         sr_deg_note = ("技能登记降级状态未知 (degraded=null, 源字段"
-                       "缺失/畸形/跨字段矛盾), 不假绿")
+                       "缺失/畸形/跨字段矛盾"
+                       + (", 含 residualCounts 超安全整数 2^53-1"
+                          if sr_over else "")
+                       + "), 不假绿")
     if sr_deg_note:
         result["skillRegistryError"] = (
             result["skillRegistryError"] + "; " + sr_deg_note
@@ -1076,7 +1130,11 @@ def selftest():
                    "state": "ok", "total": 22, "eventCount": 60,
                    "byStatus": {"候选": 8, "试用": 0, "正式": 14,
                                 "观察": 0, "归档": 0}}
-            doc.update(kw)
+            for k, v in kw.items():
+                if v is None and k in ("schema", "state"):
+                    doc.pop(k, None)  # 自测缺失形: 删键而非写 null
+                else:
+                    doc[k] = v
             (DATA / "skill-registry-live.json").write_text(json.dumps(doc))
         sr_counts = lambda **kw: {**{k: 0 for k in SKILL_RESIDUAL_KEYS}, **kw}
         # degraded=true: 三字段透传+error 明标不背书, 快照 ok 不连坐
@@ -1124,6 +1182,95 @@ def selftest():
         check("skill-registry counts布尔冒充归一null",
               r1y["ok"] and r1y["skillRegistryDegraded"] is None
               and r1y["skillRegistryResidualCounts"] is None)
+        # 返工条件1: 合法 JSON 非对象三形 cycle 不崩、心跳落盘、
+        # degraded=null+[]+null、error 明标非对象、快照 ok 不连坐
+        for sr_raw in ("[]", "null", '"x"'):
+            (DATA / "skill-registry-live.json").write_text(sr_raw)
+            r1z = cycle(state)
+            check(f"skill-registry源非对象{sr_raw}不崩明标不连坐",
+                  r1z["ok"] and r1z["skillRegistryDegraded"] is None
+                  and r1z["skillRegistryDegradedReasons"] == []
+                  and r1z["skillRegistryResidualCounts"] is None
+                  and "非对象" in (r1z.get("skillRegistryError") or "")
+                  and "无 generatedAt" in (r1z.get("skillRegistryError") or "")
+                  and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is None
+                  and "非对象" in (json.loads(HEARTBEAT.read_text())
+                                    .get("skillRegistryError") or ""))
+        # 返工条件2: schema 错/缺 + 干净 false 不背书假绿
+        for sr_schema in ("console-skill-registry/v2", None):
+            sr_write(schema=sr_schema, degraded=False, degradedReasons=[],
+                     residualCounts=sr_counts())
+            r1s = cycle(state)
+            check(f"skill-registry schema{sr_schema or '缺失'}归一null明标",
+                  r1s["ok"] and r1s["skillRegistryDegraded"] is None
+                  and r1s["skillRegistryDegradedReasons"] == []
+                  and r1s["skillRegistryResidualCounts"] is None
+                  and "schema=" in (r1s.get("skillRegistryError") or "")
+                  and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is None)
+        # schema 错+过期: 两错误并存追加不覆盖
+        sr_write(schema="bad", generatedAt="1970-01-01T00:00:00+00:00",
+                 degraded=False, degradedReasons=[],
+                 residualCounts=sr_counts())
+        r1so = cycle(state)
+        check("skill-registry schema错与过期并存明标",
+              r1so["ok"] and r1so["skillRegistryDegraded"] is None
+              and "供给过期" in (r1so.get("skillRegistryError") or "")
+              and "schema=" in (r1so.get("skillRegistryError") or ""))
+        # 返工条件2: state 缺失/未知且新鲜, error 明标 state
+        for sr_state in (None, "weird"):
+            sr_write(state=sr_state, degraded=False, degradedReasons=[],
+                     residualCounts=sr_counts())
+            r1w = cycle(state)
+            check(f"skill-registry state{sr_state or '缺失'}归一null明标",
+                  r1w["ok"] and r1w["skillRegistryDegraded"] is None
+                  and r1w["skillRegistryDegradedReasons"] == []
+                  and r1w["skillRegistryResidualCounts"] is None
+                  and "state=" in (r1w.get("skillRegistryError") or ""))
+        # 返工条件2: counts 超安全整数畸形, 合格 reasons 照透传
+        sr_write(degraded=True, degradedReasons=["legacy残余"],
+                 residualCounts=sr_counts(legacy=2 ** 60))
+        r1h = cycle(state)
+        check("skill-registry counts超安全整数归一null保留reasons",
+              r1h["ok"] and r1h["skillRegistryDegraded"] is None
+              and r1h["skillRegistryDegradedReasons"] == ["legacy残余"]
+              and r1h["skillRegistryResidualCounts"] is None
+              and "超安全整数" in (r1h.get("skillRegistryError") or ""))
+        # 边界: 恰 2^53-1 合法 true 透传, 2^53 非法归一 null
+        sr_write(degraded=True, degradedReasons=["legacy残余"],
+                 residualCounts=sr_counts(legacy=SKILL_RESIDUAL_MAX))
+        r1b = cycle(state)
+        check("skill-registry counts恰安全整数上界true透传",
+              r1b["ok"] and r1b["skillRegistryDegraded"] is True
+              and r1b["skillRegistryResidualCounts"]["legacy"]
+                  == SKILL_RESIDUAL_MAX)
+        sr_write(degraded=True, degradedReasons=["legacy残余"],
+                 residualCounts=sr_counts(legacy=SKILL_RESIDUAL_MAX + 1))
+        r1b2 = cycle(state)
+        check("skill-registry counts超上界一归一null",
+              r1b2["ok"] and r1b2["skillRegistryDegraded"] is None
+              and r1b2["skillRegistryResidualCounts"] is None
+              and "超安全整数" in (r1b2.get("skillRegistryError") or ""))
+        # error/unregistered 正确 schema 既定 null 不变:
+        # error 即使 degraded=true 恒 null+[]+null 且 state 明标;
+        # unregistered 新鲜恒 null 且无形状噪声错误
+        sr_write(state="error", reason="账本重放损坏", degraded=True,
+                 degradedReasons=["legacy残余"],
+                 residualCounts=sr_counts(legacy=1))
+        r1er = cycle(state)
+        check("skill-registry state=error恒null明标不变",
+              r1er["ok"] and r1er["skillRegistryDegraded"] is None
+              and r1er["skillRegistryDegradedReasons"] == []
+              and r1er["skillRegistryResidualCounts"] is None
+              and "state=error" in (r1er.get("skillRegistryError") or "")
+              and "形状不对" not in (r1er.get("skillRegistryError") or ""))
+        sr_write(state="unregistered", degraded=False, degradedReasons=[],
+                 residualCounts=sr_counts())
+        r1un = cycle(state)
+        check("skill-registry state=unregistered恒null无噪声",
+              r1un["ok"] and r1un["skillRegistryDegraded"] is None
+              and r1un["skillRegistryDegradedReasons"] == []
+              and r1un["skillRegistryResidualCounts"] is None
+              and not r1un.get("skillRegistryError"))
         # 恢复 false 干净源, 后续步不受影响
         sr_write(degraded=False, degradedReasons=[],
                  residualCounts=sr_counts())

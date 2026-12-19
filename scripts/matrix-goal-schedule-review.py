@@ -28,13 +28,21 @@ Python 降级非等价明标)。本矩阵验:
    误杀（LAST 为空）。跨字段造绿（nextSlot>count、paused
    矛盾、重复 id）属语义级信任边界，本矩阵不宣称全拦，
    只验 duplicate/encode/unhashable 假类别 verdict 必拒。
+   刑部加速Rust16 三条件返工守: 假 TypeError error-result
+   三面（decision 合法 doc、due claimed、due 数值可比）必
+   收敛 fail-closed、真不可比 due 仍 TypeError 逐字；
+   repository/state 孤立代理与 oracle 逐字 invalid_record；
+   假 duplicate 两行 id 非法（hash=None）必拒、真重复仍
+   duplicate 逐字。
 4. capture: 子进程 env 仅 PATH；stdin 无 marker（prompt/
    evidence/conditions 正文、额外键名与值、id 原文）。
 5. 畸形 stdin 直连两子命令 exit 2。
 --quick 确定性子集；CI 在 cargo build 后跑 --quick；二进制
 缺失/未接通 SKIP 明标非零退出，不造绿。
 编码残余明标: 子类与基类不可区分、__other_type 占位不保真
-（非 JSON 域不入池）、孤立代理经编码异常事实还原。
+（非 JSON 域不入池）、孤立代理经编码异常事实还原
+（prompt 还原 UnicodeEncodeError，repository/state 判
+invalid_record 与 oracle 逐字）。
 """
 import copy
 import json
@@ -182,6 +190,22 @@ def schedule_cases():
     add("state-tuple-list", reg([base_row(state=(["active"],))]))
     add("state-bytearray", reg([base_row(state=bytearray(b"active"))]))
     add("state-frozenset", reg([base_row(state=frozenset({"active"}))]))
+    # repository/state 孤立代理: encodeError 事实判 invalid_record
+    add("repo-surrogate", reg([base_row(repository="o/\ud800")]))
+    add("repo-surrogate-only", reg([base_row(repository="\udfff")]))
+    add("state-surrogate", reg([base_row(state="\ud800")]))
+    add("state-surrogate-suffix", reg([base_row(state="active\ud800")]))
+    # 短路序: prompt 编码异常在 state/repository 之前
+    add("prompt-surrogate-state-surrogate",
+        reg([base_row(prompt="\ud800x", state="\ud800")]))
+    add("state-surrogate-count-bad",
+        reg([base_row(state="\ud800", count=0)]))
+    add("repo-surrogate-second-row",
+        reg([base_row(), base_row(id="c" * 64,
+                                  repository="o/\ud800")]))
+    add("repo-surrogate-first-invalid",
+        reg([base_row(count=0),
+             base_row(id="c" * 64, repository="o/\ud800")]))
     # count/nextSlot/inFlight 跨字段
     add("nextslot-eq-count", reg([base_row(nextSlot=3, count=3)]))
     add("inflight-last", reg([base_row(inFlight=2, count=3)]))
@@ -371,6 +395,31 @@ def main():
               {"decision": "approve", "evidence": "e",
                "conditions": []})), review.LAST_RUST_ERROR)[1])
     pool += 3
+    # 三条件正例 (真二进制, quick 亦跑): 孤立代理逐字、
+    # 真重复 duplicate 逐字、真不可比 due TypeError 逐字
+    for label, value in (
+            ("cond2-repo-surrogate",
+             {"version": 2,
+              "schedules": [base_row(repository="o/\ud800")]}),
+            ("cond2-state-surrogate",
+             {"version": 2,
+              "schedules": [base_row(state="\ud800")]}),
+            ("cond3-true-duplicate",
+             {"version": 2,
+              "schedules": [base_row(), base_row()]})):
+        check(label,
+              outcome(schedule._validate_registry_python,
+                      copy.deepcopy(value)),
+              outcome(schedule._validate_registry,
+                      copy.deepcopy(value)))
+        pool += 1
+    incomparable = {"textExecution": {"autoReview": {
+        "status": "resource_waiting", "retryAfter": "999"}}}
+    check("cond1-true-incomparable-due",
+          outcome(review._due_python, copy.deepcopy(incomparable),
+                  now=1000),
+          outcome(review.due, copy.deepcopy(incomparable), now=1000))
+    pool += 1
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CONSOLE_CORE_BIN"] = str(Path(tmp) / "missing-core")
         try:
@@ -485,6 +534,91 @@ def main():
                 check(label, True,
                       got[0] == "exc" and got[1] == "ScheduleError"
                       and bool(schedule.LAST_RUST_ERROR))
+                pool += 1
+            # 条件3: 假 duplicate 两行 id 非法 (hash=None) 必拒;
+            # 同 id 但行单事实非法 (count=0) 亦必拒
+            dup_body = ("import json; print(json.dumps({'ok':True,"
+                        "'results':[{'status':'ok',"
+                        "'value':'duplicate'}]}))\n")
+            os.environ["CONSOLE_CORE_BIN"] = fake_binary(tmp, dup_body)
+            for label, value in (
+                    ("fake-duplicate-id-invalid",
+                     {"version": 2, "schedules": [
+                         base_row(id="z" * 64),
+                         base_row(id="z" * 64)]}),
+                    ("fake-duplicate-row-invalid",
+                     {"version": 2, "schedules": [
+                         base_row(count=0), base_row(count=0)]})):
+                got = outcome(schedule._validate_registry,
+                              copy.deepcopy(value))
+                check(label,
+                      ("exc", "ScheduleError",
+                       "schedule registry validation unavailable"),
+                      got)
+                check(f"{label}-last", True,
+                      bool(schedule.LAST_RUST_ERROR))
+                pool += 1
+            # 条件3 顺手: 假 encode/unhashable 此前行非法必拒
+            for label, verdict, value in (
+                    ("fake-encode-prev-invalid",
+                     "prompt_encode_error",
+                     {"version": 2, "schedules": [
+                         base_row(count=0),
+                         base_row(id="c" * 64, prompt="\ud800x")]}),
+                    ("fake-unhashable-prev-invalid",
+                     "state_unhashable:list",
+                     {"version": 2, "schedules": [
+                         base_row(count=0),
+                         base_row(id="c" * 64, state=["a"])]}),
+                    ("fake-unhashable-type-mismatch",
+                     "state_unhashable:dict",
+                     {"version": 2, "schedules": [
+                         base_row(state=["a"])]})):
+                body = ("import json; print(json.dumps({'ok':True,"
+                        "'results':[{'status':'ok','value':"
+                        f"{verdict!r}" + "}]}))\n")
+                os.environ["CONSOLE_CORE_BIN"] = fake_binary(tmp, body)
+                got = outcome(schedule._validate_registry,
+                              copy.deepcopy(value))
+                check(label,
+                      ("exc", "ScheduleError",
+                       "schedule registry validation unavailable"),
+                      got)
+                check(f"{label}-last", True,
+                      bool(schedule.LAST_RUST_ERROR))
+                pool += 1
+            # 条件1: 假 TypeError error-result 三面必收敛
+            te_body = ("import json; print(json.dumps({'ok':True,"
+                       "'results':[{'status':'error',"
+                       "'errorType':'TypeError',"
+                       "'error':'fake boom'}]}))\n")
+            os.environ["CONSOLE_CORE_BIN"] = fake_binary(tmp, te_body)
+            got = outcome(review.decision, json.dumps(
+                {"decision": "approve", "evidence": "e",
+                 "conditions": []}))
+            check("fake-typeerror-decision",
+                  ("exc", "ValueError",
+                   "review validation unavailable"), got)
+            check("fake-typeerror-decision-last", True,
+                  bool(review.LAST_RUST_ERROR))
+            pool += 1
+            for label, task, now in (
+                    ("fake-typeerror-due-claimed",
+                     {"textExecution": {"autoReview":
+                                        {"status": "claimed"}}},
+                     1000),
+                    ("fake-typeerror-due-numeric",
+                     {"textExecution": {"autoReview": {
+                         "status": "resource_waiting",
+                         "retryAfter": 999}}}, 1000),
+                    ("fake-typeerror-due-other",
+                     {"textExecution": {"autoReview":
+                                        {"status": "approved"}}},
+                     1000)):
+                check(label, ("ok", False),
+                      outcome(review.due, task, now=now))
+                check(f"{label}-last", True,
+                      bool(review.LAST_RUST_ERROR))
                 pool += 1
             # capture: env 仅 PATH, stdin 无正文/marker/id 原文
             capture = Path(tmp) / "capture.jsonl"

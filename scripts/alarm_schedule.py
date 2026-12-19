@@ -583,6 +583,7 @@ def run_probe_tick(args, at):
     data_dir = Path(args.data_dir).expanduser() if args.data_dir \
         else DEFAULT_DATA_DIR
     emitted, resolved, source_errors, notes, owned_all = [], [], [], [], set()
+    quarantined = []   # 审查修复4：隔离明细浮到 tick 结果，不静默
     active = {}   # probe -> fingerprint（本轮仍越阈值的）
     for name, fn in PROBES:
         try:
@@ -603,6 +604,7 @@ def run_probe_tick(args, at):
         notes += probe_notes
         for data in alarms:
             result = emit_one(args, at, data)
+            quarantined += result.get("quarantined") or []
             rec = result["alarm"]
             active[rec["probe"]] = rec["fingerprint"]
             emitted.append({
@@ -616,6 +618,7 @@ def run_probe_tick(args, at):
     # 不在 owned 内，永不自动关。
     listing = la.cmd_list(SimpleNamespace(
         store=args.store, now=la.iso(at), status=None))
+    quarantined += listing.get("quarantined") or []
     for rec in listing["alarms"]:
         if rec["status"] == "resolved" or rec["probe"] not in owned_all:
             continue
@@ -624,9 +627,10 @@ def run_probe_tick(args, at):
         reason = ("探针读数已更新，旧读数条自动关闭（新条另记）"
                   if rec["probe"] in active
                   else "探针本轮读数已恢复到阈值内，自动关闭")
-        la.cmd_resolve(SimpleNamespace(
+        _res = la.cmd_resolve(SimpleNamespace(
             store=args.store, now=la.iso(at), id=rec["id"],
             by="alarm-schedule", resolution=reason))
+        quarantined += _res.get("quarantined") or []
         resolved.append({"probe": rec["probe"], "id": rec["id"],
                          "reason": reason})
     # DeepSeek编码4：freshness/dedup advisory 附加字段（不改判定）。
@@ -646,6 +650,7 @@ def run_probe_tick(args, at):
     else:
         _dedup = _deepseek_dedup_field(_current)
     return {"emitted": emitted, "auto_resolved": resolved,
+            **({"quarantined": quarantined} if quarantined else {}),
             "source_errors": source_errors, "notes": notes,
             "health_summary": _isolated_health_field(data_dir, at),
             "deepseek_freshness": _deepseek_freshness_field(data_dir, at),
@@ -662,6 +667,8 @@ def run_deliver(args, at):
     return {"delivered_now": deliver["delivered_now"],
             "already_delivered": deliver["already_delivered"],
             "published": deliver["published"],
+            **({"quarantined": deliver["quarantined"]}
+               if deliver.get("quarantined") else {}),
             "note": deliver["note"]}
 
 
@@ -673,20 +680,34 @@ def run_summary_deliver(args, at, summary_at, on_summary=None):
         # summary 已落 outbox、deliver 前回调：调用方在此记 pending
         # 标记，deliver 抛 Reject 时随 state 落盘供次轮重试。
         on_summary(summary)
+    delivered = run_deliver(args, at)
+    quarantined = (summary.get("quarantined") or []) \
+        + (delivered.pop("quarantined", None) or [])
     return {"summary_outbox_id": summary["outbox_id"],
             "summary_duplicate": summary["duplicate"],
             "undisposed": summary["undisposed"],
             "overdue": summary["overdue"],
             "direct_to_user": summary["direct_to_user"],
-            **run_deliver(args, at)}
+            **({"quarantine_total": summary["quarantine_total"]}
+               if summary.get("quarantine_total") else {}),
+            **({"quarantined": quarantined} if quarantined else {}),
+            **delivered}
 
 
-def pending_outbox_ids(args):
-    """outbox 里既有未投递卡 id 列表（损坏抛 Reject 不猜）。"""
+def pending_outbox_ids(args, at=None):
+    """outbox 里既有未投递卡 id 列表 + 本轮隔离明细。
+
+    审查修复4：持锁走隔离版——形状坏行隔离迁移不毒化 tick，
+    隔离明细由调用方浮到 tick/daily 结果不静默；语义完整性坏
+    （指纹不符/矛盾/id 重复）仍整文件 Reject 不隔离。"""
     outbox = la.resolve_store(args.outbox, "alarm-outbox.jsonl")
-    return [entry["id"] for i, entry in enumerate(
-                la.load_outbox(outbox), 1)
-            if not la.validate_outbox_entry(entry, f"{outbox} 第 {i} 条")]
+    with la.locked(outbox):
+        entries, quarantined, _total = la.load_outbox_isolated(
+            outbox, at=at, semantic_check=True)
+        ids = [entry["id"] for i, entry in enumerate(entries, 1)
+               if not la.validate_outbox_entry(
+                   entry, f"{outbox} 第 {i} 条")]
+    return ids, quarantined
 
 
 def daily_gate(args, at):
@@ -766,12 +787,10 @@ def cmd_tick(args):
                                  args, at, at, on_summary=_mark_pending)}
                     state.pop("immediate_pending", None)
                     state["last_immediate_delivered_at"] = la.iso(at)
-                elif state.get("immediate_pending") \
-                        or pending_outbox_ids(args):
+                elif state.get("immediate_pending"):
                     # 上轮升级/投递失败留下的未投递卡：只重试 deliver
                     # 既有卡，不再 summary（count/last_seen 已变会
-                    # 追加第二张卡）；成功清 pending。无 pending 标记
-                    # 但 outbox 有未投递卡（旧失败/state 丢失）同走此路。
+                    # 追加第二张卡）；成功清 pending。
                     daily = {"ran": True,
                              "reason": "未投递汇总卡重试投递"
                                        "（不重复追加卡）",
@@ -780,7 +799,25 @@ def cmd_tick(args):
                     state.pop("immediate_pending", None)
                     state["last_immediate_delivered_at"] = la.iso(at)
                 else:
-                    daily = run_daily(args, at, state)
+                    # 无 pending 标记但 outbox 有未投递卡（旧失败/
+                    # state 丢失）同走重试路；pending 检查持锁隔离
+                    # 形状坏行，隔离明细浮到 daily 不静默。
+                    pending_ids, pending_q = pending_outbox_ids(args, at)
+                    if pending_ids:
+                        daily = {"ran": True,
+                                 "reason": "未投递汇总卡重试投递"
+                                           "（不重复追加卡）",
+                                 "local_date": local_date,
+                                 **run_deliver(args, at)}
+                        if pending_q:
+                            daily["quarantined"] = pending_q + \
+                                (daily.get("quarantined") or [])
+                        state.pop("immediate_pending", None)
+                        state["last_immediate_delivered_at"] = la.iso(at)
+                    else:
+                        daily = run_daily(args, at, state)
+                        if pending_q:
+                            daily = {**daily, "quarantined": pending_q}
         except la.Reject:
             # 机制失败：保存首次尝试时刻供重试复用（若已记），其余
             # 状态不标完成，抛回 exit 1，下一轮自动重试不假报。

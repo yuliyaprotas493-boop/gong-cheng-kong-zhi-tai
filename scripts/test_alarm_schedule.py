@@ -348,6 +348,49 @@ class AlarmScheduleTest(unittest.TestCase):
         self.assertEqual(len(out["probe"]["source_errors"]), 1)
         self.assertIn("UTF-8", str(out["probe"]["source_errors"]))
 
+
+    def test_quarantine_surfaces_in_tick_daily(self):
+        # 审查修复4：store/outbox 形状坏行隔离不毒化 tick，
+        # 明细浮到 probe/daily 结果不静默
+        self.store.write_bytes(b"{store-bad\n")
+        self.outbox.write_bytes(b"{outbox-bad\n")
+        code, out, err = self.run_cli("tick", T0)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            [q["reason"] for q in out["probe"]["quarantined"]],
+            ["bad_json"])
+        self.assertFalse(out["daily"]["ran"])   # 窗口前
+        self.assertEqual(
+            [q["reason"] for q in out["daily"]["quarantined"]],
+            ["bad_json"])
+        self.assertTrue(
+            (self.root / "alarms.jsonl.quarantine.jsonl").exists())
+        self.assertTrue(
+            (self.root / "alarm-outbox.jsonl.quarantine.jsonl").exists())
+        self.assertEqual(self.records(), [])
+        self.assertEqual(self.outbox_entries(), [])
+
+    def test_pending_semantic_corrupt_rejected_not_quarantined(self):
+        # 每日卡落盘后篡改 markdown（指纹不符）：次轮 tick pending
+        # 检查语义整文件 Reject、不隔离、主文件逐字不动
+        code, _out, err = self.run_cli("daily", T1)
+        self.assertEqual(code, 0, err)
+        entry = self.outbox_entries()[0]
+        entry["markdown"] = "# 被改过的卡\n"
+        entry["delivered"] = False
+        entry["delivery_status"] = "not_delivered"
+        raw = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
+        self.outbox.write_bytes(raw)
+        # 探针源保鲜，避免新 critical 走 immediate summary 追加新卡
+        self.write_sources(at="2026-12-19T01:20:00+00:00")
+        code, _out, err = self.run_cli(
+            "tick", "2026-12-19T09:25:00+08:00")
+        self.assertEqual(code, 1)
+        self.assertIn("复算不符", err)
+        self.assertEqual(self.outbox.read_bytes(), raw)
+        self.assertFalse(
+            (self.root / "alarm-outbox.jsonl.quarantine.jsonl").exists())
+
     def test_usage_error_exit2(self):
         code, out, err = self.run_cli("daily", T1, "--daily-at", "99:99")
         self.assertEqual(code, 2)
