@@ -340,7 +340,10 @@ BOT 建的群、临时 Agent 集群任务群；人力池成员不占常驻聊天
 
 - **生命周期**：候选→试用→正式→观察→归档。候选须有
   来源与用途说明；试用限定席位与任务范围并留评测结果；
-  转正式须独立审+评测集不退步；长期不用或被替代转观察，
+  转正式须独立审+评测集不退步（试用活 accepted 不等于评测
+  不退步，无基线回归不得转正式）；证据口径被独立审封驳时走
+  纠正流转正式→试用（审查席≠归属席、reason 必填引审稿、
+  append-only 不删历史，程序校验同口径重放）；长期不用或被替代转观察，
   再归档（只归档不删，可恢复须重新审）。
 - **manifest 必备字段**（模板
   `docs/templates/技能manifest模板.md`）：名称、版本、
@@ -444,10 +447,10 @@ BOT 建的群、临时 Agent 集群任务群；人力池成员不占常驻聊天
 | 额度刷新与换绑台账 | 有机制 | 入口与口径见第一节；宿主须接定时，活会话迁移永不自动 |
 | 虚报闸门与 nightly 清单 | 有机制、待接线 | 闸门可手动跑；每晚自动跑须宿主定时，见 `docs/虚报册.md` |
 | 新鲜度探针 | 有机制、待接线 | 探针代码在仓；定时调用与告警收件人须宿主接 |
-| 复盘候选自动产出 | 待接线 | 模板已备；任务后自动触发须宿主调度接线 |
-| 专业记忆回填与上限执行 | 待接线 | 口径与字段已定；回填与超限检查须宿主程序/例程执行 |
-| 技能生命周期与 manifest 校验 | 待接线 | 模板已备；状态流转与哈希校验未程序化 |
+| 复盘候选自动产出 | 已接线、生产触发已实证（候选已审 6 pass/15 reject、已回填 6 条） | `scripts/learning_loop.py propose/scan`（结构化校验+证据归一指纹去重入 pending，作者席名册归一、learning-scan 仅草稿作者；2026-12-19 刑部终审通过机制层）；任务后自动触发已接 `execution_loop.py` update-status 迁完成/封驳返工与 adjudicate 裁定完成：迁移落盘后自动 scan 只产 pending 草稿（不自动落盘记忆、不自动审，来源带 execution:<id>→状态，重复触发指纹去重，失败不阻断迁移但写 learning-alarms.jsonl+stderr 报警，开关 --no-learning-scan/LEARNING_AUTO_SCAN=0，非生产账本不灌生产候选区）；隔离接线测试触发/幂等/失败不阻断/开关全过（selftest 45/45+单测 14/14）；生产触发已实证（2026-12-19 18:05:13 CST 他路真迁 QUOTA-SEAT-RECHECK-20261219→完成，`learning-triggers.jsonl` 留痕 source=execution:QUOTA-SEAT-RECHECK-20261219→完成、ok=true、created_pending 21 条全 pending_review 落点待审查定；刑部 2026-12-19 独立审 21 条 6 pass/15 reject，吏部同日显式 --memory 逐条 apply 已回填 6 条（工部一席 3、刑部 1、尚书 2），另 18:23 新触发 1 条 pending 待下批审；紧随手动复扫 drafts 21/created 0/duplicates 21 去重幂等实证，手动复扫≠自动触发）；本批候选已审已回填为手动 apply；cron 首轮自动运行已实证（2026-12-19 18:31 轮、18:33:17 CST 留痕 routine-log caller=watchdog-cron、ok=true、pending=1、applied/blocked/errors 均空、eval 13/13）；新 pending 1 条未审、基线更新须他席审查，仍不报已自动进化 |
+| 专业记忆回填与上限执行 | 已接线、cron 首轮自动运行已实证 | `scripts/learning_loop.py review/apply`（审查席≠作者名册归一、仅 pass 回填、目标限仓内 .md realpath 防越界、幂等绑目标查归档、200 行超限归档移动不删+索引指针；刑部终审通过机制层）；吏部定时回填例程 `learning_loop.py routine` 已建（仅吏部席 libu-li 可跑：approved 逐条 apply、落点未定只列 apply_blocked 不猜、pending 只列清单绝不回填、eval 全跑、永不自动写基线，每轮摘要追加 routine-log.jsonl 带 caller）；宿主 15 分钟巡检 cron 第 7 步存储正文已由统筹 cron.update 生效（无论前面步骤结果必跑；此前定义文件含第 7 步但存储正文未含、未生效，刑部审定版）；生产手动首跑 exit 0（pending 0、回填 0、eval 13/13）；cron 首轮自动运行已实证（存储正文更新前 17:46/18:01/18:16 三轮均无 routine 留痕，根因为存储正文未含第 7 步；更新后 2026-12-19 18:31 轮、18:33:17 CST routine-log 留痕 caller=watchdog-cron、ok=true、pending=1、applied_now/apply_blocked/apply_errors 均空、eval 13/13）；吏部 18:26 CST 手动明标 routine（caller=manual-accel-learn3-libu2）exit 0：pending 1、already_applied 6、apply_blocked 0、eval 13/13，手动≠自动；新 pending 1 条待下批审、基线更新须他席，仍不报已自动进化 |
+| 技能生命周期与 manifest 校验 | 已接线（程序层）、待真登记与界面读数 | `scripts/skill_lifecycle.py register/transition/check/list`（2026-12-19 加速学习6：manifest 全字段校验、候选→试用→正式→观察→归档单步流转跳级拒、转正式须独立审证据+评测不退步+回滚点、内容哈希复算对账、事件只追加不删原子写；单测 15/15）；真账本尚无登记、技能库界面未读 skills.jsonl，刑部2026-12-19复审通过程序层，真登记后改口径 |
 | 职能卡定期复审 | 待接线 | 模板与节奏已定；周检/月审须宿主定时唤醒 |
-| 评测集与回归运行器 | 未建 | 用例模板已备；基线与自动运行须宿主建立后明标 |
+| 评测集与回归运行器 | 已接线、生产基线已吸收 | `scripts/learning_loop.py eval-add/eval-import/eval-run`（三判定、目标限仓内相对路径、多子串全含/全不含；与基线对比新失败 exit 1，删用例含删至空集点名、手改指纹同判新失败，写基线须审查席+理由留痕点名吸收；刑部终审通过机制层）；生产 store `backend/data/learning` 已建，吏部 13 条种子已导入（patterns 22，重导入全去重）eval-run 13/13 全过；定期全跑靠 routine+15 分钟 cron 第 7 步（存储正文已由统筹 cron.update 生效，cron 首轮自动运行已实证：2026-12-19 18:31 轮、18:33:17 CST 留痕 caller=watchdog-cron、eval 13/13）；生产基线已由刑部 2026-12-19 审查吸收（`backend/data/learning/eval_baseline.json`，reviewer=xingbu，吸收失败/被删/变更均为空），eval 13/13 基线对比生效：新失败/删用例/手改指纹 exit 1 拦下；后续基线更新仍须他席审查走 `eval-run --write-baseline --baseline-reviewer <他席> --baseline-reason <理由>`，施工不自批 |
 | 插件版本检测 | 未建 | 只许提示不许自动装；检测程序未建前人工核对 |
-| 告警收件与汇总卡 | 待接线 | 收件分工已定；投递通道须宿主接通并真测 |
+| 告警收件与汇总卡 | 已接线（程序层）、outbox 真投递已真跑（本地双发） | `scripts/learning_alarms.py emit/list/ack/resolve/summary/deliver`（2026-12-19 加速学习6：收件分工与空缺直达、指纹去重、逾期升级、汇总卡一张、outbox 明标 not_delivered 不冒充送达；加速学习12-A：deliver 把未投递汇总卡组装 backend/data/alarm-summary-live.json，经 publish_web 唯一写者同源双发 public 与已存在的 dist，逐处回读 sha256 一致才回写 delivered=true/投递时刻/证据 hash，发布失败/回读不一致/损坏 outbox 保持 not_delivered exit 1 不假报送达，已投递不重复发布；单测 17/17，GLM 周额度 0% 真告警 emit→summary→deliver 本地亲验双发字节一致；发布载荷不带本机绝对路径，delivery.outs 只写根名、markdown 路径相对化）；探针定时 emit/每日 summary+deliver 定时准备件已落仓（2026-12-19 加速学习15：scripts/alarm_schedule.py tick 七类确定性探针+每日09:05窗口同日幂等+新critical当次升级+失败重试不假报，宿主 cron 第9步完整草案见 docs/告警定时接线-宿主草案.md（续批19/20 顺序裁决 ensure_watch 先落占第8步、告警后落第9步，段首唯一标记 alarm-schedule-step9、回滚按标记删段，顺序相反须改号 diff 复核不得直接粘贴；加速学习16 改号），单测12/12），宿主 cron 已接线（加速学习17：ensure 第8步 2026-12-19 20:08 CST 先落地、告警第9步 20:09 CST 追加，正文 sha256 d0ab9f31…624a2，标记恰1处；20:16:52 CST 首轮 alarm tick caller=watchdog-cron ok=true、GLM 既有条 count 2→3、outbox 恰+一张 delivered 三处 sha 一致，同轮 7→8→9 链对齐，证据 workspace/frontend-20261218/加速学习17-施工.md；首轮留痕不报已长期定时运行、次日 09:05 每日卡待验），空间版未部署用户入口未验，不报已上线/用户已看到。前端已接读此文件（本地总览告警横幅），delivered只证供给面同源双发回读一致，≠用户已看到/已送达用户；空间部署+入口真验后才可报用户可见 |
