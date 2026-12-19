@@ -38,6 +38,7 @@ import { plainApproval } from "./approvalPlain";
 import { plainTaskStory, plainQueueStory } from "./plainEvent";
 import { BottomSheet } from "./ui/BottomSheet";
 import { OverviewHome } from "./ui/OverviewHome";
+import { GoalAutorunBanner } from "./goalAutorun";
 import type { LensMode } from "./ui/WorkLens";
 import { WorkTabs, DecisionFrontHeader, type WorkFilter } from "./ui/WorkTabs";
 import type { DashboardData } from "./dashboard";
@@ -657,6 +658,33 @@ function ageText(ms: number): string {
   const hr = Math.floor(min / 60);
   if (hr < 48) return `${hr} 小时 ${min % 60} 分前`;
   return `${Math.floor(hr / 24)} 天前`;
+}
+// 拉取状态机（2026-12-18 急修「数据已过期，正在重新拉取」卡死）：
+// 旧横条只看数据年龄、文案写死「正在重新拉取」，与真实请求无关——
+// 送达断了也永远显示正在拉取，不超时、不报错、没重试入口。
+// 现在分四态且每态有上限：dispatching 派拉取请求（15 秒超时）、
+// waiting 已派等送达（60 秒没送达明标失败）、failed 明标原因+重试钮、
+// idle 未派。成功只认数据时间戳真前进（baseline 对照），不认请求返回。
+const PULL_DISPATCH_TIMEOUT_MS = 15_000;
+const PULL_DELIVERY_TIMEOUT_MS = 60_000;
+type PullPhase = "idle" | "dispatching" | "waiting" | "failed";
+type PullState = {
+  phase: PullPhase;
+  startedAt: number;
+  baselineMs: number | null;
+  reason: string;
+};
+const PULL_IDLE: PullState = { phase: "idle", startedAt: 0, baselineMs: null, reason: "" };
+function withPullTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 function clockText(value: string): string {
   if (!value) return "";
@@ -4145,11 +4173,16 @@ const SESSION_AGENT_LABEL: Record<string, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   zcode: "ZCode",
+  "muse-activity": "Muse",
+  muse: "Muse",
+  gemini: "Gemini CLI",
 };
 const sessionAgentLabel = (a: string) => SESSION_AGENT_LABEL[a] ?? a;
 const sessionStateLabel = (s: string) =>
-  s === "running"
+  s === "running" || s === "active"
     ? "在干"
+    : s === "unverified"
+      ? "可能卡住"
     : s === "waiting"
       ? "等你"
       : s === "idle"
@@ -4158,7 +4191,7 @@ const sessionStateLabel = (s: string) =>
           ? "出错了"
           : s || "状态未记录";
 
-function LiveFreshLine({ iso, label }: { iso: string; label: string }) {
+function LiveFreshLine({ iso, label, staleMin = 30 }: { iso: string; label: string; staleMin?: number }) {
   const now = useNow(30000);
   const ms = parseTime(iso);
   if (ms === null)
@@ -4171,7 +4204,7 @@ function LiveFreshLine({ iso, label }: { iso: string; label: string }) {
   return (
     <p className="text-[13px] leading-5 tabular-nums text-[var(--dim)]">
       {label} {clockText(iso)} · {ageText(age)}
-      {age > 30 * 60 * 1000 ? " · 已过期，下面的数可能不准" : ""}
+      {age > staleMin * 60 * 1000 ? " · 已过期，下面的数可能不准" : ""}
     </p>
   );
 }
@@ -4210,7 +4243,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
       {sessionStateLabel(state)}
     </span>
   );
-  if (ctx.generatedAt) {
+  if (ctx.generatedAt && ctx.sessions.length > 0) {
     const archived = ctx.sessions.filter((s) => s.action === "archived");
     const current = ctx.sessions.filter((s) => s.action !== "archived");
     const primary = current.filter(
@@ -4224,7 +4257,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
         s.action === "awaiting-approval",
     );
     const idle = current.filter((s) => !primary.includes(s));
-    const running = current.filter((s) => s.state === "running").length;
+    const running = current.filter((s) => s.state === "running" || s.state === "active").length;
     const over = current.filter((s) => s.overLine).length;
     const row = (s: ContextSession, i: number) => (
       <li
@@ -4257,11 +4290,43 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
           {current.length} 个会话 · {running} 在干
           {over > 0 ? ` · ${over} 过提醒线` : ""}
           {archived.length > 0 ? ` · ${archived.length} 已归档` : ""}
+          {ctx.sessionsTruncated > 0 ? ` · 还有 ${ctx.sessionsTruncated} 条水位没显示` : ""}
         </p>
+        {current.some((s) => s.contextTokens < 0) && (
+          <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+            其中 {current.filter((s) => s.contextTokens < 0).length} 条读不到当前水位，原因写在各自那一行，不编数字。
+          </p>
+        )}
         <div className="mt-1">
-          <LiveFreshLine iso={ctx.generatedAt} label="水位数据" />
+          <LiveFreshLine iso={ctx.generatedAt} label="水位数据" staleMin={3} />
         </div>
-        <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${current.length+archived.length}`},{id:"running",label:`运行 ${running}`},{id:"waiting",label:`等待 ${current.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${current.filter(s=>s.state==="idle").length}`},{id:"archived",label:`归档 ${archived.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{(sessionTab==="all"?[...primary,...idle,...archived]:sessionTab==="archived"?archived:current.filter(s=>sessionTab==="other"?!["running","waiting","idle"].includes(s.state):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
+        {/* 逐席水位 (2026-12-18 水位B): 14 席逐席显示, 有归属会话给真值+
+            活动时间, 读不到明标原因, 不拿 0/空白/同平台会话冒充本席。 */}
+        <div className="mt-3" aria-label="逐席水位">
+          <p className="text-[15px] font-semibold leading-6 text-[var(--text)]">
+            {(ctx.seats?.length ?? 0) > 0
+              ? `${ctx.seats.length} 席水位 · ${ctx.seats.filter((s: any) => s.contextTokens >= 0).length} 席有真值 · ${ctx.seats.filter((s: any) => s.contextTokens < 0).length} 席读不到（原因逐席写明）`
+              : "逐席水位读不到"}
+          </p>
+          {ctx.seatsReadError ? (
+            <p className="mt-0.5 text-[13px] leading-5 text-[var(--amber)]">{ctx.seatsReadError}</p>
+          ) : (
+            <ul className="grp-divide">
+              {(ctx.seats ?? []).map((s: any) => (
+                <li key={s.seatId || s.name} className="py-2 text-[14px] leading-5">
+                  <span className="font-semibold text-[var(--text)]">{s.name}</span>
+                  <span className="text-[var(--dim)]"> · {s.fn}{s.channel ? ` · ${s.channel}` : ""}</span>
+                  <span className="block tabular-nums text-[13px] leading-5 text-[var(--dim)]">
+                    {s.contextTokens >= 0
+                      ? `${fmtTokens(s.contextTokens)}${s.windowTokens > 0 ? ` / ${fmtTokens(s.windowTokens)}` : ""} token${s.usedPct >= 0 ? ` · ${Math.round(s.usedPct * 10) / 10}%` : " · 窗口未知，占比算不出"}${s.contextEstimated ? " · 占比反推估算" : ""}${s.lastActivityAt ? ` · 最后活动 ${listTimeLabel(s.lastActivityAt)}` : ""}${s.source ? ` · ${s.source}` : ""}`
+                      : `读不到当前水位：${s.reasonText || "采集器没给出读数"}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${current.length+archived.length}`},{id:"running",label:`运行 ${running}`},{id:"waiting",label:`等待 ${current.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${current.filter(s=>s.state==="idle").length}`},{id:"archived",label:`归档 ${archived.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{(sessionTab==="all"?[...primary,...idle,...archived]:sessionTab==="archived"?archived:current.filter(s=>sessionTab==="other"?!["running","active","waiting","idle"].includes(s.state):sessionTab==="running"?(s.state==="running"||s.state==="active"):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
       </section>
     );
   }
@@ -4311,7 +4376,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
         <LiveFreshLine iso={live.generatedAt} label="会话数据" />
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--amber)]">
-        上下文水位暂无数据，下面是会话累计用量。
+        {ctx.readError || (ctx.generatedAt ? "水位数据到了但一条会话水位都没有，下面是会话累计用量，不是当前上下文。" : "上下文水位暂无数据，下面是会话累计用量。")}
       </p>
       <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${live.sessions.length}`},{id:"running",label:`运行 ${live.sessions.filter(s=>s.state==="running").length}`},{id:"waiting",label:`等待 ${live.sessions.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${idle.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{live.sessions.filter(s=>sessionTab==="all"||(sessionTab==="other"?!["running","waiting","idle"].includes(s.state):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
     </section>
@@ -5901,6 +5966,7 @@ function ChatHome({
   const firstGate = gates[0];
   return (
     <div className="space-y-2">
+      <GoalAutorunBanner />
       <OverviewHome
         running={Math.max(running.length, runningPeople)}
         waiting={waiting}
@@ -8878,6 +8944,19 @@ function WaterLine({ total }: { total: number }) {
   );
 }
 
+// 读不到水位的人话原因 (采集器 unknownReason 原码只进详情, 行内给人话):
+// 不编数字, 也不只写"未知"让人猜是坏了还是没接。
+function contextUnknownText(s: ContextSession): string {
+  const r = s.unknownReason || "";
+  if (r.startsWith("unsupported")) return "这个平台还没接水位采集，读不到";
+  if (r.startsWith("api-error")) return "上次请求失败，没拿到用量读数";
+  if (r.startsWith("usage-zero")) return "上次用量是 0，算不出水位";
+  if (r.startsWith("transcript-missing")) return "会话记录文件没找到，读不到";
+  if (r.startsWith("empty")) return "会话还没产生用量读数";
+  if (r) return "采集器没给出读数，原因在详情里";
+  return "采集器没给出读数";
+}
+
 // 真水位一行：上下文 token + 占比（窗口未知明标未知但给绝对值）+
 // 处置状态（排队/正在压缩/已压缩前后对比/已归档/等批准）+ 累计小字。
 function ContextWaterLine({
@@ -8916,7 +8995,7 @@ function ContextWaterLine({
     <span className={`cw-ring${s.overLine?" cw-over":""}`} style={{position:"relative",width:54,height:54,display:"grid",placeItems:"center",flexShrink:0,borderRadius:"50%",background:pct>=0?`conic-gradient(${s.overLine?"var(--amber)":"var(--accent)"} ${pct}%, var(--border) 0)` : "var(--border)"}} aria-label={pct>=0?`上下文占用 ${pct}%`:"上下文占比未知"}>
       <span style={{width:43,height:43,display:"grid",placeItems:"center",borderRadius:"50%",background:"var(--surface)",fontSize:12,fontWeight:600}}>{pct>=0?`${Math.round(pct)}%`:"未知"}</span>
     </span>
-    <span style={{flex:"1 1 120px",minWidth:0,fontSize:13,lineHeight:1.6}}><span style={{display:"block",fontWeight:600}}>{s.contextTokens>=0?`${fmtTokens(s.contextTokens)}${s.windowTokens>0?` / ${fmtTokens(s.windowTokens)}`:""} token`:"当前上下文无读数"}</span><span style={{display:"block",color:"var(--dim)"}}>{reference?"同平台参考，非本人 · ":""}{s.contextEstimated?"占比反推估算":pct<0?"占比未知":"会话读数"}{actionText?` · ${actionText}`:""}</span><button type="button" className="cw-detail-btn" onClick={()=>setShowSource(true)} style={{fontSize:12,minHeight:36,color:"var(--accent)"}}>用量与压缩详情 ›</button></span>
+    <span style={{flex:"1 1 120px",minWidth:0,fontSize:13,lineHeight:1.6}}><span style={{display:"block",fontWeight:600}}>{s.contextTokens>=0?`${fmtTokens(s.contextTokens)}${s.windowTokens>0?` / ${fmtTokens(s.windowTokens)}`:""} token`:"当前上下文无读数"}</span><span style={{display:"block",color:"var(--dim)"}}>{reference?"同平台参考，非本人 · ":""}{s.contextTokens<0?contextUnknownText(s):s.contextEstimated?"占比反推估算":pct<0?"窗口未知，占比算不出":"会话读数"}{actionText?` · ${actionText}`:""}</span><button type="button" className="cw-detail-btn" onClick={()=>setShowSource(true)} style={{fontSize:12,minHeight:36,color:"var(--accent)"}}>用量与压缩详情 ›</button></span>
     {showSource&&<BottomSheet open title="上下文用量与压缩记录" onClose={()=>setShowSource(false)}><div className="space-y-3 text-sm text-[var(--text)]"><p>当前上下文：{s.contextTokens>=0?`${fmtTokens(s.contextTokens)} token`:"无读数"}</p><p>窗口：{s.windowTokens>0?fmtTokens(s.windowTokens):"未知"} · 占比：{pct>=0?`${pct}%`:"未知"}</p><p>{reference?"同平台最近会话参考。":""}{s.contextEstimated?"占比为估算。":""}</p>{actionText&&<p>{actionText}</p>}{s.unknownReason&&<p>没读数原因：{s.unknownReason}</p>}{s.fallbackLowerBound>0&&<p>可见下限约 {fmtTokens(s.fallbackLowerBound)} token（不作占比）</p>}{last&&(last.beforeTokens>0||last.afterTokens>0)&&<p>上次压缩 {fmtTokens(last.beforeTokens)} → {fmtTokens(last.afterTokens)} token {last.at?clockText(last.at):""}</p>}{s.cumulativeTokens>0&&<p>累计用量 {fmtTokens(s.cumulativeTokens)} token</p>}{s.actionNote&&<p>{s.actionNote}</p>}</div></BottomSheet>}
   </span>;
 }
@@ -10702,9 +10781,19 @@ export function App() {
     })();
     return () => { cancelled = true; };
   }, [auto, queryClient]);
+  const [pull, setPull] = useState<PullState>(PULL_IDLE);
+  const dataMsRef = useRef<number | null>(null);
   const live = useQuery({
     queryKey: ["live"],
-    queryFn: () => api.getLiveState({}),
+    // 后台轮询也设上限：请求挂住 15 秒就报错进状态机，不无限等；
+    // react-query 保留上一份真数据，横条继续如实标年龄。
+    queryFn: () =>
+      withPullTimeout(
+        api.getLiveState({}),
+        PULL_DISPATCH_TIMEOUT_MS,
+        "读取超时：15 秒还没回来，可能是网络慢或服务忙。",
+      ),
+    retry: false,
     // 推送通时只留 60 秒安全网；没通才 20 秒轮询兜底。
     refetchInterval: auto ? (pushMode === "live" ? 60000 : 20000) : false,
     refetchIntervalInBackground: false,
@@ -10740,25 +10829,71 @@ export function App() {
     refetchIntervalInBackground: false,
   });
   const dashboard = (dashboardQ.data ?? null) as DashboardData | null;
+  const pullOnMutate = () =>
+    setPull({
+      phase: "dispatching",
+      startedAt: Date.now(),
+      baselineMs: dataMsRef.current,
+      reason: "",
+    });
+  const pullOnSuccess = (r: { ok?: boolean; message?: string }) => {
+    if (r && r.ok === false) {
+      setPull((prev) => ({
+        ...prev,
+        phase: "failed",
+        reason: r.message || "拉取没派出去。",
+      }));
+      return;
+    }
+    setPull((prev) =>
+      prev.phase === "dispatching"
+        ? { ...prev, phase: "waiting", reason: r?.message ?? "" }
+        : prev,
+    );
+  };
+  const pullOnError = (e: unknown) =>
+    setPull((prev) => ({
+      ...prev,
+      phase: "failed",
+      reason: e instanceof Error ? e.message : "拉取请求失败，网络或服务异常。",
+    }));
   const refresh = useMutation({
-    mutationFn: () => api.refreshFromWorkspace({}),
+    mutationFn: () =>
+      withPullTimeout(
+        api.refreshFromWorkspace({}),
+        PULL_DISPATCH_TIMEOUT_MS,
+        "派拉取超时：15 秒没回应，请求可能没派出去。",
+      ),
+    onMutate: pullOnMutate,
     onSuccess: (r) => {
+      pullOnSuccess(r);
       setNotice(r.message);
       queryClient.invalidateQueries({ queryKey: ["live"] });
       queryClient.invalidateQueries({ queryKey: ["messages"] });
       queryClient.invalidateQueries({ queryKey: ["routes"] });
       queryClient.invalidateQueries({ queryKey: ["agent-route"] });
     },
-    onError: () => setNotice("刷新没派出去，稍后再试。"),
+    onError: (e) => {
+      pullOnError(e);
+      setNotice("刷新没派出去，稍后再试。");
+    },
   });
-  // 数据过期时自动拉取（静默，不弹通知）；5 分钟内只触发一次，
+  // 数据过期时自动拉取（静默，不弹通知）；2 分钟内只触发一次，
   // 防重复派活。触发条件在下面 dataStale 的 effect 里。
   const autoRefresh = useMutation({
-    mutationFn: () => api.refreshFromWorkspace({}),
-    onSuccess: () => {
+    mutationFn: () =>
+      withPullTimeout(
+        api.refreshFromWorkspace({}),
+        PULL_DISPATCH_TIMEOUT_MS,
+        "派拉取超时：15 秒没回应，请求可能没派出去。",
+      ),
+    onMutate: pullOnMutate,
+    onSuccess: (r) => {
+      pullOnSuccess(r);
       queryClient.invalidateQueries({ queryKey: ["live"] });
       queryClient.invalidateQueries({ queryKey: ["routes"] });
     },
+    onError: pullOnError,
   });
   const lastAutoRefreshRef = useRef(0);
 
@@ -11172,21 +11307,17 @@ export function App() {
   // 页面读取时间不算——读得再勤，数据旧了就是旧了。
   // 没接上数据（source 非 workspace）时不报更新时间：空快照的 updated
   // 是本页生成时刻，拿它当数据更新就是假新鲜（刑部开箱条件）。
+  // 年龄口径与空间版一致（实时A）：只认 heartbeat/sessions，次要源
+  // （quota/orca/realtime 等）新鲜不许掩盖干活数据停更；阈值 180 秒。
+  // 旧口径取九源最大值+15 分钟阈值，干活数据停 3 分钟横条还不报。
+  const sessionsMs = snap ? parseTime(snap.sessionsLive.generatedAt) : null;
+  const sessionsAge = sessionsMs !== null ? now - sessionsMs : null;
   const dataMs = snap && source === "workspace"
-    ? Math.max(
-        heartbeatMs ?? 0,
-        live.data?.feedMtimeMs ?? 0,
-        parseTime(snap.updated) ?? 0,
-        parseTime(snap.sessionsLive.generatedAt) ?? 0,
-        parseTime(snap.quota.fetchedAt ?? "") ?? 0,
-        parseTime(snap.orca.liveReadAt ?? "") ?? 0,
-        parseTime(snap.costLive.generatedAt) ?? 0,
-        parseTime(snap.infra.generatedAt ?? "") ?? 0,
-        parseTime(realtime?.generatedAt ?? "") ?? 0,
-      ) || null
+    ? Math.max(heartbeatMs ?? 0, sessionsMs ?? 0) || null
     : null;
+  dataMsRef.current = dataMs;
   const dataAge = dataMs !== null ? now - dataMs : null;
-  const dataStale = !!snap && source === "workspace" && (dataMs === null || (dataAge ?? 0) > 15 * 60 * 1000);
+  const dataStale = !!snap && source === "workspace" && (dataMs === null || (dataAge ?? 0) > 180_000);
   const runningBots = bots.filter((b) => b.running).length;
   const realtimeMeta = realtime
     ? `${realtime.counts.sources} 源 · 最后查 ${
@@ -11195,16 +11326,48 @@ export function App() {
     : "还没读到";
   const staleBots = bots.filter((b) => b.stale).length;
   const stoppedBots = bots.filter((b) => b.stopped).length;
-  // 数据超 15 分钟未更新：顶部明示（下面横条）并自动触发
-  // refreshFromWorkspace 重新拉取；5 分钟内只触发一次，后台不触发。
+  // sessions 超 90 秒没新数据就派一轮拉取（不等过期横条），2 分钟内
+  // 只派一次防堆积，后台不派；已在派/等送达时不重复派。失败后等
+  // 守卫到期自动再派，横条重试钮可立即手动派（绕守卫）。
   const autoRefreshMutate = autoRefresh.mutate;
+  const pullPhase = pull.phase;
   useEffect(() => {
-    if (!dataStale) return;
+    const sessionsStale = !!snap && source === "workspace" &&
+      (sessionsAge === null || sessionsAge > 90 * 1000);
+    if (!dataStale && !sessionsStale) return;
+    if (pullPhase === "dispatching" || pullPhase === "waiting") return;
     if (typeof document !== "undefined" && document.hidden) return;
-    if (Date.now() - lastAutoRefreshRef.current < 5 * 60 * 1000) return;
+    if (Date.now() - lastAutoRefreshRef.current < 2 * 60 * 1000) return;
     lastAutoRefreshRef.current = Date.now();
     autoRefreshMutate();
-  }, [dataStale, now, autoRefreshMutate]);
+  }, [dataStale, sessionsAge, snap, source, now, pullPhase, autoRefreshMutate]);
+  // 成功只认时间戳真前进：新数据比本轮 baseline 新才清拉取态；
+  // 请求返回但时间戳没动（送达没回来）不算成功，继续等到超时明标。
+  useEffect(() => {
+    if (pull.phase === "idle") return;
+    const advanced =
+      dataMs !== null && pull.baselineMs !== null && dataMs > pull.baselineMs;
+    if (advanced || !dataStale) setPull(PULL_IDLE);
+  }, [dataMs, dataStale, pull.phase, pull.baselineMs]);
+  // 送达超时明标：派发 15 秒、等送达 60 秒封顶，不无限「正在拉取」。
+  useEffect(() => {
+    if (pull.phase !== "dispatching" && pull.phase !== "waiting") return;
+    const limit =
+      pull.phase === "dispatching" ? PULL_DISPATCH_TIMEOUT_MS : PULL_DELIVERY_TIMEOUT_MS;
+    if (now - pull.startedAt <= limit) return;
+    setPull((prev) =>
+      prev.phase === pull.phase && prev.startedAt === pull.startedAt
+        ? {
+            ...prev,
+            phase: "failed",
+            reason:
+              prev.phase === "dispatching"
+                ? "派拉取 15 秒没回应，请求可能没派出去。"
+                : "这一轮拉取 60 秒还没送达（送达慢，可能还在路上，后台会继续派，可点重试）。",
+          }
+        : prev,
+    );
+  }, [now, pull.phase, pull.startedAt]);
   // 回前台立即刷真数据，不等下一个 20 秒轮询点。
   useEffect(() => {
     const onVisible = () => {
@@ -12733,13 +12896,32 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
         </header>
         {dataStale && (
           <div
-            role="status"
+            role={pull.phase === "failed" ? "alert" : "status"}
             className="shrink-0 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2 text-center text-[13px] font-medium leading-5 tabular-nums text-[var(--amber)]"
           >
-            数据已过期，正在重新拉取
+            数据已过期
             {dataMs !== null
               ? ` · 最后更新 ${clockText(new Date(dataMs).toISOString())}（${ageText(dataAge ?? 0)}）`
               : " · 更新时间未知"}
+            {pull.phase === "dispatching"
+              ? ` · 正在派拉取（已等 ${Math.max(0, Math.floor((now - pull.startedAt) / 1000))} 秒，上限 15 秒）`
+              : pull.phase === "waiting"
+                ? ` · 已派拉取，等送达（送达通常要几分钟，已等 ${Math.max(0, Math.floor((now - pull.startedAt) / 1000))} 秒，60 秒还没送达会明标）`
+                : pull.phase === "failed"
+                  ? ` · 拉取失败：${pull.reason}`
+                  : " · 还没派拉取"}
+            <button
+              type="button"
+              aria-label="重试拉取最新数据"
+              disabled={pull.phase === "dispatching" || pull.phase === "waiting"}
+              onClick={() => {
+                lastAutoRefreshRef.current = Date.now();
+                autoRefreshMutate();
+              }}
+              className="ml-2 min-h-[44px] px-2 font-semibold text-[var(--accent)] underline disabled:opacity-40"
+            >
+              重试拉取
+            </button>
           </div>
         )}
 

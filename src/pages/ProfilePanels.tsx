@@ -627,14 +627,24 @@ function ProfilePageInner({
   const patch = (p: Partial<typeof cur>) => setDraft({ ...cur, ...p });
   const myTasks = snap.tasks.filter((t) => t.owner === bot.name);
   const myAwards = awards.filter((a) => a.botKey === bot.name);
-  // 水位：优先 context-live 同平台最近会话的真上下文；没接上才退到
+  // 水位 (2026-12-18 水位B)：优先本席逐席行 (context-live seats, 按席名
+  // 对上 bot 名/中文名); 对不上才退同平台参考并明标非本人, 再退累计用量。
+  const seatWater = (snap.contextLive.seats ?? []).find(
+    (s: any) => s.name && (s.name === bot.name || s.name === cn ||
+      bot.name.includes(s.name) || cn.includes(s.name)),
+  );
+  // 同平台参考：优先 context-live 同平台最近会话的真上下文；没接上才退到
   // sessions-live 累计用量并明说不是当前上下文。没队员键，口径写清。
   const platform = platformOf(bot.model, bot.name, bot.fn).toLowerCase();
   const samePlatform = (agent: string) =>
     platform.includes(sessionAgentLabel(agent).toLowerCase()) ||
     sessionAgentLabel(agent).toLowerCase().includes(platform.split(" ")[0] ?? "");
+  // 优先有真读数的同平台会话 (最近一条常是无读数的活动行, 拿它盖掉
+  // 真数就是"每个 BOT 水位读不到"); 全无读数才退最近一条并明标原因。
   const waterContext = [...snap.contextLive.sessions.filter((s) => samePlatform(s.agent))].sort(
-    (a, b) => (parseTime(b.lastActivityAt) ?? 0) - (parseTime(a.lastActivityAt) ?? 0),
+    (a, b) =>
+      Number(b.contextTokens >= 0) - Number(a.contextTokens >= 0) ||
+      (parseTime(b.lastActivityAt) ?? 0) - (parseTime(a.lastActivityAt) ?? 0),
   )[0];
   const platformSessions = snap.sessionsLive.sessions.filter((s) => samePlatform(s.agent));
   const waterSession = [...platformSessions].sort(
@@ -703,8 +713,18 @@ function ProfilePageInner({
         </div>
       </section>
 
-      <section className="grp grp-divide" aria-label="个人档案功能"><HomePageRow title="上下文水位" value={waterContext ? "同平台参考" : "未读到当前水位"} onClick={()=>setProfilePane("上下文水位")} /><HomePageRow title="档案配置" value={dirty ? "有未保存改动" : "职责、模型与技能"} onClick={()=>setProfilePane("档案配置")} /><HomePageRow title="定时例程" value={undefined} onClick={()=>setProfilePane("定时例程")} /><HomePageRow title="任务与奖惩" value={`${myTasks.length} 件任务${honor ? ` · ${honor.total} 分` : ""}`} onClick={()=>setProfilePane("任务与奖惩")} /></section>{profilePane==="上下文水位" && <HomeSubpage title={profilePane} onClose={()=>setProfilePane("")}><section className="grp px-4 py-3">
-        {waterContext ? (
+      <section className="grp grp-divide" aria-label="个人档案功能"><HomePageRow title="上下文水位" value={seatWater ? (seatWater.contextTokens >= 0 ? "本席真值" : "本席读不到") : waterContext ? "同平台参考" : "未读到当前水位"} onClick={()=>setProfilePane("上下文水位")} /><HomePageRow title="档案配置" value={dirty ? "有未保存改动" : "职责、模型与技能"} onClick={()=>setProfilePane("档案配置")} /><HomePageRow title="定时例程" value={undefined} onClick={()=>setProfilePane("定时例程")} /><HomePageRow title="任务与奖惩" value={`${myTasks.length} 件任务${honor ? ` · ${honor.total} 分` : ""}`} onClick={()=>setProfilePane("任务与奖惩")} /></section>{profilePane==="上下文水位" && <HomeSubpage title={profilePane} onClose={()=>setProfilePane("")}><section className="grp px-4 py-3">
+        {seatWater ? (
+          <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--text)]">
+            {seatWater.name} · {seatWater.fn}{seatWater.channel ? ` · ${seatWater.channel}` : ""}
+            <span className="block text-[13px] leading-5 text-[var(--dim)]">
+              {seatWater.contextTokens >= 0
+                ? `${seatWater.contextTokens} token${seatWater.windowTokens > 0 ? ` / ${seatWater.windowTokens}` : ""}${seatWater.usedPct >= 0 ? ` · ${Math.round(seatWater.usedPct * 10) / 10}%` : " · 窗口未知，占比算不出"}${seatWater.lastActivityAt ? ` · 最后活动 ${listTimeLabel(seatWater.lastActivityAt)}` : ""}`
+                : `读不到当前水位：${seatWater.reasonText || "采集器没给出读数"}`}
+              {snap.contextLive.generatedAt ? ` 水位数据 ${listTimeLabel(snap.contextLive.generatedAt)} 更新。` : ""}
+            </span>
+          </p>
+        ) : waterContext ? (
           <>
             <div className="mt-2">
               <ContextWaterLine s={waterContext} autoCompact={snap.contextLive.policy.autoCompact} reference />
@@ -712,6 +732,8 @@ function ProfilePageInner({
             <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
               同平台（{sessionAgentLabel(waterContext.agent)}）最近会话
               {waterContext.title ? `「${waterContext.title}」` : ""}的上下文。
+              {snap.contextLive.generatedAt ? `水位数据 ${listTimeLabel(snap.contextLive.generatedAt)} 更新。` : ""}
+              {waterContext.contextTokens < 0 ? "这条没有读数，原因在上面那一行。" : ""}
             </p>
           </>
         ) : waterSession ? (
@@ -726,7 +748,7 @@ function ProfilePageInner({
           </>
         ) : (
           <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
-            水位暂无数据。
+            {snap.contextLive.seatsReadError || "水位暂无数据：本席不在逐席水位表里，也没有同平台会话可参考。"}
           </p>
         )}
         <button type="button" aria-label={`一键压缩${cn}的上下文`} disabled={compress.isPending}
