@@ -8,6 +8,13 @@ watchdog 只盯 collector/quota/cost/context/orca/infra, 不盯这三份。
   realtime  collector/realtime_search.py   每 120s (实测 ~0.1s)
   sansheng  collector/sansheng.py          每 120s (实测 ~0.2s; 账本缺失时
             stages.count=null 明标未知, 不改 0 造假)
+  skills    collector/skill_registry.py    每 120s (只读重放技能账本
+            skills.jsonl 计数; 未登记/真空/损坏四态明标, 不编 0)
+  tasks     不在本 loop 生产 (2026-12-19 加速前端12-A 返工: 本 loop
+            无 --stop, 常驻旧进程不重启新生产步永不生效, 故任务真源
+            生产收进 snapshot_loop 2e 每轮子进程跑 tasks_live.py +
+            publish_web 同源双发; 本 loop 只保留心跳 generatedAt.tasks
+            读数与旧路径镜像 tasks-live.json, 防双写者)
   dashboard refresh._dashboard_lane()      年龄 >900s 才跑 (workspace 全量
             扫描预算 120s, 是最重一步; 页面按 generatedAt 显示年龄/过期)
 每轮写心跳 backend/data/live-producers-loop.json (pid/各源 generatedAt/最近错误)。
@@ -69,6 +76,7 @@ def cycle():
     steps = [
         run_step("realtime", [sys.executable, str(BACKEND / "collector/realtime_search.py")], 60),
         run_step("sansheng", [sys.executable, str(BACKEND / "collector/sansheng.py")], 60),
+        run_step("skills", [sys.executable, str(BACKEND / "collector/skill_registry.py")], 60),
     ]
     dash = DATA / "dashboard-live.json"
     age = file_age(dash)
@@ -85,7 +93,8 @@ def cycle():
     mirror_dir = Path.home() / "workspace/console-repo-sync/repo/backend/data"
     mirrored = []
     if mirror_dir.is_dir():
-        for name in ("dashboard-live.json", "realtime-search-live.json", "sansheng-live.json"):
+        for name in ("dashboard-live.json", "realtime-search-live.json", "sansheng-live.json",
+                     "skill-registry-live.json", "tasks-live.json"):
             src = DATA / name
             if src.exists():
                 tmp = mirror_dir / (name + ".tmp")
@@ -98,6 +107,8 @@ def cycle():
           "generatedAt": {n: generated_at(DATA / f)
                           for n, f in [("realtime", "realtime-search-live.json"),
                                        ("sansheng", "sansheng-live.json"),
+                                       ("skills", "skill-registry-live.json"),
+                                       ("tasks", "tasks-live.json"),
                                        ("dashboard", "dashboard-live.json")]}}
     DATA.mkdir(parents=True, exist_ok=True)
     atomic_write(HEARTBEAT, hb)

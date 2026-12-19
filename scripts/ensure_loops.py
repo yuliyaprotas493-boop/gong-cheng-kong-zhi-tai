@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""三常驻 loop 确定性自恢复探针 (零模型 token)。
+
+背景: VM 重启后 watchdog / snapshot_loop / live_producers_loop 不会自起,
+现有兜底是宿主 cron `console-watchdog-backup` 每 15 分钟以 agent 模式
+依次跑三条 ensure 命令 (最坏延迟 = 15 分钟调度 + agent 启动 + ensure 本身,
+且每轮烧模型 token)。本脚本把三条 ensure 收成一条确定性命令, 供:
+  - cron 第 1-3 步替换为单命令 (接线须另行审查, 本脚本不改 cron);
+  - 将来若有开机自启 / 更短周期确定性调度, 直接挂本命令;
+  - 人工恢复时一条命令拉齐并留痕。
+
+顺序与现 cron 一致: watchdog --ensure -> snapshot_loop --start ->
+live_producers_loop --ensure。三者各自单实例幂等 (pidfile+cmdline 核对,
+snapshot 另有 flock), 已在跑报 already-running, 不是故障; pidfile 残留
+旧 pid (VM 重启后) 因 /proc cmdline 核对不过会被判不在跑并重新拉起。
+
+用法:
+  python3 scripts/ensure_loops.py            # ensure 三 loop, 留痕 jsonl
+  python3 scripts/ensure_loops.py --check-only  # 只探活/心跳年龄, 不拉起
+  python3 scripts/ensure_loops.py --selftest    # 离线自测, 不动真进程
+
+exit: 0=三 loop 均存活 (check-only 时另要求心跳未超阈); 1=有 loop 未恢复/
+心跳过期; 2=用法错误。留痕: backend/data/ensure-loops.jsonl (运行态,
+.gitignore 已忽略 backend/data/*), 每行一轮结果含各步耗时与 pid 前后。
+
+边界: watchdog 本体仍在仓外 goals/second-chance/work/orca-trial/
+(可用 env CONSOLE_WATCHDOG_PY 覆盖); 本脚本只拉起不改其口径。
+不推云端、不部署、不动暂停项目。
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+DATA = REPO / "backend" / "data"
+WATCHDOG_PY = Path(os.environ.get(
+    "CONSOLE_WATCHDOG_PY",
+    Path.home() / "workspace/goals/second-chance/work/orca-trial/watchdog.py"))
+LOG = DATA / "ensure-loops.jsonl"
+
+# name, ensure 命令, pidfile, cmdline 须含, 心跳文件, 心跳时间字段, 心跳阈秒
+LOOPS = [
+    ("watchdog", [str(WATCHDOG_PY), "--ensure"],
+     WATCHDOG_PY.parent / ".watchdog.pid", ("watchdog.py", "--watch"),
+     WATCHDOG_PY.parent / "watchdog-status.json", "at", 180),
+    ("snapshot_loop", [str(REPO / "backend/orca/snapshot_loop.py"), "--start"],
+     DATA / ".snapshot-loop.pid", ("snapshot_loop.py", "--watch"),
+     DATA / "snapshot-loop-live.json", "lastCycleAt", 120),
+    ("live_producers", [str(REPO / "backend/orca/live_producers_loop.py"), "--ensure"],
+     DATA / ".live-producers-loop.pid", ("live_producers_loop.py", "--watch"),
+     DATA / "live-producers-loop.json", "at", 300),
+]
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pid_alive(pid, needles):
+    try:
+        cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes() \
+            .replace(b"\0", b" ").decode("utf-8", "replace")
+    except Exception:
+        return False
+    return all(n in cmd for n in needles)
+
+
+def daemon_pid(pidfile, needles):
+    try:
+        pid = int(Path(pidfile).read_text().strip())
+    except Exception:
+        return None
+    return pid if pid_alive(pid, needles) else None
+
+
+def heartbeat_age(path, field):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        at = datetime.fromisoformat(str(doc[field]).replace("Z", "+00:00"))
+        return round((datetime.now(timezone.utc) - at).total_seconds(), 1)
+    except Exception:
+        return None
+
+
+def probe(loop):
+    name, _cmd, pidfile, needles, hb, field, limit = loop
+    pid = daemon_pid(pidfile, needles)
+    age = heartbeat_age(hb, field)
+    return {"name": name, "pid": pid, "alive": pid is not None,
+            "heartbeatAgeSec": age, "heartbeatLimitSec": limit,
+            "heartbeatFresh": age is not None and age <= limit}
+
+
+def run_ensure(loop, timeout=150):
+    name, cmd = loop[0], loop[1]
+    before = probe(loop)
+    t0 = time.time()
+    try:
+        r = subprocess.run([sys.executable] + cmd, capture_output=True,
+                           text=True, timeout=timeout)
+        out, rc = r.stdout.strip(), r.returncode
+        err = r.stderr.strip()[-300:]
+    except subprocess.TimeoutExpired:
+        out, rc, err = "", None, f"timeout {timeout}s"
+    parsed = None
+    try:
+        parsed = json.loads(out)  # snapshot --start 输出多行 indent JSON
+    except Exception:
+        for line in reversed(out.splitlines()):
+            try:
+                parsed = json.loads(line)
+                break
+            except Exception:
+                continue
+    after = probe(loop)
+    return {"name": name, "before": before, "after": after,
+            "ensureRc": rc, "ensureOut": parsed, "ensureErr": err or None,
+            "durationSec": round(time.time() - t0, 2),
+            "recovered": (not before["alive"]) and after["alive"],
+            "ok": after["alive"]}
+
+
+def selftest():
+    checks = []
+    def check(label, cond):
+        checks.append({"check": label, "ok": bool(cond)})
+    check("pid_alive 本进程", pid_alive(os.getpid(), ("ensure_loops.py",)))
+    check("pid_alive cmdline 不符判死", not pid_alive(os.getpid(), ("watchdog.py",)))
+    check("pid_alive 不存在 pid 判死", not pid_alive(99999999, ("x",)))
+    check("daemon_pid 缺文件判 None", daemon_pid("/nonexistent/x.pid", ("x",)) is None)
+    check("heartbeat_age 缺文件判 None", heartbeat_age("/nonexistent/x.json", "at") is None)
+    check("三 loop 顺序与 cron 一致",
+          [l[0] for l in LOOPS] == ["watchdog", "snapshot_loop", "live_producers"])
+    ok = all(c["ok"] for c in checks)
+    print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
+    return 0 if ok else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check-only", action="store_true", help="只探活, 不拉起")
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--no-log", action="store_true", help="不写 jsonl 留痕")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    t0 = time.time()
+    if a.check_only:
+        steps = [probe(l) for l in LOOPS]
+        ok = all(s["alive"] and s["heartbeatFresh"] for s in steps)
+        result = {"schema": "ensure-loops/v1", "mode": "check-only",
+                  "at": now_iso(), "ok": ok, "steps": steps,
+                  "durationSec": round(time.time() - t0, 2)}
+    else:
+        steps = [run_ensure(l) for l in LOOPS]
+        ok = all(s["ok"] for s in steps)
+        result = {"schema": "ensure-loops/v1", "mode": "ensure",
+                  "at": now_iso(), "ok": ok, "steps": steps,
+                  "recovered": [s["name"] for s in steps if s["recovered"]],
+                  "durationSec": round(time.time() - t0, 2)}
+    if not a.no_log:
+        try:
+            DATA.mkdir(parents=True, exist_ok=True)
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(json.dumps(result, ensure_ascii=False) + "\n")
+        except Exception as e:  # 留痕失败明标, 不掩盖恢复结果
+            result["logError"] = str(e)[:200]
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

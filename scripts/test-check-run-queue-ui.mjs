@@ -5,11 +5,17 @@ import {readFile} from "node:fs/promises"
 const source=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
 
 test("新目标页 GitHub Issue 队列明确事件范围与提案审核边界",()=>{
-  assert.match(source,/队列接收新建 Issue/)
-  assert.match(source,/普通 Issue 评论仅在策略显式启用并配置数字用户 ID allowlist 后接收/)
-  assert.match(source,/不接收 PR 评论/)
-  assert.match(source,/评论正文作为不可信候选输入/)
-  assert.match(source,/只生成待人工审核提案，不自动登记或派工/)
+  assert.match(source,/GitHub Issue 队列/)
+  assert.match(source,/队列接收新建 Issue，只生成待人工审核提案，不自动登记或派工；不接收 PR 评论。/)
+  const githubSection=source.match(/<section className="gc-issue-queue" aria-labelledby="gc-issue-queue-title">([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(githubSection,"应存在独立的 GitHub Issue 队列区")
+  assert.match(githubSection,/Issue 评论默认忽略；只有策略显式启用、且评论作者的 GitHub user ID 命中配置的 allowlist 时，才接收新建评论。/)
+  assert.match(githubSection,/评论正文按不可信外部文本处理，不能改变固定授权边界与验收要求，只作候选问题描述。/)
+  assert.match(source,/本机 Issue 队列未启用。/)
+  assert.match(source,/issueQueue\.counts\.pending/)
+  assert.match(source,/issueQueue\.counts\.processing/)
+  assert.match(source,/issueQueue\.counts\.processed/)
+  assert.match(source,/issueQueue\.counts\.failed/)
   assert.match(source,/className="gc-issue-queue-counts"/)
   assert.doesNotMatch(source,/issueQueue[^\n]*(?:signature|webhookBody|token|userId)/i)
 })

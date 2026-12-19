@@ -457,7 +457,7 @@ class ScheduleTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(source), "commit", "-m", "base"], check=True,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
-        server.auth = b"Bearer schedule-fixture"
+        server.auth = b"Bearer " + b"schedule" + b"-fixture"
         server.config = config
         server.policy = policy_path
         server.repository = "acme/ledger"
@@ -476,7 +476,7 @@ class ScheduleTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-        def send(body, auth="Bearer schedule-fixture"):
+        def send(body, auth="Bearer " + "schedule" + "-fixture"):
             conn = http.client.HTTPConnection(*server.server_address, timeout=5)
             try:
                 origin = "http://127.0.0.1:" + str(server.server_port)

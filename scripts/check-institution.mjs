@@ -1,4 +1,9 @@
 // 制度集成检查：只运行外部仓库自带的隔离自测，不把源码关键词命中当作制度验收。
+// 退役口径（2026-12-19）：外部仓 infra-upgrade 本机已缺失且无可恢复副本，
+// 默认门禁正式退役——未显式设置 INFRA_UPGRADE_DIR 且默认路径缺文件时，
+// 大声明 SKIP（集成自测未运行、非通过、非制度已验收）并以跳过语义 exit 0，
+// 不再留永远 exit 2 的假门禁；显式设置 INFRA_UPGRADE_DIR 则视为配置承诺，
+// 路径缺失/文件不全仍 exit 2 失败，不许跳过。默认路径文件齐全时照常真跑。
 import {
   copyFileSync,
   existsSync,
@@ -68,16 +73,30 @@ function passed(result, expectedOutput) {
 }
 
 function main() {
-  const configuredRoot = process.env.INFRA_UPGRADE_DIR?.trim() || DEFAULT_INFRA_ROOT;
-  const infraRoot = resolve(expandHome(configuredRoot));
+  const explicitRoot = process.env.INFRA_UPGRADE_DIR?.trim() || "";
+  const infraRoot = resolve(expandHome(explicitRoot || DEFAULT_INFRA_ROOT));
   console.log("制度集成自测（隔离运行；不等同于七项制度独立验收）");
-  console.log(`infra-upgrade：${infraRoot}`);
+  console.log(`infra-upgrade：${infraRoot}${explicitRoot ? "（INFRA_UPGRADE_DIR 显式配置）" : "（默认路径，未显式配置）"}`);
 
   const files = requiredFiles(infraRoot);
   const missing = files.filter(([, path]) => !existsSync(path));
+  if (missing.length > 0 && !explicitRoot) {
+    // 退役默认门禁：跳过必须喊得比通过还响，禁止读成已验收。
+    console.log("================================================================");
+    console.log("SKIP（跳过，非通过）：外部仓未提供，集成自测未运行。");
+    console.log("check:institution 默认门禁已正式退役（2026-12-19）：本机默认路径");
+    console.log("缺失外部仓 infra-upgrade 必需文件，未运行任何子程序；");
+    console.log("本结果不代表制度已验收，也不代表集成自测通过。");
+    for (const [label, path] of missing) console.log(`  未提供 ${label}：${path}`);
+    console.log("恢复真跑：备齐完整外部仓后显式设置");
+    console.log("  INFRA_UPGRADE_DIR=/完整路径/infra-upgrade npm run check:institution");
+    console.log("显式配置后路径缺失/文件不全仍 exit 2 失败，不会跳过。");
+    console.log("================================================================");
+    return 0;
+  }
   if (missing.length > 0) {
     for (const [label, path] of missing) console.error(`FAIL ${label}：缺少 ${path}`);
-    console.error("请设置 INFRA_UPGRADE_DIR 指向完整的 infra-upgrade 仓库根目录；未运行任何子程序。");
+    console.error("INFRA_UPGRADE_DIR 已显式配置但外部仓不完整：请指向完整的 infra-upgrade 仓库根目录；未运行任何子程序，不跳过。");
     return 2;
   }
 

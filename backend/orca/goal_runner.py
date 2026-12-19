@@ -204,9 +204,17 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             # The original goal lock excludes another tick/replan. Each call
             # still independently checks task revision, dependencies, budget,
             # resource pool and current authorization before sending a prompt.
+            # allows_subscription is a pure check on the same contract
+            # snapshot for every task in the batch (no interleaved check),
+            # so judge once and pass the same value to each future instead
+            # of one spawn per task (加速Rust12刑部条件2返工). If the
+            # check raises, it now raises before any worker is submitted
+            # (previously the first future was already submitted), which
+            # is strictly more fail-closed.
+            allow_subscription = gc.allows_subscription(loaded[1]["contract"])
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
                 futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, authorization_guard,
-                                           gc.allows_subscription(loaded[1]["contract"]), manual_repair_dispatch) for task in batch]
+                                           allow_subscription, manual_repair_dispatch) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
         # Reuse a read-only snapshot for skipped steps. Re-read the authority

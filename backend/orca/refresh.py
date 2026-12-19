@@ -577,11 +577,52 @@ def _maybe_step(name, script, cmd=None, timeout=180):
         return run_step(name, cmd or [sys.executable, str(script)], timeout=timeout)
     return {"step": name, "ok": True, "skipped": f"{script.name} 不在", "out": "", "err": ""}
 
+def _quota_provider_ids(doc):
+    if not isinstance(doc, dict):
+        return set()
+    return {x.get("provider") for x in doc.get("providers") or []
+            if isinstance(x, dict) and x.get("provider")}
+
+def quota_overwrite_guard(dst, incoming):
+    """quota-live 唯一写者守卫 (2026-12-19 条件1b): 旧链 (orca-trial
+    refresh+旧 quota.py, 无 antigravity 读取器) 曾每轮镜像覆盖
+    backend/data/quota-live.json, 把新链真读的 antigravity 行冲掉,
+    seat_bindings check 恒点名 bingbu-1 额度未验。旧链 fetched_at
+    更新鲜, 只比时间挡不住; 判据: incoming provider 集比 dst 现有
+    少 (回退, 旧链签名) 或 fetched_at 更旧 -> 拒绝覆盖。失效态
+    (stale/refreshFailed, 新链主动失效) 不走守卫。返回 (ok, err)。"""
+    if not isinstance(incoming, dict):
+        return False, "incoming 非 dict"
+    if incoming.get("refreshFailed") or incoming.get("stale"):
+        return True, ""
+    try:
+        cur = json.loads(Path(dst).read_text(encoding="utf-8"))
+    except Exception:
+        return True, ""  # dst 不存在/不可读: 无可保护的真读, 放行
+    if not isinstance(cur, dict) or cur.get("refreshFailed") or cur.get("stale"):
+        return True, ""
+    missing = _quota_provider_ids(cur) - _quota_provider_ids(incoming)
+    if missing:
+        return False, ("provider 回退拒绝覆盖 (疑旧链镜像): 缺 "
+                       + ",".join(sorted(missing)))
+    def _ts(doc):
+        v = doc.get("fetched_at") or doc.get("generatedAt")
+        try:
+            return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except Exception:
+            return None
+    ct, it = _ts(cur), _ts(incoming)
+    if ct is not None and it is not None and it < ct:
+        return False, f"fetched_at 更旧拒绝覆盖: {it.isoformat()} < {ct.isoformat()}"
+    return True, ""
+
 def _mirror_quota_to_backend():
     """2026-12-18 送达修复: DATA 被 CONSOLE_DATA_DIR 指到别处 (如旧 watchdog
     的 orca-trial) 时, quota-live 只落那一份, backend/data 那份无人刷停更
     (实测 14:14Z 起 5000+ 秒), freshness_probe/仓库版恒报 quota 停更。
     刷完镜像一份到 backend/data, generatedAt 用真 fetched_at 不造假。
+    2026-12-19 条件1b: 镜像写入先过 quota_overwrite_guard, provider
+    回退/时间更旧拒绝覆盖 (旧链镜像签名), 唯一写者口径见 AGENTS。
     返回 (ok, err); DATA 本就是 backend/data 时直接 ok。"""
     dst = BACKEND / "data" / "quota-live.json"
     if QUOTA_LIVE.resolve() == dst.resolve():
@@ -591,6 +632,9 @@ def _mirror_quota_to_backend():
         if not q.get("generatedAt"):
             q["generatedAt"] = q.get("fetched_at")
         q.setdefault("stale", False)
+        ok, err = quota_overwrite_guard(dst, q)
+        if not ok:
+            return False, err
         atomic_write_json(dst, q)
         return True, ""
     except Exception as e:

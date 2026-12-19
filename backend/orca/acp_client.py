@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通用 ACP 客户端 + 六家真探 (2026-12-15, 用户令 ACP 铺六家)。
+"""通用 ACP 客户端 + 七家真探 (2026-12-15, 用户令 ACP 铺六家; 2026-12-19 增 agy)。
 
 协议: Agent Client Protocol = newline-delimited JSON-RPC 2.0 over stdio。
 手写零依赖 (官方 SDK agent-client-protocol 为 Apache-2.0, 协议面一致, 后可换)。
@@ -8,7 +8,7 @@
             2.15.0 (Apache-2.0, npm 实查) -> 命令 codex-acp, 走 ChatGPT 登录态。
   - Claude: 本体无 ACP 入口 (--help 无 acp), 用 @agentclientprotocol/
             claude-agent-acp 0.117.1 (Apache-2.0, npm 实查) -> claude-agent-acp。
-六家真实入口 (逐个 --help / 真发 initialize 实测, 不编):
+七家真实入口 (逐个 --help / 真发 initialize 实测, 不编):
   opencode   opencode acp                      (help 明示)
   gemini     gemini --acp --skip-trust -m ...  (help 明示 --acp; 模型走 API Key
              免费档 gemini-3.5-flash-lite
@@ -17,11 +17,15 @@
   qoder-cn   qoderclicn --acp                  (help 未列, 真发 initialize 通;
              需 QODERCN_CONFIG_DIR=$QODERCN_CONFIG_DIR 才认 CN 登录态)
   mcode      mcode acp                         (help 明示, MiniMax 订阅)
+  agy        agy acp                           (help 明示; 主号账号订阅,
+             分身号禁用; 授权模型仅 gemini-*, effort 界 max<=high)
   codex      codex-acp                         (适配器, 见上)
   claude     claude-agent-acp                  (适配器, 见上; 本机未登录
              Anthropic, 探活如实报卡哪步, 不注入中转钥匙)
 链路: initialize -> session/new (失败且有 authMethods 时 authenticate 后重试
-一次) -> 按策略切便宜/免费模型并校验 -> session/prompt 一句话探活 ->
+一次; no_auto_auth 家 agy/mcode 除外——其登录态归 CLI 自管、agy 只许主号,
+自动 authenticate 有触发登录流/错号风险, 直接 fail-closed 如实报错)
+-> 按策略切便宜/免费模型并校验 -> session/prompt 一句话探活 ->
 收 session/update 流式 (agent_message_chunk 拼文本) -> stopReason。
 省钱铁律: OpenCode 切不成免费模型绝不发 prompt; 其余家只发一句
 "只回复 ok", 优先选 flash/mini/lite/free 档, 不烧中转大额。
@@ -79,6 +83,7 @@ class Provider:
     env: dict = field(default_factory=dict)
     strict_free_model: str = None   # 设了则必须切到该免费模型才许 prompt
     note: str = ""
+    no_auto_auth: bool = False      # True 时 session/new 失败不自动 authenticate
 
 
 def providers():
@@ -86,6 +91,7 @@ def providers():
     gm = _which("~/.npm-global/bin/gemini", "gemini")
     qd = _which("~/.local/bin/qoderclicn", "qoderclicn")
     mc = _which("~/.npm-global/bin/mcode", "mcode")
+    ag = _which("~/.local/bin/agy", "agy")
     cx = _which("codex-acp")
     cl = _which("claude-agent-acp")
     return [
@@ -100,7 +106,11 @@ def providers():
                  env={"QODERCN_CONFIG_DIR": os.environ.get("QODERCN_CONFIG_DIR", str(HOME / ".qoder-cn"))},
                  note="本体 qoderclicn --acp (help 未列, 实测通); CN 登录态"),
         Provider("mcode", "MiniMax mcode", [mc, "acp"],
-                 note="本体 mcode acp; MiniMax 订阅"),
+                 note="本体 mcode acp; MiniMax 订阅", no_auto_auth=True),
+        Provider("agy", "Antigravity", [ag, "acp"],
+                 note="本体 agy acp; 主号账号订阅(分身号禁用); "
+                      "授权模型仅 gemini-*, effort 界 max<=high",
+                 no_auto_auth=True),
         Provider("codex", "Codex", [cx],
                  note="本体无 ACP; @agentclientprotocol/codex-acp 2.15.0 "
                       "Apache-2.0 适配器; ChatGPT 登录态"),
@@ -438,6 +448,12 @@ def probe(provider, do_prompt=True, timeout=120, cwd=None):
         out["stage"] = "session/new"
         r = acp.call("session/new",
                      {"cwd": cwd or str(HERE), "mcpServers": []}, 60)
+        if (not r or "error" in r) and auth_methods and provider.no_auto_auth:
+            # agy/mcode 登录态归 CLI 自管 (agy 只许主号): 自动 authenticate
+            # 可能触发登录流或错号, fail-closed 如实报错, 不试。
+            out["err"] = (f"session/new failed and auto-authenticate is "
+                          f"disabled for {provider.name}: {_err_of(r)}")
+            return out
         if (not r or "error" in r) and auth_methods:
             # 有些家 (如 Gemini) 先 authenticate 才给建会话; 挑最像
             # 已有登录态/API Key 的方法试一次, 再重试 session/new。
@@ -552,7 +568,7 @@ def run_all(only=None, do_prompt=True, timeout=120):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="",
-                    help="逗号分隔 provider 名, 缺省六家全探")
+                    help="逗号分隔 provider 名, 缺省七家全探")
     ap.add_argument("--no-prompt", action="store_true",
                     help="只探到 session/new + 切模型, 不发 prompt")
     ap.add_argument("--timeout", type=int, default=120,

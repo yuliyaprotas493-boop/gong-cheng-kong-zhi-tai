@@ -19,6 +19,52 @@
      时若不持续双发, at 停住横幅 5 分钟后转过期)。健康步失败不连坐快照,
      healthError/healthAgeSec/healthOuts (逐目录 at/年龄) 进心跳明标, 页面
      横幅按 at 年龄校验过期转 unknown, 不拿旧 health 冒充现状。
+  2c. hud/bot_quota.py 重算席位额度投影 + publish_web 同源双发
+     bot-quota-live.json 到 public 与已存在的 dist (2026-12-19 稳定
+     收口条件2: 此前 bot_quota 只在手动 refresh 全刷链里跑、publish
+     全量只在 refresh 收尾, 常驻 watchdog 是 orca-trial 旧链只同步
+     quota-live 不跑 bot_quota, 席位层停 94 分钟、public 停 20 小时
+     与 quota-live 不一致)。bot_quota.py 仍是投影唯一写者 (读
+     quota-live, checkedAt 每轮推进; quota 过期时 stale 明标照发,
+     不拿旧 stale=false 拷贝冒充), publish_web 仍是同源唯一写者。
+     失败不连坐快照, botQuotaError/checkedAt/年龄/逐目录进心跳明标。
+     SNAPSHOT_BOT_QUOTA_REFRESH=0 可关。
+  2d. publish_web.py --files skill-registry-live.json 每轮同源双发
+     public 与已存在的 dist (2026-12-19 加速学习9-B: 此前该文件只在
+     refresh 全量 publish 时进 public/dist, live_producers_loop 每 120s
+     只产 backend/data 版, 周期链供给有缺口)。生产仍归
+     live_producers_loop 的 skills 步, 发布唯一写者仍 publish_web,
+     本步不重算不直写。源缺失/过期 (generatedAt 年龄 >300s, 生产周期
+     120s 的 2.5 倍)/state=error/同源不一致进心跳
+     skillRegistryError 明标不假绿, 失败不连坐快照。
+     心跳透传源 degraded/degradedReasons/residualCounts 为
+     skillRegistryDegraded/DegradedReasons/ResidualCounts
+     (加速学习25, 归一口径与前端 normalizeSkillRegistryDegraded
+     一致: 畸形/缺失/跨字段矛盾 degraded=null 不假绿;
+     degraded=true 时 skillRegistryError 明标降级不背书,
+     与既有过期/发布错误并存追加不覆盖, 不连坐快照 ok)。
+     SNAPSHOT_SKILL_REGISTRY_REFRESH=0 可关。
+  2e. collector/tasks_live.py 生产 + publish_web.py --files
+     tasks-live.json 同源双发 public 与已存在的 dist (2026-12-19
+     加速前端12-A 建、返工收口: 生产原归 live_producers_loop tasks
+     步, 但该 loop 无 --stop, 常驻旧进程不重启生产步永不生效,
+     tasks-live 300s 过期前端转明标, 接通不稳定; 本 loop 有官方
+     --stop/--start, 故生产收进本步)。每轮先子进程跑 tasks_live.py
+     只读投影承诺账本产 backend/data/tasks-live.json (唯一生产者),
+     再经 publish_web 唯一写者一次调用双发。生产失败明标
+     tasksError 不连坐快照, 旧供给照发但过期 (generatedAt 年龄
+     >300s) 明标不假绿; 源缺失/state=error/同源不一致同样明标。
+     SNAPSHOT_TASKS_REFRESH=0 关整步 (生产+发布都不跑)。
+  2f. scripts/advisory_live.py 只读组装 + publish_web.py --files
+     advisory-live.json 同源双发 public 与已存在的 dist
+     (2026-12-19 DeepSeek编码5: advisory 附加核对前端读取方)。
+     生产节流 90s (要跑 succession_probe --no-trace 约 8-10s,
+     SNAPSHOT_ADVISORY_MIN_INTERVAL_SEC 可调), 其余轮只双发;
+     生成器只读 (不写账本/store、不跑 alarm tick), 源读不到
+     state=degraded 明标照发, rc=1 是 degraded 不是崩溃。生产
+     失败/源缺失/state=degraded/过期 (>300s)/同源不一致进心跳
+     advisoryError 明标不连坐快照, advisory 永不改既有判定。
+     SNAPSHOT_ADVISORY_REFRESH=0 关整步。
   3. 校验 public/console-snapshot.json 与 data 版逐字节一致且 generatedAt 新鲜
   4. 写心跳 backend/data/snapshot-loop-live.json (lastOk/lastError/cycles/pid
      + contextGeneratedAt/contextAgeSec/contextError)
@@ -41,6 +87,7 @@
          / SNAPSHOT_HEALTH_EXTRA_OUTS (冒号分隔的 health 额外同源根; 未设时
            PUBLISH_OUT 为仓内 public 且 dist 存在则自动双发 dist, 设空串关)
          / CONTEXT_GUARD_PY / SNAPSHOT_CONTEXT_REFRESH
+         / TASKS_LIVE_PY / SNAPSHOT_TASKS_REFRESH
 """
 import argparse, fcntl, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
@@ -77,6 +124,20 @@ def health_outs():
     return outs
 CONTEXT_GUARD = _env_path("CONTEXT_GUARD_PY", HERE / "context_guard.py")
 CONTEXT_REFRESH = os.environ.get("SNAPSHOT_CONTEXT_REFRESH", "1") != "0"
+BOT_QUOTA_PY = _env_path("BOT_QUOTA_PY", BACKEND / "hud/bot_quota.py")
+BOT_QUOTA_REFRESH = os.environ.get("SNAPSHOT_BOT_QUOTA_REFRESH", "1") != "0"
+SKILL_REGISTRY_REFRESH = os.environ.get("SNAPSHOT_SKILL_REGISTRY_REFRESH", "1") != "0"
+SKILL_REGISTRY_STALE_SEC = 300  # 生产周期 120s, 超 2.5 倍未推进明标过期
+TASKS_LIVE_PY = _env_path("TASKS_LIVE_PY", BACKEND / "collector/tasks_live.py")
+TASKS_REFRESH = os.environ.get("SNAPSHOT_TASKS_REFRESH", "1") != "0"
+TASKS_STALE_SEC = 300  # 本步每轮 (30s) 生产, 超 300s 未推进即生产步停更明标
+ADVISORY_LIVE_PY = _env_path("ADVISORY_LIVE_PY", REPO / "scripts/advisory_live.py")
+ADVISORY_REFRESH = os.environ.get("SNAPSHOT_ADVISORY_REFRESH", "1") != "0"
+# advisory 生产要跑 succession_probe --no-trace (实测约 8-10s), 节流
+# 90s 才重产, 其余轮只双发既有供给; 超 300s 未推进明标过期不假绿。
+ADVISORY_MIN_INTERVAL_SEC = float(
+    os.environ.get("SNAPSHOT_ADVISORY_MIN_INTERVAL_SEC", "90"))
+ADVISORY_STALE_SEC = 300
 SNAPSHOT = DATA / "console-snapshot.json"
 PUBLISHED = PUBLISH_OUT / "console-snapshot.json"
 HEARTBEAT = DATA / "snapshot-loop-live.json"
@@ -147,6 +208,40 @@ def run(cmd, timeout, env=None):
         _current["proc"] = None
 
 
+
+SKILL_RESIDUAL_KEYS = ("legacy", "noncanonical", "homeResidual",
+                       "unbound", "invalid", "orphan")
+
+
+def skill_registry_degraded(doc):
+    """源 degraded 三字段归一透传 (加速学习25)。
+
+    口径与前端 normalizeSkillRegistryDegraded 一致, 不另立第二套:
+    state 非 ok/empty (含源缺失/不可解析 doc={}) 恒 (None, [], None);
+    ok/empty 时 false 仅当 reasons 为空数组且 residualCounts 六键
+    齐全 (不多不少)、均为非负整数 (bool 不算 int) 且全 0; true
+    仅当 reasons 非空全非空字符串且 counts 至少一键 >0。degraded
+    非布尔、reasons/counts 缺失或畸形、或三字段跨字段矛盾, 一律
+    degraded=None (未知不假绿); reasons 形状合格才透传否则 [],
+    counts 形状合格才透传否则 None。"""
+    if not isinstance(doc, dict) or doc.get("state") not in ("ok", "empty"):
+        return None, [], None
+    reasons = doc.get("degradedReasons")
+    reasons_ok = (isinstance(reasons, list)
+                  and all(isinstance(x, str) and x.strip() for x in reasons))
+    counts = doc.get("residualCounts")
+    counts_ok = (isinstance(counts, dict)
+                 and set(counts) == set(SKILL_RESIDUAL_KEYS)
+                 and all(isinstance(counts[k], int)
+                         and not isinstance(counts[k], bool)
+                         and counts[k] >= 0 for k in SKILL_RESIDUAL_KEYS))
+    if not isinstance(doc.get("degraded"), bool) or not reasons_ok or not counts_ok:
+        return None, (reasons if reasons_ok else []), (counts if counts_ok else None)
+    any_residual = any(counts[k] > 0 for k in SKILL_RESIDUAL_KEYS)
+    consistent = (bool(reasons) and any_residual) if doc["degraded"] \
+        else (not reasons and not any_residual)
+    return (doc["degraded"] if consistent else None), reasons, counts
+
 def cycle(state):
     """一轮重产+发布+校验。state 跨轮累计 cycles/failures, 返回本轮结果。"""
     state["cycles"] += 1
@@ -214,6 +309,354 @@ def cycle(state):
             result["healthError"] = ("health 同源双发 at 不一致: "
                                      + "; ".join(f"{r['out']} at={r['at']}"
                                                  for r in health_rows))
+    # 2c) bot-quota 席位投影重算+同源双发 (稳定收口条件2, 失败明标不连坐):
+    # bot_quota.py 读本轮 quota-live 重算 checkedAt; rc=1 是 stale 明标
+    # (quota 过期) 不是崩溃, 照发 stale 投影不拿旧 stale=false 冒充。
+    bq_outs = health_outs()
+    bq_file = DATA / "bot-quota-live.json"
+    if not BOT_QUOTA_REFRESH:
+        result["botQuotaStep"] = {"ok": False, "skipped": True,
+                                  "err": "SNAPSHOT_BOT_QUOTA_REFRESH=0 已关席位额度刷新"}
+        result["botQuotaError"] = result["botQuotaStep"]["err"]
+    elif not BOT_QUOTA_PY.exists():
+        result["botQuotaStep"] = {"ok": False,
+                                  "err": f"bot_quota.py 不在: {BOT_QUOTA_PY}"}
+        result["botQuotaError"] = result["botQuotaStep"]["err"]
+    else:
+        bq_env = {**os.environ, "CONSOLE_DATA_DIR": str(DATA),
+                  "QUOTA_SRC": str(DATA / "quota-live.json")}
+        bq = run([sys.executable, str(BOT_QUOTA_PY)], timeout=60, env=bq_env)
+        result["botQuotaStep"] = bq
+        if bq["rc"] not in (0, 1):
+            result["botQuotaError"] = ("bot_quota 重算失败, 本轮发的是旧投影: "
+                                       + (bq["err"] or f"rc={bq['rc']}"))
+        elif not PUBLISH_WEB.exists():
+            result["botQuotaError"] = f"publish_web.py 不在: {PUBLISH_WEB}"
+        else:
+            p_cmd = [sys.executable, str(PUBLISH_WEB)]
+            for o in bq_outs:
+                p_cmd += ["--out", str(o)]
+            p_cmd += ["--files", "bot-quota-live.json"]
+            pstep = run(p_cmd, timeout=60,
+                        env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["botQuotaPublishStep"] = pstep
+            if not pstep["ok"]:
+                result["botQuotaError"] = ("bot-quota 同源发布失败: "
+                                           + (pstep["err"] or f"rc={pstep['rc']}"))
+    bq_doc = {}
+    try:
+        bq_doc = json.loads(bq_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    result["botQuotaCheckedAt"] = bq_doc.get("checkedAt")
+    result["botQuotaAgeSec"] = age_sec(bq_doc.get("checkedAt"))
+    result["botQuotaQuotaFetchedAt"] = bq_doc.get("quotaFetchedAt")
+    result["botQuotaStale"] = bq_doc.get("stale")
+    result["botQuotaTruthRefresh"] = bq_doc.get("truthRefresh")
+    bq_rows = []
+    for o in bq_outs:
+        at = None
+        same = False
+        try:
+            at = json.loads((o / "bot-quota-live.json").read_text(
+                encoding="utf-8")).get("checkedAt")
+            same = bq_file.exists() and sha256(o / "bot-quota-live.json") == sha256(bq_file)
+        except Exception:
+            pass
+        bq_rows.append({"out": str(o), "checkedAt": at,
+                        "ageSec": age_sec(at), "matchesData": same})
+    result["botQuotaOuts"] = bq_rows
+    if "botQuotaError" not in result:
+        if not bq_doc.get("checkedAt"):
+            result["botQuotaError"] = "bot-quota-live.json 不存在或无 checkedAt, 席位额度读不到"
+        elif any(not r["matchesData"] for r in bq_rows):
+            result["botQuotaError"] = ("bot-quota 同源副本与 data 版不一致: "
+                                       + "; ".join(f"{r['out']} checkedAt={r['checkedAt']}"
+                                                   for r in bq_rows))
+    # 2d) skill-registry-live 周期同源双发 (加速学习9-B, 失败明标不连坐):
+    # 生产归 live_producers_loop skills 步 (每 120s 产 backend/data 版),
+    # 本步只经 publish_web 唯一写者一次调用双发 public+已存在 dist,
+    # 不重算、不直写。源缺失/过期/state=error 明标不假绿。
+    sr_outs = health_outs()
+    sr_file = DATA / "skill-registry-live.json"
+    if not SKILL_REGISTRY_REFRESH:
+        result["skillRegistryStep"] = {"ok": False, "skipped": True,
+                                       "err": "SNAPSHOT_SKILL_REGISTRY_REFRESH=0 已关技能登记周期发布"}
+        result["skillRegistryError"] = result["skillRegistryStep"]["err"]
+    elif not sr_file.exists():
+        result["skillRegistryStep"] = {"ok": False,
+                                       "err": f"skill-registry-live.json 源缺失: {sr_file} (live_producers_loop skills 步未产出)"}
+        result["skillRegistryError"] = result["skillRegistryStep"]["err"] + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+    elif not PUBLISH_WEB.exists():
+        result["skillRegistryStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+        result["skillRegistryError"] = result["skillRegistryStep"]["err"]
+    else:
+        sr_cmd = [sys.executable, str(PUBLISH_WEB)]
+        for o in sr_outs:
+            sr_cmd += ["--out", str(o)]
+        sr_cmd += ["--files", "skill-registry-live.json"]
+        sr_step = run(sr_cmd, timeout=60,
+                      env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        result["skillRegistryStep"] = sr_step
+        if not sr_step["ok"]:
+            result["skillRegistryError"] = ("skill-registry 同源发布失败: "
+                                            + (sr_step["err"] or f"rc={sr_step['rc']}"))
+    sr_doc = {}
+    try:
+        sr_doc = json.loads(sr_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    result["skillRegistryGeneratedAt"] = sr_doc.get("generatedAt")
+    result["skillRegistryAgeSec"] = age_sec(sr_doc.get("generatedAt"))
+    result["skillRegistryState"] = sr_doc.get("state")
+    result["skillRegistryByStatus"] = sr_doc.get("byStatus")
+    result["skillRegistryEventCount"] = sr_doc.get("eventCount")
+    (result["skillRegistryDegraded"], result["skillRegistryDegradedReasons"],
+     result["skillRegistryResidualCounts"]) = skill_registry_degraded(sr_doc)
+    sr_rows = []
+    for o in sr_outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads((o / "skill-registry-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+            same = sr_file.exists() and sha256(o / "skill-registry-live.json") == sha256(sr_file)
+        except Exception:
+            pass
+        sr_rows.append({"out": str(o), "generatedAt": gen,
+                        "ageSec": age_sec(gen), "matchesData": same})
+    result["skillRegistryOuts"] = sr_rows
+    if "skillRegistryError" not in result:
+        if not sr_doc.get("generatedAt"):
+            result["skillRegistryError"] = "skill-registry-live.json 不存在或无 generatedAt, 技能登记读不到"
+        elif sr_doc.get("state") == "error":
+            result["skillRegistryError"] = ("技能登记源 state=error: "
+                                            + str(sr_doc.get("reason") or "账本重放损坏"))
+        elif result["skillRegistryAgeSec"] is None or result["skillRegistryAgeSec"] > SKILL_REGISTRY_STALE_SEC or result["skillRegistryAgeSec"] < -5:
+            result["skillRegistryError"] = (f"技能登记供给过期: generatedAt={sr_doc.get('generatedAt')} "
+                                            f"年龄={result['skillRegistryAgeSec']}s > {SKILL_REGISTRY_STALE_SEC}s, "
+                                            "live_producers_loop skills 步可能停更, 照发旧供给明标不假绿")
+        elif any(not r["matchesData"] for r in sr_rows):
+            result["skillRegistryError"] = ("skill-registry 同源副本与 data 版不一致: "
+                                            + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                                                        for r in sr_rows))
+    # degraded 明标追加 (不覆盖既有源缺失/过期/发布错误, 不连坐
+    # 快照 ok): true=降级不背书; ok/empty 但 null=未知不假绿。
+    # error/unregistered 的 null 是既定未知口径, 已由 state 明标,
+    # 不重复追加。
+    sr_deg_note = None
+    if result["skillRegistryDegraded"] is True:
+        sr_deg_note = ("技能登记降级兼容读 (degraded=true, 不背书): "
+                       + "、".join(result["skillRegistryDegradedReasons"])
+                       + "; 计数照常透传, 残余未清不假绿")
+    elif (sr_doc.get("state") in ("ok", "empty")
+          and result["skillRegistryDegraded"] is None):
+        sr_deg_note = ("技能登记降级状态未知 (degraded=null, 源字段"
+                       "缺失/畸形/跨字段矛盾), 不假绿")
+    if sr_deg_note:
+        result["skillRegistryError"] = (
+            result["skillRegistryError"] + "; " + sr_deg_note
+            if result.get("skillRegistryError") else sr_deg_note)
+    # 2e) tasks-live 生产+同源双发 (加速前端12-A 返工, 失败明标不连坐):
+    # 生产收进本步 (live_producers_loop 无 --stop, 常驻旧进程不重启
+    # 生产步永不生效; 本 loop 有官方 --stop/--start 可控重启)。
+    # 每轮先子进程跑 tasks_live.py 只读投影承诺账本产 data 版, 再经
+    # publish_web 唯一写者一次调用双发 public+已存在 dist。生产失败
+    # 明标 tasksError, 旧供给照发但过期明标, 不拿旧拷贝冒充新供给。
+    tk_outs = health_outs()
+    tk_file = DATA / "tasks-live.json"
+    tk_produce_err = None
+    if not TASKS_REFRESH:
+        result["tasksProduceStep"] = {"ok": False, "skipped": True,
+                                      "err": "SNAPSHOT_TASKS_REFRESH=0 已关任务真源生产+发布整步"}
+        result["tasksStep"] = {"ok": False, "skipped": True,
+                               "err": result["tasksProduceStep"]["err"]}
+        result["tasksError"] = result["tasksStep"]["err"]
+    else:
+        if not TASKS_LIVE_PY.exists():
+            result["tasksProduceStep"] = {"ok": False,
+                                          "err": f"tasks_live.py 不在: {TASKS_LIVE_PY}"}
+            tk_produce_err = result["tasksProduceStep"]["err"]
+        else:
+            tk_prod = run([sys.executable, str(TASKS_LIVE_PY)], timeout=60,
+                          env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["tasksProduceStep"] = tk_prod
+            if not tk_prod["ok"]:
+                tk_produce_err = ("tasks_live 生产失败: "
+                                  + (tk_prod["err"] or f"rc={tk_prod['rc']}"))
+        if not tk_file.exists():
+            result["tasksStep"] = {"ok": False,
+                                   "err": f"tasks-live.json 源缺失: {tk_file} (本步生产未产出)"}
+            result["tasksError"] = ((tk_produce_err + "; ") if tk_produce_err else "") \
+                + result["tasksStep"]["err"] + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+        elif not PUBLISH_WEB.exists():
+            result["tasksStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+            result["tasksError"] = ((tk_produce_err + "; ") if tk_produce_err else "") \
+                + result["tasksStep"]["err"]
+        else:
+            tk_cmd = [sys.executable, str(PUBLISH_WEB)]
+            for o in tk_outs:
+                tk_cmd += ["--out", str(o)]
+            tk_cmd += ["--files", "tasks-live.json"]
+            tk_step = run(tk_cmd, timeout=60,
+                          env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["tasksStep"] = tk_step
+            if not tk_step["ok"]:
+                result["tasksError"] = ((tk_produce_err + "; ") if tk_produce_err else "") \
+                    + "tasks 同源发布失败: " + (tk_step["err"] or f"rc={tk_step['rc']}")
+            elif tk_produce_err:
+                result["tasksError"] = tk_produce_err + ", 本轮照发旧供给"
+    tk_doc = {}
+    try:
+        tk_doc = json.loads(tk_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    result["tasksGeneratedAt"] = tk_doc.get("generatedAt")
+    result["tasksAgeSec"] = age_sec(tk_doc.get("generatedAt"))
+    result["tasksState"] = tk_doc.get("state")
+    result["tasksTotal"] = tk_doc.get("total")
+    result["tasksByStatus"] = tk_doc.get("byStatus")
+    result["tasksByMappedStatus"] = tk_doc.get("byMappedStatus")
+    tk_rows = []
+    for o in tk_outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads((o / "tasks-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+            same = tk_file.exists() and sha256(o / "tasks-live.json") == sha256(tk_file)
+        except Exception:
+            pass
+        tk_rows.append({"out": str(o), "generatedAt": gen,
+                        "ageSec": age_sec(gen), "matchesData": same})
+    result["tasksOuts"] = tk_rows
+    if "tasksError" in result:
+        # 生产失败照发旧供给时, 过期/损坏状态追加明标, 不被生产错误吞掉
+        if tk_doc.get("state") == "error":
+            result["tasksError"] += ("; 旧供给 state=error: "
+                                     + str(tk_doc.get("reason") or "承诺账本投影损坏"))
+        elif (result["tasksAgeSec"] is not None
+              and (result["tasksAgeSec"] > TASKS_STALE_SEC or result["tasksAgeSec"] < -5)):
+            result["tasksError"] += (f"; 旧供给已过期: generatedAt={tk_doc.get('generatedAt')} "
+                                     f"年龄={result['tasksAgeSec']}s > {TASKS_STALE_SEC}s, 明标不假绿")
+    elif not tk_doc.get("generatedAt"):
+        result["tasksError"] = "tasks-live.json 不存在或无 generatedAt, 任务真源读不到"
+    elif tk_doc.get("state") == "error":
+        result["tasksError"] = ("任务真源源 state=error: "
+                                + str(tk_doc.get("reason") or "承诺账本投影损坏"))
+    elif result["tasksAgeSec"] is None or result["tasksAgeSec"] > TASKS_STALE_SEC or result["tasksAgeSec"] < -5:
+        result["tasksError"] = (f"任务真源供给过期: generatedAt={tk_doc.get('generatedAt')} "
+                                f"年龄={result['tasksAgeSec']}s > {TASKS_STALE_SEC}s, "
+                                "snapshot_loop 2e 生产步未推进, 照发旧供给明标不假绿")
+    elif any(not r["matchesData"] for r in tk_rows):
+        result["tasksError"] = ("tasks 同源副本与 data 版不一致: "
+                                + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                                            for r in tk_rows))
+    # 2f) advisory-live 节流生产+同源双发 (DeepSeek编码5, 失败明标
+    # 不连坐): 生成器只读组装 (succession_probe --no-trace + alarm
+    # 只读字段函数 + store 原始记录, 不写账本/store、不跑 tick),
+    # rc=1 是 state=degraded 明标照发不是崩溃; 节流窗内只双发。
+    adv_outs = health_outs()
+    adv_file = DATA / "advisory-live.json"
+    adv_produce_err = None
+    if not ADVISORY_REFRESH:
+        result["advisoryProduceStep"] = {"ok": False, "skipped": True,
+                                         "err": "SNAPSHOT_ADVISORY_REFRESH=0 已关 advisory 生产+发布整步"}
+        result["advisoryStep"] = {"ok": False, "skipped": True,
+                                  "err": result["advisoryProduceStep"]["err"]}
+        result["advisoryError"] = result["advisoryStep"]["err"]
+    else:
+        adv_doc0 = {}
+        try:
+            adv_doc0 = json.loads(adv_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        adv_age0 = age_sec(adv_doc0.get("generatedAt"))
+        if adv_age0 is not None and 0 <= adv_age0 < ADVISORY_MIN_INTERVAL_SEC:
+            result["advisoryProduceStep"] = {
+                "ok": True, "skipped": True,
+                "err": f"节流: advisory 供给年龄 {adv_age0}s < "
+                       f"{ADVISORY_MIN_INTERVAL_SEC}s, 本轮只双发不重产"}
+        elif not ADVISORY_LIVE_PY.exists():
+            result["advisoryProduceStep"] = {
+                "ok": False,
+                "err": f"advisory_live.py 不在: {ADVISORY_LIVE_PY}"}
+            adv_produce_err = result["advisoryProduceStep"]["err"]
+        else:
+            adv_prod = run([sys.executable, str(ADVISORY_LIVE_PY),
+                            "--data-dir", str(DATA)], timeout=90)
+            result["advisoryProduceStep"] = adv_prod
+            if adv_prod["rc"] not in (0, 1):
+                adv_produce_err = ("advisory 生产失败: "
+                                   + (adv_prod["err"] or f"rc={adv_prod['rc']}"))
+        if not adv_file.exists():
+            result["advisoryStep"] = {
+                "ok": False,
+                "err": f"advisory-live.json 源缺失: {adv_file} (本步生产未产出)"}
+            result["advisoryError"] = ((adv_produce_err + "; ") if adv_produce_err else "") \
+                + result["advisoryStep"]["err"] + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+        elif not PUBLISH_WEB.exists():
+            result["advisoryStep"] = {"ok": False,
+                                      "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+            result["advisoryError"] = ((adv_produce_err + "; ") if adv_produce_err else "") \
+                + result["advisoryStep"]["err"]
+        else:
+            adv_cmd = [sys.executable, str(PUBLISH_WEB)]
+            for o in adv_outs:
+                adv_cmd += ["--out", str(o)]
+            adv_cmd += ["--files", "advisory-live.json"]
+            adv_step = run(adv_cmd, timeout=60,
+                           env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            result["advisoryStep"] = adv_step
+            if not adv_step["ok"]:
+                result["advisoryError"] = ("advisory 同源发布失败: "
+                                           + (adv_step["err"] or f"rc={adv_step['rc']}"))
+            elif adv_produce_err:
+                result["advisoryError"] = adv_produce_err + ", 本轮照发旧供给"
+    adv_doc = {}
+    try:
+        adv_doc = json.loads(adv_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    result["advisoryGeneratedAt"] = adv_doc.get("generatedAt")
+    result["advisoryAgeSec"] = age_sec(adv_doc.get("generatedAt"))
+    result["advisoryState"] = adv_doc.get("state")
+    adv_rows = []
+    for o in adv_outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads((o / "advisory-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+            same = adv_file.exists() and sha256(o / "advisory-live.json") == sha256(adv_file)
+        except Exception:
+            pass
+        adv_rows.append({"out": str(o), "generatedAt": gen,
+                         "ageSec": age_sec(gen), "matchesData": same})
+    result["advisoryOuts"] = adv_rows
+    if "advisoryError" in result:
+        if adv_doc.get("state") == "degraded":
+            result["advisoryError"] += ("; 供给 state=degraded: "
+                                        + "; ".join(adv_doc.get("reasons") or [])[:200])
+        elif (result["advisoryAgeSec"] is not None
+              and (result["advisoryAgeSec"] > ADVISORY_STALE_SEC
+                   or result["advisoryAgeSec"] < -5)):
+            result["advisoryError"] += (
+                f"; 旧供给已过期: generatedAt={adv_doc.get('generatedAt')} "
+                f"年龄={result['advisoryAgeSec']}s > {ADVISORY_STALE_SEC}s, 明标不假绿")
+    elif not adv_doc.get("generatedAt"):
+        result["advisoryError"] = "advisory-live.json 不存在或无 generatedAt, advisory 读不到"
+    elif adv_doc.get("state") == "degraded":
+        result["advisoryError"] = ("advisory 供给 state=degraded: "
+                                   + "; ".join(adv_doc.get("reasons") or [])[:200])
+    elif result["advisoryAgeSec"] is None or result["advisoryAgeSec"] > ADVISORY_STALE_SEC or result["advisoryAgeSec"] < -5:
+        result["advisoryError"] = (f"advisory 供给过期: generatedAt={adv_doc.get('generatedAt')} "
+                                   f"年龄={result['advisoryAgeSec']}s > {ADVISORY_STALE_SEC}s, "
+                                   "snapshot_loop 2f 生产步未推进, 照发旧供给明标不假绿")
+    elif any(not r["matchesData"] for r in adv_rows):
+        result["advisoryError"] = ("advisory 同源副本与 data 版不一致: "
+                                   + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                                               for r in adv_rows))
     prev_gen = snapshot_generated_at(SNAPSHOT) if SNAPSHOT.exists() else None
     if not CORE_BIN.exists():
         result["error"] = f"console-core 未构建: {CORE_BIN} (backend/core-rust 里 cargo build --release)"
@@ -264,6 +707,36 @@ def cycle(state):
         "healthAgeSec": result.get("healthAgeSec"),
         "healthOuts": result.get("healthOuts"),
         "healthError": result.get("healthError"),
+        "botQuotaCheckedAt": result.get("botQuotaCheckedAt"),
+        "botQuotaAgeSec": result.get("botQuotaAgeSec"),
+        "botQuotaQuotaFetchedAt": result.get("botQuotaQuotaFetchedAt"),
+        "botQuotaStale": result.get("botQuotaStale"),
+        "botQuotaOuts": result.get("botQuotaOuts"),
+        "botQuotaError": result.get("botQuotaError"),
+        "botQuotaTruthRefresh": result.get("botQuotaTruthRefresh"),
+        "skillRegistryGeneratedAt": result.get("skillRegistryGeneratedAt"),
+        "skillRegistryAgeSec": result.get("skillRegistryAgeSec"),
+        "skillRegistryState": result.get("skillRegistryState"),
+        "skillRegistryByStatus": result.get("skillRegistryByStatus"),
+        "skillRegistryEventCount": result.get("skillRegistryEventCount"),
+        "skillRegistryDegraded": result.get("skillRegistryDegraded"),
+        "skillRegistryDegradedReasons": result.get("skillRegistryDegradedReasons"),
+        "skillRegistryResidualCounts": result.get("skillRegistryResidualCounts"),
+        "skillRegistryOuts": result.get("skillRegistryOuts"),
+        "skillRegistryError": result.get("skillRegistryError"),
+        "tasksGeneratedAt": result.get("tasksGeneratedAt"),
+        "tasksAgeSec": result.get("tasksAgeSec"),
+        "tasksState": result.get("tasksState"),
+        "tasksTotal": result.get("tasksTotal"),
+        "tasksByStatus": result.get("tasksByStatus"),
+        "tasksByMappedStatus": result.get("tasksByMappedStatus"),
+        "tasksOuts": result.get("tasksOuts"),
+        "tasksError": result.get("tasksError"),
+        "advisoryGeneratedAt": result.get("advisoryGeneratedAt"),
+        "advisoryAgeSec": result.get("advisoryAgeSec"),
+        "advisoryState": result.get("advisoryState"),
+        "advisoryOuts": result.get("advisoryOuts"),
+        "advisoryError": result.get("advisoryError"),
         "contextGeneratedAt": result.get("contextGeneratedAt"),
         "contextAgeSec": result.get("contextAgeSec"),
         "contextError": result.get("contextError"),
@@ -369,8 +842,36 @@ def status():
         except Exception:
             pass
         h_rows.append({"out": str(o), "at": at, "ageSec": age_sec(at)})
+    bq_rows = []
+    for o in health_outs():
+        at = None
+        try:
+            at = json.loads((o / "bot-quota-live.json").read_text(
+                encoding="utf-8")).get("checkedAt")
+        except Exception:
+            pass
+        bq_rows.append({"out": str(o), "checkedAt": at, "ageSec": age_sec(at)})
+    sr_rows = []
+    for o in health_outs():
+        gen = None
+        try:
+            gen = json.loads((o / "skill-registry-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+        except Exception:
+            pass
+        sr_rows.append({"out": str(o), "generatedAt": gen, "ageSec": age_sec(gen)})
+    tk_rows = []
+    for o in health_outs():
+        gen = None
+        try:
+            gen = json.loads((o / "tasks-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+        except Exception:
+            pass
+        tk_rows.append({"out": str(o), "generatedAt": gen, "ageSec": age_sec(gen)})
     return {"daemonPid": pid, "heartbeat": hb, "heartbeatAgeSec": hb_age, "stale": stale,
-            "healthOuts": h_rows,
+            "healthOuts": h_rows, "botQuotaOuts": bq_rows,
+            "skillRegistryOuts": sr_rows, "tasksOuts": tk_rows,
             "publishedGeneratedAt": gen, "publishedAgeSec": age_sec(gen),
             "publishedMatchesData": bool(PUBLISHED.exists() and SNAPSHOT.exists()
                                          and sha256(PUBLISHED) == sha256(SNAPSHOT))}
@@ -409,11 +910,11 @@ def watch(interval):
 
 def selftest():
     """隔离自测: 假 core 写新快照/失败两种, 假 publish 拷贝, 全在临时目录。"""
-    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS
+    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY
     checks = []
     def check(name, cond):
         checks.append({"name": name, "ok": bool(cond)})
-    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS)
+    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY)
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         DATA, PUBLISH_OUT = td / "data", td / "public"
@@ -449,6 +950,48 @@ def selftest():
                               "Path(os.environ['CONSOLE_DATA_DIR'],'context-live.json').write_text(json.dumps("
                               "{'generatedAt':datetime.now(timezone.utc).isoformat(),'sessions':[{'agent':'opencode','contextTokens':1}]}))\n")
         CONTEXT_GUARD, CONTEXT_REFRESH = fake_guard, True
+        # 假席位额度重算: 按 CONSOLE_DATA_DIR 写 bot-quota-live.json
+        fake_bq = td / "fake-bot-quota.py"
+        fake_bq.write_text("import json,os\n"
+                           "from datetime import datetime,timezone\n"
+                           "from pathlib import Path\n"
+                           "Path(os.environ['CONSOLE_DATA_DIR'],'bot-quota-live.json').write_text(json.dumps("
+                           "{'checkedAt':datetime.now(timezone.utc).isoformat(),"
+                           "'quotaFetchedAt':'2026-01-01T00:00:00+00:00','stale':False,'seats':[]}))\n")
+        BOT_QUOTA_PY, BOT_QUOTA_REFRESH = fake_bq, True
+        SKILL_REGISTRY_REFRESH = True
+        (DATA / "skill-registry-live.json").write_text(json.dumps({
+            "schema": "console-skill-registry/v1",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "state": "ok", "total": 22, "eventCount": 60,
+            "degraded": False, "degradedReasons": [],
+            "residualCounts": {"legacy": 0, "noncanonical": 0, "homeResidual": 0, "unbound": 0, "invalid": 0, "orphan": 0},
+            "byStatus": {"候选": 8, "试用": 0, "正式": 14, "观察": 0, "归档": 0}}))
+        TASKS_REFRESH = True
+        # 假任务生产: 按 CONSOLE_DATA_DIR 写 tasks-live.json (2e 生产步)
+        fake_tasks = td / "fake-tasks-live.py"
+        fake_tasks.write_text("import json,os\n"
+                              "from datetime import datetime,timezone\n"
+                              "from pathlib import Path\n"
+                              "Path(os.environ['CONSOLE_DATA_DIR'],'tasks-live.json').write_text(json.dumps("
+                              "{'schema':'console-tasks/v1',"
+                              "'generatedAt':datetime.now(timezone.utc).isoformat(),"
+                              "'state':'ok','total':31,"
+                              "'byStatus':{'阻塞':16,'完成':11,'待派':4},"
+                              "'byMappedStatus':{'BLOCKED':16,'DONE':11,'READY':4},'tasks':[]}))\n")
+        TASKS_LIVE_PY = fake_tasks
+        ADVISORY_REFRESH = True
+        # 假 advisory 生产: 按 --data-dir 写 advisory-live.json (2f 步)
+        fake_adv = td / "fake-advisory-live.py"
+        fake_adv.write_text("import json,sys\n"
+                            "from datetime import datetime,timezone\n"
+                            "from pathlib import Path\n"
+                            "d=Path(sys.argv[sys.argv.index('--data-dir')+1])\n"
+                            "(d/'advisory-live.json').write_text(json.dumps("
+                            "{'schema':'advisory-live/v1',"
+                            "'generatedAt':datetime.now(timezone.utc).isoformat(),"
+                            "'state':'ok','degraded':False,'reasons':[]}))\n")
+        ADVISORY_LIVE_PY = fake_adv
         state = {"cycles": 0, "failures": 0, "intervalSec": 30}
         r1 = cycle(state)
         check("正常轮 ok 且发布字节一致(缺其它文件不连坐)", r1["ok"] and sha256(PUBLISHED) == sha256(SNAPSHOT))
@@ -470,6 +1013,218 @@ def selftest():
               and len({r["at"] for r in r1["healthOuts"]}) == 1
               and json.loads(HEARTBEAT.read_text())["healthOuts"]
                   == r1["healthOuts"])
+        check("bot-quota每轮重算同源双发且心跳逐目录明标",
+              r1["botQuotaStep"]["ok"] and r1["botQuotaPublishStep"]["ok"]
+              and (PUBLISH_OUT / "bot-quota-live.json").read_bytes()
+                  == (DATA / "bot-quota-live.json").read_bytes()
+              and (dist_out / "bot-quota-live.json").read_bytes()
+                  == (DATA / "bot-quota-live.json").read_bytes()
+              and r1["botQuotaAgeSec"] is not None and r1["botQuotaAgeSec"] < 60
+              and all(r["matchesData"] for r in r1["botQuotaOuts"])
+              and json.loads(HEARTBEAT.read_text())["botQuotaCheckedAt"]
+                  == r1["botQuotaCheckedAt"]
+              and not r1.get("botQuotaError"))
+        check("skill-registry每轮同源双发且心跳透传",
+              r1["skillRegistryStep"]["ok"]
+              and (PUBLISH_OUT / "skill-registry-live.json").read_bytes()
+                  == (DATA / "skill-registry-live.json").read_bytes()
+              and (dist_out / "skill-registry-live.json").read_bytes()
+                  == (DATA / "skill-registry-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["skillRegistryOuts"])
+              and r1["skillRegistryAgeSec"] is not None and r1["skillRegistryAgeSec"] < 60
+              and r1["skillRegistryByStatus"]["正式"] == 14
+              and r1["skillRegistryEventCount"] == 60
+              and json.loads(HEARTBEAT.read_text())["skillRegistryGeneratedAt"]
+                  == r1["skillRegistryGeneratedAt"]
+              and r1["skillRegistryDegraded"] is False
+              and r1["skillRegistryDegradedReasons"] == []
+              and all(v == 0 for v in r1["skillRegistryResidualCounts"].values())
+              and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is False
+              and not r1.get("skillRegistryError"))
+        # 源缺失: 快照照常发布, skillRegistryError 明标不假绿
+        (DATA / "skill-registry-live.json").unlink()
+        r1d = cycle(state)
+        check("skill-registry源缺失不连坐且明标",
+              r1d["ok"] and not r1d["skillRegistryStep"]["ok"]
+              and "源缺失" in (r1d.get("skillRegistryError") or "")
+              and r1d["skillRegistryDegraded"] is None
+              and r1d["skillRegistryDegradedReasons"] == []
+              and r1d["skillRegistryResidualCounts"] is None
+              and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is None
+              and json.loads(HEARTBEAT.read_text())["skillRegistryError"])
+        # 源过期: 照发同源但明标过期
+        (DATA / "skill-registry-live.json").write_text(json.dumps({
+            "schema": "console-skill-registry/v1",
+            "generatedAt": "1970-01-01T00:00:00+00:00",
+            "state": "ok", "total": 22, "eventCount": 60,
+            "degraded": True, "degradedReasons": ["无哈希旧条目1条"],
+            "residualCounts": {"legacy": 0, "noncanonical": 0,
+                               "homeResidual": 0, "unbound": 1,
+                               "invalid": 0, "orphan": 0},
+            "byStatus": {"候选": 8, "试用": 0, "正式": 14, "观察": 0, "归档": 0}}))
+        r1e = cycle(state)
+        check("skill-registry源过期明标不假绿",
+              r1e["ok"] and r1e["skillRegistryStep"]["ok"]
+              and "供给过期" in (r1e.get("skillRegistryError") or "")
+              and r1e["skillRegistryDegraded"] is True
+              and "degraded=true" in (r1e.get("skillRegistryError") or "")
+              and "不背书" in (r1e.get("skillRegistryError") or "")
+              and all(r["matchesData"] for r in r1e["skillRegistryOuts"]))
+        def sr_write(**kw):
+            doc = {"schema": "console-skill-registry/v1",
+                   "generatedAt": datetime.now(timezone.utc).isoformat(),
+                   "state": "ok", "total": 22, "eventCount": 60,
+                   "byStatus": {"候选": 8, "试用": 0, "正式": 14,
+                                "观察": 0, "归档": 0}}
+            doc.update(kw)
+            (DATA / "skill-registry-live.json").write_text(json.dumps(doc))
+        sr_counts = lambda **kw: {**{k: 0 for k in SKILL_RESIDUAL_KEYS}, **kw}
+        # degraded=true: 三字段透传+error 明标不背书, 快照 ok 不连坐
+        sr_write(degraded=True, degradedReasons=["legacy绝对证据2条"],
+                 residualCounts=sr_counts(legacy=2))
+        r1t = cycle(state)
+        check("skill-registry degraded=true透传且明标不连坐",
+              r1t["ok"] and r1t["skillRegistryStep"]["ok"]
+              and r1t["skillRegistryDegraded"] is True
+              and r1t["skillRegistryDegradedReasons"] == ["legacy绝对证据2条"]
+              and r1t["skillRegistryResidualCounts"]["legacy"] == 2
+              and "degraded=true" in (r1t.get("skillRegistryError") or "")
+              and "不背书" in (r1t.get("skillRegistryError") or "")
+              and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is True
+              and json.loads(HEARTBEAT.read_text())["skillRegistryResidualCounts"]["legacy"] == 2)
+        # degraded=null (ok 态源明示未知): null 透传+未知明标不假绿
+        sr_write(degraded=None, degradedReasons=[], residualCounts=None)
+        r1n = cycle(state)
+        check("skill-registry degraded=null未知明标不假绿",
+              r1n["ok"] and r1n["skillRegistryDegraded"] is None
+              and r1n["skillRegistryResidualCounts"] is None
+              and "降级状态未知" in (r1n.get("skillRegistryError") or ""))
+        # 畸形: degraded 字符串冒充/reasons 含非字符串/counts 缺键
+        sr_write(degraded="false", degradedReasons=[1],
+                 residualCounts={"legacy": 0})
+        r1m = cycle(state)
+        check("skill-registry degraded畸形归一null不假绿",
+              r1m["ok"] and r1m["skillRegistryDegraded"] is None
+              and r1m["skillRegistryDegradedReasons"] == []
+              and r1m["skillRegistryResidualCounts"] is None
+              and "降级状态未知" in (r1m.get("skillRegistryError") or ""))
+        # 跨字段矛盾: false 却有残余 -> null, 合格 reasons/counts 照透传
+        sr_write(degraded=False, degradedReasons=["无哈希旧条目1条"],
+                 residualCounts=sr_counts(unbound=1))
+        r1x = cycle(state)
+        check("skill-registry degraded矛盾归一null保留证据",
+              r1x["ok"] and r1x["skillRegistryDegraded"] is None
+              and r1x["skillRegistryDegradedReasons"] == ["无哈希旧条目1条"]
+              and r1x["skillRegistryResidualCounts"]["unbound"] == 1
+              and "降级状态未知" in (r1x.get("skillRegistryError") or ""))
+        # bool 冒充 counts 整数 -> 畸形 null
+        sr_write(degraded=False, degradedReasons=[],
+                 residualCounts=sr_counts(legacy=True))
+        r1y = cycle(state)
+        check("skill-registry counts布尔冒充归一null",
+              r1y["ok"] and r1y["skillRegistryDegraded"] is None
+              and r1y["skillRegistryResidualCounts"] is None)
+        # 恢复 false 干净源, 后续步不受影响
+        sr_write(degraded=False, degradedReasons=[],
+                 residualCounts=sr_counts())
+        check("tasks每轮生产+同源双发且心跳透传",
+              r1["tasksProduceStep"]["ok"] and r1["tasksStep"]["ok"]
+              and (PUBLISH_OUT / "tasks-live.json").read_bytes()
+                  == (DATA / "tasks-live.json").read_bytes()
+              and (dist_out / "tasks-live.json").read_bytes()
+                  == (DATA / "tasks-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["tasksOuts"])
+              and r1["tasksAgeSec"] is not None and r1["tasksAgeSec"] < 60
+              and r1["tasksTotal"] == 31
+              and r1["tasksByStatus"]["阻塞"] == 16
+              and json.loads(HEARTBEAT.read_text())["tasksTotal"] == 31
+              and not r1.get("tasksError"))
+        check("advisory节流生产+同源双发且心跳透传",
+              r1["advisoryProduceStep"]["ok"] and r1["advisoryStep"]["ok"]
+              and (PUBLISH_OUT / "advisory-live.json").read_bytes()
+                  == (DATA / "advisory-live.json").read_bytes()
+              and (dist_out / "advisory-live.json").read_bytes()
+                  == (DATA / "advisory-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["advisoryOuts"])
+              and r1["advisoryState"] == "ok"
+              and json.loads(HEARTBEAT.read_text())["advisoryState"] == "ok"
+              and not r1.get("advisoryError"))
+        check("advisory节流窗内只双发不重产",
+              r1d["advisoryProduceStep"].get("skipped")
+              and r1d["advisoryStep"]["ok"]
+              and all(r["matchesData"] for r in r1d["advisoryOuts"]))
+        # 源缺失: 本步生产补上, 不再靠外部 loop (返工核心)
+        (DATA / "tasks-live.json").unlink()
+        (PUBLISH_OUT / "tasks-live.json").unlink()
+        (dist_out / "tasks-live.json").unlink()
+        r1f = cycle(state)
+        check("tasks源缺失本步生产补上不连坐",
+              r1f["ok"] and r1f["tasksProduceStep"]["ok"] and r1f["tasksStep"]["ok"]
+              and (DATA / "tasks-live.json").exists()
+              and all(r["matchesData"] for r in r1f["tasksOuts"])
+              and not r1f.get("tasksError"))
+        # 生产失败+旧供给过期: 照发同源, tasksError 双明标不假绿
+        bad_tasks = td / "bad-tasks-live.py"
+        bad_tasks.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n")
+        TASKS_LIVE_PY = bad_tasks
+        (DATA / "tasks-live.json").write_text(json.dumps({
+            "schema": "console-tasks/v1",
+            "generatedAt": "1970-01-01T00:00:00+00:00",
+            "state": "ok", "total": 31, "byStatus": {}, "tasks": []}))
+        r1g = cycle(state)
+        check("tasks生产失败照发旧供给且过期明标",
+              r1g["ok"] and not r1g["tasksProduceStep"]["ok"] and r1g["tasksStep"]["ok"]
+              and "生产失败" in (r1g.get("tasksError") or "")
+              and "旧供给已过期" in (r1g.get("tasksError") or "")
+              and all(r["matchesData"] for r in r1g["tasksOuts"])
+              and json.loads(HEARTBEAT.read_text())["tasksError"] == r1g["tasksError"])
+        # 生产失败+无旧供给: 明标源缺失不发布不连坐
+        (DATA / "tasks-live.json").unlink()
+        r1g2 = cycle(state)
+        check("tasks生产失败且无旧供给明标不连坐",
+              r1g2["ok"] and not r1g2["tasksStep"]["ok"]
+              and "生产失败" in (r1g2.get("tasksError") or "")
+              and "源缺失" in (r1g2.get("tasksError") or ""))
+        # 生产产出 state=error: 照发同源但明标账本损坏原因
+        err_tasks = td / "err-tasks-live.py"
+        err_tasks.write_text("import json,os\n"
+                             "from datetime import datetime,timezone\n"
+                             "from pathlib import Path\n"
+                             "Path(os.environ['CONSOLE_DATA_DIR'],'tasks-live.json').write_text(json.dumps("
+                             "{'schema':'console-tasks/v1',"
+                             "'generatedAt':datetime.now(timezone.utc).isoformat(),"
+                             "'state':'error','total':None,'tasks':[],'reason':'账本指纹不符'}))\n")
+        TASKS_LIVE_PY = err_tasks
+        r1h = cycle(state)
+        check("tasks源error明标不假绿",
+              r1h["ok"] and r1h["tasksProduceStep"]["ok"] and r1h["tasksStep"]["ok"]
+              and "state=error" in (r1h.get("tasksError") or "")
+              and "指纹不符" in (r1h.get("tasksError") or ""))
+        # SNAPSHOT_TASKS_REFRESH=0 关整步: 生产+发布都不跑, 明标已关
+        TASKS_LIVE_PY = fake_tasks
+        TASKS_REFRESH = False
+        before_tasks = (DATA / "tasks-live.json").read_bytes()
+        r1i = cycle(state)
+        check("tasks关整步不生产不发布且明标",
+              r1i["ok"] and r1i["tasksProduceStep"].get("skipped")
+              and r1i["tasksStep"].get("skipped")
+              and "SNAPSHOT_TASKS_REFRESH=0" in (r1i.get("tasksError") or "")
+              and (DATA / "tasks-live.json").read_bytes() == before_tasks)
+        TASKS_REFRESH = True
+        r1j = cycle(state)
+        check("tasks恢复生产后供给回正",
+              r1j["ok"] and r1j["tasksProduceStep"]["ok"]
+              and r1j["tasksTotal"] == 31 and not r1j.get("tasksError"))
+        # bot-quota 步失败: 快照照常发布, botQuotaError 明标不连坐
+        bad_bq = td / "bad-bot-quota.py"
+        bad_bq.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n")
+        BOT_QUOTA_PY = bad_bq
+        r1c = cycle(state)
+        check("bot-quota失败不连坐且明标",
+              r1c["ok"] and not r1c["botQuotaStep"]["ok"]
+              and "bot_quota 重算失败" in (r1c.get("botQuotaError") or "")
+              and json.loads(HEARTBEAT.read_text())["botQuotaError"])
+        BOT_QUOTA_PY = fake_bq
         # 水位步失败: 快照照常发布, contextError 明标不连坐
         bad_guard = td / "bad-context-guard.py"
         bad_guard.write_text("import sys; print('boom', file=sys.stderr); sys.exit(3)\n")
@@ -523,7 +1278,7 @@ def selftest():
         # flock 单实例: 已持锁时第二把拿不到
         check("flock 首把拿到", acquire_lock())
         check("flock 第二把被拒(重复 watch 不双写)", not acquire_lock())
-    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS = saved
+    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY = saved
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
     return 0 if ok else 1

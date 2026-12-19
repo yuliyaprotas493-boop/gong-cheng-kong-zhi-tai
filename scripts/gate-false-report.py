@@ -110,7 +110,21 @@ def resolve(root: Path, rel: str) -> Path:
 # 结论/通过/封驳/有条件）；今后新增宣称类型时，宣称正则与本表两处同步。
 KEYWORDS = ("390", "真测", "实测", "横溢", "触控", "热区", "达标",
             "清净", "零命中", "审查", "门下", "刑部", "结论",
-            "通过", "封驳", "有条件")
+            "通过", "封驳", "有条件", "暂缓")
+
+# 暂缓类词表（刑部审推进条件4：与 execution_loop._VERDICT_PASS_BLOCKERS
+# 暂缓子类同表——暂缓/延期/待定只阻通过、不算封驳；审查记录结论含
+# 暂缓类词不得支撑 review=pass/conditional 宣称。）
+DEFER_BLOCKERS = ("暂缓", "暫緩", "暂不", "暫不", "暂定", "暫定", "延期",
+                  "延後", "延后", "推迟", "推遲", "搁置", "擱置", "缓议",
+                  "緩議", "待定", "待审", "待審", "待复审", "待復審",
+                  "待复核", "待復核", "deferred", "defer", "pending",
+                  "postponed", "on hold", "on-hold")
+
+
+def _defer_hit(text):
+    low = str(text or "").lower()
+    return next((w for w in DEFER_BLOCKERS if w in low), None)
 
 # 平局裁决（显式，不靠候选列表顺序）：分数真平局说明文本本身无区分
 # 信息，此时按本仓库中文文本的先验选 GBK。NUL 密集的真 UTF-16/32
@@ -284,6 +298,16 @@ def check_receipt(path: Path, root: Path, now: datetime):
             if re.search(r"审查通过是假的|通过无望|无法通过|未获批准|不予放行|通过不成立", text):
                 # 最终结论句为通过且否定只是历史误报更正时不误拦
                 pass
+            # 暂缓类：结论行含暂缓词、或「暂缓通过/延期通过/deferred」
+            # 等暂缓通过表述，只阻通过不算封驳——不得支撑通过宣称；
+            # 但其后有更新的无条件「结论：通过」行时以末结论为准不误拦。
+            _concl_lines = [ln for ln in text.splitlines()
+                            if re.search(r"结论[:：]", ln)]
+            if _concl_lines and _defer_hit(_concl_lines[-1]):
+                return False
+            if not _concl_lines and _defer_hit(text) and re.search(
+                    r"暂缓|延期|待定|deferred|pending", text, re.I):
+                return False
             finals = re.findall(r"(?:复审)?结论[:：]\s*\**\s*(有条件通过|通过|封驳|驳回|打回|不通过|未通过|拒绝|否决)", text)
             conditional = bool(re.search(r"有条件通过|通过\s*[（(]有条件", text))
             if finals:
@@ -518,6 +542,14 @@ def selftest() -> int:
             ("门下审查人结论：通过。", "utf-16", "pass", True, "探针UTF16-BOM审查放行"),
             ("门下审查人结论：通过。", "utf-16-le", "pass", True, "探针UTF16LE无BOM审查放行"),
             ("门下审查人结论：通过。", "utf-16-be", "pass", True, "探针UTF16BE无BOM审查放行"),
+            # 暂缓类变体（条件4）：只阻通过不算封驳，填 pass/conditional 均拦；
+            # 暂缓后末结论无条件通过不误拦。
+            ("门下审查人结论：暂缓通过。", "utf-8", "pass", False, "暂缓通过填pass拦"),
+            ("门下审查人结论：延期通过。", "utf-8", "conditional", False, "延期通过填conditional拦"),
+            ("门下审查人结论：待定。", "utf-8", "pass", False, "待定填pass拦"),
+            ("门下审查人结论：deferred。", "utf-8", "pass", False, "deferred填pass拦"),
+            ("门下审查人：审查暂缓，待复审。", "utf-8", "pass", False, "暂缓待复审填pass拦"),
+            ("门下审查人：上轮暂缓。\n复审结论：通过。", "utf-8", "pass", True, "暂缓后复审通过不误拦"),
         ]:
             (root/"门下审查探针.md").write_bytes(txt.encode(enc))
             cases.append((name, (probe_receipt(["门下审查探针.md"], review) == []) == exp))

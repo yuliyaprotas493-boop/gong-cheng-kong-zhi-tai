@@ -22,6 +22,15 @@ backend/data/health-live.json 再发布同源; 源缺失/坏形状明标 missing
 health-live 一次调用同时发布到 public 与已存在的 dist (同源双发, 防 dist
 停在构建时快照过期); 健康步失败进心跳明标不连坐快照; refresh 收尾
 publish-web 全量发布到 public (dist 的持续推进归 snapshot_loop)。
+advisory-live 供给链 (DeepSeek编码5): snapshot_loop 2f 步节流
+(90s) 子进程跑 scripts/advisory_live.py 只读组装 backend/data/
+advisory-live.json (advisory-live/v1, 源读不到 degraded 明标照发)
+并经本脚本唯一写者同源双发 public 与已存在的 dist (亦在
+DEFAULT_FILES 随全量发布); advisory 永不改既有判定。
+tasks-live 供给链 (加速前端12-A): snapshot_loop 2e 步每轮生产
+(collector/tasks_live.py 只读投影承诺账本产 backend/data/tasks-live.json)
+并经本脚本唯一写者同源双发 public 与已存在的 dist (亦在 DEFAULT_FILES
+随全量发布); live_producers_loop 只镜像读数、不生产 tasks (防双写者)。
 
 红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假;
 public/ 下的拷贝全部被 .gitignore 挡住——真实运行数据严禁进公开仓。
@@ -41,7 +50,14 @@ REPO = HERE.parent.parent
 DEFAULT_FILES = ["console-snapshot.json", "bot-quota-live.json", "dashboard-live.json", "sansheng-live.json",
                  "realtime-search-live.json", "score-ledger.json",
                  # 前端 GoalAutorunBanner 同源读 health-live (第二阶段 A)
-                 "health-live.json"]
+                 "health-live.json",
+                 # 技能库登记读数 (加速学习7-B, collector/skill_registry.py 产)
+                 "skill-registry-live.json",
+                 # 任务真源 (加速前端12-A, collector/tasks_live.py 只读投影承诺账本)
+                 "tasks-live.json",
+                 # advisory 附加核对 (DeepSeek编码5, scripts/advisory_live.py
+                 # 只读组装, snapshot_loop 2f 步节流生产+双发)
+                 "advisory-live.json"]
 
 
 def _atomic_bytes(dst, data):

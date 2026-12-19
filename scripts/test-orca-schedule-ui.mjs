@@ -6,7 +6,7 @@ const source=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"
 
 test("新目标页周期任务展示授权边界、状态及停止按钮",()=>{
   assert.match(source,/Orca 周期任务/)
-  for(const text of ["每个时槽只创建待审规划提案，不自动登记/派工","worker 不在线时不会执行","错过的时槽不补跑","当前已认领规划或既有提案","下次槽位：","错过槽位：","停止周期任务"]){assert.ok(source.includes(text),`missing ${text}`)}
+  for(const text of ["每个时槽只创建待审规划提案，需人工审阅，不自动登记/派工","worker 不在线时不会执行","错过的时槽不补跑","当前已认领规划和既有提案不会撤回","下次槽位：","错过槽位：","停止周期任务"]){assert.ok(source.includes(text),`missing ${text}`)}
   assert.match(source,/scheduleList\?\.enabled===false/)
   assert.match(source,/type="datetime-local"/)
   assert.match(source,/min=\{60\} max=\{2592000\}/)
@@ -29,7 +29,8 @@ test("仓库规划范围可选、校验 OWNER/REPO 且明确不是仓库连接",
   assert.ok(source.includes("if(repository&&!/^[A-Za-z0-9][A-Za-z0-9-]*\\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository))"))
   for(const text of ["目标仓库规划范围：","repository||\"未指定\"","仅是候选规划范围，不会连接、克隆、读取或写入仓库","需人工审阅"]){assert.ok(source.includes(text),`missing ${text}`)}
   assert.match(source,/task\.repository\|\|"未指定"/)
-  assert.match(source,/仓库规划范围：\{task\.repository\|\|"未指定"\}/)
+  assert.match(source,/仓库：\{task\.repository\|\|"未指定"\}/)
+  assert.match(source,/目标仓库规划范围：\$\{repository\|\|"未指定"\}/)
   assert.match(source,/repository:\s*repository\|\|null/)
 })
 

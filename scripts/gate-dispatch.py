@@ -61,6 +61,51 @@
      席位文件目录 --seats-dir（默认仓库 bots/，环境变量
      CONSOLE_SEATS_DIR 可覆；本机档案传 ~/workspace/bots）。
 
+ 10. MiniMax+DeepSeek 大量真派（2026-12-19 绽定，刑部审 3 条件返工、
+     复核 1 条件返工2、再复核 1 条件返工3、机制2 正向谓词白名单）——
+     任务书必须有标题锚定「## MiniMax+DeepSeek 大量真派」节（允许其后
+     括号注记，不允许前缀词/缺通道名/附录说明冒充；只许一节，围栏内
+     标题不算），节内逐行声明 MiniMax路N / DeepSeek路N，两通道各至少
+     2 路（编码/审查都可计、须真产物，产物真实性归独审，本闸门只核
+     声明结构）。计数前剥围栏块与 HTML 注释（围栏记标记种类与长度，
+     闭合须同种、长度 ≥ 开围栏且闭合行除标记外仅空白：``` 内 ~~~
+     或反之不闭合、```` 内 ``` 不闭合、``` 内 ```python 带 info
+     string 不闭合，均按围栏内内容剥），表格/围栏/
+     注释内写法不计数；任务描述与产出值过占位判定（模板占位 <…>/
+     待定/TODO 原样不计数）、空任务不计数、产出须具路径形态（至少含
+     / 或文件扩展名且非纯扩展名，产出 x 不计数）；路号去重且同通道
+     同产出只算 1 路，产出入去重集合前先路径规范化（去 ./ 前缀、合并
+     连续 /、normpath 消内部 ./ 与可消 ..，out/m1.md 与 ./out/m1.md、
+     out//m1.md 同一文件别名不凑路；../out/m1.md 与 out/m1.md 真不同
+     不误伤）。缺节、或某通道路数 <2 且无明标降级行判违规拦截；降级
+     行须以「降级:」锚定起头、通道名为其后第一个通道词（一行只降一
+     通道）、理由命中正向降级谓词白名单（机制2，刑部终复核残余
+     改进：不再靠否定词表。理由按标点分段，每段须被白名单词元
+     完全覆盖且含真谓词才成立——谓词：真测不可用/真测失败/通道
+     不可用/真测报错/报错/连接超时/请求超时/不可用、429 事件
+     （是/返回(了)/出现(了)/发生(了)/触发(了)/收到/遇到(了)+429，
+     可带事件/硬停/限流中/限流/错误/报错）、(周/月/日)额度(已)
+     耗尽/用尽/用完、无/没有/没(可用)额度、(周/月/日)额度(为/是)
+     0(%)/(周/月/日)额度(还)剩/剩余0(%)/额度不足/不够用/不够/
+     没了/没有了；非计数连接词：并非额度问题/不是额度问题/并非
+     额度/不是没额度/不是没有额度/不是无额度/没有出现429/没有
+     429/未出现429/没出现429/未发生429/无429/未重置/待重置/未
+     恢复/硬停/但/了。返工堵拼接：429 否定连接词紧跟裸报错（没有
+     429报错等）该段不成立、没有429但报错不误伤；机制3：毒化前缀
+     后紧跟但时但后子段独立判定（没有429报错但真测不可用放行、
+     但额度充足/但没有429报错拦截，真测不可用但额度充足口径不变，
+     不按但全拆段）；数字间 . / 与中英文逗号不分段（429.5/0.429/
+     1/429/额度还剩0.5%/额度还剩0，5%/429，5 不冒充，不是没额度，
+     是429/429，额度耗尽不误伤）。段内有未覆盖残余
+     字即不成立：额度依然充足/毫无问题/完全够用/还剩很多、429
+     并不存在/根本没发生/从来没有发生过、不见429踪影、并非真测
+     不可用、额度未耗尽等冒充降级一律拦截，不逐词扩否定表；无
+     额度/没有额度了/并非额度问题真测不可用/真测不可用无429/
+     不是没额度是429/额度为0未重置等真降级不误伤；额度非常紧张
+     非耗尽、不成立，须写真谓词）、证据值具路径形态
+     （证据: .md、证据: / 不放行），合规明标降级 warn 放行。订阅不
+     闲置：只核额度不派活过不了闸。
+
 违规自动记账（2026-12-18）：任一拦截发生时，默认往回执目录
 （$CONSOLE_DATA_DIR/receipts，默认 backend/data/receipts）落一份
 gate_violation 回执 JSON，由 backend/collector/score_ledger.py 自动记分
@@ -75,6 +120,7 @@ gate_violation 回执 JSON，由 backend/collector/score_ledger.py 自动记分
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -141,11 +187,23 @@ def parse_injection_blocks(text):
         r"date=(\S+) -->\n(.*?)<!-- seat-instruction:end seat=\1 -->", re.S)
     for m in pat.finditer(text):
         body = m.group(4)
-        meta = dict(re.findall(r"^- (seat|来源|sha256|注入日期|记忆状态|截断)"
-                               r"\s*[:：]\s*(.+)$", body, re.M))
         fence = re.search(r"```markdown\n(.*?)\n```", body, re.S)
+        # 机器字段只认围栏前块头：载荷（INSTRUCTION/BOT/MEMORY 原文）
+        # 里同形「- 来源：…」等行是席位记忆内容（如学习条目来源行），
+        # 全文扫会让载荷行覆盖块头真值误拦好任务书（稳定收口7根因）。
+        # 块头内同字段重复出现同样拦截（手改冒充），不取后值放行。
+        header = body[:fence.start()] if fence else body
+        meta, dup_fields = {}, []
+        for field, value in re.findall(
+                r"^- (seat|来源|sha256|注入日期|记忆状态|截断)"
+                r"\s*[:：]\s*(.+)$", header, re.M):
+            if field in meta:
+                dup_fields.append(field)
+            else:
+                meta[field] = value
         blocks.append({"seat": m.group(1), "sha256": m.group(2),
                        "date": m.group(3), "meta": meta, "pos": m.start(),
+                       "dup_fields": dup_fields,
                        "payload": (fence.group(1) + "\n") if fence else ""})
     return blocks
 
@@ -244,6 +302,12 @@ def check_injection(text, roster, seats_dir, errors, warns, today=None):
             bad_blocks.add(b["seat"])
         by_slug[b["seat"]] = b
         meta = b["meta"]
+        if b.get("dup_fields"):
+            errors.append(
+                f"席位 {b['seat']} 注入块头机器字段重复："
+                f"{'、'.join(b['dup_fields'])}（勿手改注入节，"
+                "重跑 seat-instruction.py）")
+            bad_blocks.add(b["seat"])
         for field in ("seat", "来源", "sha256", "注入日期", "记忆状态", "截断"):
             if field not in meta:
                 errors.append(f"席位 {b['seat']} 注入块缺机器字段：{field}"
@@ -674,6 +738,290 @@ def record_violation(path, level, roster, errors, record_dir):
     return out
 
 
+_MD_TITLE_RE = re.compile(
+    r"^MiniMax\+DeepSeek\s+大量真派(?:\s*[（(][^（）()]*[）)])?\s*$")
+_MD_PLACEHOLDER_WORDS = re.compile(
+    r"待定|待填|占位|编码或审查任务|落盘路径|todo|tbd|placeholder|example|sample",
+    re.I)
+
+
+def _md_is_placeholder(value):
+    """占位判定（复用 PLACEHOLDER 口径）：<…>、待定、TODO、模板字面。"""
+    return bool(PLACEHOLDER_RE.search(value)
+                or _MD_PLACEHOLDER_WORDS.search(value))
+
+
+def _md_path_like(value):
+    """路径形态底线：至少含 / 或文件扩展名，且非纯扩展名/纯符号。
+
+    产出 x、待定、TODO、证据: .md、证据: / 均不成立；out/a.md、
+    out/产物、产物.md 成立。文件存在性归独审（残余明标）。
+    """
+    v = value.strip().strip("`\"'，。；;、)）]】")
+    if not v or _md_is_placeholder(v) or "<" in v or ">" in v:
+        return False
+    if not re.search(r"[\w\u4e00-\u9fff]", v):
+        return False
+    base = v.rsplit("/", 1)[-1]
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    if not stem or not re.search(r"[\w\u4e00-\u9fff]", stem):
+        return False  # 纯扩展名（.md、out/.md）或空 basename（/、out/）
+    return "/" in v or bool(re.search(r"\.[A-Za-z0-9]{1,10}$", v))
+
+
+def _md_value_token(rest):
+    """产出/证据值取首个令牌（到空白或 | 或中文分句符为止）。"""
+    m = re.match(r"\s*([^\s|，。；;]+)", rest)
+    return m.group(1) if m else ""
+
+
+def _md_strip_fences_comments(body):
+    """剥围栏块与 HTML 注释后再计数（与 sections 围栏口径一致）。
+
+    围栏/注释内的路行与降级行不计数；未闭合围栏/注释其后全剥。
+    围栏记标记种类与长度（返工2 残洞1、返工3 残洞1）：开围栏记
+    (标记字符, 长度)，闭合须同种、长度 ≥ 开围栏、且闭合行除标记
+    外仅空白（Markdown 语义，闭合行不得带 info string）。异种标记
+    （``` 内 ~~~ 或反之）、短于开围栏（```` 内 ```、~~~~ 内 ~~~）、
+    带 info string（``` 内 ```python）均不闭合、按围栏内内容一并
+    剥除，防混围栏/短围栏/伪闭合把围栏内路行放出来计数；长于开
+    围栏的同种纯标记行（如 ``` 开 ```` 关、尾随空白）正常闭合。
+    """
+    out, fence = [], None  # fence = (标记字符, 开围栏长度)
+    for ln in body.splitlines():
+        s = ln.strip()
+        m = re.match(r"(`{3,}|~{3,})", s)
+        if fence is None:
+            if m:
+                fence = (m.group(1)[0], len(m.group(1)))
+                continue
+            out.append(ln)
+        elif (m and m.group(1)[0] == fence[0]
+              and len(m.group(1)) >= fence[1]
+              and not s[len(m.group(1)):].strip()):
+            fence = None
+        # 围栏内（含异种/短标记/带 info string 行）一律剥除
+    text = "\n".join(out)
+    text = re.sub(r"<!--[\s\S]*?-->", "", text)
+    text = re.sub(r"<!--[\s\S]*$", "", text)  # 未闭合注释
+    return text.splitlines()
+
+
+def _md_norm_path(value):
+    """产出路径规范化后入去重集合（返工2 残洞2）。
+
+    合并连续 /（含行首 //）后 posixpath.normpath：去 ./ 前缀、
+    消内部 ./ 与可消的 .. 段，out/m1.md 与 ./out/m1.md、out//m1.md、
+    out/sub/../m1.md 判同一文件；../out/m1.md 与 out/m1.md、/out/m1.md
+    与 out/m1.md 规范化后仍不同，真不同路径不误伤。
+    """
+    v = value.strip("`\"'，。；;、)）]】")
+    return posixpath.normpath(re.sub(r"/+", "/", v))
+
+
+def _md_count_routes(lines, channel):
+    """计一路数：任务非空非占位、产出具路径形态；路号与产出双去重。
+
+    同路号重复只算一路、同通道同产出（规范化后）只算一路——按
+    路号↔产出二分最大匹配计数（同号多产出/同产出多号都不凑数）。
+    """
+    edges = {}  # 路号 -> {产出路径}
+    for ln in lines:
+        m = re.match(rf"^\s*(?:[-*]\s*)?{channel}路(\d+)\s*[:：](.*)$", ln)
+        if not m:
+            continue
+        rest = m.group(2)
+        om = re.search(r"产出\s*[:：](.*)$", rest)
+        if not om:
+            continue
+        task = rest[:om.start()].strip(" |")
+        out = _md_value_token(om.group(1))
+        task_core = re.sub(r"[\s|，。；;、:：·\-—]", "", task)
+        if len(task_core) < 2 or _md_is_placeholder(task):
+            continue  # 空任务/模板占位任务不计数
+        if not _md_path_like(out):
+            continue  # 占位/假产出不计数
+        edges.setdefault(int(m.group(1)), set()).add(_md_norm_path(out))
+    owner = {}  # 产出 -> 路号
+
+    def assign(num, seen):
+        for out in edges[num]:
+            if out in seen:
+                continue
+            seen.add(out)
+            if out not in owner or assign(owner[out], seen):
+                owner[out] = num
+                return True
+        return False
+
+    return sum(1 for num in edges if assign(num, set()))
+
+
+# 正向降级谓词白名单（机制2，2026-12-19 刑部终复核残余改进）：
+# 不再靠否定词表/邻近否定判定。理由（通道名后、证据: 前）去空白后
+# 按标点分段，每段须被白名单词元完全覆盖、且至少含一个真谓词才
+# 成立；段内任一未覆盖残余字即该段不成立。于是额度依然/依旧/仍旧/
+# 照样充足、额度毫无问题/完全够用/还剩很多、429并不存在/根本没
+# 发生/压根不存在/一次都没发生/从来没有发生过、不见429踪影、并非
+# 真测不可用、429未发生、额度未耗尽等同义变体无须逐词入表即全
+# 拦截（残余字留渣）；真降级靠正向锚定结构放行（见 selftest）。
+# 不保留否定守卫：否定形态本身不在白名单内，覆盖不全自然拦截。
+# 机制2返工（刑部首审封驳两洞）：①段内保留上一词元身份——429 否定
+# 连接词（没有出现429/没有429/未出现429/没出现429/未发生429/无429）
+# 紧跟裸「报错」时否定覆盖报错（没有429报错=无报错），该段不成立；
+# 中间有「但」（没有429但报错）、报错单独成段、429报错/真测报错
+# （词元整体非裸报错）不受影响；「了」透明（没有429了报错同拦，
+# DeepSeek返工审查采纳，改写没有429但报错）。②数字间 . / 不分段：
+# 429.5/0.429/1/429/额度还剩0.5% 不再切出谓词段冒充，真测不可用/429
+# 等非数字间分段不受影响。
+# 机制3残余硬化（2026-12-19，统筹定范围）：①误拦修复——否定+裸报错
+# 毒化前缀后紧跟「但」（了透明）时，但后子段独立判定（须完全覆盖
+# 且含真谓词）：没有429报错但真测不可用/无429报错但额度耗尽放行；
+# 没有429报错但额度充足/但没有429报错仍拦截。不按「但」全拆段：
+# 真测不可用但额度充足现行拦截口径保持（selftest 守）。②逗号小数
+# 冒充——数字间中文/英文逗号不分段（与 ./ 同口径）：额度还剩0，5%/
+# 429，5/额度为0，5 留渣拦截；不是没额度，是429/429，额度耗尽等
+# 非数字间逗号分段不受影响。其余残余（插入实义连接词、标点隔开、
+# 额度充足+真测不可用矛盾分段）语义成立，明确不修（见证据件）。
+_MD_PREDICATE_RES = [re.compile(p) for p in (
+    r"真测不可用|真测失败|通道不可用|真测报错|连接超时|请求超时|报错|不可用",
+    r"(?:是|返回了?|出现了?|发生了?|触发了?|收到|遇到了?)?429"
+    r"(?:事件|硬停|限流中|限流|错误|报错)?",
+    r"(?:周|月|日)?额度(?:已)?(?:耗尽|用尽|用完)",
+    r"(?:无|没有|没)(?:可用)?额度",
+    r"(?:周|月|日)?额度(?:为|是)?0%?",
+    r"(?:周|月|日)?额度(?:还)?(?:剩|剩余)0%?",
+    r"额度(?:不足|不够用|不够|没了|没有了)",
+)]
+_MD_CONNECTIVE_RES = [re.compile(p) for p in (
+    r"并非额度问题|不是额度问题|并非额度|不是没额度|不是没有额度|不是无额度",
+    r"没有出现429|没有429|未出现429|没出现429|未发生429|无429",
+    r"未重置|待重置|未恢复|硬停|但|了",
+)]
+_MD_NEG429_CONNECTIVES = frozenset((
+    "没有出现429", "没有429", "未出现429", "没出现429", "未发生429", "无429"))
+# 分段符：. / 与中英文逗号位于两数字之间时不分段（429.5/0.429/1/429/
+# 额度还剩0，5%/429，5 不切出谓词段；四符同类成串判定，
+# [./，,]+(?![\d./，,]) 防 429，，5/429.，5 回溯切出裸 429 段）
+_MD_SEGMENT_SPLIT_RE = re.compile(
+    r"[。；;：:、|（）()【】\[\]「」]+|(?<!\d)[./，,]+|[./，,]+(?![\d./，,])")
+
+
+def _md_segment_ok(seg):
+    """单段白名单判定：词元完全覆盖且含真谓词才成立。
+
+    429 否定连接词紧跟裸「报错」（「了」透明）为毒化：毒化前缀后
+    紧跟「但」（报错后「了」透明）时但后子段独立递归判定（机制3
+    误拦修复，没有429报错但真测不可用放行）；无「但」或但后子段
+    不成立（但额度充足/但没有429报错）该段不成立。不按「但」全
+    拆段，真测不可用但额度充足仍不成立。
+    """
+    i, has_pred, prev = 0, False, None
+    while i < len(seg):
+        hit = None
+        for is_pred, res in ((True, _MD_PREDICATE_RES),
+                             (False, _MD_CONNECTIVE_RES)):
+            for rx in res:
+                m = rx.match(seg, i)
+                if m and (hit is None or m.end() > hit[0]):
+                    hit = (m.end(), is_pred, seg[i:m.end()])
+        if hit is None:
+            return False  # 未覆盖残余字，该段不成立
+        if hit[2] == "报错" and prev in _MD_NEG429_CONNECTIVES:
+            # 否定覆盖裸报错（没有429报错=无报错）：仅毒化前缀后紧跟
+            # 「但」时重置，但后独立谓词成立才放行，不连带误拦
+            m = re.match(r"了*但", seg[hit[0]:])
+            return bool(m) and _md_segment_ok(seg[hit[0] + m.end():])
+        has_pred = has_pred or hit[1]
+        if hit[2] != "了":
+            prev = hit[2]
+        i = hit[0]
+    return has_pred
+
+
+def _md_degrade_whitelist(reason):
+    """降级理由正向谓词白名单判定（机制2，机制3残余硬化）。
+
+    任一段被白名单词元（真谓词+非计数连接词）完全覆盖且含真谓词
+    即成立；连接词单独成段（如无429、未重置、并非额度问题）不
+    成立。段内保留上一词元身份：429 否定连接词紧跟裸「报错」
+    （中间无「但」，「了」透明）时该段不成立（没有429报错=无报错，
+    不冒充降级）；没有429但报错/报错单独成段/429报错/真测报错
+    不受影响。机制3：毒化前缀后紧跟「但」时但后子段独立判定
+    （没有429报错但真测不可用放行、但额度充足/但没有429报错
+    拦截，真测不可用但额度充足口径不变）；数字间 . / 与中英文
+    逗号不分段（429.5/额度还剩0.5%/额度还剩0，5%/429，5 留渣
+    拦截，不是没额度，是429/429，额度耗尽不误伤）。
+    证据路径不参与判定（调用方只传证据: 前的理由），证据文件名
+    含 429/额度耗尽字样不能冒充降级理由。
+    """
+    text = re.sub(r"\s+", "", reason)
+    return any(_md_segment_ok(seg)
+               for seg in _MD_SEGMENT_SPLIT_RE.split(text) if seg)
+
+
+def _md_degraded(lines, channel):
+    """明标降级判定：降级行锚定、正向谓词白名单、证据形态、一行一通道。"""
+    for ln in lines:
+        m = re.match(r"^\s*(?:[-*]\s*)?降级\s*[:：]\s*(MiniMax|DeepSeek)"
+                     r"(?![A-Za-z])(.*)$", ln)
+        if not m or m.group(1) != channel:
+            continue  # 通道名须为降级: 后第一个通道词，一行只降一通道
+        em = re.search(r"证据\s*[:：](.*)$", m.group(2))
+        if not em:
+            continue
+        if not _md_degrade_whitelist(m.group(2)[:em.start()]):
+            continue  # 理由无正向谓词白名单段（冒充/否定句）不认
+        if _md_path_like(_md_value_token(em.group(1))):
+            return True
+    return False
+
+
+def check_minimax_deepseek(secs, errors, warns):
+    """检查 10：MiniMax+DeepSeek 大量真派节（2026-12-19 绽定）。
+
+    标题锚定（附录/缺通道名不冒充）；计数前剥围栏与 HTML 注释
+    （围栏记种类与长度，闭合须同种长度 ≥ 开围栏且闭合行仅空白），
+    表格/围栏/注释内不计数；占位/空任务/假产出不计数，路号与同
+    通道产出（路径规范化后）双去重；降级行锚定、理由正向谓词
+    白名单判定（机制2：分段完全覆盖、429 否定连接词紧跟裸报错
+    该段不成立；机制3：毒化前缀后紧跟但时但后子段独立判定、
+    数字间 . / 与中英文逗号不分段）、证据具路径形态、一行一通道。
+    证据文件存在性与产物真实性归独审（残余明标）。
+    """
+    hit = [b for t, b in secs if _MD_TITLE_RE.match(t.strip())]
+    if not hit:
+        errors.append("缺 ## MiniMax+DeepSeek 大量真派 节：每批 MiniMax 与 "
+                      "DeepSeek 各至少 2 路真派（编码/审查都可计、须真产物），"
+                      "订阅不许闲置、只核额度不派活；标题须精确锚定"
+                      "（附录说明/缺通道名不算必填节），通道真测不可用须"
+                      "在节内明标降级附证据")
+        return
+    if len(hit) > 1:
+        errors.append(f"MiniMax+DeepSeek 大量真派节出现 {len(hit)} 节：只许一节，"
+                      "重复节拼路数不计数")
+        return
+    lines = _md_strip_fences_comments(hit[0])
+    for channel in ("MiniMax", "DeepSeek"):
+        n = _md_count_routes(lines, channel)
+        if n >= 2:
+            warns.append(f"{channel} 大量真派已声明 {n} 路（路号与产出双去重、"
+                         "任务与产出非占位）；model/usage/落盘/测试证据四样"
+                         "归回执与独审核。")
+            continue
+        if _md_degraded(lines, channel):
+            warns.append(f"{channel} 真派仅 {n} 路 <2，已明标降级"
+                         "（真测不可用+证据路径），warn 放行；降级证据真实性"
+                         "归独审，本闸门不判。")
+        else:
+            errors.append(f"{channel} 大量真派仅 {n} 路 <2 且无明标降级："
+                          f"节内逐行声明 {channel}路N（真任务 | 产出: 真路径，"
+                          "占位/空任务/假产出/同产出/围栏注释表格内不计数）"
+                          "补满 2 路，或逐通道写明标降级行（- 降级: "
+                          f"{channel} 真测不可用/429事件/额度耗尽/无额度/额度为0，证据: 真路径）；"
+                          "订阅不闲置，只核额度不派活拦截")
+
+
 def run_check(path: Path, max_age, today, agents=None, record_dir=None,
               seats_dir=None):
     errors, warns = [], []
@@ -789,6 +1137,9 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
         errors.append(f"登记路 id 重复：{'、'.join(reg_ids)}——每路一个固定 id，"
                       "重 id 会互相覆盖心跳与收工")
 
+    # 10. MiniMax+DeepSeek 大量真派（2026-12-19 绽定）
+    check_minimax_deepseek(secs, errors, warns)
+
     # 9. 常驻指令注入齐全（2026-12-19 礼部施工）
     check_injection(full_text, roster,
                     seats_dir or (BACKEND.parent / "bots"), errors, warns,
@@ -806,7 +1157,7 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
         conclusion = ("放行（外部名册未接通项除外）：四要素/额度已核/审查独立/"
                       "分路/常驻指令注入已核；外部Agent登记核验未接通，不算通过")
     else:
-        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/常驻指令注入达标，放行"
+        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/MiniMax+DeepSeek大量真派/常驻指令注入达标，放行"
     print("结论：", conclusion)
     if errors and record_dir:
         p = record_violation(path, level, roster, errors, record_dir)
@@ -842,6 +1193,12 @@ GOOD = """# 任务书 — 三闸门程序
 - 登记路1: python3 backend/collector/workers.py run --id gate-a --name 工部路1 --fn 工部 --task 三闸门施工 -- <执行命令>
 - 登记路2: python3 backend/collector/workers.py register --id gate-b --name 礼部路2 --fn 礼部 --task 三闸门施工 --watch-pid <执行进程pid>
 - 登记审查: python3 backend/collector/workers.py register --id gate-review --name 门下审查 --fn 门下 --task 三闸门独立审查
+
+## MiniMax+DeepSeek 大量真派
+- MiniMax路1: 编码闸门检查 | 产出: out/minimax-1.md
+- MiniMax路2: 审查闸门逻辑 | 产出: out/minimax-2.md
+- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md
+- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md
 
 ## 验收回执
 产物 scripts/gate-push-scan.py 等三件；证据为自测输出与真仓扫描记录。
@@ -960,7 +1317,337 @@ CASES = [
                         .replace("- 施工路2: 礼部@Gemini, 刑部@Kimi K3.1, 户部@GLM-5.3 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md",
                                  "- 施工路2: 礼部@Gemini, 刑部@Kimi K3.1 | 工作区: wt/路2 分支: feat/gate-b 产出: out/路2.md"),
      1, ["实例 < 6"]),
+    # ---- 2026-12-19 MiniMax+DeepSeek 大量真派（检查10）----
+    ("大量真派缺节拦截",
+     GOOD.replace("## MiniMax+DeepSeek 大量真派", "## 通道安排"), 1,
+     ["缺 ## MiniMax+DeepSeek 大量真派 节"]),
+    ("大量真派路数不足拦截",
+     GOOD.replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n", ""), 1,
+     ["DeepSeek 大量真派仅 1 路"]),
+    ("大量真派同路号重复不凑数拦截",
+     GOOD.replace("- MiniMax路2: 审查闸门逻辑", "- MiniMax路1: 审查闸门逻辑"), 1,
+     ["MiniMax 大量真派仅 1 路"]),
+    ("大量真派缺产出不计数拦截",
+     GOOD.replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例"), 1,
+     ["DeepSeek 大量真派仅 1 路"]),
+    ("大量真派明标降级warn放行",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 真测不可用（429），证据: out/deepseek-429.txt"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级无证据仍拦截",
+     GOOD.replace("- MiniMax路2: 审查闸门逻辑 | 产出: out/minimax-2.md",
+                  "- 降级: MiniMax 真测不可用"), 1,
+     ["MiniMax 大量真派仅 1 路"]),
+    # ---- 2026-12-19 刑部审 3 条件返工（探针 09-20/23/25 要点）----
+    ("大量真派抄模板占位不计数拦截(条件1/探针09)",
+     GOOD.replace("- MiniMax路1: 编码闸门检查 | 产出: out/minimax-1.md",
+                  "- MiniMax路1: <编码或审查任务> | 产出: <落盘路径>")
+         .replace("- MiniMax路2: 审查闸门逻辑 | 产出: out/minimax-2.md",
+                  "- MiniMax路2: <编码或审查任务> | 产出: <落盘路径>")
+         .replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md",
+                  "- DeepSeek路1: <编码或审查任务> | 产出: <落盘路径>")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: <编码或审查任务> | 产出: <落盘路径>"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派任务占位产出真不计数拦截(条件1)",
+     GOOD.replace("- MiniMax路2: 审查闸门逻辑", "- MiniMax路2: <编码或审查任务>"), 1,
+     ["MiniMax 大量真派仅 1 路"]),
+    ("大量真派同产出凑路拦截(条件1/探针10)",
+     GOOD.replace("产出: out/minimax-2.md", "产出: out/minimax-1.md")
+         .replace("产出: out/deepseek-2.md", "产出: out/deepseek-1.md"), 1,
+     ["MiniMax 大量真派仅 1 路", "DeepSeek 大量真派仅 1 路"]),
+    ("大量真派空任务不计数拦截(条件1/探针11)",
+     GOOD.replace("- MiniMax路1: 编码闸门检查 |", "- MiniMax路1: |")
+         .replace("- DeepSeek路1: 编码计数函数 |", "- DeepSeek路1:  |"), 1,
+     ["MiniMax 大量真派仅 1 路", "DeepSeek 大量真派仅 1 路"]),
+    ("大量真派产出单字不计数拦截(条件1/探针12)",
+     GOOD.replace("产出: out/minimax-2.md", "产出: x")
+         .replace("产出: out/deepseek-2.md", "产出: y"), 1,
+     ["MiniMax 大量真派仅 1 路", "DeepSeek 大量真派仅 1 路"]),
+    ("大量真派产出待定TODO不计数拦截(条件1/探针25)",
+     GOOD.replace("产出: out/minimax-2.md", "产出: 待定")
+         .replace("产出: out/deepseek-2.md", "产出: TODO"), 1,
+     ["MiniMax 大量真派仅 1 路", "DeepSeek 大量真派仅 1 路"]),
+    ("大量真派围栏路行不计数拦截(条件2/探针13)",
+     GOOD.replace("- MiniMax路1:", "```\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n```"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派注释路行不计数拦截(条件2/探针14)",
+     GOOD.replace("- MiniMax路1:", "<!--\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n-->"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派否定降级冒充拦截(条件2/探针15)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 不降级: DeepSeek 额度充足，证据: out/quota.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派锚定行内否定降级拦截(条件2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 不降级，额度充足，证据: out/quota.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派伪证据纯扩展名拦截(条件2/探针16)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 真测不可用（429），证据: .md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派伪证据纯斜杠拦截(条件2/探针17)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 真测不可用（429），证据: /"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派降级证据占位拦截(条件2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 真测不可用（429），证据: <落盘路径>"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派一行双降只降一通道拦截(条件2/探针18)",
+     GOOD.replace("- MiniMax路1: 编码闸门检查 | 产出: out/minimax-1.md\n"
+                  "- MiniMax路2: 审查闸门逻辑 | 产出: out/minimax-2.md\n"
+                  "- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: MiniMax DeepSeek 真测不可用（429），证据: out/both-429.txt"), 1,
+     ["DeepSeek 大量真派仅 0 路", "MiniMax 真派仅 0 路 <2，已明标降级"]),
+    ("大量真派围栏降级行不计数拦截(条件2/探针23)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "```\n- 降级: DeepSeek 真测不可用（429），证据: out/deepseek-429.txt\n```"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派注释降级行不计数拦截(条件2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "<!-- - 降级: DeepSeek 真测不可用（429），证据: out/deepseek-429.txt -->"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派标题缺DeepSeek拦截(条件3/探针19)",
+     GOOD.replace("## MiniMax+DeepSeek 大量真派", "## MiniMax 大量真派"), 1,
+     ["缺 ## MiniMax+DeepSeek 大量真派 节"]),
+    ("大量真派附录标题冒充拦截(条件3/探针20)",
+     GOOD.replace("## MiniMax+DeepSeek 大量真派",
+                  "## 附录 MiniMax 大量真派说明（非必填节）"), 1,
+     ["缺 ## MiniMax+DeepSeek 大量真派 节"]),
+    ("大量真派附录双通道标题冒充拦截(条件3)",
+     GOOD.replace("## MiniMax+DeepSeek 大量真派",
+                  "## 附录 MiniMax+DeepSeek 大量真派说明（非必填节）"), 1,
+     ["缺 ## MiniMax+DeepSeek 大量真派 节"]),
+    ("大量真派模板原标题括号注记放行(条件3)",
+     GOOD.replace("## MiniMax+DeepSeek 大量真派",
+                  "## MiniMax+DeepSeek 大量真派（必填，2026-12-19 绽定）"), 0,
+     ["放行", "MiniMax 大量真派已声明 2 路"]),
+    ("大量真派全角冒号放行(条件1)",
+     GOOD.replace("- MiniMax路1: 编码闸门检查 | 产出: out/minimax-1.md",
+                  "- MiniMax路1：编码闸门检查 | 产出：out/minimax-1.md")
+         .replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md",
+                  "- DeepSeek路1：编码计数函数 | 产出：out/deepseek-1.md"), 0,
+     ["放行"]),
+    ("大量真派表格写法不计数拦截(条件3)",
+     GOOD.replace("- MiniMax路1: 编码闸门检查 | 产出: out/minimax-1.md\n"
+                  "- MiniMax路2: 审查闸门逻辑 | 产出: out/minimax-2.md\n"
+                  "- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "| 通道 | 任务 | 产出 |\n| --- | --- | --- |\n"
+                  "| MiniMax路1 | 编码 | out/minimax-1.md |\n"
+                  "| MiniMax路2 | 审查 | out/minimax-2.md |\n"
+                  "| DeepSeek路1 | 编码 | out/deepseek-1.md |\n"
+                  "| DeepSeek路2 | 审查 | out/deepseek-2.md |"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    # ---- 2026-12-19 刑部复核 1 条件返工2（残洞1-3 六例+基准不误拦）----
+    ("大量真派混围栏反引号内波浪不闭合拦截(返工2/残洞1)",
+     GOOD.replace("- MiniMax路1:", "```\n~~~\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n```"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派混围栏波浪内反引号不闭合拦截(返工2/残洞1)",
+     GOOD.replace("- MiniMax路1:", "~~~\n```\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n~~~"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派同产出点斜杠别名凑路拦截(返工2/残洞2)",
+     GOOD.replace("产出: out/minimax-2.md", "产出: ./out/minimax-1.md"), 1,
+     ["MiniMax 大量真派仅 1 路"]),
+    ("大量真派同产出双斜杠别名凑路拦截(返工2/残洞2)",
+     GOOD.replace("产出: out/deepseek-2.md", "产出: out//deepseek-1.md"), 1,
+     ["DeepSeek 大量真派仅 1 路"]),
+    ("大量真派降级并非不可用未发生冒充拦截(返工2/残洞3)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 并非真测不可用，429未发生，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派降级无429未耗尽冒充拦截(返工2/残洞3)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 无429，额度未耗尽，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派同种围栏闭合后路行放行不误拦(返工2基准)",
+     GOOD.replace("- MiniMax路1:",
+                  "```\n- MiniMax路9: 示例写法 | 产出: out/example-9.md\n```\n"
+                  "- MiniMax路1:"), 0,
+     ["放行", "MiniMax 大量真派已声明 2 路"]),
+    ("大量真派产出上级目录真不同路径放行不误拦(返工2基准)",
+     GOOD.replace("产出: out/minimax-2.md", "产出: ../out/minimax-1.md"), 0,
+     ["放行", "MiniMax 大量真派已声明 2 路"]),
+    ("大量真派降级并非额度问题真不可用放行不误拦(返工2基准)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 并非额度问题，真测不可用（429），证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    # ---- 2026-12-19 刑部再复核 1 条件返工3（残洞1-2 七例+真降级不误伤）----
+    ("大量真派四反引号开三反引号不闭合拦截(返工3/残洞1)",
+     GOOD.replace("- MiniMax路1:", "````\n```\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n````"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派四波浪开三波浪不闭合拦截(返工3/残洞1)",
+     GOOD.replace("- MiniMax路1:", "~~~~\n~~~\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n~~~~"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派围栏内带info串不闭合拦截(返工3/残洞1)",
+     GOOD.replace("- MiniMax路1:", "```\n```python\n- MiniMax路1:")
+         .replace("- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md\n```"), 1,
+     ["MiniMax 大量真派仅 0 路", "DeepSeek 大量真派仅 0 路"]),
+    ("大量真派长于开围栏纯标记闭合后路行放行不误拦(返工3基准)",
+     GOOD.replace("- MiniMax路1:",
+                  "```\n- MiniMax路9: 示例写法 | 产出: out/example-9.md\n"
+                  "````   \n- MiniMax路1:"), 0,
+     ["放行", "MiniMax 大量真派已声明 2 路"]),
+    ("大量真派降级没有出现任何的429冒充拦截(返工3/残洞2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 没有出现任何的429，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派降级429从未发生冒充拦截(返工3/残洞2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 429从未发生，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派降级429不曾出现冒充拦截(返工3/残洞2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 429不曾出现，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    ("大量真派降级额度还很充足冒充拦截(返工3/残洞2)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 额度还很充足，证据: out/q.md"), 1,
+     ["DeepSeek 大量真派仅 0 路"]),
+    # 真降级 9 例不误伤：429 与并非额度问题真不可用已有上例覆盖，
+    # 以下 7 例补齐无额度/没有额度了/额度耗尽/真不可用无429/
+    # 不是没额度是429/额度为0未重置/全角冒号。
+    ("大量真派降级无额度放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 无额度，证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级没有额度了放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 没有额度了，证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级额度耗尽放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 额度耗尽，证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级真不可用无429放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 真测不可用（连接超时，无429），证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级不是没额度是429放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 不是没额度，是429，证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级额度为0未重置放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级: DeepSeek 额度为0未重置，证据: out/q.md"),
+     0, ["放行", "已明标降级"]),
+    ("大量真派降级全角冒号放行不误伤(返工3真降级)",
+     GOOD.replace("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                  "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md",
+                  "- 降级：DeepSeek 真测不可用（429），证据：out/q.md"),
+     0, ["放行", "已明标降级"]),
 ]
+
+
+# ---- 2026-12-19 机制2 正向谓词白名单（刑部终复核残余13例全拦截）----
+_MD_DS_ROUTES = ("- DeepSeek路1: 编码计数函数 | 产出: out/deepseek-1.md\n"
+                 "- DeepSeek路2: 审查用例 | 产出: out/deepseek-2.md")
+for _fake in ("额度依然充足", "额度依旧充足", "额度仍旧充足", "额度照样充足",
+              "额度毫无问题", "额度完全够用", "额度还剩很多",
+              "429并不存在", "429根本没发生", "429压根不存在",
+              "429一次都没发生", "429从来没有发生过", "不见429踪影",
+              "真测不可用是假的", "额度非常紧张", "HTTP 4290",
+              "无429了", "未重置了"):
+    CASES.append((f"大量真派降级白名单外冒充拦截(机制2/{_fake})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_fake}，证据: out/q.md"),
+                  1, ["DeepSeek 大量真派仅 0 路"]))
+CASES.append(("大量真派降级证据路径含429冒充拦截(机制2)",
+              GOOD.replace(_MD_DS_ROUTES,
+                           "- 降级: DeepSeek 额度充足，证据: out/429-额度耗尽.txt"),
+              1, ["DeepSeek 大量真派仅 0 路"]))
+for _real in ("429", "额度0%", "周额度0", "额度还剩0", "额度已耗尽未重置",
+              "429限流中", "没有出现429但真测不可用", "并非额度问题真测不可用",
+              "真测不可用无429"):
+    CASES.append((f"大量真派降级白名单真降级放行(机制2/{_real})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_real}，证据: out/q.md"),
+                  0, ["放行", "已明标降级"]))
+
+# ---- 2026-12-19 机制2返工（刑部首审封驳：词元拼接两洞）----
+# 洞1：429 否定连接词紧跟裸报错 7 形（+了透明 1 形，DeepSeek审查采纳）；
+# 洞2：数字间 . / 分段切出谓词 4 例（含额度还剩0.5%）。
+for _fake in ("没有429报错", "无429报错", "未出现429报错", "没出现429报错",
+              "未发生429报错", "没有出现429报错", "没有429报错了",
+              "没有429了报错",
+              "429.5", "0.429", "1/429", "额度还剩0.5%"):
+    CASES.append((f"大量真派降级拼接冒充拦截(机制2返工/{_fake})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_fake}，证据: out/q.md"),
+                  1, ["DeepSeek 大量真派仅 0 路"]))
+for _real in ("报错", "429报错", "没有429但报错", "真测不可用/429"):
+    CASES.append((f"大量真派降级拼接返工不误伤放行(机制2返工/{_real})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_real}，证据: out/q.md"),
+                  0, ["放行", "已明标降级"]))
+
+# ---- 2026-12-19 机制3残余硬化（统筹定范围）----
+# ①误拦修复：毒化前缀+但后独立谓词放行；但后无谓词/再毒化仍拦；
+# 不按但全拆段（真测不可用但额度充足守现行拦截）。
+for _real in ("没有429报错但真测不可用", "无429报错但额度耗尽",
+              "没有429报错了但真测不可用", "没有429报错但报错"):
+    CASES.append((f"大量真派降级毒化前缀但后谓词放行(机制3/{_real})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_real}，证据: out/q.md"),
+                  0, ["放行", "已明标降级"]))
+for _fake in ("没有429报错但额度充足", "没有429报错但没有429报错",
+              "真测不可用但额度充足",
+              "没有429报错但额度充足但真测不可用",
+              "额度充足没有429报错但真测不可用"):
+    CASES.append((f"大量真派降级但后无独立谓词拦截(机制3/{_fake})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_fake}，证据: out/q.md"),
+                  1, ["DeepSeek 大量真派仅 0 路"]))
+# ②逗号小数冒充：数字间中英文逗号不分段拦截；非数字间逗号不误伤。
+for _fake in ("额度还剩0，5%", "429，5", "额度为0，5",
+              "额度还剩0,5%", "429,5", "额度为0,5", "429，，5"):
+    CASES.append((f"大量真派降级逗号小数冒充拦截(机制3/{_fake})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_fake}，证据: out/q.md"),
+                  1, ["DeepSeek 大量真派仅 0 路"]))
+for _real in ("不是没额度，是429", "真测不可用（连接超时，无429）",
+              "429，额度耗尽"):
+    CASES.append((f"大量真派降级逗号分段不误伤放行(机制3/{_real})",
+                  GOOD.replace(_MD_DS_ROUTES,
+                               f"- 降级: DeepSeek {_real}，证据: out/q.md"),
+                  0, ["放行", "已明标降级"]))
 
 
 def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
@@ -1006,12 +1693,12 @@ def _selftest():
             f"# {slug} 专业记忆\n\n（随任务积累，只记本席专业事实与履历）\n",
             encoding="utf-8")
 
-    def render_block(slug, instruction=None):
+    def render_block(slug, instruction=None, memory=None):
         d = seats / slug
         payload, mem_state, trunc = build_payload(
             slug, instruction or (d / "INSTRUCTION.md").read_text(encoding="utf-8"),
             (d / "BOT.md").read_text(encoding="utf-8"),
-            (d / "MEMORY.md").read_text(encoding="utf-8"))
+            memory or (d / "MEMORY.md").read_text(encoding="utf-8"))
         sha = _fingerprint(payload)
         return (f"<!-- seat-instruction:begin seat={slug} sha256={sha} "
                 f"date={today.isoformat()} -->\n### 席位注入：{slug}\n"
@@ -1168,6 +1855,33 @@ def _selftest():
           (GOOD + inject_section).replace("- 记忆状态: 未回填（占位）",
                                           "- 记忆状态: 已回填", 1),
           1, ["记忆状态字段与载荷不一致"])
+    # 稳定收口7根因：MEMORY 学习条目含「- 来源：…」同形行，载荷行
+    # 不许覆盖块头机器字段误拦；块头内重复字段仍拦截不放宽。
+    mem_with_source = (
+        "# gongbu-1 专业记忆\n\n## 学习条目 2026-12-19\n"
+        "- 教训：宣称须有可核验证据\n"
+        "- 来源：虚报入册；作者席 learning-scan；审查席 xingbu（pass）；"
+        "证据 docs/虚报册.md\n- 注入日期: 2020-01-01\n")
+    # 席位文件过期复算同读真 MEMORY：自测席位目录同步写同一记忆，
+    # 否则按过期拦截（那是另一口径）；用后恢复占位记忆。
+    mem_path = seats / "gongbu-1" / "MEMORY.md"
+    mem_orig = mem_path.read_text(encoding="utf-8")
+    mem_path.write_text(mem_with_source, encoding="utf-8")
+    try:
+        source_section = "\n## " + INJECT_SECTION + "\n\n" + "\n".join(
+            render_block(s, memory=mem_with_source if s == "gongbu-1" else None)
+            for s in ("gongbu-1", "bingbu-1", "libu-li2", "xingbu",
+                      "hubu", "menxia"))
+        case9("载荷记忆来源行不覆盖块头放行(稳定收口7)",
+              GOOD + source_section, 0, ["放行", "常驻指令注入已核"])
+    finally:
+        mem_path.write_text(mem_orig, encoding="utf-8")
+    case9("块头机器字段重复拦截(稳定收口7)",
+          (GOOD + inject_section).replace(
+              "- 来源: bots/gongbu-1/INSTRUCTION.md",
+              "- 来源: evil/gongbu-1/INSTRUCTION.md\n"
+              "- 来源: bots/gongbu-1/INSTRUCTION.md", 1),
+          1, ["注入块头机器字段重复"])
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
 

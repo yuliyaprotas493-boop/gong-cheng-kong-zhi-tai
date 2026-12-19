@@ -22,6 +22,17 @@ collector.py 的 muse 源只认 backend/data/workers-live.json 里未结束且�
          启动时刻, 防 pid 复用误杀无辜 (2026-12-19 刑部条件3/4 返工)。
   查看   workers.py list
 登记表路径默认 backend/data/workers-live.json, 环境变量 WORKERS_LIVE 可覆盖。
+开路即入账 (稳定收口19): register/run 登记成功后自动经
+scripts/execution_loop.py ensure-worker 正规机制确保承诺账本有绑定该
+登记id的承诺 (幂等, 已有不重复建; 新建阻塞明标「开路自动入账, 待
+prepare 双过/独审, 勿重复派发」, 不造在跑/完成不绕闸门)。入账失败
+大声警告 (stderr+返回值 ledger 字段) 但登记本身不失败——人真在干
+必须先看得见, 欠账靠警告+reconcile 登记无账点名追, 不因账本故障
+把在干的人藏起来。开关 WORKERS_AUTO_LEDGER=0 关 (selftest/隔离);
+账本路径 WORKERS_LEDGER 或 CONSOLE_COMMITMENTS 可覆 (默认
+backend/data/commitments.json); 登记表为隔离路径且未显式指定账本
+时不写真账本 (明标跳过, 防自测污染); 补登已交付双条件
+(backfill- 前缀+标记) 跳过入账明标, 单条件照入防洗白。
 写入走文件锁 + 原子替换, 多路并发登记不互相覆盖。--selftest 用临时文件
 验证 register→heartbeat→finish 后 collector 口径的 running 变化, 不动真登记表;
 --selftest-guard 另测 run 包装与 watch-pid 守护的心跳前进/进程死停心跳。
@@ -31,6 +42,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT = HERE.parent / "data" / "workers-live.json"
+DEFAULT_LEDGER = HERE.parent / "data" / "commitments.json"
+EXECUTION_LOOP = HERE.parent.parent / "scripts" / "execution_loop.py"
 HEARTBEAT_TTL_SEC = 600  # 与 collector.muse_sessions 的 10 分钟口径一致
 
 
@@ -86,6 +99,74 @@ def _find(doc, wid):
     return None
 
 
+def _auto_ledger_enabled():
+    return os.environ.get("WORKERS_AUTO_LEDGER", "1").strip().lower() \
+        not in ("0", "false", "off", "no", "")
+
+
+def _ledger_path():
+    raw = os.environ.get("WORKERS_LEDGER") or \
+        os.environ.get("CONSOLE_COMMITMENTS")
+    return Path(raw).expanduser() if raw else DEFAULT_LEDGER, bool(raw)
+
+
+def ensure_ledger(path, wid, name, fn, task, seat=0):
+    """开路即入账: 登记成功后经 execution_loop ensure-worker 正规
+    机制确保账本有绑定承诺。永不抛错拖垮登记 (权衡: 人真在干先
+    看得见), 但失败/跳过一律明标返回 dict + stderr 大声警告,
+    不静默; reconcile 登记无账仍会点名追欠账。"""
+    if not _auto_ledger_enabled():
+        return {"ok": False, "skipped": True,
+                "reason": "WORKERS_AUTO_LEDGER=0 已关开路自动入账"
+                          "（selftest/隔离口径）"}
+    if str(wid).startswith("backfill-") and (
+            str(name or "").startswith("补登已交付")
+            or str(task or "").startswith("补登已交付")):
+        return {"ok": True, "skipped": True,
+                "reason": "补登已交付双条件登记跳过自动入账"
+                          "（活动证据补登，非新活开路）"}
+    ledger, explicit = _ledger_path()
+    if not explicit and Path(path).resolve() != DEFAULT.resolve():
+        msg = ("登记表为隔离路径且未显式指定账本"
+               "（WORKERS_LEDGER/CONSOLE_COMMITMENTS），"
+               "跳过开路自动入账不写真账本")
+        print(f"workers.py 警告: {msg}（登记 {wid}）", file=sys.stderr)
+        return {"ok": False, "skipped": True, "reason": msg}
+    if not EXECUTION_LOOP.is_file():
+        msg = f"开路自动入账失败: 找不到 {EXECUTION_LOOP}，登记 {wid} 无账"
+        print(f"workers.py 警告: {msg}，须人工补账", file=sys.stderr)
+        return {"ok": False, "skipped": False, "error": msg}
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(EXECUTION_LOOP),
+             "--ledger", str(ledger), "ensure-worker",
+             "--worker-id", str(wid), "--name", str(name or ""),
+             "--fn", str(fn or ""), "--task", str(task or ""),
+             "--seat", str(seat or 0)],
+            capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        msg = f"开路自动入账失败: {e}，登记 {wid} 无账"
+        print(f"workers.py 警告: {msg}，须人工补账", file=sys.stderr)
+        return {"ok": False, "skipped": False, "error": msg}
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip()[-500:]
+        msg = (f"开路自动入账失败 (execution_loop exit "
+               f"{proc.returncode}): {tail}，登记 {wid} 无账")
+        print(f"workers.py 警告: {msg}，须人工补账", file=sys.stderr)
+        return {"ok": False, "skipped": False, "error": msg}
+    try:
+        out = json.loads(proc.stdout)
+    except Exception as e:
+        msg = f"开路自动入账回执不可解析 ({e})，登记 {wid} 账本状态未知"
+        print(f"workers.py 警告: {msg}，须人工核账", file=sys.stderr)
+        return {"ok": False, "skipped": False, "error": msg}
+    out = {"ok": True, "skipped": False, **out}
+    if out.get("warning"):
+        print(f"workers.py 警告: {out['warning']}", file=sys.stderr)
+    return out
+
+
+
 def register(path, wid, name, fn, task, model="Muse", seat=0, cwd="",
              heartbeat_mode="manual", watch_pid=None):
     def apply(doc):
@@ -109,7 +190,11 @@ def register(path, wid, name, fn, task, model="Muse", seat=0, cwd="",
                   "heartbeatStoppedReason"):
             w.pop(k, None)
         return dict(w)
-    return _mutate(path, apply)
+    w = _mutate(path, apply)
+    # 开路即入账在登记落盘后跑; ledger 只进返回值不进登记表
+    # (登记表形状/collector 口径不变), 失败警告不拖垮登记。
+    w["ledger"] = ensure_ledger(path, wid, name, fn, task, seat)
+    return w
 
 
 def heartbeat(path, wid, token=None):
@@ -262,6 +347,7 @@ def register_watch(path, wid, name, fn, task, watch_pid, model="Muse",
             pass
     w = register(path, wid, name, fn, task, model, seat, cwd,
                  heartbeat_mode="watch-pid", watch_pid=watch_pid)
+    ledger_info = w.get("ledger")
     token = w.get("genToken")
     watch_start = proc_starttime(watch_pid)
     interval = max(1.0, float(interval))
@@ -279,6 +365,7 @@ def register_watch(path, wid, name, fn, task, watch_pid, model="Muse",
     for _ in range(40):
         cur = _entry(path, wid)
         if cur and cur.get("guardianPid"):
+            cur["ledger"] = ledger_info
             return cur
         time.sleep(0.05)
     w["guardianPid"] = pid
@@ -299,6 +386,9 @@ def run_wrapped(path, wid, name, fn, task, cmd, model="Muse", seat=0,
         raise SystemExit("--max-hours 必须为正数 (默认 12)")
     w = register(path, wid, name, fn, task, model, seat, cwd,
                  heartbeat_mode="run")
+    # run 返回值是子进程退出码, 入账结果走 stderr 明标不污染 stdout。
+    print(f"workers.py run: 开路自动入账 {json.dumps(w.get('ledger'), ensure_ascii=False)}",
+          file=sys.stderr)
     token = w.get("genToken")
     try:
         proc = subprocess.Popen(cmd, cwd=cwd or None)
@@ -381,7 +471,10 @@ def status_of(w, now=None):
 
 
 def selftest():
-    """隔离自测: 临时登记表 + 空工作区, 核 collector 口径 running 变化。"""
+    """隔离自测: 临时登记表 + 空工作区, 核 collector 口径 running 变化。
+    本段关开路自动入账 (隔离口径), 入账机制另由 selftest_ledger
+    用临时账本真测。"""
+    os.environ["WORKERS_AUTO_LEDGER"] = "0"
     with tempfile.TemporaryDirectory() as td:
         reg = Path(td) / "workers-live.json"
         os.environ["WORKERS_LIVE"] = str(reg)
@@ -416,12 +509,133 @@ def selftest():
         baks = list(Path(td).glob("workers-live.json.corrupt-*"))
         assert len(baks) == 1 and "坏掉" in baks[0].read_text(encoding="utf-8"), baks
     print("workers.py selftest OK: register→running, 心跳过期→不算, heartbeat→恢复, finish→不算")
+    return selftest_ledger()
+
+
+def selftest_ledger():
+    """开路即入账隔离自测 (临时登记表+临时账本, 不动真账本):
+    新登记自动入账/重复不重复/已有承诺不重复/刑部换门下/
+    关开关不入账/入账失败大声警告登记不失败/补登双条件跳过/
+    隔离登记表未指定账本不写真账本。"""
+    import contextlib, io
+    saved = {k: os.environ.get(k) for k in
+             ("WORKERS_AUTO_LEDGER", "WORKERS_LEDGER",
+              "CONSOLE_COMMITMENTS")}
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            reg = Path(td) / "workers-live.json"
+            ledger = Path(td) / "commitments.json"
+            os.environ["WORKERS_AUTO_LEDGER"] = "1"
+            os.environ["WORKERS_LEDGER"] = str(ledger)
+            os.environ.pop("CONSOLE_COMMITMENTS", None)
+
+            def items():
+                if not ledger.exists():
+                    return []
+                return json.loads(ledger.read_text(
+                    encoding="utf-8"))["commitments"]
+
+            w = register(reg, "auto-a", "自动甲路", "工部", "自动入账自测")
+            assert w["ledger"]["created"] and \
+                w["ledger"]["commitment_id"] == "AUTO-auto-a", w
+            it = items()
+            assert len(it) == 1 and it[0]["状态"] == "阻塞" \
+                and it[0]["登记id"] == "auto-a" \
+                and it[0]["开路自动入账"] is True \
+                and "勿重复派发" in it[0]["阻塞原因"] \
+                and "非新增授权" in it[0]["授权来源"] \
+                and it[0]["审查席"] == "刑部", it
+            assert "ledger" not in _entry(reg, "auto-a"), \
+                "ledger 字段不许进登记表污染形状"
+            w = register(reg, "auto-a", "自动甲路", "工部", "自动入账自测")
+            assert not w["ledger"]["created"] and len(items()) == 1 \
+                and "warning" not in w["ledger"], w
+            # 稳定收口20 条件1: 同 id 换 fn/task 重登记不静默绑旧承诺,
+            # warning 进返回值且走 stderr 大声警告, 不新建。
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                w = register(reg, "auto-a", "换活路", "刑部", "换了新活")
+            assert not w["ledger"]["created"] and len(items()) == 1 \
+                and "旧快照「工部」vs 本次「刑部」" \
+                in w["ledger"].get("warning", "") \
+                and "换登记id" in w["ledger"]["warning"], w
+            assert "警告" in buf.getvalue() \
+                and "旧快照" in buf.getvalue(), buf.getvalue()
+            # 已有承诺绑定该登记id: 先关开关登记, 再经 execution_loop
+            # 正规 add 入账绑定, 开开关重登记不重复建。
+            os.environ["WORKERS_AUTO_LEDGER"] = "0"
+            w = register(reg, "auto-b", "已有乙路", "工部", "已有承诺自测")
+            assert w["ledger"]["skipped"] and len(items()) == 1, w
+            proc = subprocess.run(
+                [sys.executable, str(EXECUTION_LOOP),
+                 "--ledger", str(ledger), "add", "--id", "MANUAL-B",
+                 "--goal", "已有承诺", "--auth", "自测授权",
+                 "--root", "根 v1", "--scope", "只动自测",
+                 "--budget", "订阅内", "--acceptance", "自测过",
+                 "--owner", "工部一席", "--reviewer", "刑部",
+                 "--status", "阻塞", "--next", "勿重复派发",
+                 "--patrol", "2099-01-01T00:00:00+08:00",
+                 "--worker-id", "auto-b"],
+                capture_output=True, text=True, timeout=20)
+            assert proc.returncode == 0, proc.stderr
+            os.environ["WORKERS_AUTO_LEDGER"] = "1"
+            w = register(reg, "auto-b", "已有乙路", "工部", "已有承诺自测")
+            assert not w["ledger"]["created"] and \
+                w["ledger"]["commitment_id"] == "MANUAL-B" \
+                and len(items()) == 2, w
+            w = register(reg, "auto-c", "审查丙路", "刑部", "审查入账自测")
+            assert w["ledger"]["created"] and \
+                w["ledger"]["reviewer"] == "门下", w
+            # 关开关不入账
+            os.environ["WORKERS_AUTO_LEDGER"] = "0"
+            w = register(reg, "auto-d", "关开关路", "工部", "关开关自测")
+            assert w["ledger"]["skipped"] and \
+                all(i["登记id"] != "auto-d" for i in items()), w
+            os.environ["WORKERS_AUTO_LEDGER"] = "1"
+            # 入账失败: 账本路径是目录, 登记不失败但大声警告+字段明标
+            os.environ["WORKERS_LEDGER"] = td
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                w = register(reg, "auto-e", "失败戊路", "工部", "失败自测")
+            assert _entry(reg, "auto-e") is not None, "入账失败藏了在干的人"
+            assert w["ledger"]["ok"] is False and w["ledger"]["error"], w
+            assert "警告" in buf.getvalue() and "无账" in buf.getvalue(), \
+                buf.getvalue()
+            os.environ["WORKERS_LEDGER"] = str(ledger)
+            # 补登已交付双条件跳过; 单前缀照入账防洗白
+            w = register(reg, "backfill-x", "补登已交付·自测", "工部",
+                         "补登已交付自测")
+            assert w["ledger"]["skipped"] and \
+                all(i["登记id"] != "backfill-x" for i in items()), w
+            w = register(reg, "backfill-y", "普通路", "工部", "单前缀自测")
+            assert w["ledger"]["created"], w
+            # 隔离登记表未显式指定账本: 不写真账本, 明标跳过
+            os.environ.pop("WORKERS_LEDGER", None)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                w = register(reg, "auto-f", "隔离路", "工部", "隔离自测")
+            assert w["ledger"]["skipped"] and \
+                "隔离" in w["ledger"]["reason"], w
+            assert "警告" in buf.getvalue(), buf.getvalue()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("workers.py selftest-ledger OK: 新登记自动入账阻塞明标, "
+          "重复/已有承诺不重复, 同id换活warning走stderr不新建, "
+          "刑部审查换门下, 关开关不入账, "
+          "入账失败警告登记不失败, 补登双条件跳过单条件照入, "
+          "隔离未指定账本不写真账本")
     return 0
 
 
 def selftest_guard():
     """隔离自测自动心跳 (临时登记表): run 包装心跳前进+退出自动 finish;
-    watch-pid 守护心跳前进, 被看进程被杀后自动 finish 且心跳停住不前进。"""
+    watch-pid 守护心跳前进, 被看进程被杀后自动 finish 且心跳停住不前进。
+    隔离口径关开路自动入账, 不写真账本。"""
+    os.environ["WORKERS_AUTO_LEDGER"] = "0"
     with tempfile.TemporaryDirectory() as td:
         reg = Path(td) / "workers-live.json"
         # run 包装: 子进程睡 3.2 秒, 间隔 1 秒心跳应至少前进一次, 退出自动收工。
@@ -571,6 +785,8 @@ def selftest_guard():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--selftest", action="store_true", help="临时文件自测, 不动真登记表")
+    ap.add_argument("--selftest-ledger", action="store_true",
+                    help="开路即入账自测 (临时账本, 不动真账本)")
     ap.add_argument("--selftest-guard", action="store_true",
                     help="自动心跳自测 (run 包装+watch-pid 守护, 约 10 秒)")
     sub = ap.add_subparsers(dest="cmd")
@@ -600,6 +816,8 @@ def main():
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    if a.selftest_ledger:
+        return selftest_ledger()
     if a.selftest_guard:
         return selftest_guard()
     path = registry_path()

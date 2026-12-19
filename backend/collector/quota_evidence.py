@@ -7,6 +7,7 @@ import datetime
 import json
 import math
 import os
+import subprocess
 from pathlib import Path
 
 LOW_PCT = 10
@@ -39,7 +40,7 @@ def max_age():
     return DEFAULT_MAX_AGE
 
 
-def freshness(quota, now=None):
+def _freshness_python(quota, now=None):
     if not isinstance(quota, dict):
         return "quota_missing_or_invalid"
     if quota.get("refreshFailed"):
@@ -86,7 +87,7 @@ def provider_row(quota, provider):
     return matches[0] if len(matches) == 1 else None
 
 
-def route_evidence(quota, provider, model, now=None):
+def _route_evidence_python(quota, provider, model, now=None):
     """Conservative quota status for one explicit provider/model association.
 
     Percentages retain their actual window; unknown or ambiguous lanes cannot
@@ -96,7 +97,7 @@ def route_evidence(quota, provider, model, now=None):
               "limitingRemainPct": None, "windows": []}
     if not provider:
         return result
-    if freshness(quota, now):
+    if _freshness_python(quota, now):
         return {**result, "status": "stale"}
     row = provider_row(quota, provider)
     if not row:
@@ -108,8 +109,29 @@ def route_evidence(quota, provider, model, now=None):
     if not isinstance(lanes, list):
         lanes = []
     if provider == "minimax":
-        lanes = [l for l in lanes if isinstance(l, dict) and l.get("model") == model]
-        if len(lanes) != 1:
+        exact = [l for l in lanes if isinstance(l, dict) and l.get("model") == model]
+        if len(exact) == 1:
+            lanes = exact
+        elif (isinstance(model, str) and model.startswith("minimax/")
+              and len([l for l in lanes if isinstance(l, dict)
+                       and l.get("model") == "general"]) == 1):
+            # Coding-plan remains report one aggregate "general" lane, not
+            # per-model lanes. Mapping it onto an ACP model name is only
+            # reached via a trusted quotaProvider association declared by
+            # the operator (same-pool assertion); without that declaration
+            # this code is never called for the route.
+            lanes = [l for l in lanes if isinstance(l, dict)
+                     and l.get("model") == "general"]
+        else:
+            return {**result, "status": "quota_unknown"}
+    if provider == "antigravity":
+        # agy usage lanes are model-group lanes. Only gemini-* models map
+        # to the Gemini group; claude-*/gpt-* are not authorized on agy.
+        if not (isinstance(model, str) and model.startswith("gemini-")):
+            return {**result, "status": "quota_unknown"}
+        lanes = [l for l in lanes if isinstance(l, dict)
+                 and "Gemini" in str(l.get("model") or "")]
+        if not lanes:
             return {**result, "status": "quota_unknown"}
     current = now or datetime.datetime.now(datetime.timezone.utc)
     current = current.astimezone(datetime.timezone.utc)
@@ -121,7 +143,8 @@ def route_evidence(quota, provider, model, now=None):
         w = lane.get("window")
         values = []
         reset_field = ("next_reset_time" if provider == "glm" else
-                       "resets_at" if provider in ("opencode-go", "kimi") else None)
+                       "resets_at" if provider in ("opencode-go", "kimi", "antigravity")
+                       else None)
         reset_at = None
         if reset_field and lane.get(reset_field) is not None:
             reset_at = reset_instant(lane[reset_field])
@@ -140,6 +163,10 @@ def route_evidence(quota, provider, model, now=None):
         elif provider == "kimi" and w in ("limit_5h", "limit_7d", "limit_month_total"):
             used = number(lane.get("used_ratio"), 0, 1)
             values = [("weekly" if w == "limit_7d" else w, None if used is None else 100 * (1 - used))]
+        elif provider == "antigravity" and isinstance(w, str) and (
+                "Weekly" in w or "Five Hour" in w):
+            values = [("weekly" if "Weekly" in w else "5h",
+                       number(lane.get("remain_pct")))]
         elif provider in ("qoder", "qoder-cn") and w == "credits":
             total = number(lane.get("total"), 0, float("inf"))
             rem = number(lane.get("remaining"), 0, total) if total and math.isfinite(total) else None
@@ -177,3 +204,171 @@ def route_evidence(quota, provider, model, now=None):
     else:
         result["status"] = "quota_ok"
     return result
+
+
+# ---- Rust 单判定薄壳 (加速Rust续) ----
+# route_evidence/freshness 判定唯一来源 console-core
+# quota-evidence-check; 本模块只提取事实 (ISO 时间解析、env max_age、
+# now epoch、reset/expires 时间事实、数值 int/float 标签)。
+# age_seconds/max_age/reset_instant/read_json 为事实提取留 Python。
+# 二进制缺失/超时/畸形 fail-closed (freshness 报不可用、route
+# quota_unknown), 不回落 Python 造绿。回滚
+# QUOTA_EVIDENCE_RUST_CHECK=0 纯 Python 降级非等价, 只许限时应急。
+ENGINE = "python" if os.environ.get("QUOTA_EVIDENCE_RUST_CHECK", "").strip() == "0" else "rust"
+DEGRADED = ENGINE == "python"
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 2
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
+def _encode(v):
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return v
+    if isinstance(v, int):
+        out = {"__pnum": True, "kind": "int",
+               "repr": str(v) if v.bit_length() <= 14000 else ""}
+        try:
+            out["value"] = float(v)
+        except OverflowError:
+            # float 溢出的巨整数: number() isfinite 溢出必拒, 编码 inf 保拒判
+            out["value"] = 0
+            out["special"] = "inf" if v > 0 else "-inf"
+        return out
+    if isinstance(v, float):
+        out = {"__pnum": True, "kind": "float"}
+        if math.isfinite(v):
+            out["value"] = v
+        else:
+            out["value"] = 0
+            out["special"] = "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")
+        return out
+    if isinstance(v, list):
+        return [_encode(x) for x in v]
+    if isinstance(v, dict):
+        # 保留键转义防标签碰撞: __pnum/__other_type/转义前缀开头的键加前缀,
+        # Rust 判定不读这些键, 转义后伪造标签不再被认作数值标签。
+        out = {}
+        for k, x in v.items():
+            key = str(k)
+            if key in ("__pnum", "__other_type") or key.startswith("\x00"):
+                key = "\x00" + key
+            out[key] = _encode(x)
+        return out
+    return {"__other_type": type(v).__name__}
+
+
+def _lane_facts(quota, provider, now):
+    row = provider_row(quota, provider)
+    lanes = row.get("lanes") if row else None
+    if not isinstance(lanes, list):
+        return []
+    reset_field = ("next_reset_time" if provider == "glm" else
+                   "resets_at" if provider in ("opencode-go", "kimi", "antigravity")
+                   else None)
+    facts = []
+    for lane in lanes:
+        fact = {}
+        if isinstance(lane, dict):
+            fact["modelStr"] = str(lane.get("model") or "")
+            if reset_field and lane.get(reset_field) is not None:
+                fact["resetPresent"] = True
+                reset_at = reset_instant(lane[reset_field])
+                fact["resetEpoch"] = reset_at.timestamp() if reset_at else None
+                fact["resetIso"] = reset_at.isoformat() if reset_at else None
+            if lane.get("expires_at") is not None:
+                fact["expiresPresent"] = True
+                fact["expiresDelta"] = age_seconds(lane["expires_at"], now)
+        facts.append(fact)
+    return facts
+
+
+def _quota_case(quota, provider, model, now, mode):
+    if isinstance(now, datetime.datetime) and now.tzinfo is not None \
+            and now.utcoffset() is not None:
+        now_epoch = now.timestamp()
+    elif now is None:
+        now_epoch = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    else:
+        now_epoch = 0
+    return {
+        "mode": mode,
+        "quota": _encode(quota),
+        "provider": _encode(provider),
+        "model": _encode(model),
+        "fetchedAge": age_seconds(quota.get("fetched_at"), now)
+        if isinstance(quota, dict) else None,
+        "maxAge": max_age(),
+        "nowEpoch": now_epoch,
+        "laneFacts": _lane_facts(quota, provider, now) if mode == "route" else [],
+    }
+
+
+def _run_quota_rust(cases):
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        return None, f"binary_missing_or_not_executable: {binp}"
+    try:
+        proc = subprocess.run(
+            [str(binp), "quota-evidence-check", "--stdin"],
+            input=json.dumps({"cases": cases}, ensure_ascii=False),
+            capture_output=True, text=True, timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return None, f"timeout_{_RUST_TIMEOUT_SEC}s"
+    except (OSError, UnicodeEncodeError) as exc:
+        return None, f"spawn_error: {exc}"
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None, f"malformed_output: {(proc.stdout or '').strip()[:200]}"
+    if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True \
+            or not isinstance(doc.get("results"), list) \
+            or len(doc["results"]) != len(cases):
+        return None, f"rc={proc.returncode}: {str(doc)[:200]}"
+    return doc["results"], None
+
+
+def _decode_num(v):
+    if not isinstance(v, dict):
+        return None
+    return int(v["value"]) if v.get("kind") == "int" else float(v["value"])
+
+
+def freshness(quota, now=None):
+    global LAST_RUST_ERROR
+    if DEGRADED:
+        return _freshness_python(quota, now)
+    results, err = _run_quota_rust([_quota_case(quota, None, None, now, "freshness")])
+    if err:
+        LAST_RUST_ERROR = err
+        return "quota_rust_unavailable"
+    LAST_RUST_ERROR = None
+    return results[0].get("freshness")
+
+
+def route_evidence(quota, provider, model, now=None):
+    global LAST_RUST_ERROR
+    if DEGRADED:
+        return _route_evidence_python(quota, provider, model, now)
+    results, err = _run_quota_rust([_quota_case(quota, provider, model, now, "route")])
+    if err:
+        LAST_RUST_ERROR = err
+        return {"status": "quota_unknown", "weekRemainPct": None,
+                "limitingRemainPct": None, "windows": []}
+    LAST_RUST_ERROR = None
+    r = results[0]
+    windows = []
+    for w in r.get("windows", []):
+        item = {"window": w["window"], "remainPct": _decode_num(w["remainPct"])}
+        if "resetAt" in w:
+            item["resetAt"] = w["resetAt"]
+        windows.append(item)
+    return {"status": r["status"],
+            "weekRemainPct": _decode_num(r.get("weekRemainPct")),
+            "limitingRemainPct": _decode_num(r.get("limitingRemainPct")),
+            "windows": windows}

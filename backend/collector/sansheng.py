@@ -129,6 +129,32 @@ def _parse(s):
 
 
 
+def read_truth_reconcile(root):
+    """org bindings 与席位绑定真相源对账投影（scripts/org_bindings_reconcile.py
+    生成）；缺失/损坏/过期明标，不拿 org boundSeatCount=0 冒充无绑定，
+    也不拿真相源 verified 冒充 org route 已登记，两口径分开计数。"""
+    try:
+        doc = json.loads((Path(root) / "org-bindings-reconcile.json")
+                         .read_text(encoding="utf-8"))
+        if doc.get("schema") != "org-bindings-reconcile/v1":
+            raise ValueError("schema")
+        summary = doc["summary"]
+        at = _parse(doc.get("generatedAt", ""))
+        stale = at is None or (datetime.now(timezone.utc) - at).total_seconds() > 26 * 3600
+        return {"truthVerifiedSeatCount": summary["truthVerifiedSeatCount"],
+                "truthUnverifiedSeatCount": summary["truthUnverifiedSeatCount"],
+                "onboardedSeatCount": summary["onboardedSeatCount"],
+                "memoryPlaceholderSeatCount": summary["memoryPlaceholderSeatCount"],
+                "orgDiscrepancyCount": summary["discrepancyCount"],
+                "truthReconcileAt": doc.get("generatedAt"),
+                "truthStale": stale}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"truthVerifiedSeatCount": None, "truthUnverifiedSeatCount": None,
+                "onboardedSeatCount": None, "memoryPlaceholderSeatCount": None,
+                "orgDiscrepancyCount": None, "truthReconcileAt": None,
+                "truthStale": True}
+
+
 def read_resources(root, registry):
     """Only aggregate evidence enters the existing organization snapshot."""
     try:
@@ -140,7 +166,8 @@ def read_resources(root, registry):
                    "boundSeatCount": sum(bool(s["routes"]) for s in report["seats"]),
                    "agentLimit": report["agentPool"]["maxConcurrent"],
                    "agentRouteCount": len(report["agentPool"]["routes"]),
-                   "promptVerified": False, "billingVerified": False}
+                   "promptVerified": False, "billingVerified": False,
+                   **read_truth_reconcile(root)}
         return configuration[1], summary
     except (OSError, ValueError, TypeError, KeyError):
         # Resource configuration must not fabricate availability or erase the roster.

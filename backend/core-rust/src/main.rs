@@ -9,11 +9,101 @@
 //   console-core snapshot <data_dir> [out_path]
 //   console-core translate <cards.json> [out_path]   // 输入: 数组或 {cards:[...]}
 //   console-core selftest
-// 退出码: 0 全过; 1 有校验失败(细节在输出 JSON); 2 用法错误。
+//   console-core health <w:<wakeup>|none> <age|none> [yes|no|unknown] [started0|1]
+//     [unconfirmed|none] [awaiting0|1] [configured|-1] [receipt_kind|none]
+//     [unconfirmed_bad0|1] [receipt_note0..3]  (生产单判定, Python 只提取事实;
+//     wakeup 带 w: 前缀与缺失哨兵 none 区分, 裸枚举兼容旧调用; age/unconfirmed 浮点)
+//   console-core scan <file>  (读失败拒绝放行 exit1)
+//   console-core scan --batch  (stdin 逐行路径, TSV 输出, 读失败 exit3 无 hits= 行)
+//   console-core claim-check  (纯状态机探针)
+//   console-core claim-check --stdin  (生产单判定: 读 JSON 真 claim 判定,
+//                              nowUs/expiresAtUs 微秒整数串, 不收真 token 只收
+//                              tokenHash, 畸形 exit2; Python 薄壳提取事实+唯一写者)
+//   console-core transition-check --stdin  (生产单判定: 读 JSON 状态迁移判定: 迁移表/
+//                              未知出口/回执结论/暂停全拦/终态, 畸形 exit2;
+//                              Python 薄壳提取事实, 回滚开关降级纯 Python 非等价)
+//   console-core prepare-check --stdin  (生产单判定: dispatch-prepare 判定: 可派状态/
+//                              暂停/领取微秒/待批准/guard/家族额度预检含文案/幂等, 畸形 exit2)
+//   console-core refill-check --stdin   (生产单判定: refill-plan 判定: gap/want/池排序/
+//                              逐项跳过含 detail 与占用演化, 畸形 exit2)
+//   console-core artifact-check --stdin  (生产单判定: 读 JSON {policy,names}
+//                              附件策略校验+文件名判定, 畸形 exit2/策略不合法 exit1;
+//                              Python 薄壳读策略文件, 回滚开关降级纯 Python 非等价)
+//   console-core snapshot-check --stdin (生产单判定: snapshot_guard 校验判定,
+//                              Python 薄壳解析时间提取事实, 畸形 exit2)
+//   console-core quota-evidence-check --stdin (生产单判定: quota_evidence
+//                              route/freshness 判定, Python 薄壳提取时间事实, 畸形 exit2)
+//   console-core bot-quota-check --stdin (生产单判定: bot_quota.evaluate
+//                              席位判定/status 合并/fallback/alerts, Python 薄壳
+//                              提取事实, 畸形 exit2)
+//   console-core goal-contract-check --stdin (生产单判定: goal_contract
+//                              validate/allows/accepted/repair 纯判定,
+//                              Python 薄壳提取 permits 对+保类型编码, 畸形 exit2)
+//   console-core issue-event-check --stdin (生产单判定: issue_event 非密钥
+//                              纯判定四件, Python 薄壳提取事实+保类型编码,
+//                              verify/HMAC/secret 不入 Rust, 畸形 exit2)
+//   console-core channel-task-check --stdin (生产单判定: channel_tasks
+//                              状态迁移/revision/祖先阻塞/可派发四件,
+//                              Python 薄壳提取事实+保类型编码, 畸形 exit2)
+//   console-core route-attention-check --stdin (生产单判定: channel_tasks
+//                              route/成员名/attention 队列计数/守卫/唤醒去重判定,
+//                              Python 薄壳提取事实+保类型编码, 畸形 exit2)
+//   console-core org-check --stdin      (生产单判定: organization
+//                              validate_bindings/permits/select_binding/
+//                              reconcile 席位绑定纯判定, Python 薄壳提取
+//                              事实+保类型编码, 不收 secret, 畸形 exit2)
+//   console-core resource-config-check --stdin (生产单判定: resource_config
+//                              binding_problem/validate_routes/pool_config
+//                              路由与池纯判定, validate_bindings 复用 org
+//                              判定同 spawn, Python 薄壳提取事实+保类型
+//                              编码, index 额外字段过滤, 畸形 exit2)
+//   console-core goal-replan-check --stdin (生产单判定: goal_replan_policy
+//                              due 分阶段判定, 回调留 Python 薄壳惰性调用,
+//                              deferred exception 事实短路点重抛, 畸形 exit2)
+//   console-core goal-schedule-check --stdin (生产单判定: goal_schedule
+//                              注册表/row 校验判定, prompt 正文不入 stdin
+//                              只送事实, 畸形 exit2)
+//   console-core goal-review-check --stdin (生产单判定: goal_review
+//                              decision 结构/due 判定, evidence/conditions
+//                              正文不入 stdin 只送事实, 畸形 exit2)
+//   console-core batch-check --stdin (批量判定: 一次 spawn 处理多条
+//                              channel-task/route-attention/goal-contract/
+//                              issue-event 判定可混批, 逐条
+//                              ok/error/malformed 三态等长同序, 逐条结构畸形
+//                              只拒绝该条不污染他条, 信封畸形整体 exit2;
+//                              判定源与单条子命令共用 check_case, 单条路径
+//                              保留作回滚/oracle)
+//   console-core gate-scan <root> [--config F] [--script-dir D] [--files-from F]
+//                              (推仓闸门判定, gate.rs; --files-from 只扫确切上传集)
+//   console-core health-json  (stdin status JSON -> goalAutorun 判定 JSON; 仅对照/候选,
+//                              禁挂生产: 生产 health 为 Rust health 单判定, Python 薄壳)
+//   console-core claim-decide (stdin {action,item,...} -> 领取判定 JSON; 仅对照/候选,
+//                              禁挂生产: 需传真 token, 生产 claim-check 单判定 token 不出进程;
+//                              落盘唯一写者仍 Python flock+原子写)
+// 退出码: 0=Ok或Unknown未受阻(exit0不等于健康须看level); 1=Blocked/scan命中/scan读失败; 2=用法错误。
+mod artifact;
+mod batch;
+mod channel_task;
+mod bot_quota;
+mod claim;
 mod dashboard;
+mod gate;
+mod goal_contract;
+mod goal_replan;
+mod goal_review;
+mod goal_schedule;
+mod guard_evidence;
+mod health;
+mod issue_event;
+mod scan;
+mod prepare;
+mod transition;
 mod index;
 mod ledger;
+mod org;
+mod resource_config;
 mod quota;
+mod route_attention;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -1742,9 +1832,15 @@ fn selftest() -> bool {
     check("json-parse", v.get("a").map(|a| a.count()) == Some(5));
     check("json-roundtrip", parse(&to_string(&v)).unwrap() == v);
     check("json-reject", parse("{bad").is_err());
-    check("secret-sk", has_secret_shape("key sk-abcdefghijklmnop1234"));
+    check("secret-sk", has_secret_shape(&format!("key {}-abcdefghijklmnop1234", "sk")));
     check("secret-task-no-fp", !has_secret_shape(r#"{"title":"TASK-gemini-creation-beauty-20261218"}"#));
     check("secret-clean", !has_secret_shape(r#"{"task":"改按钮","n":3}"#));
+    check("health-stale-unknown", health::assess_simple(Some("worker_running"), Some(999)).blocked);
+    check("health-process-not-started", { let v=health::assess_simple(Some("worker_running"), Some(10)); v.blocked && format!("{:?}",v.level)=="Unknown" });
+    check("claim-unknown-rejected", { let mut st=claim::ClaimState::new(claim::Status::Unknown); st.claim("a","t",1000,600).is_err() });
+    check("scan-read-fail-rejected", scan::scan_file(std::path::Path::new("/nonexistent-rust-full-xyz")).is_err());
+    check("scan-hit", !scan::scan_text(&format!("{} = \"hunter2-hunter2\"", "password")).is_empty());
+    check("claim-dup-rejected", { let mut st = claim::ClaimState::new(claim::Status::PendingDispatch); st.claim("a","t1",1000,600).is_ok() && st.claim("b","t2",1001,600).is_err() });
     let cards = parse(
         r#"[{"id":"1","agent":"OpenCode","kind":"permission","toolName":"shell","summary":"shell"},
             {"id":"2","agent":"OpenCode","kind":"question","summary":"Web Search Allow OpenCode to search the web?"},
@@ -1890,7 +1986,7 @@ fn selftest() -> bool {
     let q_bad = dir.join("quota-secret.json");
     fs::write(
         &q_bad,
-        format!(r#"{{"fetched_at":"{now_iso}","providers":[],"leak":"sk-abcdefghijklmnop1234"}}"#),
+        format!(r#"{{"fetched_at":"{now_iso}","providers":[],"leak":"{}-abcdefghijklmnop1234"}}"#, "sk"),
     )
     .unwrap();
     let (qb_res, qb_ok) = quota::quota_sync(&q_bad, &q_out, None, Some(900));
@@ -2442,6 +2538,600 @@ fn run_all_parallel(
     (out, ok)
 }
 
+// ---------- health / scan --batch / claim-check --stdin CLI (Rust接线第二批路A) ----------
+
+fn health_cli(args: &[String]) -> ExitCode {
+    // health <w:<wakeup>|none> <age|none> [yes|no|unknown] [started0|1]
+    //   [unconfirmed|none] [awaiting0|1] [configured|-1] [receipt_kind|none]
+    //   [unconfirmed_bad0|1] [receipt_note0..3]
+    // 旧位置参兼容: 前五参位置不变; 扩展参缺省 awaiting=0 configured=-1
+    // (目标数未知) receipt_kind=none unconfirmed_bad=0 receipt_note=0。
+    let usage = |msg: &str| -> ExitCode {
+        eprintln!("用法错误: health {msg}");
+        ExitCode::from(2)
+    };
+    if args.len() > 12 {
+        return usage("参数过多");
+    }
+    // w: 前缀 = 字面枚举 (含 "none"); 裸 "none" = 缺失; 裸枚举兼容旧调用。
+    let wakeup = match args.get(2).map(|x| x.as_str()) {
+        None | Some("none") => None,
+        Some(w) => Some(w.strip_prefix("w:").unwrap_or(w)),
+    };
+    let parse_secs = |idx: usize, name: &str| -> Result<Option<f64>, ExitCode> {
+        match args.get(idx).map(|x| x.as_str()) {
+            None | Some("none") => Ok(None),
+            Some(v) => v
+                .parse::<f64>()
+                .map(Some)
+                .map_err(|_| usage(&format!("{name} 须为秒数或 none"))),
+        }
+    };
+    let parse_flag = |idx: usize, name: &str| -> Result<bool, ExitCode> {
+        match args.get(idx).map(|x| x.as_str()) {
+            None | Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            _ => Err(usage(&format!("{name} 须为 0 或 1"))),
+        }
+    };
+    let age = match parse_secs(3, "age") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let has_task = match args.get(4).map(|x| x.as_str()) {
+        None | Some("unknown") => None,
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => return usage("hasApprovedTask 须为 yes/no/unknown"),
+    };
+    let started = match parse_flag(5, "started") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let unconfirmed = match parse_secs(6, "unconfirmed") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let awaiting = match parse_flag(7, "awaiting") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let configured = match args.get(8).map(|x| x.as_str()) {
+        None => None,
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) if n >= 0 => Some(n),
+            Ok(_) => None, // -1 (及其余负数) = 目标数未知/异常
+            Err(_) => return usage("configured 须为目标数或 -1"),
+        },
+    };
+    let receipt_kind = args.get(9).map(|x| x.as_str()).filter(|x| *x != "none");
+    let unconfirmed_bad = match parse_flag(10, "unconfirmed_bad") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let receipt_note: u8 = match args.get(11).map(|x| x.as_str()) {
+        None => 0,
+        Some(v) => match v.parse::<u8>() {
+            Ok(n) if n <= 3 => n,
+            _ => return usage("receipt_note 须为 0..3"),
+        },
+    };
+    let v = health::assess_full(health::FullHealthInput {
+        wakeup,
+        record_age_sec: age,
+        has_approved_task: has_task,
+        started_confirmed: started,
+        unconfirmed_sec: unconfirmed,
+        awaiting_approval: awaiting,
+        configured_goals: configured,
+        receipt_kind,
+        unconfirmed_bad,
+        receipt_note,
+    });
+    let mut lab = String::new();
+    esc(&v.label, &mut lab);
+    println!(
+        "{{\"state\":\"{}\",\"level\":\"{:?}\",\"blocked\":{},\"startedConfirmed\":{},\"label\":{}}}",
+        v.state, v.level, v.blocked, v.started_confirmed, lab
+    );
+    ExitCode::from(if v.blocked { 1 } else { 0 })
+}
+
+fn scan_cli(args: &[String]) -> ExitCode {
+    match args.get(2).map(|x| x.as_str()) {
+        Some("--batch") => {
+            if args.len() != 3 {
+                eprintln!("用法: console-core scan --batch");
+                return ExitCode::from(2);
+            }
+            use std::io::Read as _;
+            let mut text = String::new();
+            if std::io::stdin().read_to_string(&mut text).is_err() {
+                eprintln!("scan --batch stdin 读失败拒绝放行");
+                return ExitCode::from(3);
+            }
+            let paths: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+            if paths.iter().any(|p| p.contains('\t')) {
+                eprintln!("用法错误: scan --batch 路径含 tab, TSV 无法表达");
+                return ExitCode::from(2);
+            }
+            match scan::scan_batch(paths.iter().copied()) {
+                Ok((hits, files)) => {
+                    for h in &hits {
+                        println!("{}\t{}\t{}\t{}", h.path, h.hit.line, h.hit.category, h.hit.rule);
+                    }
+                    println!("hits={} files={}", hits.len(), files);
+                    ExitCode::from(if hits.is_empty() { 0 } else { 1 })
+                }
+                Err(errors) => {
+                    // 任一读失败: stderr 明标, exit3, stdout 无 hits= 行
+                    for e in &errors {
+                        eprintln!("{e}");
+                    }
+                    ExitCode::from(3)
+                }
+            }
+        }
+        Some(_) if args.len() == 3 => {
+            let inp = PathBuf::from(&args[2]);
+            let mut hits = match scan::scan_file(&inp) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("scan {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            hits.extend(scan::scan_paths([inp.to_string_lossy().as_ref()]));
+            for h in &hits {
+                println!("{}:{}:{}", h.line, h.category, h.rule);
+            }
+            println!("hits={}", hits.len());
+            ExitCode::from(if hits.is_empty() { 0 } else { 1 })
+        }
+        _ => {
+            eprintln!("用法: console-core scan <file> | console-core scan --batch");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn claim_check_stdin_cli() -> ExitCode {
+    // 生产单判定(补位批B矩阵零不一致后切换): stdin JSON
+    //   {status,pendingApproval,fields:[[k,v]..],holder,nowUs:"<epoch微秒整数串>",
+    //    leaseSeconds,existing:{holder,tokenHash,expiresAtUs:"<微秒串>"|null,
+    //    reclaims}|null}; 真 token 不传入(只传 tokenHash), 落盘唯一写者 Python。
+    // 兼容旧协议 now/expiresAt(epoch 秒数): 换算微秒, 整秒口径不变。
+    // stdout JSON {ok:true,reclaimed} / {ok:false,error};
+    // exit 0 可领取 / 1 拒绝(含状态串未知) / 2 输入畸形。
+    let malformed = |msg: &str| -> ExitCode {
+        let out = obj(vec![
+            ("ok", J::Bool(false)),
+            ("error", s(&format!("输入畸形: {msg}"))),
+        ]);
+        println!("{}", to_string(&out));
+        ExitCode::from(2)
+    };
+    use std::io::Read as _;
+    let mut text = String::new();
+    if std::io::stdin().read_to_string(&mut text).is_err() {
+        return malformed("stdin 不是合法 UTF-8");
+    }
+    let doc = match parse(&text) {
+        Ok(v) => v,
+        Err(e) => return malformed(&format!("JSON 解析失败: {e}")),
+    };
+    if !matches!(doc, J::Obj(_)) {
+        return malformed("顶层须为对象");
+    }
+    let status = match doc.get("status") {
+        Some(J::Str(v)) => v.clone(),
+        _ => return malformed("status 须为字符串"),
+    };
+    let pending_approval = match doc.get("pendingApproval") {
+        Some(J::Bool(b)) => *b,
+        _ => return malformed("pendingApproval 须为布尔"),
+    };
+    let fields: Vec<(String, String)> = match doc.get("fields") {
+        Some(J::Arr(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    J::Arr(pair) if pair.len() == 2 => match (&pair[0], &pair[1]) {
+                        (J::Str(k), J::Str(v)) => out.push((k.clone(), v.clone())),
+                        _ => return malformed("fields 每项须为 [字符串, 字符串]"),
+                    },
+                    _ => return malformed("fields 每项须为 [字符串, 字符串]"),
+                }
+            }
+            out
+        }
+        _ => return malformed("fields 须为 [[k,v],...] 数组"),
+    };
+    let holder = match doc.get("holder") {
+        Some(J::Str(v)) => v.clone(),
+        _ => return malformed("holder 须为字符串"),
+    };
+    // nowUs 整数串精确微秒(不经 f64); 旧 now 秒数兼容换算。
+    let parse_us = |v: Option<&J>| -> Option<i64> {
+        match v {
+            Some(J::Str(sv)) => sv.trim().parse::<i64>().ok(),
+            _ => None,
+        }
+    };
+    let now_us = match parse_us(doc.get("nowUs")) {
+        Some(v) => v,
+        None => match doc.get("now") {
+            Some(J::Num(n)) if n.is_finite() => (*n * 1_000_000.0) as i64,
+            _ => return malformed("nowUs 须为 epoch 微秒整数串(或旧 now 秒数)"),
+        },
+    };
+    let lease_seconds: u64 = match doc.get("leaseSeconds") {
+        Some(J::Num(n)) if n.is_finite() && n.fract() == 0.0 => {
+            if *n < 0.0 {
+                let out = obj(vec![
+                    ("ok", J::Bool(false)),
+                    (
+                        "error",
+                        s(&format!("租约 {} 秒非法: 须 60-3600, 账本不变", *n as i64)),
+                    ),
+                ]);
+                println!("{}", to_string(&out));
+                return ExitCode::from(1);
+            }
+            *n as u64
+        }
+        _ => return malformed("leaseSeconds 须为整数秒"),
+    };
+    let opt_string = |v: Option<&J>| -> Result<Option<String>, ()> {
+        match v {
+            None | Some(J::Null) => Ok(None),
+            Some(J::Str(sv)) => Ok(Some(sv.clone())),
+            _ => Err(()),
+        }
+    };
+    let existing = match doc.get("existing") {
+        Some(J::Null) => None,
+        Some(ex @ J::Obj(_)) => {
+            let ex_holder = match opt_string(ex.get("holder")) {
+                Ok(v) => v,
+                Err(()) => return malformed("existing.holder 须为字符串或 null"),
+            };
+            let token_hash = match opt_string(ex.get("tokenHash")) {
+                Ok(v) => v,
+                Err(()) => return malformed("existing.tokenHash 须为字符串或 null"),
+            };
+            let expires_at = match ex.get("expiresAtUs") {
+                Some(J::Null) => None,
+                Some(v) => match parse_us(Some(v)) {
+                    Some(us) => Some(us),
+                    None => return malformed(
+                        "existing.expiresAtUs 须为 epoch 微秒整数串或 null"),
+                },
+                None => match ex.get("expiresAt") {
+                    None | Some(J::Null) => None,
+                    Some(J::Num(n)) if n.is_finite() =>
+                        Some((*n * 1_000_000.0) as i64),
+                    _ => return malformed(
+                        "existing.expiresAt 须为 epoch 秒数或 null"),
+                },
+            };
+            let reclaims: u64 = match ex.get("reclaims") {
+                None | Some(J::Null) => 0,
+                Some(J::Num(n)) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 => *n as u64,
+                _ => return malformed("existing.reclaims 须为非负整数"),
+            };
+            Some(claim::ExistingClaim {
+                holder: ex_holder,
+                token_hash,
+                expires_at,
+                reclaims,
+            })
+        }
+        _ => return malformed("existing 须为对象或 null"),
+    };
+    match claim::claim_check_precise_us(
+        &status,
+        pending_approval,
+        fields,
+        &holder,
+        now_us,
+        lease_seconds,
+        existing,
+    ) {
+        Ok(receipt) => {
+            let out = obj(vec![
+                ("ok", J::Bool(true)),
+                ("reclaimed", J::Bool(receipt.reclaimed_expired)),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(0)
+        }
+        Err(e) => {
+            // 活跃租约报错把微秒换回 epoch 秒显示, 不露微秒大数。
+            let msg = match &e {
+                claim::ClaimCheckError::Rejected(
+                    claim::ClaimError::AlreadyClaimed { holder, expires_at },
+                ) => format!(
+                    "重复触发不双派: 已被 {holder} 独占领取(租约至 epoch {}.{:06}), 本路拒绝; 只能对账, 账本不变",
+                    expires_at.div_euclid(1_000_000),
+                    expires_at.rem_euclid(1_000_000),
+                ),
+                _ => e.to_string(),
+            };
+            let out = obj(vec![("ok", J::Bool(false)), ("error", s(&msg))]);
+            println!("{}", to_string(&out));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn transition_check_stdin_cli() -> ExitCode {
+    // stdin JSON {mode:"update-status"|"adjudicate",from,to,
+    //   fields:[[k,v]..],receiptVerdict:string|null}
+    // stdout JSON {ok:true} / {ok:false,code,error};
+    // exit 0 可迁移 / 1 拒绝(含入口/状态串非法) / 2 输入畸形。
+    // 纯判定不读文件: 回执只收结论串, 形态/绑定校验留 Python。
+    let malformed = |msg: &str| -> ExitCode {
+        let out = obj(vec![
+            ("ok", J::Bool(false)),
+            ("code", s("malformed")),
+            ("error", s(&format!("输入畸形: {msg}"))),
+        ]);
+        println!("{}", to_string(&out));
+        ExitCode::from(2)
+    };
+    use std::io::Read as _;
+    let mut text = String::new();
+    if std::io::stdin().read_to_string(&mut text).is_err() {
+        return malformed("stdin 不是合法 UTF-8");
+    }
+    let doc = match parse(&text) {
+        Ok(v) => v,
+        Err(e) => return malformed(&format!("JSON 解析失败: {e}")),
+    };
+    if !matches!(doc, J::Obj(_)) {
+        return malformed("顶层须为对象");
+    }
+    let get_str = |key: &str| -> Result<String, ExitCode> {
+        match doc.get(key) {
+            Some(J::Str(v)) => Ok(v.clone()),
+            _ => Err(malformed(&format!("{key} 须为字符串"))),
+        }
+    };
+    let mode = match get_str("mode") { Ok(v) => v, Err(c) => return c };
+    let from = match get_str("from") { Ok(v) => v, Err(c) => return c };
+    let to = match get_str("to") { Ok(v) => v, Err(c) => return c };
+    let fields: Vec<(String, String)> = match doc.get("fields") {
+        Some(J::Arr(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    J::Arr(pair) if pair.len() == 2 => match (&pair[0], &pair[1]) {
+                        (J::Str(k), J::Str(v)) => out.push((k.clone(), v.clone())),
+                        _ => return malformed("fields 每项须为 [字符串, 字符串]"),
+                    },
+                    _ => return malformed("fields 每项须为 [字符串, 字符串]"),
+                }
+            }
+            out
+        }
+        _ => return malformed("fields 须为 [[k,v],...] 数组"),
+    };
+    let receipt_verdict: Option<String> = match doc.get("receiptVerdict") {
+        None | Some(J::Null) => None,
+        Some(J::Str(v)) => Some(v.clone()),
+        _ => return malformed("receiptVerdict 须为字符串或 null"),
+    };
+    match transition::transition_check(
+        &mode,
+        &from,
+        &to,
+        &fields,
+        receipt_verdict.as_deref(),
+    ) {
+        Ok(()) => {
+            let out = obj(vec![("ok", J::Bool(true))]);
+            println!("{}", to_string(&out));
+            ExitCode::from(0)
+        }
+        Err(e) => {
+            let out = obj(vec![
+                ("ok", J::Bool(false)),
+                ("code", s(e.code())),
+                ("error", s(&e.to_string())),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn prepare_check_stdin_cli() -> ExitCode {
+    // stdin JSON {phase:"pre"|"claim",now,nowUs,item:{status,pendingApproval,
+    //   fields,claim:{tokenHash,providedTokenHash,expiresAt,expiresAtUs},owner,...},
+    //   guard:{killOn,dailySpawnLimit,spawnedToday,hardCap},quota,bindings,
+    //   quotaMeta,bindingsMeta,idempotent:{force,dispatchable,taskPathSame,
+    //   seatsSame,preparedToday,fingerprintSame},prepareClaim:{hasToken,ageSec}}
+    // stdout JSON {ok:true,outcome:"proceed"|"idempotent"} /
+    //   {ok:false,code,error,precheckCodes:[...],precheckMessages:[...]};
+    // exit 0 放行/幂等 / 1 拒绝 / 2 输入畸形。纯判定不读文件:
+    // 文件事实由 Python 提取, 真 token 不传入 (只传 sha256)。
+    let malformed = |msg: &str| -> ExitCode {
+        let out = obj(vec![
+            ("ok", J::Bool(false)),
+            ("code", s("malformed")),
+            ("error", s(&format!("输入畸形: {msg}"))),
+        ]);
+        println!("{}", to_string(&out));
+        ExitCode::from(2)
+    };
+    use std::io::Read as _;
+    let mut text = String::new();
+    if std::io::stdin().read_to_string(&mut text).is_err() {
+        return malformed("stdin 不是合法 UTF-8");
+    }
+    let doc = match parse(&text) {
+        Ok(v) => v,
+        Err(e) => return malformed(&format!("JSON 解析失败: {e}")),
+    };
+    if !matches!(doc, J::Obj(_)) {
+        return malformed("顶层须为对象");
+    }
+    match prepare::prepare_check(&doc) {
+        Ok(outcome @ (prepare::PrepareOutcome::Proceed
+        | prepare::PrepareOutcome::Idempotent)) => {
+            let out = obj(vec![
+                ("ok", J::Bool(true)),
+                ("outcome", s(outcome.code())),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(0)
+        }
+        Ok(prepare::PrepareOutcome::Reject {
+            code,
+            precheck_codes,
+            precheck_messages,
+        }) => {
+            let out = obj(vec![
+                ("ok", J::Bool(false)),
+                ("code", s(code)),
+                ("error", s(&format!("prepare 单判定拒绝 [{code}]"))),
+                (
+                    "precheckCodes",
+                    J::Arr(precheck_codes.iter().map(|c| s(c)).collect()),
+                ),
+                (
+                    "precheckMessages",
+                    J::Arr(precheck_messages.iter().map(|m| s(m)).collect()),
+                ),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(1)
+        }
+        Err(msg) => malformed(&msg),
+    }
+}
+
+fn refill_check_stdin_cli() -> ExitCode {
+    // stdin JSON {now,nowUs,target,runningCount,killOn,dailySpawnLimit,
+    //   spawnedToday,reviewCapacity,quota,bindings,quotaMeta,
+    //   bindingsMeta,items:[...]}
+    // stdout JSON {ok:true,gap,want,dailyLeft,recommend:[id...],
+    //   skipped:[{id,code,precheckCodes,precheckMessages,detail}...]};
+    // exit 0 判定完成 (单判定推荐) / 2 输入畸形。
+    let malformed = |msg: &str| -> ExitCode {
+        let out = obj(vec![
+            ("ok", J::Bool(false)),
+            ("code", s("malformed")),
+            ("error", s(&format!("输入畸形: {msg}"))),
+        ]);
+        println!("{}", to_string(&out));
+        ExitCode::from(2)
+    };
+    use std::io::Read as _;
+    let mut text = String::new();
+    if std::io::stdin().read_to_string(&mut text).is_err() {
+        return malformed("stdin 不是合法 UTF-8");
+    }
+    let doc = match parse(&text) {
+        Ok(v) => v,
+        Err(e) => return malformed(&format!("JSON 解析失败: {e}")),
+    };
+    if !matches!(doc, J::Obj(_)) {
+        return malformed("顶层须为对象");
+    }
+    match prepare::refill_check(&doc) {
+        Ok(outcome) => {
+            let out = obj(vec![
+                ("ok", J::Bool(true)),
+                ("gap", J::Num(outcome.gap as f64)),
+                ("want", J::Num(outcome.want as f64)),
+                (
+                    "dailyLeft",
+                    outcome.daily_left.map(|d| J::Num(d as f64)).unwrap_or(J::Null),
+                ),
+                (
+                    "recommend",
+                    J::Arr(outcome.recommend.iter().map(|id| s(id)).collect()),
+                ),
+                (
+                    "skipped",
+                    J::Arr(
+                        outcome
+                            .skipped
+                            .iter()
+                            .map(|skip| {
+                                obj(vec![
+                                    ("id", s(&skip.id)),
+                                    ("code", s(skip.code)),
+                                    (
+                                        "precheckCodes",
+                                        J::Arr(
+                                            skip.precheck_codes
+                                                .iter()
+                                                .map(|c| s(c))
+                                                .collect(),
+                                        ),
+                                    ),
+                                    (
+                                        "precheckMessages",
+                                        J::Arr(
+                                            skip.precheck_messages
+                                                .iter()
+                                                .map(|m| s(m))
+                                                .collect(),
+                                        ),
+                                    ),
+                                    (
+                                        "detail",
+                                        obj(vec![
+                                            (
+                                                "unmet",
+                                                J::Arr(
+                                                    skip.unmet
+                                                        .iter()
+                                                        .map(|d| s(d))
+                                                        .collect(),
+                                                ),
+                                            ),
+                                            (
+                                                "clash",
+                                                J::Arr(
+                                                    skip.clash
+                                                        .iter()
+                                                        .map(|c| {
+                                                            J::Arr(
+                                                                c.iter()
+                                                                    .map(|x| s(x))
+                                                                    .collect(),
+                                                            )
+                                                        })
+                                                        .collect(),
+                                                ),
+                                            ),
+                                            ("reviewer", s(&skip.reviewer)),
+                                            (
+                                                "capacity",
+                                                skip.capacity
+                                                    .map(|c| J::Num(c as f64))
+                                                    .unwrap_or(J::Null),
+                                            ),
+                                            ("load", J::Num(skip.load as f64)),
+                                        ]),
+                                    ),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(0)
+        }
+        Err(msg) => malformed(&msg),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(|x| x.as_str()) {
@@ -2450,6 +3140,319 @@ fn main() -> ExitCode {
                 ExitCode::from(0)
             } else {
                 ExitCode::from(1)
+            }
+        }
+        Some("health") => health_cli(&args),
+        Some("scan") => scan_cli(&args),
+        Some("claim-check") => match args.get(2).map(|x| x.as_str()) {
+            None => {
+                // 纯状态机演示/探针 (裸 claim-check 行为不变)
+                let mut st = claim::ClaimState::new(claim::Status::PendingDispatch); st.fields = vec![("目标".into(), "Rust全链路".into())];
+                let a = st.claim("rust-gongbu-1", "tok-a", 1000, 600);
+                let b = st.claim("rust-other", "tok-b", 1001, 600);
+                println!("first={} dup_rejected={} paused_variant={}", a.is_ok(), b.is_err(), claim::is_paused("种.种"));
+                ExitCode::from(if a.is_ok() && b.is_err() { 0 } else { 1 })
+            }
+            Some("--stdin") if args.len() == 3 => claim_check_stdin_cli(),
+            _ => {
+                eprintln!("用法: console-core claim-check [--stdin]");
+                ExitCode::from(2)
+            }
+        },
+        Some("transition-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => transition_check_stdin_cli(),
+            _ => {
+                eprintln!("用法: console-core transition-check --stdin");
+                ExitCode::from(2)
+            }
+        },
+        Some("prepare-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => prepare_check_stdin_cli(),
+            _ => {
+                eprintln!("用法: console-core prepare-check --stdin");
+                ExitCode::from(2)
+            }
+        },
+        Some("refill-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => refill_check_stdin_cli(),
+            _ => {
+                eprintln!("用法: console-core refill-check --stdin");
+                ExitCode::from(2)
+            }
+        },
+
+        Some("artifact-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => artifact::artifact_check_stdin_cli(),
+            _ => {
+                eprintln!("用法: console-core artifact-check --stdin");
+                ExitCode::from(2)
+            }
+        },
+        Some("snapshot-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => guard_evidence::snapshot_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core snapshot-check --stdin"); ExitCode::from(2) }
+        },
+        Some("quota-evidence-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => guard_evidence::quota_evidence_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core quota-evidence-check --stdin"); ExitCode::from(2) }
+        },
+        Some("bot-quota-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => bot_quota::bot_quota_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core bot-quota-check --stdin"); ExitCode::from(2) }
+        },
+        Some("goal-contract-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => goal_contract::goal_contract_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core goal-contract-check --stdin"); ExitCode::from(2) }
+        },
+        Some("issue-event-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => issue_event::issue_event_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core issue-event-check --stdin"); ExitCode::from(2) }
+        },
+        Some("channel-task-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => channel_task::channel_task_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core channel-task-check --stdin"); ExitCode::from(2) }
+        },
+        Some("route-attention-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => route_attention::route_attention_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core route-attention-check --stdin"); ExitCode::from(2) }
+        },
+        Some("org-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => org::org_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core org-check --stdin"); ExitCode::from(2) }
+        },
+        Some("resource-config-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => resource_config::resource_config_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core resource-config-check --stdin"); ExitCode::from(2) }
+        },
+        Some("goal-replan-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => goal_replan::goal_replan_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core goal-replan-check --stdin"); ExitCode::from(2) }
+        }
+        Some("goal-schedule-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => goal_schedule::goal_schedule_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core goal-schedule-check --stdin"); ExitCode::from(2) }
+        }
+        Some("goal-review-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => goal_review::goal_review_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core goal-review-check --stdin"); ExitCode::from(2) }
+        },
+        Some("batch-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => batch::batch_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core batch-check --stdin"); ExitCode::from(2) }
+        },
+        Some("gate-scan") => {
+            // 推仓闸门判定 (批1): Python gate-push-scan.py 薄入口调用本子命令,
+            // 判定/扫描全在 Rust; 本进程失败 Python 侧 fail-closed 退2 不放行。
+            let root = match args.get(2) { Some(d) => PathBuf::from(d), None => { eprintln!("用法: console-core gate-scan <root> [--config F] [--script-dir D] [--files-from F]"); return ExitCode::from(2); } };
+            if !root.is_dir() { eprintln!("目录不存在: {}", root.display()); return ExitCode::from(2); }
+            let mut script_dir = root.join("scripts");
+            let mut cli_configs: Vec<PathBuf> = Vec::new();
+            let mut files_from: Option<PathBuf> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--config" => { match args.get(i + 1) { Some(c) => cli_configs.push(PathBuf::from(c)), None => { eprintln!("--config 缺路径"); return ExitCode::from(2); } } i += 2; }
+                    "--script-dir" => { if let Some(d) = args.get(i + 1) { script_dir = PathBuf::from(d); } i += 2; }
+                    // 确切上传集 (刑部条件3): 逐行相对路径清单, 只扫清单
+                    "--files-from" => { match args.get(i + 1) { Some(c) => files_from = Some(PathBuf::from(c)), None => { eprintln!("--files-from 缺路径"); return ExitCode::from(2); } } i += 2; }
+                    other => { eprintln!("未知参数: {other}"); return ExitCode::from(2); }
+                }
+            }
+            let mut layers: Vec<(PathBuf, bool)> = vec![(script_dir.join("gate-scan.conf.json"), false)];
+            if let Ok(env_p) = env::var("GATE_SCAN_PRIVATE_CONF") {
+                if !env_p.trim().is_empty() { layers.push((PathBuf::from(env_p.trim()), true)); }
+            }
+            for c in cli_configs { layers.push((c, true)); }
+            let exact = match &files_from {
+                None => None,
+                Some(f) => match fs::read_to_string(f) {
+                    Ok(text) => Some(text.lines().map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty()).collect::<Vec<_>>()),
+                    Err(e) => { eprintln!("✗ 上传集清单读失败: {}（{e}），拒绝放行", f.display()); return ExitCode::from(2); }
+                },
+            };
+            ExitCode::from(gate::run_gate_files(&root, &layers, exact) as u8)
+        }
+        Some("health-json") => {
+            // 目标自动执行判定 (批2): stdin status JSON, stdout 判定 JSON。
+            use std::io::Read as _;
+            let mut text = String::new();
+            if std::io::stdin().read_to_string(&mut text).is_err() { return ExitCode::from(2); }
+            let Ok(doc) = parse(&text) else { eprintln!("health-json 输入不是合法 JSON"); return ExitCode::from(2); };
+            let detail = doc.get("goalAutorunDetail").cloned().unwrap_or(J::Obj(vec![]));
+            let now_epoch = match doc.get("nowEpoch") { Some(J::Num(n)) => *n, _ => 0.0 };
+            let nonneg = |v: Option<&J>| -> Option<f64> {
+                match v { Some(J::Num(n)) if n.is_finite() && *n >= 0.0 => Some(*n), _ => None }
+            };
+            let (unconfirmed_sec, unconfirmed_bad) =
+                if detail.get("unconfirmedSec").is_some() {
+                    match nonneg(detail.get("unconfirmedSec")) { Some(v) => (Some(v), false), None => (None, true) }
+                } else if detail.get("unconfirmedSince").is_some() {
+                    match nonneg(detail.get("unconfirmedSince")) {
+                        Some(v) if now_epoch - v >= 0.0 => (Some(now_epoch - v), false),
+                        _ => (None, true),
+                    }
+                } else { (None, false) };
+            let receipt = detail.get("receipt").cloned().unwrap_or(J::Obj(vec![]));
+            let receipt_kind = match receipt.get("kind") { Some(J::Str(s)) => Some(s.clone()), _ => None };
+            let id_eq = |a: Option<&J>, b: Option<&J>| -> bool {
+                matches!((a, b), (Some(J::Str(x)), Some(J::Str(y))) if !x.is_empty() && x == y)
+                    || matches!((a, b), (Some(J::Num(x)), Some(J::Num(y))) if x == y)
+            };
+            let ids_match = id_eq(receipt.get("taskId"), detail.get("taskId"))
+                && id_eq(receipt.get("attemptId"), detail.get("attemptId"));
+            let receipt_started = ids_match
+                && matches!(receipt_kind.as_deref(), Some("started") | Some("result"));
+            let receipt_note: u8 = if receipt_started { 1 }
+                else if ids_match { 2 }
+                else if matches!(&receipt, J::Obj(m) if !m.is_empty()) { 3 } else { 0 };
+            let configured_goals = match detail.get("configuredGoals") {
+                Some(J::Num(n)) if *n >= 0.0 && n.fract() == 0.0
+                    && doc.get("_configuredGoalsIsInt") != Some(&J::Bool(false)) => Some(*n as i64),
+                _ => None,
+            };
+            let wakeup_s = match doc.get("goalWakeup") { Some(J::Str(s)) => Some(s.clone()), _ => None };
+            let has_task = match detail.get("hasApprovedTask") { Some(J::Bool(b)) => Some(*b), _ => None };
+            let v = health::assess_full(health::FullHealthInput {
+                wakeup: wakeup_s.as_deref(),
+                record_age_sec: nonneg(detail.get("recordAgeSec")),
+                has_approved_task: has_task,
+                started_confirmed: receipt_started,
+                unconfirmed_sec,
+                awaiting_approval: detail.get("awaitingApproval") == Some(&J::Bool(true)),
+                configured_goals,
+                receipt_kind: receipt_kind.as_deref(),
+                unconfirmed_bad,
+                receipt_note,
+            });
+            let inp_wakeup = wakeup_s;
+            let inp_has = has_task;
+            let out = J::Obj(vec![
+                ("wakeup".into(), inp_wakeup.map(J::Str).unwrap_or(J::Null)),
+                ("hasApprovedTask".into(), inp_has.map(J::Bool).unwrap_or(J::Null)),
+                ("blocked".into(), J::Bool(v.blocked)),
+                ("startedConfirmed".into(), J::Bool(v.started_confirmed)),
+                ("recordAgeSec".into(), detail.get("recordAgeSec").cloned().unwrap_or(J::Null)),
+                ("receiptKind".into(), receipt_kind.map(J::Str).unwrap_or(J::Null)),
+                ("unconfirmedSec".into(), unconfirmed_sec.map(J::Num).unwrap_or(J::Null)),
+                ("unconfirmedOverdue".into(), J::Bool(unconfirmed_sec.map(|x| x > 300.0).unwrap_or(false))),
+                ("state".into(), J::Str(v.state.to_string())),
+                ("label".into(), J::Str(v.label)),
+            ]);
+            println!("{}", to_string(&out));
+            ExitCode::from(0)
+        }
+        Some("claim-decide") => {
+            // 独占领取判定 (批3): Rust 状态机判定, Python 持 flock 落盘 (唯一写者)。
+            // stdin {action,nowEpoch,holder,token,leaseSeconds,item,claimExpiresEpoch}
+            // stdout {ok,errorCode,error,claim{...epoch},traces[],reclaimed}
+            use std::io::Read as _;
+            let mut text = String::new();
+            if std::io::stdin().read_to_string(&mut text).is_err() { return ExitCode::from(2); }
+            let Ok(doc) = parse(&text) else { eprintln!("claim-decide 输入不是合法 JSON"); return ExitCode::from(2); };
+            let action = doc.get("action").map(|v| v.as_str().to_string()).unwrap_or_default();
+            let now = match doc.get("nowEpoch") { Some(J::Num(n)) => *n as i64, _ => 0 };
+            let item = doc.get("item").cloned().unwrap_or(J::Obj(vec![]));
+            fn collect_fields(v: &J, out: &mut Vec<(String, String)>) {
+                match v {
+                    J::Obj(m) => for (k, val) in m {
+                        out.push((k.clone(), if let J::Str(s) = val { s.clone() } else { String::new() }));
+                        collect_fields(val, out);
+                    },
+                    J::Arr(a) => for val in a {
+                        if let J::Str(s) = val { out.push((String::new(), s.clone())); }
+                        collect_fields(val, out);
+                    },
+                    _ => {}
+                }
+            }
+            let mut fields = Vec::new();
+            collect_fields(&item, &mut fields);
+            let status_raw = item.get("状态").map(|v| v.as_str().to_string()).unwrap_or_default();
+            let status = claim::Status::from_ledger_str(&status_raw);
+            if action == "claim" && status.is_none() {
+                let out = J::Obj(vec![("ok".into(), J::Bool(false)),
+                    ("errorCode".into(), J::Str("not_pending".into())),
+                    ("error".into(), J::Str(format!("状态={status_raw} 非待派")))]);
+                println!("{}", to_string(&out));
+                return ExitCode::from(0);
+            }
+            let mut st = claim::ClaimState::new(status.unwrap_or(claim::Status::Blocked));
+            st.fields = fields;
+            st.pending_approval = item.get("待批准") == Some(&J::Bool(true));
+            let cur = item.get("领取").cloned().unwrap_or(J::Null);
+            if let J::Obj(_) = cur {
+                st.holder = match cur.get("holder") { Some(J::Str(s)) => Some(s.clone()), _ => None };
+                st.token_hash = match cur.get("token_hash") { Some(J::Str(s)) if !s.is_empty() => Some(s.clone()), _ => None };
+                st.expires_at = match doc.get("claimExpiresEpoch") { Some(J::Num(n)) => Some(*n as i64), _ => None };
+                st.lease_seconds = match cur.get("lease_seconds") { Some(J::Num(n)) => *n as u64, _ => 0 };
+                st.reclaims = match cur.get("reclaims") { Some(J::Num(n)) => *n as u64, _ => 0 };
+            }
+            let holder = doc.get("holder").map(|v| v.as_str().to_string()).unwrap_or_default();
+            let token = doc.get("token").map(|v| v.as_str().to_string()).unwrap_or_default();
+            let lease = match doc.get("leaseSeconds") { Some(J::Num(n)) => Some(*n as u64), _ => None };
+            let old_holder = st.holder.clone().unwrap_or_default();
+            let result: Result<bool, claim::ClaimError> = match action.as_str() {
+                "claim" => st.claim(&holder, &token, now, lease.unwrap_or(900)).map(|r| r.reclaimed_expired),
+                "heartbeat" => st.heartbeat(&token, now, lease).map(|_| false),
+                "release" => st.release(&token, now, doc.get("reason").map(|v| v.as_str()).unwrap_or("")).map(|_| false),
+                _ => {
+                    eprintln!("claim-decide 未知 action: {action}");
+                    return ExitCode::from(2);
+                }
+            };
+            match result {
+                Ok(reclaimed) => {
+                    let claim_json = if st.token_hash.is_some() {
+                        J::Obj(vec![
+                            ("holder".into(), J::Str(st.holder.clone().unwrap_or_default())),
+                            ("token_hash".into(), J::Str(st.token_hash.clone().unwrap_or_default())),
+                            ("claimedEpoch".into(), J::Num(st.claimed_at.unwrap_or(now) as f64)),
+                            ("heartbeatEpoch".into(), J::Num(st.heartbeat_at.unwrap_or(now) as f64)),
+                            ("expiresEpoch".into(), J::Num(st.expires_at.unwrap_or(now) as f64)),
+                            ("lease_seconds".into(), J::Num(st.lease_seconds as f64)),
+                            ("reclaims".into(), J::Num(st.reclaims as f64)),
+                        ])
+                    } else { J::Null };
+                    // heartbeat 时 claimed_at 不在状态机内, Python 保留原 claimed_at
+                    let traces: Vec<J> = st.trace.iter().map(|t| J::Obj(vec![
+                        ("action".into(), J::Str(t.action.clone())),
+                        ("detail".into(), J::Str(t.detail.clone())),
+                    ])).collect();
+                    let out = J::Obj(vec![
+                        ("ok".into(), J::Bool(true)),
+                        ("reclaimed".into(), J::Bool(reclaimed)),
+                        ("releasedHolder".into(), J::Str(old_holder)),
+                        ("claim".into(), claim_json),
+                        ("traces".into(), J::Arr(traces)),
+                    ]);
+                    println!("{}", to_string(&out));
+                    ExitCode::from(0)
+                }
+                Err(e) => {
+                    use claim::ClaimError as CE;
+                    let code = match &e {
+                        CE::Paused => "paused",
+                        CE::UnknownNoRedispatch => "unknown",
+                        CE::NotPendingDispatch(_) => "not_pending",
+                        CE::PendingApproval => "pending_approval",
+                        CE::AlreadyClaimed { .. } => "already_claimed",
+                        CE::NoClaim => "no_claim",
+                        CE::TokenMismatch => "token_mismatch",
+                        CE::LeaseExpired => "lease_expired",
+                        CE::LeaseOutOfRange(_) => "lease_range",
+                        CE::EmptyHolder => "empty_holder",
+                        CE::EmptyToken => "empty_token",
+                        _ => "other",
+                    };
+                    let out = J::Obj(vec![
+                        ("ok".into(), J::Bool(false)),
+                        ("errorCode".into(), J::Str(code.into())),
+                        ("error".into(), J::Str(e.to_string())),
+                    ]);
+                    println!("{}", to_string(&out));
+                    ExitCode::from(0)
+                }
             }
         }
         Some("snapshot") => {
@@ -2730,7 +3733,7 @@ fn main() -> ExitCode {
             ExitCode::from(if ok { 0 } else { 1 })
         }
         _ => {
-            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest> ...");
+            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest|health|scan|claim-check|transition-check|prepare-check|refill-check|artifact-check|snapshot-check|quota-evidence-check|bot-quota-check|goal-contract-check|issue-event-check|channel-task-check|route-attention-check|org-check|resource-config-check|goal-replan-check|goal-schedule-check|goal-review-check|batch-check|gate-scan|health-json|claim-decide> ...");
             ExitCode::from(2)
         }
     }

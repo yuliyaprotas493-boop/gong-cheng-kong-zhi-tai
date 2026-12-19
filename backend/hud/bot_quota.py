@@ -4,11 +4,25 @@
 This is a read-only projection, not an execution receipt. The existing
 model_resources runtime performs pre-prompt fallback; this module never
 writes a new binding or claims a provider has been switched.
+
+席位判定核 (每席 status/routeStatus 合并/fallback_candidate/alerts/
+truth 透传) 为 Rust 单判定 console-core bot-quota-check (加速Rust3);
+本模块只提取事实 (registry/index/quota/truth 查找、route_evidence
+结果、binding_problem、funding、stale_reason、时间) 并组装顶层投影。
+二进制缺失/超时/畸形 (含结构合法但语义伪造, 解码结构护栏拦截)
+fail-closed: stale 明标 + 席位 status=
+unavailable + engine=rust-unavailable, 不回落 Python 造绿。回滚
+BOT_QUOTA_RUST_CHECK=0 纯 Python 原判定降级非等价, 输出带
+engine=python-degraded 明标, 只许限时应急。
 """
 import datetime
+import fcntl
+import importlib.util
 import json
+import math
 import os
 import pathlib
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -36,7 +50,141 @@ def build_channels(quota, stale_reason=None):
     return channels
 
 
-def evaluate(quota, registry, index, *, now=None, error=None):
+TRUTH_MAX_AGE_SEC = 3600  # 真相源自动重生成节流: 年龄超 1 小时才重跑
+
+
+def _read_json_doc(path):
+    try:
+        doc = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _age_sec(iso, now):
+    try:
+        t = datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=datetime.timezone.utc)
+        return (now - t).total_seconds()
+    except (ValueError, TypeError):
+        return None
+
+
+def ensure_truth_fresh(data_dir=DATA, now=None):
+    """投影 unbound 真相源自动刷新 (加速前端10)。
+
+    bot-quota 席位 status=unbound 是 org route 未登记口径, 真相在
+    seat-bindings.json + org-bindings-reconcile.json。此前两者靠人工
+    generate/write, 真相源重生成后对账投影过期 (onboarded 12≠13 实测),
+    且 >26 小时预检拦派。现投影重算前自动核: 真相源缺失/年龄>1h/
+    对账缺失或 truthFingerprint 与真相源不一致 -> 自动重生成真相源+
+    对账 (flock 单写者, 原子替换)。席位档案目录不存在 (开箱 clone)
+    不生成、不覆盖旧文件, 明标 skipped; 失败明标 error 不造绿。
+    BOT_QUOTA_TRUTH_REFRESH=0 关自动 (降级明标)。
+    返回状态 dict 透传投影 truthRefresh。
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    data_dir = pathlib.Path(data_dir)
+    if os.environ.get("BOT_QUOTA_TRUTH_REFRESH", "").strip() == "0":
+        return {"ok": False, "skipped": True,
+                "reason": "BOT_QUOTA_TRUTH_REFRESH=0 已关真相源自动刷新"}
+    truth = _read_json_doc(data_dir / "seat-bindings.json")
+    recon = read_truth_reconcile(data_dir)
+    age = _age_sec(truth.get("generatedAt"), now) if truth else None
+    reasons = []
+    if truth is None:
+        reasons.append("真相源缺失/损坏")
+    elif age is None or age > TRUTH_MAX_AGE_SEC or age < -300:
+        reasons.append(f"真相源年龄 {age}s 超 {TRUTH_MAX_AGE_SEC}s/不可解析")
+    if recon is None:
+        reasons.append("对账投影缺失/损坏")
+    elif truth is not None and recon.get("truthFingerprint") != truth.get("fingerprint"):
+        reasons.append("对账 truthFingerprint 与真相源不一致(过期投影)")
+    if not reasons:
+        return {"ok": True, "refreshed": False, "truthAgeSec": age,
+                "truthFingerprint": truth.get("fingerprint")}
+    seats_dir = pathlib.Path(os.environ.get(
+        "SEAT_BINDINGS_SEATS_DIR",
+        pathlib.Path.home() / "workspace" / "bots")).expanduser()
+    # 有效性判据: 至少一席 INSTRUCTION.md 真在 (垃圾目录非空不算,
+    # 防把 verified 真相源覆盖成 verified0 毁好数据, 刑部条件2)
+    try:
+        valid_seats = seats_dir.is_dir() and any(
+            (d / "INSTRUCTION.md").is_file()
+            for d in seats_dir.iterdir() if d.is_dir())
+    except OSError:
+        valid_seats = False
+    if not valid_seats:
+        return {"ok": False, "skipped": True, "reasons": reasons,
+                "reason": f"席位档案目录无有效席位(INSTRUCTION.md): {seats_dir}, 不生成不覆盖"}
+    # 条件1: mkdir/锁 open 纳入失败明标, 不穿透崩投影
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        lock_f = open(data_dir / ".truth-refresh.lock", "a+")
+    except OSError as exc:
+        return {"ok": False, "refreshed": False, "reasons": reasons,
+                "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"ok": False, "skipped": True, "reasons": reasons,
+                    "reason": "另一进程正在刷新真相源, 本轮跳过"}
+        scripts = HERE.parent.parent / "scripts"
+        sys.path.insert(0, str(scripts))
+        try:
+            import seat_bindings as sb
+            import org_bindings_reconcile as obr
+        finally:
+            sys.path.remove(str(scripts))
+        skills_dir = pathlib.Path(os.environ.get(
+            "SEAT_BINDINGS_SKILLS_DIR", sb.DEFAULT_SKILLS)).expanduser()
+        doc = sb.build(seats_dir, skills_dir, data_dir)
+        old_verified = ((truth or {}).get("summary") or {}).get("verified", 0)
+        new_verified = (doc.get("summary") or {}).get("verified", 0)
+        if old_verified and not new_verified:
+            return {"ok": False, "skipped": True, "reasons": reasons,
+                    "reason": f"新真相源 verified {old_verified}->0 骤降疑档案损坏, 不覆盖旧真相源"}
+        for name, payload in (("seat-bindings.json", doc),):
+            out = data_dir / name
+            tmp = out.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            os.replace(tmp, out)
+        recon_doc = obr.build_doc(data_dir, seats_dir=seats_dir,
+                                  skills_dir=skills_dir)
+        out = data_dir / "org-bindings-reconcile.json"
+        tmp = out.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(recon_doc, ensure_ascii=False, indent=1) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, out)
+        return {"ok": True, "refreshed": True, "reasons": reasons,
+                "truthFingerprint": doc.get("fingerprint"),
+                "summary": doc.get("summary"),
+                "reconcileSummary": recon_doc.get("summary")}
+    except Exception as exc:  # 失败明标, 旧真相源/对账不覆盖不造绿
+        return {"ok": False, "refreshed": False, "reasons": reasons,
+                "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        lock_f.close()
+
+
+def read_truth_reconcile(data_dir=DATA):
+    """org bindings 与真相源对账投影（org_bindings_reconcile.py 生成）。
+    缺失/损坏返回 None 明标未对账，不编真相源口径。"""
+    try:
+        doc = json.loads((pathlib.Path(data_dir) / "org-bindings-reconcile.json")
+                         .read_text(encoding="utf-8"))
+        if doc.get("schema") != "org-bindings-reconcile/v1":
+            return None
+        return doc
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _evaluate_python(quota, registry, index, *, now=None, error=None, truth=None):
+    """Python 原判定, 仅供 BOT_QUOTA_RUST_CHECK=0 回滚与矩阵对照。"""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stale_reason = qe.freshness(quota, now) or error
     seats, alerts = [], []
@@ -64,6 +212,16 @@ def evaluate(quota, registry, index, *, now=None, error=None):
                "candidates": [r["provider"] for r in routes if r["provider"]],
                "weekRemainPct": primary["weekRemainPct"] if primary else None,
                "status": status, "routes": routes}
+        if truth:
+            # 真相源口径与 org route 口径分开：status=unbound 只说 org
+            # route 未登记，truthChannel/verificationStatus 说真测绑定；
+            # boundProvider 仍 None（额度快照不是执行回执，不升级）。
+            t = next((s for s in truth.get("seats", [])
+                      if s.get("orgSeatId") == sid), None)
+            if t:
+                row.update({"truthChannel": t["truthChannel"],
+                            "truthVerificationStatus": t["verificationStatus"],
+                            "truthRouteState": t["routeState"]})
         if not stale_reason and primary and status not in ("quota_ok", "quota_unmapped"):
             nxt = next((r for r in routes[1:] if r["status"] == "quota_ok"
                         and r["routeStatus"] == "configured"
@@ -87,7 +245,315 @@ def evaluate(quota, registry, index, *, now=None, error=None):
             "lowWeekPct": qe.LOW_PCT, "stale": bool(stale_reason),
             "staleReason": stale_reason, "maxQuotaAgeSec": qe.max_age(),
             "quotaAgeSec": qe.age_seconds(quota.get("fetched_at"), now),
-            "bindingVerified": False, "seats": seats, "alerts": alerts}
+            "bindingVerified": False, "seats": seats, "alerts": alerts,
+            "truthReconcile": ({"generatedAt": truth.get("generatedAt"),
+                                "summary": truth.get("summary")}
+                               if truth else None),
+            "truthRefresh": None}
+
+
+# ---- Rust 单判定薄壳 (加速Rust3) ----
+ENGINE = "python" if os.environ.get("BOT_QUOTA_RUST_CHECK", "").strip() == "0" else "rust"
+DEGRADED = ENGINE == "python"
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 2
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return pathlib.Path(env).expanduser()
+    return HERE.parent / "core-rust" / "target" / "release" / "console-core"
+
+
+def _encode(v):
+    """事实值编码保类型/键序: int/float 带标签, tuple/dict 带标记对。
+
+    非 JSON 类型 (set/bytes/自定义对象) 编码为 __other_type 透传不保真;
+    原版此类值落盘 atomic_json 亦失败, 生产输入为 JSON 域。
+    """
+    if v is None or isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int):
+        out = {"__pnum": True, "kind": "int", "repr": str(v)}
+        try:
+            out["value"] = float(v)
+        except OverflowError:
+            out["value"] = 0
+            out["special"] = "inf" if v > 0 else "-inf"
+        return out
+    if isinstance(v, float):
+        out = {"__pnum": True, "kind": "float"}
+        if math.isfinite(v):
+            out["value"] = v
+        else:
+            out["value"] = 0
+            out["special"] = "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")
+        return out
+    if isinstance(v, list):
+        return [_encode(x) for x in v]
+    if isinstance(v, tuple):
+        return {"__tuple": [_encode(x) for x in v]}
+    if isinstance(v, dict):
+        return {"__dict": [[_encode(k), _encode(x)] for k, x in v.items()]}
+    return {"__other_type": type(v).__name__}
+
+
+def _decode(v):
+    if isinstance(v, list):
+        return [_decode(x) for x in v]
+    if isinstance(v, dict):
+        if set(v) == {"__dict"}:
+            return {_decode(k): _decode(x) for k, x in v["__dict"]}
+        if set(v) == {"__tuple"}:
+            return tuple(_decode(x) for x in v["__tuple"])
+        if v.get("__pnum") is True:
+            if v.get("kind") == "int":
+                return int(v["repr"]) if v.get("repr") else int(v["value"])
+            special = v.get("special")
+            if special:
+                return {"inf": math.inf, "-inf": -math.inf, "nan": math.nan}[special]
+            return float(v["value"])
+        if set(v) == {"__other_type"}:
+            return dict(v)
+        return {k: _decode(x) for k, x in v.items()}
+    return v
+
+
+def _extract_case(quota, registry, index, now, error, truth):
+    """按原判定访问序提取事实; 判定本身不在此发生。
+
+    返回 (Rust case, stale_reason 原值, fail-closed 组装用原始事实)。
+    """
+    stale_reason = qe.freshness(quota, now) or error
+    seat_cases, seat_facts = [], []
+    for sid, record in registry["seats"].items():
+        route_cases, route_facts = [], []
+        for binding in record["bindings"]:
+            source = index.get(binding["sourceId"], {})
+            provider = source.get("quotaProvider")
+            problem = resource_config.binding_problem(binding, index)
+            model = binding["model"]
+            evidence = qe.route_evidence(quota, provider, model, now)
+            platform = binding["platform"]
+            funding = source.get("funding") if not problem else None
+            route_cases.append({
+                "provider": _encode(provider), "platform": _encode(platform),
+                "model": _encode(model), "evidence": _encode(evidence),
+                "problem": _encode(problem), "funding": _encode(funding),
+                "statusStr": (str(evidence["status"])
+                              if isinstance(evidence, dict) and "status" in evidence
+                              and not isinstance(evidence["status"], str) else None),
+                "problemStr": (str(problem) if problem
+                               and not isinstance(problem, str) else None),
+            })
+            route_facts.append({"provider": provider, "platform": platform,
+                                "model": model, "evidence": evidence})
+        display = record["displayName"]
+        truth_seat = None
+        if truth:
+            truth_seat = next((s for s in truth.get("seats", [])
+                               if s.get("orgSeatId") == sid), None)
+        seat_cases.append({"seatId": _encode(sid), "seat": _encode(display),
+                           "routes": route_cases,
+                           "truth": _encode(truth_seat) if truth_seat is not None else None})
+        seat_facts.append({"seatId": sid, "seat": display,
+                           "routes": route_facts, "truth": truth_seat})
+    case = {"staleReason": _encode(stale_reason), "seats": seat_cases}
+    return case, stale_reason, seat_facts
+
+
+def _run_bot_quota_rust(cases):
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        return None, f"binary_missing_or_not_executable: {binp}"
+    try:
+        proc = subprocess.run(
+            [str(binp), "bot-quota-check", "--stdin"],
+            input=json.dumps({"cases": cases}, ensure_ascii=False),
+            capture_output=True, text=True, timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return None, f"timeout_{_RUST_TIMEOUT_SEC}s"
+    except (OSError, UnicodeEncodeError) as exc:
+        return None, f"spawn_error: {exc}"
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None, f"malformed_output: {(proc.stdout or '').strip()[:200]}"
+    if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True \
+            or not isinstance(doc.get("results"), list) \
+            or len(doc["results"]) != len(cases):
+        return None, f"rc={proc.returncode}: {str(doc)[:200]}"
+    return doc["results"], None
+
+
+_REQUIRED_SEAT_KEYS = {"seatId", "seat", "configuredProvider", "boundProvider",
+                       "candidates", "weekRemainPct", "status", "routes"}
+
+
+def _decode_result(result, seat_facts=None):
+    """结构化解码 Rust 结果; keyError/typeError 标记按原异常口径抛出。
+
+    形状不符抛 ValueError, 调用方按畸形 fail-closed。护栏是形状校验
+    不是判定 (加速Rust3 刑部条件1): 必填键齐、boundProvider 恒 None、
+    alerts reason 为 str 恒验; 传 seat_facts 时 (生产 evaluate 必传)
+    再验席数/seatId 同序对应事实、status 为 str、routes 长度对应事实
+    路由数, 结构合法但语义伪造的结果 (空 seats、boundProvider 升级、
+    quota_ok 伪造) 不放行。合成等价层直调不传事实: status/problem
+    非 str 是等价对照域, 生产事实 status 恒 str, 故 status 护栏只在
+    传事实时生效。
+    """
+    if not isinstance(result, dict):
+        raise ValueError("result 不是对象")
+    if "keyError" in result:
+        raise KeyError(result["keyError"])
+    if "typeError" in result:
+        raise TypeError(result["typeError"])
+    seats, alerts = result.get("seats"), result.get("alerts")
+    if not isinstance(seats, list) or not isinstance(alerts, list):
+        raise ValueError("seats/alerts 不是数组")
+    out_seats = []
+    for row in seats:
+        if not isinstance(row, dict):
+            raise ValueError("seat 不是对象")
+        decoded = {}
+        for k, v in row.items():
+            if k == "routes":
+                if not isinstance(v, list):
+                    raise ValueError("routes 不是数组")
+                routes = []
+                for route in v:
+                    if not isinstance(route, dict) or set(route) != {"__route"} \
+                            or not isinstance(route["__route"], list):
+                        raise ValueError("route 形状不符")
+                    routes.append({_decode(kk): _decode(vv)
+                                   for kk, vv in route["__route"]})
+                decoded[k] = routes
+            elif k == "candidates":
+                if not isinstance(v, list):
+                    raise ValueError("candidates 不是数组")
+                decoded[k] = [_decode(x) for x in v]
+            else:
+                decoded[k] = _decode(v)
+        if not _REQUIRED_SEAT_KEYS <= set(decoded):
+            raise ValueError(
+                f"seat 必填键缺失: {sorted(_REQUIRED_SEAT_KEYS - set(decoded))}")
+        if decoded["boundProvider"] is not None:
+            raise ValueError("boundProvider 必须为 None (不升级)")
+        out_seats.append(decoded)
+    out_alerts = []
+    for alert in alerts:
+        if not isinstance(alert, dict):
+            raise ValueError("alert 不是对象")
+        if not isinstance(alert.get("reason"), str):
+            raise ValueError("alert reason 必须为 str")
+        out_alerts.append({k: (v if k == "reason" else _decode(v))
+                           for k, v in alert.items()})
+    if seat_facts is not None:
+        if len(out_seats) != len(seat_facts):
+            raise ValueError(
+                f"席数不符: 结果 {len(out_seats)} 事实 {len(seat_facts)}")
+        for decoded, fact in zip(out_seats, seat_facts):
+            if type(decoded["seatId"]) is not type(fact["seatId"]) \
+                    or decoded["seatId"] != fact["seatId"]:
+                raise ValueError(
+                    f"seatId 同序不符: 结果 {decoded['seatId']!r} "
+                    f"事实 {fact['seatId']!r}")
+            if not isinstance(decoded["status"], str):
+                raise ValueError("status 必须为 str")
+            if len(decoded["routes"]) != len(fact["routes"]):
+                raise ValueError(
+                    f"routes 长度不符: 结果 {len(decoded['routes'])} "
+                    f"事实 {len(fact['routes'])}")
+    return out_seats, out_alerts
+
+
+def _unavailable_seats(seat_facts, stale_reason):
+    """Rust 不可用 fail-closed 投影: 席位 unavailable, 不出候选/alert。"""
+    seats = []
+    for fact in seat_facts:
+        routes = []
+        for r in fact["routes"]:
+            evidence = ({"status": "stale", "weekRemainPct": None,
+                         "limitingRemainPct": None, "windows": []}
+                        if stale_reason else r["evidence"])
+            route = {"provider": r["provider"], "platform": r["platform"],
+                     "model": r["model"]}
+            if isinstance(evidence, dict):
+                route.update(evidence)
+            route["routeStatus"] = "unavailable"
+            routes.append(route)
+        primary = routes[0] if routes else None
+        row = {"seatId": fact["seatId"], "seat": fact["seat"],
+               "configuredProvider": primary["provider"] if primary else None,
+               "boundProvider": None,
+               "candidates": [r["provider"] for r in routes if r["provider"]],
+               "weekRemainPct": (primary.get("weekRemainPct")
+                                 if primary else None),
+               "status": "unavailable", "routes": routes}
+        t = fact["truth"]
+        if t is not None:
+            row.update({"truthChannel": t.get("truthChannel"),
+                        "truthVerificationStatus": t.get("verificationStatus"),
+                        "truthRouteState": t.get("routeState")})
+        seats.append(row)
+    return seats
+
+
+def evaluate(quota, registry, index, *, now=None, error=None, truth=None,
+             truth_refresh=None):
+    """Rust 单判定; 回滚档走 Python 原判定 (降级非等价明标)。"""
+    global LAST_RUST_ERROR
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if DEGRADED:
+        result = _evaluate_python(quota, registry, index, now=now,
+                                  error=error, truth=truth)
+        result["engine"] = "python-degraded"
+        result["truthRefresh"] = truth_refresh
+        return result
+    case, stale_reason, seat_facts = _extract_case(
+        quota, registry, index, now, error, truth)
+    results, err = _run_bot_quota_rust([case])
+    engine = None
+    if err:
+        LAST_RUST_ERROR = err
+        seats = _unavailable_seats(seat_facts, stale_reason)
+        alerts = []
+        stale_reason = stale_reason or f"bot_quota_rust_unavailable: {err}"
+        engine = "rust-unavailable"
+    else:
+        if isinstance(results[0], dict) and (
+                "keyError" in results[0] or "typeError" in results[0]):
+            _decode_result(results[0])  # 原异常口径, 不吞
+        try:
+            seats, alerts = _decode_result(results[0], seat_facts)
+        except (ValueError, AttributeError, KeyError, TypeError) as exc:
+            LAST_RUST_ERROR = f"malformed_result: {exc}"
+            seats = _unavailable_seats(seat_facts, stale_reason)
+            alerts = []
+            stale_reason = stale_reason or (
+                f"bot_quota_rust_unavailable: {LAST_RUST_ERROR}")
+            engine = "rust-unavailable"
+        else:
+            LAST_RUST_ERROR = None
+    channels = build_channels(quota, stale_reason)
+    result = {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
+              "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
+              "channelStatusLabels": dict(bots_map.CHANNEL_STATUS_LABELS),
+              "channels": channels,
+              "schema": "bot-quota/v2", "checkedAt": now.isoformat(),
+              "quotaFetchedAt": quota.get("fetched_at"),
+              "lowWeekPct": qe.LOW_PCT, "stale": bool(stale_reason),
+              "staleReason": stale_reason, "maxQuotaAgeSec": qe.max_age(),
+              "quotaAgeSec": qe.age_seconds(quota.get("fetched_at"), now),
+              "bindingVerified": False, "seats": seats, "alerts": alerts,
+              "truthReconcile": ({"generatedAt": truth.get("generatedAt"),
+                                  "summary": truth.get("summary")}
+                                 if truth else None)}
+    result["truthRefresh"] = truth_refresh
+    if engine:
+        result["engine"] = engine
+    return result
 
 
 def main():
@@ -97,7 +563,10 @@ def main():
         _, registry, index, _ = resource_config.snapshot(DATA, runtime)
     except (OSError, ValueError, TypeError, KeyError):
         registry, index, error = {"seats": {}}, {}, "roster_unreadable"
-    result = evaluate(quota, registry, index, error=error)
+    truth_refresh = ensure_truth_fresh(DATA)
+    result = evaluate(quota, registry, index, error=error,
+                      truth=read_truth_reconcile(DATA),
+                      truth_refresh=truth_refresh)
     runtime.atomic_json(OUT, result)
     print(f"wrote {OUT} seats={len(result['seats'])} alerts={len(result['alerts'])} stale={result['stale']}")
     return int(result["stale"])

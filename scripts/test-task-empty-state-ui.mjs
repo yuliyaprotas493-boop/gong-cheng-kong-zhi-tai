@@ -12,8 +12,9 @@ const mobilePage = source.slice(mobilePageStart, mobilePageEnd)
 
 test("桌面和手机任务页均能说明空列表由筛选造成", () => {
   assert.match(desktopPage, /const hasActiveFilter = filter !== "" \|\| q !== ""/)
-  assert.match(desktopPage, /hasActiveFilter \? "当前筛选没有符合的任务。" : "没有符合的任务。"/)
-  assert.match(mobilePage, /q \|\| bucket !== "all" \? "当前筛选没有符合的任务。" : "这里没有任务。"/)
+  assert.match(desktopPage, /hasActiveFilter \? "当前筛选没有符合的任务。" : snap\.dataStatus\?\.tasksNote/)
+  assert.match(mobilePage, /q \|\| bucket !== "all"\s*\? "当前筛选没有符合的任务。"\s*: snap\.dataStatus\?\.tasksNote/)
+  assert.match(mobilePage, /snap\.dataStatus\?\.tasksNote && \(/)
 })
 
 test("清除操作会还原两端的搜索词和状态筛选，并满足触控尺寸", () => {
