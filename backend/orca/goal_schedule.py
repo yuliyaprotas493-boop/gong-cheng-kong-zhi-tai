@@ -21,13 +21,21 @@ GOAL_SCHEDULE_RUST_CHECK=0 纯 Python 降级非等价明标, 只许限时
 LAST_RUST_ERROR, 绝不回落 Python 造绿。假 verdict 护栏按单
 事实类别拒与已提取事实矛盾的 ok (registry/row 形状、键集、
 id/digest/prompt 事实、单字段类型/范围、state 枚举、
-repository 正则、编码异常/不可哈希事实), duplicate/
-prompt_encode_error/state_unhashable verdict 须有对应事实;
-跨字段类别 (nextSlot<=count、inFlight<count、paused 矛盾、
-id 重复、异常短路顺序) 属语义级信任边界, guard 不重演全
-判定, 不宣称假 ok 全拦。编码残余同既有判定核: 子类与基类
-不可区分、__other_type 占位不保真、孤立代理经编码异常事实
-在短路点还原原 UnicodeEncodeError; 生产输入为 JSON 域。
+repository 正则、编码异常/不可哈希事实); duplicate verdict
+须有非 None 的重复 id hash (hash 仅合法 hex64 id 计算, 两行
+id 非法 hash=None 不得冒充重复) 且重复行此前各行单事实
+合格; prompt_encode_error/state_unhashable verdict 须有
+对应事实且此前各行单事实合格、目标行此前字段单事实合格
+(顺序核到单事实层, 刑部加速Rust16 条件3 返工)。跨字段
+类别 (nextSlot<=count、inFlight<count、paused 矛盾、id
+重复的跨字段前置、异常短路顺序的跨字段部分) 属语义级
+信任边界, guard 不重演全判定, 不宣称假 ok 全拦。
+repository/state 孤立代理先试 utf-8 编码, 失败送
+encodeError 类别事实 (原串不入 stdin), Rust 在 oracle
+短路序该字段点判 invalid_record, 与 oracle 文案逐字一致
+(条件2 返工); prompt 孤立代理经编码异常事实在短路点还原
+原 UnicodeEncodeError。编码残余同既有判定核: 子类与基类
+不可区分、__other_type 占位不保真; 生产输入为 JSON 域。
 全量矩阵 scripts/matrix-goal-schedule-review.py (CI 跑 --quick)。
 """
 import fcntl
@@ -196,9 +204,21 @@ def _num_fact(org, value):
     return {"__other_type": type(value).__name__}
 
 
+def _encode_error(value):
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _state_fact(value):
     if isinstance(value, str):
-        return {"kind": "str", "value": value}
+        if _encode_error(value):
+            # 孤立代理原串不入 stdin; Rust 在 state 点判
+            # invalid_record (oracle: 不在 STATES 枚举内)
+            return {"kind": "str", "value": "", "encodeError": True}
+        return {"kind": "str", "value": value, "encodeError": False}
     if isinstance(value, set):
         # CPython set 成员判定对 set 参数不抛 TypeError（判不在内）
         return {"kind": "other"}
@@ -212,6 +232,17 @@ def _state_fact(value):
                 and msg.count("'") >= 2 else type(value).__name__)
         return {"kind": "unhashable", "type": name}
     return {"kind": "other"}
+
+
+def _repository_fact(org, value):
+    if isinstance(value, str) and _encode_error(value):
+        # 孤立代理原串不入 stdin; Rust 在 repository 点判
+        # invalid_record (oracle: 正则 ASCII 必不匹配)
+        return {"value": org._encode(""), "encodeError": True}
+    return {"value": (org._encode(value)
+                      if value is None or isinstance(value, str)
+                      else {"__other_type": type(value).__name__}),
+            "encodeError": False}
 
 
 def _row_fact(org, row):
@@ -235,11 +266,7 @@ def _row_fact(org, row):
                 "retryAt": _num_fact(org, get("retryAt")),
                 "state": _state_fact(get("state")),
                 "skippedSlots": _num_fact(org, get("skippedSlots")),
-                "repository": (org._encode(repository)
-                               if repository is None
-                               or isinstance(repository, str)
-                               else {"__other_type":
-                                     type(repository).__name__}),
+                "repository": _repository_fact(org, repository),
                 "lastProposalAt": _num_fact(org, get("lastProposalAt")),
             }}
 
@@ -336,67 +363,93 @@ def _enc_safe_ge0(enc):
             and enc.get("value", -1) >= 0)
 
 
-def _guard_ok_fact(fact):
-    """ok verdict 的单事实类别核对（只拒不放行）；跨字段类别
-    属语义级信任边界不在此重演。返回 True 表示无单事实矛盾。"""
+def _row_single_fact_ok(row, version_repr):
+    """单行单事实类别核 (只拒不放行); 跨字段类别不在此重演。"""
+    expected = sorted(_ROW_KEYS if version_repr == "2"
+                      else _ROW_KEYS - {"repository"})
+    if row.get("shape") != "dict" or sorted(row["keys"]) != expected:
+        return False
+    f = row["fields"]
+    for name in ("id", "policyDigest"):
+        h = f[name]
+        if not (h["isStr"] and h["len"] == 64 and h["allHex"]):
+            return False
+    prompt = f["prompt"]
+    if not (prompt["isStr"] and prompt["stripNonempty"]
+            and not prompt["hasNul"] and not prompt["encodeError"]
+            and prompt["utf8Len"] <= 65536):
+        return False
+    if not _enc_int_ge0(f["startAt"]):
+        return False
+    if not _enc_is_int(f["intervalSeconds"], 60, MAX_INTERVAL):
+        return False
+    if not _enc_is_int(f["count"], 1, MAX_COUNT):
+        return False
+    if not _enc_safe_ge0(f["createdAt"]):
+        return False
+    if not isinstance(f["enabled"], bool):
+        return False
+    if not _enc_int_ge0(f["nextSlot"]):
+        return False
+    if f["inFlight"] is not None and not _enc_int_ge0(f["inFlight"]):
+        return False
+    if not _enc_is_int(f["attempts"], 0, len(RETRY_DELAYS)):
+        return False
+    if not _enc_safe_ge0(f["retryAt"]):
+        return False
+    if not (f["state"].get("kind") == "str"
+            and not f["state"].get("encodeError")
+            and f["state"].get("value") in STATES):
+        return False
+    if not _enc_int_ge0(f["skippedSlots"]):
+        return False
+    if version_repr == "2":
+        repo = f["repository"]
+        if repo.get("encodeError"):
+            return False
+        repo_value = repo.get("value")
+        if repo_value is not None and not (
+                isinstance(repo_value, str)
+                and REPOSITORY_PATTERN.fullmatch(repo_value)):
+            return False
+    if f["lastProposalAt"] is not None and not _enc_safe_ge0(
+            f["lastProposalAt"]):
+        return False
+    return True
+
+
+def _registry_prefix(fact):
+    """registry 层单事实核; 合格返回 version repr, 否则 None。"""
     if fact.get("shape") != "dict":
-        return False
+        return None
     if sorted(fact["keys"]) != ["schedules", "version"]:
-        return False
+        return None
     version = fact["version"]
     if not (isinstance(version, dict) and version.get("kind") == "int"
             and version.get("repr") in ("1", "2")):
-        return False
+        return None
     if fact["schedules"].get("shape") != "list":
+        return None
+    return version["repr"]
+
+
+def _guard_ok_fact(fact):
+    """ok verdict 的单事实类别核对（只拒不放行）；跨字段类别
+    属语义级信任边界不在此重演。返回 True 表示无单事实矛盾。"""
+    version_repr = _registry_prefix(fact)
+    if version_repr is None:
         return False
-    expected = sorted(_ROW_KEYS if version["repr"] == "2"
-                      else _ROW_KEYS - {"repository"})
-    for row in fact["schedules"]["rows"]:
-        if row.get("shape") != "dict" or sorted(row["keys"]) != expected:
-            return False
-        f = row["fields"]
-        for name in ("id", "policyDigest"):
-            h = f[name]
-            if not (h["isStr"] and h["len"] == 64 and h["allHex"]):
-                return False
-        prompt = f["prompt"]
-        if not (prompt["isStr"] and prompt["stripNonempty"]
-                and not prompt["hasNul"] and not prompt["encodeError"]
-                and prompt["utf8Len"] <= 65536):
-            return False
-        if not _enc_int_ge0(f["startAt"]):
-            return False
-        if not _enc_is_int(f["intervalSeconds"], 60, MAX_INTERVAL):
-            return False
-        if not _enc_is_int(f["count"], 1, MAX_COUNT):
-            return False
-        if not _enc_safe_ge0(f["createdAt"]):
-            return False
-        if not isinstance(f["enabled"], bool):
-            return False
-        if not _enc_int_ge0(f["nextSlot"]):
-            return False
-        if f["inFlight"] is not None and not _enc_int_ge0(f["inFlight"]):
-            return False
-        if not _enc_is_int(f["attempts"], 0, len(RETRY_DELAYS)):
-            return False
-        if not _enc_safe_ge0(f["retryAt"]):
-            return False
-        if not (f["state"].get("kind") == "str"
-                and f["state"].get("value") in STATES):
-            return False
-        if not _enc_int_ge0(f["skippedSlots"]):
-            return False
-        if version["repr"] == "2":
-            repo = f["repository"]
-            if repo is not None and not (
-                    isinstance(repo, str)
-                    and REPOSITORY_PATTERN.fullmatch(repo)):
-                return False
-        if f["lastProposalAt"] is not None and not _enc_safe_ge0(
-                f["lastProposalAt"]):
-            return False
-    return True
+    return all(_row_single_fact_ok(row, version_repr)
+               for row in fact["schedules"]["rows"])
+
+
+def _prev_rows_ok(rows, index, version_repr):
+    return all(_row_single_fact_ok(r, version_repr)
+               for r in rows[:index])
+
+
+def _hex64_ok(fact):
+    return fact["isStr"] and fact["len"] == 64 and fact["allHex"]
 
 
 def _validate_registry(value):
@@ -420,27 +473,105 @@ def _validate_registry(value):
             if not _guard_ok_fact(fact):
                 raise _RustUnavailable(
                     "malformed_result: ok verdict contradicts facts")
-        elif verdict == "duplicate":
-            hashes = [r["fields"]["id"].get("hash") for r in rows
-                      if r.get("shape") == "dict"]
-            if len(hashes) == len(set(hashes)):
+            return
+        if verdict in ("invalid_registry", "invalid_record"):
+            return
+        version_repr = _registry_prefix(fact)
+        if verdict == "duplicate":
+            # 重复 hash 须非 None (hash 仅合法 hex64 id 计算;
+            # 两行 id 非法 hash=None 不得冒充重复), 且重复行
+            # 此前各行单事实合格 (oracle 逐行校验后才判重)
+            seen = {}
+            dup_index = None
+            for i, r in enumerate(rows):
+                h = (r["fields"]["id"].get("hash")
+                     if r.get("shape") == "dict" else None)
+                if h is not None and h in seen:
+                    dup_index = i
+                    break
+                if h is not None:
+                    seen[h] = i
+            if (version_repr is None or dup_index is None
+                    or not _prev_rows_ok(rows, dup_index + 1,
+                                         version_repr)):
                 raise _RustUnavailable(
-                    "malformed_result: duplicate verdict without dup id")
-        elif verdict == "prompt_encode_error":
-            if not any(r.get("shape") == "dict"
-                       and r["fields"]["prompt"]["encodeError"]
-                       for r in rows):
+                    "malformed_result: duplicate verdict without "
+                    "non-null dup id hash / valid prefix rows")
+            return
+        if verdict == "prompt_encode_error":
+            # 目标行: 此前各行单事实合格, 本行键集/id/digest/
+            # prompt 前缀合格且确有编码异常 (oracle 短路序)
+            ok = False
+            if version_repr is not None:
+                expected = sorted(
+                    _ROW_KEYS if version_repr == "2"
+                    else _ROW_KEYS - {"repository"})
+                for i, r in enumerate(rows):
+                    if r.get("shape") != "dict":
+                        continue
+                    f = r["fields"]
+                    prompt = f["prompt"]
+                    if (sorted(r["keys"]) == expected
+                            and _hex64_ok(f["id"])
+                            and _hex64_ok(f["policyDigest"])
+                            and prompt["isStr"]
+                            and prompt["stripNonempty"]
+                            and not prompt["hasNul"]
+                            and prompt["encodeError"]
+                            and _prev_rows_ok(rows, i, version_repr)):
+                        ok = True
+                        break
+            if not ok:
                 raise _RustUnavailable(
-                    "malformed_result: encode verdict without fact")
-        elif verdict.startswith("state_unhashable:"):
-            if not any(r.get("shape") == "dict"
-                       and r["fields"]["state"].get("kind") == "unhashable"
-                       for r in rows):
+                    "malformed_result: encode verdict without "
+                    "fact / valid prefix")
+            return
+        if verdict.startswith("state_unhashable:"):
+            # 目标行: 此前各行单事实合格, 本行 state 此前
+            # 字段单事实合格, 不可哈希类型与事实一致
+            want_type = verdict.split(":", 1)[1]
+            ok = False
+            if version_repr is not None:
+                expected = sorted(
+                    _ROW_KEYS if version_repr == "2"
+                    else _ROW_KEYS - {"repository"})
+                for i, r in enumerate(rows):
+                    if r.get("shape") != "dict":
+                        continue
+                    f = r["fields"]
+                    prompt = f["prompt"]
+                    if (sorted(r["keys"]) == expected
+                            and _hex64_ok(f["id"])
+                            and _hex64_ok(f["policyDigest"])
+                            and prompt["isStr"]
+                            and prompt["stripNonempty"]
+                            and not prompt["hasNul"]
+                            and not prompt["encodeError"]
+                            and prompt["utf8Len"] <= 65536
+                            and _enc_int_ge0(f["startAt"])
+                            and _enc_is_int(f["intervalSeconds"], 60,
+                                            MAX_INTERVAL)
+                            and _enc_is_int(f["count"], 1, MAX_COUNT)
+                            and _enc_safe_ge0(f["createdAt"])
+                            and isinstance(f["enabled"], bool)
+                            and _enc_int_ge0(f["nextSlot"])
+                            and (f["inFlight"] is None
+                                 or _enc_int_ge0(f["inFlight"]))
+                            and _enc_is_int(f["attempts"], 0,
+                                            len(RETRY_DELAYS))
+                            and _enc_safe_ge0(f["retryAt"])
+                            and f["state"].get("kind") == "unhashable"
+                            and f["state"].get("type") == want_type
+                            and _prev_rows_ok(rows, i, version_repr)):
+                        ok = True
+                        break
+            if not ok:
                 raise _RustUnavailable(
-                    "malformed_result: unhashable verdict without fact")
-        elif verdict not in ("invalid_registry", "invalid_record"):
-            raise _RustUnavailable(
-                f"malformed_result: unknown verdict {verdict!r}")
+                    "malformed_result: unhashable verdict without "
+                    "fact / valid prefix")
+            return
+        raise _RustUnavailable(
+            f"malformed_result: unknown verdict {verdict!r}")
 
     try:
         verdict = _judge(org, {"kind": "validate_registry",

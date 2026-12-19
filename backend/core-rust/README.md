@@ -76,7 +76,10 @@
   畸形 exit 2, 回滚 `GOAL_SCHEDULE_RUST_CHECK=0` 纯 Python
   降级非等价, 判定故障 fail-closed 抛 ScheduleError;
   矩阵 `scripts/matrix-goal-schedule-review.py` 全量
-  pool=315/--quick 162 零不一致 (CI 跑 --quick), 待刑部审。
+  pool=337/--quick 178 零不一致 (CI 跑 --quick); 刑部三条件
+  返工 (假 TypeError 类别核、repository/state 孤立代理
+  encodeError 事实判 invalid_record、假 duplicate 非 None
+  hash 护栏) 已落, 待刑部复核。
 - `goal-review-check --stdin`: goal_review decision 结构/
   due 单判定 (加速Rust16-A); Python
   `backend/orca/goal_review.py` 薄壳只提取事实

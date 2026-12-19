@@ -22,8 +22,14 @@ GOAL_REVIEW_RUST_CHECK=0 纯 Python 降级非等价明标, 只许限时
 ValueError、due 返回 False 并记 LAST_RUST_ERROR, 不造绿。
 假 verdict 护栏: decision 的 ok 须与全部单事实类别一致
 (事实已布尔化, guard 只拒不放行, 放行仍须 Rust ok); due 的
-true/false 须与 status 类别及数值比较类别一致。语义级假
-verdict (非数值比较类别等) 属二进制信任边界, 不宣称全拦。
+true/false 须与 status 类别及数值比较类别一致; error-result
+的 TypeError 先过类别核——仅 due 且 status=resource_waiting
+且薄壳试比较 now>=retryAfter 确抛 TypeError 时原样抛, 其余
+(decision 恒不抛、due claimed/其他状态/数值可比) 转
+_RustUnavailable 收敛 ValueError/False 并记 LAST_RUST_ERROR,
+假二进制不得伪造异常类型文案 (刑部加速Rust16 条件1 返工)。
+语义级假 verdict (非数值比较类别等) 属二进制信任边界,
+不宣称全拦。
 编码残余同既有判定核: 子类与基类不可区分、__other_type 值
 不保真、孤立代理不可往返 (编码层 fail-closed); 生产输入为
 JSON 域。now=None 时薄壳提前取 time.time() (oracle 仅
@@ -149,8 +155,9 @@ def _org_module():
     return _org
 
 
-def _judge(org, case, guard):
-    """单 case spawn Rust 判定；语义 TypeError 原类型抛，故障抛
+def _judge(org, case, guard, *, type_error_category=False):
+    """单 case spawn Rust 判定；仅类别核证实 oracle 确抛
+    TypeError 时原类型抛，假 TypeError 与其余故障抛
     _RustUnavailable（调用方按件收敛 fail-closed）。"""
     binp = org._console_core_bin()
     if not binp.is_file() or not os.access(binp, os.X_OK):
@@ -189,6 +196,10 @@ def _judge(org, case, guard):
         if result.get("errorType") != "TypeError" \
                 or not isinstance(result.get("error"), str):
             raise _RustUnavailable(f"malformed_error_result: {str(result)[:200]}")
+        if not type_error_category:
+            raise _RustUnavailable(
+                "malformed_result: TypeError verdict contradicts "
+                "category (oracle does not raise TypeError here)")
         raise TypeError(result["error"])
     if result.get("status") != "ok" or not isinstance(result.get("value"), str):
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
@@ -319,6 +330,14 @@ def due(task, now=None):
     status = marker.get("status")
     retry_after = marker.get("retryAfter", 0)
     now_val = time.time() if now is None else now
+    # TypeError 类别核: oracle 仅 resource_waiting 时做比较,
+    # 薄壳廉价试比较定类别 (确抛 TypeError 才许原样抛)
+    type_error_category = False
+    if status == "resource_waiting":
+        try:
+            now_val >= retry_after
+        except TypeError:
+            type_error_category = True
 
     def guard(verdict):
         if verdict not in ("true", "false"):
@@ -348,7 +367,8 @@ def due(task, now=None):
         verdict = _judge(org, {"kind": "due",
                                "status": status_fact,
                                "retryAfter": org._encode(retry_after),
-                               "now": org._encode(now_val)}, guard)
+                               "now": org._encode(now_val)}, guard,
+                         type_error_category=type_error_category)
     except _RustUnavailable as exc:
         LAST_RUST_ERROR = str(exc)
         return False

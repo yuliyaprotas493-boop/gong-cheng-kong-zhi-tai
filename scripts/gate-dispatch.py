@@ -105,6 +105,29 @@
      非耗尽、不成立，须写真谓词）、证据值具路径形态
      （证据: .md、证据: / 不放行），合规明标降级 warn 放行。订阅不
      闲置：只核额度不派活过不了闸。
+ 11. 席位核验（2026-12-19 指南落地10）—— 任务书声明的施工席与审查席
+     逐席读席位绑定真相源 backend/data/seat-bindings.json（--seat-bindings
+     或环境变量 CONSOLE_SEAT_BINDINGS 可覆，便于自测注入夹具；真相源只读，
+     本闸门不写），先复算指纹（seat_bindings.bindings_fingerprint 共用
+     实现，缺失/不符疑手改即拦），再核每席 verificationStatus=已核实
+     （且 bindingVerified=true、verifiedAt 非空，三者不一致按未核实）
+     且 onboarded=true。未核实/未上岗/真相源缺席/真相源读不到或损坏
+     一律 fail-closed 拦截并点名席位与状态，不静默放行。双席泛称
+     （工部/兵部/中书）靠固定注入节内的注入块 slug 定席（一块只满足
+     一名声明，与检查 9 同口径二分匹配）；泛称无注入块定席、或注入
+     候选两席一好一坏无法确定派哪席，拦截须具名声明。合规降级出口：
+     逐席一行「- 席位降级: <slug或具名席位> <理由>，证据: <真路径>」
+     （一行只降一席，泛称降级不计数；围栏/注释/标题行内不计数），
+     理由须正向谓词白名单全覆盖（分段每段被白名单词元完全覆盖且
+     至少含一真谓词：未上岗试用/未核实试用/候选试用/候选明标/
+     未上岗明标/未核实明标/候选未上岗试用/候选未上岗明标；连接词
+     额度0(%)/额度为0(%)/额度是0(%)/额度耗尽/无额度/没有额度/
+     未重置/待重置/未恢复/真测不可用/通道不可用/但/了），
+     证据具路径形态，合规明标 warn 放行。并非未上岗试用/已上岗
+     试用/特殊情况需要用人等白名单外冒充、空话、标题冒充一律拦截。
+     降级只覆盖真相源中已知席位的未核实/未上岗；真相源缺席/读不到/
+     损坏/指纹不符不降级，修真相源（seat_bindings.py generate 程序
+     重生成）后再派。统筹席不在本项范围（只核施工+审查声明）。
 
 违规自动记账（2026-12-18）：任一拦截发生时，默认往回执目录
 （$CONSOLE_DATA_DIR/receipts，默认 backend/data/receipts）落一份
@@ -114,8 +137,8 @@ gate_violation 回执 JSON，由 backend/collector/score_ledger.py 自动记分
 
 退出码：0 放行 / 1 拦截 / 2 用法或解析错误。
 用法：scripts/gate-dispatch.py <任务书.md> [--max-age-days N] [--today YYYY-MM-DD]
-      [--roster 名册.json] [--seats-dir DIR] [--record-dir DIR] [--no-record]
-      [--selftest]
+      [--roster 名册.json] [--seats-dir DIR] [--seat-bindings 真相源.json]
+      [--record-dir DIR] [--no-record] [--selftest]
 """
 import argparse
 import json
@@ -134,6 +157,7 @@ from seat_payload import (  # noqa: E402  载荷口径唯一实现，与注入�
     instruction_problems, memory_is_placeholder, normalize,
     parse_date_strict, today_local)
 from seat_payload import SECTION_TITLE as INJECT_SECTION  # noqa: E402
+from seat_bindings import bindings_fingerprint  # noqa: E402  真相源指纹唯一实现
 
 FOUR = ["目标", "原文输入", "边界禁区", "验收回执"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>|<!--[\s\S]*?-->")
@@ -1022,8 +1046,244 @@ def check_minimax_deepseek(secs, errors, warns):
                           "订阅不闲置，只核额度不派活拦截")
 
 
+# ---- 检查 11：席位核验（指南落地10）----
+# 降级理由正向谓词白名单（参考检查 10 机制2，但更严：分段每段须被
+# 白名单词元完全覆盖、且至少一段含真谓词——连接词单独成段可、残余
+# 字一段即全不成立。并非未上岗试用/已上岗试用/未上岗试用但额度充足/
+# 特殊情况需要用人均留残余字拦截，不靠否定词表逐词堵。）
+_SV_PREDICATE_RE = re.compile(
+    r"候选未上岗试用|候选未上岗明标|未上岗试用|未核实试用|候选试用|"
+    r"候选明标|未上岗明标|未核实明标")
+_SV_CONNECTIVE_RE = re.compile(
+    r"额度为0%?|额度是0%?|额度0%?|额度耗尽|没有额度|无额度|"
+    r"未重置|待重置|未恢复|真测不可用|通道不可用|但|了")
+
+
+def _sv_degrade_reason_ok(reason):
+    text = re.sub(r"\s+", "", reason)
+    segs = [s for s in _MD_SEGMENT_SPLIT_RE.split(text) if s]
+    if not segs:
+        return False
+    has_pred = False
+    for seg in segs:
+        i = 0
+        while i < len(seg):
+            hit = None
+            for is_pred, rx in ((True, _SV_PREDICATE_RE),
+                                (False, _SV_CONNECTIVE_RE)):
+                m = rx.match(seg, i)
+                if m and (hit is None or m.end() > hit[0]):
+                    hit = (m.end(), is_pred)
+            if hit is None:
+                return False  # 未覆盖残余字：冒充/空话/否定句不认
+            has_pred = has_pred or hit[1]
+            i = hit[0]
+    return has_pred
+
+
+def _sv_degraded_slugs(text):
+    """合规席位降级行 -> {slug}。锚定行首「席位降级:」，标题/围栏/
+    注释内不计数（标题冒充：## 席位降级: … 行首 # 不匹配锚定）；
+    席位须为 slug 或具名（单候选）且为降级: 后第一个令牌，一行只
+    降一席（理由/证据前再出现另一席 slug/席位名不计数）；理由正向
+    谓词白名单全覆盖、证据具路径形态才成立。"""
+    out = set()
+    seat_words = sorted(set(ALL_SLUGS) | set(SEAT_NAME_TO_SLUGS),
+                        key=len, reverse=True)
+    lines = _md_strip_fences_comments(text)
+    for i, ln in enumerate(lines):
+        # 缩进代码块（≥4 空格/Tab 起行）与 setext 下划线标题
+        # （下行 ===/---）是 Markdown 冒充形态，不计数（免费池审查采纳）
+        if re.match(r"^(?: {4,}|\t)", ln):
+            continue
+        if i + 1 < len(lines) and re.match(r"^\s*(?:=+|-{3,})\s*$",
+                                           lines[i + 1]):
+            continue
+        m = re.match(r"^ {0,3}(?:[-*]\s*)?席位降级\s*[:：]\s*(\S+)\s+(.*)$", ln)
+        if not m:
+            continue
+        token, rest = m.group(1), m.group(2)
+        if token in ALL_SLUGS:
+            slug = token
+        elif len(SEAT_NAME_TO_SLUGS.get(token) or []) == 1:
+            slug = SEAT_NAME_TO_SLUGS[token][0]
+        else:
+            continue  # 泛称/未知席降级不计数，须具名到席
+        em = re.search(r"证据\s*[:：](.*)$", rest)
+        if not em:
+            continue
+        reason = rest[:em.start()]
+        if any(w != token and w in reason for w in seat_words):
+            continue  # 一行只降一席，捎带他席不计数
+        if not _sv_degrade_reason_ok(reason):
+            continue
+        if _md_path_like(_md_value_token(em.group(1))):
+            out.add(slug)
+    return out
+
+
+def _sv_load_truth(bindings_path):
+    """读真相源（只读）。返回 ({slug: seat}, 错误文案或 None)。
+    缺失/损坏/schema 不对/seats 形状坏/重复 slug/指纹缺失或不符
+    一律 fail-closed 点名，不降级、不静默当空。"""
+    p = Path(bindings_path).expanduser()
+    if not p.is_file():
+        return None, (f"席位绑定真相源读不到：{p} 不存在——检查 11 "
+                      "fail-closed 拦截，先跑 seat_bindings.py generate "
+                      "程序生成真相源再派活（降级不覆盖真相源缺失）")
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, (f"席位绑定真相源损坏：{p} 读不出 JSON"
+                      f"（{type(e).__name__}）——fail-closed 拦截，"
+                      "程序重生成真相源再派活（降级不覆盖损坏）")
+    if not isinstance(doc, dict) or doc.get("schema") != "seat-bindings/v1" \
+            or not isinstance(doc.get("seats"), list):
+        return None, (f"席位绑定真相源损坏：{p} schema/seats 形状不对"
+                      "（须 seat-bindings/v1 + seats 列表）——"
+                      "fail-closed 拦截，程序重生成再派活")
+    fp = doc.get("fingerprint")
+    if not fp or fp != bindings_fingerprint(doc):
+        return None, (f"席位绑定真相源指纹缺失/不符：{p} 疑手改——"
+                      "fail-closed 拦截，程序重生成真相源再派活"
+                      "（降级不覆盖指纹不符）")
+    by_slug = {}
+    for s in doc["seats"]:
+        if not isinstance(s, dict) or not s.get("slug"):
+            return None, (f"席位绑定真相源损坏：{p} seats 有无 slug 条目"
+                          "——fail-closed 拦截，程序重生成再派活")
+        if s["slug"] in by_slug:
+            return None, (f"席位绑定真相源损坏：{p} 席位 {s['slug']} 重复"
+                          "——fail-closed 拦截，程序重生成再派活")
+        by_slug[s["slug"]] = s
+    return by_slug, None
+
+
+def check_seat_verification(full_text, text, roster, bindings_path,
+                            errors, warns):
+    """检查 11：施工+审查声明逐席核真相源已核实且已上岗。
+
+    泛称靠固定注入节注入块 slug 定席（二分匹配与检查 9 同口径）；
+    具名无注入块仍按具名 slug 核（检查 9 另拦缺注入）。合规席位
+    降级行覆盖已知席未核实/未上岗 warn 放行；缺席/真相源问题不降级。
+    """
+    declared = []
+    for role in ("施工", "审查"):
+        for name in roster[role]:
+            if name not in declared:
+                declared.append(name)
+    if not declared:
+        return  # 施工名单为空已由检查 4 拦截，本项无席可核
+    by_slug, err = _sv_load_truth(bindings_path)
+    if err:
+        errors.append(err)
+        return
+    # 固定注入节内、围栏外的注入块 slug（与检查 9 位置口径一致）
+    spans = injection_section_spans(full_text)
+    intervals, _ = _fence_intervals_and_headings(full_text)
+    injected = []
+    for b in parse_injection_blocks(full_text):
+        if any(a <= b["pos"] < z for a, z in spans) \
+                and not any(a <= b["pos"] < z for a, z in intervals) \
+                and b["seat"] not in injected:
+            injected.append(b["seat"])
+    cands_map = {}
+    for name in declared:
+        cands = SEAT_NAME_TO_SLUGS.get(name) \
+            or ([name] if name in ALL_SLUGS else None)
+        if cands is None:
+            errors.append(f"席位「{name}」映射不到 slug：席位核验无法核"
+                          "真相源，改用 14 席正式席位名或 slug 声明，"
+                          "fail-closed 不放行")
+        else:
+            cands_map[name] = cands
+    slug_owner = {}
+
+    def try_assign(name, seen):
+        for c in cands_map[name]:
+            if c not in injected or c in seen:
+                continue
+            seen.add(c)
+            if c not in slug_owner or try_assign(slug_owner[c], seen):
+                slug_owner[c] = name
+                return True
+        return False
+
+    for name in declared:
+        if name in cands_map:
+            try_assign(name, set())
+    matched = {name: slug for slug, name in slug_owner.items()}
+    degraded = _sv_degraded_slugs(text)
+    ok_seats, degraded_seats = [], []
+    checked = set()
+    for name in declared:
+        if name not in cands_map:
+            continue
+        cands = cands_map[name]
+        slugs = []
+        if name in matched:
+            slugs.append(matched[name])
+            if len(cands) > 1:
+                # 泛称注入候选两席都在包里：一好一坏无法确定派哪席，
+                # 坏席一并核（降级可覆盖），不许拿好席顶坏席冒充
+                slugs += [c for c in cands
+                          if c in injected and c not in slugs]
+        elif len(cands) == 1:
+            slugs.append(cands[0])
+        else:
+            errors.append(
+                f"席位「{name}」是双席泛称（{'/'.join(cands)}）且无注入块"
+                "定席：席位核验无法确定派哪一席，fail-closed 拦截——"
+                "具名声明一席/二席或 slug，并注入该席常驻指令再派活")
+            continue
+        for slug in slugs:
+            if (name, slug) in checked:
+                continue
+            checked.add((name, slug))
+            seat = by_slug.get(slug)
+            if seat is None:
+                errors.append(
+                    f"席位「{name}」（{slug}）真相源缺席：seat-bindings.json "
+                    "无此席记录，fail-closed 拦截（降级不覆盖缺席）——"
+                    "程序重生成真相源核对席位再派活")
+                continue
+            verified = seat.get("verificationStatus") == "已核实" \
+                and seat.get("bindingVerified") is True \
+                and bool(str(seat.get("verifiedAt") or "").strip())
+            onboarded = seat.get("onboarded") is True
+            if verified and onboarded:
+                if slug not in ok_seats:
+                    ok_seats.append(slug)
+                continue
+            state = (f"verificationStatus={seat.get('verificationStatus')!r}"
+                     f"/bindingVerified={seat.get('bindingVerified')!r}"
+                     f"/verifiedAt={seat.get('verifiedAt')!r}"
+                     f"/onboarded={seat.get('onboarded')!r}"
+                     f"/status={seat.get('status')!r}")
+            if slug in degraded:
+                if slug not in degraded_seats:
+                    degraded_seats.append(slug)
+                warns.append(
+                    f"席位「{name}」（{slug}）未核实/未上岗（{state}），"
+                    "已合规明标席位降级（正向谓词白名单+证据路径），"
+                    "warn 放行；降级证据真实性归独审，本闸门不判。")
+            else:
+                errors.append(
+                    f"席位「{name}」（{slug}）未核实/未上岗：真相源 {state}"
+                    "——派未上岗席拦截。换已核实已上岗席，或逐席明标降级"
+                    f"（- 席位降级: {slug} 未上岗试用，证据: 真路径；"
+                    "理由须正向谓词白名单、证据须真路径形态）再派活")
+    if ok_seats:
+        warns.append(f"席位核验已核 {len(ok_seats)} 席"
+                     f"（{'、'.join(ok_seats)}）真相源已核实且已上岗。")
+    if degraded_seats:
+        warns.append(f"席位降级放行 {len(degraded_seats)} 席"
+                     f"（{'、'.join(degraded_seats)}），明标候选/试用，"
+                     "不冒充已上岗。")
+
+
 def run_check(path: Path, max_age, today, agents=None, record_dir=None,
-              seats_dir=None):
+              seats_dir=None, seat_bindings_path=None):
     errors, warns = [], []
     full_text = path.read_text(encoding="utf-8")
     text = strip_injection_section(full_text)
@@ -1145,6 +1405,14 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
                     seats_dir or (BACKEND.parent / "bots"), errors, warns,
                     today=today)
 
+    # 11. 席位核验（2026-12-19 指南落地10）：施工+审查逐席读真相源
+    check_seat_verification(
+        full_text, text, roster,
+        seat_bindings_path or os.environ.get(
+            "CONSOLE_SEAT_BINDINGS",
+            str(BACKEND / "data" / "seat-bindings.json")),
+        errors, warns)
+
     print(f"任务书 {path.name}（级别 {level}，施工路 {len(routes)} 路）")
     for e in errors:
         print(f"  ✗ {e}")
@@ -1155,9 +1423,9 @@ def run_check(path: Path, max_age, today, agents=None, record_dir=None,
     elif any("名册未接通" in w for w in warns):
         # 未接通项不算通过，结论行不得写达标（刑部条件6）
         conclusion = ("放行（外部名册未接通项除外）：四要素/额度已核/审查独立/"
-                      "分路/常驻指令注入已核；外部Agent登记核验未接通，不算通过")
+                      "分路/常驻指令注入/席位核验已核；外部Agent登记核验未接通，不算通过")
     else:
-        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/MiniMax+DeepSeek大量真派/常驻指令注入达标，放行"
+        conclusion = "四要素/额度已核/审查独立/分路与外部Agent/MiniMax+DeepSeek大量真派/常驻指令注入/席位核验达标，放行"
     print("结论：", conclusion)
     if errors and record_dir:
         p = record_violation(path, level, roster, errors, record_dir)
@@ -1651,7 +1919,7 @@ for _real in ("不是没额度，是429", "真测不可用（连接超时，无4
 
 
 def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
-              seats_dir=None):
+              seats_dir=None, seat_bindings_path=None):
     import contextlib
     import io
     if isinstance(today, str):
@@ -1662,7 +1930,8 @@ def _run_text(tpl, today, agents=None, record_dir=None, text_date=None,
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = run_check(p, 1, today, agents=agents, record_dir=record_dir,
-                           seats_dir=seats_dir)
+                           seats_dir=seats_dir,
+                           seat_bindings_path=seat_bindings_path)
         return rc, buf.getvalue()
 
 
@@ -1714,6 +1983,34 @@ def _selftest():
 
     inject_section = make_section(
         ("gongbu-1", "bingbu-1", "libu-li2", "xingbu", "hubu", "menxia"))
+    # 检查 11 自测真相源夹具：14 席全已核实已上岗（指纹按生成端口径焊），
+    # 经环境变量注入全部既有用例；检查 11 正反例另传变体路径覆盖。
+    def write_truth(name, mutate=None, resign=True):
+        doc = {"schema": "seat-bindings/v1",
+               "generatedAt": "2026-12-19T00:00:00+08:00",
+               "seats": [{"slug": s, "verificationStatus": "已核实",
+                          "bindingVerified": True,
+                          "verifiedAt": "2026-12-19",
+                          "onboarded": True, "status": "已上岗"}
+                         for s in ALL_SLUGS]}
+        if mutate:
+            mutate(doc)
+        if resign:
+            doc["fingerprint"] = bindings_fingerprint(doc)
+        p = td / name
+        p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def seat_mut(slug, **kw):
+        def f(doc):
+            for s in doc["seats"]:
+                if s["slug"] == slug:
+                    s.update(kw)
+        return f
+
+    truth_good = write_truth("seat-bindings-good.json")
+    _old_bindings_env = os.environ.get("CONSOLE_SEAT_BINDINGS")
+    os.environ["CONSOLE_SEAT_BINDINGS"] = str(truth_good)
     for name, tpl, want, subs in CASES:
         d = (today - (__import__("datetime").timedelta(days=5)
                       if "过期" in name else __import__("datetime").timedelta(0))).isoformat()
@@ -1882,6 +2179,119 @@ def _selftest():
               "- 来源: evil/gongbu-1/INSTRUCTION.md\n"
               "- 来源: bots/gongbu-1/INSTRUCTION.md", 1),
           1, ["注入块头机器字段重复"])
+    # ---- 检查 11 正反例（2026-12-19 指南落地10）----
+    def case11(name, tpl, truth, want, subs):
+        nonlocal ok
+        rc, out = _run_text(tpl, today.isoformat(), agents=agents,
+                            seats_dir=seats, seat_bindings_path=truth)
+        good = rc == want and all(x in out for x in subs)
+        print(f"[自测] {name}: 期望 {want} 实得 {rc} → {'PASS' if good else 'FAIL'}")
+        if not good:
+            print(out)
+        ok = ok and good
+
+    hubu_bad = write_truth("truth-hubu-bad.json", seat_mut(
+        "hubu", verificationStatus="未核实", bindingVerified=False,
+        verifiedAt=None, onboarded=False, status="候选未上岗"))
+    degrade = ("\n- 席位降级: hubu 额度0未上岗试用，"
+               "证据: out/hubu-degrade.md\n")
+    case11("席位核验已上岗席放行(第11项)", GOOD + inject_section,
+           truth_good, 0, ["放行", "席位核验已核 6 席"])
+    case11("席位核验未核实未上岗拦截(第11项)", GOOD + inject_section,
+           hubu_bad, 1, ["户部", "hubu", "未核实/未上岗"])
+    case11("席位核验已核实未上岗拦截(第11项)", GOOD + inject_section,
+           write_truth("truth-hubu-half.json", seat_mut(
+               "hubu", onboarded=False, status="候选未上岗")),
+           1, ["hubu", "onboarded=False"])
+    case11("席位核验状态不一致按未核实拦截(第11项)", GOOD + inject_section,
+           write_truth("truth-hubu-incons.json", seat_mut(
+               "hubu", bindingVerified=False)),
+           1, ["hubu", "bindingVerified=False"])
+    case11("席位核验真相源缺席拦截(第11项)", GOOD + inject_section,
+           write_truth("truth-no-menxia.json", lambda d: d.update(
+               seats=[s for s in d["seats"] if s["slug"] != "menxia"])),
+           1, ["menxia", "真相源缺席"])
+    corrupt = td / "truth-corrupt.json"
+    corrupt.write_text("{不是JSON", encoding="utf-8")
+    case11("席位核验真相源损坏拦截(第11项)", GOOD + inject_section,
+           corrupt, 1, ["真相源损坏", "fail-closed"])
+    case11("席位核验真相源读不到拦截(第11项)", GOOD + inject_section,
+           td / "truth-missing.json", 1, ["真相源读不到", "fail-closed"])
+    case11("席位核验真相源指纹手改拦截(第11项)", GOOD + inject_section,
+           write_truth("truth-tampered.json", seat_mut(
+               "hubu", onboarded=False), resign=False),
+           1, ["指纹缺失/不符"])
+    case11("席位核验合规降级warn放行(第11项)",
+           GOOD + degrade + inject_section, hubu_bad, 0,
+           ["放行", "席位降级放行 1 席", "hubu"])
+    case11("席位核验具名降级warn放行(第11项)",
+           GOOD + degrade.replace("hubu", "户部") + inject_section,
+           hubu_bad, 0, ["放行", "席位降级放行"])
+    for label, line in (
+            ("空话冒充", "- 席位降级: hubu 特殊情况需要用人，证据: out/x.md"),
+            ("否定冒充", "- 席位降级: hubu 并非未上岗试用，证据: out/x.md"),
+            ("已上岗冒充", "- 席位降级: hubu 已上岗试用，证据: out/x.md"),
+            ("矛盾冒充", "- 席位降级: hubu 未上岗试用但额度充足，证据: out/x.md"),
+            ("无证据", "- 席位降级: hubu 未上岗试用"),
+            ("证据占位", "- 席位降级: hubu 未上岗试用，证据: <落盘路径>"),
+            ("一行两席", "- 席位降级: hubu menxia 未上岗试用，证据: out/x.md"),
+            ("泛称降级", "- 席位降级: 工部 未上岗试用，证据: out/x.md"),
+            ("错席降级", "- 席位降级: menxia 未上岗试用，证据: out/x.md")):
+        case11(f"席位核验降级{label}拦截(第11项)",
+               GOOD + "\n" + line + "\n" + inject_section,
+               hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    case11("席位核验降级标题冒充拦截(第11项)",
+           GOOD + "\n## 席位降级: hubu 未上岗试用，证据: out/x.md\n"
+           + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    case11("席位核验降级围栏冒充拦截(第11项)",
+           GOOD + "\n```\n- 席位降级: hubu 未上岗试用，证据: out/x.md\n```\n"
+           + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    case11("席位核验降级不覆盖缺席拦截(第11项)",
+           GOOD + "\n- 席位降级: menxia 未上岗试用，证据: out/x.md\n"
+           + inject_section,
+           write_truth("truth-no-menxia2.json", lambda d: d.update(
+               seats=[s for s in d["seats"] if s["slug"] != "menxia"])),
+           1, ["menxia", "真相源缺席"])
+    # 泛称定席：工部注入 gongbu-1，gongbu-1 坏拦、仅 gongbu-2 坏不误拦；
+    # 泛称注两席一好一坏无法确定派哪席拦截。
+    case11("席位核验泛称注入席坏拦截(第11项)", GOOD + inject_section,
+           write_truth("truth-g1-bad.json", seat_mut(
+               "gongbu-1", verificationStatus="未核实",
+               bindingVerified=False, verifiedAt=None, onboarded=False,
+               status="候选未上岗")),
+           1, ["gongbu-1", "未核实/未上岗"])
+    case11("席位核验泛称未注入席坏不误拦(第11项)", GOOD + inject_section,
+           write_truth("truth-g2-bad.json", seat_mut(
+               "gongbu-2", verificationStatus="未核实",
+               bindingVerified=False, verifiedAt=None, onboarded=False,
+               status="候选未上岗")),
+           0, ["放行", "席位核验已核"])
+    case11("席位核验泛称注两席一坏拦截(第11项)",
+           GOOD + make_section(("gongbu-1", "gongbu-2", "bingbu-1",
+                                "libu-li2", "xingbu", "hubu", "menxia")),
+           write_truth("truth-g2-bad2.json", seat_mut(
+               "gongbu-2", verificationStatus="未核实",
+               bindingVerified=False, verifiedAt=None, onboarded=False,
+               status="候选未上岗")),
+           1, ["gongbu-2", "未核实/未上岗"])
+    case11("席位核验降级注释冒充拦截(第11项)",
+           GOOD + "\n<!-- - 席位降级: hubu 未上岗试用，证据: out/x.md -->\n"
+           + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    case11("席位核验候选明标降级warn放行(第11项)",
+           GOOD + "\n- 席位降级: hubu 候选明标，证据: out/hubu-candidate.md\n"
+           + inject_section, hubu_bad, 0, ["放行", "席位降级放行"])
+    case11("席位核验泛称无注入定席拦截(第11项)", GOOD, truth_good, 1,
+           ["双席泛称", "无法确定派哪一席"])
+    case11("席位核验降级缩进代码块冒充拦截(第11项)",
+           GOOD + "\n    - 席位降级: hubu 未上岗试用，证据: out/x.md\n"
+           + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    case11("席位核验降级setext标题冒充拦截(第11项)",
+           GOOD + "\n- 席位降级: hubu 未上岗试用，证据: out/x.md\n---\n"
+           + inject_section, hubu_bad, 1, ["hubu", "未核实/未上岗"])
+    if _old_bindings_env is None:
+        os.environ.pop("CONSOLE_SEAT_BINDINGS", None)
+    else:
+        os.environ["CONSOLE_SEAT_BINDINGS"] = _old_bindings_env
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
 
@@ -1897,6 +2307,9 @@ def main(argv=None):
                       str(BACKEND / "data")) + "/receipts")
     ap.add_argument("--seats-dir", default=os.environ.get(
         "CONSOLE_SEATS_DIR", str(BACKEND.parent / "bots")))
+    ap.add_argument("--seat-bindings", default=os.environ.get(
+        "CONSOLE_SEAT_BINDINGS", str(BACKEND / "data" / "seat-bindings.json")),
+        help="席位绑定真相源（检查11只读；缺省 backend/data/seat-bindings.json）")
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
@@ -1919,7 +2332,8 @@ def main(argv=None):
     agents = load_agent_roster(args.roster)
     return run_check(p, args.max_age_days, today, agents=agents,
                      record_dir=None if args.no_record else args.record_dir,
-                     seats_dir=Path(args.seats_dir).expanduser())
+                     seats_dir=Path(args.seats_dir).expanduser(),
+                     seat_bindings_path=args.seat_bindings)
 
 
 if __name__ == "__main__":

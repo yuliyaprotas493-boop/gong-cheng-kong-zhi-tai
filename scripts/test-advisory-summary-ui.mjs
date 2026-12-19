@@ -41,6 +41,11 @@ test("五段严校验与 consistent 三值分开", () => {
     assert.match(banner, new RegExp(name))
   assert.match(banner, /s\.consistent !== null && typeof s\.consistent !== "boolean"/)
   assert.match(banner, /s\.ok && s\.degraded/)
+  // 刑部条件1返工：ok=false 却 consistent 非 null（含假绿形
+  // ok=false/degraded=false/consistent=true）形状坏 unknown；
+  // consistent=null 且 ok=false 不适用详情带 warning 原文。
+  assert.match(banner, /!s\.ok && s\.consistent !== null/)
+  assert.match(banner, /不适用\$\{s\.warning \? `（\$\{s\.warning\}）` : ""\}/)
   assert.match(banner, /未核成不等于不一致、也不等于核过/)
   assert.match(banner, /未与既有判定直比（不作核过证据）/)
   assert.match(banner, /与既有判定不一致（warning，以既有判定为准）/)

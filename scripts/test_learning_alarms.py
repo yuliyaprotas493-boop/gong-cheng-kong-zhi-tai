@@ -4,12 +4,17 @@
 全在临时目录跑（--store/--outbox 指向隔离区），不碰生产告警区。
 覆盖：校验拦截/收件分工/空缺直达/指纹去重/解决重开/ack/逾期升级/
 汇总卡一张+outbox 未真投递/summary 同刻重跑幂等（同 id 同指纹不重复
-追加、内容变才新条）/并发去重/存量损坏拒绝覆盖/默认路径口径/
+追加、内容变才新条）/并发去重/写侧隔离迁移（审查修复4：形状坏行
+隔离 sidecar raw_b64 逐字保留+去重重跑不重复、语义坏仍整文件
+Reject 不隔离、summary 隔离总数提醒同刻幂等、sidecar 写失败主
+文件不动、严格只读版不变）/默认路径口径/
 deliver 真投递（publish_web 双发字节一致+回读 hash 后才回写
 delivered、发布失败与回读不一致不标送达、损坏 outbox 拒绝、
 已投递不重复发布）。
 """
+import base64
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -397,14 +402,21 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertTrue(fresh_again["duplicate"])
         self.assertEqual(fresh_again["outbox_id"], fresh["outbox_id"])
         self.assertEqual(len(self.outbox_entries()), 2)
-        # outbox 损坏：summary 拒绝且原文件逐字不覆盖、不追加
+        # outbox 形状坏行：summary 隔离迁移后照常追加（审查修复4），
+        # 坏行原文进 sidecar 不丢
         self.outbox.write_text("{坏 json\n", encoding="utf-8")
-        code, _, _, err = self.summary()
-        self.assertEqual(code, 1)
-        self.assertIn("不追加", err)
-        self.assertEqual(self.outbox.read_text(encoding="utf-8"), "{坏 json\n")
+        code, out, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["bad_json"])
+        self.assertEqual(len(self.outbox_entries()), 1)
+        sidecar = self.root / "alarm-outbox.jsonl.quarantine.jsonl"
+        qdoc = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(base64.b64decode(qdoc["raw_b64"]),
+                         "{坏 json".encode("utf-8"))
         # 并发同刻 summary：锁内查+追加，只落一条、恰一轮非 duplicate
         self.outbox.unlink()
+        sidecar.unlink()
         results = []
 
         def worker():
@@ -439,17 +451,26 @@ class LearningAlarmsTest(unittest.TestCase):
         self.assertEqual(len(recs), 1, "并发同指纹只建一条")
         self.assertEqual(recs[0]["count"], 8)
 
-    def test_corrupt_store_rejected_not_overwritten(self):
+    def test_corrupt_store_quarantined_not_lost(self):
+        # 审查修复4：形状坏行隔离迁移，emit/list 不再整文件毒化，
+        # 坏行原文在 sidecar 逐字保留
         self.store.write_text("{坏 json\n", encoding="utf-8")
-        code, _, err = self.emit()
-        self.assertEqual(code, 1)
-        self.assertIn("不覆盖", err)
-        self.assertEqual(self.store.read_text(encoding="utf-8"), "{坏 json\n")
+        code, out, err = self.emit()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["bad_json"])
+        self.assertEqual(len(self.records()), 1)
         self.store.write_text(json.dumps({"schema": "learning-alarm/v1"})
                               + "\n", encoding="utf-8")
-        code, _, _, err = self.run_cli("list", "--store", str(self.store))
-        self.assertEqual(code, 1)
-        self.assertIn("缺字段", err)
+        code, out, _, err = self.run_cli("list", "--store", str(self.store))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["count"], 0)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["missing_fields"])
+        sidecar = self.root / "alarms.jsonl.quarantine.jsonl"
+        reasons = [json.loads(l)["reason"] for l in
+                   sidecar.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(reasons, ["bad_json", "missing_fields"])
 
     def test_deliver_dual_publish_marks_delivered_and_idempotent(self):
         # 空 outbox deliver 幂等空转，不造同源文件
@@ -596,7 +617,16 @@ class LearningAlarmsTest(unittest.TestCase):
                  / "alarm-summary-live.json").exists(),
                 "损坏拒绝不发布")
 
-        expect_reject(b"{bad json\n", "不追加")
+        # 形状坏行隔离后 deliver 照常（无好卡幂等空转、不发布）
+        self.outbox.write_bytes(b"{bad json\n")
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["delivered_now"], 0)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["bad_json"])
+        self.assertEqual(self.outbox.read_bytes(), b"")
+        self.assertFalse(
+            (self.root / "public" / "alarm-summary-live.json").exists())
         tampered = dict(good, markdown="# 被改过的卡\n")
         expect_reject((json.dumps(tampered, ensure_ascii=False)
                        + "\n").encode(), "复算不符")
@@ -604,8 +634,12 @@ class LearningAlarmsTest(unittest.TestCase):
         expect_reject((json.dumps(contra, ensure_ascii=False)
                        + "\n").encode(), "自相矛盾")
         no_md = {k: v for k, v in good.items() if k != "markdown"}
-        expect_reject((json.dumps(no_md, ensure_ascii=False)
-                       + "\n").encode(), "缺 markdown")
+        self.outbox.write_text(json.dumps(no_md, ensure_ascii=False)
+                               + "\n", encoding="utf-8")
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["missing_fields"], "缺 markdown 属形状坏行隔离")
         dup = (json.dumps(good, ensure_ascii=False) + "\n") * 2
         expect_reject(dup.encode(), "id 重复")
         fake_done = dict(good, delivered=True,
@@ -683,21 +717,250 @@ class LearningAlarmsTest(unittest.TestCase):
         code, out, err = self.emit()   # load_records 回读不 Reject
         self.assertEqual(code, 0, err)
         self.assertEqual(out["alarm"]["count"], 2)
-        # 非 UTF-8 store：Reject 点名不抛栈、不覆盖（坏行跳过超限另批）
+        # 非 UTF-8 store 坏行：隔离迁移（审查修复4）不抛栈不毒化，
+        # 原始字节 raw_b64 逐字保留
         self.store.write_bytes(b'{"a":"\xff"}\n')
-        code, _, err = self.emit()
-        self.assertEqual(code, 1)
-        self.assertIn("UTF-8", err)
+        code, out, err = self.emit()
+        self.assertEqual(code, 0, err)
         self.assertNotIn("Traceback", err)
-        self.assertEqual(self.store.read_bytes(), b'{"a":"\xff"}\n')
-        # 深嵌套 outbox：deliver Reject 点名不抛栈、不覆盖
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["non_utf8"])
+        qdoc = json.loads((self.root / "alarms.jsonl.quarantine.jsonl")
+                          .read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(base64.b64decode(qdoc["raw_b64"]),
+                         b'{"a":"\xff"}')
+        # 深嵌套 outbox：deliver 隔离 bad_json 不抛栈、不毒化
         deep = ("[" * 20000 + "]" * 20000 + "\n").encode()
         self.outbox.write_bytes(deep)
+        code, out, _stdout, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["bad_json"])
+        self.assertEqual(self.outbox.read_bytes(), b"")
+
+
+    def sidecar_docs(self, name):
+        path = self.root / name
+        if not path.exists():
+            return []
+        return [json.loads(l) for l in
+                path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def test_store_quarantine_emit_list_ack_and_rerun_dedup(self):
+        self.emit()
+        self.emit(probe="probe-b", reading=5, needs="尚书处置")
+        good = self.store.read_bytes().split(b"\n")[:2]
+        bad_json = b"{bad json"
+        non_utf8 = b'{"x":"\xff\xfe"}'
+        missing = json.dumps({"schema": "learning-alarm/v1"}).encode()
+        self.store.write_bytes(
+            good[0] + b"\n" + bad_json + b"\n" + non_utf8 + b"\n"
+            + missing + b"\n\n" + good[1] + b"\n")
+        # ack 好行成功，坏行隔离明细浮现
+        rec_b = json.loads(good[1])
+        code, out, _, err = self.run_cli(
+            "ack", "--store", str(self.store), "--now", T0,
+            "--id", rec_b["id"], "--by", "shangshu")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            [(q["lineno"], q["reason"]) for q in out["quarantined"]],
+            [(2, "bad_json"), (3, "non_utf8"), (4, "missing_fields")])
+        for q in out["quarantined"]:
+            self.assertEqual(len(q["sha256"]), 12)
+            self.assertEqual(q["quarantine_file"],
+                             "alarms.jsonl.quarantine.jsonl")
+        # sidecar 原文逐字、字段齐、source_file 无绝对路径
+        docs = self.sidecar_docs("alarms.jsonl.quarantine.jsonl")
+        self.assertEqual([base64.b64decode(d["raw_b64"]) for d in docs],
+                         [bad_json, non_utf8, missing])
+        for d, raw in zip(docs, (bad_json, non_utf8, missing)):
+            self.assertEqual(d["schema"], "learning-alarm-quarantine/v1")
+            self.assertEqual(d["source_file"], "alarms.jsonl")
+            self.assertEqual(d["sha256"],
+                             hashlib.sha256(raw).hexdigest())
+            self.assertEqual(d["byte_len"], len(raw))
+            self.assertTrue(d["quarantined_at"])
+        # 好行语义逐字保留（ack 只改第二条状态字段）
+        recs = self.records()
+        self.assertEqual(recs[0], json.loads(good[0]))
+        self.assertEqual(recs[1]["status"], "acked")
+        # 重跑 list：无新隔离，sidecar 不重复追加
+        code, out, _, err = self.run_cli(
+            "list", "--store", str(self.store), "--now", T0)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("quarantined", out)
+        self.assertEqual(
+            len(self.sidecar_docs("alarms.jsonl.quarantine.jsonl")), 3)
+        # 崩溃窗口模拟：sidecar 已落、主文件坏行还在（同行号同内容
+        # 再现）——重跑去重不重复追加，主文件照常清理
+        lines = self.store.read_bytes().split(b"\n")
+        self.store.write_bytes(
+            lines[0] + b"\n" + bad_json + b"\n" + lines[1] + b"\n")
+        code, out, _, err = self.run_cli(
+            "list", "--store", str(self.store), "--now", T0)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out["quarantined"]), 1)
+        self.assertEqual(
+            len(self.sidecar_docs("alarms.jsonl.quarantine.jsonl")), 3,
+            "(lineno,sha256) 去重：重跑不重复追加 sidecar")
+        self.assertEqual(len(self.records()), 2)
+        # sidecar 自身坏行不毒化去重读
+        with open(self.root / "alarms.jsonl.quarantine.jsonl", "ab") as fh:
+            fh.write(b"garbage-not-json\n")
+        code, out, _, err = self.run_cli(
+            "list", "--store", str(self.store), "--now", T0)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["count"], 2)
+
+    def test_store_quarantine_reason_coverage(self):
+        self.emit()
+        good = self.records()[0]
+        variants = [
+            (b"[1,2]", "not_object"),
+            (json.dumps(dict(good, schema="x/v9")).encode(),
+             "bad_schema"),
+            (json.dumps(dict(good, status="weird")).encode(),
+             "bad_status"),
+            (json.dumps(dict(good, category=[])).encode(),
+             "bad_category"),
+            (json.dumps(dict(good, first_seen="not-a-time")).encode(),
+             "bad_time"),
+            (("[" * 20000 + "]" * 20000).encode(), "bad_json"),
+        ]
+        raw = self.store.read_bytes().rstrip(b"\n") + b"\n" + \
+            b"\n".join(v for v, _r in variants) + b"\n"
+        self.store.write_bytes(raw)
+        code, out, _, err = self.run_cli(
+            "list", "--store", str(self.store), "--now", T0)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         [r for _v, r in variants])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_outbox_quarantine_append_deliver_and_failure_note(self):
+        self.emit()
+        code, _out, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        # append 路径（summary）：坏行隔离后新卡照常追加
+        with open(self.outbox, "ab") as fh:
+            fh.write(b"{bad\n" + json.dumps({"x": 1}).encode() + b"\n"
+                     + b'{"y":"\xff"}\n')
+        code, out, _, err = self.summary(
+            now="2026-12-19T10:00:00+08:00")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["reason"] for q in out["quarantined"]],
+                         ["bad_json", "no_id", "non_utf8"])
+        self.assertEqual(len(self.outbox_entries()), 2)
+        # deliver 路径：再塞坏行，发布失败 Reject 带隔离数、好卡
+        # 保持 not_delivered、坏行已移 sidecar 不丢
+        with open(self.outbox, "ab") as fh:
+            fh.write(b"{bad-again\n")
+        fake = self.root / "fake_publish.py"
+        fake.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+        code, _out, _stdout, err = self.deliver(publish_web=fake)
+        self.assertEqual(code, 1)
+        self.assertIn("已隔离 1 条", err)
+        self.assertTrue(all(not e["delivered"]
+                            for e in self.outbox_entries()))
+        self.assertEqual(len(self.outbox_entries()), 2)
+        # 真 deliver 好卡成功
+        code, out, _, err = self.deliver()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["delivered_now"], 2)
+        self.assertTrue(all(e["delivered"]
+                            for e in self.outbox_entries()))
+
+    def test_semantic_corrupt_rejected_not_quarantined(self):
+        self.emit()
+        self.summary()
+        good = self.outbox_entries()[0]
+        sidecar = self.root / "alarm-outbox.jsonl.quarantine.jsonl"
+        # 指纹不符 + 形状坏行并存：语义坏整文件 Reject，
+        # 形状坏行亦不隔离、主文件逐字不动、无 sidecar
+        tampered = dict(good, markdown="# 被改过的卡\n")
+        raw = (json.dumps(tampered, ensure_ascii=False) + "\n"
+               ).encode() + b"{bad json\n"
+        self.outbox.write_bytes(raw)
         code, _out, _stdout, err = self.deliver()
         self.assertEqual(code, 1)
-        self.assertIn("第 1 行", err)
-        self.assertNotIn("Traceback", err)
-        self.assertEqual(self.outbox.read_bytes(), deep)
+        self.assertIn("复算不符", err)
+        self.assertIn("不隔离", err)
+        self.assertEqual(self.outbox.read_bytes(), raw)
+        self.assertFalse(sidecar.exists())
+        # id 重复同口径
+        dup = (json.dumps(good, ensure_ascii=False) + "\n").encode() * 2
+        self.outbox.write_bytes(dup)
+        code, _out, _stdout, err = self.deliver()
+        self.assertEqual(code, 1)
+        self.assertIn("id 重复", err)
+        self.assertEqual(self.outbox.read_bytes(), dup)
+        self.assertFalse(sidecar.exists())
+        # delivered/status 矛盾同口径
+        contra = dict(good, delivered=True)
+        raw = (json.dumps(contra, ensure_ascii=False) + "\n").encode()
+        self.outbox.write_bytes(raw)
+        code, _out, _stdout, err = self.deliver()
+        self.assertEqual(code, 1)
+        self.assertIn("自相矛盾", err)
+        self.assertEqual(self.outbox.read_bytes(), raw)
+        self.assertFalse(sidecar.exists())
+
+    def test_summary_quarantine_reminder_same_moment_idempotent(self):
+        self.emit()
+        with open(self.store, "ab") as fh:
+            fh.write(b"{store-bad\n")
+        self.outbox.write_bytes(b"{outbox-bad\n")
+        code, first, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertIn("隔离提醒", first["markdown"])
+        self.assertIn("共有 2 条", first["markdown"])
+        self.assertEqual(first["quarantine_total"], 2)
+        self.assertEqual(len(first["quarantined"]), 2)
+        self.assertEqual(len(self.outbox_entries()), 1)
+        # 同刻重试：sidecar 总数不变 -> markdown 指纹不变 -> duplicate
+        code, again, _, err = self.summary()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["markdown"], first["markdown"])
+        self.assertEqual(len(self.outbox_entries()), 1,
+                         "同刻重试不追加第二卡")
+        self.assertEqual(
+            len(self.sidecar_docs("alarms.jsonl.quarantine.jsonl")), 1)
+        self.assertEqual(
+            len(self.sidecar_docs(
+                "alarm-outbox.jsonl.quarantine.jsonl")), 1)
+
+    def test_sidecar_write_failure_rejects_main_untouched(self):
+        self.emit()
+        with open(self.store, "ab") as fh:
+            fh.write(b"{bad\n")
+        before = self.store.read_bytes()
+        (self.root / "alarms.jsonl.quarantine.jsonl").mkdir()
+        code, _out, err = self.emit(probe="probe-c", reading=9)
+        self.assertEqual(code, 1)
+        self.assertIn("sidecar", err)
+        self.assertIn("未动", err)
+        self.assertEqual(self.store.read_bytes(), before,
+                         "sidecar 写失败主文件逐字不动")
+
+    def test_strict_loaders_unchanged_for_readonly_callers(self):
+        spec = importlib.util.spec_from_file_location(
+            "learning_alarms", SCRIPT)
+        la = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(la)
+        self.store.write_bytes(b"{bad\n")
+        with self.assertRaises(la.Reject):
+            la.load_records(self.store)
+        self.assertEqual(self.store.read_bytes(), b"{bad\n")
+        self.assertFalse(
+            (self.root / "alarms.jsonl.quarantine.jsonl").exists(),
+            "严格只读版不迁移、不建 sidecar")
+        self.outbox.write_bytes(b"{bad\n")
+        with self.assertRaises(la.Reject):
+            la.load_outbox(self.outbox)
+        self.assertEqual(self.outbox.read_bytes(), b"{bad\n")
 
     def test_store_dir_and_default_paths(self):
         # --store 给目录时取目录下 alarms.jsonl

@@ -20,14 +20,18 @@
 // 假 verdict 护栏（Python 侧）按单事实类别拒与已提取事实
 // 矛盾的 ok（registry/row 形状、键集、id/digest/prompt 事实、
 // 单字段类型/范围、state 枚举、repository 正则、编码异常/
-// 不可哈希事实），duplicate/prompt_encode_error/
-// state_unhashable verdict 须有对应事实；跨字段类别
-// （nextSlot<=count、inFlight<count、paused 矛盾、id 重复、
-// 异常短路顺序）属语义级信任边界，guard 不重演全判定、
-// 不宣称假 ok 全拦。编码残余同既有判定核：子类与基类不可
+// 不可哈希事实）；duplicate 须非 None 重复 hash 且此前行
+// 单事实合格，prompt_encode_error/state_unhashable 须对应
+// 事实且此前行/目标行此前字段单事实合格（顺序核到单事实
+// 层，刑部加速Rust16 条件3 返工）；跨字段类别
+// （nextSlot<=count、inFlight<count、paused 矛盾等）属语义级
+// 信任边界，guard 不重演全判定、不宣称假 ok 全拦。
+// repository/state 孤立代理由薄壳试编码送 encodeError 类别
+// 事实（原串不入 stdin），本文件在 oracle 短路序该字段点判
+// invalid_record（条件2 返工）；prompt 孤立代理经编码异常
+// 事实在短路点还原。编码残余同既有判定核：子类与基类不可
 // 区分（type is int 对 int 子类、isinstance dict/str 子类）、
-// __other_type 占位值不保真、孤立代理经 prompt 编码异常
-// 事实在短路点还原；生产输入为 JSON 域。
+// __other_type 占位值不保真；生产输入为 JSON 域。
 
 use crate::guard_evidence::cmp_bigint;
 use crate::org::{decode, Exc, V};
@@ -236,10 +240,16 @@ fn validate_row(row: &J, version: i64) -> Result<String, String> {
         _ => return Err("state fact 缺 kind".into()),
     };
     let state_str: Option<String> = match state_kind.as_str() {
-        "str" => match state.get("value") {
-            Some(J::Str(t)) => Some(t.clone()),
-            _ => return Err("state str fact 缺 value".into()),
-        },
+        "str" => {
+            if bool_fact(state, "encodeError")? {
+                // oracle: 孤立代理 state 不在 STATES 枚举内
+                return invalid();
+            }
+            match state.get("value") {
+                Some(J::Str(t)) => Some(t.clone()),
+                _ => return Err("state str fact 缺 value".into()),
+            }
+        }
         "unhashable" => {
             // oracle: row["state"] not in STATES 先查可哈希抛 TypeError
             let ty = match state.get("type") {
@@ -266,7 +276,15 @@ fn validate_row(row: &J, version: i64) -> Result<String, String> {
         return invalid();
     }
     if version == 2 {
-        let repository = enc_field(row, "repository")?;
+        let repo_fact = field(row, "repository")?;
+        if bool_fact(repo_fact, "encodeError")? {
+            // oracle: 孤立代理 repository 正则必不匹配
+            return invalid();
+        }
+        let repository = match repo_fact.get("value") {
+            Some(v) => decode(v, 0)?,
+            None => return Err("repository fact 缺 value".into()),
+        };
         let ok = match &repository {
             V::Null => true,
             V::Str(t) => repo_ok(t),

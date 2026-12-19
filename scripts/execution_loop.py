@@ -3231,6 +3231,7 @@ def supervisor_heartbeat(path, batch_id, supervisor, check, action, now,
 def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
                         now, next_successor="",
                         override_successor=False, override_reason="",
+                        shangshu="", taizi="",
                         expected_version=None,
                         expected_fingerprint=None):
     """失联接替（指南落地4返工条件2）：接替人须等于批次登记的失联
@@ -3246,6 +3247,11 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
     reconcile_note = str(reconcile_note or "").strip()
     reason = str(reason or "").strip()
     override_reason = str(override_reason or "").strip()
+    shangshu = str(shangshu or "").strip()
+    taizi = str(taizi or "").strip()
+    if bool(shangshu) != bool(taizi):
+        raise ValueError("supervisor-handover 补登记尚书真id/太子真id "
+                         "须同给拒绝只给一方，账本不变")
     if not successor or not reconcile_note or not reason:
         raise ValueError("supervisor-handover 接替人/先对账声明/接替理由"
                          "必填非空拒绝，账本不变")
@@ -3306,6 +3312,48 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
         if conflicts:
             raise ValueError("supervisor-handover 兼任拒绝："
                              + "；".join(conflicts) + "，账本不变")
+        # 指南落地8 旧批次三方补登记处置入口：仅批次尚书/太子
+        # 均空缺时可借接替补登记（报警可处置不永久滚动）；已登记
+        # 不许借接替改人（与现值全等才放行无操作），补登记同过
+        # 三方互异（对新监督/下一接替人）+兼任闸，处置留痕。
+        party_note = ""
+        if shangshu:
+            cur_s = str(batch.get("尚书真id") or "").strip()
+            cur_t = str(batch.get("太子真id") or "").strip()
+            if cur_s or cur_t:
+                if (cur_s, cur_t) != (shangshu, taizi):
+                    raise ValueError(
+                        "supervisor-handover 尚书/太子已登记不许借"
+                        f"接替改人拒绝：现尚书={cur_s or '未登记'}、"
+                        f"太子={cur_t or '未登记'}，来者尚书={shangshu}、"
+                        f"太子={taizi}，账本不变")
+            else:
+                parties2 = [("尚书", shangshu), ("监督", successor),
+                            ("太子", taizi)]
+                if ns:
+                    parties2.append(("下一接替人", ns))
+                dup = [f"{a}与{b}同人（{x}）"
+                       for i, (a, x) in enumerate(parties2)
+                       for b, y in parties2[i + 1:] if x == y]
+                if dup:
+                    raise ValueError("supervisor-handover 补登记三方"
+                                     "互异拒绝：" + "；".join(dup)
+                                     + "，账本不变")
+                pc = (_batch_member_conflicts(
+                        doc, batch.get("成员承诺ids") or [],
+                        shangshu, "尚书")
+                      + _batch_member_conflicts(
+                        doc, batch.get("成员承诺ids") or [],
+                        taizi, "太子"))
+                if pc:
+                    raise ValueError("supervisor-handover 补登记兼任"
+                                     "拒绝：" + "；".join(pc)
+                                     + "，账本不变")
+                batch["尚书真id"] = shangshu
+                batch["太子真id"] = taizi
+                party_note = (f"；旧批次三方补登记：尚书真id "
+                              f"{shangshu}、太子真id {taizi}，"
+                              "三方互异已核")
         override_note = ""
         if override_successor:
             override_note = (
@@ -3318,7 +3366,7 @@ def supervisor_handover(path, batch_id, successor, reconcile_note, reason,
              "detail": f"旧监督 {old} 处置留痕（接替理由：{reason}）；"
                        f"接替人先对账声明：{reconcile_note}；"
                        "监督中断明标，待接替人首个心跳恢复"
-                       + override_note})
+                       + override_note + party_note})
         batch["监督真id"] = successor
         # 原接替人已接替：下一接替人另行登记，未给明标待登记不冒充。
         batch["失联接替人"] = (str(next_successor or "").strip()
@@ -3535,7 +3583,9 @@ def batch_supervisor_alerts(doc, workers_by_id, now,
                                          "新鲜度无法核：监督立即补逐路"
                                          "核验发 supervisor-heartbeat，"
                                          "账本记录待人工对账"})
-            elif (now - max(ats)).total_seconds() > ttl_sec:
+            elif int((now - max(ats)).total_seconds()) > ttl_sec:
+                # 整秒判：时刻落盘秒精度，恰 ttl 分钟不报（微秒截断
+                # 不误报），超过 ttl 整秒才报。
                 alerts.append({"type": "监督核验过期", "id": bid,
                                "detail": f"批次 {bid} 监督 {sup} 最近"
                                          f"逐路核验={fmt_time(max(ats))} "
@@ -8790,6 +8840,31 @@ def _selftest():
               and "监督核验时刻不可解析" in _types2
               and "监督核验过期" not in _types2,
               f" types={_types} types2={_types2}")
+        # 旧批次三方补登记处置入口：空缺借接替补齐，已登记不许改人
+        batch_register(ledger, "BATCH-8C", ["B-m1"], "sup-8c", _fc8,
+                       "sup-9c", "升级尚书", now)
+        supervisor_heartbeat(ledger, "BATCH-8C", "sup-8c",
+                             "B-m1已核", "", now)
+        _err = refused(lambda: supervisor_handover(
+            ledger, "BATCH-8C", "sup-9c", "已对账", "失联", now,
+            shangshu="sup-9c", taizi="taizi-1"))
+        _batch = supervisor_handover(
+            ledger, "BATCH-8C", "sup-9c", "已对账原批次保留",
+            "原监督失联", now, next_successor="sup-10c",
+            shangshu="shang-1", taizi="taizi-1")
+        _bb = ledger.read_bytes()
+        _err2 = refused(lambda: supervisor_handover(
+            ledger, "BATCH-8C", "sup-10c", "已对账", "再失联", now,
+            shangshu="shang-2", taizi="taizi-1"))
+        check("落地8旧批次三方借接替补登记+补登记撞新监督拒绝+已登记不许改人账本不变",
+              "补登记三方互异" in _err
+              and _batch["尚书真id"] == "shang-1"
+              and _batch["太子真id"] == "taizi-1"
+              and any("三方补登记" in d["detail"]
+                      for d in _batch["处置记录"])
+              and "不许借接替改人" in _err2
+              and ledger.read_bytes() == _bb,
+              f" err={_err} err2={_err2}")
         unregister("sup-1"); unregister("sup-2")
         unregister("route-b1"); unregister("route-b2")
         # 手改账本指纹检出
@@ -9028,6 +9103,10 @@ def main(argv=None):
                    help="显式 override：接替人不等于登记失联接替人时必填")
     p.add_argument("--override-reason", default="",
                    help="override 理由（与 --override-successor 同给，入处置记录留痕）")
+    p.add_argument("--shangshu", default="",
+                   help="旧批次三方补登记尚书真id（与--taizi同给，仅空缺可补）")
+    p.add_argument("--taizi", default="",
+                   help="旧批次三方补登记太子真id（与--shangshu同给，仅空缺可补）")
     p.add_argument("--expect-version", type=int, default=None)
     p.add_argument("--expect-fingerprint", default=None)
 
@@ -9244,6 +9323,7 @@ def main(argv=None):
                 args.reason, now, next_successor=args.next_successor,
                 override_successor=args.override_successor,
                 override_reason=args.override_reason,
+                shangshu=args.shangshu, taizi=args.taizi,
                 expected_version=args.expect_version,
                 expected_fingerprint=args.expect_fingerprint)
             if drill:
