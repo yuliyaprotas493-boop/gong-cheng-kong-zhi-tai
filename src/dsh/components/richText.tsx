@@ -136,6 +136,8 @@ export function makeRichText(kit: ViewKit): RichKit {
       <button
         type="button"
         className={'lc-gran-btn' + (props.mode === m ? ' lc-gran-on' : '')}
+        style={{ minHeight: 44, minWidth: 44 }}
+        aria-pressed={props.mode === m}
         title={tip}
         onClick={() => { props.onPick(m) }}
       >{label}</button>
@@ -156,7 +158,7 @@ export function makeRichText(kit: ViewKit): RichKit {
       return parts.length > 1 && parts[parts.length - 1] === '' ? parts.slice(0, -1) : parts
     }, [props.text])
     return (
-      <pre className="lc-ts-desc-body lc-ts-lines">
+      <pre className="lc-ts-desc-body lc-ts-lines" style={{ maxWidth: '100%', overflowX: 'auto', overflowWrap: 'anywhere' }}>
         {lines.map((line, index) => (
           <span key={index} className="lc-ts-line">{line}</span>
         ))}
@@ -166,21 +168,29 @@ export function makeRichText(kit: ViewKit): RichKit {
 
   function RichCopy(props: { text: string }): ReactElement {
     const [copied, setCopied] = useState(false)
+    const [failed, setFailed] = useState(false)
     const onCopy = useCallback(() => {
       if (copied) return
       void writeClipboard(props.text).then((ok) => {
-        if (!ok) return
+        if (!ok) {
+          setFailed(true)
+          window.setTimeout(() => { setFailed(false) }, 2000)
+          return
+        }
+        setFailed(false)
         setCopied(true)
         window.setTimeout(() => { setCopied(false) }, 1200)
       })
     }, [copied, props.text])
-    const label = copied ? t('rich.copied') : t('rich.copy')
+    const label = failed ? t('rich.json.copyFailed') : copied ? t('rich.copied') : t('rich.copy')
     return (
       <button
         type="button"
         className={'lc-rich-copy' + (copied ? ' lc-rich-copy-on' : '')}
+        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
         title={label}
         aria-label={label}
+        aria-live="polite"
         onClick={onCopy}
       >
         {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
@@ -286,6 +296,7 @@ export function makeRichText(kit: ViewKit): RichKit {
       <button
         type="button"
         className="lc-find-btn"
+        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
         title={label}
         aria-label={label}
         disabled={disabled}
@@ -296,8 +307,10 @@ export function makeRichText(kit: ViewKit): RichKit {
       <button
         type="button"
         className={'lc-find-btn' + (open ? ' lc-find-btn-on' : '')}
+        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
         title={findLabel}
         aria-label={findLabel}
+        aria-expanded={open}
         onClick={() => { setOpen(o => !o) }}
       ><IconSearch size={13} /></button>
     )
@@ -313,7 +326,7 @@ export function makeRichText(kit: ViewKit): RichKit {
           onKeyDown={onKey}
         />
         {needle !== '' ? (
-          <span className="lc-find-count">{String(count > 0 ? active + 1 : 0) + '/' + String(count) + (capped ? '+' : '')}</span>
+          <span className="lc-find-count" role="status" aria-live="polite" aria-label={`匹配 ${count > 0 ? active + 1 : 0}/${count}${capped ? '+' : ''}`}>{String(count > 0 ? active + 1 : 0) + '/' + String(count) + (capped ? '+' : '')}</span>
         ) : null}
         {iconBtn(t('rich.findPrev'), <IconChevronUp size={13} />, () => { step(-1) }, count === 0)}
         {iconBtn(t('rich.findNext'), <IconChevronDown size={13} />, () => { step(1) }, count === 0)}

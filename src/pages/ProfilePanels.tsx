@@ -75,6 +75,101 @@ const SKILLS: SkillItem[] = [
   { id: "shadcn-layouts", cn: "布局排版", line: "把页面布局排对", health: "ok" },
 ];
 const SKILL_STATE_KEY = "u05-skill-state";
+
+// 技能登记读数（加速学习7-B）：真读 skill-registry-live.json（后端只读
+// 重放技能账本 skills.jsonl 计数）。三态分开：读取中 / 读不到（供给未
+// 发布或账本损坏，带重试）/ 读到了再分未登记·真空·有数，未登记不显 0。
+// 读侧 degraded（加速学习24）：ok/empty 时 degraded===true 显示降级
+// 警告行（reasons 点名、计数不背书），degraded 缺失/null（旧供给）
+// 显示「降级状态未知」不假绿，===false 不显示警告；原格局只增一行。
+const REGISTRY_STATUSES = ["候选", "试用", "正式", "观察", "归档"];
+function registryTimeLabel(iso: string): string {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function SkillRegistrySectionInner() {
+  const q = useQuery({
+    queryKey: ["skill-registry"],
+    queryFn: () => api.getSkillRegistry(),
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
+  });
+  const d: any = q.data;
+  const retry = (
+    <button type="button" aria-label="重新读取技能登记读数" onClick={() => q.refetch()}
+      className="flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-5 text-sm font-medium text-[var(--text)]">
+      {q.isFetching ? "读取中…" : "重试"}
+    </button>
+  );
+  let body: any;
+  if (q.isPending) {
+    body = <p className="text-sm text-[var(--dim)]">读取登记读数中…</p>;
+  } else if (!d?.wired || d.state === "error") {
+    body = (
+      <div className="space-y-2">
+        <p className="text-sm leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
+          {d?.state === "error"
+            ? `技能账本读不到：${d.reason || "账本损坏"}。计数不可信，先修账本。`
+            : (d?.readError || "技能登记读数读不到。")}
+        </p>
+        {retry}
+      </div>
+    );
+  } else if (d.state === "unregistered") {
+    body = <p className="text-sm leading-6 text-[var(--dim)]">还没登记过技能（技能账本未建），登记后这里显示总数与各状态数。</p>;
+  } else {
+    const staleMin = d.generatedAt
+      ? Math.floor((Date.now() - Date.parse(d.generatedAt)) / 60000) : null;
+    body = (
+      <div className="space-y-2">
+        {d.degraded === true ? (
+          <p className="text-sm leading-6 text-[var(--amber)] [overflow-wrap:anywhere]" role="alert">
+            降级兼容读（degraded，不背书）：{Array.isArray(d.degradedReasons) && d.degradedReasons.length > 0 ? d.degradedReasons.join("、") : "账本有残余"}。计数照常显示，但证据残余未清。
+          </p>
+        ) : d.degraded !== false ? (
+          <p className="text-sm leading-6 text-[var(--amber)] [overflow-wrap:anywhere]" role="alert">
+            降级状态未知（供给未带 degraded 标志，旧供给）：计数不背书。
+          </p>
+        ) : null}
+        <p className="text-[15px] text-[var(--text)]">
+          已登记 <strong>{d.total}</strong> 项
+          {d.state === "empty" ? "（账本已建，尚无登记）" : ` · 共 ${d.eventCount} 条登记/流转记录`}
+        </p>
+        <div className="flex flex-wrap gap-2" aria-label="各状态技能数">
+          {REGISTRY_STATUSES.map((s) => (
+            <span key={s} className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--dim)]">
+              {s} {d.byStatus?.[s] ?? 0}
+            </span>
+          ))}
+        </div>
+        {Array.isArray(d.recent) && d.recent.length > 0 && (
+          <ul className="space-y-1" aria-label="最近登记">
+            {d.recent.map((r: any) => (
+              <li key={r.name} className="flex min-h-[44px] flex-wrap items-center gap-x-2 text-sm text-[var(--dim)] [overflow-wrap:anywhere]">
+                <span className="text-[var(--text)]">{r.name}</span>
+                <span>{r.version}</span><span>{r.status}</span>
+                <span className="compact-meta">{registryTimeLabel(r.updatedAt)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="compact-meta">
+          数据时间 {registryTimeLabel(d.generatedAt) || "未知"}
+          {staleMin !== null && staleMin > 10 ? ` · 已 ${staleMin} 分钟没更新，供给可能停更` : ""}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <section className="grp p-3 space-y-2" aria-label="技能登记读数">
+      <div className="compact-section-head"><span>登记读数</span><span className="compact-meta">技能账本真读</span></div>
+      {body}
+    </section>
+  );
+}
 function SkillsPanelInner({ onAsk }: { onAsk: (text: string) => void }) {
   const {ApprovedTabs,HomePageRow,HomeSubpage}=useDeps();
   const [query, setQuery] = useState("");
@@ -134,6 +229,7 @@ function SkillsPanelInner({ onAsk }: { onAsk: (text: string) => void }) {
   return (
     <div className="space-y-5">
       <div className="compact-section-head"><span>技能目录</span><span className="compact-meta">{SKILLS.length} 个</span></div>
+      <SkillRegistrySectionInner />
       <section className="grp p-3 space-y-2" aria-label="技能健康检查"><div className="flex h-3 rounded-full overflow-hidden">{["ok","nofm","dup"].map((h,i)=><span key={h} style={{flex:SKILLS.filter(s=>s.health===h).length,background:["var(--green)","var(--amber)","var(--red)"][i]}}/>)}</div><ApprovedTabs label="技能健康筛选" value={health} onChange={setHealth} items={[{id:"all",label:"全部"},...[["ok","正常"],["nofm","缺说明头"],["dup","重名条目"]].map(([id,label])=>({id,label:`${label} ${SKILLS.filter(s=>s.health===id).length}`}))]}/></section>
       <details className="compact-detail compact-help"><summary>使用说明与检查结果</summary><p>黄点：缺说明头（5 个）；红点：重名（1 组）。归档只是收起，随时恢复，永不删除。</p></details>
       <input
@@ -222,7 +318,7 @@ function SkillsPanelInner({ onAsk }: { onAsk: (text: string) => void }) {
           </p>
         )}
         {draft.trim().length >= 6 && (
-          <p className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[14px] leading-6 text-[var(--dim)]">
+          <p className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
             草稿校验通过：有名字位置、有用途一句话（{draft.trim()}）。存之前总指挥会补说明头。
           </p>
         )}
@@ -361,12 +457,25 @@ function RoutinesSectionInner({ botKey, botCn }: { botKey: string; botCn: string
       <p className="flex flex-wrap items-baseline gap-x-2">
         <span className="text-[17px] font-semibold text-[var(--text)]">例程</span>
         <span className="text-[13px] text-[var(--dim)]">
-          定时自动干活 · {routines.filter((r) => r.enabled).length} 条开着 / 共 {routines.length} 条
+          定时自动干活 · {routinesQ.isError && !routinesQ.data ? "读取失败" : `${routines.filter((r) => r.enabled).length} 条开着 / 共 ${routines.length} 条`}
         </span>
       </p>
       {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
       {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
-      {routines.length === 0 && editing === null && (
+      {routinesQ.isError && routinesQ.data && (
+        <p role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+          例程刷新失败，下面是上次读到的。
+          <button type="button" onClick={() => routinesQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+        </p>
+      )}
+      {routinesQ.isPending ? (
+        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">读取例程中…</p>
+      ) : routinesQ.isError && !routinesQ.data ? (
+        <p role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+          例程读取失败，不是没有例程。
+          <button type="button" onClick={() => routinesQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+        </p>
+      ) : routines.length === 0 && editing === null && (
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           还没有例程。新建后开启才会运行。
         </p>
@@ -401,8 +510,8 @@ function RoutinesSectionInner({ botKey, botCn }: { botKey: string; botCn: string
                 disabled={toggle.isPending} onClick={() => toggle.mutate(r)} role="switch" aria-checked={r.enabled} className={`${btn} routine-btn routine-switch`}>
                 {r.enabled ? "暂停" : "启用"}
               </button>
-              <button type="button" aria-label={`管理例程 ${r.title}`} onClick={()=>setMenu(r.id)} className={`${btn} routine-btn`}>更多</button>
-              {menu===r.id&&<HomeSubpage title={`管理例程 ${r.title}`} nested onClose={()=>{setMenu("");setConfirmDelete("");}}><div className="grp px-4 py-3 space-y-2"><p>{r.instruction}</p><p className="wx3-meta">{scheduleWord(r)}</p><button type="button" aria-label={`立即跑一次例程 ${r.title}`}
+              <button type="button" aria-haspopup="dialog" aria-label={`管理例程 ${r.title}`} onClick={()=>setMenu(r.id)} className={`${btn} routine-btn`}>更多</button>
+              {menu===r.id&&<HomeSubpage title={`管理例程 ${r.title}`} nested onClose={()=>{setMenu("");setConfirmDelete("");}}><div className="grp px-4 py-3 space-y-2"><p className="[overflow-wrap:anywhere]">{r.instruction}</p><p className="wx3-meta">{scheduleWord(r)}</p><button type="button" aria-label={`立即跑一次例程 ${r.title}`}
                 disabled={runNow.isPending} onClick={() => runNow.mutate(r.id)} className={btn}>
                 立即跑一次
               </button>
@@ -517,7 +626,7 @@ function RoutinesSectionInner({ botKey, botCn }: { botKey: string; botCn: string
           </div>
         </div></HomeSubpage>
       ) : (
-        <button type="button" aria-label={`给${botCn}新建例程`} onClick={() => startEdit(null)}
+        <button type="button" aria-haspopup="dialog" aria-label={`给${botCn}新建例程`} onClick={() => startEdit(null)}
           className="routine-new mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-semibold text-[var(--text)]">
           新建例程
         </button>
@@ -688,7 +797,7 @@ function ProfilePageInner({
           </div>
         </div>
         {(bot.latest || bot.thinking) && (
-          <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
+          <p className="mt-2 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
             最新一句：{cleanRecordText(bot.thinking || bot.latest)}
           </p>
         )}
@@ -701,7 +810,7 @@ function ProfilePageInner({
             className="wx-profile-link">
             派活
           </button>
-          <button type="button" aria-label={`看${cn}的任务`} onClick={() => setProfilePane("任务与奖惩")}
+          <button type="button" aria-haspopup="dialog" aria-label={`看${cn}的任务`} onClick={() => setProfilePane("任务与奖惩")}
             className="wx-profile-link">
             看任务
           </button>
@@ -763,8 +872,19 @@ function ProfilePageInner({
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
           改了存好，之后派活按这份档案。
         </p>
+        {profileQ.isError && profileQ.data && (
+          <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+            档案刷新失败，下面是上次读到的；保存前先重新加载确认。
+            <button type="button" onClick={() => profileQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+          </p>
+        )}
         {profileQ.isPending ? (
           <p className="mt-2 text-[14px] text-[var(--dim)]">读取档案中…</p>
+        ) : profileQ.isError && !profileQ.data ? (
+          <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+            档案读取失败，先不显示空表单，免得保存时把原档案覆盖掉。
+            <button type="button" onClick={() => profileQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+          </p>
         ) : (
           <div className="mt-3 space-y-3">
             <label className={labelCls}>
@@ -872,7 +992,7 @@ function ProfilePageInner({
         {myAwards.length > 0 ? (
           <ul className="grp-divide mt-2 border-t border-[var(--border)]">
             {myAwards.slice(0, 10).map((a) => (
-              <li key={a.id} className="py-2 text-[14px] leading-6 text-[var(--dim)]">
+              <li key={a.id} className="py-2 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
                 <span className="font-medium text-[var(--text)]">
                   {a.kind === "medal" ? grantMedalOf(a.medal)?.name ?? "勋章" : a.kind === "deduct" ? "扣分" : "加分"}
                   {a.points !== 0 ? ` ${a.points > 0 ? "+" : ""}${a.points} 分` : ""}
@@ -893,7 +1013,7 @@ function ProfilePageInner({
                   onClick={() => {setProfilePane("");onOpenTask(t);}}
                   className="flex min-h-[52px] w-full flex-wrap items-center gap-x-2 py-2 text-left">
                   <StatusDot status={t.status} stale={false} />
-                  <span className="min-w-0 flex-1 text-[15px] font-medium leading-6 text-[var(--text)]">
+                  <span className="min-w-0 flex-1 text-[15px] font-medium leading-6 text-[var(--text)] [overflow-wrap:anywhere]">
                     {plainTaskTitle(t)}
                   </span>
                   <span className="shrink-0 text-[13px] text-[var(--dim)]">{STATUS_LABEL[t.status]}</span>
@@ -950,10 +1070,24 @@ function SkillDiskSectionInner() {
       </p>
       {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
       {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
+      {diskQ.isError && diskQ.data && !diskQ.data.error && (
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+          技能目录刷新失败，下面是上次读到的。
+          <button type="button" onClick={() => diskQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+        </p>
+      )}
       {diskQ.isPending ? (
         <p className="mt-2 text-[14px] text-[var(--dim)]">读取技能目录中…</p>
+      ) : diskQ.isError && !diskQ.data ? (
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+          技能目录读取失败，不是没有技能文件。
+          <button type="button" onClick={() => diskQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+        </p>
       ) : diskQ.data?.error ? (
-        <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{diskQ.data.error}</p>
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[14px] leading-6 text-[var(--red)]">
+          <span className="[overflow-wrap:anywhere]">{diskQ.data.error}</span>
+          <button type="button" onClick={() => diskQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button>
+        </p>
       ) : skills.length === 0 ? (
         <p className="mt-2 text-[14px] text-[var(--dim)]">技能目录里还没有技能文件。</p>
       ) : (
@@ -971,9 +1105,9 @@ function SkillDiskSectionInner() {
                 </span>
               </p>
               {s.description && (
-                <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)]">{s.description}</p>
+                <p className="mt-0.5 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">{s.description}</p>
               )}
-              <div className="mt-1 flex items-center gap-2"><button type="button" role="switch" aria-checked={s.enabled} aria-label={`切换技能 ${s.title || s.slug}`} disabled={op.isPending} onClick={()=>op.mutate({op:s.enabled?"disable":"enable",slug:s.slug,name:"",description:"",body:""})} style={{width:44,height:26,padding:3,borderRadius:15,background:s.enabled?"var(--accent)":"var(--border)",display:"flex",justifyContent:s.enabled?"flex-end":"flex-start",alignItems:"center"}}><span style={{width:20,height:20,borderRadius:"50%",background:"var(--surface)"}}/></button><button type="button" className="ml-auto min-h-[44px] text-sm text-[var(--accent)]" onClick={()=>{setConfirmUninstall("");setSkillPane(s.slug);}}>管理技能 ···</button></div>{skillPane===s.slug&&<HomeSubpage nested title={s.title||s.slug} onClose={()=>{setSkillPane("");setConfirmUninstall("");}}><section className="grp p-4"><p>{s.description}</p>              <div className="mt-2 flex flex-wrap gap-2">
+              <div className="mt-1 flex items-center gap-2"><button type="button" role="switch" aria-checked={s.enabled} aria-label={`切换技能 ${s.title || s.slug}`} disabled={op.isPending} onClick={()=>op.mutate({op:s.enabled?"disable":"enable",slug:s.slug,name:"",description:"",body:""})} style={{width:44,height:44,display:"flex",alignItems:"center"}}><span aria-hidden="true" style={{width:44,height:26,padding:3,borderRadius:15,background:s.enabled?"var(--accent)":"var(--border)",display:"flex",justifyContent:s.enabled?"flex-end":"flex-start",alignItems:"center"}}><span style={{width:20,height:20,borderRadius:"50%",background:"var(--surface)"}}/></span></button><button type="button" aria-haspopup="dialog" aria-label={`管理技能 ${s.title || s.slug}`} className="ml-auto min-h-[44px] px-1 text-sm text-[var(--accent)]" onClick={()=>{setConfirmUninstall("");setSkillPane(s.slug);}}>管理技能 ···</button></div>{skillPane===s.slug&&<HomeSubpage nested title={s.title||s.slug} onClose={()=>{setSkillPane("");setConfirmUninstall("");}}><section className="grp p-4"><p className="[overflow-wrap:anywhere]">{s.description}</p>              <div className="mt-2 flex flex-wrap gap-2">
                 <button type="button" aria-label={`${s.enabled ? "停用" : "启用"}技能 ${s.title || s.slug}`}
                   disabled={op.isPending}
                   onClick={() => op.mutate({ op: s.enabled ? "disable" : "enable", slug: s.slug, name: "", description: "", body: "" })}
@@ -1062,7 +1196,7 @@ function SkillDiskSectionInner() {
           <p className="text-[14px] font-semibold text-[var(--text)]">变更记录</p>
           <ul className="mt-1 space-y-1">
             {history.slice(0, 10).map((h, i) => (
-              <li key={`${h.ts}-${i}`} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)]">
+              <li key={`${h.ts}-${i}`} className="flex flex-wrap gap-x-2 text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">
                 <span className="tabular-nums">{h.ts ? listTimeLabel(h.ts) : ""}</span>
                 <span className="font-medium text-[var(--text)]">{h.slug}</span>
                 <span>{h.note || h.op}</span>

@@ -7,6 +7,10 @@ import { api, FIELDS, type ApiResponse } from "../api";
 import type { MiscDeps } from "./MiscPanels";
 import { FileIndexCard, FILE_INDEX_LIVE_EMPTY } from "../ui/RustLiveCards";
 const ICON = { chevRight: "chevRight", search: "search", x: "x" };
+// 按压反馈全局已有（refine.css button:active transform .97/.98），不再叠 Tailwind 独立 scale（会叠乘）。
+// 已有 CSS 独立 scale 的元素用 PRESS_ONCE 取消全局 transform，只留一层缩放。
+const PRESS_ONCE = "active:transform-none!";
+const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]";
 
 export function FilesPanel({ deps, bots, snap }: { deps: MiscDeps; bots: any[]; snap?: any }) {
   const {ApprovedTabs,ApprovedDetail,FileTransferSection,Icon,HomeSubpage,DetailLine,clockText,ScreenshotAsk,listTimeLabel}=deps;
@@ -44,7 +48,7 @@ export function FilesPanel({ deps, bots, snap }: { deps: MiscDeps; bots: any[]; 
     <div className="space-y-3">
       <FileIndexCard live={snap?.fileIndexLive ?? FILE_INDEX_LIVE_EMPTY}/>
       <div ref={fileListRef} hidden={!!openPath}><section aria-label="工作区文件" className="grp wx3-file-list">
-        <div className="wx3-file-crumb"><span>工作区文件</span><span className="wx3-meta">只读</span></div><nav aria-label="文件目录" className="wx3-crumbs"><button type="button" onClick={() => {setDir("");setLastFile("");}}>根目录</button>{dir.split("/").filter(Boolean).map((part,i,parts)=><span key={i}> / <button type="button" onClick={()=>{setDir(parts.slice(0,i+1).join("/"));setLastFile("");}}>{part}</button></span>)}</nav>
+        <div className="wx3-file-crumb"><span>工作区文件</span><span className="wx3-meta">只读</span></div><nav aria-label="文件目录" className="wx3-crumbs"><button type="button" className={`min-h-[44px] min-w-[44px]`} onClick={() => {setDir("");setLastFile("");}}>根目录</button>{dir.split("/").filter(Boolean).map((part,i,parts)=><span key={i} className="min-w-0"> / <button type="button" aria-current={i === parts.length - 1 ? "page" : undefined} className={`min-h-[44px] min-w-[44px] max-w-full text-left [overflow-wrap:anywhere]`} onClick={()=>{setDir(parts.slice(0,i+1).join("/"));setLastFile("");}}>{part}</button></span>)}</nav>
         <div className="file-tools">
           <span className="file-tools-ico" aria-hidden="true"><Icon d={ICON.search} size={18} /></span>
           <input type="search" aria-label="在本目录找文件" placeholder="在本目录找文件" value={fileQuery}
@@ -73,19 +77,20 @@ export function FilesPanel({ deps, bots, snap }: { deps: MiscDeps; bots: any[]; 
           <p className="mt-2 text-[14px] text-[var(--dim)]">读取中…</p>
         ) : listQ.isError || listQ.data?.error ? (
           <div className="mt-2 space-y-1">
-            <p role="alert" className="text-[14px] text-[var(--red)]">{listQ.data?.error || "文件列表读取失败，请重试。"}</p>
+            <p role="alert" className="text-[14px] text-[var(--red)]">{entries.length > 0 ? "文件列表没读到最新，下面是上次读到的。" : listQ.data?.error || "文件列表读取失败，请重试。"}</p>
             <button type="button" onClick={() => void listQ.refetch()} disabled={listQ.isFetching} className="wx3-text-button w-full text-left disabled:opacity-50">
               {listQ.isFetching ? "正在重试…" : "重试读取"}
             </button>
           </div>
         ) : entries.length === 0 ? (
-          <p className="mt-2 text-[14px] text-[var(--dim)]">这个目录是空的。</p>
+          <div className="mt-2"><p className="text-[14px] text-[var(--dim)]">这个目录是空的。</p><button type="button" disabled={listQ.isFetching} onClick={() => dir ? (setDir(parent), setOpenPath("")) : void listQ.refetch()} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{dir ? "返回上级目录" : listQ.isFetching ? "正在重新读取…" : "重新读取"}</button></div>
         ) : shownEntries.length === 0 ? (
           <div className="file-empty">
             <p>没找到合条件的文件。</p>
             <button type="button" className="file-empty-clear" onClick={() => { setFileQuery(""); setFileKind("all"); }}>看全部</button>
           </div>
-        ) : (
+        ) : null}
+        {entries.length > 0 && shownEntries.length > 0 && !listQ.isPending && (
           <ul className="grp-divide mt-1">
             {shownEntries.map((e, i) => (
               <li key={e.path}>
@@ -112,14 +117,20 @@ export function FilesPanel({ deps, bots, snap }: { deps: MiscDeps; bots: any[]; 
             ))}
           </ul>
         )}
+        {(listQ.isError || listQ.data?.error) && entries.length > 0 && shownEntries.length === 0 && (
+          <div className="file-empty"><p>没找到合条件的文件。</p><button type="button" className="file-empty-clear" onClick={() => { setFileQuery(""); setFileKind("all"); }}>看全部</button></div>
+        )}
       </section><section className="grp mt-3"><ApprovedDetail title="文件互发评审"><FileTransferSection bots={bots}/></ApprovedDetail></section></div>
       {openPath && (
         <section ref={filePreviewRef} aria-label="文件预览" className="grp wx3-file-preview file-preview-in"><button type="button" aria-label="关闭文件预览" onClick={() => setOpenPath("")} className="wx3-back-row file-back">‹ 返回文件列表</button>
-          <div className="flex items-center gap-2"><p className="min-w-0 flex-1 break-all text-[16px] font-semibold leading-6 text-[var(--text)]">{openPath.split("/").pop() || openPath}</p><button type="button" aria-label="复制文件路径" className="file-copy-btn min-h-[48px] shrink-0 text-sm text-[var(--accent)]" onClick={async () => { try { await navigator.clipboard.writeText(openPath); setPathCopied("ok"); } catch { setPathCopied("fail"); } setTimeout(() => setPathCopied(""), 1800); }}>{pathCopied === "ok" ? "已复制 ✓" : pathCopied === "fail" ? "复制没成" : "复制路径"}</button><button type="button" aria-label="发给智能体评审" className="min-h-[48px] shrink-0 text-sm text-[var(--accent)]" onClick={()=>setFileReview(true)}>发起评审 ›</button></div>{fileReview&&<HomeSubpage title="文件评审" onClose={()=>setFileReview(false)}><FileTransferSection bots={bots} initialPath={openPath}/></HomeSubpage>}<details className="compact-detail"><summary>完整路径</summary><p className="break-all">{openPath}</p></details>
-          {readQ.isPending ? (
+          <div className="flex items-center gap-2"><p className="min-w-0 flex-1 break-all text-[16px] font-semibold leading-6 text-[var(--text)]">{openPath.split("/").pop() || openPath}</p><button type="button" aria-label="复制文件路径" className={`file-copy-btn min-h-[48px] min-w-[44px] shrink-0 text-sm text-[var(--accent)]`} onClick={async () => { try { await navigator.clipboard.writeText(openPath); setPathCopied("ok"); } catch { setPathCopied("fail"); } setTimeout(() => setPathCopied(""), 1800); }}>{pathCopied === "ok" ? "已复制 ✓" : pathCopied === "fail" ? "复制没成" : "复制路径"}</button><button type="button" aria-label="发给智能体评审" className={`min-h-[48px] min-w-[44px] shrink-0 text-sm text-[var(--accent)]`} onClick={()=>setFileReview(true)}>发起评审 ›</button></div>{fileReview&&<HomeSubpage title="文件评审" onClose={()=>setFileReview(false)}><FileTransferSection bots={bots} initialPath={openPath}/></HomeSubpage>}<details className="compact-detail"><summary>完整路径</summary><p className="break-all">{openPath}</p></details>
+          {(readQ.isError || file?.error) && file?.text && (
+            <div className="mt-1"><p role="alert" className="text-[14px] text-[var(--red)]">文件没读到最新，下面是上次读到的。</p><button type="button" disabled={readQ.isFetching} onClick={() => void readQ.refetch()} className="flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50">{readQ.isFetching ? "正在重试…" : "重试读取这个文件"}</button></div>
+          )}
+          {readQ.isPending && !file ? (
             <p className="mt-1 text-[14px] text-[var(--dim)]">读取中…</p>
-          ) : readQ.isError || file?.error ? (
-            <p role="alert" className="mt-1 text-[14px] leading-6 text-[var(--red)]">{file?.error || "文件读取失败，请返回重试。"}</p>
+          ) : (readQ.isError || file?.error) && !file?.text ? (
+            <div className="mt-1"><p role="alert" className="text-[14px] leading-6 text-[var(--red)] [overflow-wrap:anywhere]">{file?.error || "文件读取失败。"}</p><button type="button" disabled={readQ.isFetching} onClick={() => void readQ.refetch()} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{readQ.isFetching ? "正在重试…" : "重试读取这个文件"}</button></div>
           ) : binaryLike ? (
             <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
               二进制文件（{sizeWord(file?.size ?? 0)}），暂无预览。
@@ -225,7 +236,7 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
                       setAddress(next[0].url);
                     }
                   }}
-                  className="bw-tab-close grid h-12 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--dim)]">
+                  className="bw-tab-close grid h-12 w-11 min-w-[44px] place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--dim)]">
                   <Icon d={ICON.x} size={16} />
                 </button>
               )}
@@ -291,7 +302,7 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
         ) : (
           <p className="mt-3 text-[14px] leading-6 text-[var(--dim)]">填个网址点打开，就能在这里看。</p>
         )}
-        <div className="mt-3"><ApprovedTabs label="浏览器工作区" items={[{"id": "web", "label": "操控"}, {"id": "auth", "label": "授权"}, {"id": "ops", "label": "记录"}]} value={section} onChange={setSection}/><div className="mt-2 flex items-center gap-2 text-sm"><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2">{actor} · {canControl?"已授权":"未授权"}</span><span aria-hidden="true">→</span><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2">{active?.url?"网页已指定":"未打开网页"}</span></div><div hidden={section!=="web"}>        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+        <div className="mt-3"><ApprovedTabs label="浏览器工作区" items={[{"id": "web", "label": "操控"}, {"id": "auth", "label": "授权"}, {"id": "ops", "label": "记录"}]} value={section} onChange={setSection}/><div className="mt-2 flex items-center gap-2 text-sm"><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2 [overflow-wrap:anywhere]">{actor} · {canControl?"已授权":"未授权"}</span><span aria-hidden="true">→</span><span className="min-w-0 flex-1 rounded-lg bg-[var(--surface-alt)] p-2">{active?.url?"网页已指定":"未打开网页"}</span></div><div hidden={section!=="web"}>        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
           多标签、地址栏，能看能停。有些站点不让内嵌，会白屏——点外部打开。
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -321,11 +332,11 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
             onClick={() => void control("输入填表", (w) => { const el = w.document.activeElement as HTMLInputElement | null; if (!el || !("value" in el)) throw new Error("当前页没有焦点输入框"); el.value = typeText; el.dispatchEvent(new Event("input", { bubbles: true })); })}
             className="min-h-[48px] shrink-0 rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">填入</button>
         </div>
-        </div><div hidden={section!=="auth"} className="mt-3"><p className="text-sm text-[var(--dim)]">我、小总恒可；已授权 {(ctrlQ.data?.authorized.length??0)} 人</p>
+        </div><div hidden={section!=="auth"} className="mt-3">{ctrlQ.isError ? <div><p role="alert" className="text-sm text-[var(--red)]">授权名单没读出来，不是没人授权。{(ctrlQ.data?.authorized.length ?? 0) > 0 ? "下面是上次读到的名单。" : ""}</p><button type="button" disabled={ctrlQ.isFetching} onClick={() => void ctrlQ.refetch()} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{ctrlQ.isFetching ? "正在重试…" : "重试读取授权名单"}</button></div> : <p className="text-sm text-[var(--dim)]">我、小总恒可；已授权 {(ctrlQ.data?.authorized.length??0)} 人</p>}
           <div className="grp-divide">
             {(ctrlQ.data?.authorized ?? []).map((x) => (
               <div key={x.name} className="flex min-h-[48px] flex-wrap items-center gap-2 py-1">
-                <span className="flex-1 text-[14px] text-[var(--text)]">{x.name}<span className="text-[13px] text-[var(--dim)]"> · {x.grantedBy} 授权</span></span>
+                <span className="min-w-0 flex-1 text-[14px] text-[var(--text)] [overflow-wrap:anywhere]">{x.name}<span className="text-[13px] text-[var(--dim)]"> · {x.grantedBy} 授权</span></span>
                 <button type="button" aria-label={`收回${x.name}的操控授权`}
                   onClick={()=>setAuthPending({name:x.name,grant:false})}
                   className="bw-btn min-h-[48px] rounded-full bg-[var(--surface-alt)] px-3 text-[13px] font-medium text-[var(--red)]">收回</button>
@@ -342,17 +353,18 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
               onClick={() => { if (!grantName) { setNotice("先选授权给谁。"); return; } setAuthPending({name:grantName,grant:true}); }}
               className="bw-open min-h-[48px] rounded-full bg-[var(--accent)] px-4 text-[14px] font-medium text-[var(--on-accent)]">授权</button>
           </div>
-</div><div hidden={section!=="ops"}>{(ctrlQ.data?.ops.length ?? 0) > 0 ? (
+</div><div hidden={section!=="ops"}>{(ctrlQ.data?.ops.length ?? 0) > 0 ? (<>
+            {ctrlQ.isError && <div className="mt-2"><p role="alert" className="text-sm text-[var(--red)]">操作记录没读到最新，下面是上次读到的。</p><button type="button" disabled={ctrlQ.isFetching} onClick={() => void ctrlQ.refetch()} className="flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50">{ctrlQ.isFetching ? "正在刷新…" : "刷新操作记录"}</button></div>}
             <div className="grp-divide mt-2">
               {(ctrlQ.data?.ops ?? []).map((o) => (
-                <p key={o.id} className="bw-op-row py-1.5 text-[13px] leading-5 text-[var(--dim)]">
+                <p key={o.id} className="bw-op-row py-1.5 text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">
                   {clockText(o.createdAt)} · {o.actor} {o.op} · {o.ok ? "成了" : "没成"}
                 </p>
               ))}
-            </div>
-          ) : <p className="py-3 text-sm text-[var(--dim)]">暂无操作记录</p>}</div></div>
+            </div></>
+          ) : <div className="py-3"><p role={ctrlQ.isError ? "alert" : undefined} className={`text-sm ${ctrlQ.isError ? "text-[var(--red)]" : "text-[var(--dim)]"}`}>{ctrlQ.isError ? "操作记录没读出来。" : "暂无操作记录"}</p><button type="button" disabled={ctrlQ.isFetching} onClick={() => void ctrlQ.refetch()} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{ctrlQ.isFetching ? "正在刷新…" : "刷新操作记录"}</button></div>}</div></div>
       </section>
-      <BottomSheet open={!!authPending} title="核对浏览器权限" onClose={()=>setAuthPending(null)}>{authPending&&<div className="space-y-3 py-3"><DetailLine label="操作者" value={actor}/><DetailLine label="对象" value={authPending.name}/><DetailLine label="变更" value={authPending.grant?"授予操控权限":"收回操控权限"}/><p className="text-sm text-[var(--dim)]">保留原有服务端授权检查和同源限制。</p><button className="min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{const a=authPending;setAuthPending(null);void api.setBrowserAuth({...a,grantedBy:actor}).then(()=>queryClient.invalidateQueries({queryKey:["browser-control"]})).catch(e=>setNotice(e instanceof Error?e.message:"授权未完成"))}}>确认变更</button></div>}</BottomSheet>
+      <BottomSheet open={!!authPending} title="核对浏览器权限" onClose={()=>setAuthPending(null)}>{authPending&&<div className="space-y-3 py-3"><DetailLine label="操作者" value={actor}/><DetailLine label="对象" value={authPending.name}/><DetailLine label="变更" value={authPending.grant?"授予操控权限":"收回操控权限"}/><p className="text-sm text-[var(--dim)]">保留原有服务端授权检查和同源限制。</p><button type="button" className={`min-h-[48px] w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)]`} onClick={()=>{const a=authPending;setAuthPending(null);void api.setBrowserAuth({...a,grantedBy:actor}).then(()=>queryClient.invalidateQueries({queryKey:["browser-control"]})).catch(e=>setNotice(e instanceof Error?e.message:"授权未完成"))}}>确认变更</button></div>}</BottomSheet>
       <ScreenshotAsk bots={bots} />
       <section aria-label="浏览器任务事件" className="grp bw-replay px-4 py-3">
         <p className="mb-3 text-[17px] font-semibold text-[var(--text)]">浏览器任务回放</p>
@@ -386,6 +398,7 @@ export function AcpPanel({ deps, snap }: { deps: MiscDeps; snap: any }) {
   const [prompt, setPrompt] = useState("");
   const [reply, setReply] = useState("");
   const [acpError, setAcpError] = useState("");
+  const [lastSent, setLastSent] = useState("");
   const session = useMutation({
     mutationFn: (text: string) => api.acpSession({ prompt: text }),
     onSuccess: (r) => {
@@ -405,6 +418,7 @@ export function AcpPanel({ deps, snap }: { deps: MiscDeps; snap: any }) {
     },
     onError: (e) => {setTested(false);setAcpError(`没发成：${e instanceof Error ? e.message : "服务异常"}。`);},
   });
+  const sendAcp = (text: string) => { setLastSent(text); session.mutate(text); };
   const probeQ = useQuery({
     queryKey: ["acp-probe"],
     queryFn: () => api.acpProbe({}),
@@ -420,7 +434,7 @@ export function AcpPanel({ deps, snap }: { deps: MiscDeps; snap: any }) {
           {probeQ.isPending
             ? "正在检测…"
             : probeQ.isError
-              ? "暂无结果。"
+              ? probeQ.data ? "没读到最新，下面是上次检测结果。" : "暂无结果。"
               : `检测于 ${probeQ.data?.probedAt ? listTimeLabel(probeQ.data.probedAt) : "刚刚"}`}
         </p>
         {tab==="test"&&<><label className="mt-3 block text-[13px] text-[var(--dim)]">
@@ -430,23 +444,23 @@ export function AcpPanel({ deps, snap }: { deps: MiscDeps; snap: any }) {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="比如：只回两个字：收到"
-            className="mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+            className={`mt-1 min-h-[48px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)] ${FOCUS}`}
           />
         </label>
         <button type="button" aria-label="发送 ACP 会话" disabled={session.isPending || !prompt.trim()}
-          onClick={() => session.mutate(prompt.trim())}
-          className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2 text-[14px] font-semibold text-[var(--on-accent)] disabled:opacity-50">
+          onClick={() => sendAcp(prompt.trim())}
+          className={`mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 py-2 text-[14px] font-semibold text-[var(--on-accent)] disabled:opacity-50 ${PRESS_ONCE}`}>
           {session.isPending ? "会话进行中…（权限卡去待我定批）" : "发送"}
         </button>
         {reply && (
-          <p className="mt-2 whitespace-pre-wrap rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[14px] leading-6 text-[var(--text)]">
+          <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[14px] leading-6 text-[var(--text)]">
             {reply}
           </p>
         )}
-        {acpError && <p role="alert" className="mt-2 text-[14px] text-[var(--red)]">{acpError}</p>}
+        {acpError && <div className="mt-2"><p role="alert" className="text-[14px] text-[var(--red)] [overflow-wrap:anywhere]">{acpError}</p>{lastSent && <button type="button" disabled={session.isPending} onClick={() => sendAcp(lastSent)} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50 ${PRESS_ONCE}`}>{session.isPending ? "正在重发…" : "重新发送这一句"}</button>}</div>}
         </>}{tab==="status"&&<><button type="button" aria-label="重新检测" disabled={probeQ.isFetching}
           onClick={() => void probeQ.refetch()}
-          className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50">
+          className={`mt-2 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)] disabled:opacity-50 ${PRESS_ONCE}`}>
           {probeQ.isFetching ? "检测中…" : "重新检测"}
         </button>
         <details className="wx4-disclosure"><summary>接入方式与限制<span aria-hidden="true">›</span></summary><div className="wx4-detail">        <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
@@ -454,7 +468,7 @@ export function AcpPanel({ deps, snap }: { deps: MiscDeps; snap: any }) {
         </p>
 </div></details></>}
       </section>
-      {tab==="status"&&<section aria-label="各家入口" className="grp px-4 py-3"><div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,alignItems:"center"}}><b>平台</b><small>入口</small><small>协议</small>{ACP_PROVIDERS.map(p=>{const probe=probed.get(p.id);return <button key={p.id} type="button" onClick={()=>setSelected(p.id)} style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,textAlign:"left",minHeight:48,alignItems:"center",borderTop:"1px solid var(--border)"}}><span>{p.name}</span><small>{p.id==="antigravity"?"停用":probe?probe.found?"已发现":"未发现":"未测"}</small><small>{p.id==="opencode"&&tested?"本次成功":p.id==="antigravity"?"停用":p.id==="opencode"?"未连接":"未连接"}</small></button>;})}</div>{ACP_PROVIDERS.filter(p=>p.id===selected).map(p=><HomeSubpage key={p.id} title={p.name} onClose={()=>setSelected("")} nested><section className="grp px-4 py-3"><p>{p.note}</p><DetailLine label="入口版本" value={probed.get(p.id)?.version||"未知"}/><DetailLine label="会话数" value={String(sessionsByAgent.get(p.id)??"未记录")}/><DetailLine label="协议" value={p.id==="opencode"&&tested?"本次测试成功":p.id==="opencode"?"未连接":"未连接"}/></section></HomeSubpage>)}</section>}
+      {tab==="status"&&<section aria-label="各家入口" className="grp px-4 py-3"><div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,alignItems:"center"}}><b>平台</b><small>入口</small><small>协议</small>{ACP_PROVIDERS.map(p=>{const probe=probed.get(p.id);return <button key={p.id} type="button" aria-haspopup="dialog" aria-expanded={selected===p.id} className={PRESS_ONCE} onClick={()=>setSelected(p.id)} style={{gridColumn:"1 / -1",display:"grid",gridTemplateColumns:"minmax(0,1fr) 80px 74px",gap:8,textAlign:"left",minHeight:48,alignItems:"center",borderTop:"1px solid var(--border)"}}><span className="min-w-0 [overflow-wrap:anywhere]">{p.name}</span><small>{p.id==="antigravity"?"停用":probe?probe.found?"已发现":"未发现":"未测"}</small><small>{p.id==="opencode"&&tested?"本次成功":p.id==="antigravity"?"停用":p.id==="opencode"?"未连接":"未连接"}</small></button>;})}</div>{ACP_PROVIDERS.filter(p=>p.id===selected).map(p=><HomeSubpage key={p.id} title={p.name} onClose={()=>setSelected("")} nested><section className="grp px-4 py-3"><p className="[overflow-wrap:anywhere]">{p.note}</p><DetailLine label="入口版本" value={probed.get(p.id)?.version||"未知"}/><DetailLine label="会话数" value={String(sessionsByAgent.get(p.id)??"未记录")}/><DetailLine label="协议" value={p.id==="opencode"&&tested?"本次测试成功":p.id==="opencode"?"未连接":"未连接"}/></section></HomeSubpage>)}</section>}
 
     </div>
   );

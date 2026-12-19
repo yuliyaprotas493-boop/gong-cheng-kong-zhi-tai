@@ -3,7 +3,7 @@
 // workspace 文件大小），api 层读不到 live 时回空状态。
 // 清除只发令不冒充已清：空间版不能删文件，指令落账由统筹跑
 // dashboard.py --clean-list 核对后 --clean --yes 执行；隐私/重要类无按钮。
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BottomSheet } from "./ui/BottomSheet";
 import { VirtualList } from "./ui/VirtualList";
 
@@ -41,7 +41,7 @@ function Ring({ parts, centerTop, centerBottom, size = 168 }: {
   return (
     <div className="dash-ring relative shrink-0" style={{ width: size, height: size }} role="img"
       aria-label={parts.map((p) => `${p.label} ${pct(p.value, total).toFixed(1)}%`).join("，")}>
-      <svg viewBox="0 0 168 168" width={size} height={size} className="-rotate-90">
+      <svg viewBox="0 0 168 168" width={size} height={size} className="-rotate-90" aria-hidden="true" focusable="false">
         <circle cx="84" cy="84" r={r} fill="none" stroke="var(--border)" strokeWidth="20" opacity="0.45" />
         {parts.filter((p) => p.value > 0).map((p) => {
           const frac = p.value / total;
@@ -58,7 +58,7 @@ function Ring({ parts, centerTop, centerBottom, size = 168 }: {
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
         <p className="text-[20px] font-bold leading-6 text-[var(--text)]">{centerTop}</p>
-        <p className="px-4 text-[12px] leading-4 text-[var(--dim)]">{centerBottom}</p>
+        <p className="max-w-full break-words px-4 text-[12px] leading-4 text-[var(--dim)]">{centerBottom}</p>
       </div>
     </div>
   );
@@ -71,13 +71,15 @@ function Bar({ label, sub, value, total, color, valueLabel, onClick, delay = 0 }
   const inner = (<>
       <div className="flex items-baseline gap-2">
         <span className="min-w-0 flex-1 truncate text-[14px] text-[var(--text)]">{label}</span>
-        <span className="text-[13px] font-semibold text-[var(--text)]">{valueLabel ?? fmtBytes(value)}</span>
-        <span className="w-14 text-right text-[12px] text-[var(--dim)]">{pct(value, total).toFixed(1)}%</span>
+        <span className="shrink-0 text-[13px] font-semibold text-[var(--text)]">{valueLabel ?? fmtBytes(value)}</span>
+        <span className="w-14 shrink-0 text-right text-[12px] text-[var(--dim)]">{pct(value, total).toFixed(1)}%</span>
       </div>
-      <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--border)]/40">
+      <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--border)]/40" role="progressbar"
+        aria-label={label} aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={Math.round(Math.min(Math.max(pct(value, total), 0), 100))}>
         <div className="dash-bar-fill h-full rounded-full" style={{ width: `${Math.max(pct(value, total), 0.6)}%`, background: color, animationDelay: `${delay}ms` }} />
       </div>
-      {sub && <p className="mt-0.5 text-[12px] leading-4 text-[var(--dim)]">{sub}</p>}
+      {sub && <p className="mt-0.5 break-words text-[12px] leading-4 text-[var(--dim)]">{sub}</p>}
     </>);
   return onClick ? (
     <button type="button" onClick={onClick} aria-label={`看 ${label} 详情`}
@@ -105,11 +107,35 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
     | { kind: "cleanable" }
     | null>(null);
   const [ordered, setOrdered] = useState("");
+  const cleanTriggerRef = useRef<HTMLButtonElement>(null);
+  const cancelConfirmRef = useRef<HTMLButtonElement>(null);
+  const orderedRef = useRef<HTMLParagraphElement>(null);
+  const headingRef = useRef<HTMLParagraphElement>(null);
+  const wasConfirming = useRef(false);
+  // 回焦兜底（刑部条件4a）：目标被刷新卸载、禁用（可清理变 0）或隐藏时 focus() 静默失败、焦点落 body；
+  // 先判 isConnected、聚焦后验 activeElement，失效落容器标题（tabIndex=-1）。
+  const focusOrHeading = (el: HTMLElement | null | undefined) => {
+    if (el?.isConnected) { el.focus(); if (document.activeElement === el) return; }
+    if (headingRef.current?.isConnected) headingRef.current.focus();
+  };
+  useEffect(() => {
+    if (confirming) { wasConfirming.current = true; focusOrHeading(cancelConfirmRef.current); }
+    else if (wasConfirming.current) { wasConfirming.current = false; focusOrHeading(cleanTriggerRef.current); }
+  }, [confirming]);
+  useEffect(() => { if (ordered) focusOrHeading(orderedRef.current); }, [ordered]);
   if (!data) {
     return (
       <section aria-label="数据仪表盘" className="grp px-5 py-4">
-        <p className="text-[17px] font-semibold text-[var(--text)]">数据仪表盘</p>
-        <p className="mt-1 text-[14px] text-[var(--dim)]">正在读取，稍等一下。</p>
+        <p ref={headingRef} tabIndex={-1} className="text-[17px] font-semibold text-[var(--text)]">数据仪表盘</p>
+        <p className="mt-1 text-[14px] text-[var(--dim)]" role="status" aria-live="polite">
+          {refreshing ? "正在读取，稍等一下。" : "还没读到数据，可能是还没加载完或读取失败（不是没有数据）。"}
+        </p>
+        {!refreshing && (
+          <button type="button" onClick={onRefresh}
+            className="mt-2 min-h-[48px] rounded-full border border-[var(--border)] px-5 text-[14px] font-semibold text-[var(--accent)]">
+            重新读取
+          </button>
+        )}
       </section>
     );
   }
@@ -122,8 +148,8 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
   return (
     <section aria-label="数据仪表盘" className="grp px-5 py-4">
       <div className="flex items-center gap-2">
-        <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">数据仪表盘</p>
-        <button type="button" onClick={onRefresh} disabled={refreshing}
+        <p ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">数据仪表盘</p>
+        <button type="button" onClick={onRefresh} disabled={refreshing} aria-busy={refreshing} aria-label="刷新数据仪表盘"
           className={`dash-refresh min-h-[48px] rounded-full px-4 text-[14px] font-semibold text-[var(--accent)]${refreshing ? " dash-refreshing" : ""}`}>
           {refreshing ? "读取中" : "刷新"}
         </button>
@@ -132,6 +158,11 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         <b>磁盘 {pct(s.diskHome.used, s.diskHome.total).toFixed(1)}% · 内存 {pct(s.memory.used, s.memory.total).toFixed(0)}%</b>
         <span className="dash-when">更新 {when}{data.wired ? "" : " · 上次采集"}</span>
       </div>
+      {data.readError && (
+        <p role="alert" className="mt-2 break-words rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-[13px] leading-5 text-[var(--text)]">
+          这次读取出了问题：{data.readError}。下面是上次采集到的数据，不代表现在没有数据。
+        </p>
+      )}
       <details>
         <summary className="flex min-h-[44px] items-center text-[13px] font-semibold text-[var(--accent)]">数据说明</summary>
         <p className="text-[12px] leading-5 text-[var(--dim)]">
@@ -160,6 +191,11 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
       <p className="mt-6 text-[15px] font-bold text-[var(--text)]">各工作空间占比</p>
       <p className="text-[12px] text-[var(--dim)]">工作空间共 {fmtBytes(data.workspaceTotalBytes)}，按一级目录算；node_modules 单独标出。</p>
       <div className="mt-1">
+        {data.workspaces.length === 0 && (
+          <p className="py-2 text-[13px] text-[var(--dim)]" role="status">
+            {data.readError || !data.scanComplete ? "这次没扫全/读取失败，目录清单不完整，不能当作没有目录。" : "这次采集没有记录到工作空间目录。"}
+          </p>
+        )}
         {top.map((r, i) => (
           <Bar key={r.name} label={r.name} value={r.bytes} total={data.workspaceTotalBytes}
             color={PALETTE[i % PALETTE.length]} delay={i * 50}
@@ -183,14 +219,19 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         <Ring size={150} centerTop={fmtBytes(data.workspaceTotalBytes)} centerBottom="产物总量"
           parts={deptParts} />
         <div className="min-w-[180px] flex-1">
+          {data.departments.length === 0 && (
+            <p className="py-2 text-[13px] text-[var(--dim)]" role="status">
+              {data.readError || !data.scanComplete ? "这次没扫全/读取失败，归类结果不完整。" : "这次采集没有可归类的产物。"}
+            </p>
+          )}
           {data.departments.map((d, i) => (
             <button type="button" key={d.dept} onClick={() => setSheet({ kind: "dept", dept: d.dept })}
               aria-label={`看 ${d.dept} 产物详情`}
               className="dash-row flex min-h-[48px] w-full items-center gap-2 py-1 text-left">
               <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: PALETTE[i % PALETTE.length] }} />
-              <span className="w-14 text-[14px] text-[var(--text)]">{d.dept}</span>
-              <span className="flex-1 text-[13px] font-semibold text-[var(--text)]">{fmtBytes(d.bytes)}</span>
-              <span className="text-[12px] text-[var(--dim)]">{pct(d.bytes, data.workspaceTotalBytes).toFixed(1)}% · {d.dirs.length} 个目录 · 点看</span>
+              <span className="w-14 shrink-0 truncate text-[14px] text-[var(--text)]">{d.dept}</span>
+              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{fmtBytes(d.bytes)}</span>
+              <span className="shrink-0 text-[12px] text-[var(--dim)]">{pct(d.bytes, data.workspaceTotalBytes).toFixed(1)}% · {d.dirs.length} 个目录 · 点看</span>
             </button>
           ))}
         </div>
@@ -199,7 +240,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         <summary className="flex min-h-[48px] items-center text-[13px] font-semibold text-[var(--accent)]">归类规则（按目录名关键词，先命中先归）</summary>
         <div className="pb-2 text-[12px] leading-5 text-[var(--dim)]">
           {data.deptRules.map((r) => (
-            <p key={r.dept}>{r.dept}：{r.keywords.join("、")}</p>
+            <p key={r.dept} className="break-words">{r.dept}：{r.keywords.join("、")}</p>
           ))}
           <p>没命中的归「未归类」。</p>
         </div>
@@ -211,9 +252,9 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         {WEIGHT_META.map((w, wi) => (
           <div key={w.key} className="dash-card rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" style={{ animationDelay: `${wi * 70}ms` }}>
             <div className="flex items-baseline gap-2">
-              <span className="flex-1 text-[15px] font-semibold text-[var(--text)]">{w.label}</span>
-              <span className="text-[15px] font-bold text-[var(--text)]">{fmtBytes(data.weights[w.key].bytes)}</span>
-              <span className="text-[12px] text-[var(--dim)]">{data.weights[w.key].count.toLocaleString()} 个文件</span>
+              <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[var(--text)]">{w.label}</span>
+              <span className="shrink-0 text-[15px] font-bold text-[var(--text)]">{fmtBytes(data.weights[w.key].bytes)}</span>
+              <span className="shrink-0 text-[12px] text-[var(--dim)]">{data.weights[w.key].count.toLocaleString()} 个文件</span>
             </div>
             <p className="mt-1 text-[12px] leading-5 text-[var(--dim)]">{w.desc}</p>
           </div>
@@ -231,16 +272,16 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           const prevDir = idx > 0 && arr[idx-1].path.includes("/") ? arr[idx-1].path.slice(0, arr[idx-1].path.lastIndexOf("/")) : "";
           return (
           <div key={i.path}>
-            {dir !== prevDir && <p className="clean-dir">{dir || "根目录"}</p>}
+            {dir !== prevDir && <p className="clean-dir break-all">{dir || "根目录"}</p>}
             <div className="clean-item">
-              <p className="clean-name"><b>{name}</b><span>{fmtBytes(i.bytes)}</span></p>
-              <details className="compact-detail clean-path"><summary>完整路径</summary><p className="path-quiet">{i.path}</p></details>
+              <p className="clean-name"><b className="min-w-0 break-all">{name}</b><span className="shrink-0">{fmtBytes(i.bytes)}</span></p>
+              <details className="compact-detail clean-path"><summary className="flex min-h-[44px] items-center">完整路径</summary><p className="path-quiet break-all">{i.path}</p></details>
             </div>
           </div>
           );
         })}
         {data.cleanable.items.length === 0 && (
-          <p className="text-[13px] text-[var(--dim)]">这次采集没找到可清理项。</p>
+          <p className="text-[13px] text-[var(--dim)]" role="status">{data.readError || !data.scanComplete ? "这次没扫全/读取失败，可清理清单不完整，不能当作没有可清理项。" : "这次采集没找到可清理项。"}</p>
         )}
       </div>
       {data.cleanable.items.length > 8 && (
@@ -250,9 +291,10 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
         </button>
       )}
       {ordered ? (
-        <p className="mt-3 rounded-2xl bg-[var(--accent-soft)] px-4 py-3 text-[14px] leading-6 text-[var(--text)]">{ordered}</p>
+        <p ref={orderedRef} tabIndex={-1} role="status" aria-live="polite" className="mt-3 rounded-2xl bg-[var(--accent-soft)] px-4 py-3 text-[14px] leading-6 text-[var(--text)]">{ordered}</p>
       ) : confirming ? (
-        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+        <div role="group" aria-label="确认发令清除" className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setConfirming(false); } }}>
           <p className="text-[14px] leading-6 text-[var(--text)]">
             确认发令清除可清理类共 {fmtBytes(data.weights.cleanable.bytes)}（{data.weights.cleanable.count.toLocaleString()} 个文件）？
             只清白名单垃圾，隐私和重要保留不动。确认后先核对清单再执行。
@@ -266,14 +308,14 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
               }}>
               确认发令清除
             </button>
-            <button type="button" className="min-h-[48px] flex-1 rounded-full border border-[var(--border)] text-[15px] font-semibold text-[var(--text)]"
+            <button type="button" ref={cancelConfirmRef} className="min-h-[48px] flex-1 rounded-full border border-[var(--border)] text-[15px] font-semibold text-[var(--text)]"
               onClick={() => setConfirming(false)}>
               先不清
             </button>
           </div>
         </div>
       ) : (
-        <button type="button" disabled={data.weights.cleanable.count === 0} title={data.weights.cleanable.count === 0 ? "没有可清理的东西" : undefined}
+        <button type="button" ref={cleanTriggerRef} disabled={data.weights.cleanable.count === 0} title={data.weights.cleanable.count === 0 ? "没有可清理的东西" : undefined}
           className="mt-3 min-h-[48px] w-full rounded-full bg-[var(--accent)] text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-40"
           onClick={() => setConfirming(true)}>
           发令清除可清理类（{fmtBytes(data.weights.cleanable.bytes)}）
@@ -300,7 +342,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
               <VirtualList ariaLabel={`${d.dept}目录`} items={d.dirs} estimateSize={48} height={360}
                 getKey={(x) => x}
                 renderItem={(x) => (
-                  <p className="flex min-h-[48px] items-center border-b border-[var(--border)]/60 px-4 text-[14px] text-[var(--text)]">{x}</p>
+                  <p className="flex min-h-[48px] items-center break-all border-b border-[var(--border)]/60 px-4 text-[14px] text-[var(--text)]">{x}</p>
                 )} />
             </div>
           </div>);
@@ -309,7 +351,7 @@ export function DashboardPanel({ data, onRefresh, refreshing, onOrder }: {
           const r = data.workspaces.find((x) => x.name === sheet.name);
           if (!r) return <p className="text-[14px] text-[var(--dim)]">没找到这个目录的记录。</p>;
           return (
-            <p className="text-[15px] leading-7 text-[var(--text)]">
+            <p className="break-words text-[15px] leading-7 text-[var(--text)]">
               {r.name} 占 {fmtBytes(r.bytes)}（全部的 {pct(r.bytes, data.workspaceTotalBytes).toFixed(1)}%），
               {r.files.toLocaleString()} 个文件，归{r.dept}。
               {r.nodeModulesBytes > 1e6 ? `其中依赖包 node_modules 占 ${fmtBytes(r.nodeModulesBytes)}，删了能重装、但统筹核对后才动。` : ""}

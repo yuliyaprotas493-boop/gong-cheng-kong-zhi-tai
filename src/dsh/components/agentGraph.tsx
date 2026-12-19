@@ -143,6 +143,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
               <button
                 type="button"
                 className="lc-agents-chip lc-agents-toggle"
+                style={{ minHeight: 44, minWidth: 44 }}
                 aria-expanded={showAll}
                 onClick={() => { setShowAll(v => !v) }}
               >
@@ -177,6 +178,7 @@ export function AgentGraph(props: AgentGraphProps): ReactElement | null {
                 style={{ width: layout.width, height: layout.height }}
               >
                 <svg
+                  aria-hidden="true"
                   className="lc-agents-links"
                   width={layout.width}
                   height={layout.height}
@@ -283,11 +285,15 @@ function AgentCard(props: CardProps): ReactElement {
       role={interactive ? 'button' : undefined}
       tabIndex={interactive ? 0 : undefined}
       aria-pressed={selectable ? props.pinned : undefined}
+      aria-label={interactive ? `${props.memberName ?? node.label} · ${node.running ? props.t('agents.running') : node.completed ? props.t('fleet.filter.done') : props.t('fleet.memberInactive')}${pct !== null ? ` · ${pct}%` : ''}` : undefined}
       onClick={interactive ? () => {
         if (props.onSelect !== undefined) props.onSelect(node.id)
         else props.onOpen?.(node.id)
       } : undefined}
-      onKeyDown={interactive ? props.onKeyOpen : undefined}
+      onKeyDown={interactive ? (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); props.onHover(null); ev.currentTarget.blur(); return }
+        props.onKeyOpen(ev)
+      } : undefined}
       onMouseEnter={() => { props.onHover(node.id) }}
       onMouseLeave={() => { props.onHover(null) }}
       onFocus={() => { props.onHover(node.id) }}
@@ -299,7 +305,7 @@ function AgentCard(props: CardProps): ReactElement {
           : null}
         <div className="lc-agent-label">
           {props.memberName === undefined
-            ? node.label
+            ? <span title={node.label} style={{ overflowWrap: 'anywhere' }}>{node.label}</span>
             : (
               <>
                 <b className="lc-agent-member">{props.memberName}</b>
@@ -312,7 +318,17 @@ function AgentCard(props: CardProps): ReactElement {
       <div className="lc-agent-metric">
         <span className="lc-agent-tokens">{metricBits.length > 0 ? metricBits.join(' · ') : '—'}</span>
       </div>
-      <div className="lc-agent-bar">
+      <div
+        className="lc-agent-bar"
+        {...(pct !== null ? {
+          role: 'progressbar' as const,
+          'aria-label': '记录条数相对最忙的人',
+          'aria-valuemin': 0,
+          'aria-valuemax': 100,
+          'aria-valuenow': Math.min(100, Math.max(0, pct)),
+          'aria-valuetext': `${pct}%`,
+        } : { 'aria-hidden': true })}
+      >
         {segs.filter(seg => !seg.free).map((seg, i) => (
           <i
             key={seg.key}
@@ -324,7 +340,7 @@ function AgentCard(props: CardProps): ReactElement {
       {meta.length > 0 || pct !== null ? (
         <div className="lc-agent-meta">
           <span className="lc-agent-meta-text">{meta.join(' · ')}</span>
-          {pct !== null ? <span className="lc-agent-pct" title="记录条数相对最忙的人">{pct}%</span> : null}
+          {pct !== null ? <span className="lc-agent-pct" title="记录条数相对最忙的人" aria-hidden="true">{pct}%</span> : null}
         </div>
       ) : null}
     </div>

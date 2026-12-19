@@ -19,6 +19,7 @@ import { makeTranslate } from './i18n'
 import type { FleetDetail } from './shared/types'
 import { makeViewKit } from './viewkit'
 import { FleetView } from './components/fleetView'
+import { DshRetryContext } from './components/memberBoard'
 import { makeRichText } from './components/richText'
 
 export interface FleetBotInput {
@@ -75,6 +76,13 @@ export interface DshFleetProps {
   totalMessages: number
   commSource: string
   onOpenBot: (name: string) => void
+  // 上层查询失败真值与真重试（加速前端5-C）：挂载方把原查询的
+  // error 文案与 refetch 传进来，failure 才进 team、重试钮才出现；
+  // 不传则无 failure 无钮，不编造。adapter 本身无查询、纯 props，
+  // 全仓暂无挂载方（全景页已由 MorePanels.FleetPanel 替代），
+  // 接线到此为止，挂载与否是产品决定、记报告未闭环。
+  failure?: string
+  onRetry?: () => void
   // Chinese display name for any internal key (owners/senders who are
   // not on the roster still never render as raw codes).
   nameOf?: (key: string) => string
@@ -201,6 +209,7 @@ export function DshFleet(props: DshFleetProps): ReactElement {
           warnings,
         }
       }),
+      ...(props.failure ? { failure: props.failure } : {}),
     }
 
     // Comms rows in upstream shape, newest first (mergeComms order).
@@ -294,7 +303,7 @@ export function DshFleet(props: DshFleetProps): ReactElement {
 
     return { forest, team, comms, details, agents, titles, attested, chiefName: chief?.name }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.bots, props.chiefName, props.fnOrder, props.tasks, props.messages])
+  }, [props.bots, props.chiefName, props.fnOrder, props.tasks, props.messages, props.failure])
 
   const kit = useMemo(() => makeViewKit(makeTranslate({
     'agents.sub': '大家的协作网络 · 点击节点打开他的对话',
@@ -344,6 +353,7 @@ export function DshFleet(props: DshFleetProps): ReactElement {
   const rich = useMemo(() => makeRichText(kit), [kit])
 
   return (
+    <DshRetryContext.Provider value={props.onRetry ?? null}>
     <FleetView
       forest={data.forest}
       team={data.team}
@@ -357,5 +367,6 @@ export function DshFleet(props: DshFleetProps): ReactElement {
       rich={rich}
       kit={kit}
     />
+    </DshRetryContext.Provider>
   )
 }

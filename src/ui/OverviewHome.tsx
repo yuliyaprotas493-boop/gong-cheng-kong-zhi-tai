@@ -8,6 +8,8 @@ export type OverviewProject = { name: string; done: number; total: number; pct: 
 export type OverviewParallel = { title: string; owner: string; note: string; pct: number; barLabel: string; onOpen: () => void };
 export type OverviewHomeProps = {
   running: number; waiting: number; done: number; total: number;
+  runningPeople?: number; // 在干人数（人），与任务件数分开，不许冒充正在执行件数
+  tasksNote?: string; // 任务链未接通说明；有它且 total=0 时件数显「—」不假报 0
   updatedLabel: string; // 如「最新情况 · 2分钟前更新」或未连接说明
   projects: OverviewProject[]; // 当前项目，最多显2条
   needCount: number;
@@ -53,7 +55,8 @@ function ProgressBar({ pct, label }: { pct: number; label: string }) {
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={width}
+      aria-valuenow={target}
+      aria-valuetext={target + "%"}
       className="h-2 w-full overflow-hidden rounded-full"
       style={{ background: "var(--border)" }}
     >
@@ -83,7 +86,7 @@ function StepMarker({ text, active }: { text: string; active: boolean }) {
 
 export function OverviewHome(props: OverviewHomeProps) {
   const {
-    running, waiting, done, total,
+    running, waiting, done, total, runningPeople = 0, tasksNote = "",
     updatedLabel, projects,
     needCount, needTitle, needNote, onNeed,
     onAsk,
@@ -95,6 +98,7 @@ export function OverviewHome(props: OverviewHomeProps) {
   const shownProjects = projects.slice(0, 2);
   const shownParallel = parallel.slice(0, 3);
   const runN=useCountUp(running), waitN=useCountUp(waiting), doneN=useCountUp(done);
+  const tasksUnwired = !!tasksNote && total === 0;
 
   return (
     <div className="overview-compact w-full min-w-0 max-w-full space-y-2 text-[var(--text)]">
@@ -105,24 +109,29 @@ export function OverviewHome(props: OverviewHomeProps) {
         <p className="break-words text-[12px] leading-4" style={{ color: "var(--faint)" }}>{updatedLabel}</p>
         <div className="mt-1 grid min-w-0 grid-cols-3">
           <div className="min-w-0 text-center">
-            <div className="text-[24px] font-bold leading-7 tabular-nums">{runN}</div>
-            <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>正在执行</div>
+            <div className="text-[24px] font-bold leading-7 tabular-nums">{tasksUnwired ? "—" : runN}</div>
+            <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>{tasksUnwired ? "任务未接通" : "正在执行的任务"}</div>
           </div>
           <button type="button" onClick={onNeed}
             aria-label={"等待决定 " + waiting + " 件，查看需要你处理的事"}
-            className="min-h-[44px] min-w-0 text-center">
+            className="ov-press min-h-[44px] min-w-0 text-center">
             <div className="text-[24px] font-bold leading-7 tabular-nums" style={{ color: waiting > 0 ? "var(--accent)" : "var(--text)" }}>{waitN}</div>
             <div className="text-[12px] font-medium leading-4" style={{ color: waiting > 0 ? "var(--accent)" : "var(--dim)" }}>等待决定</div>
           </button>
           <div className="min-w-0 text-center">
-            <div className="text-[24px] font-bold leading-7 tabular-nums">{doneN}</div>
-            <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>已经完成 · 共{total}件</div>
+            <div className="text-[24px] font-bold leading-7 tabular-nums">{tasksUnwired ? "—" : doneN}</div>
+            <div className="text-[12px] leading-4" style={{ color: "var(--dim)" }}>{tasksUnwired ? "完成数未接通" : `已经完成 · 共${total}件`}</div>
           </div>
         </div>
+        {(tasksNote || runningPeople > 0) && (
+          <p role="status" className="mt-1 break-words text-center text-[12px] leading-4" style={{ color: "var(--dim)" }}>
+            {runningPeople} 人在干活（这是人数，不是任务件数）{tasksNote ? ` · ${tasksNote}` : ""}
+          </p>
+        )}
       </section>
 
       <details className="wx-overview-details">
-        <summary className="wx-overview-summary"><span>工作情况与快捷指令</span><span className="compact-meta">{done}/{total} 件 · {needCount} 件待处理</span></summary>
+        <summary className="wx-overview-summary ov-press"><span>工作情况与快捷指令</span><span className="compact-meta">{tasksUnwired ? "任务未接通" : `${done}/${total} 件`} · {needCount} 件待处理</span></summary>
         <div className="space-y-2 pt-2">
       {/* 2. 当前项目（施工01）：一行一个项目 名称|进度条|百分比，完成数同行 */}
       <section className="w-full min-w-0 rounded-[16px] px-4 py-2.5"
@@ -131,9 +140,9 @@ export function OverviewHome(props: OverviewHomeProps) {
           <p className="text-[13px]" style={{ color: "var(--dim)" }}>当前项目：还没有登记进度</p>
         ) : shownProjects.map((p, i) => (
           <div key={p.name + "-" + i} className="flex min-h-[32px] min-w-0 items-center gap-3">
-            <span className="one-line w-[88px] shrink-0 text-[14px] font-medium">{p.name}</span>
-            <span className="min-w-0 flex-1"><ProgressBar pct={p.pct} label={p.name + " 进度 " + p.pct + "%"} /></span>
-            <span className="shrink-0 text-[13px] font-semibold tabular-nums" style={{ color: "var(--accent)" }}>{p.pct}%</span>
+            <span className="one-line w-[88px] shrink-0 text-[14px] font-medium" title={p.name}>{p.name}</span>
+            <span className="min-w-0 flex-1"><ProgressBar pct={p.pct} label={p.name + " 进度 " + clampPct(p.pct) + "%"} /></span>
+            <span className="shrink-0 text-[13px] font-semibold tabular-nums" style={{ color: "var(--accent)" }}>{clampPct(p.pct)}%</span>
             <span className="shrink-0 text-[12px] tabular-nums" style={{ color: "var(--dim)" }}>{p.done}/{p.total}件</span>
           </div>
         ))}
@@ -144,16 +153,17 @@ export function OverviewHome(props: OverviewHomeProps) {
         <button
           type="button"
           onClick={onNeed}
+          aria-label={"需要你处理 " + needCount + " 件：" + needTitle + (needNote ? "。" + needNote : "")}
           className="ov-press ov-need-pulse flex min-h-[56px] w-full min-w-0 items-center gap-3 rounded-[16px] px-4 py-2.5 text-left"
           style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)" }}
         >
           <div className="min-w-0 flex-1">
-            <div className="one-line text-[15px] font-semibold">
+            <div className="one-line text-[15px] font-semibold" title={needTitle}>
               <span className="text-[12px] font-semibold" style={{ color: "var(--accent)" }}>需要你处理 {needCount} 件 · </span>
               {needTitle}
             </div>
             {needNote ? (
-              <p className="one-line mt-0.5 text-[13px]" style={{ color: "var(--dim)" }}>{needNote}</p>
+              <p className="one-line mt-0.5 text-[13px]" title={needNote} style={{ color: "var(--dim)" }}>{needNote}</p>
             ) : null}
           </div>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0" style={{ color: "var(--accent)" }}>
@@ -165,7 +175,7 @@ export function OverviewHome(props: OverviewHomeProps) {
           type="button"
           onClick={onNeed}
           aria-label="需要你处理：现在没有，统筹自己推进"
-          className="flex min-h-[48px] w-full min-w-0 items-center rounded-[20px] px-4 py-2 text-left text-[13px]"
+          className="ov-press flex min-h-[48px] w-full min-w-0 items-center rounded-[20px] px-4 py-2 text-left text-[13px]"
           style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--dim)" }}
         >
           需要你处理：现在没有，统筹自己推进
@@ -182,20 +192,20 @@ export function OverviewHome(props: OverviewHomeProps) {
             <span>{QUICK_LABELS[i]}</span>
           </button>
         ))}
-        <button type="button" className="micro-quickitem micro-quick-overflow" aria-label="更多快捷指令" aria-expanded={quickMore} onClick={() => setQuickMore(true)}>
+        <button type="button" className="micro-quickitem micro-quick-overflow" aria-label="更多快捷指令" aria-haspopup="dialog" aria-expanded={quickMore} onClick={() => setQuickMore(true)}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>更多</span>
         </button>
       </div>
       <BottomSheet open={quickMore} title="快捷指令" onClose={() => setQuickMore(false)}>
-        <button type="button" className="micro-sheet-row" onClick={() => {setQuickMore(false);onAsk(QUICK_ASKS[3]);}}>下一步做什么？<span aria-hidden="true">›</span></button>
+        <button type="button" className="micro-sheet-row ov-press" onClick={() => {setQuickMore(false);onAsk(QUICK_ASKS[3]);}}>下一步做什么？<span aria-hidden="true">›</span></button>
       </BottomSheet>
 
       {/* 5. 实时研发动态 */}
       <details className="ov-details w-full min-w-0 rounded-[16px] px-4 py-1"
         style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-        <summary className="flex min-h-[48px] cursor-pointer items-center justify-between gap-3 text-left">
+        <summary className="ov-press flex min-h-[48px] cursor-pointer items-center justify-between gap-3 text-left">
           <span className="one-line min-w-0 text-[13px]" style={{ color: "var(--dim)" }}>
-            实时动态 · {liveRunning ? "运行中" : "没在跑"} · 并行{parallel.length}件 · 等验收{reviewCount}件 · 已交付{deliveredCount}件
+            实时动态 · {liveRunning ? "运行中" : "没在跑"}{tasksUnwired ? " · 任务件数未接通" : ` · 并行${parallel.length}件 · 等验收${reviewCount}件 · 已交付${deliveredCount}件`}
           </span>
           <span aria-hidden="true" className="ov-chevron" style={{ color: "var(--faint)" }}>▾</span>
         </summary>
@@ -203,7 +213,7 @@ export function OverviewHome(props: OverviewHomeProps) {
           type="button"
           onClick={onLive}
           aria-label={`实时研发动态：${liveRunning ? "运行中" : "现在没在跑"}`}
-          className="flex min-h-[48px] w-full min-w-0 items-center justify-between gap-3 text-left"
+          className="ov-press flex min-h-[48px] w-full min-w-0 items-center justify-between gap-3 text-left"
         >
           <span className="min-w-0 text-[14px] font-semibold">实时研发动态</span>
           <span className="flex shrink-0 items-center gap-1.5 text-[12px]" style={{ color: liveRunning ? "var(--green)" : "var(--dim)" }}>
@@ -255,26 +265,27 @@ export function OverviewHome(props: OverviewHomeProps) {
                       key={item.title + "-" + i}
                       type="button"
                       onClick={item.onOpen}
+                      aria-label={item.title + (item.owner ? "，" + item.owner : "") + (item.note ? "，" + item.note : "") + "，进度 " + clampPct(item.pct) + "%" + (item.barLabel ? "。" + item.barLabel : "")}
                       className="ov-parallel-card min-h-[48px] w-full min-w-0 rounded-[16px] p-3 text-left"
                       style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
                     >
                       <div className="flex min-w-0 items-start justify-between gap-2">
-                        <span className="min-w-0 flex-1 break-words text-[14px] font-semibold">{item.title}</span>
+                        <span className="ov-break min-w-0 flex-1 break-words text-[14px] font-semibold">{item.title}</span>
                         <span className="shrink-0 text-[12px] font-semibold tabular-nums" style={{ color: "var(--accent)" }}>
-                          {item.pct}%
+                          {clampPct(item.pct)}%
                         </span>
                       </div>
                       <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
-                        <span className="break-words" style={{ color: "var(--dim)" }}>{item.owner}</span>
+                        <span className="ov-break break-words" style={{ color: "var(--dim)" }}>{item.owner}</span>
                         {item.note ? (
-                          <span className="break-words" style={{ color: "var(--faint)" }}>{item.note}</span>
+                          <span className="ov-break break-words" style={{ color: "var(--faint)" }}>{item.note}</span>
                         ) : null}
                       </div>
                       <div className="mt-2">
-                        <ProgressBar pct={item.pct} label={item.title + " 进度 " + item.pct + "%"} />
+                        <span aria-hidden="true" className="block"><ProgressBar pct={item.pct} label={item.title + " 进度 " + clampPct(item.pct) + "%"} /></span>
                       </div>
                       {item.barLabel ? (
-                        <p className="mt-1.5 break-words text-[12px]" style={{ color: "var(--dim)" }}>{item.barLabel}</p>
+                        <p className="ov-break mt-1.5 break-words text-[12px]" style={{ color: "var(--dim)" }}>{item.barLabel}</p>
                       ) : null}
                     </button>
                   ))}

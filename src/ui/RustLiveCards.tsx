@@ -1,6 +1,8 @@
 // Rust ledger/file-index 前端读取方（续4兵部）：数据来自已取的
 // console-snapshot firstScreen.ledgerLive/fileIndexLive 摘要，
-// 不新增请求、不轮询；摘要为 null/缺失时如实说暂无，不编数。
+// 不新增请求、不轮询；摘要为 null/缺失时如实说未读到，不编数。
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 export type LedgerLive = {
   generatedAt: string; taskLedgerAvailable: boolean; ledgerError: string;
   entriesCount: number;
@@ -54,6 +56,18 @@ export function parseFileIndexLive(v: unknown): FileIndexLive {
     recent: rows(d.recent).slice(0, 5).map((r: any) => ({ path: str(r.path), bytes: num(r.bytes), mtimeSec: num(r.mtimeSec) })),
     largest: rows(d.largest).slice(0, 5).map((r: any) => ({ path: str(r.path), bytes: num(r.bytes) })),
   };
+}
+
+function RetryLive({ label }: { label: string }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" disabled={busy} aria-busy={busy} aria-label={`重试读取${label}`}
+      className="min-h-[44px] px-3 font-semibold text-[var(--accent)]"
+      onClick={async () => { setBusy(true); try { await qc.refetchQueries({ queryKey: ["live"] }); } finally { setBusy(false); } }}>
+      {busy ? "正在重试…" : "重试"}
+    </button>
+  );
 }
 
 function Fresh({ iso, label }: { iso: string; label: string }) {
@@ -122,12 +136,12 @@ export function LedgerCard({ live }: { live: LedgerLive }) {
     <section aria-label="任务账本对账" className="grp px-5 py-4">
       <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">任务账本对账</h3>
       {!live.generatedAt ? (
-        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">暂无对账数据：对账结果还没生成，或快照里没有这份摘要。</p>
+        <p role="status" className="mt-0.5 text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">对账数据未读到（不是对账为零）：对账结果还没生成，或快照里没有这份摘要。<RetryLive label="任务账本对账" /></p>
       ) : (
         <>
           <div className="mt-1"><Fresh iso={live.generatedAt} label="对账数据" /></div>
           {live.taskLedgerAvailable ? (
-            <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--text)]">
+            <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--text)] [overflow-wrap:anywhere]">
               任务 {live.tasksSummary.total} 条 · 记分账 {live.entriesCount} 笔 · 对上 {live.reconcile.matched} 条
               {live.reconcile.unreconciledCount > 0
                 ? ` · 没对上 ${live.reconcile.unreconciledCount} 条（不在记分账 ${live.reconcile.taskNotInLedger} · 状态不一致 ${live.reconcile.stateMismatch}）`
@@ -142,7 +156,7 @@ export function LedgerCard({ live }: { live: LedgerLive }) {
             </p>
           )}
           {Object.keys(live.tasksSummary.byState).length > 0 && (
-            <p className="mt-1 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
+            <p className="mt-1 text-[13px] leading-5 tabular-nums text-[var(--dim)] [overflow-wrap:anywhere]">
               {stateWords(live.tasksSummary.byState)}
             </p>
           )}
@@ -158,11 +172,11 @@ export function FileIndexCard({ live }: { live: FileIndexLive }) {
     <section aria-label="仓库文件索引" className="grp px-5 py-4">
       <h3 className="text-[17px] font-semibold leading-6 text-[var(--text)]">仓库文件索引</h3>
       {!live.generatedAt ? (
-        <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">暂无索引数据：文件索引还没生成，或快照里没有这份摘要。</p>
+        <p role="status" className="mt-0.5 text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">索引数据未读到（不是没有文件）：文件索引还没生成，或快照里没有这份摘要。<RetryLive label="仓库文件索引" /></p>
       ) : (
         <>
           <div className="mt-1"><Fresh iso={live.generatedAt} label="索引数据" /></div>
-          <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--text)]">
+          <p className="mt-1 text-[14px] leading-6 tabular-nums text-[var(--text)] [overflow-wrap:anywhere]">
             共 {live.totalFiles} 个文件 · {sizeWord(live.totalBytes)}
             {exts.length > 0 ? ` · ${exts.map(([k, n]) => `${k || "无后缀"} ${n}`).join(" · ")}` : ""}
           </p>
@@ -170,7 +184,7 @@ export function FileIndexCard({ live }: { live: FileIndexLive }) {
             <ul className="grp-divide mt-2 border-t border-[var(--border)]">
               {live.recent.map((r) => (
                 <li key={r.path} className="flex items-baseline gap-x-2 py-2 text-[14px] leading-6">
-                  <span className="min-w-0 flex-1 truncate text-[var(--text)]">{r.path}</span>
+                  <span className="min-w-0 flex-1 text-[var(--text)] [overflow-wrap:anywhere]">{r.path}</span>
                   <span className="shrink-0 tabular-nums text-[var(--dim)]">{sizeWord(r.bytes)}</span>
                 </li>
               ))}

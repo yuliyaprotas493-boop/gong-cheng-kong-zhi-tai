@@ -503,7 +503,7 @@ input[type="checkbox"]:active{transform:scale(1.18)}
 .vision-stage>div>div:nth-of-type(5){animation-delay:340ms}
 .vision-stage>div>div:nth-of-type(6){animation-delay:395ms}
 .vision-stage button{transition:scale 120ms var(--spring),background-color 140ms ease,opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.vision-stage button:active{scale:.96}
+.vision-stage button:active{scale:.96;transform:none}
 .vision-stage>div>div>button{position:relative}
 /* 热区几何·密排例外（2026-12-18 门下封驳后按(b)闭环：不改布局，伪元素
    只扩进真空区，绝不压相邻钮视觉区；390 实测卡高120.7/行距135.3，
@@ -529,7 +529,7 @@ input[type="checkbox"]:active{transform:scale(1.18)}
 .vision-stage+div button:nth-child(1){animation-delay:200ms}
 .vision-stage+div button:nth-child(2){animation-delay:250ms}
 .vision-stage+div button:nth-child(3){animation-delay:300ms}
-.vision-stage+div button:active{scale:.95;opacity:.8}
+.vision-stage+div button:active{scale:.95;opacity:.8;transform:none}
 .vp-vision-detail{animation:vp-rise 380ms var(--spring) 220ms both}
 .vp-vision-detail>div>*{animation:vp-rise 320ms var(--spring) both}
 .vp-vision-detail>div>*:nth-child(2){animation-delay:60ms}
@@ -559,8 +559,8 @@ section:has(>.plat-row):nth-child(n+10){animation-delay:315ms}
 .vp-plat-detail>*:nth-child(4){animation-delay:165ms}
 .vp-plat-detail>*:nth-child(5){animation-delay:220ms}
 .vp-plat-detail [role="group"] button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
-.vp-plat-detail [role="group"] button:active{scale:.96}
-@media(prefers-reduced-motion:reduce){.vision-stage,.vision-stage svg,.vision-dep-label,.vision-stage>div>button,.vision-stage>div>div,.vision-stage+div button,.vp-vision-detail,.vp-vision-detail>div>*,.vp-vision-detail+p,section:has(>.plat-row),.plat-dot.on,.vp-plat-detail,.vp-plat-detail>*{animation:none}.vision-stage>div>div,.vision-stage button,.vision-stage+div button,.plat-row,.plat-row .plat-logo,.vp-plat-detail [role="group"] button{transition:none}.vision-stage button:active,.vision-stage+div button:active,.vp-plat-detail [role="group"] button:active{scale:1}.plat-row:active,.plat-row:active .plat-logo{transform:none}}
+.vp-plat-detail [role="group"] button:active{scale:.96;transform:none}
+@media(prefers-reduced-motion:reduce){.vision-stage,.vision-stage svg,.vision-dep-label,.vision-stage>div>button,.vision-stage>div>div,.vision-stage+div button,.vp-vision-detail,.vp-vision-detail>div>*,.vp-vision-detail+p,section:has(>.plat-row),.plat-dot.on,.vp-plat-detail,.vp-plat-detail>*{animation:none}.vision-stage>div>div,.vision-stage button,.vision-stage+div button,.plat-row,.plat-row .plat-logo,.vp-plat-detail [role="group"] button{transition:none}.vision-stage button:active,.vision-stage+div button:active,.vp-plat-detail [role="group"] button:active{scale:1;transform:none}.plat-row:active,.plat-row:active .plat-logo{transform:none}}
 
 /* 回放页+争议/纠纷页交互增补（2026-12-18 工部路C）：只增加，不改原有风格/色彩/格局/文案。
    作用域靠既有 aria-label 定位（验收状态分类/以前的情况分类/以前的情况与事件流/事件流），
@@ -574,7 +574,7 @@ section:has(>.plat-row):nth-child(n+10){animation-delay:315ms}
 @keyframes rd-fill-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 [aria-label="以前的情况与事件流"],div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"],div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"],section[aria-label="事件流"]>[aria-label="事件类型筛选"]{animation:rd-rise 320ms var(--spring) both}
 [aria-label="以前的情况与事件流"]>button,div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"]>button,div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"]>button,section[aria-label="事件流"]>[aria-label="事件类型筛选"]>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
-[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"]>button:active,div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"]>button:active,section[aria-label="事件流"]>[aria-label="事件类型筛选"]>button:active{scale:.94}
+[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"]>button:active,div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"]>button:active,section[aria-label="事件流"]>[aria-label="事件类型筛选"]>button:active{scale:.94;transform:none}
 div:has(>[aria-label="验收状态分类"])>h3,div:has(>[aria-label="以前的情况分类"]) section[aria-label="历史位置"],div:has(>[aria-label="以前的情况分类"]) .wx3-history-head,section[aria-label="事件流"]>h3{animation:rd-rise 340ms var(--spring) 40ms both}
 div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div,div:has(>[aria-label="验收状态分类"])>div>.obs-item,div:has(>[aria-label="以前的情况分类"]) .wx3-history>div,section[aria-label="事件流"] .grp-divide>p{animation:rd-rise 340ms var(--spring) both}
 div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(2),div:has(>[aria-label="验收状态分类"])>div>.obs-item:nth-child(2),div:has(>[aria-label="以前的情况分类"]) .wx3-history>div:nth-child(2),section[aria-label="事件流"] .grp-divide>p:nth-child(2){animation-delay:45ms}
@@ -586,17 +586,17 @@ div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div:nth-child(n+7),d
 div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]{animation:rd-rise 340ms var(--spring) both}
 div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] .obs-item{animation:rd-rise 300ms var(--spring) both}
 div:has(>[aria-label="验收状态分类"]) button,div:has(>[aria-label="以前的情况分类"]) button,section[aria-label="事件流"] button{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease,background-color 140ms ease;-webkit-tap-highlight-color:transparent}
-div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active{scale:.98}
-div:has(>[aria-label="验收状态分类"]) button[aria-haspopup="dialog"]:active{background:var(--surface-alt)!important;scale:.99}
+div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active{scale:.98;transform:none}
+div:has(>[aria-label="验收状态分类"]) button[aria-haspopup="dialog"]:active{background:var(--surface-alt)!important;scale:.99;transform:none}
 div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]>div>div:first-of-type>button{min-height:48px}
-div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]>div>div:first-of-type>button:active{scale:.94}
+div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"]>div>div:first-of-type>button:active{scale:.94;transform:none}
 div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] button[aria-pressed="true"]{box-shadow:0 2px 10px color-mix(in srgb,var(--accent) 35%,transparent)}
 div:has(>[aria-label="验收状态分类"]) p.pl-6 button,div:has(>[aria-label="以前的情况分类"]) .obs-item p>button,div:has(>[aria-label="验收状态分类"]) .grp-name-btn{position:relative;min-height:0}
 div:has(>[aria-label="验收状态分类"]) p.pl-6 button::after,div:has(>[aria-label="以前的情况分类"]) .obs-item p>button::after,div:has(>[aria-label="验收状态分类"]) .grp-name-btn::after{content:"";position:absolute;inset:-15px -4px}
 div:has(>[aria-label="验收状态分类"]) .grp-avatar-btn{min-height:48px;min-width:48px}
 div:has(>[aria-label="验收状态分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .obs-collapse.open>div>div{animation:rd-expand 260ms var(--spring) both}
 div:has(>[aria-label="以前的情况分类"]) .hist-range summary,section[aria-label="事件流"] details>summary{min-height:48px!important;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-div:has(>[aria-label="以前的情况分类"]) .hist-range summary:active,section[aria-label="事件流"] details>summary:active{scale:.99;opacity:.7}
+div:has(>[aria-label="以前的情况分类"]) .hist-range summary:active,section[aria-label="事件流"] details>summary:active{scale:.99;opacity:.7;transform:none}
 div:has(>[aria-label="以前的情况分类"]) .hist-range details[open]>div,section[aria-label="事件流"] details[open]>p{animation:rd-expand 280ms var(--spring) both}
 section[aria-label="事件流"] details>summary>span{transition:transform 220ms var(--spring)}
 div:has(>[aria-label="以前的情况分类"]) input[type="range"]{min-height:48px;touch-action:pan-y;cursor:pointer}
@@ -606,9 +606,9 @@ div:has(>[aria-label="以前的情况分类"]) .bar-fill{transform-origin:left c
 section[aria-label="事件流"] button[aria-label^="筛选 "]{position:relative}
 section[aria-label="事件流"] button[aria-label^="筛选 "]::after{content:"";position:absolute;inset:-10px 0}
 section[aria-label="事件流"] button[aria-label^="筛选 "]>span{transform-origin:center bottom;animation:rd-bar-grow 520ms var(--spring) both;transition:scale 120ms var(--spring)}
-section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:.94}
+section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:.94;transform:none}
 section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(2)>span{animation-delay:35ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(3)>span{animation-delay:70ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(4)>span{animation-delay:105ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(5)>span{animation-delay:140ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(6)>span{animation-delay:175ms}section[aria-label="事件流"] button[aria-label^="筛选 "]:nth-child(n+7)>span{animation-delay:210ms}
-@media(prefers-reduced-motion:reduce){[aria-label="以前的情况与事件流"],div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"],div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"],section[aria-label="事件流"]>[aria-label="事件类型筛选"],div:has(>[aria-label="验收状态分类"])>h3,div:has(>[aria-label="以前的情况分类"]) section[aria-label="历史位置"],div:has(>[aria-label="以前的情况分类"]) .wx3-history-head,section[aria-label="事件流"]>h3,div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div,div:has(>[aria-label="验收状态分类"])>div>.obs-item,div:has(>[aria-label="以前的情况分类"]) .wx3-history>div,section[aria-label="事件流"] .grp-divide>p,div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"],div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] .obs-item,div:has(>[aria-label="验收状态分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .hist-range details[open]>div,section[aria-label="事件流"] details[open]>p,div:has(>[aria-label="以前的情况分类"]) .bar-fill,section[aria-label="事件流"] button[aria-label^="筛选 "]>span{animation:none}[aria-label="以前的情况与事件流"]>button,div:has(>[aria-label="验收状态分类"]) button,div:has(>[aria-label="以前的情况分类"]) button,section[aria-label="事件流"] button,div:has(>[aria-label="以前的情况分类"]) .hist-range summary,section[aria-label="事件流"] details>summary,section[aria-label="事件流"] details>summary>span{transition:none}[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active,section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:1}}
+@media(prefers-reduced-motion:reduce){[aria-label="以前的情况与事件流"],div:has(>[aria-label="验收状态分类"])>[aria-label="验收状态分类"],div:has(>[aria-label="以前的情况分类"])>[aria-label="以前的情况分类"],section[aria-label="事件流"]>[aria-label="事件类型筛选"],div:has(>[aria-label="验收状态分类"])>h3,div:has(>[aria-label="以前的情况分类"]) section[aria-label="历史位置"],div:has(>[aria-label="以前的情况分类"]) .wx3-history-head,section[aria-label="事件流"]>h3,div:has(>[aria-label="验收状态分类"])>.grp.grp-divide>div,div:has(>[aria-label="验收状态分类"])>div>.obs-item,div:has(>[aria-label="以前的情况分类"]) .wx3-history>div,section[aria-label="事件流"] .grp-divide>p,div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"],div:has(>[aria-label="以前的情况分类"]) section[aria-label="事件回放"] .obs-item,div:has(>[aria-label="验收状态分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .obs-collapse.open>div>div,div:has(>[aria-label="以前的情况分类"]) .hist-range details[open]>div,section[aria-label="事件流"] details[open]>p,div:has(>[aria-label="以前的情况分类"]) .bar-fill,section[aria-label="事件流"] button[aria-label^="筛选 "]>span{animation:none}[aria-label="以前的情况与事件流"]>button,div:has(>[aria-label="验收状态分类"]) button,div:has(>[aria-label="以前的情况分类"]) button,section[aria-label="事件流"] button,div:has(>[aria-label="以前的情况分类"]) .hist-range summary,section[aria-label="事件流"] details>summary,section[aria-label="事件流"] details>summary>span{transition:none}[aria-label="以前的情况与事件流"]>button:active,div:has(>[aria-label="验收状态分类"]) button:active,div:has(>[aria-label="以前的情况分类"]) button:active,section[aria-label="事件流"] button:active,section[aria-label="事件流"] button[aria-label^="筛选 "]:active>span{scale:1;transform:none}}
 
 /* 禁用钮说明触屏可见（2026-12-18 工部）：disabled 钮的 title 只有桌面悬停
    才看得见，触屏无悬停、且 disabled 钮不聚焦不触发 :active，纯 CSS 无

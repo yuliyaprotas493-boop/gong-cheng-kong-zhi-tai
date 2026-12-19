@@ -266,7 +266,7 @@ function PlatformsPanelInner({ bots, snap }: { bots: Bot[]; snap: Snapshot }) {
             <section key={p.name} aria-label={`平台 ${p.name}`}>
               <button
                 type="button"
-                aria-expanded={isOpen}
+                aria-haspopup="dialog"
                 onClick={() => {setOpen(p.name);setDetailTab("model");}}
                 className="row-btn plat-row"
               >
@@ -290,7 +290,7 @@ function PlatformsPanelInner({ bots, snap }: { bots: Bot[]; snap: Snapshot }) {
                 <span aria-hidden="true" className={`chevron shrink-0 text-[var(--faint)] ${isOpen ? "open" : ""}`}>›</span>
               </button>
               {isOpen && (
-                <HomeSubpage title={p.name} onClose={()=>setOpen("")}><section className="grp vp-plat-detail px-4 py-3 space-y-2"><p className="text-base font-semibold">{p.name} · {state}</p><ApprovedTabs label="平台详情分类" value={detailTab} onChange={setDetailTab} items={[{id:"model",label:"平台"},{id:"quota",label:"额度"},{id:"people",label:"成员"}]}/>{detailTab==="model"&&<>{rest&&<p>{rest}</p>}<DetailLine label="模型" value={p.model}/><DetailLine label="思考" value={p.effort}/></>}{detailTab==="quota"&&<>{remain!==null&&<div style={{height:12,background:"var(--surface-alt)",borderRadius:6,overflow:"hidden"}}><div className="quota-bar-fill" style={{height:"100%",width:`${Math.max(0,Math.min(100,remain))}%`,background:"var(--accent)"}}/></div>}<DetailLine label="额度" value={quotaText}/>{pending&&<p className="wx3-meta">{pending.note}</p>}</>}{detailTab==="people"&&<>{users.length?users.map(b=><DetailLine key={b.name} label={displayName(b.name)} value={b.running?"运行中":"未运行"}/>):<DetailLine label="登记用途" value={p.who}/>}</>}</section></HomeSubpage>
+                <HomeSubpage title={p.name} onClose={()=>setOpen("")}><section className="grp vp-plat-detail px-4 py-3 space-y-2"><p className="text-base font-semibold">{p.name} · {state}</p><ApprovedTabs label="平台详情分类" value={detailTab} onChange={setDetailTab} items={[{id:"model",label:"平台"},{id:"quota",label:"额度"},{id:"people",label:"成员"}]}/>{detailTab==="model"&&<>{rest&&<p>{rest}</p>}<DetailLine label="模型" value={p.model}/><DetailLine label="思考" value={p.effort}/></>}{detailTab==="quota"&&<>{remain!==null&&<div role="img" aria-label={`额度剩余 ${remain}%`} style={{height:12,background:"var(--surface-alt)",borderRadius:6,overflow:"hidden"}}><div className="quota-bar-fill" style={{height:"100%",width:`${Math.max(0,Math.min(100,remain))}%`,background:"var(--accent)"}}/></div>}<DetailLine label="额度" value={quotaText}/>{pending&&<p className="wx3-meta">{pending.note}</p>}</>}{detailTab==="people"&&<>{users.length?users.map(b=><DetailLine key={b.name} label={displayName(b.name)} value={b.running?"运行中":"未运行"}/>):<DetailLine label="登记用途" value={p.who}/>}</>}</section></HomeSubpage>
               )}
             </section>
           );
@@ -523,6 +523,7 @@ function ActivityHeatmap({ snap, history }: { snap: Snapshot; history: HistoryPo
               key={d.key}
               type="button"
               disabled={d.future}
+              aria-pressed={picked === d.key}
               aria-label={`${d.date.getMonth() + 1}月${d.date.getDate()}日，${d.total} 条记录`}
               onClick={() => setPicked(d.key)}
               className="heat-cell aspect-square w-full rounded-[4px] p-0"
@@ -602,6 +603,18 @@ function ChannelLedgerCard() {
       {q.isPending && !led && (
         <p className="mt-2 text-[13px] text-[var(--dim)]">正在读取…</p>
       )}
+      {q.isError && !led && (
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[13px] leading-5 text-[var(--dim)]">
+          通道台账没读到，不是没有通道。
+          <button type="button" onClick={() => q.refetch()} className="min-h-[44px] px-3 font-medium text-[var(--accent)]">重试</button>
+        </p>
+      )}
+      {q.isError && led && (
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[13px] leading-5 text-[var(--red)]">
+          通道台账刷新失败，下面是上次读到的。
+          <button type="button" onClick={() => q.refetch()} className="min-h-[44px] px-3 font-medium text-[var(--accent)]">重试</button>
+        </p>
+      )}
       {led && !led.wired && (
         <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--dim)]">
           暂无通道数据。
@@ -623,6 +636,7 @@ function ChannelLedgerCard() {
                 type="button"
                 className="ledger-row-head"
                 aria-expanded={openRow === c.provider}
+                aria-controls={`ledger-detail-${c.provider}`}
                 aria-label={`${c.label} 通道详情${openRow === c.provider ? "收起" : "展开"}`}
                 onClick={() => setOpenRow(openRow === c.provider ? "" : c.provider)}
               >
@@ -656,7 +670,7 @@ function ChannelLedgerCard() {
                 </span>
               )}
               </button>
-              <div className={`ledger-detail${openRow === c.provider ? " open" : ""}`}>
+              <div id={`ledger-detail-${c.provider}`} className={`ledger-detail${openRow === c.provider ? " open" : ""}`}>
                 <div className="ledger-detail-inner">
               <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
                 登录：{c.action.login || "未记录"} · 填key：{c.action.fillKey || "未记录"} ·
@@ -718,8 +732,9 @@ function QuotaBoard({
       {byProvider.length === 0 && (
         <section aria-label="额度总览" className="grp px-5 py-5">
           <p className="text-[15px] leading-6 text-[var(--text)]">
-            暂无额度，点刷新重试。
+            暂无额度数据（还没抓到，不等于额度为零）。
           </p>
+          <button type="button" disabled={refreshing} onClick={onRefreshCosts} className="mt-2 flex min-h-[48px] items-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[15px] font-medium text-[var(--text)] disabled:opacity-50">{refreshing ? "正在刷新…" : "刷新重试"}</button>
         </section>
       )}
       {/* 每家一张卡：每条额度窗一个圆环，两列排 */}
@@ -949,7 +964,7 @@ function DailyTrend({ snap, win }: { snap: Snapshot; win: CostWindow }) {
                   {usdText(d.spentUsd)}
                 </span>
               </p>
-              <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]" style={(d.spentUsd==null||!Number.isFinite(d.spentUsd))?{border:"1px dashed var(--faint)"}:undefined}>
+              <div role="img" aria-label={(d.spentUsd==null||!Number.isFinite(d.spentUsd))?`${d.date} 花费未知`:`${d.date} 花费 ${usdText(d.spentUsd)}`} className="mt-1 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]" style={(d.spentUsd==null||!Number.isFinite(d.spentUsd))?{border:"1px dashed var(--faint)"}:undefined}>
                 <div
                   className="bar-fill h-full rounded-full"
                   style={{
@@ -1040,7 +1055,7 @@ function ModelCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
                 className="flex min-h-[56px] w-full items-center gap-3 text-left"
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[16px] font-semibold leading-6 text-[var(--text)]">
+                  <span className="block break-words text-[16px] font-semibold leading-6 text-[var(--text)]">
                     {m.name}
                   </span>
                   <span className="block text-[13px] leading-5 text-[var(--dim)]">
@@ -1143,7 +1158,7 @@ function MemberCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
                   {r.count} 条 · 共 {r.total} 条
                 </span>
               </p>
-              <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+              <div role="img" aria-label={`${displayName(r.name)} ${r.count} 条，占最多者 ${Math.round((r.count / max) * 100)}%`} className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]">
                 <div
                   className="bar-fill h-full rounded-full bg-[var(--accent)]"
                   style={{ width: `${Math.max(2, (r.count / max) * 100)}%` }}
@@ -1156,6 +1171,7 @@ function MemberCostList({ snap, win }: { snap: Snapshot; win: CostWindow }) {
       {rows.length > 12 && (
         <button
           type="button"
+          aria-expanded={showAll}
           aria-label={showAll ? "收起成员统计" : "展开全部成员统计"}
           onClick={() => setShowAll(!showAll)}
           className="mt-4 flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-medium text-[var(--text)]"
@@ -1391,7 +1407,7 @@ function BudgetPanelInner({
         <span className="font-semibold tabular-nums text-[var(--text)]">{100 - spendCapPct}%</span>
       </p>
 
-      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="w-full accent-[var(--accent)]"/><div className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={relayUsd===null?"未知":`$${(relayUsd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={relayUsd===null?"未知":`$${(relayUsd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">试算，不改变预算。</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
+      <div className="grp mt-3 space-y-3 p-4"><div className="flex justify-between items-center gap-2"><b>预算比例预估</b><span className="tabular-nums">{trialPct}%</span></div><input aria-label="预算比例预估" type="range" min={0} max={100} value={trialPct} onChange={e=>setEstimatePct(Number(e.target.value))} className="min-h-[44px] w-full accent-[var(--accent)]"/><div aria-hidden="true" className="h-3 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="h-full bg-[var(--accent)]" style={{width:`${trialPct}%`,transition:"width 180ms"}}/></div><div className="grid grid-cols-2 gap-2 text-sm"><DetailLine label="预估可用" value={relayUsd===null?"未知":`$${(relayUsd*trialPct/100).toFixed(2)}`}/><DetailLine label="预估保留" value={relayUsd===null?"未知":`$${(relayUsd*(100-trialPct)/100).toFixed(2)}`}/></div><p className="text-xs text-[var(--dim)]">试算，不改变预算。</p><button type="button" className="min-h-[44px] px-2 text-[var(--accent)]" onClick={()=>setEstimatePct(null)}>恢复现行比例</button></div>
       {snap.ledger.length > 0 && (
         <>
           <h3 className="mt-7 px-1 sec-title">流水</h3>
@@ -1508,7 +1524,7 @@ function EvalPanelInner({ snap, bots }: { snap: Snapshot; bots: Bot[] }) {
     .sort((a, b) => b.done + b.report - (a.done + a.report) || b.total - a.total);
   const value=(r:typeof rows[number])=>metric==="done"?r.done:metric==="report"?r.report:r.total;
   const ranked=[...rows].sort((a,b)=>value(b)-value(a)); const peak=Math.max(1,...ranked.map(value)); const chosen=ranked.find(r=>r.model===selected)||ranked[0];
-  return <div className="space-y-3"><section aria-label="模型评测榜" className="grp px-4 py-3"><h3 className="text-[17px] font-semibold">评测榜</h3><p className="wx3-meta">按 {snap.messages.length} 条记录统计</p><ApprovedTabs label="模型活动指标" value={metric} onChange={setMetric} items={[{id:"done",label:"交活"},{id:"report",label:"汇报"},{id:"total",label:"记录量"}]}/>{ranked.length?ranked.map(r=><button type="button" key={r.model} aria-pressed={chosen?.model===r.model} onClick={()=>setSelected(r.model)} style={{width:"100%",padding:"10px 0",textAlign:"left"}}><span style={{display:"flex",justifyContent:"space-between",gap:8}}><span>{r.model}</span><b>{value(r)}</b></span><span style={{display:"block",height:9,background:"var(--surface-alt)",borderRadius:4,overflow:"hidden",marginTop:5}}><span style={{display:"block",height:"100%",width:`${value(r)/peak*100}%`,background:chosen?.model===r.model?"var(--accent)":"var(--dim)",transition:"width .18s ease"}}/></span></button>):<p className="wx3-meta">没有带模型名的记录。</p>}{chosen&&<div className="border-t border-[var(--border)] pt-3"><b>{chosen.model}</b><DetailLine label="交活 / 汇报 / 记录" value={`${chosen.done} / ${chosen.report} / ${chosen.total}`}/><DetailLine label="记录中使用人数 / 名单人数" value={`${chosen.people} / ${chosen.roster}`}/><DetailLine label="质量评分" value="暂无"/>{chosen.total<5&&<p className="wx3-meta">样本较少</p>}</div>}</section><FreshLine iso={snap.updated} label="记录数据时间"/></div>;
+  return <div className="space-y-3"><section aria-label="模型评测榜" className="grp px-4 py-3"><h3 className="text-[17px] font-semibold">评测榜</h3><p className="wx3-meta">按 {snap.messages.length} 条记录统计</p><ApprovedTabs label="模型活动指标" value={metric} onChange={setMetric} items={[{id:"done",label:"交活"},{id:"report",label:"汇报"},{id:"total",label:"记录量"}]}/>{ranked.length?ranked.map(r=><button type="button" key={r.model} aria-pressed={chosen?.model===r.model} onClick={()=>setSelected(r.model)} style={{width:"100%",minHeight:48,padding:"10px 0",textAlign:"left"}}><span style={{display:"flex",justifyContent:"space-between",gap:8}}><span className="min-w-0 break-words">{r.model}</span><b className="shrink-0 tabular-nums">{value(r)}</b></span><span aria-hidden="true" style={{display:"block",height:9,background:"var(--surface-alt)",borderRadius:4,overflow:"hidden",marginTop:5}}><span style={{display:"block",height:"100%",width:`${value(r)/peak*100}%`,background:chosen?.model===r.model?"var(--accent)":"var(--dim)",transition:"width .18s ease"}}/></span></button>):<p className="wx3-meta">没有带模型名的记录。</p>}{chosen&&<div className="border-t border-[var(--border)] pt-3"><b>{chosen.model}</b><DetailLine label="交活 / 汇报 / 记录" value={`${chosen.done} / ${chosen.report} / ${chosen.total}`}/><DetailLine label="记录中使用人数 / 名单人数" value={`${chosen.people} / ${chosen.roster}`}/><DetailLine label="质量评分" value="暂无"/>{chosen.total<5&&<p className="wx3-meta">样本较少</p>}</div>}</section><FreshLine iso={snap.updated} label="记录数据时间"/></div>;
 
 }
 
@@ -1576,16 +1592,16 @@ function CostLedgerSection({ snap, initialDay="" }: { snap: Snapshot; initialDay
         </div>
       )}
       </div><div hidden={section!=="rows"}>
-      <div className="flex items-center justify-between gap-2"><p className="text-[15px] font-semibold text-[var(--text)]">账单明细</p><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setRecordOpen(true)}>+ 记账</button></div>
+      <div className="flex items-center justify-between gap-2"><p className="text-[15px] font-semibold text-[var(--text)]">账单明细</p><button type="button" aria-haspopup="dialog" className="min-h-[44px] px-2 text-[var(--accent)]" onClick={()=>setRecordOpen(true)}>+ 记账</button></div>
       <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
         订阅和免费只记用量。记错了用负数冲正。
       </p>
       <div className="mt-3 flex flex-wrap gap-2"><select aria-label="流水渠道" value={channel} onChange={e=>{setChannel(e.target.value)}} className={inputCls}><option value="all">所有渠道</option>{[...new Set<string>(live.rows.map(r=>r.channel))].map(c=><option key={c} value={c}>{c||"未记录"}</option>)}</select><select aria-label="流水成员" value={whoFilter} onChange={e=>{setWhoFilter(e.target.value)}} className={inputCls}><option value="all">所有成员</option>{[...new Set<string>(live.rows.map(r=>r.who||"unknown"))].map(w=><option key={w} value={w}>{w==="unknown"?"归属不明":w}</option>)}</select></div>
-      {days.length>0&&<div className="mt-3 space-y-2"><div className="flex justify-between gap-2 text-sm"><b>按日净额</b><button onClick={()=>setDayFilter("")} className="text-[var(--accent)] min-h-[44px]">{dayFilter?"清除日期筛选":"全部日期"}</button></div><div className="flex overflow-x-auto gap-2 pb-2">{days.map(d=><button key={d.day} aria-pressed={dayFilter===d.day} onClick={()=>setDayFilter(dayFilter===d.day?"":d.day)} className="flex min-w-[66px] flex-col items-center justify-end gap-1 rounded-lg border p-1" style={{borderColor:dayFilter===d.day?"var(--accent)":"var(--border)"}}><span className="text-xs tabular-nums">${d.sum.toFixed(2)}</span><span className="flex h-16 w-5 items-end rounded-sm bg-[var(--surface-alt)]"><span className="block w-full rounded-sm" style={{height:`${Math.abs(d.sum)/Math.max(.01,...days.map(x=>Math.abs(x.sum)))*100}%`,background:d.sum<0?"var(--red)":"var(--accent)"}}/></span><span className="text-xs">{d.day==="未知日期"?d.day:d.day.slice(5)}</span></button>)}</div><p className="text-xs text-[var(--dim)]">仅显示有记录的日期，负数为净冲正，未记录日期不补零。</p></div>}
+      {days.length>0&&<div className="mt-3 space-y-2"><div className="flex justify-between gap-2 text-sm"><b>按日净额</b><button type="button" onClick={()=>setDayFilter("")} className="min-h-[44px] px-2 text-[var(--accent)]">{dayFilter?"清除日期筛选":"全部日期"}</button></div><div className="flex overflow-x-auto gap-2 pb-2">{days.map(d=><button type="button" key={d.day} aria-pressed={dayFilter===d.day} aria-label={`${d.day} 净额 $${d.sum.toFixed(2)}${dayFilter===d.day?"，已选中，再点清除筛选":"，点看当天流水"}`} onClick={()=>setDayFilter(dayFilter===d.day?"":d.day)} className="flex min-w-[66px] flex-col items-center justify-end gap-1 rounded-lg border p-1" style={{borderColor:dayFilter===d.day?"var(--accent)":"var(--border)"}}><span className="text-xs tabular-nums">${d.sum.toFixed(2)}</span><span className="flex h-16 w-5 items-end rounded-sm bg-[var(--surface-alt)]"><span className="block w-full rounded-sm" style={{height:`${Math.abs(d.sum)/Math.max(.01,...days.map(x=>Math.abs(x.sum)))*100}%`,background:d.sum<0?"var(--red)":"var(--accent)"}}/></span><span className="text-xs">{d.day==="未知日期"?d.day:d.day.slice(5)}</span></button>)}</div><p className="text-xs text-[var(--dim)]">仅显示有记录的日期，负数为净冲正，未记录日期不补零。</p></div>}
       {dayFilter&&<p className="wx3-meta">日期：{dayFilter} <button type="button" className="min-h-[44px] underline" onClick={()=>setDayFilter("")}>清除日期</button></p>}<p className="mt-3 text-sm text-[var(--dim)]">当前筛选金额</p><div className="text-2xl font-semibold tabular-nums">{filteredRows.length?`$${filteredRows.reduce((v,{r})=>v+r.usd,0).toFixed(2)}`:"暂无匹配记录"}</div>
-      <div className="grp-divide mt-2">{[...filteredRows].reverse().map(({r,i})=><button key={i} onClick={()=>setSelectedRow(r)} className="flex min-h-[52px] w-full items-center gap-2 py-2 text-left"><span className="min-w-0 flex-1"><b className="block break-words">{r.who||"归属不明"}</b><span className="text-sm text-[var(--dim)]">{r.model||"未记录模型"} · {r.channel||"未记录渠道"} · {r.ts?listTimeLabel(r.ts):"未知时间"}</span></span><span className="tabular-nums">${r.usd.toFixed(2)} ›</span></button>)}</div>
+      <div className="grp-divide mt-2">{[...filteredRows].reverse().map(({r,i})=><button type="button" key={i} aria-haspopup="dialog" aria-label={`查看账单详情：${r.who||"归属不明"} $${r.usd.toFixed(2)}`} onClick={()=>setSelectedRow(r)} className="flex min-h-[52px] w-full items-center gap-2 py-2 text-left"><span className="min-w-0 flex-1"><b className="block break-words">{r.who||"归属不明"}</b><span className="block break-words text-sm text-[var(--dim)]">{r.model||"未记录模型"} · {r.channel||"未记录渠道"} · {r.ts?listTimeLabel(r.ts):"未知时间"}</span></span><span className="tabular-nums">${r.usd.toFixed(2)} ›</span></button>)}</div>
       {filteredRows.length===0&&<p className="text-sm text-[var(--dim)]">暂无匹配流水。</p>}
-      <BottomSheet open={selectedRow!==null} title="账单详情" onClose={()=>setSelectedRow(null)}>{selectedRow!==null&&(()=>{const r=selectedRow;return <div className="space-y-3 py-3"><div className="text-3xl tabular-nums">${r.usd.toFixed(2)}</div>{[["成员",r.who],["模型",r.model],["渠道",r.channel],["时间",r.ts],["任务",r.taskId],["备注",r.note]].map(([k,v])=><DetailLine key={k} label={k} value={v||"未记录"}/>)}{r.usd>0&&<button className="min-h-[48px] text-[var(--accent)]" onClick={()=>{setForm({who:r.who||"",model:r.model||"",channel:["metered","subscription","free","preset"].includes(r.channel)?r.channel as typeof form.channel:"metered",costUsd:String(-r.usd),taskId:r.taskId||"",note:"冲正依据："});setSelectedRow(null);setRecordOpen(true)}}>准备负数冲正</button>}</div>})()}</BottomSheet>
+      <BottomSheet open={selectedRow!==null} title="账单详情" onClose={()=>setSelectedRow(null)}>{selectedRow!==null&&(()=>{const r=selectedRow;return <div className="space-y-3 py-3"><div className="text-3xl tabular-nums">${r.usd.toFixed(2)}</div>{[["成员",r.who],["模型",r.model],["渠道",r.channel],["时间",r.ts],["任务",r.taskId],["备注",r.note]].map(([k,v])=><DetailLine key={k} label={k} value={v||"未记录"}/>)}{r.usd>0&&<button type="button" className="min-h-[48px] px-2 text-[var(--accent)]" onClick={()=>{setForm({who:r.who||"",model:r.model||"",channel:["metered","subscription","free","preset"].includes(r.channel)?r.channel as typeof form.channel:"metered",costUsd:String(-r.usd),taskId:r.taskId||"",note:"冲正依据："});setSelectedRow(null);setRecordOpen(true)}}>准备负数冲正</button>}</div>})()}</BottomSheet>
       <BottomSheet open={recordOpen} title="新增账目 / 冲正" onClose={()=>setRecordOpen(false)}>
       <div className="mt-3 space-y-2">
         <div className="flex flex-wrap gap-2">

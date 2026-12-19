@@ -13,6 +13,11 @@
 // - prefers-reduced-motion 时键盘滚动改为瞬时、骨架屏不闪烁；
 // - 滚动性能：translate3d 走合成层、scrollbar-gutter 防布局抖动、
 //   touch-action:pan-y 防横向手势抢滚动、列表变短时钳制 scrollTop 防白屏。
+// 2026-12-19 路C 增补：Ctrl/Cmd/Alt 组合键不劫持、容器聚焦时空格翻页、
+//   焦点行被卸载时焦点收回容器、关滚动锚定防 scrollTop 跳、estimateSize 钳制。
+// 2026-12-19 刑部 F4 返工：焦点收回覆盖滚动卸载与数据变短两条路径——
+//   记住列表内最后聚焦的节点，每次渲染后若该节点已被卸载且焦点落回 body，
+//   把焦点收回容器；用户主动移出（点外部/Tab 到外部控件）不抢。
 import {
   useEffect,
   useRef,
@@ -68,14 +73,64 @@ export function VirtualList<T>({
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
   const reducedMotion = usePrefersReducedMotion();
+  // 调用方传 0/负数时钳到 1，避免键盘步长、骨架行数除零或负高。
+  const rowSize = Math.max(1, estimateSize);
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => estimateSize,
+    estimateSize: () => rowSize,
     overscan,
     // 列表变短的瞬间 index 可能越界，守卫避免 getKey 拿到 undefined 抛错。
     getItemKey: (index) =>
       index < items.length ? getKey(items[index], index) : `__out-of-range-${index}`,
+  });
+
+  // 焦点收回（刑部 F4）：焦点行被虚拟化卸载（滚动）或数据变短删除时，
+  // 浏览器把焦点丢回 body，键盘用户失去位置。记下列表内最后聚焦的节点，
+  // 每次渲染后核对：该节点已不在文档中且焦点在 body，才收回容器。
+  // 用户主动移出不抢：焦点落到外部控件（focusin 在容器外）或点按容器外
+  // 都会清标记；主动移出时原节点仍在文档中，也不会误判为卸载。
+  const focusWithin = useRef(false);
+  const lastFocused = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const el = parentRef.current;
+      if (!el) return;
+      if (e.target instanceof Node && el.contains(e.target)) {
+        focusWithin.current = true;
+        lastFocused.current = e.target as HTMLElement;
+      } else {
+        focusWithin.current = false;
+        lastFocused.current = null;
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const el = parentRef.current;
+      if (el && e.target instanceof Node && !el.contains(e.target)) {
+        focusWithin.current = false;
+        lastFocused.current = null;
+      }
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
+
+  // 无依赖数组：滚动卸载、数据变化、父级重渲染后都核对一次。
+  // 只在「最后聚焦节点确已被卸载且焦点落回 body」时收回，
+  // 因此不会抢走用户主动移到外部或空白处的焦点。
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el || !focusWithin.current) return;
+    if (document.activeElement === document.body
+      && lastFocused.current
+      && !lastFocused.current.isConnected) {
+      el.focus({ preventScroll: true });
+    }
   });
 
   // 数据变短（筛选/删除）后把滚动位置钳回可达范围，避免停在空白区。
@@ -92,14 +147,21 @@ export function VirtualList<T>({
     // 行内有输入控件时按键归控件（Home/End 移光标、↑/↓ 选值），不劫持。
     const target = e.target as HTMLElement;
     if (target.closest("input, textarea, select, [contenteditable='true']")) return;
-    const page = Math.max(estimateSize, el.clientHeight - estimateSize);
+    // 带 Ctrl/Cmd/Alt 的组合键归浏览器/系统（如 Ctrl+Home），不劫持。
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const page = Math.max(rowSize, el.clientHeight - rowSize);
     let top: number | null = null;
     switch (e.key) {
+      case " ":
+        // 空格翻页只在容器本身聚焦时接管；焦点在行内按钮上时空格是激活按钮。
+        if (target !== el) return;
+        top = el.scrollTop + (e.shiftKey ? -page : page);
+        break;
       case "ArrowDown":
-        top = el.scrollTop + estimateSize;
+        top = el.scrollTop + rowSize;
         break;
       case "ArrowUp":
-        top = el.scrollTop - estimateSize;
+        top = el.scrollTop - rowSize;
         break;
       case "PageDown":
         top = el.scrollTop + page;
@@ -125,11 +187,11 @@ export function VirtualList<T>({
 
   const boxHeight = Math.min(
     height,
-    Math.max(estimateSize, items.length * estimateSize),
+    Math.max(rowSize, items.length * rowSize),
   );
   const showEmpty = !loading && items.length === 0;
   const showSkeleton = loading && items.length === 0;
-  const skeletonRows = Math.max(1, Math.min(6, Math.floor(boxHeight / estimateSize)));
+  const skeletonRows = Math.max(1, Math.min(6, Math.floor(boxHeight / rowSize)));
 
   return (
     <div
@@ -145,6 +207,9 @@ export function VirtualList<T>({
         // 滚动条出现/消失不挤压行宽；纵向手势独占，避免横滑抢滚动。
         scrollbarGutter: "stable",
         touchAction: "pan-y",
+        // 关浏览器滚动锚定：虚拟行卸载/重测时锚定会把 scrollTop 拽跳。
+        overflowAnchor: "none",
+        overscrollBehavior: "contain",
         WebkitOverflowScrolling: "touch",
       }}
     >
@@ -165,7 +230,7 @@ export function VirtualList<T>({
               className={`my-2 rounded-lg bg-[var(--border)]/50 ${
                 reducedMotion ? "" : "animate-pulse"
               }`}
-              style={{ height: Math.max(20, estimateSize - 16) }}
+              style={{ height: Math.max(20, rowSize - 16) }}
             />
           ))}
         </div>

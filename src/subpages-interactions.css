@@ -16,24 +16,24 @@
 .compact-list>.compact-catalog-row:nth-child(5){animation-delay:140ms}
 .compact-list>.compact-catalog-row:nth-child(n+6){animation-delay:175ms}
 .compact-catalog-trigger{transition:scale 120ms var(--spring),background-color 160ms ease;-webkit-tap-highlight-color:transparent}
-.compact-catalog-trigger:active{scale:.99;background:var(--surface-alt)}
+button.compact-catalog-trigger:active:not(:disabled){scale:.99;background:var(--surface-alt);transform:none}
 .compact-catalog-trigger .compact-chevron{transition:transform 220ms var(--spring),color 160ms ease}
 .compact-catalog-trigger:active .compact-chevron{transform:translateX(3px);color:var(--accent)}
 .compact-catalog-trigger .compact-template-icon,.compact-catalog-trigger .compact-dot{transition:scale 160ms var(--spring)}
-.compact-catalog-trigger:active .compact-template-icon,.compact-catalog-trigger:active .compact-dot{scale:.9}
+.compact-catalog-trigger:active .compact-template-icon,.compact-catalog-trigger:active .compact-dot{scale:.9;transform:none}
 .compact-action,.compact-text-action{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.compact-action:active:not(:disabled),.compact-text-action:active:not(:disabled){scale:.96;opacity:.75}
+.compact-action:active:not(:disabled),.compact-text-action:active:not(:disabled){scale:.96;opacity:.75;transform:none}
 .compact-detail>summary{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.compact-detail>summary:active{scale:.99;opacity:.7}
+.compact-detail>summary:active{scale:.99;opacity:.7;transform:none}
 .compact-detail>summary::after{transition:transform 220ms var(--spring)}
 .compact-detail[open]>p,.compact-detail[open]>.compact-row-detail{animation:sp-expand 260ms var(--spring) both}
 .micro-search-field{transition:box-shadow 200ms ease,background-color 200ms ease}
 .micro-search-field:focus-within{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent)}
 .micro-search-field button{min-height:48px;min-width:40px;transition:scale 120ms var(--spring),opacity 120ms ease}
-.micro-search-field button:active{scale:.9;opacity:.7}
+.micro-search-field button:active{scale:.9;opacity:.7;transform:none}
 .micro-template-editor,.micro-template-preview{animation:sp-expand 300ms var(--spring) both}
 .micro-template-actions button{transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.micro-template-actions button:active:not(:disabled){scale:.97;opacity:.8}
+.micro-template-actions button:active:not(:disabled){scale:.97;opacity:.8;transform:none}
 section[aria-label="技能健康检查"],section[aria-label="新技能"]{animation:sp-rise 340ms var(--spring) both}
 
 /* ---- 日报 ---- */
@@ -43,43 +43,43 @@ section[aria-label="技能健康检查"],section[aria-label="新技能"]{animati
 .day-strip .day-chip:nth-child(4){animation-delay:90ms}
 .day-strip .day-chip:nth-child(5){animation-delay:120ms}
 .day-strip .day-chip:nth-child(n+6){animation-delay:150ms}
-.day-strip .day-chip:active{scale:.94}
+.day-strip .day-chip:active{scale:.94;transform:none}
 .day-strip .day-chip[aria-pressed="true"]{box-shadow:0 3px 12px color-mix(in srgb,var(--accent) 35%,transparent)}
 .day-chip-dot{transition:background-color 180ms ease,scale 180ms var(--spring)}
 .day-chip[aria-pressed="true"] .day-chip-dot{scale:1.4}
 section[aria-label$="日报结论"],section[aria-label="日报分类正文"]{animation:sp-rise 340ms var(--spring) both}
 .fold-head{transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.fold-head:active{scale:.99;opacity:.75}
+.fold-head:active{scale:.99;opacity:.75;transform:none}
 .daily-list li{animation:sp-rise 280ms var(--spring) both}
 .daily-list li:nth-child(2){animation-delay:30ms}
 .daily-list li:nth-child(3){animation-delay:60ms}
 .daily-list li:nth-child(4){animation-delay:90ms}
 .daily-list li:nth-child(n+5){animation-delay:120ms}
 .compact-tabs>button{min-height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
-.compact-tabs>button:active{scale:.96}
+.compact-tabs>button:active{scale:.96;transform:none}
 
 /* ---- 日志 / 技能筛选条 ---- */
 .chips-scroll>button{min-height:48px!important;height:48px!important;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
-.chips-scroll>button:active{scale:.95}
+.chips-scroll>button:active{scale:.95;transform:none}
 section[aria-label="现行版本"],section[aria-label="日志时间线"]{animation:sp-rise 340ms var(--spring) both}
 div:has(>[aria-label="按类型筛选日志"]) .bar-fill{transform-origin:left center;animation:sp-bar-grow 520ms var(--spring) both}
 
 /* ---- 记忆 / 记忆审计 / 远程 ---- */
 [aria-label="记忆时间线与记忆审计"]>button,[aria-label="记忆版本分类"]>button,[aria-label="ACP 接入视图"]>button{min-height:48px;transition:scale 120ms var(--spring),color 160ms ease,border-color 160ms ease;-webkit-tap-highlight-color:transparent}
-[aria-label="记忆时间线与记忆审计"]>button:active,[aria-label="记忆版本分类"]>button:active,[aria-label="ACP 接入视图"]>button:active{scale:.96}
+[aria-label="记忆时间线与记忆审计"]>button:active,[aria-label="记忆版本分类"]>button:active,[aria-label="ACP 接入视图"]>button:active{scale:.96;transform:none}
 section[aria-label="现行说法"],section[aria-label="记忆时间线"],section[aria-label="记忆审计"],section[aria-label="截屏提问"],section[aria-label="远程直连"],section[aria-label="文件互发评审"],section[aria-label="巡检状态"]{animation:sp-rise 340ms var(--spring) both}
 .wx4-disclosure>summary{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-.wx4-disclosure>summary:active{scale:.99;opacity:.75}
+.wx4-disclosure>summary:active{scale:.99;opacity:.75;transform:none}
 .wx4-disclosure>summary>span[aria-hidden]{transition:transform 220ms var(--spring)}
 .wx4-disclosure[open]>.wx4-detail{animation:sp-expand 280ms var(--spring) both}
 section[aria-label="记忆审计"] button,section[aria-label="远程直连"] button,section[aria-label="文件互发评审"] button,section[aria-label="巡检状态"] button,section[aria-label="记忆时间线"] .row-btn,section[aria-label="现行说法"] .row-btn{transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-section[aria-label="记忆审计"] button:active:not(:disabled),section[aria-label="远程直连"] button:active:not(:disabled),section[aria-label="文件互发评审"] button:active:not(:disabled),section[aria-label="巡检状态"] button:active:not(:disabled),section[aria-label="记忆时间线"] .row-btn:active,section[aria-label="现行说法"] .row-btn:active{scale:.98;opacity:.85}
+section[aria-label="记忆审计"] button:active:not(:disabled),section[aria-label="远程直连"] button:active:not(:disabled),section[aria-label="文件互发评审"] button:active:not(:disabled),section[aria-label="巡检状态"] button:active:not(:disabled),section[aria-label="记忆时间线"] .row-btn:active,section[aria-label="现行说法"] .row-btn:active{scale:.98;opacity:.85;transform:none}
 .wx4-status{animation:sp-expand 280ms var(--spring) both}
 
 /* ---- 评测榜 ---- */
 section[aria-label="模型评测榜"],section[aria-label="自动压缩策略"],section[aria-label="最近压缩记录"]{animation:sp-rise 340ms var(--spring) both}
 section[aria-label="模型评测榜"] button,section[aria-label="自动压缩策略"] button,section[aria-label="最近压缩记录"] button{transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-section[aria-label="模型评测榜"] button:active:not(:disabled),section[aria-label="自动压缩策略"] button:active:not(:disabled),section[aria-label="最近压缩记录"] button:active:not(:disabled){scale:.97;opacity:.85}
+section[aria-label="模型评测榜"] button:active:not(:disabled),section[aria-label="自动压缩策略"] button:active:not(:disabled),section[aria-label="最近压缩记录"] button:active:not(:disabled){scale:.97;opacity:.85;transform:none}
 section[aria-label="自动压缩策略"] input[type="range"]{min-height:48px;touch-action:pan-y;cursor:pointer}
 section[aria-label="自动压缩策略"] input[type="range"]::-webkit-slider-thumb{width:24px;height:24px}
 section[aria-label="自动压缩策略"] input[type="range"]::-moz-range-thumb{width:24px;height:24px}
@@ -87,9 +87,9 @@ section[aria-label="自动压缩策略"] input[type="range"]::-moz-range-thumb{w
 /* ---- 飞书 ---- */
 section[aria-label="飞书绑定状态"],section[aria-label="飞书预留设置"]{animation:sp-rise 340ms var(--spring) both}
 section[aria-label^="飞书"] button,button[aria-label="存下飞书预留设置"]{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-section[aria-label^="飞书"] button:active:not(:disabled),button[aria-label="存下飞书预留设置"]:active:not(:disabled){scale:.97;opacity:.85}
+section[aria-label^="飞书"] button:active:not(:disabled),button[aria-label="存下飞书预留设置"]:active:not(:disabled){scale:.97;opacity:.85;transform:none}
 section[aria-label^="飞书"] details>summary{min-height:48px;transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-section[aria-label^="飞书"] details>summary:active{scale:.99;opacity:.75}
+section[aria-label^="飞书"] details>summary:active{scale:.99;opacity:.75;transform:none}
 section[aria-label^="飞书"] details[open]>div,details[aria-label="绑定步骤"][open]>div{animation:sp-expand 280ms var(--spring) both}
 section[aria-label^="飞书"] input,section[aria-label^="飞书"] select,section[aria-label^="飞书"] textarea{transition:box-shadow 200ms ease}
 section[aria-label^="飞书"] input:focus,section[aria-label^="飞书"] select:focus,section[aria-label^="飞书"] textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent);outline:none}
@@ -97,12 +97,12 @@ section[aria-label^="飞书"] input:focus,section[aria-label^="飞书"] select:f
 /* ---- ACP 接入 ---- */
 section[aria-label="ACP 接入状态"],section[aria-label="各家入口"],section[aria-label="装新技能"]{animation:sp-rise 340ms var(--spring) both}
 section[aria-label="ACP 接入状态"] button,section[aria-label="各家入口"] button,section[aria-label="装新技能"] button{transition:scale 120ms var(--spring),opacity 120ms ease;-webkit-tap-highlight-color:transparent}
-section[aria-label="ACP 接入状态"] button:active:not(:disabled),section[aria-label="各家入口"] button:active:not(:disabled),section[aria-label="装新技能"] button:active:not(:disabled){scale:.97;opacity:.85}
+section[aria-label="ACP 接入状态"] button:active:not(:disabled),section[aria-label="各家入口"] button:active:not(:disabled),section[aria-label="装新技能"] button:active:not(:disabled){scale:.97;opacity:.85;transform:none}
 section[aria-label="装新技能"] input,section[aria-label="装新技能"] textarea{transition:box-shadow 200ms ease}
 section[aria-label="装新技能"] input:focus,section[aria-label="装新技能"] textarea:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent);outline:none}
 
 @media(prefers-reduced-motion:reduce){
 .compact-list>.compact-catalog-row,.day-strip .day-chip,.daily-list li,section[aria-label="技能健康检查"],section[aria-label="新技能"],section[aria-label$="日报结论"],section[aria-label="日报分类正文"],section[aria-label="现行版本"],section[aria-label="日志时间线"],section[aria-label="现行说法"],section[aria-label="记忆时间线"],section[aria-label="记忆审计"],section[aria-label="截屏提问"],section[aria-label="远程直连"],section[aria-label="文件互发评审"],section[aria-label="巡检状态"],section[aria-label="模型评测榜"],section[aria-label="自动压缩策略"],section[aria-label="最近压缩记录"],section[aria-label="飞书绑定状态"],section[aria-label="飞书预留设置"],section[aria-label="ACP 接入状态"],section[aria-label="各家入口"],section[aria-label="装新技能"],.micro-template-editor,.micro-template-preview,.compact-detail[open]>p,.wx4-disclosure[open]>.wx4-detail,.wx4-status,div:has(>[aria-label="按类型筛选日志"]) .bar-fill{animation:none}
 .compact-catalog-trigger,.compact-catalog-trigger .compact-chevron,.compact-action,.compact-text-action,.compact-detail>summary,.compact-detail>summary::after,.micro-search-field,.micro-search-field button,.micro-template-actions button,.day-strip .day-chip,.fold-head,.compact-tabs>button,.chips-scroll>button,.wx4-disclosure>summary,.wx4-disclosure>summary>span[aria-hidden]{transition:none}
-.compact-catalog-trigger:active,.compact-action:active,.compact-text-action:active,.compact-detail>summary:active,.micro-search-field button:active,.micro-template-actions button:active,.day-strip .day-chip:active,.fold-head:active,.compact-tabs>button:active,.chips-scroll>button:active,.wx4-disclosure>summary:active{scale:1}
+.compact-catalog-trigger:active,.compact-action:active,.compact-text-action:active,.compact-detail>summary:active,.micro-search-field button:active,.micro-template-actions button:active,.day-strip .day-chip:active,.fold-head:active,.compact-tabs>button:active,.chips-scroll>button:active,.wx4-disclosure>summary:active{scale:1;transform:none}
 }

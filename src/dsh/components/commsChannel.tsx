@@ -36,9 +36,10 @@ export function CommsChannelCard(props: CommsChannelCardProps): ReactElement {
     <button
       type="button"
       className={'lc-comms-channel' + (props.selected ? ' lc-comms-channel-on' : '')}
-      style={channelStyle(a.hue, b.hue)}
       aria-pressed={props.selected}
+      aria-label={tip}
       title={tip}
+      style={{ ...channelStyle(a.hue, b.hue), minHeight: 44 }}
       data-channel-key={channel.key}
       onClick={props.onSelect}
     >
@@ -48,13 +49,13 @@ export function CommsChannelCard(props: CommsChannelCardProps): ReactElement {
       </span>
       <span className="lc-comms-channel-main">
         <span className="lc-comms-channel-names">
-          <span className="lc-comms-channel-party"><b>{a.name}</b></span>
+          <span className="lc-comms-channel-party"><b title={a.name} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.name}</b></span>
           {same
             ? null
             : (
               <span className="lc-comms-channel-party">
                 <i aria-hidden="true">↔</i>
-                <b>{b.name}</b>
+                <b title={b.name} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</b>
               </span>
             )}
         </span>

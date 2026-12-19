@@ -143,7 +143,7 @@ export function HonorsPanel({deps,
       {/* 排行榜在前，进化账本在页尾 */}
       <section aria-label="积分排行榜" className="grp">
         <div className="flex items-baseline gap-2 px-4 pb-1 pt-4">
-          <h3 className="sec-title">排行榜</h3><button className="min-h-[44px] min-w-[48px] text-sm text-[var(--accent)]" onClick={()=>setGrantOpen(true)}>授奖 +</button>
+          <h3 className="sec-title">排行榜</h3><button type="button" aria-haspopup="dialog" className="min-h-[44px] min-w-[48px] text-sm text-[var(--accent)]" onClick={()=>setGrantOpen(true)}>授奖 +</button>
           <span className="text-sm text-[var(--dim)]">
             {rows.length} 个人 · 按总分排
           </span>
@@ -224,7 +224,7 @@ export function HonorsPanel({deps,
                 {isOpen && (
                   <BottomSheet open={true} title={`${displayName(r.bot.name)} · 积分明细`} onClose={()=>setExpanded("")}><div className="obs-panel space-y-3 py-3">
                     <div className="text-3xl font-semibold tabular-nums">{r.total} <span className="text-sm">分</span></div>
-                    {[["交付",r.delivery],["质量",r.quality],["贡献",r.contribution],["亲授净分",r.granted]].map(([label,value])=><div key={label}><div className="flex justify-between text-sm"><span>{label}</span><span className="tabular-nums">{value}</span></div><div className="h-2 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="aw-detail-fill h-full rounded-full" style={{background:Number(value)<0?"var(--red)":"var(--accent)",width:`${Math.abs(Number(value))/Math.max(1,r.delivery,r.quality,r.contribution,Math.abs(r.granted))*100}%`,transition:"width 220ms"}}/></div></div>)}
+                    {[["交付",r.delivery],["质量",r.quality],["贡献",r.contribution],["亲授净分",r.granted]].map(([label,value])=><div key={label}><div className="flex justify-between text-sm"><span>{label}</span><span className="tabular-nums">{value}</span></div><div role="img" aria-label={`${label} ${value} 分`} className="h-2 rounded-full bg-[var(--surface-alt)] overflow-hidden"><div className="aw-detail-fill h-full rounded-full" style={{background:Number(value)<0?"var(--red)":"var(--accent)",width:`${Math.abs(Number(value))/Math.max(1,r.delivery,r.quality,r.contribution,Math.abs(r.granted))*100}%`,transition:"width 220ms"}}/></div></div>)}
                     {awards.filter(a=>a.botKey===r.bot.name).length>0&&<div className="space-y-1 border-t border-[var(--border)] pt-2"><b className="text-sm">亲授积分变动</b>{awards.filter(a=>a.botKey===r.bot.name).map(a=><div key={a.id} className="flex justify-between gap-2 text-sm"><span className="min-w-0 break-words">{clockText(a.createdAt)} · {a.reason}</span><span className="tabular-nums shrink-0">{a.points>0?"+":""}{a.points}</span></div>)}</div>}
                     <p className="text-[14px] leading-6 text-[var(--dim)]">
                       交付 {r.delivery} 分 · 质量 {r.quality} 分 · 贡献 {r.contribution} 分
@@ -278,6 +278,7 @@ export function HonorsPanel({deps,
         {rows.length > 10 && (
           <button
             type="button"
+            aria-expanded={showAll}
             aria-label={showAll ? "只看前 10 名" : `看全部 ${rows.length} 个人`}
             onClick={() => setShowAll((v) => !v)}
             className="flex min-h-[52px] w-full items-center justify-center border-t border-[var(--border)] text-[15px] font-medium text-[var(--accent)]"
@@ -326,8 +327,12 @@ export function HonorsPanel({deps,
               placeholder="找要授奖的人：按名字找"
               value={pickQuery}
               onChange={(e) => setPickQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape" && pickQuery) { e.stopPropagation(); setPickQuery(""); } }}
               className="min-h-[52px] w-full px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
             />
+            {pickQuery.trim() && pickMatches.length === 0 && (
+              <p role="status" className="mt-2 px-1 text-sm text-[var(--dim)]">没找到叫这个名字的人，换个字试试。</p>
+            )}
             {pickMatches.length > 0 && (
               <div className="grp-divide mt-2 rounded-[20px] bg-[var(--surface-alt)]">
                 {pickMatches.map((b) => (
@@ -410,6 +415,7 @@ className="medal-chip flex items-center gap-2.5"
           value={reason}
           {...FIELDS.grantAward.reason}
           onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") submitGrant(); }}
           className="mt-3 min-h-[52px] w-full rounded-full bg-[var(--surface-alt)] px-4 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
         />
         {formError && (
@@ -491,7 +497,7 @@ className="medal-chip flex items-center gap-2.5"
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold leading-5 text-[var(--text)]">
+                    <span className="block break-words text-[15px] font-semibold leading-5 text-[var(--text)]">
                       {a.botCn}
                       {a.kind === "medal"
                         ? ` · ${m?.name ?? "勋章"} +${a.points} 分`
@@ -499,7 +505,7 @@ className="medal-chip flex items-center gap-2.5"
                           ? ` · 加 ${a.points} 分`
                           : ` · 扣 ${-a.points} 分`}
                     </span>
-                    <span className="block text-[14px] leading-6 text-[var(--dim)]">
+                    <span className="block break-words text-[14px] leading-6 text-[var(--dim)]">
                       {a.reason}
                       {when !== null ? ` · ${ageText(Date.now() - when)}` : ""}
                     </span>
@@ -546,21 +552,21 @@ export function DisputesPanel({ deps, snap, onBot }: { deps: HonorsDeps; snap: a
           <div className="grp grp-divide mt-1">
             {snap.tasks.filter(t=>t.status===status).map((t) => (
               <div key={t.id} className="px-3 py-3">
-                <p className="text-[16px] font-bold leading-6 text-[var(--text)]">{plainTaskTitle(t)}</p>
+                <p className="break-words text-[16px] font-bold leading-6 text-[var(--text)]">{plainTaskTitle(t)}</p>
                 <p className="verdict wait mt-0.5">结论：{t.status === "FAILED" ? "没通过，等裁决" : t.status==="BLOCKED"?"等待前置任务":"等验收过关"}</p>
                 {t.evidence && (
                   <ApprovedDetail title="查看验收"><ExpandableText text={t.evidence}/></ApprovedDetail>
                 )}
                 <p className="mt-1 pl-6 text-[13px] text-[var(--dim)]">
                   {t.owner && (
-                    <button type="button" onClick={() => onBot(t.owner)} className="hover:underline">
+                    <button type="button" aria-label={`跟负责的${displayName(t.owner)}单聊`} onClick={() => onBot(t.owner)} className="inline-flex min-h-[44px] items-center px-1 hover:underline">
                       负责 {displayName(t.owner)}
                     </button>
                   )}
                   {t.reviewer && (
                     <>
                       {" · "}
-                      <button type="button" onClick={() => onBot(t.reviewer)} className="hover:underline">
+                      <button type="button" aria-label={`跟验收的${displayName(t.reviewer)}单聊`} onClick={() => onBot(t.reviewer)} className="inline-flex min-h-[44px] items-center px-1 hover:underline">
                         验收 {displayName(t.reviewer)}
                       </button>
                     </>
@@ -632,8 +638,13 @@ export function ReplayPanel({deps,
   const visible = stream.slice(Math.max(0, current - 30), current);
   const hist = [...history].sort((a,b)=>(parseTime(b.at) ?? 0)-(parseTime(a.at) ?? 0));
   const last = hist[0];
+  // 会话口径历史点（kind=sessions）：只说会话和人数，不冒充任务件数；
+  // 真任务历史点才说做完几件（刑部审加速前端11条件2）。
+  const isSessions = (h: any) => h?.kind === "sessions" || h?.sessions != null;
   const sentence = (h: any) =>
-    `做完 ${h.done} 件（共 ${h.total}）${h.running ? `，${h.running} 件在做` : ""}${h.blocked ? `，${h.blocked} 件在等别人` : ""}`;
+    isSessions(h)
+      ? `${h.sessions ?? 0} 个会话 · ${h.activeWorking ?? 0} 人在干活${h.waitingPeople ? ` · ${h.waitingPeople} 人在等` : ""}（任务历史还没接通，这不是任务件数）`
+      : `做完 ${h.done} 件（共 ${h.total}）${h.running ? `，${h.running} 件在做` : ""}${h.blocked ? `，${h.blocked} 件在等（等前面的事、等拍板或等补充）` : ""}`;
   const [more, setMore] = useState(20);
   const [replayTab,setReplayTab]=useState("snap");
   const [snapPos,setSnapPos]=useState<number|null>(null);
@@ -648,8 +659,9 @@ export function ReplayPanel({deps,
     else {
       const older = hist[i + 1];
       const change = !older ? text
+        : isSessions(h) || isSessions(older) ? text
         : h.done !== older.done ? `完成数从 ${older.done} 件变成 ${h.done} 件，现在${text}`
-        : h.blocked !== older.blocked ? `等别人的从 ${older.blocked} 件变成 ${h.blocked} 件，现在${text}`
+        : h.blocked !== older.blocked ? `在等的从 ${older.blocked} 件变成 ${h.blocked} 件，现在${text}`
         : h.running !== older.running ? `在做的从 ${older.running} 件变成 ${h.running} 件，现在${text}`
         : text;
       ranges.push({ key: h.at, items: [h], text, change });
@@ -661,7 +673,7 @@ export function ReplayPanel({deps,
     <div>
       <ApprovedTabs label="以前的情况分类" value={replayTab} onChange={v=>{setPlaying(false);setReplayTab(v);}} items={[{id:"snap",label:"当时情况"},{id:"events",label:"事件回放"}]}/>
       {replayTab==="snap"&&<>
-      {selectedSnapshot&&<section className="grp px-4 py-3" aria-label="历史位置"><p className="text-sm text-[var(--dim)]">{clockText(selectedSnapshot.at)}</p><p className="text-[24px] font-semibold tabular-nums">{selectedSnapshot.done} / {selectedSnapshot.total}</p><p className="text-sm text-[var(--dim)]">在做 {selectedSnapshot.running} · 等待 {selectedSnapshot.blocked}</p><input type="range" aria-label="当时情况位置" min={0} max={Math.max(0,hist.length-1)} value={hist.length-1-snapshotIndex} onChange={e=>setSnapPos(hist.length-1-Number(e.target.value))} className="w-full accent-[var(--accent)]"/><p className="text-sm text-[var(--dim)]">{hist.length-snapshotIndex} / {hist.length} 条</p></section>}
+      {selectedSnapshot&&<section className="grp px-4 py-3" aria-label="历史位置"><p className="text-sm text-[var(--dim)]">{clockText(selectedSnapshot.at)}</p>{isSessions(selectedSnapshot)?<><p className="text-[24px] font-semibold tabular-nums">{selectedSnapshot.sessions ?? 0} 个会话</p><p className="text-sm text-[var(--dim)]">{selectedSnapshot.activeWorking ?? 0} 人在干活 · {selectedSnapshot.waitingPeople ?? 0} 人在等</p><p role="status" className="mt-1 text-[13px] leading-5 text-[var(--dim)]">{selectedSnapshot.tasksNote || "任务历史还没接通：这里是会话和人数，不是任务件数"}。人数和任务件数分开看。</p></>:<><p className="text-[24px] font-semibold tabular-nums">{selectedSnapshot.done} / {selectedSnapshot.total}</p><p className="text-sm text-[var(--dim)]">在做 {selectedSnapshot.running} · 等待 {selectedSnapshot.blocked}</p></>}<input type="range" aria-label="当时情况位置" min={0} max={Math.max(0,hist.length-1)} value={hist.length-1-snapshotIndex} onChange={e=>setSnapPos(hist.length-1-Number(e.target.value))} className="min-h-[44px] w-full accent-[var(--accent)]"/><p className="text-sm text-[var(--dim)]">{hist.length-snapshotIndex} / {hist.length} 条</p></section>}
       <div className="grp wx3-history-head"><span className="wx3-meta">最近一次 {last ? clockText(last.at) : "暂无"}</span><b>{last ? sentence(last) : "还没有历史记录"}</b><span className="wx3-meta">{history.length} 条记录 · {ranges.length} 段变化</span></div>
       {ranges.length > 0 && (
         <section aria-label="以前的时间点" className="wx3-history mt-2">
@@ -680,7 +692,7 @@ export function ReplayPanel({deps,
                   </p>
                   {r.items.length > 1 && (
                     <details>
-                      <summary>展开这 {r.items.length} 条原始记录</summary>
+                      <summary className="flex min-h-[44px] cursor-pointer items-center">展开这 {r.items.length} 条原始记录</summary>
                       <div>
                         {r.items.map((h, i) => (
                           <ActivityRow key={`${h.at}-${i}`} time={h.at}
@@ -714,7 +726,7 @@ export function ReplayPanel({deps,
             if (!playing && current >= stream.length) setIndex(0);
             setPlaying((v) => !v);
           }}
-          className="flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--on-accent)]"
+          className="flex min-h-[48px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--on-accent)]"
         >
           <Icon d={playing ? ICON.pause : ICON.play} size={15} />
           {playing ? "暂停" : "播放"}
@@ -725,7 +737,7 @@ export function ReplayPanel({deps,
             setPlaying(false);
             setIndex(Math.min(stream.length, current + 1));
           }}
-          className="rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
         >
           下一步
         </button>
@@ -735,7 +747,7 @@ export function ReplayPanel({deps,
             setPlaying(false);
             setIndex(0);
           }}
-          className="rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
         >
           回到开头
         </button>
@@ -745,7 +757,7 @@ export function ReplayPanel({deps,
             setPlaying(false);
             setIndex(null);
           }}
-          className="rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]"
         >
           最新
         </button>
@@ -763,7 +775,7 @@ export function ReplayPanel({deps,
           setPlaying(false);
           setIndex(Number(e.target.value));
         }}
-        className="mt-3 w-full accent-[var(--accent)]"
+        className="mt-3 min-h-[44px] w-full accent-[var(--accent)]"
       />
       {stream.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--dim)]">还没有可回放的记录。</p>
@@ -775,7 +787,7 @@ export function ReplayPanel({deps,
             <div key={s.key} className="obs-item flex gap-3 py-2">
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-x-1.5 text-[13px]">
-                  <button type="button" onClick={() => onBot(s.from)} className="font-semibold text-[var(--text)] hover:underline">
+                  <button type="button" aria-label={`跟${s.from}单聊`} onClick={() => onBot(s.from)} className="inline-flex min-h-[44px] items-center px-1 font-semibold text-[var(--text)] hover:underline">
                     {s.from}
                   </button>
                   {s.kind !== "广播" && <KindChip kind={s.kind} />}

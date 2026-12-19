@@ -18,10 +18,10 @@ export function Section(props: {
   return (
     <div className="lc-ts-card">
       <div className={'lc-ts-card-head' + (props.foldHead === true ? ' lc-ts-card-head-wrap' : '')}>
-        <b className={props.labelClass} title={props.label}>{props.label}</b>
+        <b className={props.labelClass} title={props.label} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{props.label}</b>
         {props.headNote ? <span className="lc-ts-card-head-note" title={props.headNote}>{props.headNote}</span> : null}
         {right ? <span className="lc-ts-card-right">{props.meta}{props.actions}</span> : null}
-        {props.count !== undefined ? <span className="lc-ts-card-count">{props.count}</span> : null}
+        {props.count !== undefined ? <span className="lc-ts-card-count" aria-label={`${props.label} ${props.count}`}>{props.count}</span> : null}
       </div>
       {props.children}
     </div>

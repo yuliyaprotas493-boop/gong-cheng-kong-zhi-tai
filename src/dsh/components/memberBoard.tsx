@@ -2,7 +2,7 @@
 // src/client/components/memberBoard.tsx, commit 3bf5525, version 0.78.2.
 // Apache License 2.0 — see ../LICENSE and ../README.md for the exact
 // adaptation log (host-API import substitutions and data-layer wiring).
-import { useMemo, useState, type CSSProperties, type ReactElement } from 'react'
+import { createContext, useContext, useMemo, useState, type CSSProperties, type ReactElement } from 'react'
 import { IconPanelLeftOutlineRegular, IconRightUpOutlineRegular, IconUserOutlineRegular, IconUsersOutlineRegular, StateDot } from '../host-primitives'
 import type { AgentForest, AgentNode } from '../agentTree'
 import { BRAND_HUE, familyHue, fmtDurationCompact, modelLabelOf } from '../agentTree'
@@ -26,6 +26,28 @@ export interface MemberBoardProps {
   onOwnerFilter: (name: string | null) => void
   t: ViewKit['t']
   fmt: ViewKit['fmt']
+}
+
+// 真重试回调（加速前端5-C）：上层（adapter 的挂载方）把原查询的
+// refetch 经此 context 传入，failure 态才显示重试钮；没传就不显示，
+// 不加假钮。走 context 而非 props 透传，是因为中间的 fleetView 是
+// 上游拷贝文件、本批文件范围外，不动它。context 定义在此文件：
+// taskBoard 本就 import 本文件，adapter import 本文件无新环。
+export const DshRetryContext = createContext<(() => void) | null>(null)
+
+export function FleetFailureRetry(): ReactElement | null {
+  const onRetry = useContext(DshRetryContext)
+  if (onRetry === null) return null
+  return (
+    <button
+      type="button"
+      className="lc-gran-btn"
+      style={{ minHeight: 44, minWidth: 44, marginTop: 8 }}
+      onClick={onRetry}
+    >
+      重试读取
+    </button>
+  )
 }
 
 export function memberStyle(hue: string): CSSProperties {
@@ -117,7 +139,9 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
       <button
         type="button"
         className="lc-inspector-btn lc-member-aside"
+        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
         title={t('fleet.openSidebar')}
+        aria-label={t('fleet.openSidebar')}
         onClick={(ev) => {
           ev.stopPropagation()
           props.onOpen(id)
@@ -128,7 +152,9 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
       <button
         type="button"
         className="lc-inspector-btn lc-member-enter"
+        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
         title={t('fleet.open')}
+        aria-label={t('fleet.open')}
         onClick={(ev) => {
           ev.stopPropagation()
           props.onEnter(id)
@@ -140,7 +166,14 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
   )
 
   return (
-    <div className="lc-card lc-members">
+    <div
+      className="lc-card lc-members"
+      onKeyDown={(ev) => {
+        if (ev.key !== 'Escape' || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+        if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLTextAreaElement) return
+        if (status !== 'all') { ev.preventDefault(); ev.stopPropagation(); setStatus('all') }
+      }}
+    >
       <div className="lc-card-title">
         <span className="lc-card-title-text">
           <IconUsersOutlineRegular size={14} />
@@ -148,7 +181,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
         </span>
         <span className="lc-agents-chip">{t('agents.chip.count', { n: forest.nodes.length })}</span>
         {team?.failure !== undefined ? (
-          <span className="lc-agents-badge lc-agents-badge-err" title={team.failure}>{t('fleet.team.failureShort')}</span>
+          <span className="lc-agents-badge lc-agents-badge-err" role="alert" title={team.failure} aria-label={`${t('fleet.team.failureShort')}：${team.failure}`} style={{ overflowWrap: 'anywhere' }}>{t('fleet.team.failureShort')}</span>
         ) : null}
       </div>
 
@@ -168,6 +201,9 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                 key={key}
                 type="button"
                 className={'lc-gran-btn' + (status === key ? ' lc-gran-on' : '')}
+                style={{ minHeight: 44, minWidth: 44 }}
+                aria-pressed={status === key}
+                aria-label={`${t(`fleet.filter.${key}`)} ${fmt(counts[key])}`}
                 onClick={() => { setStatus(key) }}
               >
                 {t(`fleet.filter.${key}`)}
@@ -176,6 +212,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
             ))}
           </div>
           <select
+            style={{ minHeight: 44 }}
             className="lc-fleet-sort"
             value={sort}
             aria-label={t('fleet.list.sort')}
@@ -227,6 +264,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                   <button
                     type="button"
                     className="lc-member-select"
+                    style={{ minHeight: 44, minWidth: 44 }}
                     aria-pressed={props.pinnedId === member.id}
                     onClick={() => { props.onPin(member.id) }}
                   >
@@ -234,7 +272,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                       <span className="lc-member-icon">
                         {member.role === 'lead' ? <IconUsersOutlineRegular size={13} /> : <IconUserOutlineRegular size={13} />}
                       </span>
-                      <b className="lc-member-name">{member.name}</b>
+                      <b className="lc-member-name" title={member.name} style={{ overflowWrap: 'anywhere' }}>{member.name}</b>
                       {isCurrent ? <span className="lc-agents-badge">{t('agents.self')}</span> : null}
                       <span className="lc-agents-badge">{t(member.role === 'lead' ? 'fleet.role.lead' : 'fleet.role.teammate')}</span>
                       <StateDot
@@ -252,7 +290,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                       {model !== undefined ? <span className="lc-member-model">{model}</span> : null}
                     </div>
                   </button>
-                  {member.error !== undefined ? <div className="lc-inspector-error">{member.error}</div> : null}
+                  {member.error !== undefined ? <div className="lc-inspector-error" role="alert" style={{ overflowWrap: 'anywhere' }}>{member.error}</div> : null}
                   {info !== undefined && info.description !== '' ? (
                     <div className="lc-member-desc" title={info.description}>{info.description}</div>
                   ) : null}
@@ -267,6 +305,8 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                       <button
                         type="button"
                         className={'lc-member-tasks' + (props.ownerFilter === member.name ? ' lc-member-tasks-on' : '')}
+                        style={{ minHeight: 44, minWidth: 44 }}
+                        aria-pressed={props.ownerFilter === member.name}
                         title={t('fleet.members.tasksTip')}
                         onClick={(ev) => {
                           ev.stopPropagation()
@@ -285,11 +325,17 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
         </>
       ) : null}
 
+      {team?.failure !== undefined && members.length === 0 && others.length === 0 ? (
+        <div className="lc-empty" role="alert" style={{ overflowWrap: 'anywhere' }}>
+          <div>{t('fleet.team.failureShort')}：{team.failure}</div>
+          <FleetFailureRetry />
+        </div>
+      ) : null}
       {team === null && forest.solo ? (
-        <div className="lc-empty">{t('fleet.board.solo')}</div>
+        <div className="lc-empty" role="status">{t('fleet.board.solo')}</div>
       ) : null}
       {team === null && !forest.solo ? (
-        <div className="lc-members-note">{t('fleet.board.noTeam')}</div>
+        <div className="lc-members-note" role="status">{t('fleet.board.noTeam')}</div>
       ) : null}
 
       {others.length > 0 ? (
@@ -322,6 +368,7 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
                   <button
                     type="button"
                     className="lc-member-select"
+                    style={{ minHeight: 44, minWidth: 44 }}
                     aria-pressed={props.pinnedId === node.id}
                     onClick={() => { props.onPin(node.id) }}
                   >
@@ -357,7 +404,19 @@ export function MemberBoard(props: MemberBoardProps): ReactElement {
         </>
       ) : null}
 
-      {!bare && members.length === 0 && others.length === 0 ? <div className="lc-empty">{t('fleet.list.empty')}</div> : null}
+      {!bare && members.length === 0 && others.length === 0 && team?.failure === undefined ? (
+        <div className="lc-empty" role="status">
+          <div>{t('fleet.list.empty')}</div>
+          <button
+            type="button"
+            className="lc-gran-btn"
+            style={{ minHeight: 44, minWidth: 44, marginTop: 8 }}
+            onClick={() => { setQuery(''); setStatus('all') }}
+          >
+            清除筛选
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

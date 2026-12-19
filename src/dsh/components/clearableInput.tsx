@@ -47,6 +47,7 @@ export function ClearButton(props: { label: string; onClick: () => void; classNa
       className={'lc-searchbox-x' + (props.className !== undefined ? ' ' + props.className : '')}
       title={props.label}
       aria-label={props.label}
+      style={{ width: 44, height: 44, minWidth: 44, minHeight: 44, right: 0 }}
       onMouseDown={(ev) => { ev.preventDefault() }}
       onClick={props.onClick}
     >
@@ -73,6 +74,8 @@ export function ClearableInput(props: ClearableInputProps): ReactElement {
         value={props.value}
         placeholder={props.placeholder}
         aria-label={props.label ?? props.placeholder}
+        autoComplete="off"
+        style={{ minHeight: 44, ...(filled ? { paddingRight: 48 } : null) }}
         data-lc-clearable=""
         onChange={(ev) => { props.onChange(ev.target.value) }}
         onKeyDown={handleKeyDown}

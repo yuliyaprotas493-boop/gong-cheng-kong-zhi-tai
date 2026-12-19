@@ -61,12 +61,13 @@ export function CommsEvent(props: CommsEventProps): ReactElement {
       <button
         type="button"
         className="lc-comms-hit"
+        style={{ minHeight: 44, minWidth: 44 }}
         aria-expanded={props.open}
         aria-controls={props.open ? detailIdOf(row.key) : undefined}
         onClick={props.onToggle}
       >
         <span className="lc-comms-event-head">
-          <time className="lc-comms-time">{fmtTime(row.time)}</time>
+          <time className="lc-comms-time" dateTime={Number.isFinite(row.time) && row.time > 0 ? new Date(row.time).toISOString() : undefined}>{fmtTime(row.time)}</time>
           <span className="lc-comms-flow">
             <span className="lc-comms-party">
               <AgentAvatar agent={from} t={t} />
@@ -92,7 +93,7 @@ export function CommsEvent(props: CommsEventProps): ReactElement {
           {row.kind === 'settled'
             ? <span className={`lc-comms-outcome lc-comms-tone-${tone}`}>{short}</span>
             : null}
-          {preview !== '' ? <span className="lc-comms-preview-text">{preview}</span> : null}
+          {preview !== '' ? <span className="lc-comms-preview-text" title={preview} style={{ overflowWrap: 'anywhere' }}>{preview}</span> : null}
         </span>
       </button>
       {props.open ? props.children : null}
@@ -136,15 +137,39 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
   const people = from.id === to.id ? [from] : [from, to]
   const kindClass = `lc-comms-kind-${row.kind}` + (resolvedVariant !== null ? ` lc-comms-tone-${resolvedTone}` : '')
 
+  // 关闭回焦兜底（刑部条件4a）：触发行被刷新卸载/禁用/隐藏时 focus() 静默失败、焦点落 body；
+  // 先判 isConnected、聚焦后验 activeElement，失效落通讯卡标题（补 tabIndex=-1）或卡内第一个可聚焦元素，
+  // 卡也已卸载时落全页通讯卡标题/可聚焦元素，总之不落 body。Esc 与关闭钮共用。
+  const closeAndRefocus = (fromEl: HTMLElement): void => {
+    const hit = fromEl.closest('li')?.querySelector<HTMLElement>('.lc-comms-hit') ?? null
+    const card = fromEl.closest('.lc-comms')
+    const fallback = (): void => {
+      const root: ParentNode = card?.isConnected ? card : document
+      const next = root.querySelector<HTMLElement>('.lc-card-title-text, button:not([disabled]), input:not([disabled]), a[href], [tabindex="-1"]')
+      if (next === null) return
+      if (!next.matches('button, input, a, [tabindex]')) next.tabIndex = -1
+      next.focus()
+    }
+    props.onClose()
+    if (hit?.isConnected) { hit.focus(); if (document.activeElement !== hit) fallback() } else fallback()
+    // 关闭同批刷新若随后卸载已聚焦行，焦点掉 body；下一帧只在掉 body 时补落兜底，不抢用户已移走的焦点。
+    requestAnimationFrame(() => { if (document.activeElement === document.body) fallback() })
+  }
+
   return (
     <div
       className={`lc-comms-detail ${kindClass}`}
       id={detailIdOf(row.key)}
+      onKeyDown={(ev) => {
+        if (ev.key !== 'Escape' || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+        ev.preventDefault(); ev.stopPropagation()
+        closeAndRefocus(ev.currentTarget)
+      }}
       style={channelStyle(from.hue, to.hue)}
     >
       <div className="lc-comms-detail-meta">
         <span className="lc-agents-badge">{t(`fleet.kind.${row.kind}`)}</span>
-        <span className="lc-comms-detail-time">{fmtDateTime(row.time)}</span>
+        <time className="lc-comms-detail-time" dateTime={Number.isFinite(row.time) && row.time > 0 ? new Date(row.time).toISOString() : undefined}>{fmtDateTime(row.time)}</time>
         <span className="lc-comms-detail-log" title={t('fleet.comms.detail.originTip')}>
           {t('fleet.comms.detail.log', { name: to.name })}
         </span>
@@ -154,9 +179,10 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
           <button
             type="button"
             className="lc-inspector-btn lc-comms-detail-close"
+            style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
             title={t('fleet.collapse')}
             aria-label={t('fleet.collapse')}
-            onClick={props.onClose}
+            onClick={(ev) => { closeAndRefocus(ev.currentTarget) }}
           >
             <IconClose size={11} />
           </button>
@@ -176,7 +202,7 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
         <div className="lc-comms-outcome">{resolvedSummary}</div>
       ) : null}
 
-      {loadingNote !== null ? <div className="lc-comms-detail-loading">{loadingNote}</div> : null}
+      {loadingNote !== null ? <div className="lc-comms-detail-loading" role="status" aria-live="polite" style={{ overflowWrap: 'anywhere' }}>{loadingNote}</div> : null}
 
       <div className="lc-comms-detail-body">
         {body !== ''
@@ -210,7 +236,7 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
                 <AgentAvatar agent={person} size="lg" t={t} />
                 <div className="lc-comms-person-main">
                   <div className="lc-comms-person-name">
-                    <b>{person.name}</b>
+                    <b title={person.name} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{person.name}</b>
                     {role !== '' ? <span className="lc-agents-badge">{role}</span> : null}
                     {person.self ? <span className="lc-agents-badge">{t('agents.self')}</span> : null}
                   </div>
@@ -223,6 +249,8 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
                     <button
                       type="button"
                       className={'lc-inspector-btn' + (props.pinnedId === person.id ? ' lc-comms-person-pin-on' : '')}
+                      style={{ minHeight: 44, minWidth: 44 }}
+                      aria-pressed={props.pinnedId === person.id}
                       title={t(props.pinnedId === person.id ? 'fleet.comms.detail.unfilter' : 'fleet.comms.detail.filter')}
                       onClick={() => { props.onSelect(person.id) }}
                     >
@@ -234,6 +262,7 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
                       <button
                         type="button"
                         className="lc-inspector-btn"
+                        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                         title={t('fleet.openSidebar')}
                         aria-label={t('fleet.openSidebar')}
                         onClick={() => { props.onOpen(person.id) }}
@@ -243,6 +272,7 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
                       <button
                         type="button"
                         className="lc-inspector-btn"
+                        style={{ minHeight: 44, minWidth: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                         title={t('fleet.open')}
                         aria-label={t('fleet.open')}
                         onClick={() => { props.onEnter(person.id) }}

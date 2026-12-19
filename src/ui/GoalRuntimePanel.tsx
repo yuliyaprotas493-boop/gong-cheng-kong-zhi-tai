@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { GoalRuntime, GoalPhase, StepState } from "../goalRuntimePolicy";
 
 export const phaseLabel: Record<GoalPhase, string> = {
@@ -16,14 +18,19 @@ export const stepLabel: Record<StepState, string> = {
 const unavailable = {unconfigured:"未配置",missing:"暂无目标数据",invalid:"目标数据未通过校验",unknown:"暂无目标状态",stale:"目标数据已过期"};
 export function GoalRuntimePanel({runtime}: {runtime?: GoalRuntime}) {
   const data = runtime ?? {state:"unknown" as const,goals:[]};
-  return <div className="mt-3 border-t border-[var(--border)] pt-3 text-[13px] leading-6 text-[var(--dim)]">
+  const qc = useQueryClient();
+  const [retrying,setRetrying] = useState(false);
+  const retry = async () => { setRetrying(true); try { await qc.refetchQueries({queryKey:["live"]}); } finally { setRetrying(false); } };
+  return <div className="mt-3 border-t border-[var(--border)] pt-3 text-[13px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]" aria-busy={retrying}>
     <p className="font-semibold text-[var(--text)]">自主目标与工程成果</p>
-    {data.state !== "loaded" ? <p role="status">{unavailable[data.state]} · 状态未知。</p> :
-      data.goals.length === 0 ? <p>暂无目标。</p> : <>
+    {data.state !== "loaded" ? <p role="status">{unavailable[data.state]}{data.state==="stale" ? "，下面的目标数不显示，免得拿旧数当现状。" : " · 状态未知（不是没有目标）。"}
+      <button type="button" disabled={retrying} aria-busy={retrying} aria-label="重试读取目标状态"
+        className="ml-2 min-h-[44px] px-3 font-semibold text-[var(--accent)]" onClick={()=>void retry()}>{retrying?"正在重试…":"重试"}</button></p> :
+      data.goals.length === 0 ? <p role="status">暂无目标。</p> : <>
         <p>登记目标 {data.goals.length} 个 · </p>
         {data.goals.map((g,i) => <details key={g.id} className="wx4-disclosure">
-          <summary>目标 {i+1} · {phaseLabel[g.phase]}<span aria-hidden="true">›</span></summary>
-          {g.dispatchCount !== null && <p className="wx4-detail">执行领取 {g.dispatchCount}/{g.maxDispatches} · 已接受 {g.steps.filter(s=>s.state==="accepted").length}/{g.steps.length} 步</p>}
+          <summary aria-label={`目标 ${i+1}，${phaseLabel[g.phase]}，共 ${g.steps.length} 步`}>目标 {i+1} · {phaseLabel[g.phase]}<span aria-hidden="true">›</span></summary>
+          {g.dispatchCount !== null && <p className="wx4-detail" aria-label={`执行领取 ${g.dispatchCount}/${g.maxDispatches} 次，已接受 ${g.steps.filter(s=>s.state==="accepted").length}/${g.steps.length} 步，完成 ${g.steps.length?Math.round(g.steps.filter(s=>s.state==="accepted").length/g.steps.length*100):0}%`}>执行领取 {g.dispatchCount}/{g.maxDispatches} · 已接受 {g.steps.filter(s=>s.state==="accepted").length}/{g.steps.length} 步（{g.steps.length?Math.round(g.steps.filter(s=>s.state==="accepted").length/g.steps.length*100):0}%）</p>}
           {g.steps.map((s,j)=><p key={s.id} className="wx4-detail break-words">步骤 {j+1} · {seatName(s.seat)} · {stepLabel[s.state]}{s.deliveryRecorded?" · 已登记补丁应用验证（未复核磁盘及项目测试）":""}</p>)}
         </details>)}
       </>}

@@ -127,5 +127,5 @@ button[aria-label="新建模板"]:active,
 button[aria-label="取消使用模板"]:active,
 button[aria-label="取消编辑模板"]:active,
 button[aria-label="存下模板"]:active,
-button[aria-label^="把模板"]:active{scale:1;opacity:1}
+button[aria-label^="把模板"]:active{scale:1;opacity:1;transform:none}
 }

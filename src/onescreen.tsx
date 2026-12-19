@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode } from "react";
 // 这里用近零时长而非 none，保留 animationend/transitionend 事件语义）。
 const SHELL_CSS = `
 [data-onescreen] .onescreen-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-[data-onescreen] .onescreen-skip{position:absolute;left:12px;top:-64px;z-index:60;padding:10px 16px;border-radius:12px;background:var(--bg,#fff);color:var(--text,#111);border:1px solid var(--border,#ddd);font-size:14px;transition:top .18s ease}
+[data-onescreen] .onescreen-skip{position:absolute;left:12px;top:-64px;z-index:60;display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;max-width:calc(100% - 24px);overflow-wrap:anywhere;padding:10px 16px;border-radius:12px;background:var(--bg,#fff);color:var(--text,#111);border:1px solid var(--border,#ddd);font-size:14px;transition:top .18s ease}
 [data-onescreen] .onescreen-skip:focus-visible{top:12px}
 @media (prefers-reduced-motion: reduce){
   [data-onescreen] *,[data-onescreen] *::before,[data-onescreen] *::after{

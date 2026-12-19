@@ -20,3 +20,12 @@
   .ov-card-in,.ov-need-pulse{animation:none}
   .ov-press:active,.ov-parallel-card:active{transform:none}
 }
+/* 路A精修：折叠行箭头过渡、焦点描边补强、长串断行（全局焦点环/48触控已有，不重复） */
+.overview-compact .wx-overview-summary::after{transition:transform .2s ease}
+.overview-compact summary:focus-visible{outline-offset:-2px;border-radius:12px}
+.ov-parallel-card:focus-visible{border-color:var(--accent)}
+.ov-break{overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){
+  .overview-compact .wx-overview-summary::after{transition:none}
+  .ov-parallel-card:hover{transform:none}
+}

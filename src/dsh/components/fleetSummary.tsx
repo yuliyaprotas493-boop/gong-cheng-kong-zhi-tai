@@ -63,10 +63,18 @@ export function FleetSummary(props: FleetSummaryProps): ReactElement {
       {progress !== null ? (
         <div className="lc-summary-progress">
           <span className="lc-summary-progress-label">{progress.label}</span>
-          <span className="lc-tasks-progress-track">
-            <i style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }} />
+          <span
+            className="lc-tasks-progress-track"
+            role="progressbar"
+            aria-label={progress.label}
+            aria-valuemin={0}
+            aria-valuemax={progress.total}
+            aria-valuenow={progress.done}
+            aria-valuetext={`${progress.done}/${progress.total}`}
+          >
+            <i style={{ width: `${Math.min(100, Math.max(0, Math.round((progress.done / progress.total) * 100)))}%` }} />
           </span>
-          <span className="lc-summary-progress-n">{progress.done}/{progress.total}</span>
+          <span className="lc-summary-progress-n" aria-hidden="true">{progress.done}/{progress.total}</span>
         </div>
       ) : null}
     </div>

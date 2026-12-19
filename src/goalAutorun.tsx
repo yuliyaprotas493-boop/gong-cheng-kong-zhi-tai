@@ -79,7 +79,9 @@ export function GoalAutorunBanner() {
     retry: false,
   });
   const d = q.data as { wired?: boolean; readError?: string } | undefined;
-  const view: GoalAutorunView = !d
+  const view: GoalAutorunView = !d && q.isError
+    ? { tone: "unknown", title: "目标自动执行状态读取失败", detail: "健康数据没读到（不是没有状态，也不能当通畅），请重试。" }
+    : !d
     ? { tone: "unknown", title: "目标自动执行状态读取中", detail: "正在读健康数据…" }
     : d.wired === false
       ? {
@@ -93,12 +95,20 @@ export function GoalAutorunBanner() {
       className="grp px-4 py-3"
       role={view.tone === "blocked" ? "alert" : "status"}
       aria-label="目标自动执行状态"
+      aria-busy={q.isFetching}
       data-goal-autorun={view.tone}
     >
       <p className="text-[15px] font-semibold" style={{ color: TONE_COLOR[view.tone] }}>
         {view.title}
       </p>
-      <p className="text-sm text-[var(--dim)]">{view.detail}</p>
+      <p className="text-sm text-[var(--dim)] [overflow-wrap:anywhere]">{view.detail}
+        {d && q.isError ? "（下面是上次读到的缓存，可能已过期；本次刷新失败。）" : ""}</p>
+      {(q.isError || !d) && (
+        <button type="button" disabled={q.isFetching} aria-busy={q.isFetching}
+          aria-label="重试读取目标自动执行状态"
+          className="mt-1 min-h-[44px] px-3 font-semibold text-[var(--accent)]"
+          onClick={() => void q.refetch()}>{q.isFetching ? "正在重试…" : "重试"}</button>
+      )}
     </section>
   );
 }

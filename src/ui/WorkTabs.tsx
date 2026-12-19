@@ -36,10 +36,11 @@ export function WorkTabs({
             key={key}
             type="button"
             aria-pressed={active}
+            aria-label={`${label}，${counts[key]} 件`}
             onClick={() => onChange(key)}
             style={{
               flex: 1,
-              minWidth: 0,
+              minWidth: 44,
               minHeight: 44, height: 44,
               display: "inline-flex",
               alignItems: "center",
@@ -94,6 +95,7 @@ export function DecisionFrontHeader({
         color: "var(--dim)",
         fontSize: 12,
         lineHeight: 1.5,
+        overflowWrap: "anywhere",
       }}
     >
       <span style={{ color: "var(--accent)", fontWeight: 600 }}>

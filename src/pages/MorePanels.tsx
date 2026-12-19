@@ -56,15 +56,16 @@ function SanshengPanelInner({ data, onRefresh, refreshing }: {
   if (!data) return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <p className="text-[17px] font-semibold text-[var(--text)]">三省六部</p>
-      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">暂无流转数据。</p>
+      <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">暂无流转数据（未读到或确无数据）。</p>
+      <button type="button" aria-busy={refreshing||undefined} disabled={refreshing} onClick={onRefresh} className="mt-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--accent)] disabled:opacity-50">{refreshing ? "刷新中…" : "重新读取"}</button>
     </section>);
   return (
     <section aria-label="三省六部" className="grp px-5 py-4">
       <div className="flex items-baseline gap-2">
         <p className="min-w-0 flex-1 text-[17px] font-bold leading-6 text-[var(--text)]">三省六部</p>
         
-        <button type="button" onClick={onRefresh} disabled={refreshing}
-          className={`ss-refresh shrink-0 text-[13px] font-medium text-[var(--dim)]${refreshing?" ss-refreshing":""}`}>{refreshing ? "刷新中" : "刷新"}</button>
+        <button type="button" aria-label="刷新三省六部" aria-busy={refreshing||undefined} onClick={onRefresh} disabled={refreshing}
+          className={`ss-refresh min-h-[44px] shrink-0 px-2 text-[13px] font-medium text-[var(--dim)] disabled:opacity-50${refreshing?" ss-refreshing":""}`}>{refreshing ? "刷新中" : "刷新"}</button>
       </div>
       <p className="mt-1 text-[13px] leading-5 text-[var(--dim)]">
         太子分拣 → 中书规划 → 门下封驳 → 尚书派发 → 六部执行 → 验收
@@ -73,36 +74,36 @@ function SanshengPanelInner({ data, onRefresh, refreshing }: {
       {resources.state==="configured"&&<p className="wx3-meta">已绑定 {resources.boundSeatCount} 席 · 来源 {resources.sourceCount} 个 · 冷却池 {resources.coolingPoolCount} 个 · 临时并发上限 {resources.agentLimit}</p>}
       {data.readError && <details className="wx4-disclosure"><summary>读取失败 · 查看原因<span aria-hidden="true">›</span></summary><p className="wx4-detail text-[13px] text-[var(--dim)]">{data.readError}</p></details>}
       <ApprovedTabs label="组织流转视图" value={tab} onChange={setTab} items={[{id:"flow",label:"流转"},{id:"review",label:`封驳 ${data.rejections.length}`},{id:"patrol",label:`巡检 ${data.patrol.length}`},{id:"roles",label:"职责"}]}/>
-      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" className={`ss-stage${stage===st.key?" ss-stage-on":""}`} aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,animationDelay:`${i*60}ms`,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12}}>{st.label}</span><b key={st.count} className="ss-count" style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" className="ss-arrow" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1,animationDelay:`${i*180}ms`}}>›</span>}</button>)}</div><button className="min-h-[44px] text-sm text-[var(--accent)]" type="button" onClick={()=>setStage("")}>全部阶段</button>
+      {tab==="flow"&&<><div role="group" aria-label="流转阶段" style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginTop:12}}>{data.stages.map((st,i)=><button key={st.key} type="button" className={`ss-stage${stage===st.key?" ss-stage-on":""}`} aria-pressed={stage===st.key} onClick={()=>setStage(stage===st.key?"":st.key)} style={{position:"relative",minHeight:64,padding:8,animationDelay:`${i*60}ms`,border:"1px solid var(--border)",borderRadius:10,background:stage===st.key?"var(--accent)":"var(--surface-alt)",color:stage===st.key?"var(--on-accent)":"var(--text)"}}><span style={{display:"block",fontSize:12,overflowWrap:"anywhere"}}>{st.label}</span><b key={st.count} className="ss-count" style={{fontSize:22}}>{st.count}</b>{i<data.stages.length-1&&i%3!==2&&<span aria-hidden="true" className="ss-arrow" style={{position:"absolute",right:-9,top:"36%",color:"var(--dim)",zIndex:1,animationDelay:`${i*180}ms`}}>›</span>}</button>)}</div><button className="min-h-[44px] px-2 text-sm text-[var(--accent)]" type="button" aria-pressed={!stage} onClick={()=>setStage("")}>全部阶段</button>
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">任务流转</p>
-      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无任务。</p>}
+      {data.tasks.filter(t=>!stage||t.stage===stage).length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">{stage ? "该阶段暂无任务。" : "暂无任务。"}</p>}
       {data.tasks.filter(t=>!stage||t.stage===stage).map((t,ti) => (
-        <div key={t.id} className="ss-task-row mt-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(ti,8)*45}ms`}}>
+        <div key={t.id} className="ss-task-row mt-2 text-[14px] leading-6 [overflow-wrap:anywhere]" style={{animationDelay:`${Math.min(ti,8)*45}ms`}}>
           <span className="font-medium text-[var(--text)]">{t.title}</span>
           <span className="text-[var(--dim)]"> · {SS_STAGE[t.stage] ?? t.stage} · {t.dept} · {t.who}</span>
         </div>))}
       </>}{tab==="review"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">门下封驳</p>
       {data.rejections.length === 0 && <p className="mt-1 text-[14px] text-[var(--dim)]">暂无封驳。</p>}
       {data.rejections.map((r, i) => (
-        <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)]">{r.task}：{r.reason}</p>))}
+        <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">{r.task}：{r.reason}</p>))}
       </>}{tab==="patrol"&&<><p className="mt-4 text-[15px] font-semibold text-[var(--text)]">尚书管家巡检</p>
       {data.patrol.length === 0
         ? <p className="mt-1 text-[14px] text-[var(--dim)]">没有卡住的任务。</p>
         : data.patrol.map((n, i) => (
-            <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)]">{n.task}：{n.text}</p>))}
+            <p key={i} className="mt-1 text-[14px] leading-6 text-[var(--red)] [overflow-wrap:anywhere]">{n.task}：{n.text}</p>))}
 </>}{tab==="roles"&&<div>      <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">三省与管家</p>
       {data.roles.map((r,ri) => (
         <div key={r.role} className="ss-seat-row mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(ri,8)*45}ms`}}>
-          <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{r.role}</span>
-          <span className="min-w-[52%] flex-1 text-[var(--dim)]">{r.duty}</span>
-          <span className="w-full pl-14 text-[var(--dim)]">{r.who}</span>
+          <span className="w-12 shrink-0 font-semibold text-[var(--text)] [overflow-wrap:anywhere]">{r.role}</span>
+          <span className="min-w-[52%] flex-1 text-[var(--dim)] [overflow-wrap:anywhere]">{r.duty}</span>
+          <span className="w-full pl-14 text-[var(--dim)] [overflow-wrap:anywhere]">{r.who}</span>
         </div>))}
       <p className="mt-4 text-[15px] font-semibold text-[var(--text)]">六部专长</p>
       {data.departments.map((d,di) => (
         <div key={d.dept} className="ss-seat-row mt-2 flex flex-wrap gap-x-2 text-[14px] leading-6" style={{animationDelay:`${Math.min(di,8)*45}ms`}}>
-          <span className="w-12 shrink-0 font-semibold text-[var(--text)]">{d.dept}</span>
-          <span className="min-w-[52%] flex-1 text-[var(--dim)]">{d.duty}</span>
-          <span className="w-full pl-14 text-[var(--dim)]">{d.who}</span>
+          <span className="w-12 shrink-0 font-semibold text-[var(--text)] [overflow-wrap:anywhere]">{d.dept}</span>
+          <span className="min-w-[52%] flex-1 text-[var(--dim)] [overflow-wrap:anywhere]">{d.duty}</span>
+          <span className="w-full pl-14 text-[var(--dim)] [overflow-wrap:anywhere]">{d.who}</span>
         </div>))}
 </div>}
     </section>);
@@ -142,8 +143,9 @@ function RealtimeSearchPanelInner({
       <section aria-label="实时搜查" className="grp px-5 py-4">
         <p className="text-[17px] font-semibold text-[var(--text)]">实时搜查</p>
         <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
-          还没读到搜查数据，稍后再看。
+          还没读到搜查数据（未读到或确无数据）。
         </p>
+        <button type="button" aria-busy={refreshing||undefined} disabled={refreshing} onClick={onRefresh} className="mt-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--accent)] disabled:opacity-50">{refreshing ? "刷新中…" : "重新读取"}</button>
       </section>
     );
   }
@@ -201,10 +203,10 @@ function RealtimeSearchPanelInner({
         </p>
         {data.sources.length === 0 ? (
           <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
-            还没有搜查源。
+            {data.readError ? "读取失败，暂无可显示的搜查源。" : "还没有搜查源。"}
           </p>
         ) : (
-          <div><ApprovedTabs label="监控状态筛选" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"bad",label:"异常"},{id:"unknown",label:"未知"}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>{data.sources.filter(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status))).map((s,si)=>{const rtCls=s.stale?"rt-stale":s.status==="error"?"rt-error":s.status==="ok"?"rt-ok":s.status==="nochange"?"rt-nochange":"rt-never";const freshPct=s.lastCheckedAgeSec===null||!s.interval?0:Math.max(4,Math.min(100,100*(1-s.lastCheckedAgeSec/(3*s.interval))));return <button key={s.url} type="button" onClick={()=>setSource(s.url)} aria-label={`监控源 ${s.name}`} aria-pressed={source===s.url} className={`rt-source-card ${rtCls}`} style={{minHeight:76,textAlign:"left",border:"1px solid var(--border)",borderRadius:10,padding:10,animationDelay:`${Math.min(si,8)*55}ms`}}><span style={{color:s.status==="error"?"var(--red)":s.stale?"var(--amber)":s.status==="ok"?"var(--green)":"var(--dim)"}}><span aria-hidden="true" className="rt-dot">●</span> {s.stale?"可能过期":rtStatus(s.status).text}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{s.name}</b><span className="rt-source-meta">{rtChecked(s.lastCheckedAt,now)}</span><span aria-hidden="true" className="rt-fresh"><span className={`rt-fresh-fill ${rtCls}`} style={{width:`${freshPct}%`}}/></span></button>;})}</div>{!data.sources.some(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status)))&&<p className="wx3-meta">此分类没有监控源。</p>}{data.sources.filter(s=>s.url===source).map(s=><HomeSubpage key={s.url} title={s.name} onClose={()=>setSource("")} nested><section className="grp px-4 py-3"><DetailLine label="状态" value={rtStatus(s.status).text}/><DetailLine label="最后检查" value={rtChecked(s.lastCheckedAt,now)}/><DetailLine label="间隔（秒）" value={String(s.interval??"未知")}/><DetailLine label="条目" value={String(s.items??"未知")}/><DetailLine label="连续失败" value={String(s.fails??"未知")}/>{s.hub&&<DetailLine label="推送 hub" value={s.hub}/>}<DetailLine label="错误" value={s.lastError||"未记录"}/>{s.stale&&<p>超过三个间隔没查，可能卡住。</p>}</section></HomeSubpage>)}</div>
+          <div><ApprovedTabs label="监控状态筛选" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"bad",label:"异常"},{id:"unknown",label:"未知"}]}/><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:12}}>{data.sources.filter(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status))).map((s,si)=>{const rtCls=s.stale?"rt-stale":s.status==="error"?"rt-error":s.status==="ok"?"rt-ok":s.status==="nochange"?"rt-nochange":"rt-never";const freshPct=s.lastCheckedAgeSec===null||!s.interval?0:Math.max(4,Math.min(100,100*(1-s.lastCheckedAgeSec/(3*s.interval))));return <button key={s.url} type="button" onClick={()=>setSource(s.url)} aria-label={`监控源 ${s.name}`} aria-haspopup="dialog" aria-pressed={source===s.url} className={`rt-source-card ${rtCls}`} style={{minHeight:76,textAlign:"left",border:"1px solid var(--border)",borderRadius:10,padding:10,animationDelay:`${Math.min(si,8)*55}ms`}}><span style={{color:s.status==="error"?"var(--red)":s.stale?"var(--amber)":s.status==="ok"?"var(--green)":"var(--dim)"}}><span aria-hidden="true" className="rt-dot">●</span> {s.stale?"可能过期":rtStatus(s.status).text}</span><b style={{display:"block",overflowWrap:"anywhere"}}>{s.name}</b><span className="rt-source-meta" style={{overflowWrap:"anywhere"}}>{rtChecked(s.lastCheckedAt,now)}</span><span aria-hidden="true" className="rt-fresh"><span className={`rt-fresh-fill ${rtCls}`} style={{width:`${freshPct}%`}}/></span></button>;})}</div>{!data.sources.some(s=>filter==="all"||(filter==="bad"&&(s.status==="error"||s.stale))||(filter==="unknown"&&!['ok','nochange','error'].includes(s.status)))&&<p className="wx3-meta">此分类没有监控源。</p>}{data.sources.filter(s=>s.url===source).map(s=><HomeSubpage key={s.url} title={s.name} onClose={()=>setSource("")} nested><section className="grp px-4 py-3"><DetailLine label="状态" value={rtStatus(s.status).text}/><DetailLine label="最后检查" value={rtChecked(s.lastCheckedAt,now)}/><DetailLine label="间隔（秒）" value={String(s.interval??"未知")}/><DetailLine label="条目" value={String(s.items??"未知")}/><DetailLine label="连续失败" value={String(s.fails??"未知")}/>{s.hub&&<DetailLine label="推送 hub" value={s.hub}/>}<DetailLine label="错误" value={s.lastError||"未记录"}/>{s.stale&&<p>超过三个间隔没查，可能卡住。</p>}</section></HomeSubpage>)}</div>
         )}
       </section>}
 
@@ -215,7 +217,7 @@ function RealtimeSearchPanelInner({
         </p>
         {data.events.length === 0 ? (
           <p className="mt-2 text-[14px] leading-6 text-[var(--dim)]">
-            还没有变化事件。源有更新时这里会出现。
+            {data.readError ? "读取失败，暂无可显示的变化事件。" : "还没有变化事件。源有更新时这里会出现。"}
           </p>
         ) : (
           <ol className="mt-2 border-t border-[var(--border)]">
@@ -226,14 +228,14 @@ function RealtimeSearchPanelInner({
                 style={{ animationDelay: `${Math.min(ei, 8) * 45}ms` }}
               >
                 <div className="flex items-baseline gap-2">
-                  <span className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-[var(--text)]">
+                  <span className="min-w-0 flex-1 text-[15px] font-semibold leading-5 text-[var(--text)] [overflow-wrap:anywhere]">
                     {e.title || RT_KIND[e.kind] || e.kind}
                   </span>
                   <span className="shrink-0 text-[12px] tabular-nums text-[var(--dim)]">
                     {listTimeLabel(e.at)}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
+                <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">
                   {e.source} · {RT_KIND[e.kind] ?? (e.kind || "事件")}
                   {e.seq ? ` · #${e.seq}` : ""}
                 </p>
@@ -242,14 +244,16 @@ function RealtimeSearchPanelInner({
                     href={e.link}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-0.5 block min-h-[32px] truncate text-[13px] leading-5 text-[var(--accent)]"
+                    aria-label={`打开变化链接（新窗口）：${e.title || e.link}`}
+                    title={e.link}
+                    className="mt-0.5 block min-h-[44px] truncate py-3 text-[13px] leading-5 text-[var(--accent)]"
                   >
                     {e.link}
                   </a>
                 )}
                 {e.diff && (
                   <details className="mt-1">
-                    <summary className="min-h-[32px] cursor-pointer text-[13px] leading-5 text-[var(--accent)]">
+                    <summary className="flex min-h-[44px] cursor-pointer items-center text-[13px] leading-5 text-[var(--accent)]">
                       看改动
                     </summary>
                     <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-[var(--surface-alt)] p-3 text-[12px] leading-5 text-[var(--text)]">
@@ -271,9 +275,9 @@ function RealtimeSearchPanelInner({
       {tab==="errors" && (
         <section aria-label="搜查错误" className="grp px-5 py-4">
           <p className="text-[17px] font-semibold text-[var(--text)]">失败的源</p>
-          {data.errors.length===0&&<p className="wx3-meta">没有失败的源。</p>}<ul className="grp-divide mt-2 border-t border-[var(--border)]">
+          {data.errors.length===0&&<p className="wx3-meta">{data.readError ? "读取失败，暂无可显示的失败源。" : "没有失败的源。"}</p>}<ul className="grp-divide mt-2 border-t border-[var(--border)]">
             {data.errors.map((e, i) => (
-              <li key={`${e.source}-${i}`} className="rt-error-row py-2 text-[14px] leading-6" style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}>
+              <li key={`${e.source}-${i}`} className="rt-error-row py-2 text-[14px] leading-6 [overflow-wrap:anywhere]" style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}>
                 <span className="font-semibold text-[var(--text)]">{e.source}</span>
                 <span className="text-[var(--red)]"> · {e.error}</span>
               </li>
@@ -356,7 +360,7 @@ function FeishuPanelInner({ bots, chiefName }: { bots: Bot[]; chiefName: string 
             <span style={{ color: feishuQ.isError ? "var(--red)" : bound ? "var(--accent)" : "var(--dim)", fontSize: 14 }}>{feishuQ.isError ? "查询失败" : feishuQ.isPending ? "查询中" : bound ? "已绑定" : "未绑定"}　›</span>
           </summary>
           <div style={{ ...lineStyle, padding: "10px 14px", fontSize: 13, color: "var(--dim)", lineHeight: 1.65 }}>
-            <p>{bound ? "已绑定，可以往飞书群发消息。" : "未绑定。"}</p>
+            <p>{feishuQ.isError ? "查询失败，绑定状态未知。" : bound ? "已绑定，可以往飞书群发消息。" : "未绑定。"}</p>{feishuQ.isError && <button type="button" aria-busy={feishuQ.isFetching||undefined} disabled={feishuQ.isFetching} onClick={() => void feishuQ.refetch()} className="mt-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新查询</button>}
             {!feishuQ.isPending && !feishuQ.isError && <div style={{ marginTop: 8 }}>{[["应用编号", saved?.hasAppId], ["应用密钥", saved?.hasAppSecret], ["群编号", saved?.hasChatId]].map(([label, ready]) => <div key={String(label)} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}><span>{label}</span><span>{ready ? "已注入" : "未注入"}</span></div>)}</div>}
           </div>
         </details>
@@ -374,13 +378,13 @@ function FeishuPanelInner({ bots, chiefName }: { bots: Bot[]; chiefName: string 
           <textarea {...FIELDS.saveFeishu.draft} aria-label="飞书测试提问草稿" placeholder="输入想在飞书群里测试的问题" rows={3} value={draftText} onChange={e => setDraft(e.target.value)} style={{ display: "block", width: "100%", minHeight: 84, resize: "vertical", background: "transparent", fontSize: 15, lineHeight: 1.6, color: "var(--text)" }} />
           <div style={{ ...lineStyle, display: "flex", gap: 8, paddingTop: 10, marginTop: 6 }}>
             <button type="button" aria-label="复制测试提问" disabled={!draftText.trim()} title={!draftText.trim() ? "先写测试提问" : undefined} onClick={() => void copyDraft()} className="disabled:opacity-50" style={{ ...buttonStyle, background: "var(--surface-alt)", color: "var(--text)" }}>复制提问</button>
-            {bound && <button type="button" aria-label="把草稿发到飞书群" disabled={send.isPending || !draftText.trim()} onClick={() => send.mutate()} className="disabled:opacity-50" style={{ ...buttonStyle, background: "var(--accent)", color: "var(--on-accent)" }}>{send.isPending ? "发送中…" : "发到飞书群"}</button>}
+            {bound && <button type="button" aria-label="把草稿发到飞书群" aria-busy={send.isPending||undefined} disabled={send.isPending || !draftText.trim()} onClick={() => send.mutate()} className="disabled:opacity-50" style={{ ...buttonStyle, background: "var(--accent)", color: "var(--on-accent)" }}>{send.isPending ? "发送中…" : "发到飞书群"}</button>}
           </div>
         </section>
       </div>
-      <button type="button" aria-label="存下飞书预留设置" disabled={save.isPending} onClick={() => save.mutate()} className="disabled:opacity-50" style={{ ...buttonStyle, flex: "none", width: "100%", background: "var(--accent)", color: "var(--on-accent)", fontWeight: 600 }}>{save.isPending ? "保存中…" : "保存设置"}</button>
-      {notice && <p role="status" className="text-sm text-[var(--text)]">{notice}</p>}
-      {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
+      <button type="button" aria-label="存下飞书预留设置" aria-busy={save.isPending||undefined} disabled={save.isPending} onClick={() => save.mutate()} className="disabled:opacity-50" style={{ ...buttonStyle, flex: "none", width: "100%", background: "var(--accent)", color: "var(--on-accent)", fontWeight: 600 }}>{save.isPending ? "保存中…" : "保存设置"}</button>
+      {notice && <p role="status" className="text-sm text-[var(--text)] [overflow-wrap:anywhere]">{notice}</p>}
+      {error && <p role="alert" className="text-sm text-[var(--red)] [overflow-wrap:anywhere]">{error}</p>}
       <section style={sectionStyle}>
         <details aria-label="绑定步骤"><summary style={{ ...rowStyle, listStyle: "none", cursor: "pointer" }}><span>绑定步骤</span><span style={{ color: "var(--dim)" }}>›</span></summary><div style={{ ...lineStyle, padding: "0 14px 14px" }}>
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-[15px] leading-6 text-[var(--dim)]">
@@ -518,7 +522,7 @@ function VisionMapInner({
     const done = snap.tasks.filter((t) => t.status === "DONE").length;
     return [
       { label: "总愿景", value: "通用开放世界小说运行时，模型原生表达、界面退到不可见" },
-      { label: "进度", value: `任务做完 ${done}/${snap.tasks.length} 件` },
+      { label: "进度", value: snap.dataStatus?.tasksNote && snap.tasks.length === 0 ? "任务还没接通新数据，完成数读不到（空着不等于没活）" : `任务做完 ${done}/${snap.tasks.length} 件` },
       { label: "负责人", value: "小总（总指挥）" },
       { label: "平台模型", value: "Muse · Muse Spark" },
     ];
@@ -539,7 +543,9 @@ function VisionMapInner({
       );
       const status =
         tasks.length === 0
-          ? "还没任务登记到这条线"
+          ? snap.dataStatus?.tasksNote
+            ? "任务还没接通新数据，这条线有没有活还看不到"
+            : "还没任务登记到这条线"
           : `${tasks.length} 件任务 · 做完 ${lineDone}${running ? ` · 正在做 ${running}` : ""}${gates ? ` · ${gates} 件等你拍板` : ""}`;
       const ownerText = owners.length
         ? owners.slice(0, 4).join("、") + (owners.length > 4 ? ` 等 ${owners.length} 人` : "")
@@ -591,17 +597,9 @@ function VisionMapInner({
 
   const byId = new Map(branches.map((b) => [b.id, b]));
   const selTitle =
-    selected === "centre"
-      ? "主线项目"
-      : (byId.get(selected)?.title ??
-        branches.flatMap((b) => b.children).find((c) => c.id === selected)?.title ??
-        "主线项目");
+    selected === "centre" ? "主线项目" : (byId.get(selected)?.title ?? "主线项目");
   const selDetail =
-    selected === "centre"
-      ? centreDetail
-      : (byId.get(selected)?.detail ??
-        branches.flatMap((b) => b.children).find((c) => c.id === selected)?.detail ??
-        centreDetail);
+    selected === "centre" ? centreDetail : (byId.get(selected)?.detail ?? centreDetail);
 
   const clampScale = (v: number) => Math.min(2.4, Math.max(1, v));
   const clampPan = (v: number) => Math.min(220, Math.max(-220, v));
@@ -652,7 +650,9 @@ function VisionMapInner({
     if (pointers.current.size < 2) gesture.current = null;
   };
   const pick = (id: string) => {
-    if (!dragged.current) setSelected(id);
+    // 拖动后 dragged 残留会误吞随后的键盘 Enter 激活，消费一次即清。
+    if (dragged.current) { dragged.current = false; return; }
+    setSelected(id);
   };
 
   return (
@@ -661,7 +661,7 @@ function VisionMapInner({
         点卡片看详情 · 虚线是跨线依赖 · 上下滑动翻页，双指捏合放大
       </p>
       <div
-        role="application"
+        role="group"
         aria-label="愿景思维导图，点节点看详情，上下滑动翻页，可双指缩放"
         className="vision-stage relative touch-pan-y select-none overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--sidebar)]"
         style={{ aspectRatio: `${VISION_W} / ${VISION_H}` }}
@@ -739,17 +739,24 @@ function VisionMapInner({
             }}
           >
             <span className="vision-centre-title block font-bold leading-tight">主线项目</span>
-            <span className="vision-centre-sub block leading-tight opacity-90">
+            <span className="vision-centre-sub block leading-tight opacity-90 [overflow-wrap:anywhere]">
               通用开放世界小说运行时
             </span>
           </button>
           {branches.map((b) => {
-            const branchSelected =
-              selected === b.id || b.children.some((c) => c.id === selected);
+            const branchSelected = selected === b.id;
+            // 整卡一个点击区（刑部审加速前端11条件1）：阶段/目标子行是
+            // 信息行不是独立小按钮，改非交互文本；点卡任意处开该枝详情，
+            // 详情里已有当前阶段/下一目标。布局/卡高/一屏六卡不变，
+            // 拖动守卫 pick() 的 dragged 吞点击保留。
             return (
-              <div
+              <button
                 key={b.id}
-                className={`absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border bg-[var(--surface)] shadow-sm ${
+                type="button"
+                aria-label={`看节点详情：${b.title}（含当前阶段和下一目标）`}
+                aria-pressed={branchSelected}
+                onClick={() => pick(b.id)}
+                className={`absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border bg-[var(--surface)] text-left shadow-sm ${
                   branchSelected
                     ? "border-[var(--accent)] ring-1 ring-[var(--accent)]"
                     : "border-[var(--border)]"
@@ -762,42 +769,28 @@ function VisionMapInner({
                   padding: "2cqw",
                 }}
               >
-                <button
-                  type="button"
-                  aria-label={`看节点详情：${b.title}`}
-                  aria-pressed={selected === b.id}
-                  onClick={() => pick(b.id)}
-                  className="w-full text-left"
-                >
-                  <span className="vision-branch-title block font-semibold leading-tight text-[var(--text)]">
-                    {b.title}
-                  </span>
-                  <span className="vision-branch-sub mt-[0.6cqw] block leading-snug text-[var(--dim)]">
-                    {b.sub}
-                  </span>
-                </button>
-                <div className="mt-auto border-t border-[var(--border)] pt-[1.2cqw]">
+                <span className="vision-branch-title block font-semibold leading-tight text-[var(--text)] [overflow-wrap:anywhere]">
+                  {b.title}
+                </span>
+                <span className="vision-branch-sub mt-[0.6cqw] block leading-snug text-[var(--dim)] [overflow-wrap:anywhere]">
+                  {b.sub}
+                </span>
+                <span className="mt-auto block border-t border-[var(--border)] pt-[1.2cqw]">
                   {b.children.map((c) => (
-                    <button
+                    <span
                       key={c.id}
-                      type="button"
-                      aria-label={`看节点详情：${b.title}${c.title}`}
-                      aria-pressed={selected === c.id}
-                      onClick={() => pick(c.id)}
-                      className={`flex w-full items-baseline gap-[1.2cqw] rounded-lg px-[1cqw] py-[0.7cqw] text-left leading-snug ${
-                        selected === c.id ? "bg-[var(--surface-alt)]" : ""
-                      }`}
+                      className="flex w-full items-baseline gap-[1.2cqw] rounded-lg px-[1cqw] py-[0.7cqw] leading-snug"
                     >
                       <span className="vision-child-label shrink-0 text-[var(--faint)]">
                         {c.title === "当前阶段" ? "阶段" : "目标"}
                       </span>
-                      <span className="vision-child-text min-w-0 font-medium text-[var(--text)]">
+                      <span className="vision-child-text min-w-0 font-medium text-[var(--text)] [overflow-wrap:anywhere]">
                         {c.short}
                       </span>
-                    </button>
+                    </span>
                   ))}
-                </div>
-              </div>
+                </span>
+              </button>
             );
           })}
         </div>
@@ -806,29 +799,32 @@ function VisionMapInner({
         <button
           type="button"
           aria-label="导图缩小"
+          disabled={view.scale <= 1}
           onClick={() => zoom(0.8)}
-          className="flex min-h-[48px] items-center justify-center gap-1 rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)]"
+          className="flex min-h-[48px] items-center justify-center gap-1 rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
         >
           <span aria-hidden="true" className="text-xl leading-none">−</span> 缩小
         </button>
         <button
           type="button"
           aria-label="导图放大"
+          disabled={view.scale >= 2.4}
           onClick={() => zoom(1.25)}
-          className="flex min-h-[48px] items-center justify-center gap-1 rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)]"
+          className="flex min-h-[48px] items-center justify-center gap-1 rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
         >
           <span aria-hidden="true" className="text-xl leading-none">+</span> 放大
         </button>
         <button
           type="button"
           aria-label="导图回到全图"
+          disabled={view.scale === 1 && view.x === 0 && view.y === 0}
           onClick={() => setView({ scale: 1, x: 0, y: 0 })}
-          className="flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)]"
+          className="flex min-h-[48px] items-center justify-center rounded-full bg-[var(--surface)] text-[15px] font-semibold text-[var(--text)] disabled:opacity-50"
         >
           全图
         </button>
       </div>
-      <div className="obs-item vp-vision-detail mt-2.5 rounded-[24px] bg-[var(--surface)] px-4 py-3">
+      <div aria-live="polite" className="obs-item vp-vision-detail mt-2.5 rounded-[24px] bg-[var(--surface)] px-4 py-3">
         <h3 className="text-base font-semibold text-[var(--text)]">{selTitle}</h3>
         <div className="mt-1.5 space-y-1">
           {selDetail.map((d) => (
@@ -878,6 +874,7 @@ function FleetPanelInner({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PeopleFilter>("all");
   const [visible, setVisible] = useState(30);
+  const fleetEndRef = useRef<HTMLParagraphElement>(null);
   const q = query.trim().toLowerCase();
   const bucket = (b: Bot): Exclude<PeopleFilter, "all"> =>
     b.running ? "running" : b.stale ? "stale" : b.stopped ? "stopped" : b.count > 0 ? "idle" : "norecord";
@@ -927,7 +924,7 @@ function FleetPanelInner({
           : { word: "无记录", color: "var(--border)" };
   return (
     <div>
-      <section className="grp p-3 space-y-3" aria-label="团队人员状态"><div className="flex items-center gap-3"><div className="shrink-0 text-center"><b className="text-2xl">{bots.length}</b><p className="wx3-meta">总人数</p></div><div className="min-w-0 flex-1"><div className="flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]">{filters.slice(1).map((f,i)=><span key={f.id} style={{flex:counts[f.id],background:["var(--green)","var(--amber)","var(--dim)","var(--faint)","var(--border)"][i],transition:"flex 240ms"}}/>)}</div><div className="mt-2 grid grid-cols-2 gap-1">{filters.slice(1).map(f=><button key={f.id} aria-pressed={filter===f.id} onClick={()=>{setFilter(f.id);setVisible(30)}} className="min-h-[44px] text-left text-sm">{f.label} <b>{counts[f.id]}</b></button>)}</div></div></div></section>
+      <section className="grp p-3 space-y-3" aria-label="团队人员状态"><div className="flex items-center gap-3"><div className="shrink-0 text-center"><b className="text-2xl">{bots.length}</b><p className="wx3-meta">总人数</p></div><div className="min-w-0 flex-1"><div aria-hidden="true" className="flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]">{filters.slice(1).map((f,i)=><span key={f.id} style={{flex:counts[f.id],background:["var(--green)","var(--amber)","var(--dim)","var(--faint)","var(--border)"][i],transition:"flex 240ms"}}/>)}</div><div className="mt-2 grid grid-cols-2 gap-1">{filters.slice(1).map(f=><button key={f.id} type="button" aria-label={`只看${f.label}的人，共 ${counts[f.id]} 个`} aria-pressed={filter===f.id} onClick={()=>{setFilter(f.id);setVisible(30)}} className="min-h-[44px] px-1 text-left text-sm">{f.label} <b>{counts[f.id]}</b></button>)}</div></div></div></section>
       {/* 搜索 + 筛选吸顶：不透明米黄底，滚动时盖住列表但不与卡片叠压混排 */}
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
         <input
@@ -939,6 +936,7 @@ function FleetPanelInner({
             setQuery(e.target.value);
             setVisible(30);
           }}
+          onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); setVisible(30); } }}
           className="min-h-[52px] w-full bg-[var(--surface)] px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
         />
         <div
@@ -1031,14 +1029,14 @@ function FleetPanelInner({
         <button
           type="button"
           aria-label={`再看 30 个人，还剩 ${list.length - shown.length} 个`}
-          onClick={() => setVisible((v) => v + 30)}
+          onClick={() => { const next = visible + 30; setVisible(next); if (next >= list.length) requestAnimationFrame(() => fleetEndRef.current?.focus()); }}
           className="mt-3 flex min-h-[52px] w-full items-center justify-center rounded-full bg-[var(--surface)] px-4 py-3 text-[15px] font-medium text-[var(--text)]"
         >
           再看 30 个（已显示 {shown.length} / {list.length} 人）
         </button>
       )}
       {list.length > 0 && list.length <= shown.length && list.length > 30 && (
-        <p className="py-3 text-center text-[13px] tabular-nums text-[var(--faint)]">
+        <p ref={fleetEndRef} tabIndex={-1} className="py-3 text-center text-[13px] tabular-nums text-[var(--faint)]">
           {list.length} 个人都显示完了
         </p>
       )}
@@ -1077,24 +1075,17 @@ function SettingsPageInner({
   const shownGroups = groups
     .map((g) => g.filter(match))
     .filter((g) => g.length > 0);
-  const row = (r: SettingsRow) => (
-    <button
-      key={r.label}
-      disabled={!r.run}
-      type="button"
-      aria-label={r.label}
-      onClick={r.run}
-      className="settings-row flex w-full items-center text-left hover:bg-[var(--surface-alt)]"
-    >
+  const row = (r: SettingsRow) => {
+    const inner = (<>
       <span className="s-ico">
         <Icon d={r.icon} size={21} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[17px] leading-6 text-[var(--text)]">
+        <span className="block text-[17px] leading-6 text-[var(--text)] [overflow-wrap:anywhere]">
           {r.label}
         </span>
         {r.sub && (
-          <span className="block text-[14px] leading-5 text-[var(--dim)]">
+          <span className="block text-[14px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">
             {r.sub}
           </span>
         )}
@@ -1105,8 +1096,14 @@ function SettingsPageInner({
         </span>
       )}
       {r.run && <span className="shrink-0 text-[var(--faint)]"><Icon d={ICON.chevRight} size={18} /></span>}
-    </button>
-  );
+    </>);
+    // 无动作的行不是按钮：不进 Tab 序、不冒充可点；有动作的行标签带副文与 meta。
+    return r.run ? (
+      <button key={r.label} type="button" aria-label={[r.label, r.sub, r.meta].filter(Boolean).join("，")} onClick={r.run} className="settings-row flex w-full items-center text-left hover:bg-[var(--surface-alt)]">{inner}</button>
+    ) : (
+      <div key={r.label} className="settings-row flex w-full items-center text-left">{inner}</div>
+    );
+  };
   return (
     <div className="wx3-settings space-y-3">
       {(!q || "账户 我".includes(q)) && (
@@ -1190,7 +1187,8 @@ function SitesPageInner({
     ({ line }) => !q || `${line.name} ${line.desc}`.toLowerCase().includes(q),
   );
   const extraRepos = snap.git.repos.filter(
-    (r) => !LINES.some((l) => l.gitKey === r.key),
+    (r) => !LINES.some((l) => l.gitKey === r.key) &&
+      (!q || `${r.name || ""} ${r.pathLabel || ""}`.toLowerCase().includes(q)),
   );
   const clusters = clusterGroups(bots, fnOrder).filter(
     (c) => !q || fnLabel(c.fn).toLowerCase().includes(q),
@@ -1225,7 +1223,7 @@ function SitesPageInner({
               <div key={line.id} className="border-b border-[var(--border)]">
                 <button
                   type="button"
-                  aria-expanded={expanded}
+                  aria-haspopup="dialog"
                   aria-label={`${line.name}，${line.desc}`}
                   onClick={() => {setOpen(line.id);setProjectTab("tasks");}}
                   className="flex min-h-[76px] w-full items-center gap-4 px-1 py-3 text-left hover:bg-[var(--surface-alt)]"
@@ -1255,7 +1253,7 @@ function SitesPageInner({
                   </span>
                 </button>
                 {expanded && (
-                  <HomeSubpage title={line.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-3"><p>{line.desc}</p><p className="text-xl font-semibold">{done} / {tasks.length} 件完成</p><div style={{height:8,borderRadius:4,background:"var(--surface-alt)",overflow:"hidden"}}><div style={{height:"100%",background:"var(--accent)",width:`${tasks.length?done/tasks.length*100:0}%`}}/></div><ApprovedTabs label="项目详情分类" value={projectTab} onChange={setProjectTab} items={[{id:"tasks",label:"任务"},{id:"repo",label:"仓库"},{id:"deploy",label:"部署与验收"}]}/>{projectTab==="tasks"&&<>{tasks.map(t=><DetailLine key={t.id} label={plainTaskTitle(t)} value={t.status}/>)}{!tasks.length&&<p className="wx3-meta">没有已关联任务</p>}</>}{projectTab==="repo"&&(repo?<><DetailLine label="仓库位置" value={repo.pathLabel}/><GitSection snap={{...snap,git:{...snap.git,repos:[repo]}}}/></>:<p>{line.gitNote||"还没登记 git 仓。"}</p>)}{projectTab==="deploy"&&<><DetailLine label="最近提交" value={repo?.lastCommit||"未记录"}/><p className="wx3-meta">暂无部署记录。</p>{tasks.filter(t=>t.status==="VERIFYING"||t.status==="FAILED").map(t=><details key={t.id}><summary>{plainTaskTitle(t)} · {t.status}</summary><p>{t.evidence||"暂无验收证据"}</p></details>)}</>}                    <div className="flex flex-wrap gap-2 pt-1">
+                  <HomeSubpage title={line.name} onClose={()=>setOpen("")}><section className="grp px-4 py-3 space-y-3"><p>{line.desc}</p><p className="text-xl font-semibold">{done} / {tasks.length} 件完成</p><div style={{height:8,borderRadius:4,background:"var(--surface-alt)",overflow:"hidden"}}><div style={{height:"100%",background:"var(--accent)",width:`${tasks.length?done/tasks.length*100:0}%`}}/></div><ApprovedTabs label="项目详情分类" value={projectTab} onChange={setProjectTab} items={[{id:"tasks",label:"任务"},{id:"repo",label:"仓库"},{id:"deploy",label:"部署与验收"}]}/>{projectTab==="tasks"&&<>{tasks.map(t=><DetailLine key={t.id} label={plainTaskTitle(t)} value={t.status}/>)}{!tasks.length&&<p className="wx3-meta">没有已关联任务</p>}</>}{projectTab==="repo"&&(repo?<><DetailLine label="仓库位置" value={repo.pathLabel}/><GitSection snap={{...snap,git:{...snap.git,repos:[repo]}}}/></>:<p>{line.gitNote||"还没登记 git 仓。"}</p>)}{projectTab==="deploy"&&<><DetailLine label="最近提交" value={repo?.lastCommit||"未记录"}/><p className="wx3-meta">暂无部署记录。</p>{tasks.filter(t=>t.status==="VERIFYING"||t.status==="FAILED").map(t=><details key={t.id}><summary className="flex min-h-[44px] cursor-pointer items-center [overflow-wrap:anywhere]">{plainTaskTitle(t)} · {t.status}</summary><p className="[overflow-wrap:anywhere]">{t.evidence||"暂无验收证据"}</p></details>)}</>}                    <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
                         onClick={()=>{setOpen("");onTasks();}}
@@ -1338,7 +1336,7 @@ function SitesPageInner({
           })}
           {clusters.length === 0 && (
             <p className="py-16 text-center text-[15px] text-[var(--dim)]">
-              没有共享的工作区。
+              {q ? "没有这个共享工作区，换个词试试。" : "没有共享的工作区。"}
             </p>
           )}
         </div>
