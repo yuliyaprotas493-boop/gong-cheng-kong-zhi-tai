@@ -27,6 +27,14 @@ docs/**/*.jpg
 # 再生成，控制台只读盘上文件；严禁入仓（门下审查条件4，工部 2026-12-17 处置）。
 backend/platform-points/points-live.json
 
+# *-live.json 一律运行态快照（2026-12-19 稳定收口条件1：backend/orca/
+# acp-live.json 未跟踪进 gate 上传集被内容扫描拦）。本仓命名口径：
+# 真快照叫 <名>-live.json 本机再生成，样例叫 <名>-live.example.json
+# （backend/examples/，不命中本规则）；已跟踪文件无一命中，源码
+# live-*.js / live.json 亦不命中。gate 路径硬规则同表（gate.rs +
+# gate-push-scan.py 回滚表），强行 add -f 也会被清单断言拦。
+*-live.json
+
 # 敏感运行态：本机数据库与凭据文件，严禁进公开仓
 *.db
 *.db-wal
