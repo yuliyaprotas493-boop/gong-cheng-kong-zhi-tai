@@ -167,7 +167,17 @@ export function FleetView(props: FleetViewProps): ReactElement {
     </div>
   )
   return (
-    <div className="lc-root" ref={rootRef}>
+    <div
+      className="lc-root"
+      ref={rootRef}
+      onKeyDown={(ev) => {
+        if (ev.key !== 'Escape' || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+        if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLTextAreaElement) return
+        if (focusTaskId !== null) { ev.preventDefault(); setFocusTaskId(null) }
+        else if (pinnedId !== null) { ev.preventDefault(); pinToggle(pinnedId) }
+        else if (ownerFilter !== null) { ev.preventDefault(); setOwnerFilter(null) }
+      }}
+    >
       <FleetSummary forest={forest} team={team} book={null} currency="cny" t={t} fmt={props.kit.fmt} />
       <div className="lc-cols" ref={colsRef}>
         <div className="lc-col lc-col-graph flex-1 min-w-[min(420px,100%)]">

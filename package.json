@@ -38,6 +38,7 @@
     "test:member-board-selection-ui": "node --test scripts/test-member-board-selection-ui.mjs",
     "test:work-lens-history-ui": "node --test scripts/test-work-lens-history-ui.mjs",
     "test:queue-strip-read-state-ui": "node --test scripts/test-queue-strip-read-state-ui.mjs",
+    "test:press-motion-css": "node --test scripts/test-press-motion-css.mjs",
     "test:app-view-history-ui": "node --test scripts/test-app-view-history-ui.mjs",
     "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
@@ -50,7 +51,13 @@
     "test:orca-manual-review-ui": "node --test scripts/test-orca-manual-review-ui.mjs",
     "test:orca-multi-delivery-ui": "node --test scripts/test-orca-multi-delivery-ui.mjs",
     "test:orca-goal-images-ui": "node --test scripts/test-orca-goal-images-ui.mjs",
-    "test:orca-step-handoff-ui": "node --test scripts/test-orca-step-handoff-ui.mjs"
+    "test:orca-step-handoff-ui": "node --test scripts/test-orca-step-handoff-ui.mjs",
+    "test:task-count-honesty-ui": "node --test scripts/test-task-count-honesty-ui.mjs",
+    "test:tasks-live-ui": "node --test scripts/test-tasks-live-ui.mjs",
+    "test:alarm-summary-ui": "node --test scripts/test-alarm-summary-ui.mjs",
+    "test:advisory-summary-ui": "node --test scripts/test-advisory-summary-ui.mjs",
+    "test:skill-registry-degraded-ui": "node --test scripts/test-skill-registry-degraded-ui.mjs",
+    "test:tasks-live-behavior": "node --test scripts/test-tasks-live-behavior.mjs"
   },
   "type": "module",
   "version": "1.0.0"

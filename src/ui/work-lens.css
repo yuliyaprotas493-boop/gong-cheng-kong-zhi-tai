@@ -32,3 +32,11 @@
 .wl-row:active,.wl-node:active,.wl-link:active,.wl-legend button:active{transform:scale(.99);background:var(--accent-soft)}
 .wl button:focus-visible,.wl select:focus-visible,.wl input:focus-visible,.wl-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.wl-enter{animation:none}.wl-tabs button:active,.wl-row:active,.wl-node:active,.wl-link:active,.wl-legend button:active{transform:none}.wl *,.wl-tabs button{transition:none!important}}
+
+/* 2026-12-19 路A：触控热区≥44（视觉柱宽不变）、长文本折行。无新 scale 规则。 */
+.wl-stacked button{min-width:44px}
+.wl-history-graph button{flex:0 0 44px;width:44px;min-width:44px}
+.wl-history-graph button::before{left:10px;right:10px}
+@container wl (min-width:580px){.wl-history-graph{overflow-x:auto}.wl-history-graph button{flex:0 0 44px;width:44px;min-width:44px}}
+.wl-msg,.wl-link>span,.wl-caption,.wl-node{overflow-wrap:anywhere;min-width:0}
+.wl-more{min-height:48px;min-width:44px}

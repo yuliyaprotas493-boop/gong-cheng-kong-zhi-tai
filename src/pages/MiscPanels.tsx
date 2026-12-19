@@ -2,7 +2,7 @@
 // 五个非首屏面板从 App.tsx 抽出，点开才下载本 chunk，首屏主包不背。
 // 共享小件（页签/详情/子页壳/新鲜度行/复制路径行/图标/文本清洗）由
 // App 注入 deps，避免为拆页先搬一整套共享层；面板内部逻辑与 UI 原样。
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS } from "../api";
 // Icon 的 d 传的是图标名（与 App 内 ICON 映射同值），本地只留本页用到的三名。
@@ -120,6 +120,7 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
   const [filter, setFilter] = useState<string>("全部");
   const [query, setQuery] = useState("");
   const [openIdx, setOpenIdx] = useState<number | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
   const filters = ["全部", "版本更新", "架构归档", "制度变更", "产物登记"];
   const shown = ARCH_LOG_ENTRIES.filter(
@@ -155,11 +156,12 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
           当前工程情况
         </p>
         <p className="mt-1 text-[28px] font-bold leading-9 tracking-tight text-[var(--text)]">
-          {currentQ.isPending?"读取中…":currentQ.data?.text&&!currentQ.data.error?"已读取":"暂无内容"}
+          {currentQ.isPending?"读取中…":currentQ.isError||currentQ.data?.error?"读取失败":currentQ.data?.text?"已读取":"暂无内容"}
         </p>
         <p className="mt-1 text-[14px] leading-6 text-[var(--dim)]">
           历史登记不等于当前部署版本。
         </p>
+        {(currentQ.isError||currentQ.data?.error)&&<p role="alert" className="mt-2 text-[14px] leading-6 text-[var(--red)]">当前情况读取失败：{currentQ.data?.error||"服务异常"}，这不是空内容。<button type="button" aria-busy={currentQ.isFetching||undefined} disabled={currentQ.isFetching} onClick={()=>void currentQ.refetch()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新读取</button></p>}
         {currentQ.data?.text&&!currentQ.data.error&&<ApprovedDetail title="查看原文"><pre className="whitespace-pre-wrap break-all text-sm">{currentQ.data.text}</pre>{currentQ.data.truncated&&<p>内容已截断</p>}</ApprovedDetail>}
         <details className="mt-2">
           <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--accent)]">派活前先读的三份文件（路径在里面）</summary>
@@ -191,8 +193,9 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
 
       {/* 总索引卡：默认折叠，路径与口径说明在里面，日志时间线回首屏 */}
       <details aria-label="总索引" className="grp px-5 py-2">
-        <summary className="flex min-h-[48px] cursor-pointer items-center text-[16px] font-semibold text-[var(--text)]">总索引 · {indexCount===null?"当前数量未知":`${indexCount} 条（本次读取）`}</summary>
+        <summary className="flex min-h-[48px] cursor-pointer items-center text-[16px] font-semibold text-[var(--text)]">总索引 · {indexQ.isError||indexQ.data?.error?"读取失败":indexCount===null?"当前数量未知":`${indexCount} 条（本次读取）`}</summary>
         <div className="pb-4 pt-1">
+        {(indexQ.isError||indexQ.data?.error)&&<p role="alert" className="pb-2 text-[14px] leading-6 text-[var(--red)]">总索引读取失败：{indexQ.data?.error||"服务异常"}，下面是历史登记汇总，不是本次读取结果。<button type="button" aria-busy={indexQ.isFetching||undefined} disabled={indexQ.isFetching} onClick={()=>void indexQ.refetch()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新读取</button></p>}
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h3 className="text-[20px] font-bold leading-7 text-[var(--text)]">
             总索引
@@ -212,7 +215,7 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
           {INDEX_ZONES.map((z) => (
             <div key={z.path}>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-[15px] font-medium text-[var(--text)]">
+                <span className="min-w-0 text-[15px] font-medium text-[var(--text)] [overflow-wrap:anywhere]">
                   {z.name}
                 </span>
                 <span className="shrink-0 text-[14px] tabular-nums text-[var(--dim)]">
@@ -274,19 +277,21 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
             <Icon d={ICON.search} size={20} />
           </span>
           <input
+            ref={searchRef}
             type="text"
             inputMode="search"
             aria-label="搜索日志和索引条目名"
             placeholder="搜索日志 / 索引条目名"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); } }}
             className="ph-center min-w-0 flex-1 bg-transparent text-[16px] text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
           />
           {query && (
             <button
               type="button"
               aria-label="清空搜索"
-              onClick={() => setQuery("")}
+              onClick={() => { setQuery(""); searchRef.current?.focus(); }}
               className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]"
             >
               <Icon d={ICON.x} size={18} />
@@ -338,7 +343,7 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
                 key={z.path}
                 className="flex min-h-[52px] items-center justify-between gap-3 px-5 py-2"
               >
-                <span className="text-[15px] text-[var(--text)]">{z.name}</span>
+                <span className="min-w-0 text-[15px] text-[var(--text)] [overflow-wrap:anywhere]">{z.name}</span>
                 <span className="shrink-0 text-[14px] tabular-nums text-[var(--dim)]">
                   {z.count} 件
                 </span>
@@ -349,7 +354,7 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
                 key={k.name}
                 className="flex min-h-[52px] items-center justify-between gap-3 px-5 py-2"
               >
-                <span className="text-[15px] text-[var(--text)]">
+                <span className="min-w-0 text-[15px] text-[var(--text)] [overflow-wrap:anywhere]">
                   类型 · {k.name}
                 </span>
                 <span className="shrink-0 text-[14px] tabular-nums text-[var(--dim)]">
@@ -396,10 +401,10 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
                           {e.type}
                         </span>
                       </span>
-                      <span className="mt-1.5 block text-[16px] font-medium leading-6 text-[var(--text)]">
+                      <span className="mt-1.5 block text-[16px] font-medium leading-6 text-[var(--text)] [overflow-wrap:anywhere]">
                         {e.title}
                       </span>
-                      <span className="mt-0.5 block text-[14px] leading-6 text-[var(--dim)]">
+                      <span className="mt-0.5 block text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
                         替代：{e.replaces}
                       </span>
                     </span>
@@ -410,7 +415,7 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
                       <Icon d={ICON.chevDown} size={18} />
                     </span>
                   </button>
-                  <div className={`obs-collapse ${open ? "open" : ""}`}>
+                  <div className={`obs-collapse ${open ? "open" : ""}`} inert={!open} aria-hidden={!open}>
                     <div>
                       <div className="space-y-2 px-5 pb-5">
                         <p className="text-[14px] leading-6 text-[var(--dim)]">
@@ -451,6 +456,7 @@ export function EventsPanel({deps}:{deps:MiscDeps}) {
   const [gap, setGap] = useState(false);
   const [error, setError] = useState("");
   const [pulling, setPulling] = useState(false);
+  const refreshRef = useRef<HTMLButtonElement>(null);
   const pull = async (after: number) => {
     setError("");
     setPulling(true);
@@ -474,20 +480,20 @@ export function EventsPanel({deps}:{deps:MiscDeps}) {
   return (
     <section aria-label="事件流" className="grp px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">事件流</h3>
-      <div className="wx3-event-top"><span className="wx3-meta">已读 {seen.length} 条{gap ? " · 已全量重拉" : ""}</span><button type="button" onClick={() => void pull(cursor)} disabled={pulling} className="wx3-text-button disabled:opacity-50">{pulling ? "刷新中…" : "刷新记录"}</button></div>
+      <div className="wx3-event-top"><span className="wx3-meta">已读 {seen.length} 条{gap ? " · 已全量重拉" : ""}</span><button ref={refreshRef} type="button" aria-busy={pulling||undefined} onClick={() => void pull(cursor)} disabled={pulling} className="wx3-text-button disabled:opacity-50">{pulling ? "刷新中…" : "刷新记录"}</button></div>
       <details className="wx3-inline-details"><summary>同步详情 <span aria-hidden="true">›</span></summary><p className="wx3-meta">当前游标 {cursor}。断线后自动补齐。</p></details>
-      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
-      <ApprovedTabs label="事件类型筛选" value={kind} onChange={v=>{setKind(v);setHour("");}} items={[{id:"all",label:"全部"},...types.map(k=>({id:k,label:k}))]}/>{bins.length>0&&<div><p className="wx3-meta">最近有记录的时段（本地时间）</p><div style={{display:"flex",alignItems:"end",gap:4,height:82}}>{bins.map(h=><button key={h} type="button" aria-label={`筛选 ${h}`} aria-pressed={hour===h} onClick={()=>setHour(hour===h?"":h)} style={{flex:1,minWidth:0,height:"100%",display:"flex",flexDirection:"column",justifyContent:"end"}}><small>{scoped.filter(e=>bucket(e)===h).length}</small><span style={{display:"block",background:hour===h?"var(--accent)":"var(--dim)",height:`${Math.max(5,scoped.filter(e=>bucket(e)===h).length/peak*52)}px`,borderRadius:3}}/><small style={{fontSize:10}}>{h.slice(-5,-3)}</small></button>)}</div>{hour&&<button type="button" onClick={()=>setHour("")} className="wx3-text-button">{hour} × 清除时段</button>}</div>}
+      {error && <p role="alert" className="mt-2 text-sm leading-6 text-[var(--red)] [overflow-wrap:anywhere]">{error}<button type="button" aria-busy={pulling||undefined} disabled={pulling} onClick={() => void pull(seen.length ? cursor : 0)} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重试拉取</button></p>}
+      <ApprovedTabs label="事件类型筛选" value={kind} onChange={v=>{setKind(v);setHour("");}} items={[{id:"all",label:"全部"},...types.map(k=>({id:k,label:k}))]}/>{bins.length>0&&<div><p className="wx3-meta">最近有记录的时段（本地时间）</p><div style={{display:"flex",alignItems:"end",gap:4,height:82,overflowX:"auto"}}>{bins.map(h=><button key={h} type="button" aria-label={`筛选 ${h}，${scoped.filter(e=>bucket(e)===h).length} 条`} aria-pressed={hour===h} onClick={()=>setHour(hour===h?"":h)} style={{flex:"1 0 44px",minWidth:44,height:"100%",display:"flex",flexDirection:"column",justifyContent:"end"}}><small>{scoped.filter(e=>bucket(e)===h).length}</small><span style={{display:"block",background:hour===h?"var(--accent)":"var(--dim)",height:`${Math.max(5,scoped.filter(e=>bucket(e)===h).length/peak*52)}px`,borderRadius:3}}/><small style={{fontSize:10}}>{h.slice(-5,-3)}</small></button>)}</div>{hour&&<button type="button" onClick={()=>{setHour("");refreshRef.current?.focus();}} className="wx3-text-button">{hour} × 清除时段</button>}</div>}
       <div className="grp-divide mt-2">
         {[...shown].reverse().slice(0, showAllEvents ? 200 : 30).map((e) => (
-          <p key={e.seq} className="py-2 text-[14px] leading-5 text-[var(--text)]">
+          <p key={e.seq} className="py-2 text-[14px] leading-5 text-[var(--text)] [overflow-wrap:anywhere]">
             {cleanRecordText(e.summary)}
             <span className="block text-[13px] text-[var(--dim)]">
               {clockText(e.createdAt)} · 数据源 {e.source || "未知"} · 序号 {e.seq}
             </span>
           </p>
         ))}
-        {shown.length === 0 && <p className="py-2 text-[14px] text-[var(--dim)]">还没有事件记录。</p>}
+        {shown.length === 0 && (pulling && seen.length === 0 ? <p role="status" className="py-2 text-[14px] text-[var(--dim)]">事件记录读取中…</p> : error && seen.length === 0 ? <p className="py-2 text-[14px] text-[var(--dim)]">读取失败，暂无可显示的事件记录（见上方重试）。</p> : <p className="py-2 text-[14px] text-[var(--dim)]">{kind !== "all" || hour ? "此筛选下还没有事件记录。" : "还没有事件记录。"}</p>)}
       </div>
       {shown.length > 30 && (
         <button type="button" aria-expanded={showAllEvents} onClick={() => setShowAllEvents((v) => !v)}
@@ -519,20 +525,20 @@ export function MemoryAuditPanel({deps}:{deps:MiscDeps}) {
   return (
     <section aria-label="记忆审计" className="grp px-4 py-3.5">
       <h3 className="text-[17px] font-bold text-[var(--text)]">记忆审计</h3>
-      <ApprovedTabs label="记忆审计分类" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"saved",label:`新增 ${counts?.saved??"—"}`},{id:"updated",label:`修改 ${counts?.updated??"—"}`},{id:"forgotten",label:`遗忘 ${counts?.forgotten??"—"}`}]}/>{auditQ.isError&&<p role="alert">审计记录读取失败</p>}
+      <ApprovedTabs label="记忆审计分类" value={filter} onChange={setFilter} items={[{id:"all",label:"全部"},{id:"saved",label:`新增 ${counts?.saved??"—"}`},{id:"updated",label:`修改 ${counts?.updated??"—"}`},{id:"forgotten",label:`遗忘 ${counts?.forgotten??"—"}`}]}/>{auditQ.isError&&<p role="alert" className="mt-2 text-sm leading-6 text-[var(--red)]">审计记录读取失败，这不是没有记录。<button type="button" aria-busy={auditQ.isFetching||undefined} disabled={auditQ.isFetching} onClick={()=>void auditQ.refetch()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新读取</button></p>}{auditQ.isPending&&<p role="status" className="mt-2 text-sm text-[var(--dim)]">审计记录读取中…</p>}
       {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
       {notice && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{notice}</p>}
       <div className="grp-divide mt-1">
         {(auditQ.data?.entries ?? []).filter(e=>filter==="all"||e.action===filter).map((e) => (
-          <div key={e.id}><button type="button" className="row-btn" onClick={()=>setSelected(e.id)}>
-              <span>{e.who || "有人"} {e.action === "saved" ? "新记" : e.action === "updated" ? "改了" : "忘了"}一条记忆</span>
-              <span className="text-[13px] text-[var(--dim)]">{clockText(e.createdAt)}{e.undone ? " · 已撤销" : ""}</span>
+          <div key={e.id}><button type="button" aria-haspopup="dialog" className="row-btn" onClick={()=>setSelected(e.id)}>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{e.who || "有人"} {e.action === "saved" ? "新记" : e.action === "updated" ? "改了" : "忘了"}一条记忆</span>
+              <span className="shrink-0 text-[13px] text-[var(--dim)]">{clockText(e.createdAt)}{e.undone ? " · 已撤销" : ""}</span>
             </button>{selected===e.id&&<HomeSubpage title="记忆变更详情" onClose={()=>setSelected("")}><section className="grp px-4 py-3"><p className="wx3-meta">{e.who} · {clockText(e.createdAt)} · {e.action}</p>{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
-            <p className="pb-2 text-[14px] leading-5 text-[var(--dim)]">{cleanRecordText(e.detail)}</p>
+            <p className="pb-2 text-[14px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]">{cleanRecordText(e.detail)}</p>
             {!e.undone && (
               e.reversible ? (
-                <button type="button" disabled={undoBusy} onClick={() => {if(window.confirm("根据已保存的回滚依据提交撤销请求？"))void undo(e.id);}}
-                  className="mb-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
+                <button type="button" aria-busy={undoBusy||undefined} disabled={undoBusy} onClick={() => {if(window.confirm("根据已保存的回滚依据提交撤销请求？"))void undo(e.id);}}
+                  className="mb-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)] disabled:opacity-50">
                   撤销这条
                 </button>
               ) : (
@@ -541,8 +547,8 @@ export function MemoryAuditPanel({deps}:{deps:MiscDeps}) {
             )}
           </section></HomeSubpage>}</div>
         ))}
-        {!auditQ.isPending && (auditQ.data?.entries??[]).filter(e=>filter==="all"||e.action===filter).length === 0 && (
-          <p className="py-2 text-[14px] text-[var(--dim)]">暂无记忆变更记录。</p>
+        {!auditQ.isPending && !auditQ.isError && (auditQ.data?.entries??[]).filter(e=>filter==="all"||e.action===filter).length === 0 && (
+          <p className="py-2 text-[14px] text-[var(--dim)]">{filter === "all" ? "暂无记忆变更记录。" : "此分类暂无记忆变更记录。"}</p>
         )}
       </div>
       <details className="wx4-disclosure"><summary>记忆审计说明<span aria-hidden="true">›</span></summary><div className="wx4-detail">      <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
@@ -571,16 +577,16 @@ export function RemotePanel() {
       <h3 className="text-[17px] font-bold text-[var(--text)]">远程直连</h3>
       <p className="wx4-status">未连接</p><div aria-label="设备连接状态" style={{display:"flex",alignItems:"center",justifyContent:"center",gap:16,padding:"12px 0"}}><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▯</span>手机</div><span style={{flex:1,borderTop:"2px dashed var(--dim)",maxWidth:120,textAlign:"center",color:"var(--dim)"}}>未连接</span><div style={{textAlign:"center"}}><span style={{display:"block",fontSize:32}}>▣</span>电脑</div></div><ol className="space-y-2 text-sm"><li>1. {out?"已返回配对码（非连接成功）":"生成配对码"}</li><li>2. 电脑端确认授权 · 未核实</li><li>3. 加密通道 · 未连接</li></ol>
       <div className="mt-2 flex flex-wrap gap-2">
-        <input aria-label="要配对的设备名" value={device} onChange={(e) => setDevice(e.target.value)}
+        <input type="text" autoComplete="off" enterKeyHint="done" aria-label="要配对的设备名" value={device} onChange={(e) => setDevice(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void pair(); } }}
           placeholder="设备名，如家里电脑" {...FIELDS.createPairingCode.device}
           className="min-h-[48px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-4 text-[15px] text-[var(--text)] outline-none" />
-        <button type="button" disabled={busy||!device.trim()} title={!device.trim() ? "先填设备名" : undefined} onClick={() => void pair()}
-          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)]">
-          生成配对码
+        <button type="button" aria-busy={busy||undefined} disabled={busy||!device.trim()} title={!device.trim() ? "先填设备名" : undefined} onClick={() => void pair()}
+          className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--text)] disabled:opacity-50">
+          {busy ? "生成中…" : "生成配对码"}
         </button>
       </div>
       {out && (
-        <p role="status" className="mt-2 text-[14px] leading-5 text-[var(--text)]">
+        <p role="status" className="mt-2 text-[14px] leading-5 text-[var(--text)] [overflow-wrap:anywhere]">
           配对码 {out.code} · 状态 {out.status === "waiting" ? "待配对" : out.status}
           <span className="block text-[13px] text-[var(--dim)]">{out.note}</span>
         </p>
@@ -589,7 +595,7 @@ export function RemotePanel() {
         状态：待配对。扫码确认后连接。
       </p>
 </div></details>
-      {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm leading-6 text-[var(--red)] [overflow-wrap:anywhere]">{error}<button type="button" aria-busy={busy||undefined} disabled={busy||!device.trim()} onClick={() => void pair()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重试生成</button></p>}
     </section>
   );
 }
@@ -600,6 +606,6 @@ export function MemoryPanel({deps}:{deps:MiscDeps}) {
   const [tab,setTab]=useState("current"); const [idx,setIdx]=useState(0); const e=ARCH_LOG_ENTRIES[Math.min(idx,ARCH_LOG_ENTRIES.length-1)];
   const currentQ=useQuery({queryKey:["work-file","agents/shared/CURRENT.md"],queryFn:()=>api.readWorkFile({path:"agents/shared/CURRENT.md"})});
   const file=currentQ.data;
-  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">当前情况</h3><p className="wx3-meta">来源：CURRENT.md</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert">当前情况读取失败：{file?.error||"服务异常"}</p>:file?.text?<><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容</p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="当前情况 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">历史变更记录</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span>›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
+  return <div className="space-y-3"><ApprovedTabs label="记忆版本分类" value={tab} onChange={setTab} items={[{id:"current",label:"当前记忆"},{id:"history",label:"版本历史"}]}/>{tab==="current"?<><section aria-label="现行说法" className="grp px-4 py-3"><h3 className="text-base font-semibold">当前情况</h3><p className="wx3-meta">来源：CURRENT.md</p>{currentQ.isPending?<p>读取中…</p>:currentQ.isError||file?.error?<p role="alert" className="leading-6 text-[var(--red)] [overflow-wrap:anywhere]">当前情况读取失败：{file?.error||"服务异常"}，这不是空内容。<button type="button" aria-busy={currentQ.isFetching||undefined} disabled={currentQ.isFetching} onClick={()=>void currentQ.refetch()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新读取</button></p>:file?.text?<><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",fontSize:14}}>{file.text}</pre>{file.truncated&&<p className="wx3-meta">文件内容已截断</p>}</>:<p>未取得当前内容。<button type="button" aria-busy={currentQ.isFetching||undefined} disabled={currentQ.isFetching} onClick={()=>void currentQ.refetch()} className="ml-2 min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 font-medium text-[var(--accent)] disabled:opacity-50">重新读取</button></p>}<CopyPathRow path="work/agents/shared/CURRENT.md" label="当前情况 · 出处"/><CopyPathRow path="work/agents/shared/COMMON-RULES.md" label="共同守则 · 出处"/></section><ApprovedDetail title="历史索引条数提醒（旧记录）"><IndexReminderCard/></ApprovedDetail></>:<section aria-label="记忆时间线" className="grp px-4 py-3 space-y-3"><p className="wx3-meta">历史变更记录</p>{e&&<><p>{e.date} · {e.type} · {e.owner}</p><input type="range" aria-label="记忆版本位置" aria-valuetext={`${idx+1} / ${ARCH_LOG_ENTRIES.length}，${e.date} ${e.type}`} min={0} max={Math.max(0,ARCH_LOG_ENTRIES.length-1)} value={idx} onChange={ev=>setIdx(Number(ev.target.value))} className="min-h-[44px] w-full accent-[var(--accent)]"/><p className="wx3-meta">{idx+1} / {ARCH_LOG_ENTRIES.length} · 从新到旧</p><DetailLine label="被替代的旧说法" value={e.replaces}/><DetailLine label="登记的新说法" value={e.title}/></>}<div className="grp-divide">{ARCH_LOG_ENTRIES.map((entry,i)=><button key={`${entry.date}-${i}`} type="button" aria-pressed={idx===i} onClick={()=>setIdx(i)} className="row-btn"><span className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]">{entry.title}<span className="block wx3-meta">{entry.date} · {entry.type}</span></span><span aria-hidden="true">›</span></button>)}</div><CopyPathRow path="work/agents/shared/arch-log.json" label="时间线本体 · 机器读"/><CopyPathRow path="work/agents/shared/ARCH-LOG.md" label="时间线本体 · 人读"/></section>}</div>;
 
 }

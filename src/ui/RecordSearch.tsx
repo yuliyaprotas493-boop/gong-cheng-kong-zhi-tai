@@ -9,8 +9,14 @@
 //      数据、头像、中文名、清洗后的文案、类型名一律由调用方以函数注入，组件自己不取数、不改数据。
 //   2. 样式只用 tailwind 类 + 主题 CSS 变量（--surface/--text/--dim/--faint/--surface-alt/--border），
 //      米黄白克制配色；所有可点区域触控区 ≥ 44px；按 390 宽手机屏设计，横向不溢出（页签区横向滚动）。
-//   3. 没有结果时给一句人话「没找到，换个词试试」，不做空白页。
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+//   3. 没有结果时给一句人话「没找到，换个词试试」加可操作出口（清空/取消筛选/查看全部/重置），不做空白页。
+//   4. 键盘与焦点：Esc 分层退出（清词→清筛选→返回子页，组词中不拦截）；触发元素被卸载的动作
+//      在键盘操作时把焦点还给搜索框，触摸不清焦也不回焦免得无故弹键盘；结果数走 aria-live polite
+//      且 live 区不重挂。输入字号 16px 与全局 interaction-fixes.css 移动端
+//      input{font-size:16px!important} 口径对齐（改前 computed 已是 16，非本文件独创防缩放）。
+//      reduced-motion 由 interaction-fixes.css 的 rs-* 规则覆盖（新按钮复用 rs-tab），
+//      本文件不重复定义。
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { bucketOf, dayDiff, msUntilNextLocalMidnight, parseTime } from "./recordDateBuckets.mjs";
 
 export type RecordItem = {
@@ -134,6 +140,16 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
   const [filter, setFilter] = useState<Filter | null>(null);
   const [tab, setTab] = useState("all");
   const [now, setNow] = useState(() => new Date());
+  const inputRef = useRef<HTMLInputElement>(null);
+  const countId = useId();
+  const resultsId = useId();
+  // 焦点管理：触发元素会被卸载的动作（清空/重置/取消筛选/返回/选筛选）后，
+  // 键盘操作（click 的 detail 为 0）时把焦点还给搜索框，不让它掉回 body；
+  // 触摸/鼠标操作不抢焦点，避免手机上无故弹出键盘。
+  const focusInput = () => inputRef.current?.focus({ preventScroll: true });
+  const focusInputIfKeyboard = (e?: { detail: number }) => {
+    if (!e || e.detail === 0) focusInput();
+  };
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const scheduleMidnight = () => {
@@ -224,17 +240,54 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
 
   const searching = query.trim() !== "" || filter !== null || tab !== "all";
 
-  const resetAll = () => {
+  const clearQuery = (e?: { detail: number }) => {
+    setQuery("");
+    // ×/「清空关键词」随之卸载。键盘激活（detail=0）才回焦搜索框，不让焦点掉回 body；
+    // 触摸/鼠标不回焦：键盘已收起时点 × 不重新弹键盘（刑部 F7）。
+    focusInputIfKeyboard(e);
+  };
+  // 清空钮 mousedown 阻止默认聚焦转移（同仓 clearableInput 的 ClearButton 既有写法）：
+  // 输入中触摸点 × 不清焦、键盘不收；键盘已收起时也不抢焦。click 照常触发。
+  const keepFocusOnClear = (e: { preventDefault: () => void }) => e.preventDefault();
+
+  const resetAll = (e?: { detail: number }) => {
     setQuery("");
     setFilter(null);
     setTab("all");
     setStage("home");
+    focusInputIfKeyboard(e);
   };
 
-  const pickFilter = (next: Filter) => {
+  const pickFilter = (next: Filter, e?: { detail: number }) => {
     setFilter(next);
     setTab("all");
     setStage("home");
+    focusInputIfKeyboard(e);
+  };
+
+  const removeFilter = (e?: { detail: number }) => {
+    setFilter(null);
+    focusInputIfKeyboard(e);
+  };
+
+  const goStage = (next: Stage, e?: { detail: number }) => {
+    setStage(next);
+    focusInputIfKeyboard(e);
+  };
+
+  // Esc 分层退出：先清关键词，再清筛选/页签，最后从成员/日期子页返回；
+  // 输入法组词中的 Esc 只取消组词，不动搜索状态。
+  const onEscapeKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+    if (query) setQuery("");
+    else if (filter || tab !== "all") {
+      setFilter(null);
+      setTab("all");
+      setStage("home");
+    } else if (stage !== "home") setStage("home");
+    else return;
+    e.preventDefault();
+    focusInput();
   };
 
   const tabs = useMemo(
@@ -266,7 +319,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
   const cell = "flex min-h-[44px] items-center justify-center rounded-full px-3 text-[13px]";
 
   return (
-    <div className="w-full min-w-0 overflow-hidden">
+    <div className="w-full min-w-0 overflow-hidden" onKeyDown={onEscapeKeyDown}>
       {/* 顶部搜索框：有字才出「取消」 */}
       <div className="flex items-center gap-2">
         <div className="rs-box flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3">
@@ -274,6 +327,13 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
             <Glyph name="search" size={16} />
           </span>
           <input
+            ref={inputRef}
+            type="text"
+            inputMode="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -281,10 +341,12 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
             }}
             placeholder="搜索"
             aria-label="搜索记录"
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+            aria-controls={searching ? resultsId : undefined}
+            aria-describedby={searching ? countId : undefined}
+            className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[16px] text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
           />
           {query ? (
-            <button type="button" aria-label="清空关键词" onClick={() => setQuery("")}
+            <button type="button" aria-label="清空关键词" onMouseDown={keepFocusOnClear} onClick={clearQuery}
               className="rs-clear -mr-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[18px] leading-none text-[var(--faint)]">×</button>
           ) : null}
         </div>
@@ -298,35 +360,35 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
         <section className="mt-2">
           <h2 className="text-[13px] font-semibold text-[var(--dim)]">搜索指定内容</h2>
           <div className="mt-2 grid grid-cols-3 gap-2">
-            <button type="button" onClick={() => setStage("people")} style={{ animationDelay: "0ms" }}
+            <button type="button" onClick={(e) => goStage("people", e)} style={{ animationDelay: "0ms" }}
               className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="users" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">群成员</span>
             </button>
-            <button type="button" onClick={() => setStage("date")} style={{ animationDelay: "45ms" }}
+            <button type="button" onClick={(e) => goStage("date", e)} style={{ animationDelay: "45ms" }}
               className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="calendar" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">日期</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "media" })} style={{ animationDelay: "90ms" }}
+            <button type="button" onClick={(e) => pickFilter({ type: "media" }, e)} style={{ animationDelay: "90ms" }}
               className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="image" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">图片与视频</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "file" })} style={{ animationDelay: "135ms" }}
+            <button type="button" onClick={(e) => pickFilter({ type: "file" }, e)} style={{ animationDelay: "135ms" }}
               className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="file" />
               </span>
               <span className="text-[12px] leading-tight text-[var(--dim)]">文件</span>
             </button>
-            <button type="button" onClick={() => pickFilter({ type: "link" })} style={{ animationDelay: "180ms" }}
+            <button type="button" onClick={(e) => pickFilter({ type: "link" }, e)} style={{ animationDelay: "180ms" }}
               className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                 <Glyph name="link" />
@@ -334,7 +396,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
               <span className="text-[12px] leading-tight text-[var(--dim)]">链接</span>
             </button>
             {kinds.map((k, ki) => (
-              <button key={k.name} type="button" onClick={() => pickFilter({ type: "record", name: k.name })} style={{ animationDelay: `${Math.min(5 + ki, 10) * 45}ms` }}
+              <button key={k.name} type="button" onClick={(e) => pickFilter({ type: "record", name: k.name }, e)} style={{ animationDelay: `${Math.min(5 + ki, 10) * 45}ms` }}
                 className="rs-cell flex min-h-[56px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-1 py-2 active:opacity-70">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]">
                   <Glyph name="kind" />
@@ -353,7 +415,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
       {!searching && stage === "people" ? (
         <section className="mt-3">
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setStage("home")}
+            <button type="button" onClick={(e) => goStage("home", e)}
               className={cell + " -ml-3 shrink-0 text-[var(--dim)] active:bg-[var(--surface-alt)]"}>
               返回
             </button>
@@ -364,7 +426,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
               <p className="py-6 text-center text-[13px] text-[var(--faint)]">没有可搜的成员</p>
             ) : (
               people.map((p, pi) => (
-                <button key={p.name} type="button" onClick={() => pickFilter({ type: "person", name: p.name })} style={{ animationDelay: `${Math.min(pi, 10) * 40}ms` }}
+                <button key={p.name} type="button" onClick={(e) => pickFilter({ type: "person", name: p.name }, e)} style={{ animationDelay: `${Math.min(pi, 10) * 40}ms` }}
                   className="rs-row flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--surface-alt)]">
                     {renderAvatar(p.name)}
@@ -382,7 +444,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
       {!searching && stage === "date" ? (
         <section className="mt-3">
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setStage("home")}
+            <button type="button" onClick={(e) => goStage("home", e)}
               className={cell + " -ml-3 shrink-0 text-[var(--dim)] active:bg-[var(--surface-alt)]"}>
               返回
             </button>
@@ -391,7 +453,7 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
           <div className="mt-1">
             <p className="mb-1 text-[12px] text-[var(--faint)]">日期档按今天及过去日期分组；晚于今天的日期不会计入这四档。</p>
             {DATE_BUCKETS.map((b, bi) => (
-              <button key={b.key} type="button" onClick={() => pickFilter({ type: "date", bucket: b.key })} style={{ animationDelay: `${bi * 40}ms` }}
+              <button key={b.key} type="button" onClick={(e) => pickFilter({ type: "date", bucket: b.key }, e)} style={{ animationDelay: `${bi * 40}ms` }}
                 className="rs-row flex min-h-[56px] w-full items-center gap-3 rounded-xl px-1 text-left active:bg-[var(--surface-alt)]">
                 <span className="min-w-0 flex-1 truncate text-[15px] text-[var(--text)]">{b.label}</span>
                 <span className="shrink-0 text-[12px] text-[var(--faint)]">{bucketCounts[b.key]} 条</span>
@@ -419,14 +481,35 @@ export function RecordSearch({ items, kinds, onPick, renderAvatar, displayName, 
           </div>
           {filter ? (
             <div className="mt-2 flex items-center gap-2">
-              <button type="button" className="micro-filter-token" aria-label={`取消筛选：${filterLabel}`} onClick={() => setFilter(null)}><span>{filterLabel}</span><span aria-hidden="true">×</span></button>
+              <button type="button" className="micro-filter-token min-h-[44px]" aria-label={`取消筛选：${filterLabel}`} onClick={removeFilter}><span>{filterLabel}</span><span aria-hidden="true">×</span></button>
             </div>
           ) : null}
-          <p key={results.length} role="status" className="micro-search-count rs-count">{results.length} 条结果</p>
+          {/* live 区本身不重挂（重挂会漏播报）；弹跳动画只重挂内层 span */}
+          <p id={countId} role="status" aria-live="polite" aria-atomic="true" className="micro-search-count">
+            <span key={results.length} className="rs-count inline-block">{results.length} 条结果</span>
+          </p>
           {results.length === 0 ? (
-            <p className="rs-empty py-10 text-center text-[14px] text-[var(--faint)]">没找到，换个词试试</p>
+            <div id={resultsId} className="rs-empty py-10 text-center">
+              <p className="text-[14px] text-[var(--faint)]">没找到，换个词试试</p>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {query ? (
+                  <button type="button" onMouseDown={keepFocusOnClear} onClick={clearQuery}
+                    className={cell + " rs-tab bg-[var(--surface-alt)] text-[var(--dim)] active:opacity-70"}>清空关键词</button>
+                ) : null}
+                {filter ? (
+                  <button type="button" onClick={removeFilter} aria-label={`取消筛选：${filterLabel}`}
+                    className={cell + " rs-tab bg-[var(--surface-alt)] text-[var(--dim)] active:opacity-70"}>取消筛选</button>
+                ) : null}
+                {tab !== "all" ? (
+                  <button type="button" onClick={(e) => { setTab("all"); focusInputIfKeyboard(e); }}
+                    className={cell + " rs-tab bg-[var(--surface-alt)] text-[var(--dim)] active:opacity-70"}>查看全部类型</button>
+                ) : null}
+                <button type="button" onClick={resetAll}
+                  className={cell + " rs-tab bg-[var(--surface-alt)] text-[var(--dim)] active:opacity-70"}>重置全部</button>
+              </div>
+            </div>
           ) : (
-            <div className="mt-1">
+            <div id={resultsId} className="mt-1">
               {results.map((it, ri) => {
                 const sender = displayName(it.from);
                 const recipient = it.to && it.to !== it.from ? displayName(it.to) : "";

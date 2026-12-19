@@ -39,6 +39,8 @@ import { plainTaskStory, plainQueueStory } from "./plainEvent";
 import { BottomSheet } from "./ui/BottomSheet";
 import { OverviewHome } from "./ui/OverviewHome";
 import { GoalAutorunBanner } from "./goalAutorun";
+import { AlarmSummaryBanner } from "./alarmSummary";
+import { AdvisorySummaryBanner } from "./advisorySummary";
 import type { LensMode } from "./ui/WorkLens";
 import { WorkTabs, DecisionFrontHeader, type WorkFilter } from "./ui/WorkTabs";
 import type { DashboardData } from "./dashboard";
@@ -127,6 +129,32 @@ const SettingsPage = (props:any)=><ChunkBoundary><Suspense fallback={<ChunkFallb
 const SitesPageChunk = lazy(()=>import("./pages/MorePanels").then(m=>({default:(props:any)=><m.SitesPage deps={moreDeps()} {...props}/>})));
 const SitesPage = (props:any)=><ChunkBoundary><Suspense fallback={<ChunkFallback/>}><SitesPageChunk {...props}/></Suspense></ChunkBoundary>;
 
+// quick-navigation 增强（文件目录查找/复制路径、最近搜索）：此前
+// src/addons/quick-navigation.js/css 全仓无任何引用、从未加载，功能
+// 等于不存在（加速前端5-C 核实）。锚点真实存在（AccessPanels 的
+// section[aria-label="工作区文件"]+nav[aria-label="文件目录"]+
+// button[data-file-path]、RecordSearch 的 input[placeholder="搜索"]
+// 在 section[aria-label="查找聊天记录"] 内），脚本靠 MutationObserver
+// 等锚点出现再挂载、幂等防重复。空闲时动态导入不抢首屏；加载失败
+// 三态明标：重试一次，仍失败置 window.__consoleQuickNavigationFailed
+// 并 console.warn，不静默、不加假入口（增强缺席不影响原功能）。
+{
+  const loadQuickNav = (retry: boolean) => {
+    void import("./addons/quick-navigation.css")
+      .then(() => import("./addons/quick-navigation.js"))
+      .catch((err: unknown) => {
+        if (retry) { setTimeout(() => loadQuickNav(false), 3000); return; }
+        (window as unknown as Record<string, unknown>).__consoleQuickNavigationFailed = true;
+        console.warn("[quick-navigation] 加载失败，文件/搜索快捷入口本次不可用", err);
+      });
+  };
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => loadQuickNav(true), { timeout: 2000 });
+  } else {
+    setTimeout(() => loadQuickNav(true), 200);
+  }
+}
+
 type DsLook = { shape: string; color: string };
 type DsEngine = { pet: (on: boolean, dir?: number) => void; poke: () => void };
 type DsLiveMarkInstance = {
@@ -159,6 +187,10 @@ type Task = Snapshot["tasks"][number];
 type Status = Task["status"];
 type Message = Snapshot["messages"][number];
 type HistoryPoint = Live["history"][number];
+// 任务链未接通且任务表为空：件数一律明标未接通，不许把 0 当真数、
+// 不许拿在干人数/会话数冒充任务件数（刑部审加速前端11条件2）。
+const tasksUnwiredOf = (snap: Snapshot) =>
+  !!snap.dataStatus?.tasksNote && snap.tasks.length === 0;
 type Routes = ApiResponse<typeof api, "getRoutes">;
 type InboxData = ApiResponse<typeof api, "getInbox">;
 type InboxMessage = InboxData["messages"][number];
@@ -1150,7 +1182,7 @@ function ExpandableText({
           aria-expanded={false}
           aria-label={`点开看全文，共 ${text.length} 字`}
           onClick={() => {setAnimate(false);setOpen(true);}}
-          className={`mt-0.5 flex min-h-[40px] items-center gap-1.5 py-1 text-left text-sm font-medium ${tone === "me" ? "text-white/90 underline underline-offset-2" : tone === "other" ? "text-[var(--bubble-me)]" : "text-[var(--accent)]"}`}
+          className={`mt-0.5 flex min-h-[44px] items-center gap-1.5 py-1 text-left text-sm font-medium ${tone === "me" ? "text-white/90 underline underline-offset-2" : tone === "other" ? "text-[var(--bubble-me)]" : "text-[var(--accent)]"}`}
         >
           <span>展开全文</span>
           <span className={`shrink-0 tabular-nums text-[13px] font-normal ${tone === "me" ? "text-white/70" : "text-[var(--faint)]"}`}>
@@ -2772,7 +2804,7 @@ function TasksPage({
       </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[15px] leading-6 text-[var(--text)]">
         <span className="tabular-nums">
-          共 {snap.tasks.length} 件 · 做完 {done} 件
+          {tasksUnwiredOf(snap) ? "任务还没接通新数据，空着不等于没活干" : `共 ${snap.tasks.length} 件 · 做完 ${done} 件`}
         </span>
         <span
           className="h-1 min-w-16 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"
@@ -2795,7 +2827,7 @@ function TasksPage({
           {gates} 件等你拍板
         </button>
         <span className="text-sm text-[var(--dim)]">
-          {running} 件正在做 · {stuck} 件停滞或等前置
+          {tasksUnwiredOf(snap) ? "正在做几件还看不到（任务未接通）" : `${running} 件正在做 · ${stuck} 件停滞或等前置`}
         </span>
       </p>
       <div className="mt-2"><DispositionCards snap={snap} bots={bots} chiefCn={displayName(chiefName)} /></div>
@@ -2824,7 +2856,7 @@ function TasksPage({
             filter === "" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"
           }`}
         >
-          未做完 {snap.tasks.length - done}
+          {tasksUnwiredOf(snap) ? "未做完（未接通）" : `未做完 ${snap.tasks.length - done}`}
         </button>
         {BOARD_ORDER.filter((s) => (s === "待拍板" ? gates : counts.get(s) ?? 0) > 0).map((s) => (
           <button
@@ -2855,7 +2887,7 @@ function TasksPage({
         {activeList.length === 0 && pinnedList.length === 0 && doneList.length === 0 && (
           <div className="py-12 text-center">
             <p role="status" className="text-sm text-[var(--dim)]">
-              {hasActiveFilter ? "当前筛选没有符合的任务。" : "没有符合的任务。"}
+              {hasActiveFilter ? "当前筛选没有符合的任务。" : snap.dataStatus?.tasksNote ? `${snap.dataStatus.tasksNote}——这里看不到任务，不等于现在没活干。` : "没有符合的任务。"}
             </p>
             {hasActiveFilter && (
               <button
@@ -2946,7 +2978,7 @@ function TaskDetail({
       type="button"
       aria-pressed={annotateFile === f}
       onClick={() => setAnnotateFile(annotateFile === f ? "" : f)}
-      className={`shrink-0 rounded-full px-3 py-1 text-[13px] ${
+      className={`inline-flex min-h-[44px] shrink-0 items-center rounded-full px-3 py-1 text-[13px] ${
         annotateFile === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"
       }`}
     >
@@ -3004,7 +3036,7 @@ function TaskDetail({
                       disabled={!dep}
                       title={!dep ? "这件前置的事还没登记，暂时打不开" : undefined}
                       onClick={() => dep && onOpenTask(dep)}
-                      className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[13px] text-[var(--text)]"
+                      className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[13px] text-[var(--text)]"
                     >
                       {dep ? `${plainTaskTitle(dep)} · ${STATUS_LABEL[dep.status]}` : "还没登记的事"}
                     </button>
@@ -3316,6 +3348,109 @@ function OrchestrationPage({
   );
 }
 
+// 性能（加速前端24）：桌面决策页长列表初始只渲染 20 件、每次「显示更多」
+// +20、「展开全部」到全部、「收起」回 20——件数口径不变（标题/牌面仍全量），
+// 不藏件（剩余件数明标、可展开到全部）；件数回落到 ≤20 时上限复位，
+// 新一批长列表仍从 20 起。仅桌面 DecisionPage 用，手机树不动。
+const DESKTOP_LIST_INITIAL = 20;
+function useListLimit(total: number) {
+  const [limit, setLimit] = useState(DESKTOP_LIST_INITIAL);
+  useEffect(() => {
+    if (total <= DESKTOP_LIST_INITIAL && limit !== DESKTOP_LIST_INITIAL)
+      setLimit(DESKTOP_LIST_INITIAL);
+  }, [total, limit]);
+  return {
+    limit,
+    shown: Math.min(limit, total),
+    more: () => setLimit((n) => n + DESKTOP_LIST_INITIAL),
+    all: () => setLimit(Number.POSITIVE_INFINITY),
+    collapse: () => setLimit(DESKTOP_LIST_INITIAL),
+  };
+}
+function ListMoreFooter({
+  label,
+  total,
+  list,
+}: {
+  label: string;
+  total: number;
+  list: ReturnType<typeof useListLimit>;
+}) {
+  // 焦点管理（加速前端24刑部条件C1）：展开全部/显示更多恰补满/收起后，
+  // 被点按钮随条件卸载，焦点会落回 body——动作前置 pending 标记，
+  // shown 变化后把焦点移到本段页脚（优先收起按钮，无则计数 span）。
+  const countRef = useRef<HTMLSpanElement>(null);
+  const collapseRef = useRef<HTMLButtonElement>(null);
+  const focusPendingRef = useRef(false);
+  useEffect(() => {
+    if (!focusPendingRef.current) return;
+    focusPendingRef.current = false;
+    (collapseRef.current ?? countRef.current)?.focus();
+  }, [list.shown]);
+  if (total <= DESKTOP_LIST_INITIAL) return null;
+  const remaining = total - list.shown;
+  const expanded = list.shown > DESKTOP_LIST_INITIAL;
+  const btn =
+    "flex min-h-[44px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium text-[var(--text)]";
+  return (
+    <div className="flex flex-wrap items-center gap-2 py-3">
+      <span
+        ref={countRef}
+        tabIndex={-1}
+        className="text-sm tabular-nums text-[var(--dim)]"
+        role="status"
+      >
+        已显示 {list.shown} / 共 {total} 件
+      </span>
+      {remaining > 0 && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              // 恰补满时本按钮卸载，须接焦点；未补满按钮留位焦点不丢。
+              if (remaining <= DESKTOP_LIST_INITIAL)
+                focusPendingRef.current = true;
+              list.more();
+            }}
+            aria-expanded={expanded}
+            aria-label={`${label}显示更多，已显示 ${list.shown} / 共 ${total} 件`}
+            className={btn}
+          >
+            显示更多（再 {Math.min(DESKTOP_LIST_INITIAL, remaining)} 件）
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              focusPendingRef.current = true;
+              list.all();
+            }}
+            aria-expanded={expanded}
+            aria-label={`${label}展开全部，共 ${total} 件`}
+            className={btn}
+          >
+            展开全部（共 {total} 件）
+          </button>
+        </>
+      )}
+      {expanded && (
+        <button
+          ref={collapseRef}
+          type="button"
+          onClick={() => {
+            focusPendingRef.current = true;
+            list.collapse();
+          }}
+          aria-expanded={true}
+          aria-label={`${label}收起，只显示前 ${DESKTOP_LIST_INITIAL} 件`}
+          className={btn}
+        >
+          收起
+        </button>
+      )}
+    </div>
+  );
+}
+
 function DecisionPage({
   snap,
   chiefName,
@@ -3343,8 +3478,12 @@ function DecisionPage({
   const stalled = snap.tasks.filter(
     (t) => t.status === "停滞/待输入" || taskStale(t, now),
   );
+  const orcaList = useListLimit(orcaGates.length);
+  const gatesList = useListLimit(gates.length);
+  const verifyingList = useListLimit(verifying.length);
+  const stalledList = useListLimit(stalled.length);
   const row = (t: Task, action?: ReactNode) => (
-    <div key={t.id} className="obs-item py-3">
+    <div key={t.id} className="obs-item decision-row py-3">
       <p className="flex flex-wrap items-center gap-2">
         <StatusDot status={t.status} stale={taskStale(t, now)} />
         <button
@@ -3394,9 +3533,10 @@ function DecisionPage({
         <ApprovalCards snap={snap} chiefCn={chiefName} />
         <InfraDecisionCard snap={snap} />
         <QuotaAlertCards snap={snap} />
-        {orcaGates.map((g) => (
+        {orcaGates.slice(0, orcaList.limit).map((g) => (
           <OrcaGateCard key={g.id} gate={g} />
         ))}
+        <ListMoreFooter label="待定卡片" total={orcaGates.length} list={orcaList} />
       </div>
 
       <section aria-label="决策门" className="mt-5">
@@ -3407,7 +3547,7 @@ function DecisionPage({
           <p className="py-3 text-sm text-[var(--dim)]">没有等你拍板的任务。</p>
         ) : (
           <div className="mt-1 divide-y divide-[var(--border)]">
-            {gates.map((t) =>
+            {gates.slice(0, gatesList.limit).map((t) =>
               row(
                 t,
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -3430,6 +3570,7 @@ function DecisionPage({
             )}
           </div>
         )}
+        <ListMoreFooter label="决策门" total={gates.length} list={gatesList} />
       </section>
 
       {verifying.length > 0 && (
@@ -3437,7 +3578,10 @@ function DecisionPage({
           <h3 className="text-base font-semibold text-[var(--text)]">
             待验收 <span className="font-normal tabular-nums text-[var(--faint)]">{verifying.length}</span>
           </h3>
-          <div className="mt-1 divide-y divide-[var(--border)]">{verifying.map((t) => row(t))}</div>
+          <div className="mt-1 divide-y divide-[var(--border)]">
+            {verifying.slice(0, verifyingList.limit).map((t) => row(t))}
+          </div>
+          <ListMoreFooter label="待验收" total={verifying.length} list={verifyingList} />
         </section>
       )}
 
@@ -3450,7 +3594,10 @@ function DecisionPage({
           <p className="mt-0.5 text-[13px] text-[var(--dim)]">
             记着在做、但超过 10 分钟没动静的，按可能卡住算；超 30 分钟是旧记录。
           </p>
-          <div className="mt-1 divide-y divide-[var(--border)]">{stalled.map((t) => row(t))}</div>
+          <div className="mt-1 divide-y divide-[var(--border)]">
+            {stalled.slice(0, stalledList.limit).map((t) => row(t))}
+          </div>
+          <ListMoreFooter label="停滞 / 可能卡住" total={stalled.length} list={stalledList} />
         </section>
       )}
     </div>
@@ -3556,7 +3703,7 @@ function plainTaskTitle(t: Task): string {
   return `未命名任务${t.id ? ` · ${String(t.id).slice(0, 8)}` : ""}`;
 }
 
-type TaskGroup = "gate" | "running" | "stuck" | "verify" | "waiting" | "done";
+type TaskGroup = "gate" | "running" | "stuck" | "verify" | "blocked" | "waiting" | "done";
 function taskGroup(t: Task, now: number): TaskGroup {
   if (t.status === "待拍板") return "gate";
   if (t.status === "DONE" || t.status === "CANCELLED") return "done";
@@ -3564,6 +3711,11 @@ function taskGroup(t: Task, now: number): TaskGroup {
   if (taskStale(t, now) || t.status === "停滞/待输入" || t.status === "FAILED")
     return "stuck";
   if (t.status === "RUNNING" || t.status === "MERGING") return "running";
+  // 刑部审加速前端12条件1：BLOCKED 单列 blocked（卡住了），不再混进
+  // waiting 显「还没开始」——阻塞多为已干过等前面的事，与卡面
+  // 「等前面的事」一致；waiting 只剩 READY（待派）显「还没开始」，
+  // 旧快照的「待补登记」未正式排上、同属还没开始（账本映射不产此态）。
+  if (t.status === "BLOCKED") return "blocked";
   return "waiting";
 }
 
@@ -5967,8 +6119,12 @@ function ChatHome({
   return (
     <div className="space-y-2">
       <GoalAutorunBanner />
+      <AlarmSummaryBanner />
+      <AdvisorySummaryBanner />
       <OverviewHome
-        running={Math.max(running.length, runningPeople)}
+        running={running.length}
+        runningPeople={runningPeople}
+        tasksNote={snap.dataStatus?.tasksNote ?? ""}
         waiting={waiting}
         done={done}
         total={snap.tasks.length}
@@ -6021,12 +6177,12 @@ function ChatHome({
           </p>
           <p className="mt-1 flex items-center gap-2.5 text-[14px] leading-5 text-[var(--text)]">
             <span className="shrink-0 tabular-nums">
-              做完 {done}/{snap.tasks.length} 件
+              {tasksUnwiredOf(snap) ? "任务未接通（空着不等于没活）" : `做完 ${done}/${snap.tasks.length} 件`}
             </span>
             <span
               className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"
               role="img"
-              aria-label={`做完 ${done} 件，一共 ${snap.tasks.length} 件`}
+              aria-label={tasksUnwiredOf(snap) ? "任务未接通，完成数读不到" : `做完 ${done} 件，一共 ${snap.tasks.length} 件`}
             >
               <span
                 className="bar-fill block h-full rounded-full bg-[var(--accent)]"
@@ -6034,7 +6190,7 @@ function ChatHome({
               />
             </span>
             <span className="shrink-0 text-sm tabular-nums text-[var(--dim)]">
-              {donePct}%
+              {tasksUnwiredOf(snap) ? "—" : `${donePct}%`}
             </span>
           </p>
           <p className="one-line mt-0.5 text-[14px] leading-5 text-[var(--dim)]">
@@ -6727,20 +6883,18 @@ function MobileDecision({
   const orcaGates = snap.orca.gates.filter((g) => g.status !== "resolved");
   const verify = snap.tasks.filter((t) => t.status === "VERIFYING");
   const stuck = snap.tasks.filter((t) => taskGroup(t, now) === "stuck");
+  // 性能（加速前端23）：三折叠区闭合时内容全量挂载（其余决策卡每卡
+  // 多按钮+状态、审批/配额卡与桌面树重复渲染），首次展开才挂载、
+  // 展开后保挂载保内部状态（与加速前端22任务页同法）；summary 文案/
+  // 件数不变。「其他要定的事」自动展开条件成立时直接挂载——含挂载后
+  // 数据后到/gates 清零才变真（刑部审加速前端23条件C1）：渲染认
+  // otherEverOpen || otherAutoOpen，不靠程序化 open 的 toggle 事件兜底。
+  const otherAutoOpen = waiting > 0 && gates.length === 0;
+  const [gatesEverOpen, setGatesEverOpen] = useState(false);
+  const [otherEverOpen, setOtherEverOpen] = useState(() => otherAutoOpen);
+  const [verifyEverOpen, setVerifyEverOpen] = useState(false);
   // 决策本身在最前面（参考图）：第一件一屏定完，证据在卡里折叠；
   // 其余同类卡、验收、卡住全部收进折叠，不先读报告再决定。
-  const otherCards = (
-    <div className="space-y-3">
-      <ContextApprovalCards snap={snap} />
-      <ApprovalCards snap={snap} chiefCn={chiefName} />
-      <OverLimitCards />
-      <InfraDecisionCard snap={snap} />
-      <QuotaAlertCards snap={snap} />
-      {orcaGates.map((g) => (
-        <OrcaGateCard key={g.id} gate={g} />
-      ))}
-    </div>
-  );
   return (
     <div className="space-y-3">
       <p className="compact-decision-status" role="status">
@@ -6761,10 +6915,11 @@ function MobileDecision({
             onOpen={onOpenTask}
           />
           {gates.length > 1 && (
-            <details className="rounded-[20px] bg-[var(--surface)] px-4 ring-1 ring-[var(--border)]">
+            <details className="rounded-[20px] bg-[var(--surface)] px-4 ring-1 ring-[var(--border)]" onToggle={(e) => { if (e.currentTarget.open) setGatesEverOpen(true); }}>
               <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--text)]">
                 后面还有 {gates.length - 1} 件，定完这件再看
               </summary>
+              {gatesEverOpen && (
               <div className="space-y-3 pb-4">
                 {gates.slice(1).map((t) => (
                   <DecisionOptionCard
@@ -6779,21 +6934,36 @@ function MobileDecision({
                   />
                 ))}
               </div>
+              )}
             </details>
           )}
         </section>
       ) : null}
-      <details className="compact-detail compact-decision-section" open={waiting > 0 && gates.length === 0 ? true : undefined}>
+      <details className="compact-detail compact-decision-section" open={otherAutoOpen ? true : undefined} onToggle={(e) => { if (e.currentTarget.open) setOtherEverOpen(true); }}>
         <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--text)]">
           其他要定的事
         </summary>
-        <div className="pb-4">{otherCards}</div>
+        {(otherEverOpen || otherAutoOpen) && (
+        <div className="pb-4">
+          <div className="space-y-3">
+            <ContextApprovalCards snap={snap} />
+            <ApprovalCards snap={snap} chiefCn={chiefName} />
+            <OverLimitCards />
+            <InfraDecisionCard snap={snap} />
+            <QuotaAlertCards snap={snap} />
+            {orcaGates.map((g) => (
+              <OrcaGateCard key={g.id} gate={g} />
+            ))}
+          </div>
+        </div>
+        )}
       </details>
       {(verify.length > 0 || stuck.length > 0) && (
-        <details className="compact-detail compact-decision-section">
+        <details className="compact-detail compact-decision-section" onToggle={(e) => { if (e.currentTarget.open) setVerifyEverOpen(true); }}>
           <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--text)]">
             等验收 {verify.length} 件 · 可能卡住 {stuck.length} 件
           </summary>
+          {verifyEverOpen && (
           <div className="space-y-3 pb-4">
             {[...verify, ...stuck].slice(0, 10).map((t) => (
               <button key={t.id} type="button" onClick={() => onOpenTask(t)}
@@ -6803,6 +6973,7 @@ function MobileDecision({
               </button>
             ))}
           </div>
+          )}
         </details>
       )}
       <button
@@ -6819,7 +6990,7 @@ function MobileDecision({
 // 任务页（2026-12-14 换实现）：不用堆叠交互栏，改简洁分组卡片流。
 // 搜索独立一行，筛选横向滑动 chips 吸顶，任务按状态分组上下滑动，
 // 每条一张简洁卡，点卡展开目标/证据/操作，长内容折叠，按钮 ≥48px。
-type TaskBucket = "gate" | "doing" | "verify" | "waiting" | "done";
+type TaskBucket = "gate" | "doing" | "verify" | "blocked" | "waiting" | "done";
 
 function MobileTaskCard({
   snap,
@@ -6861,6 +7032,7 @@ function MobileTaskCard({
   const stages: { id: TaskBucket; label: string }[] = [
     { id: "gate", label: "待我定" },
     { id: "waiting", label: "还没开始" },
+    { id: "blocked", label: "卡住了" },
     { id: "doing", label: "进行中" },
     { id: "verify", label: "等验收" },
     { id: "done", label: "已完成" },
@@ -6926,7 +7098,16 @@ function MobileTaskCard({
               },
               { label: "打开完整页", run: () => onOpen(t) },
             ]
-          : bucket === "waiting"
+          : bucket === "blocked"
+            ? [
+                {
+                  label: "问卡在哪",
+                  run: () => onComposeTask(t, "这件卡住了、等前面的事，现在卡在哪、要等谁、谁来解？"),
+                  primary: true,
+                },
+                { label: "打开完整页", run: () => onOpen(t) },
+              ]
+            : bucket === "waiting"
             ? [
                 {
                   label: "派活",
@@ -6948,7 +7129,7 @@ function MobileTaskCard({
         <StatusDot status={t.status} stale={stale} />
         <span className="task-row-title compact-task-title line-clamp-2">{plainTaskTitle(t)}</span>
         <span className="task-row-meta compact-task-meta">{t.owner ? displayName(t.owner) : "统筹在派"}{lastMs !== null ? ` · ${ageText(now - lastMs)}` : ""}</span>
-        <span className={`status-word compact-task-status ${/没做成|失败|驳回/.test(statusWord) ? "fail" : bucket === "gate" || stale || /停住|等待|待/.test(statusWord) ? "wait" : bucket === "doing" ? "run" : bucket === "done" ? "done" : ""}`}>{statusWord}</span>
+        <span className={`status-word compact-task-status ${/没做成|失败|驳回/.test(statusWord) ? "fail" : bucket === "gate" || bucket === "blocked" || stale || /停住|等待|待/.test(statusWord) ? "wait" : bucket === "doing" ? "run" : bucket === "done" ? "done" : ""}`}>{statusWord}</span>
         <span
           aria-hidden="true"
           className="shrink-0 text-[var(--faint)]"
@@ -7112,6 +7293,13 @@ function MobileTasks({
   const [query, setQuery] = useState(()=>mobileTaskListState.query);
   const [caps, setCaps] = useState<Record<string, number>>(()=>mobileTaskListState.caps);
   const [ownerFilter, setOwnerFilter] = useState(()=>mobileTaskListState.owner);
+  // 性能（加速前端22）：依赖图/背景两折叠区闭合时不挂载——447 件时
+  // 闭合 details 内仍有 1293 个按钮、整页 3109 按钮/19272 DOM 节点，
+  // 每次重渲染（轮询/时钟）都要重算依赖分层与任务树，量测切页 2.4–3.3s、
+  // 长任务频繁。首次展开才挂载，展开后保持挂载保住内部状态；
+  // 件数口径、原 UI 风格、触控尺寸均不变。
+  const [dagEverOpen, setDagEverOpen] = useState(false);
+  const [bgEverOpen, setBgEverOpen] = useState(false);
   useEffect(()=>{Object.assign(mobileTaskListState,{bucket,query,caps,owner:ownerFilter});},[bucket,query,caps,ownerFilter]);
   const bucketOf = (t: Task): TaskBucket => {
     if (t.status === "待拍板" && !decidedHidden.has(t.id)) return "gate";
@@ -7119,6 +7307,7 @@ function MobileTasks({
     if (g === "done") return "done";
     if (g === "verify") return "verify";
     if (g === "running" || g === "stuck") return "doing";
+    if (g === "blocked") return "blocked";
     return "waiting";
   };
   const q = query.trim().toLowerCase();
@@ -7143,6 +7332,7 @@ function MobileTasks({
     { id: "gate", label: "待我定", cap: 15 },
     { id: "doing", label: "进行中", cap: 15 },
     { id: "verify", label: "等验收", cap: 15 },
+    { id: "blocked", label: "卡住了 · 等前面的事", cap: 15 },
     { id: "waiting", label: "还没开始", cap: 15 },
     { id: "done", label: "已完成", cap: 10 },
   ];
@@ -7161,10 +7351,15 @@ function MobileTasks({
       <ChunkBoundary h={49}><Suspense fallback={<ChunkFallback h={49}/>}><WorkLensTabs mode={lensMode} onChange={v=>{mobileLensMode=v;setLensMode(v)}} /></Suspense></ChunkBoundary>
       {lensMode !== "list" ? <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><WorkLens mode={lensMode} snap={snap} titleOf={plainTaskTitle} displayName={displayName} onOpenTask={onOpenTask}/></Suspense></ChunkBoundary> : <>
       <p className="page-lede pb-3">
-        共 {snap.tasks.length} 件 · 做完 {countOf("done")} 件
-        {waiting > 0 ? ` · ${waiting} 等你定` : ""}
-        {countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}
+        {tasksUnwiredOf(snap)
+          ? "任务还没接通新数据，下面空着不等于没活干"
+          : `共 ${snap.tasks.length} 件 · 做完 ${countOf("done")} 件${waiting > 0 ? ` · ${waiting} 等你定` : ""}${countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}`}
       </p>
+      {snap.dataStatus?.tasksNote && (
+        <p role="status" className="mx-1 mb-2.5 break-words rounded-[16px] bg-[var(--surface)] px-4 py-2.5 text-[13px] leading-5 text-[var(--dim)] ring-1 ring-[var(--border)]">
+          {snap.dataStatus.tasksNote}。在干的是人数、这里数的是任务件数，两样分开看。
+        </p>
+      )}
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
         <input
           type="search"
@@ -7199,7 +7394,7 @@ function MobileTasks({
                     : "bg-[var(--surface)] text-[var(--dim)]"
                 }`}
               >
-                {g.label} {countOf(g.id)}
+                {g.label}{tasksUnwiredOf(snap) ? "" : ` ${countOf(g.id)}`}
               </button>
             ))}
         </div>
@@ -7262,8 +7457,9 @@ function MobileTasks({
             </section>
           );
         })}
-        <details aria-label="任务依赖图" className="fold grp">
+        <details aria-label="任务依赖图" className="fold grp" onToggle={(e) => { if (e.currentTarget.open) setDagEverOpen(true); }}>
           <summary className="fold-head">依赖关系</summary>
+          {dagEverOpen && (
           <div className="fold-body space-y-3">
           <TaskDag
             snap={snap}
@@ -7276,11 +7472,13 @@ function MobileTasks({
           />
           <BrowserTaskCard snap={snap} onAsk={onQuickAsk} />
           </div>
+          )}
         </details>
-      <details className="rounded-[20px] bg-[var(--surface)] px-4 ring-1 ring-[var(--border)]">
+      <details className="rounded-[20px] bg-[var(--surface)] px-4 ring-1 ring-[var(--border)]" onToggle={(e) => { if (e.currentTarget.open) setBgEverOpen(true); }}>
         <summary className="flex min-h-[48px] cursor-pointer items-center text-[14px] font-semibold text-[var(--text)]">
           背景：处置区、主动待办、任务树（统筹在处理）
         </summary>
+        {bgEverOpen && (
         <div className="pb-3">
           <DispositionCards snap={snap} bots={bots} chiefCn={displayName(chiefName)} />
           <div className="pb-3">
@@ -7291,15 +7489,18 @@ function MobileTasks({
             <TaskTree snap={snap} onOpenTask={onOpenTask} />
           </section>
         </div>
+        )}
       </details>
         {!anyShown && (
           <div className="py-12 text-center">
             <p role="status" className="text-[15px] text-[var(--dim)]">
               {q || bucket !== "all"
                 ? "当前筛选没有符合的任务。"
-                : snap.dataStatus?.ageSec == null
-                  ? "这里没有任务。还没接上数据时这里为空，不等于没活——回总览看顶部说明，或在仓库根跑 npm run doctor 看怎么接。"
-                  : "这里没有任务。"}
+                : snap.dataStatus?.tasksNote
+                  ? `${snap.dataStatus.tasksNote}——所以这里看不到任务，不等于现在没活干。`
+                  : snap.dataStatus?.ageSec == null
+                    ? "这里没有任务。还没接上数据时这里为空，不等于没活——回总览看顶部说明，或在仓库根跑 npm run doctor 看怎么接。"
+                    : "这里没有任务。"}
             </p>
             {(q || bucket !== "all") && (
               <button
@@ -7580,7 +7781,7 @@ function MobileAgents({
   const sessMs = parseTime(snap.sessionsLive.generatedAt);
   const sessAgeMin = sessMs === null ? null : Math.floor((Date.now() - sessMs) / 60000);
   const liveRunning = sessAgeMin !== null && sessAgeMin >= 2
-    ? `数据过期${sessAgeMin}分钟, 最后`
+    ? `数据过期${sessAgeMin}分钟, 最后 ${snap.sessionsLive.counts.running}`
     : snap.sessionsLive.counts.running;
   const stuckBots = bots
     .filter((b) => b.stale)
@@ -8745,18 +8946,28 @@ function TaskTree({
       );
     });
   // 下面一共挂了几件（去重、防环），给行尾的计数用。
-  const belowCount = (id: string): number => {
-    const seen = new Set<string>();
-    const walk = (cur: string) => {
-      for (const c of childrenOf.get(cur) ?? []) {
-        if (seen.has(c.id)) continue;
-        seen.add(c.id);
-        walk(c.id);
-      }
-    };
-    walk(id);
-    return seen.size;
+  // 性能（加速前端22）：原每行全子树遍历，447 件时 O(n²)；改记忆化
+  // 后代集合（每节点只算一次，环上节点以空集断环），计数口径不变。
+  const belowSets = new Map<string, Set<string>>();
+  const belowSetOf = (id: string, path: Set<string>): { set: Set<string>; cyclic: boolean } => {
+    const hit = belowSets.get(id);
+    if (hit) return { set: hit, cyclic: false };
+    if (path.has(id)) return { set: new Set([id]), cyclic: true };
+    path.add(id);
+    const out = new Set<string>();
+    let cyclic = false;
+    for (const c of childrenOf.get(id) ?? []) {
+      out.add(c.id);
+      const sub = belowSetOf(c.id, path);
+      if (sub.cyclic) cyclic = true;
+      for (const x of sub.set) out.add(x);
+    }
+    path.delete(id);
+    // 环上算出的集合依赖入口，不缓存（下次从别的入口重算），口径与原全遍历一致。
+    if (!cyclic) belowSets.set(id, out);
+    return { set: out, cyclic };
   };
+  const belowCount = (id: string): number => belowSetOf(id, new Set()).set.size;
   const openTasks = snap.tasks.filter((t) => t.status !== "DONE").length;
   const setAll = (value: boolean) =>
     setOpenOverride(
@@ -8791,7 +9002,7 @@ function TaskTree({
               onClick={() =>
                 setOpenOverride((prev) => ({ ...prev, [t.id]: !isOpen }))
               }
-              className="grid min-h-[48px] w-9 shrink-0 place-items-center text-[var(--faint)]"
+              className="grid min-h-[48px] w-11 shrink-0 place-items-center text-[var(--faint)]"
             >
               <span
                 aria-hidden="true"
@@ -8801,7 +9012,7 @@ function TaskTree({
               </span>
             </button>
           ) : (
-            <span aria-hidden="true" className="w-9 shrink-0" />
+            <span aria-hidden="true" className="w-11 shrink-0" />
           )}
           <button
             type="button"
@@ -8857,7 +9068,7 @@ function TaskTree({
         <h2 className="text-[17px] font-bold leading-6 text-[var(--text)]">
           任务树
           <span className="ml-1.5 text-[13px] font-normal tabular-nums text-[var(--faint)]">
-            共 {snap.tasks.length} 件 · 未做完 {openTasks} 件
+            {tasksUnwiredOf(snap) ? "任务未接通，空着不等于没活" : `共 ${snap.tasks.length} 件 · 未做完 ${openTasks} 件`}
           </span>
         </h2>
         <span className="ml-auto flex gap-1">
@@ -8885,7 +9096,7 @@ function TaskTree({
       </div>
       {snap.tasks.length === 0 ? (
         <p className="py-6 text-center text-[15px] text-[var(--dim)]">
-          还没有任务，任务树是空的。
+          {tasksUnwiredOf(snap) ? `${snap.dataStatus.tasksNote}——任务树空着不等于没活干。` : "还没有任务，任务树是空的。"}
         </p>
       ) : (
         <div>{topLevel.map((t) => renderNode(t, 0, new Set()))}</div>
@@ -9402,9 +9613,10 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
       setError(`处置没成，已回滚：${e instanceof Error ? e.message : "服务异常"}。卡还在，可以重试。`);
     } finally { setBusy(""); }
   };
+  const taskById = new Map<string, Task>(snap.tasks.map((x) => [x.id, x]));
   const waitsOf = (t: Task): string => {
     const deps = t.dependsOn
-      .map((id) => snap.tasks.find((x) => x.id === id))
+      .map((id) => taskById.get(id))
       .filter((d): d is Task => !!d && d.status !== "DONE");
     if (deps.length > 0)
       return `等 ${deps.map((d) => `${displayName(d.owner) || "没主人"} 的「${plainTaskTitle(d)}」`).join("、")}`;
@@ -9444,7 +9656,7 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
       <div className="grp-divide mt-1">
         {stuck.map((t) => (
           <div key={t.id} id={`disposition-${t.id}`} className="py-3">
-            <button className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left" onClick={()=>{setSelected(t.id);setPending(null);setNote("")}}><span className="min-w-0 break-words font-medium">{plainTaskTitle(t)}</span><span className="text-xs text-[var(--dim)]">{STATUS_LABEL[t.status]} ›</span></button><BottomSheet open={selected===t.id} title="异常任务处置" onClose={()=>{setSelected("");setPending(null)}}><div className="space-y-3 py-3"><strong>{plainTaskTitle(t)}</strong><div className="space-y-2">{t.dependsOn.map(id=>{const d=snap.tasks.find(x=>x.id===id);return d&&d.status!=="DONE"?<div key={id} className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(d)} · {STATUS_LABEL[d.status]}<div aria-hidden="true">↓</div></div>:null})}<div className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(t)}</div></div>
+            <button className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left" onClick={()=>{setSelected(t.id);setPending(null);setNote("")}}><span className="min-w-0 break-words font-medium">{plainTaskTitle(t)}</span><span className="text-xs text-[var(--dim)]">{STATUS_LABEL[t.status]} ›</span></button>{selected===t.id&&<BottomSheet open={selected===t.id} title="异常任务处置" onClose={()=>{setSelected("");setPending(null)}}><div className="space-y-3 py-3"><strong>{plainTaskTitle(t)}</strong><div className="space-y-2">{t.dependsOn.map(id=>{const d=taskById.get(id);return d&&d.status!=="DONE"?<div key={id} className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(d)} · {STATUS_LABEL[d.status]}<div aria-hidden="true">↓</div></div>:null})}<div className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(t)}</div></div>
             <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
               主人 {t.owner ? displayName(t.owner) : "没登记"} · {STATUS_LABEL[t.status]}
               {t.lastActivityAt ? ` · 最后动静 ${clockText(t.lastActivityAt)}` : " · 最后动静未知"}
@@ -9477,7 +9689,7 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
                 className="min-h-[48px] rounded-full bg-[var(--surface-alt)] px-4 text-[14px] font-medium text-[var(--red)] disabled:opacity-50">
                 {busy === `${t.id}-cancel` ? "取消中…" : "取消整支"}
               </button>
-            </div>{pending&&<div className="space-y-2"><p className="font-medium">核对：{pending==="resume"?"续跑":pending==="reassign"?"改派":"取消整支"}</p><textarea aria-label="处置原因" value={note} onChange={e=>setNote(e.target.value)} className="w-full rounded-lg bg-[var(--surface-alt)] p-2" placeholder="说明原因（可选）"/><button disabled={!!busy||(pending==="reassign"&&!reassignTo[t.id])} className="min-h-[48px] w-full rounded-lg bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{if(pending){void act(t,pending);setPending(null)}}}>确认处置</button></div>}{error&&<p role="alert">{error}</p>}{done&&<p role="status">{done}</p>}</div></BottomSheet>
+            </div>{pending&&<div className="space-y-2"><p className="font-medium">核对：{pending==="resume"?"续跑":pending==="reassign"?"改派":"取消整支"}</p><textarea aria-label="处置原因" value={note} onChange={e=>setNote(e.target.value)} className="w-full rounded-lg bg-[var(--surface-alt)] p-2" placeholder="说明原因（可选）"/><button disabled={!!busy||(pending==="reassign"&&!reassignTo[t.id])} className="min-h-[48px] w-full rounded-lg bg-[var(--accent)] text-[var(--on-accent)]" onClick={()=>{if(pending){void act(t,pending);setPending(null)}}}>确认处置</button></div>}{error&&<p role="alert">{error}</p>}{done&&<p role="status">{done}</p>}</div></BottomSheet>}
           </div>
         ))}
       </div>
@@ -10061,7 +10273,7 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
       <div className="q-flow" style={{display:"flex",gap:4,alignItems:"center",marginTop:8}} aria-label={`投递状态：${statusWord(e)}`}>
         {(["提交","排队","投递","结果"] as const).map((stage,i)=>{const step=e.status==="queued"||e.status==="paused"?1:e.status==="sending"?2:3; return <span key={stage} className={`q-stage${i===step?" q-stage-now":""}${i<step?" q-stage-done":""}`} style={{flex:1,minWidth:0,display:"grid",gap:4,textAlign:"center",fontSize:11,color:i===step?"var(--text)":"var(--dim)"}}><span className="q-seg" style={{height:4,borderRadius:2,background:i<=step?(e.status==="failed"||e.status==="dead"?"var(--amber)":"var(--accent)"):"var(--border)",animationDelay:`${i*90}ms`}}/>{stage}</span>})}
       </div>
-      {(["queued","paused","failed","dead"].includes(e.status))&&<button type="button" aria-label={`管理给${e.to}的消息`} onClick={()=>setQueueMenu(e.id)} className="q-more mt-2 text-[14px] text-[var(--accent)] min-h-[36px]">更多操作 ···</button>}
+      {(["queued","paused","failed","dead"].includes(e.status))&&<button type="button" aria-label={`管理给${e.to}的消息`} onClick={()=>setQueueMenu(e.id)} className="q-more mt-2 inline-flex min-h-[44px] items-center text-[14px] text-[var(--accent)]">更多操作 ···</button>}
       {queueMenu===e.id&&<BottomSheet open title={`消息操作 · ${e.to}`} onClose={()=>setQueueMenu("")}><p className="text-sm text-[var(--dim)]">{statusWord(e)}</p>      <div className="mt-2 flex flex-wrap gap-2">
         {(e.status === "failed" || e.status === "dead") && (
           <>
@@ -10649,7 +10861,26 @@ function MorePage({ items }: { items: MoreItem[] }) {
 }
 
 
+// 性能（加速前端22）：任务页原手机/桌面两棵树同时挂载、CSS 藏一棵，
+// 390px 下隐藏的桌面树仍渲染全部 418 张卡+处置区+任务树（约 1750 个
+// 隐藏按钮），每次重渲染全量重算。按 md 断点（768px，与 Tailwind md
+// 一致）只挂载当前一棵，窗口跨断点时切换；UI 呈现不变。
+function useMdUp(): boolean {
+  const [mdUp, setMdUp] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = () => setMdUp(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return mdUp;
+}
+
 export function App() {
+  const mdUp = useMdUp();
   const routeOwner = useId();
   const queryClient = useQueryClient();
   const [auto, setAuto] = useState(true);
@@ -11845,11 +12076,11 @@ export function App() {
       : view.kind === "agents"
         ? `${bots.length} 个人 · ${runningBots} 人在干${staleBots ? ` · ${staleBots} 人可能卡住` : ""}${stoppedBots ? ` · ${stoppedBots} 人已停` : ""}`
         : view.kind === "tasks"
-      ? `${snap?.tasks.length ?? 0} 个任务 · 完成 ${doneTasks}/${snap?.tasks.length ?? 0}${decisionGates ? ` · ${decisionGates} 个等你拍板` : ""}`
+      ? snap && tasksUnwiredOf(snap) ? "任务未接通 · 空着不等于没活" : `${snap?.tasks.length ?? 0} 个任务 · 完成 ${doneTasks}/${snap?.tasks.length ?? 0}${decisionGates ? ` · ${decisionGates} 个等你拍板` : ""}`
       : view.kind === "task" && currentTask
         ? plainTaskSentence(currentTask, now)
         : view.kind === "orchestration"
-          ? `${snap?.tasks.length ?? 0} 件事 · 做完 ${doneTasks} 件 · 谁等谁、并排对照`
+          ? snap && tasksUnwiredOf(snap) ? "任务未接通 · 谁等谁、并排对照" : `${snap?.tasks.length ?? 0} 件事 · 做完 ${doneTasks} 件 · 谁等谁、并排对照`
           : view.kind === "decision"
             ? decisionGates
               ? `${decisionGates} 件事等你拍板`
@@ -12042,7 +12273,7 @@ export function App() {
     const pref = botPref(bot.name);
     const idx = list.findIndex((b) => b.name === bot.name);
     const iconBtn = (active: boolean) =>
-      `grid h-12 w-12 shrink-0 place-items-center rounded-full md:h-9 md:w-9 ${
+      `grid h-12 w-12 shrink-0 place-items-center rounded-full md:h-11 md:w-11 ${
         active
           ? "bg-[var(--accent)] text-[var(--on-accent)]"
           : "bg-[var(--hover)] text-[var(--dim)]"
@@ -12251,7 +12482,7 @@ export function App() {
                 setEditMode((v) => !v);
                 setConfirmReset(false);
               }}
-              className={`flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${
+              className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${
                 editMode
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "bg-[var(--hover)] text-[var(--dim)]"
@@ -12302,7 +12533,7 @@ export function App() {
                       aria-pressed={prefs.density === id}
                       aria-label={`密度${label}`}
                       onClick={() => updatePrefs({ ...prefs, density: id })}
-                      className={`flex min-w-[64px] shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium ${
+                      className={`flex min-h-[44px] min-w-[64px] shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium ${
                         prefs.density === id
                           ? "bg-[var(--accent)] text-[var(--on-accent)]"
                           : "bg-[var(--surface-alt)] text-[var(--dim)]"
@@ -12327,7 +12558,7 @@ export function App() {
                       aria-pressed={prefs.fontScale === id}
                       aria-label={`字号${label}`}
                       onClick={() => updatePrefs({ ...prefs, fontScale: id })}
-                      className={`flex min-w-[64px] shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium ${
+                      className={`flex min-h-[44px] min-w-[64px] shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium ${
                         prefs.fontScale === id
                           ? "bg-[var(--accent)] text-[var(--on-accent)]"
                           : "bg-[var(--surface-alt)] text-[var(--dim)]"
@@ -12346,14 +12577,14 @@ export function App() {
                         updatePrefs(DEFAULT_PREFS);
                         setConfirmReset(false);
                       }}
-                      className="rounded-full bg-[var(--red)] px-2.5 py-1 font-medium text-white"
+                      className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--red)] px-2.5 py-1 font-medium text-white"
                     >
                       确认恢复
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmReset(false)}
-                      className="rounded-full bg-[var(--hover)] px-2.5 py-1 font-medium text-[var(--dim)]"
+                      className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--hover)] px-2.5 py-1 font-medium text-[var(--dim)]"
                     >
                       取消
                     </button>
@@ -12362,7 +12593,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setConfirmReset(true)}
-                    className="ml-auto shrink-0 whitespace-nowrap rounded-full bg-[var(--hover)] px-2.5 py-1 text-xs font-medium text-[var(--dim)]"
+                    className="ml-auto inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--hover)] px-2.5 py-1 text-xs font-medium text-[var(--dim)]"
                   >
                     恢复默认
                   </button>
@@ -12398,7 +12629,7 @@ export function App() {
               type="button"
               aria-pressed={onlyRunning}
               onClick={() => setOnlyRunning((v) => !v)}
-              className={`ml-auto shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 font-medium ${
+              className={`ml-auto inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-1 font-medium ${
                 onlyRunning
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "bg-[var(--hover)] text-[var(--dim)]"
@@ -12431,7 +12662,7 @@ export function App() {
                     id: "tasks",
                     label: "任务",
                     icon: ICON.branch,
-                    sub: `共 ${snap.tasks.length} 件 · 做完 ${doneTasks} 件`,
+                    sub: tasksUnwiredOf(snap) ? "任务未接通 · 空着不等于没活" : `共 ${snap.tasks.length} 件 · 做完 ${doneTasks} 件`,
                     badge: decisionGates > 0 ? `${decisionGates} 等你拍板` : "",
                     active: view.kind === "tasks" || view.kind === "task",
                     run: () => openView({ kind: "tasks" }),
@@ -12694,7 +12925,7 @@ export function App() {
               aria-pressed={auto}
               aria-label={auto ? "暂停自动更新" : "恢复自动更新"}
               onClick={() => setAuto((v) => !v)}
-              className="shrink-0 rounded-full bg-[var(--hover)] px-2.5 py-1 font-medium"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-full bg-[var(--hover)] px-2.5 py-1 font-medium"
             >
               自动{auto ? "开" : "关"}
             </button>
@@ -12707,7 +12938,7 @@ export function App() {
                 routesQ.refetch();
                 refresh.mutate();
               }}
-              className="shrink-0 rounded-full bg-[var(--accent)] px-3 py-1 font-medium text-[var(--on-accent)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-full bg-[var(--accent)] px-3 py-1 font-medium text-[var(--on-accent)] disabled:opacity-50"
             >
               {refresh.isPending ? "派发中…" : "刷新"}
             </button>
@@ -12831,7 +13062,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               <span>
                 任务{" "}
                 <span className="text-base font-semibold text-[var(--text)]">
-                  {doneTasks}/{snap?.tasks.length ?? 0}
+                  {snap && tasksUnwiredOf(snap) ? "未接通" : `${doneTasks}/${snap?.tasks.length ?? 0}`}
                 </span>
               </span>
             </span>
@@ -12843,7 +13074,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 setEditMode((v) => !v);
                 setMobileOpen(false);
               }}
-              className={`hidden h-9 w-auto shrink-0 items-center gap-1 rounded-full px-3.5 text-sm font-medium md:flex ${
+              className={`hidden min-h-[44px] w-auto shrink-0 items-center gap-1 rounded-full px-3.5 text-sm font-medium md:flex ${
                 editMode
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "text-[var(--dim)] hover:bg-[var(--surface-alt)]"
@@ -12856,7 +13087,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               type="button"
               aria-label="刷新看看最新情况"
               onClick={refreshNow}
-              className="hidden h-9 w-auto shrink-0 items-center gap-1 rounded-full px-3.5 text-sm font-medium text-[var(--dim)] hover:bg-[var(--surface-alt)] md:flex"
+              className="hidden min-h-[44px] w-auto shrink-0 items-center gap-1 rounded-full px-3.5 text-sm font-medium text-[var(--dim)] hover:bg-[var(--surface-alt)] md:flex"
             >
               <Icon d={ICON.refresh} size={16} />
               <span>刷新</span>
@@ -13025,6 +13256,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
             ) : view.kind === "tasks" ? (
               <div key="tasks" className="obs-panel">
                 <GoalEntry snapshot={sansheng}/>
+                {!mdUp ? (
                 <div className="md:hidden">
                   <MobileTasks
                     snap={snap}
@@ -13040,6 +13272,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onQuickAsk={quickAsk}
                   />
                 </div>
+                ) : (
                 <div className="hidden md:block">
                   <TasksPage
                     snap={snap}
@@ -13049,6 +13282,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onDecision={() => openView({ kind: "decision" })}
                   />
                 </div>
+                )}
               </div>
             ) : view.kind === "task" ? (
               currentTask ? (
@@ -13081,6 +13315,12 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               </div>
             ) : view.kind === "decision" ? (
               <div key="decision" className="obs-panel">
+                {/* 性能（加速前端23）：决策页原手机/桌面两棵树同时挂载、
+                    CSS 藏一棵，隐藏树重复渲染审批/配额卡、决策门/待验收/
+                    停滞全量列表并各跑 useNow 定时器。按 md 断点只挂当前
+                    一棵（与任务页加速前端22同法），wrapper 类名不变；
+                    跨断点往返丢瞬时展开/卡内输入态，件数口径不变。 */}
+                {!mdUp ? (
                 <div className="md:hidden">
                   <MobileDecision
                     snap={snap}
@@ -13094,6 +13334,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onChiefInbox={openChiefInbox}
                   />
                 </div>
+                ) : (
                 <div className="hidden md:block">
                   <DecisionPage
                     snap={snap}
@@ -13105,6 +13346,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onChiefInbox={openChiefInbox}
                   />
                 </div>
+                )}
               </div>
             ) : view.kind === "group" ? (
               <div key="group" className="obs-panel">

@@ -159,7 +159,9 @@ function HandoffFoldInner({
       <p className="text-sm leading-6 text-[var(--dim)]">
         独立会话交接：实现的人把资料卡发给审查的人，审查发现再发回。换人先看卡再接手；发送走消息队列，记录可撤销。
       </p>
-      <div className="flex items-center justify-between gap-2"><span className="font-medium">交接记录 {handoffs.length} 条</span><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setSection("edit")}>新建交接 ›</button></div>
+      <div className="flex items-center justify-between gap-2"><span className="font-medium">交接记录 {handoffsQ.isPending ? "读取中…" : handoffsQ.isError && !handoffsQ.data ? "读取失败" : `${handoffs.length} 条`}</span><button type="button" aria-haspopup="dialog" className="min-h-[44px] px-1 text-[var(--accent)]" onClick={()=>setSection("edit")}>新建交接 ›</button></div>
+      {handoffsQ.isError && !handoffsQ.data && <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-[var(--red)]">交接记录读取失败，不是没有记录。<button type="button" onClick={()=>handoffsQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button></p>}
+      {handoffsQ.isError && handoffsQ.data && <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-[var(--red)]">交接记录刷新失败，下面是上次读到的。<button type="button" onClick={()=>handoffsQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button></p>}
       <BottomSheet open={section==="edit"||section==="preview"} title={section==="preview"?"核对交接资料":"编辑交接资料"} onClose={()=>setSection("history")}>
       <div className="space-y-3">
       <div className="flex items-center gap-2 text-sm"><span className="flex-1 break-all">{fromCn||"待选交出人"}</span><span aria-hidden="true">→</span><span className="flex-1 text-right break-all">{toCn||"待选接手人"}</span></div>
@@ -175,9 +177,9 @@ function HandoffFoldInner({
       {field("未决问题", openQ, setOpenQ, "还没定的、卡住的")}
       {field("证据", evidence, setEvidence, "证据链接/测试结果")}
       {field("下一位要做的事", nextStep, setNextStep, "接手后先做什么")}
-      <button className="min-h-[48px] w-full text-[var(--accent)]" onClick={()=>setSection("preview")}>核对交接资料 ›</button></div>
-      <div hidden={section!=="preview"} className="space-y-3"><button className="min-h-[44px] text-[var(--accent)]" onClick={()=>setSection("edit")}>‹ 返回编辑</button>
-      <div className="rounded-2xl bg-[var(--chat-bg)] px-4 py-3 text-[14px] leading-6 text-[var(--dim)]">
+      <button type="button" className="min-h-[48px] w-full text-[var(--accent)]" onClick={()=>setSection("preview")}>核对交接资料 ›</button></div>
+      <div hidden={section!=="preview"} className="space-y-3"><button type="button" className="min-h-[44px] px-1 text-[var(--accent)]" onClick={()=>setSection("edit")}>‹ 返回编辑</button>
+      <div className="rounded-2xl bg-[var(--chat-bg)] px-4 py-3 text-[14px] leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
         <p className="font-semibold text-[var(--text)]">交接资料卡（预览）</p>
         <p>{fromCn || "（交出的人）"} → {toCn || "（接手的人）"}</p>
         {goal && <p>目标：{goal}</p>}
@@ -208,8 +210,7 @@ function HandoffFoldInner({
         </button>
       </div>
       {notice && <p role="status" className="text-sm font-medium text-[var(--text)]">{notice}</p>}
-      {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
-      </div>{error && <p role="alert">{error}</p>}</div></BottomSheet>
+      </div>{error && <p role="alert" className="text-sm text-[var(--red)] [overflow-wrap:anywhere]">{error}</p>}</div></BottomSheet>
       {handoffs.length > 0 && (
         <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
           <p className="text-sm font-semibold text-[var(--text)]">交接记录</p>
@@ -392,6 +393,7 @@ function RoomViewInner({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [manageError, setManageError] = useState("");
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const modeBtnRef = useRef<HTMLButtonElement | null>(null);
   // CrewVela reply modes, picked at the composer bottom.
   const [replyMode, setReplyMode] = useState<"admin" | "sequential" | "parallel">(
     ()=>readRoomDraft(roomRef.id)?.replyMode ?? "admin",
@@ -688,6 +690,7 @@ function RoomViewInner({
     <button
       type="button"
       aria-expanded={fold === id}
+      aria-controls={`room-fold-${id}`}
       aria-label={`${fold === id ? "收起" : "打开"}${label}`}
       onClick={() => setFold(fold === id ? "" : id)}
       className={`flex min-h-[48px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium ${
@@ -807,7 +810,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "members" && (
-        <div className="obs-panel group-func-panel compact-member-list mt-2">
+        <div id="room-fold-members" className="obs-panel group-func-panel compact-member-list mt-2">
           {members.map((m) => {
             const b = botByKey.get(m.key);
             return (
@@ -902,7 +905,7 @@ function RoomViewInner({
           {roomRef.kind === "single" && members[0] && (
             <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
               {members[0].latest && (
-                <p className="text-sm leading-6 text-[var(--dim)]">
+                <p className="text-sm leading-6 text-[var(--dim)] [overflow-wrap:anywhere]">
                   他最新一句：{cleanRecordText(members[0].latest)}
                 </p>
               )}
@@ -931,7 +934,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "memory" && (
-        <div className="obs-panel group-func-panel mt-2 space-y-2 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div id="room-fold-memory" className="obs-panel group-func-panel mt-2 space-y-2 rounded-[24px] bg-[var(--bubble-other)] p-3">
           <p className="text-sm leading-6 text-[var(--dim)]">
             这个聊天共享的记忆：约定、结论、你的偏好写在这里，群里的人干活时会带上。{chief ? displayName(chief.name) : "小总"}也会往里记。
           </p>
@@ -961,7 +964,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "todos" && (
-        <div className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div id="room-fold-todos" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           {todos.length === 0 && (
             <p className="text-sm leading-6 text-[var(--dim)]">
               还没有待办。在下面加一条，群里的人和{chief ? displayName(chief.name) : "小总"}都看得到。
@@ -989,7 +992,7 @@ function RoomViewInner({
                 <Icon d={ICON.check} size={18} />
               </button>
               <span
-                className={`min-w-0 flex-1 text-[15px] leading-6 ${
+                className={`min-w-0 flex-1 text-[15px] leading-6 [overflow-wrap:anywhere] ${
                   t.done ? "text-[var(--faint)] line-through" : "text-[var(--text)]"
                 }`}
               >
@@ -1056,14 +1059,14 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "tasks" && (
-        <div className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div id="room-fold-tasks" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           {roomTasks.length === 0 ? (
             <p className="text-sm leading-6 text-[var(--dim)]">
               群里的人手上现在没有未做完的任务。
             </p>
           ) : (
             roomTasks.slice(0, 20).map((t) => (
-              <p key={t.id} className="text-[15px] leading-6 text-[var(--text)]">
+              <p key={t.id} className="text-[15px] leading-6 text-[var(--text)] [overflow-wrap:anywhere]">
                 {plainTaskTitle(t)}
                 <span className="ml-1.5 text-[13px] text-[var(--dim)]">
                   {STATUS_LABEL[t.status]} · {displayName(t.owner)}负责
@@ -1075,15 +1078,16 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "handoff" && (
+        <div id="room-fold-handoff">
         <HandoffFoldInner
           roomRef={roomRef}
           members={members}
           chiefCn={chief ? displayName(chief.name) : "小总"}
-        />
+        /></div>
       )}
 
       {settingsOpen && fold === "manage" && roomRef.kind === "custom" && (
-        <div className="obs-panel group-func-panel mt-2 space-y-2.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div id="room-fold-manage" className="obs-panel group-func-panel mt-2 space-y-2.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           <label className="block text-sm text-[var(--dim)]">
             群名
             <span className="mt-1 flex gap-1.5">
@@ -1163,6 +1167,7 @@ function RoomViewInner({
               </button>
               <button
                 type="button"
+                autoFocus
                 onClick={() => setConfirmDelete(false)}
                 className="flex min-h-[48px] flex-1 items-center justify-center rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-[15px] font-medium text-[var(--text)]"
               >
@@ -1187,6 +1192,7 @@ function RoomViewInner({
       )}
 
       <div className={settingsOpen ? "hidden" : "mt-2"}>
+        {roomQ.isError && roomQ.data && <p role="alert" className="mb-2 flex flex-wrap items-center justify-center gap-2 text-center text-[13px] text-[var(--red)]">聊天记录刷新失败，下面是上次读到的。<button type="button" onClick={()=>roomQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button></p>}
         {roomQ.isPending ? (
           <p className="py-10 text-center text-[15px] text-[var(--dim)]">正在打开…</p>
         ) : roomQ.isError && !roomQ.data ? (
@@ -1372,7 +1378,7 @@ function RoomViewInner({
                               if (b) onOpenRoom(singleRoomRef(b, displayName));
                               else if (mem) onOpenRoom({ id: `single:${mem.key}`, kind: "single", title: mem.cn, members: [mem] });
                             }}
-                            className="grp-name-btn min-h-0 hover:underline"
+                            className="grp-name-btn -mx-1 -my-[14px] min-h-0 px-1 py-[14px] hover:underline"
                           >
                             {m.fromCn}
                           </button>
@@ -1450,7 +1456,7 @@ function RoomViewInner({
               <p className="text-[13px] leading-5 text-[var(--dim)]">离线存在手机里：排队中、发送中、已送到、失败待重送。恢复后自动串行重送，幂等 id 只到一次；试满 {OUTBOX_MAX_ATTEMPTS} 次进死信，你重投、改或撤。</p>
               {items.map((x) => (
                 <div key={x.id} className="mt-2 flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-1 text-[14px] leading-5 text-[var(--text)]">
+                  <span className="min-w-0 flex-1 text-[14px] leading-5 text-[var(--text)] [overflow-wrap:anywhere]">
                     {x.text.slice(0, 120)}
                     <span className="block text-[12px] leading-4 text-[var(--dim)]">
                       {x.state === "dead" ? "死信" : x.state === "sending" ? "发送中" : x.state === "queued" ? "排队中" : "失败待重送"}
@@ -1491,7 +1497,7 @@ function RoomViewInner({
           .map((e) => (
             <p
               key={e.id}
-              className="mx-auto mt-4 w-fit max-w-[92%] rounded-full bg-[var(--bubble-other)] px-4 py-2 text-center text-[13px] leading-5 text-[var(--dim)]"
+              className="mx-auto mt-4 w-fit max-w-[92%] rounded-full bg-[var(--bubble-other)] px-4 py-2 text-center text-[13px] leading-5 text-[var(--dim)] [overflow-wrap:anywhere]"
               role="status"
               aria-label={`队列消息：${e.from}发给${e.to}，${e.status === "delivered" ? "已送到" : e.status === "dead" ? "死信" : e.status === "failed" ? "待核对" : e.status === "sending" ? "发送中" : "排队中"}`}
             >
@@ -1545,14 +1551,14 @@ function RoomViewInner({
 
       {/* Composer pinned to the main pane (room renders outside the
           animated panel wrapper so absolute anchors here). */}
-      <div className={`wx-room-dock absolute z-20 ${settingsOpen ? "hidden" : ""}`}>
+      <div className={`wx-room-dock absolute z-20 ${settingsOpen ? "hidden" : ""}`} onKeyDown={(e)=>{if(e.key!=="Escape")return;if(atOpen){e.preventDefault();setAtOpen(false);setMentionQuery("");composerRef.current?.focus();}else if(modeOpen){e.preventDefault();setModeOpen(false);modeBtnRef.current?.focus();}}}>
         <div className="relative mx-auto w-full max-w-[768px]">
           {atOpen && roomRef.kind !== "single" && (
             <div className="obs-item thin-scroll absolute bottom-full left-0 right-0 mb-2 max-h-[46dvh] overflow-y-auto overscroll-contain rounded-[24px] bg-[var(--surface)] p-2 shadow-lg">
               <p className="px-2 py-1 text-sm text-[var(--dim)]">
                 @谁就派给谁，@好几个人并行干、各自汇报
               </p>
-              <div className="wx5-mention-head"><input aria-label="搜索要提及的成员" placeholder="搜索成员" value={mentionQuery} onChange={e=>setMentionQuery(e.target.value)} /><button type="button" onClick={()=>{setAtOpen(false);setMentionQuery("");composerRef.current?.focus()}}>取消</button></div>
+              <div className="wx5-mention-head"><input type="search" aria-label="搜索要提及的成员" placeholder="搜索成员" value={mentionQuery} onChange={e=>setMentionQuery(e.target.value)} className="min-h-[44px]!" /><button type="button" onClick={()=>{setAtOpen(false);setMentionQuery("");composerRef.current?.focus()}}>取消</button></div>
               {members.filter(m=>`${m.cn} ${fnLabel(m.fn||"其他")}`.toLowerCase().includes(mentionQuery.toLowerCase())).map((m) => (
                 <button
                   key={m.key}
@@ -1581,7 +1587,7 @@ function RoomViewInner({
               <button
                 type="button"
                 aria-label="取消引用"
-                onClick={() => setQuote(null)}
+                onClick={() => { setQuote(null); composerRef.current?.focus(); }}
                 className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)]"
               >
                 <Icon d={ICON.x} size={16} />
@@ -1591,10 +1597,12 @@ function RoomViewInner({
           {roomRef.kind !== "single" && (
             <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="谁来回">
               <button
+                ref={modeBtnRef}
                 type="button"
                 aria-expanded={modeOpen}
+                aria-haspopup="true"
                 onClick={() => setModeOpen((v) => !v)}
-                className="flex min-h-[36px] items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--chat-meta)]"
+                className="flex min-h-[44px] items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--chat-meta)]"
               >
                 谁来回：{replyMode === "admin" ? "管事的回" : replyMode === "sequential" ? "几个人轮流回" : "几个人各自回"}
                 <span aria-hidden="true" className={`chevron ${modeOpen ? "open" : ""}`}>▾</span>
@@ -1614,6 +1622,7 @@ function RoomViewInner({
                   onClick={() => {
                     setReplyMode(mode.id);
                     setModeOpen(false);
+                    modeBtnRef.current?.focus();
                   }}
                   className={`flex min-h-[44px] items-center rounded-full px-3 py-1.5 text-[13px] font-medium ${
                     replyMode === mode.id
@@ -1691,6 +1700,7 @@ function RoomViewInner({
                     : "@ 群里的人派活"
               }
               aria-expanded={roomRef.kind === "single" ? settingsOpen : atOpen}
+              aria-haspopup={roomRef.kind === "single" ? undefined : "listbox"}
               onClick={() => {
                 if (roomRef.kind === "single") {
                   toggleRoomSettings(!settingsOpen);

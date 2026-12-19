@@ -6,6 +6,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS, type ApiResponse } from "../api";
 import type { MiscDeps } from "./MiscPanels";
 const ICON = { plus: "plus", search: "search", template: "template" };
+// 按压反馈全局已有（refine.css button:active transform .97/.98），不再叠 Tailwind 独立 scale（会叠乘）。
+// 已有 CSS 独立 scale 的元素用 PRESS_ONCE 取消全局 transform，只留一层缩放。
+const PRESS_ONCE = "active:transform-none!";
+const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]";
 
 type TemplateItem = ApiResponse<typeof api, "getTemplates">["templates"][number];
 type DailyReportItem = ApiResponse<typeof api, "getDailyReports">["reports"][number];
@@ -75,7 +79,7 @@ export function TemplatesPanel({deps,
       <details className="compact-detail compact-help"><summary>如何使用模板</summary><p>带 {"{{占位符}}"} 的模板先填参数、预览，再填草稿。聊天中也可长按消息收藏为模板。</p></details>
       {notice && <p role="status" className="px-1 text-sm font-medium text-[var(--text)]">{notice}</p>}
       {error && <p role="alert" className="px-1 text-sm text-[var(--red)]">{error}</p>}
-      <div className="micro-search-field"><Icon d={ICON.search} size={18}/><input aria-label="搜索模板" placeholder="搜索模板" value={templateSearch} onChange={e=>setTemplateSearch(e.target.value)}/>{templateSearch && <button type="button" aria-label="清空模板搜索" onClick={()=>setTemplateSearch("")}>×</button>}</div>
+      <div className="micro-search-field"><Icon d={ICON.search} size={18}/><input aria-label="搜索模板" placeholder="搜索模板" value={templateSearch} onChange={e=>setTemplateSearch(e.target.value)}/>{templateSearch && <button type="button" aria-label="清空模板搜索" style={{ minWidth: 44 }} className={`min-h-[44px] ${PRESS_ONCE}`} onClick={()=>setTemplateSearch("")}>×</button>}</div>
       <BottomSheet open={!!using} title={using ? `使用模板 · ${using.title}` : "使用模板"} onClose={()=>setUsing(null)}>
       {using && (
         <section id="template-use-editor" aria-label={`使用模板 ${using.title}`} className="micro-template-editor">
@@ -88,12 +92,12 @@ export function TemplatesPanel({deps,
                 placeholder={`填${name}`}
                 value={values[name] ?? ""}
                 onChange={(e) => setValues((v) => ({ ...v, [name]: e.target.value }))}
-                className="mt-1 min-h-[52px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+                className={`mt-1 min-h-[52px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)] ${FOCUS}`}
               />
             </label>
           ))}
           <p className="mt-3 text-sm font-medium text-[var(--dim)]">预览</p>
-          <p className="mt-1 whitespace-pre-wrap break-words rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[15px] leading-6 text-[var(--text)]">
+          <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-[15px] leading-6 text-[var(--text)]">
             {preview}
           </p>
           <div className="mt-3 flex gap-1.5">
@@ -101,7 +105,7 @@ export function TemplatesPanel({deps,
               type="button"
               aria-label={`把模板「${using.title}」填入草稿`}
               onClick={() => { setUsing(null); onUse(preview); }}
-              className="flex min-h-[56px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)]"
+              className={`flex min-h-[56px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)]`}
             >
               填入草稿（不直接发）
             </button>
@@ -109,7 +113,7 @@ export function TemplatesPanel({deps,
               type="button"
               aria-label="取消使用模板"
               onClick={() => setUsing(null)}
-              className="flex min-h-[56px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-[15px] font-medium text-[var(--text)]"
+              className={`flex min-h-[56px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-[15px] font-medium text-[var(--text)]`}
             >
               取消
             </button>
@@ -118,24 +122,25 @@ export function TemplatesPanel({deps,
       )}
       </BottomSheet>
       <div className="compact-list">
-        {templatesQ.isPending && <p className="compact-row-detail">正在打开模板库…</p>}
+        {templatesQ.isPending && <p role="status" className="compact-row-detail">正在打开模板库…</p>}
+        {templatesQ.isError && <div className="space-y-1"><p role="alert" className="text-[14px] text-[var(--red)]">模板库没读出来，不是空的。</p><button type="button" disabled={templatesQ.isFetching} onClick={() => void templatesQ.refetch()} className={`flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{templatesQ.isFetching ? "正在重试…" : "重试读取模板"}</button></div>}
         {visibleTemplates.map((t) => {
           const params = templateParams(t.body);
           return <div key={t.id} className="compact-catalog-row">
             <div className="compact-template-line">
-              <button type="button" className="compact-catalog-trigger" aria-haspopup="dialog" aria-label={`查看模板 ${t.title} 全文`} onClick={() => setExpandedId(t.id)}>
+              <button type="button" className={`compact-catalog-trigger ${PRESS_ONCE}`} aria-haspopup="dialog" aria-expanded={expandedId === t.id} aria-label={`查看模板 ${t.title} 全文`} onClick={() => setExpandedId(t.id)}>
                 <span className="compact-template-icon"><Icon d={ICON.template} size={20} /></span>
                 <span className="compact-catalog-copy"><span className="compact-row-title">{t.title}</span><span className="compact-meta">{t.source === "preset" ? "预置" : t.source === "favorite" ? "收藏" : "我建的"}{params.length ? ` · ${params.join("、")}` : ""}</span></span>
                 <span aria-hidden="true" className="compact-chevron">›</span>
               </button>
-              <button type="button" aria-label={`使用模板 ${t.title}`} className="compact-text-action" onClick={() => openUse(t)}>使用</button>
+              <button type="button" aria-label={`使用模板 ${t.title}`} className={`compact-text-action ${PRESS_ONCE}`} onClick={() => openUse(t)}>使用</button>
             </div>
 
           </div>;
         })}
-        {!!templateSearch && visibleTemplates.length === 0 && <p className="micro-ledger-empty">没有匹配的模板</p>}
-        {!templatesQ.isPending && templates.length === 0 && (
-          <p className="py-4 text-[15px] text-[var(--dim)]">模板库是空的，在下面新建一个。</p>
+        {!!templateSearch && !templatesQ.isError && templates.length > 0 && visibleTemplates.length === 0 && <div className="micro-ledger-empty"><p>没有匹配「<span className="[overflow-wrap:anywhere]">{templateSearch}</span>」的模板</p><button type="button" onClick={() => setTemplateSearch("")} className={`mt-1 inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-3 text-[14px] font-medium text-[var(--accent)]`}>清空搜索看全部</button></div>}
+        {!templatesQ.isPending && !templatesQ.isError && templates.length === 0 && (
+          <div className="py-4"><p className="text-[15px] text-[var(--dim)]">模板库是空的。</p><button type="button" onClick={() => setEditing({ id: "", title: "", body: "" })} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)]`}>新建第一个模板</button></div>
         )}
       </div>
       <BottomSheet open={!!selected} title={selected?.title ?? "模板详情"} onClose={()=>setExpandedId(null)}>
@@ -156,7 +161,7 @@ export function TemplatesPanel({deps,
               placeholder="比如：派活"
               value={editing.title}
               onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-              className="mt-1 min-h-[52px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+              className={`mt-1 min-h-[52px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)] ${FOCUS}`}
             />
           </label>
           <label className="mt-2.5 block text-sm text-[var(--dim)]">
@@ -168,7 +173,7 @@ export function TemplatesPanel({deps,
               rows={4}
               value={editing.body}
               onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-              className="mt-1 w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+              className={`mt-1 min-h-[44px] w-full rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--faint)] ${FOCUS}`}
             />
           </label>
           {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
@@ -186,7 +191,7 @@ export function TemplatesPanel({deps,
                   source: editing.id.startsWith("preset-") ? "preset" : "mine",
                 });
               }}
-              className="flex min-h-[56px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+              className={`flex min-h-[56px] flex-1 items-center justify-center rounded-full bg-[var(--accent)] px-4 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50`}
             >
               存下模板
             </button>
@@ -194,7 +199,7 @@ export function TemplatesPanel({deps,
               type="button"
               aria-label="取消编辑模板"
               onClick={() => setEditing(null)}
-              className="flex min-h-[56px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-[15px] font-medium text-[var(--text)]"
+              className={`flex min-h-[56px] items-center justify-center rounded-full bg-[var(--surface-alt)] px-5 py-3 text-[15px] font-medium text-[var(--text)]`}
             >
               取消
             </button>
@@ -206,7 +211,7 @@ export function TemplatesPanel({deps,
           type="button"
           aria-label="新建模板"
           onClick={() => setEditing({ id: "", title: "", body: "" })}
-          className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-full bg-[var(--surface)] px-4 py-3 text-[16px] font-semibold text-[var(--text)] ring-1 ring-[var(--border)]"
+          className={`flex min-h-[56px] w-full items-center justify-center gap-2 rounded-full bg-[var(--surface)] px-4 py-3 text-[16px] font-semibold text-[var(--text)] ring-1 ring-[var(--border)]`}
         >
           <Icon d={ICON.plus} size={18} />
           新建模板
@@ -281,13 +286,20 @@ export function DailyPanel({deps}:{deps:MiscDeps}) {
         ))}
       </div>
       {error && <p role="alert" className="px-1 text-sm text-[var(--red)]">{error}</p>}
-      {current ? (
+      {reportsQ.isError && reports.length > 0 && (
+        <div className="grp px-4 py-3"><p role="alert" className="text-[14px] text-[var(--red)]">日报没读到最新，下面是上次读到的。</p><button type="button" disabled={reportsQ.isFetching} onClick={() => void reportsQ.refetch()} className="flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)] disabled:opacity-50">{reportsQ.isFetching ? "正在重试…" : "重试读取日报"}</button></div>
+      )}
+      {reportsQ.isPending ? (
+        <p role="status" className="grp px-4 py-6 text-center text-[14px] text-[var(--dim)]">正在读取日报…</p>
+      ) : reportsQ.isError && reports.length === 0 ? (
+        <section className="grp flex flex-col items-center px-6 py-8 text-center"><p role="alert" className="text-[15px] text-[var(--red)]">日报没读出来，不是还没有日报。</p><button type="button" disabled={reportsQ.isFetching} onClick={() => void reportsQ.refetch()} className={`mt-3 flex min-h-[44px] min-w-[44px] items-center rounded-full bg-[var(--surface-alt)] px-5 text-[14px] font-medium text-[var(--text)] disabled:opacity-50`}>{reportsQ.isFetching ? "正在重试…" : "重试读取日报"}</button></section>
+      ) : current ? (
         <>
           <section aria-label={`${current.date} 日报结论`} className="grp px-4 py-4">
             <p className="text-[12px] tabular-nums text-[var(--faint)]">
               {dayWord} · {clockText(current.generatedAt)} 生成
             </p>
-            <p className="mt-1 text-[17px] font-semibold leading-7 text-[var(--text)]">{humanizeLog(current.headline)}</p>
+            <p className="mt-1 text-[17px] font-semibold leading-7 text-[var(--text)] [overflow-wrap:anywhere]">{humanizeLog(current.headline)}</p>
             <p className="mt-2 flex flex-wrap gap-x-3 text-[13px] text-[var(--dim)]">
               <span>做完 {current.done.length}</span>
               {current.anomalies.length > 0 && <span className="text-[var(--amber)]">要留意 {current.anomalies.length}</span>}
@@ -296,12 +308,12 @@ export function DailyPanel({deps}:{deps:MiscDeps}) {
             </p>
           </section>
           <ApprovedTabs label="日报分类" value={dailyTab} onChange={setDailyTab} items={[{id:"done",label:`成果 ${current.done.length}`},{id:"pending",label:`待办 ${current.pending.length}`},{id:"anomaly",label:`异常 ${current.anomalies.length}`},{id:"gate",label:`决策 ${current.gates.length}`},{id:"cost",label:`费用 ${current.costs.length}`}]} />
-          <section className="grp px-4 py-3" aria-label="日报分类正文">{(()=>{const lines=dailyTab==="done"?current.done:dailyTab==="pending"?current.pending:dailyTab==="anomaly"?current.anomalies:dailyTab==="gate"?current.gates:current.costs;return lines.length?<ul className="daily-list">{lines.map((line,i)=><li key={i}>{humanizeLog(line)}</li>)}</ul>:<p className="text-sm text-[var(--dim)]">此分类暂无记录。</p>})()}</section>
+          <section className="grp px-4 py-3" aria-label="日报分类正文">{(()=>{const lines=dailyTab==="done"?current.done:dailyTab==="pending"?current.pending:dailyTab==="anomaly"?current.anomalies:dailyTab==="gate"?current.gates:current.costs;return lines.length?<ul className="daily-list [overflow-wrap:anywhere]">{lines.map((line,i)=><li key={i}>{humanizeLog(line)}</li>)}</ul>:<p className="text-sm text-[var(--dim)]">此分类暂无记录。</p>})()}</section>
           <button
             type="button"
             disabled={generate.isPending}
             onClick={() => generate.mutate(date)}
-            className="flex min-h-[44px] w-full items-center justify-center text-[14px] text-[var(--dim)] disabled:opacity-50"
+            className={`flex min-h-[44px] w-full items-center justify-center text-[14px] text-[var(--dim)] disabled:opacity-50`}
           >
             {generate.isPending ? "正在重算…" : "按最新记录重算一份"}
           </button>
@@ -315,7 +327,7 @@ export function DailyPanel({deps}:{deps:MiscDeps}) {
             aria-label={`生成 ${date} 的日报`}
             disabled={generate.isPending}
             onClick={() => generate.mutate(date)}
-            className="mt-4 flex min-h-[44px] items-center rounded-full bg-[var(--accent)] px-6 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-60"
+            className={`mt-4 flex min-h-[44px] min-w-[44px] items-center rounded-full bg-[var(--accent)] px-6 text-[15px] font-semibold text-[var(--on-accent)] disabled:opacity-60`}
           >
             {generate.isPending ? "生成中…" : `生成${dayWord}的日报`}
           </button>
@@ -372,26 +384,38 @@ export function SearchPanel({ deps, onJump }: { deps: MiscDeps; onJump: (hit: Se
           placeholder="搜一句话、一个人、一个文件名…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="min-h-[56px] min-w-0 flex-1 px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+          onKeyDown={(e) => {
+            // Esc 清空搜索（刑部审加速前端11条件3：此前此框无 Esc 处理，
+            // 按 Esc 不清是真 bug）。组词中不拦截；清词同时清已提交词与
+            // 错误提示，焦点留在框里可直接重输。
+            if (e.key === "Escape" && !e.nativeEvent.isComposing && (query || submitted || error)) {
+              e.preventDefault();
+              setQuery("");
+              setSubmitted("");
+              setError("");
+              setKind("all");
+            }
+          }}
+          className={`min-h-[56px] min-w-0 flex-1 px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)] ${FOCUS}`}
         />
         <button
           type="submit"
           aria-label="开始搜索"
           disabled={searchQ.isFetching}
-          className="flex min-h-[56px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+          className={`flex min-h-[56px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-3 text-[16px] font-semibold text-[var(--on-accent)] disabled:opacity-50`}
         >
           {searchQ.isFetching ? "搜着…" : "搜索"}
         </button>
       </form>
       {error && <p role="alert" className="px-1 text-sm text-[var(--red)]">{error}</p>}
-      {searchQ.isError && <p role="alert" className="wx3-empty">搜索失败，请重新搜索。</p>}
+      {searchQ.isError && <div className="wx3-empty"><p role="alert">搜索失败，没读到结果。</p><button type="button" disabled={searchQ.isFetching} onClick={() => void searchQ.refetch()} className={`mt-1 inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-3 text-[14px] font-medium text-[var(--accent)] disabled:opacity-50`}>{searchQ.isFetching ? "正在重试…" : "重试这次搜索"}</button></div>}
       {submitted && !searchQ.isFetching && !searchQ.isError && (
-        <p className="px-1 text-sm tabular-nums text-[var(--dim)]" role="status">
+        <p className="px-1 text-sm tabular-nums text-[var(--dim)] [overflow-wrap:anywhere]" role="status">
           「{submitted}」找到 {searchQ.data?.total ?? 0} 条
           {(searchQ.data?.total ?? 0) > hits.length ? `，先看最近 ${hits.length} 条` : ""}
         </p>
       )}
-      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set<SearchHitItem["kind"]>(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
+      {hits.length > 0 && <div className="compact-tabs flex overflow-x-auto" role="group" aria-label="搜索结果类型">{(["all", ...new Set<SearchHitItem["kind"]>(hits.map(h=>h.kind))] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} className={`min-h-[44px] min-w-[44px] ${PRESS_ONCE}`} onClick={()=>setKind(k)}>{k==="all"?"全部":SEARCH_KIND_LABEL[k]} {k==="all"?hits.length:hits.filter(h=>h.kind===k).length}</button>)}</div>}
       {!submitted && <p className="wx3-empty">搜索聊天、任务、人员记录和文件名</p>}
       <div className="grp grp-divide px-3">
         {hits.filter(h=>kind==="all"||h.kind===kind).map((hit, i) => (
@@ -400,27 +424,25 @@ export function SearchPanel({ deps, onJump }: { deps: MiscDeps; onJump: (hit: Se
             type="button"
             aria-label={`跳回原处：${hit.who}在${hit.where}说的「${hit.snippet.slice(0, 40)}」`}
             onClick={() => onJump(hit)}
-            className="block w-full py-3 text-left"
+            className={`block min-h-[44px] w-full py-3 text-left`}
           >
             <span className="flex flex-wrap items-baseline gap-x-2">
               <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-medium text-[var(--dim)]">
                 {SEARCH_KIND_LABEL[hit.kind]}
               </span>
-              <span className="text-[15px] font-semibold text-[var(--text)]">{hit.who}</span>
+              <span className="min-w-0 max-w-full truncate text-[15px] font-semibold text-[var(--text)]">{hit.who}</span>
               <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--dim)]">{hit.where}</span>
               <span className="shrink-0 text-[13px] tabular-nums text-[var(--faint)]">
                 {hit.at ? clockText(hit.at) : ""}
               </span>
             </span>
-            <span className="mt-1 block break-words text-[14px] leading-6 text-[var(--dim)]">
+            <span className="mt-1 block [overflow-wrap:anywhere] text-[14px] leading-6 text-[var(--dim)]">
               {hit.snippet}
             </span>
           </button>
         ))}
         {submitted && !searchQ.isFetching && !searchQ.isError && hits.length === 0 && (
-          <p className="py-4 text-[15px] text-[var(--dim)]">
-            没找到「{submitted}」。换个词试试，或确认这句话真的说过。
-          </p>
+          <div className="py-4"><p className="text-[15px] text-[var(--dim)] [overflow-wrap:anywhere]">没找到「{submitted}」。换个词试试，或确认这句话真的说过。</p><button type="button" onClick={() => { setQuery(""); setSubmitted(""); setError(""); }} className={`mt-1 flex min-h-[44px] min-w-[44px] items-center text-[14px] font-medium text-[var(--accent)]`}>清空搜索</button></div>
         )}
       </div>
     </div>

@@ -97,3 +97,8 @@
   .goal-controls details[open]>:not(summary){animation:none}
   .goal-controls .gc-busy::before{animation:none}
 }
+
+/* 2026-12-19 路A：链接触控≥44、长文本折行。无新 scale 规则。 */
+.goal-controls a{display:inline-flex;align-items:center;min-height:44px;padding:6px 4px;overflow-wrap:anywhere}
+.goal-controls code,.goal-controls li,.goal-controls dd,.goal-controls dt{overflow-wrap:anywhere;min-width:0}
+.goal-controls button{min-width:44px}

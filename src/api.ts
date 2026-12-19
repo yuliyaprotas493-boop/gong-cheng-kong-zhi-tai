@@ -28,6 +28,9 @@ const DEFER_FIRST_FETCH = new Set([
   "./sansheng-live.json",
   "./dashboard-live.json",
   "./score-ledger.json",
+  "./skill-registry-live.json",
+  "./alarm-summary-live.json",
+  "./advisory-live.json",
 ]);
 let firstScreenGate: Promise<void> | null = null;
 let releaseFirstScreenGate: (() => void) | null = null;
@@ -43,17 +46,17 @@ const waitFirstScreenOnce = () =>
 // 不让首屏无限停在「读取中…」（开箱无数据文件时 404 本就秒回，超时只兜挂起）。
 // getLiveState 捕获超时后回空快照 + diag 明标「还没接上数据（读取超时…）」，
 // 主区不无限转圈；重试走界面刷新（live.refetch）。
-const fetchJson = async (url: string): Promise<Any> => {
+const fetchJson = async (url: string, timeoutMs = 4000): Promise<Any> => {
   if (DEFER_FIRST_FETCH.has(url)) await waitFirstScreenOnce();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return await r.json();
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError")
-      throw new Error("读取超时（4 秒没回应）");
+      throw new Error(`读取超时（${timeoutMs / 1000} 秒没回应）`);
     // dev 下数据文件缺失会被 SPA 回退成 index.html，r.json() 抛英文
     // SyntaxError；上屏只给人话分类，原始报错进 console（刑部开箱条件）。
     if (e instanceof SyntaxError) {
@@ -338,11 +341,131 @@ const normalizeContextLive = (raw: Any, fallback: Any): Any => {
   };
 };
 
+// 任务真源（加速前端12-B）：同源 tasks-live.json（console-tasks/v1，
+// A 路后端产）。任务是首屏总览真数，不进 DEFER_FIRST_FETCH 第二波，
+// 与 snapshot 并行发；读不到/形状不对/过期只回明标原因，绝不拖垮
+// snapshot 分支、绝不编任务件数。state 四分 unregistered/empty/ok/
+// error 由后端明标；只有 ok/empty 且逐条形状合格才填任务并去明标，
+// empty 是真空（共 0 件），unregistered/error 不是真空。
+// generatedAt 过期阈值 300 秒，与技能供给（skill-registry-live）同口径。
+const TASKS_LIVE_STALE_SEC = 300;
+// 刑部审加速前端12条件6：任务 fetch 单独短超时 1.5 秒（snapshot 仍
+// 4 秒不变）——供给挂起时首屏不等满 4 秒，超时转明标，任务数据
+// 下轮轮询补上；正常供给仍首屏真数。
+const TASKS_LIVE_TIMEOUT_MS = 1500;
+const normalizeTasksLiveItem = (t: Any): Any => {
+  const str = (v: Any) => (typeof v === "string" ? v : "");
+  const arr = (v: Any) => (Array.isArray(v) ? v.map((x) => String(x)) : []);
+  return {
+    id: str(t.id), title: str(t.title), owner: str(t.owner),
+    reviewer: str(t.reviewer), status: str(t.status),
+    ledgerStatus: str(t.ledgerStatus), statusNote: str(t.statusNote),
+    nextAction: str(t.nextAction), acceptance: str(t.acceptance),
+    dependsOn: arr(t.dependsOn), line: str(t.line),
+    priority: typeof t.priority === "number" || typeof t.priority === "string" ? t.priority : "",
+    createdAt: str(t.createdAt), lastActivityAt: str(t.lastActivityAt),
+    completedAt: str(t.completedAt), evidence: str(t.evidence),
+    branch: str(t.branch), worktree: str(t.worktree),
+    previewUrl: str(t.previewUrl), diffText: str(t.diffText),
+    diffSummary: str(t.diffSummary), spec: str(t.spec), body: str(t.body),
+    subject: str(t.subject), dispatchTo: str(t.dispatchTo),
+    filesModified: arr(t.filesModified), writePaths: arr(t.writePaths),
+    testCommands: arr(t.testCommands),
+  };
+};
+type TasksLiveResult = { wired: boolean; tasks: Any[]; generatedAt: string; reason: string };
+const tasksLiveFail = (reason: string): TasksLiveResult =>
+  ({ wired: false, tasks: [], generatedAt: "", reason });
+const fetchTasksLive = async (): Promise<TasksLiveResult> => {
+  try {
+    const d = await fetchJson("./tasks-live.json", TASKS_LIVE_TIMEOUT_MS);
+    if (!d || d.schema !== "console-tasks/v1")
+      return tasksLiveFail("数据形状不对（schema 不是 console-tasks/v1）");
+    if (!["unregistered", "empty", "ok", "error"].includes(d.state))
+      return tasksLiveFail(`数据形状不对（state=${String(d.state ?? "")} 不认）`);
+    const reason = typeof d.reason === "string" && d.reason ? `：${d.reason}` : "";
+    if (d.state === "unregistered")
+      return tasksLiveFail(`任务真源还没登记${reason}`);
+    if (d.state === "error")
+      return tasksLiveFail(`任务真源供给报错${reason}`);
+    const genMs = Date.parse(typeof d.generatedAt === "string" ? d.generatedAt : "");
+    if (!Number.isFinite(genMs))
+      return tasksLiveFail("数据形状不对（generatedAt 读不到，没法判新鲜）");
+    const ageSec = Math.round((Date.now() - genMs) / 1000);
+    // 刑部审加速前端12条件3：generatedAt 在未来（时钟/供给时间对不上）
+    // 不接通，与 snapshot_loop 心跳 <-5 守卫同口径，保留明标。
+    if (ageSec < -5)
+      return tasksLiveFail(`任务真源时间对不上（generatedAt 在未来 ${-ageSec} 秒），任务件数读不到，不是没活干`);
+    if (ageSec > TASKS_LIVE_STALE_SEC)
+      return tasksLiveFail(`任务真源数据已过期 ${ageSec} 秒没更新（超过 ${TASKS_LIVE_STALE_SEC} 秒），任务件数读不到，不是没活干`);
+    if (!Array.isArray(d.tasks))
+      return tasksLiveFail("数据形状不对（tasks 不是数组）");
+    if (d.state === "empty" && d.tasks.length > 0)
+      return tasksLiveFail("数据形状不对（state=empty 却带着任务条目）");
+    // 条件3：total 须整数且=条数（缺失/null/小数/字符串都算形状不对，
+    // 不再只在 typeof=number 时比对）；ok 须 total>0、empty 须 total=0。
+    if (!Number.isInteger(d.total) || d.total !== d.tasks.length)
+      return tasksLiveFail(`数据形状不对（total=${String(d.total)} 与任务条数 ${d.tasks.length} 对不上）`);
+    if (d.state === "ok" && d.total === 0)
+      return tasksLiveFail("数据形状不对（state=ok 却 0 条任务）");
+    if (d.state === "empty" && d.total !== 0)
+      return tasksLiveFail("数据形状不对（state=empty 却 total 不是 0）");
+    for (let i = 0; i < d.tasks.length; i++) {
+      const t = d.tasks[i];
+      if (!t || typeof t !== "object"
+          || typeof t.id !== "string" || !t.id
+          || typeof t.title !== "string"
+          || typeof t.status !== "string" || !t.status)
+        return tasksLiveFail(`数据形状不对（第 ${i + 1} 件任务缺 id/title/status）`);
+    }
+    return { wired: true, tasks: d.tasks.map(normalizeTasksLiveItem), generatedAt: d.generatedAt, reason: "" };
+  } catch (e) {
+    return tasksLiveFail(e instanceof Error ? e.message : "读取失败");
+  }
+};
+
+// 技能登记 degraded 跨字段归一（加速学习24返工，刑部条件1）：
+// 口径选「矛盾归一 null（未知警告）」，不升 true 冒充已确认降级。
+// ok/empty 时 false 仅当 reasons 为空数组且 residualCounts 六键
+// 齐全（不多不少）、均为非负整数且全0；true 仅当 reasons 非空、
+// 全为非空字符串且 counts 至少一键>0。degraded 非布尔、reasons
+// 缺失/非数组/含非字符串、counts 缺失/非对象/缺键/多键/负数/
+// 非整数，或 degraded 与 reasons/counts 互相矛盾，一律 null
+// （面板显「降级状态未知」不假绿）。error/unregistered 恒 null
+// +reasons=[]+counts=null，不受供给残余字段影响。
+export const normalizeSkillRegistryDegraded = (d: Any): Any => {
+  if (!d || (d.state !== "ok" && d.state !== "empty"))
+    return { degraded: null, degradedReasons: [], residualCounts: null };
+  const keys = ["legacy", "noncanonical", "homeResidual",
+                "unbound", "invalid", "orphan"];
+  const reasonsOk = Array.isArray(d.degradedReasons)
+    && d.degradedReasons.every((x: Any) =>
+         typeof x === "string" && x.trim() !== "");
+  const c = d.residualCounts;
+  const countsOk = !!c && typeof c === "object" && !Array.isArray(c)
+    && Object.keys(c).length === keys.length
+    && keys.every((k) => Number.isSafeInteger(c[k]) && c[k] >= 0);
+  if (typeof d.degraded !== "boolean" || !reasonsOk || !countsOk)
+    return { degraded: null,
+             degradedReasons: reasonsOk ? d.degradedReasons : [],
+             residualCounts: countsOk ? c : null };
+  const anyResidual = keys.some((k) => c[k] > 0);
+  const consistent = d.degraded
+    ? d.degradedReasons.length > 0 && anyResidual
+    : d.degradedReasons.length === 0 && !anyResidual;
+  return { degraded: consistent ? d.degraded : null,
+           degradedReasons: d.degradedReasons, residualCounts: c };
+};
+
 export type ApiClient = Record<string, (args?: Any) => Promise<Any>>;
 export const api: ApiClient = {
   // ----- 全局状态：优先读 Rust 核心真快照，读不到回空状态 -----
   getLiveState: async () => {
     const base = buildSnapshot();
+    // 任务真源与 snapshot 并行发（首屏真数，不延后第二波）；它自带
+    // catch 回明标原因，读不到不拖垮 snapshot 分支。snapshot 本身
+    // 失败/形状不对时维持原分支，不拿任务数据冒充整页数据。
+    const tasksLivePromise = fetchTasksLive();
     try {
       const d = await fetchJson("./console-snapshot.json");
       if (d && d.schema === "console-snapshot/v2" && d.firstScreen) {
@@ -396,24 +519,60 @@ export const api: ApiClient = {
           : activeWorking > 0
             ? `正在干活 ${activeWorking} 人${unverified ? ` · ${unverified} 人可能卡住` : ""}${truncated ? ` · 还有 ${truncated} 个会话没显示` : ""}`
             : `数据新鲜(${ageSec ?? "?"}秒前), 现在真没人在干${unverified ? ` · ${unverified} 人可能卡住` : ""}`;
-        base.dataStatus = { diag, ageSec, tasksNote: "任务链未接通新源: 任务页为空不等于没活" };
+        // 任务真源接通（ok/empty 且形状合格、未过期）才填真任务并去
+        // tasksNote 明标；其余情况 tasks 保持空、保留明标并拼原因，
+        // 不编数（加速前端12-B）。
+        const tasksLive = await tasksLivePromise;
+        if (tasksLive.wired) {
+          base.tasks = tasksLive.tasks;
+          base.dataStatus = { diag, ageSec };
+        } else {
+          base.tasks = [];
+          base.dataStatus = { diag, ageSec,
+            tasksNote: `任务链还没接通新数据：任务页空着不等于没活干，人数和任务件数分开看（任务真源读不到：${tasksLive.reason}）` };
+        }
         // 最后更新/存活以快照生成时刻为准: 不写回 heartbeat/updated 时
         // 页面年龄标签整行消失、dataStale 永不触发, 旧数据冒充新鲜。
         base.heartbeat = d.generatedAt || "";
         base.updated = d.generatedAt || "";
+        // 历史点：任务接通时是真任务件数口径（kind=tasks，字段齐
+        // total/done/running/blocked/latestEvent，WorkLens/HonorsPanels
+        // 非 sessions 分支按 done/total 渲染）；未接通维持会话口径，
+        // 不许把会话数/在干人数塞进 total/done/running 冒充件数。
+        const latestTask = tasksLive.wired
+          ? [...tasksLive.tasks].sort((a, b) =>
+              (Date.parse(b.lastActivityAt || "") || 0) - (Date.parse(a.lastActivityAt || "") || 0))[0]
+          : undefined;
+        const history = tasksLive.wired
+          ? [{ at: tasksLive.generatedAt || d.generatedAt || now(),
+              heartbeat: tasksLive.generatedAt || d.generatedAt || now(),
+              kind: "tasks",
+              total: tasksLive.tasks.length,
+              done: tasksLive.tasks.filter((t: Any) => t.status === "DONE").length,
+              running: tasksLive.tasks.filter((t: Any) => t.status === "RUNNING").length,
+              // 条件7：等待数与任务页同口径——卡住了（BLOCKED）+待拍板
+              // +停滞/待输入都算在等，不再只数 BLOCKED 少报。
+              blocked: tasksLive.tasks.filter((t: Any) =>
+                ["BLOCKED", "待拍板", "停滞/待输入"].includes(t.status)).length,
+              latestEvent: latestTask ? `最近动静：${latestTask.title}（${latestTask.status}）` : "",
+              agents: [], messageCount: 0 }]
+          : [{ at: d.generatedAt || now(), heartbeat: d.generatedAt || now(),
+              kind: "sessions",
+              sessions: base.sessionsLive.counts.sessions ?? 0,
+              activeWorking,
+              waitingPeople: base.sessionsLive.counts.waiting ?? 0,
+              tasksNote: "任务历史还没接通：这里是会话和人数，不是任务件数",
+              agents: [], latestEvent: "", messageCount: 0 }];
         return {
           snapshot: base, source: "workspace",
           readAt: d.generatedAt || now(), feedMtimeMs: d.generatedAtMs ?? null,
           diag,
           decisions: state.decisions,
-          history: [{ at: d.generatedAt || now(), heartbeat: d.generatedAt || now(),
-            total: base.sessionsLive.counts.sessions ?? 0, done: 0, running: activeWorking,
-            blocked: base.sessionsLive.counts.waiting ?? 0, agents: [],
-            latestEvent: "", messageCount: 0 }],
+          history,
         };
       }
       base.dataStatus = { diag: "数据形状不对: 快照版本不认, 不是没人在干", ageSec: null,
-        tasksNote: "任务链未接通新源" };
+        tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
         diag: base.dataStatus.diag, decisions: state.decisions, history: [],
@@ -426,7 +585,7 @@ export const api: ApiClient = {
         ? `还没接上数据(${msg}): 开箱空状态, 不是坏了, 也不是没人在干; 仓库根跑 npm run doctor 看怎么接`
         : `数据服务没回应/报错(${msg}): 可能没起或坏了, 也不是没人在干; 仓库根跑 npm run doctor 查`;
       base.dataStatus = { diag,
-        ageSec: null, tasksNote: "任务链未接通新源" };
+        ageSec: null, tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
         diag: base.dataStatus.diag, decisions: state.decisions, history: [],
@@ -501,6 +660,56 @@ export const api: ApiClient = {
       return { wired: false,
         readError: `没读到 health-live.json（${e instanceof Error ? e.message : "读取失败"}）：健康供给还没发布到页面同源` };
     }
+  },
+  // 技能登记读数（加速学习7-B）：只读 skill-registry-live.json（后端
+  // 只读重放 skills.jsonl 计数）。state 四分 unregistered/empty/ok/
+  // error 由后端明标；供给读不到回 wired=false + readError，
+  // 不回 total=0 冒充真空。读侧 degraded（加速学习24+返工）：后端
+  // 重放成功回真布尔、error/unregistered 回 null；归一处跨字段
+  // 校验（normalizeSkillRegistryDegraded），旧供给缺字段/畸形值/
+  // degraded 与 reasons/counts 矛盾一律归一 null（降级状态
+  // 未知），不回 false 假绿；读不到同 null。
+  getSkillRegistry: async () => {
+    try {
+      const d = await fetchJson("./skill-registry-live.json");
+      if (!d || d.schema !== "console-skill-registry/v1"
+          || !["unregistered", "empty", "ok", "error"].includes(d.state))
+        throw new Error("数据形状不对");
+      return { ...d, wired: true, ...normalizeSkillRegistryDegraded(d) };
+    } catch (e) {
+      return { wired: false, state: "unavailable", total: null,
+        byStatus: null, recent: [], eventCount: null, generatedAt: "",
+        storeMtime: "", reason: "", degraded: null, degradedReasons: [],
+        residualCounts: null,
+        readError: `没读到技能登记读数（${e instanceof Error ? e.message : "读取失败"}）：供给还没发布到页面同源` };
+    }
+  },
+  // 告警汇总接读（加速学习14）：只读 alarm-summary-live.json
+  // （alarm-summary-live/v1，learning_alarms deliver 双发）。形状
+  // 校验在 alarmSummaryView；读不到回 wired=false + readError，
+  // 不回 count=0 冒充无告警。
+  getAlarmSummary: async () => {
+    try {
+      const d = await fetchJson("./alarm-summary-live.json");
+      if (!d || d.schema !== "alarm-summary-live/v1")
+        throw new Error("数据形状不对（schema 不是 alarm-summary-live/v1）");
+      return { ...d, wired: true };
+    } catch (e) {
+      return { wired: false, state: "unavailable", count: null,
+        latest: null, entries: [], generatedAt: "", markdown: "",
+        readError: `没读到告警汇总（${e instanceof Error ? e.message : "读取失败"}）：供给还没发布到页面同源` };
+    }
+  },
+  // advisory 附加核对接读（DeepSeek编码5）：只读 advisory-live.json
+  // （advisory-live/v1，advisory_live.py 只读组装 + snapshot_loop
+  // 2f 双发）。形状校验在 advisorySummaryView；读不到/形状不对
+  // 直接抛错走横幅三态（读取失败明标），不回空对象冒充核对通过，
+  // advisory 永不改既有判定。
+  getAdvisorySummary: async () => {
+    const d = await fetchJson("./advisory-live.json");
+    if (!d || d.schema !== "advisory-live/v1")
+      throw new Error("数据形状不对（schema 不是 advisory-live/v1），供给还没发布到页面同源");
+    return { ...d, wired: true };
   },
   getRoutes: () => Promise.resolve({
     source: "stored", updated: now(), modelNote: "",

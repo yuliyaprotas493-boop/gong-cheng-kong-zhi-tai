@@ -12,7 +12,7 @@ import type { FleetDetail } from '../shared/types'
 import { alignRowInCard, scrollIntoViewIfPossible } from '../revealScroll'
 import { ClearableInput } from './clearableInput'
 import { Section } from './section'
-import { memberStyle, runMetaOf } from './memberBoard'
+import { FleetFailureRetry, memberStyle, runMetaOf } from './memberBoard'
 import type { RichKit } from './richText'
 import type { ViewKit } from '../viewkit'
 import { IconChevronDown } from '../primitives'
@@ -337,12 +337,13 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
           <button
             type="button"
             className="lc-team-task-owner"
+            style={{ minHeight: 44, minWidth: 44, maxWidth: '100%', overflowWrap: 'anywhere' }}
             title={t('fleet.tasks.ownerTip')}
             onClick={() => { props.onPinMember(id) }}
           >
             {row.ownerLabel}
           </button>
-          {node?.model !== undefined ? <span className="lc-member-model">{node.model}</span> : null}
+          {node?.model !== undefined ? <span className="lc-member-model" title={node.model} style={{ overflowWrap: 'anywhere' }}>{node.model}</span> : null}
           {node !== undefined ? (
             <span className="lc-agents-badge">
               {node.running ? t('agents.running') : node.completed ? t('fleet.filter.done') : t('fleet.memberInactive')}
@@ -374,7 +375,9 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
           <button
             type="button"
             className="lc-team-task-toggle"
+            style={{ minHeight: 44, minWidth: 44 }}
             aria-expanded={open}
+            aria-label={`${row.subject} · ${t(`fleet.task.${row.status}`)}`}
             onClick={() => { toggleOpen(row) }}
           >
             <span className="lc-member-icon" style={memberStyle(hue)}>
@@ -395,7 +398,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
         ) : null}
         {bits.length > 0 ? (
           <div className="lc-team-task-run">
-            <span className="lc-team-task-run-text" title={bits.join(' · ')}>{bits.join(' · ')}</span>
+            <span className="lc-team-task-run-text" title={bits.join(' · ')} style={{ overflowWrap: 'anywhere' }}>{bits.join(' · ')}</span>
           </div>
         ) : null}
       </li>
@@ -419,11 +422,13 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
           <button
             type="button"
             className="lc-team-task-toggle"
+            style={{ minHeight: 44, minWidth: 44 }}
             aria-expanded={open}
+            aria-label={`${task.subject} · ${t(`fleet.task.${task.status}`)}`}
             onClick={() => { toggleOpen(row) }}
           >
             <StateDot state={row.dot} size={9} />
-            <b className="lc-team-task-subject">{task.subject}</b>
+            <b className="lc-team-task-subject" title={task.subject} style={{ overflowWrap: 'anywhere' }}>{task.subject}</b>
             {task.status === 'pending'
               ? (
                 <span className={'lc-agents-badge' + (task.ready ? ' lc-agents-badge-on' : '')}>
@@ -437,6 +442,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
             <button
               type="button"
               className="lc-team-task-owner"
+              style={{ minHeight: 44, minWidth: 44, maxWidth: '100%', overflowWrap: 'anywhere' }}
               title={t('fleet.tasks.ownerTip')}
               onClick={() => { pickOwner(row) }}
             >
@@ -461,6 +467,8 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
                   key={dep}
                   type="button"
                   className="lc-team-task-dep"
+                  style={{ minHeight: 44, minWidth: 44, maxWidth: '100%', overflowWrap: 'anywhere' }}
+                  aria-pressed={props.focusTaskId === dep}
                   title={t('fleet.tasks.depTip', { id: dep })}
                   onClick={() => { flashTask(dep) }}
                 >
@@ -472,13 +480,13 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
           </div>
         ) : null}
         <div className="lc-team-task-meta">
-          <span className="lc-team-task-id">{task.id}</span>
+          <span className="lc-team-task-id" title={task.id} style={{ overflowWrap: 'anywhere' }}>{task.id}</span>
           {task.writeScopes.length > 0 ? (
-            <span className="lc-team-task-scopes">{t('fleet.taskScopes')} {task.writeScopes.join(', ')}</span>
+            <span className="lc-team-task-scopes" title={task.writeScopes.join(', ')} style={{ overflowWrap: 'anywhere' }}>{t('fleet.taskScopes')} {task.writeScopes.join(', ')}</span>
           ) : null}
         </div>
         {task.warnings.length > 0 ? (
-          <div className="lc-team-task-warning">{task.warnings.join(' · ')}</div>
+          <div className="lc-team-task-warning" role="alert" style={{ overflowWrap: 'anywhere' }}>{task.warnings.join(' · ')}</div>
         ) : null}
       </li>
     )
@@ -498,6 +506,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
               <button
                 type="button"
                 className="lc-team-task-owner"
+                style={{ minHeight: 44, minWidth: 44, maxWidth: '100%', overflowWrap: 'anywhere' }}
                 title={t('fleet.tasks.ownerTip')}
                 onClick={() => {
                   if (group.nodeId !== undefined) props.onPinMember(group.nodeId)
@@ -509,7 +518,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
           ) : (
             <span className="lc-agents-badge">{t('fleet.taskUnowned')}</span>
           )}
-          <span className="lc-kind-n">{group.rows.length}</span>
+          <span className="lc-kind-n" aria-label={`${group.label ?? t('fleet.taskUnowned')} ${group.rows.length}`}>{group.rows.length}</span>
         </div>
       ) : null}
       <ul className="lc-tasks-rows">
@@ -522,7 +531,17 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
   const showToolbar = rows.length > 1 || !bare
 
   return (
-    <div className="lc-card lc-tasks flex-1 min-w-[min(360px,100%)]" ref={boardRef}>
+    <div
+      className="lc-card lc-tasks flex-1 min-w-[min(360px,100%)]"
+      ref={boardRef}
+      onKeyDown={(ev) => {
+        if (ev.key !== 'Escape' || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+        if (ev.target instanceof HTMLInputElement && ev.target.value !== '') return
+        if (openTasks.size > 0) { ev.preventDefault(); ev.stopPropagation(); setOpenTasks(new Set()) }
+        else if (props.focusTaskId !== null) { ev.preventDefault(); ev.stopPropagation(); props.onFocusTask(null) }
+        else if (status !== 'all') { ev.preventDefault(); ev.stopPropagation(); setStatus('all') }
+      }}
+    >
       <div className="lc-card-title">
         <span className="lc-card-title-text">
           <IconChecklistOutlineRegular size={14} />
@@ -530,7 +549,7 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
         </span>
         <span className="lc-card-sub">{t('fleet.tasks.sub')}</span>
         {filterLabel !== null ? (
-          <button type="button" className="lc-agents-badge lc-tasks-filter" title={filterLabel} onClick={() => { props.onOwnerFilter(null) }}>
+          <button type="button" className="lc-agents-badge lc-tasks-filter" style={{ minHeight: 44, minWidth: 44, maxWidth: '100%', overflowWrap: 'anywhere' }} title={filterLabel} aria-label={`清除筛选 ${filterLabel}`} onClick={() => { props.onOwnerFilter(null) }}>
             {filterLabel} ×
           </button>
         ) : null}
@@ -552,7 +571,9 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
                 key={key}
                 type="button"
                 className={'lc-gran-btn' + (status === key ? ' lc-gran-on' : '')}
+                style={{ minHeight: 44, minWidth: 44 }}
                 aria-pressed={status === key}
+                aria-label={`${key === 'all' ? t('fleet.filter.all') : t(`fleet.taskCol.${key}`)} ${fmt(counts[key])}`}
                 onClick={() => { setStatus(key) }}
               >
                 {key === 'all' ? t('fleet.filter.all') : t(`fleet.taskCol.${key}`)}
@@ -566,10 +587,25 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
       <div className="lc-tasks-body">
         {groups.map(renderGroup)}
 
-        {rows.length === 0 ? (
-          <div className="lc-empty">{team === null ? t('fleet.tasks.noTeam') : t('fleet.team.empty')}</div>
+        {team?.failure !== undefined ? (
+          <div className="lc-empty" role="alert" style={{ overflowWrap: 'anywhere' }}>
+            <div>{t('fleet.team.failureShort')}：{team.failure}</div>
+            <FleetFailureRetry />
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="lc-empty" role="status">{team === null ? t('fleet.tasks.noTeam') : t('fleet.team.empty')}</div>
         ) : visibleCount === 0 ? (
-          <div className="lc-empty">{t('fleet.tasks.noMatch')}</div>
+          <div className="lc-empty" role="status">
+            <div>{t('fleet.tasks.noMatch')}</div>
+            <button
+              type="button"
+              className="lc-gran-btn"
+              style={{ minHeight: 44, minWidth: 44, marginTop: 8 }}
+              onClick={() => { setQuery(''); setStatus('all'); props.onOwnerFilter(null) }}
+            >
+              清除筛选
+            </button>
+          </div>
         ) : null}
       </div>
     </div>
