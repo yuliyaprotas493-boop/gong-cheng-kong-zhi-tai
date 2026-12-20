@@ -1,6 +1,7 @@
 name: Goal chain verification
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [main]
     paths:

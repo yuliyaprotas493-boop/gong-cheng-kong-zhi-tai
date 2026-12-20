@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from event_wake import EventWake  # noqa: E402
+import event_wake_recovery as recovery  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DATA = REPO / "backend" / "data"
@@ -92,11 +93,18 @@ class Daemon:
         self._last_trigger = 0.0  # monotonic；0 = 从未触发，首事件立即放行
         self._stop = threading.Event()
         self.trigger_count = 0
+        self._seen = recovery.load_seen(log.path.parent)
+        self._seen_lock = threading.Lock()
 
     def on_event(self, ev: dict) -> None:
         path = ev.get("path", "")
         if Path(path).name in IGNORE_NAMES:
             return  # 自触发防护：自身/触发命令产物永不入 pending
+        if path in {str(w) for w in self.watch} and Path(path).is_dir():
+            return  # 空目录创建/重建本身不是回执，不触发（防空转）
+        with self._seen_lock:
+            if recovery.mark_seen(self._seen, path):
+                recovery.save_seen(self.log.path.parent, self._seen)
         with self._cond:
             self._pending.add(path)
             self._cond.notify_all()
@@ -150,6 +158,18 @@ class Daemon:
                             "action": "父目录监听+周期补挂,后创建自动接上"})
             print(f"event-wake alarm: missing watch paths {missing}, "
                   "parent-watch + rewatch armed", file=sys.stderr)
+        # 启动补扫停机期间回执：目录已存在时 inotify 不补报旧文件；
+        # seen 持久化去重，同一回执重启只接力一次。
+        with self._seen_lock:
+            backlog = recovery.scan_unseen(self.watch, self._seen)
+            if backlog:
+                recovery.save_seen(self.log.path.parent, self._seen)
+        if backlog:
+            self.log.write({"event": "backlog_recovered",
+                            "receipts": backlog,
+                            "boundary": "只触发本地命令,不唤醒席位"})
+            for path in backlog:
+                self.on_event({"path": path})
         wake = EventWake(list(self.watch),
                          debounce_ms=int(self.debounce_s * 1000))
         self.log.write({"event": "started", "pid": os.getpid(),
@@ -372,9 +392,16 @@ def cmd_selftest() -> int:
             deadline = time.time() + 5
             while time.time() < deadline and not count2.exists():
                 time.sleep(0.1)
+            log2_early = [json.loads(x) for x in
+                          log2.read_text().splitlines() if x.strip()] \
+                if log2.exists() else []
             checks.append(("late_created_receipt_triggers",
                            count2.exists()
-                           and len(count2.read_text().splitlines()) >= 1))
+                           and len(count2.read_text().splitlines()) >= 1
+                           and any(str(receipts / "r1.json") in
+                                   (x.get("reasons") or [])
+                                   for x in log2_early
+                                   if x["event"] == "triggered")))
             n_before = len(count2.read_text().splitlines()) \
                 if count2.exists() else 0
             time.sleep(0.8)  # 过冷却
@@ -401,6 +428,78 @@ def cmd_selftest() -> int:
                 proc2.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc2.kill()
+
+        # 停机回执补扫+去重+目录重建重挂（P1）：回执在 daemon 启动前
+        # 已落盘 -> 重启补扫只接力一次；再重启不重复；目录移走重建
+        # 后新回执仍触发。触发原因须含回执路径，空目录不算过。
+        receipts3 = td / "receipts3"
+        receipts3.mkdir()
+        (receipts3 / "r-old.json").write_text("{}")
+        count3 = td / "count3.txt"
+        mock3 = td / "mock3.py"
+        mock3.write_text(f"open({str(count3)!r}, 'a').write('x\\n')\n")
+        log3 = td / "event-wake3.jsonl"
+        cmd3 = [sys.executable, str(Path(__file__).resolve()),
+                "--watch", str(receipts3),
+                "--debounce-sec", "0.2", "--cooldown-sec", "0.5",
+                "--pidfile", str(td / ".daemon3.pid"),
+                "--log", str(log3),
+                "--trigger-cmd", f"{sys.executable} {mock3}"]
+
+        def run_daemon3(seconds=2.5):
+            pr = subprocess.Popen(cmd3, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+            try:
+                time.sleep(seconds)
+            finally:
+                pr.terminate()
+                try:
+                    pr.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pr.kill()
+            return len(count3.read_text().splitlines()) \
+                if count3.exists() else 0
+
+        n = run_daemon3()
+        log3_lines = [json.loads(x) for x in
+                      log3.read_text().splitlines() if x.strip()]
+        checks.append(("backlog_receipt_recovered_once", n == 1 and any(
+            str(receipts3 / "r-old.json") in (x.get("reasons") or [])
+            for x in log3_lines if x["event"] == "triggered")))
+        n = run_daemon3()
+        checks.append(("backlog_restart_no_repeat", n == 1))
+        # 目录移走重建：旧 watch 挂旧 inode，重挂后新回执须触发
+        pr3 = subprocess.Popen(cmd3, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+        try:
+            time.sleep(1.0)
+            receipts3.rename(td / "receipts3-old")
+            receipts3.mkdir()
+            time.sleep(1.0)  # 等周期重挂识别 inode 变化
+            (receipts3 / "r-new.json").write_text("{}")
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if count3.exists() and \
+                        len(count3.read_text().splitlines()) >= 2:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.8)
+            n = len(count3.read_text().splitlines()) \
+                if count3.exists() else 0
+            log3_lines = [json.loads(x) for x in
+                          log3.read_text().splitlines() if x.strip()]
+            checks.append(("rebuilt_dir_new_receipt_triggers",
+                           n == 2 and any(
+                               str(receipts3 / "r-new.json") in
+                               (x.get("reasons") or [])
+                               for x in log3_lines
+                               if x["event"] == "triggered")))
+        finally:
+            pr3.terminate()
+            try:
+                pr3.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pr3.kill()
         # --ensure 死后拉回：新 pid 存活，再 SIGTERM 收尾
         ens2 = subprocess.run(cmd + ["--ensure"], capture_output=True,
                               text=True, timeout=15)

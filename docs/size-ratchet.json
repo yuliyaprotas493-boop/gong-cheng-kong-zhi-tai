@@ -312,8 +312,8 @@
       "bytes": 76509
     },
     "scripts/auto_backlog.py": {
-      "lines": 879,
-      "bytes": 44965
+      "lines": 874,
+      "bytes": 44582
     },
     "scripts/changelog_archive.py": {
       "lines": 895,
@@ -324,20 +324,20 @@
       "bytes": 21768
     },
     "scripts/data_governance.py": {
-      "lines": 870,
-      "bytes": 39778
+      "lines": 876,
+      "bytes": 40124
     },
     "scripts/error_category.py": {
       "lines": 3233,
       "bytes": 188293
     },
     "scripts/event_wake.py": {
-      "lines": 414,
-      "bytes": 17047
+      "lines": 479,
+      "bytes": 20170
     },
     "scripts/event_wake_daemon.py": {
-      "lines": 422,
-      "bytes": 19182
+      "lines": 581,
+      "bytes": 27106
     },
     "scripts/execution_loop.py": {
       "lines": 797,
@@ -620,8 +620,8 @@
       "bytes": 70396
     },
     "scripts/test_succession_probe.py": {
-      "lines": 1255,
-      "bytes": 65541
+      "lines": 1248,
+      "bytes": 65374
     },
     "scripts/test_supervisor_liveness_display.py": {
       "lines": 634,

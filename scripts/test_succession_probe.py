@@ -2,24 +2,14 @@
 """succession_probe 隔离测试：临时目录夹具，不碰真账本/真投影/真登记。
 
 跑法：python3 scripts/test_succession_probe.py
-覆盖：同一输入两轮输出逐字节一致且文件不被改（幂等只读）、状态变化后
-动作正确推进（待派可领→已领取跳过、阻塞/待审超巡检才唤醒、未知待裁、
-暂停跳过）、无事跳过 exit 0、坏账本（指纹不符/缺指纹/JSON 损坏）exit 2
-大声报警且原文件不被改。
+覆盖：幂等只读、状态推进、无事 exit 0、坏账本 exit 2 报警且不改原文件。
 """
-import hashlib
-import json
-import os
-import re
-import subprocess
-import sys
-import tempfile
-import unittest
+import hashlib, json, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import execution_loop as el  # noqa: E402
+import core_bin_guard as _cbg, execution_loop as el  # noqa: E402
 
 PROBE = HERE / "succession_probe.py"
 NOW = "2026-12-19T15:00:00+08:00"
@@ -43,18 +33,7 @@ def item(cid, status, patrol="2026-12-19T18:00:00+08:00", **extra):
 
 class ProbeCase(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
-        env_bin = os.environ.get("CONSOLE_CORE_BIN", "").strip()
-        core_bin = Path(env_bin) if env_bin else (
-            HERE.parent / "backend" / "core-rust" / "target" / "release" / "console-core"
-        )
-        if not (core_bin.is_file() and os.access(core_bin, os.X_OK)):
-            raise AssertionError(
-                f"console-core binary missing or not executable: {core_bin} "
-                "(set CONSOLE_CORE_BIN or run: "
-                "cargo build --release --manifest-path backend/core-rust/Cargo.toml)"
-            )
-
+    def setUpClass(cls): _cbg.require_console_core_bin(HERE.parent)
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)

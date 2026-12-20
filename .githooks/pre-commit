@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# 永久机械锁本地前置钩子（~6ms，不拖慢提交）。
+# 一次性启用：git config core.hooksPath .githooks
+set -eu
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[pre-commit] python3 未找到，拒绝绕过永久机械锁。" >&2
+  exit 1
+fi
+exec python3 scripts/permanent_locks.py fast

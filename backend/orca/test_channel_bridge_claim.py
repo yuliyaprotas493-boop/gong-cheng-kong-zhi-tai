@@ -52,6 +52,16 @@ class BridgeClaimTests(unittest.TestCase):
         self.assertEqual(node["payload"]["managedTextStatus"], "resource_waiting")
         self.assertIsNone(node["lease_token"])
 
+    def test_first_text_claim_generates_invocation_uuid(self):
+        # 回归：channel_tasks 拆分后 goal 切片漏 import uuid，首次领单 NameError（2026-12-21 CI 实证）
+        row = tt.run_task(self.db, self.root, self.id, seat="bing.1", action="research", expected_revision=self.task["revision"],
+                          factory=lambda *_: self.fail("no configured model"))
+        invocation = row["textExecution"]["invocation"]
+        self.assertTrue(invocation.startswith("task-"))
+        self.assertEqual(len(invocation), len("task-") + 32)
+        int(invocation[len("task-"):], 16)  # uuid hex 可解析
+        self.assertEqual(row["textExecution"]["status"], "resource_waiting")
+
     def test_approval_blocked_head_does_not_block_other_task(self):
         self.channel.add_attention("approval", "approve", task_id=self.id)
         other = self.new_task()

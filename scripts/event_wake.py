@@ -72,7 +72,7 @@ class InotifyBackend:
             raise OSError(ctypes.get_errno(), "inotify_init1 failed")
         self.fd = fd
         self._wd_to_path: dict[int, Path] = {}
-        self._active_targets: set[str] = set()
+        self._active_targets: dict[str, tuple[int, int]] = {}
         self._paths = list(paths)
         self._last_rewatch = 0.0
         for p in paths:
@@ -94,8 +94,14 @@ class InotifyBackend:
         if wd < 0:
             return False
         self._wd_to_path[wd] = target
-        self._active_targets.add(str(target))
+        self._active_targets[str(target)] = (wd, target.stat().st_ino)
         return True
+
+    def _drop_watch(self, target: Path) -> None:
+        cur = self._active_targets.pop(str(target), None)
+        if cur is not None:
+            self._libc.inotify_rm_watch(self.fd, cur[0])
+            self._wd_to_path.pop(cur[0], None)
 
     def maybe_rewatch(self) -> list[str]:
         """周期补挂：启动时不存在、后来创建的监听目录补挂本体，
@@ -107,9 +113,15 @@ class InotifyBackend:
         added = []
         for p in self._paths:
             for target in (p, p.parent):
-                if (target.is_dir()
-                        and str(target) not in self._active_targets
-                        and self._add_watch(target)):
+                if not target.is_dir():
+                    continue
+                cur = self._active_targets.get(str(target))
+                if cur is not None and cur[1] != target.stat().st_ino:
+                    # 目录移走重建：旧 watch 挂旧 inode，必须摘除重挂，
+                    # 否则新目录回执永远漏报
+                    self._drop_watch(target)
+                    cur = None
+                if cur is None and self._add_watch(target):
                     added.append(str(target))
         return added
 
@@ -134,7 +146,7 @@ class InotifyBackend:
             if _mask & _IN_IGNORED and base is not None:
                 # 目录被删/移走，watch 已失效：摘除登记，待重建后补挂
                 del self._wd_to_path[wd]
-                self._active_targets.discard(str(base))
+                self._active_targets.pop(str(base), None)
             if base is not None:
                 out.append(str(base / name) if name else str(base))
             i += 16 + name_len

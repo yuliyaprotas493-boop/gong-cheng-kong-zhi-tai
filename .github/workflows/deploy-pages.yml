@@ -11,6 +11,9 @@ permissions:
   contents: read
 
 jobs:
+  goal-chain:
+    # 发布闸门：目标链不过不许发布（2026-12-21 P0，红链照发事故）
+    uses: ./.github/workflows/goal-chain-verification.yml
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -37,7 +40,7 @@ jobs:
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
+    needs: [build, goal-chain]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

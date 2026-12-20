@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from copy import deepcopy
 
 from channel_tasks_base import (
