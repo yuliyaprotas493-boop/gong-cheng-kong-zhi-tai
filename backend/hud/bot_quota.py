@@ -50,7 +50,10 @@ def build_channels(quota, stale_reason=None):
     return channels
 
 
-TRUTH_MAX_AGE_SEC = 3600  # 真相源自动重生成节流: 年龄超 1 小时才重跑
+TRUTH_MAX_AGE_SEC = 45  # 真相源自动重生成节流 (高标准验收7: 原3600使seat-bindings
+# age锯齿达3600+周期, 验收5实测1347秒超120判据; 重建实测2.9秒且本模块经
+# snapshot_loop 每轮子进程调用, 降闸不需重启常驻。周期约62秒时age上限约
+# 45+62+3=110秒<120; verified骤降守卫不变, 骤降仍拒覆盖旧真相源)
 
 
 def _read_json_doc(path):
@@ -103,7 +106,7 @@ def ensure_truth_fresh(data_dir=DATA, now=None):
     bot-quota 席位 status=unbound 是 org route 未登记口径, 真相在
     seat-bindings.json + org-bindings-reconcile.json。此前两者靠人工
     generate/write, 真相源重生成后对账投影过期 (onboarded 12≠13 实测),
-    且 >26 小时预检拦派。现投影重算前自动核: 真相源缺失/年龄>1h/
+    且 >26 小时预检拦派。现投影重算前自动核: 真相源缺失/年龄>45s/
     对账缺失或 truthFingerprint 与真相源不一致 -> 自动重生成真相源+
     对账 (flock 单写者, 原子替换)。席位档案目录不存在 (开箱 clone)
     不生成、不覆盖旧文件, 明标 skipped; 失败明标 error 不造绿。

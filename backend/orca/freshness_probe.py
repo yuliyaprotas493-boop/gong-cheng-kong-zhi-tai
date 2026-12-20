@@ -19,7 +19,13 @@
   标题先剥证据/复审/部门等写法后缀、中文数字归一, 再子串或长公共
   子串比对, 批次号不同或 A/B 路由不同不许模糊吞掉真漏登记;
   活动仍不算人数);
-  quota/context 供给年龄 (>600 秒 warn, 这两条靠 refresh/watchdog 供给,
+  dashboard/quota/seat-bindings 三面供给年龄 (高标准验收7 返工:
+  与 120 秒判据对齐, >max_age warn; 只以文件内 generatedAt 计龄,
+  不以 mtime 计——拷贝刷新 mtime 不等于内容恢复, generatedAt 缺失/
+  不可解析/在未来一律 warn 不假绿; dashboard 面另查分片 partial/
+  failedShards 与 oldestShardAgeSec>1200 秒 warn——generatedAt 是
+  合并时刻, 单片停滞时只查它会假绿, 高标准验收8返工条件2);
+  context 供给年龄 (>600 秒 warn, 靠 refresh/watchdog 供给,
   停更不等于干活链断, 但要看得见);
   bot-quota 席位投影 (2026-12-19 稳定收口条件2: checkedAt >600 秒、
   public 同源副本 checkedAt 与 data 版不一致、或 stale 明标, 均 warn
@@ -50,6 +56,10 @@ SPACE_SESSIONS = Path(os.environ.get("CONSOLE_SPACE_SESSIONS",
     SPACE_WORK / "orca-trial/sessions-live.json"))
 SPACE_FEED = Path(os.environ.get("CONSOLE_SPACE_FEED",
     SPACE_WORK / "u05-space-feed.json"))
+# dashboard 分片最旧片年龄 warn 阈值: 正常轮扫 16 片×写间隔约50-55s,
+# 峰值约800-900s(13-15分钟, 实测749.9s 仍增长); 1200s 留约300s 余量,
+# 超过即轮扫停滞/持续失败, generatedAt 再新也 warn 不假绿。
+DASHBOARD_OLDEST_SHARD_WARN_SEC = 1200
 
 
 def default_paths():
@@ -62,6 +72,8 @@ def default_paths():
         "snapshotLoop": DATA / "snapshot-loop-live.json",
         "workers": Path(os.environ.get("WORKERS_LIVE", DATA / "workers-live.json")),
         "quota": DATA / "quota-live.json",
+        "dashboard": DATA / "dashboard-live.json",
+        "seatBindings": DATA / "seat-bindings.json",
         "context": DATA / "context-live.json",
         "botQuota": DATA / "bot-quota-live.json",
         "botQuotaPublished": BACKEND.parent / "public/bot-quota-live.json",
@@ -330,7 +342,8 @@ def probe(paths, writers, now=None, max_age=120):
 
     docs = {}
     for key in ("sessions", "feed", "mirror", "snapshot", "published",
-                "snapshotLoop", "workers", "quota", "context",
+                "snapshotLoop", "workers", "quota", "dashboard",
+                "seatBindings", "context",
                 "botQuota", "botQuotaPublished"):
         if key not in paths:  # 旧调用方/夹具未给 botQuota 路径: 明标未知不崩
             docs[key] = None
@@ -359,12 +372,84 @@ def probe(paths, writers, now=None, max_age=120):
             add("snapshotLoopStale", "alarm",
                 f"快照循环自报 stale, lastError={hb.get('lastError')}")
 
-    # 供给年龄 (warn 级): quota/context 靠 refresh/watchdog, 不是干活链本身
-    for key, label in (("quota", "quota 供给"), ("context", "context 供给")):
-        doc = docs[key]
+    # 三面供给年龄 (warn 级, 高标准验收7 返工): dashboard/quota/
+    # seat-bindings 与 120 秒判据对齐 (>max_age warn)。只认文件内
+    # generatedAt 计龄, 不回退 mtime——public/dist 拷贝会刷新 mtime
+    # 而内容 generatedAt 不动, 以 mtime 计龄就是假新鲜 (刑部首审
+    # 点名)。generatedAt 缺失/不可解析/在未来一律 warn, 不假绿。
+    def supply_face(key, label):
+        if key not in paths:
+            add(key, "warn", f"探针未给 {label} 路径, 供给年龄未知")
+            return
+        doc = docs.get(key)
         if doc is None:
-            add(key, "warn", f"{label}文件读不到")
-            continue
+            add(key, "warn", f"{label}文件读不到, 供给年龄未知")
+            return
+        gen = doc.get("generatedAt")
+        ts = parse_ts(gen)
+        # dashboard 分片面(验收8条件2): partial/failedShards 非空或最旧片
+        # 年龄超阈值, generatedAt 新鲜也不许 ok——合并时刻新不等于数据新
+        dash_problems, dash_extra = [], {}
+        if key == "dashboard":
+            failed = doc.get("failedShards")
+            oldest = doc.get("oldestShardAgeSec")
+            dash_extra = {"partial": bool(doc.get("partial")),
+                          "failedShards": failed if isinstance(failed, list) else [],
+                          "oldestShardAgeSec": oldest}
+            if doc.get("partial") or (isinstance(failed, list) and failed):
+                dash_problems.append(
+                    f"分片真扫未完整 partial={bool(doc.get('partial'))} "
+                    f"failedShards={failed}")
+            if isinstance(oldest, (int, float)) and not isinstance(oldest, bool) \
+                    and oldest > DASHBOARD_OLDEST_SHARD_WARN_SEC:
+                dash_problems.append(
+                    f"最旧片年龄 oldestShardAgeSec={oldest} 秒 "
+                    f"(上限 {DASHBOARD_OLDEST_SHARD_WARN_SEC} 秒, 正常峰值"
+                    "约800-900秒), 轮扫停滞/持续失败")
+        try:
+            mtime_age = round(now - Path(paths[key]).stat().st_mtime, 1)
+        except OSError:
+            mtime_age = None
+        if ts is None:
+            add(key, "warn",
+                f"{label}无可解析 generatedAt (={gen!r}), 年龄不可判定, "
+                "不以 mtime 冒充新鲜", mtimeAgeSec=mtime_age)
+        elif now - ts < -5:
+            add(key, "warn",
+                f"{label} generatedAt 在未来 {round(ts - now)} 秒 "
+                f"(generatedAt={gen}), 时钟/版式有问题, 不判新鲜",
+                ageSec=round(now - ts, 1), generatedAt=gen,
+                mtimeAgeSec=mtime_age)
+        elif now - ts > max_age:
+            add(key, "warn",
+                f"{label}已停更 {round(now - ts)} 秒 (上限 {max_age} 秒, "
+                f"以 generatedAt={gen} 计龄; mtime 年龄 {mtime_age} 秒"
+                "不作判据, 拷贝刷新不等于内容恢复), 供给未达判据",
+                ageSec=round(now - ts, 1), generatedAt=gen,
+                mtimeAgeSec=mtime_age)
+        elif dash_problems:
+            add(key, "warn",
+                f"{label} generatedAt {round(now - ts)} 秒前虽新鲜, 但"
+                + "; ".join(dash_problems) + ", 不判 ok 假绿",
+                ageSec=round(now - ts, 1), generatedAt=gen,
+                mtimeAgeSec=mtime_age, **dash_extra)
+        else:
+            add(key, "ok",
+                f"{label}新鲜, generatedAt {round(now - ts)} 秒前 "
+                f"(上限 {max_age} 秒)",
+                ageSec=round(now - ts, 1), generatedAt=gen,
+                mtimeAgeSec=mtime_age, **dash_extra)
+
+    supply_face("dashboard", "dashboard 供给")
+    supply_face("quota", "quota 供给")
+    supply_face("seatBindings", "seat-bindings 供给")
+
+    # context 供给年龄 (warn 级, 非三面判据): 靠 refresh/watchdog,
+    # 不是干活链本身, 维持 >600 秒 warn 口径不擅改。
+    doc = docs["context"]
+    if doc is None:
+        add("context", "warn", "context 供给文件读不到")
+    else:
         ts = None
         for k in ("generatedAt", "updatedAt", "at"):
             ts = parse_ts(doc.get(k))
@@ -372,17 +457,17 @@ def probe(paths, writers, now=None, max_age=120):
                 break
         if ts is None:
             try:
-                ts = Path(paths[key]).stat().st_mtime
+                ts = Path(paths["context"]).stat().st_mtime
             except OSError:
                 ts = None
         if ts is None:
-            add(key, "warn", f"{label}没有时间可查")
+            add("context", "warn", "context 供给没有时间可查")
         elif now - ts > 600:
-            add(key, "warn", f"{label}已停更 {round(now - ts)} 秒 "
-                             f"(靠 refresh/watchdog 供给, 需补刷)",
+            add("context", "warn", f"context 供给已停更 {round(now - ts)} 秒 "
+                                   f"(靠 refresh/watchdog 供给, 需补刷)",
                 ageSec=round(now - ts, 1))
         else:
-            add(key, "ok", f"{label}新鲜, {round(now - ts)} 秒前",
+            add("context", "ok", f"context 供给新鲜, {round(now - ts)} 秒前",
                 ageSec=round(now - ts, 1))
 
     # bot-quota 席位投影 (稳定收口条件2): 年龄/同源同步/stale 三判 warn
@@ -650,6 +735,9 @@ def selftest():
             "workers": {"workers": [{"id": "a", "name": "甲",
                                      "heartbeatAt": iso(now - 60)}]},
             "quota": {"generatedAt": iso(now - age)},
+            "dashboard": {"generatedAt": iso(now - age)},
+            "seatBindings": {"generatedAt": iso(now - age),
+                             "summary": {"verified": 7, "onboarded": 7}},
             "context": {"generatedAt": iso(now - age)},
             "botQuota": {"checkedAt": iso(now - age), "stale": False,
                          "quotaFetchedAt": iso(now - age)},
@@ -949,6 +1037,68 @@ def selftest():
         c = [x for x in r["checks"] if x["name"] == "unregisteredActivity"]
         assert c and c[0]["unmatched"] == [
             "真漏任务甲", "穿越任务乙", "无源任务丙"], r
+    # 三面供给 (高标准验收7 返工): dashboard/quota/seat-bindings
+    # 对齐 120 判据, generatedAt 计龄不用 mtime。
+    for face in ("dashboard", "quota", "seatBindings"):
+        with tempfile.TemporaryDirectory() as td:  # 单面超120=warn点名该面
+            p, w = fixture(td)
+            doc = json.loads(p[face].read_text(encoding="utf-8"))
+            doc["generatedAt"] = iso(now - 300)
+            # 文件刚写 mtime 是新的: 拷贝刷新 mtime 不许掩盖旧 generatedAt
+            p[face].write_text(json.dumps(doc), encoding="utf-8")
+            r = probe(p, w, now=now)
+            assert r["level"] == "warn", (face, r)
+            c = [x for x in r["checks"] if x["name"] == face]
+            assert c and c[0]["level"] == "warn" \
+                and 299 < c[0]["ageSec"] < 301 \
+                and c[0]["mtimeAgeSec"] < 120, (face, r)
+            others = [x for x in r["checks"]
+                      if x["name"] in ("dashboard", "quota", "seatBindings")
+                      and x["name"] != face]
+            assert others and all(x["level"] == "ok" for x in others), r
+    with tempfile.TemporaryDirectory() as td:  # 三面新鲜=ok (恢复验绿)
+        p, w = fixture(td)
+        r = probe(p, w, now=now)
+        c = [x for x in r["checks"]
+             if x["name"] in ("dashboard", "quota", "seatBindings")]
+        assert len(c) == 3 and all(x["level"] == "ok" for x in c), r
+    # dashboard 分片面 (高标准验收8返工条件2): generatedAt 新鲜但
+    # partial/failedShards 非空或 oldestShardAgeSec>1200 必须 warn;
+    # oldest=900(正常峰值约800-900)不误报。
+    for extra, want in (({"partial": True, "failedShards": [3],
+                          "oldestShardAgeSec": 100}, "warn"),
+                         ({"partial": False, "failedShards": [5],
+                          "oldestShardAgeSec": 100}, "warn"),
+                         ({"partial": False, "failedShards": [],
+                          "oldestShardAgeSec": 1201}, "warn"),
+                         ({"partial": False, "failedShards": [],
+                          "oldestShardAgeSec": 900}, "ok")):
+        with tempfile.TemporaryDirectory() as td:
+            p, w = fixture(td)
+            doc = json.loads(p["dashboard"].read_text(encoding="utf-8"))
+            doc.update(extra)
+            p["dashboard"].write_text(json.dumps(doc), encoding="utf-8")
+            r = probe(p, w, now=now)
+            c = [x for x in r["checks"] if x["name"] == "dashboard"]
+            assert c and c[0]["level"] == want, (extra, r)
+            assert c[0]["partial"] is extra["partial"] \
+                and c[0]["failedShards"] == extra["failedShards"] \
+                and c[0]["oldestShardAgeSec"] == extra["oldestShardAgeSec"], r
+            if want == "warn":
+                assert r["level"] == "warn", (extra, r)
+    with tempfile.TemporaryDirectory() as td:  # generatedAt 缺失/未来不假绿
+        p, w = fixture(td)
+        doc = json.loads(p["dashboard"].read_text(encoding="utf-8"))
+        del doc["generatedAt"]
+        p["dashboard"].write_text(json.dumps(doc), encoding="utf-8")
+        doc = json.loads(p["seatBindings"].read_text(encoding="utf-8"))
+        doc["generatedAt"] = iso(now + 3600)
+        p["seatBindings"].write_text(json.dumps(doc), encoding="utf-8")
+        r = probe(p, w, now=now)
+        assert r["level"] == "warn", r
+        for face in ("dashboard", "seatBindings"):
+            c = [x for x in r["checks"] if x["name"] == face]
+            assert c and c[0]["level"] == "warn", (face, r)
     with tempfile.TemporaryDirectory() as td:  # bot-quota 停更+public未同步=warn点名
         p, w = fixture(td)
         p["botQuota"].write_text(json.dumps(
@@ -968,6 +1118,10 @@ def selftest():
         c = [x for x in r["checks"] if x["name"] == "botQuota"]
         assert c and c[0]["level"] == "warn" and "未跟随同步" in c[0]["detail"], r
     print("freshness_probe selftest OK: 新鲜=ok, 过期>120s=alarm, "
+          "dashboard/quota/seat-bindings单面generatedAt超120=warn点名, "
+          "dashboard新鲜但partial/failedShards/oldestShardAgeSec>1200=warn"
+          "(900正常峰值不误报)"
+          "(mtime新不掩盖), 三面新鲜=ok, generatedAt缺失/未来=warn不假绿, "
           "bot-quota停更/public未同步=warn, "
           "旧链版式=alarm, 双写者=alarm, 人数对不上=alarm, 无写者=warn, "
           "登记与会话人数差=warn, 零人在干有活动=warn, 部分漏登记活动=warn点名, "

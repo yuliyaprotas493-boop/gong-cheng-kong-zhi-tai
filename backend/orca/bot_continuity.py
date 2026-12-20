@@ -1,9 +1,31 @@
-"""Local seat workspaces and short-lived evidence for roster changes."""
+"""Local seat workspaces and short-lived evidence for roster changes.
+
+判定单源 Rust（加速Rust22，工部施工待刑部独立审）：
+prefer_healthy failed 谓词+稳定排序与 protect 末路保护判定
+唯一来源 console-core bot-continuity-check --stdin
+（backend/core-rust/src/bot_continuity.rs）。本模块只提取
+事实并保 oracle 访问/短路顺序（source 空不读 health、
+completed 非 False 不取 at、at 类型不符不减、protect 违规
+后不取后续字段/行、old 字段空不取 new）：seat/binding/
+source/health/department 原文、路径、密钥不入 stdin（只送
+布尔与保类型数值编码），env 仅 PATH。原判定留
+prefer_healthy_python/protect_python 作 oracle/回滚
+（BOT_CONTINUITY_RUST_CHECK=0 纯 Python 降级非等价明标，
+只许限时应急）；二进制缺失/超时/畸形/假 verdict 全事实
+expected 严格比对拒绝时 fail-closed（两函数抛 ValueError
+rust-unavailable 拒绝排序/配置变更，记 LAST_RUST_ERROR），
+不造绿。workspace/evidence 路径哈希、health 文件 IO、
+coverage/councils/deliberate/checkout/duty_status、
+observe/record_duty 落盘留 Python 明标未迁。
+"""
 import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
+
+HERE = Path(__file__).resolve().parent
 
 
 def workspace(root, seat):
@@ -26,7 +48,7 @@ def evidence(root, seat, binding, source):
     return Path(root) / "bot-health" / seat / (key + ".json")
 
 
-def prefer_healthy(root, seat, bindings, index, now):
+def prefer_healthy_python(root, seat, bindings, index, now):
     """Keep host order except for recent failures on this exact seat and route."""
     checked = now()
     def failed(binding):
@@ -40,6 +62,251 @@ def prefer_healthy(root, seat, bindings, index, now):
         except (OSError, ValueError, KeyError, TypeError):
             return False
     return sorted(bindings, key=failed)
+
+
+# ---- Rust 单判定薄壳（prefer_healthy / protect）----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 5
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("BOT_CONTINUITY_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return HERE.parent / "core-rust" / "target" / "release" / "console-core"
+
+
+def _canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _int_repr(v):
+    try:
+        return str(v)
+    except ValueError:
+        pass
+    n = int(v)
+    if n == 0:
+        return "0"
+    sign = "-" if n < 0 else ""
+    n = abs(n)
+    chunks = []
+    while n:
+        n, rem = divmod(n, 10 ** 1000)
+        chunks.append(rem)
+    head = str(chunks.pop())
+    return sign + head + "".join(f"{c:01000d}" for c in reversed(chunks))
+
+
+def _enc(v):
+    """保类型数值编码：int 串/float repr/bool/other 类型名。"""
+    if isinstance(v, bool):
+        return {"t": "bool", "v": v}
+    if isinstance(v, int):
+        return {"t": "int", "v": _int_repr(v)}
+    if isinstance(v, float):
+        return {"t": "float", "v": repr(v)}
+    return {"t": "other", "v": type(v).__name__}
+
+
+def _dec(enc):
+    t = enc["t"]
+    if t == "int":
+        return int(enc["v"])
+    if t == "float":
+        return float(enc["v"])
+    if t == "bool":
+        return enc["v"]
+    return None
+
+
+def _expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义独立复算。"""
+    if case["kind"] == "prefer_healthy":
+        checked = _dec(case["checked"])
+        failed = []
+        for row in case["bindings"]:
+            f = bool(row["sourceTruthy"] and row["healthOk"]
+                     and row["completedIsFalse"]
+                     and row["atKindIsInt"] is not None
+                     and checked is not None
+                     and 0 <= checked - _dec(row["at"]) < 300)
+            failed.append(f)
+        order = sorted(range(len(failed)), key=lambda i: (failed[i], i))
+        return _canon({"failed": failed, "order": order})
+    violation = None
+    for i, row in enumerate(case["rows"]):
+        if row["configuredOld"] and row["configuredNew"] is False:
+            violation = {"row": i, "field": "configured"}
+            break
+        if row["recentOld"] and row["recentNew"] is False:
+            violation = {"row": i, "field": "recent"}
+            break
+    return _canon({"violation": violation,
+                   "lengthMismatch": violation is None
+                   and case["beforeLen"] != case["afterLen"]})
+
+
+def _judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    global LAST_RUST_ERROR
+    try:
+        expected = _expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "bot-continuity-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable(
+            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _RustUnavailable(
+            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
+            f"{str(doc)[:200]}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _RustUnavailable("malformed_result: verdict contradicts facts")
+    LAST_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _judge_or_raise(case):
+    """Rust 不可用 fail-closed 抛 ValueError，不回落造绿。"""
+    global LAST_RUST_ERROR
+    try:
+        return _judge(case)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        raise ValueError(f"bot_continuity_rust_unavailable: {exc}") from None
+
+
+def _prefer_case(root, seat, bindings, index, checked):
+    """只提取事实，保 oracle 访问/短路顺序；原文不入 case。"""
+    rows = []
+    for binding in bindings:
+        source = index.get(binding["sourceId"])
+        row = {"sourceTruthy": bool(source), "healthOk": None,
+               "completedIsFalse": None, "atKindIsInt": None, "at": None}
+        if source:
+            try:
+                health = json.loads(
+                    evidence(root, seat, binding, source).read_text())
+                completed = health["completed"]
+            except (OSError, ValueError, KeyError, TypeError):
+                row["healthOk"] = False
+                rows.append(row)
+                continue
+            row["healthOk"] = True
+            row["completedIsFalse"] = completed is False
+            if row["completedIsFalse"]:
+                try:
+                    at = health["at"]
+                except (KeyError, TypeError):
+                    at = None
+                else:
+                    if type(at) is int:
+                        row["atKindIsInt"] = True
+                        row["at"] = _enc(at)
+                    elif type(at) is float:
+                        row["atKindIsInt"] = False
+                        row["at"] = _enc(at)
+        rows.append(row)
+    return {"kind": "prefer_healthy", "checked": _enc(checked),
+            "bindings": rows}
+
+
+def prefer_healthy(root, seat, bindings, index, now):
+    """Keep host order except for recent failures on this exact seat and route.
+
+    判定唯一来源 Rust bot-continuity-check；Rust 不可用
+    fail-closed 抛 ValueError（不冒充原序），记 LAST_RUST_ERROR。
+    """
+    if _rust_disabled():
+        return prefer_healthy_python(root, seat, bindings, index, now)
+    checked = now()
+    bindings = list(bindings)
+    verdict = _judge_or_raise(_prefer_case(root, seat, bindings, index, checked))
+    return [bindings[i] for i in verdict["order"]]
+
+
+def _protect_case(before, after):
+    """只提取事实，保 oracle 访问/短路顺序；department 原文不入 case。"""
+    rows = []
+    department = None
+    for old, new in zip(before, after):
+        row = {"configuredOld": bool(old["configured"]),
+               "configuredNew": None, "recentOld": None, "recentNew": None}
+        if row["configuredOld"]:
+            row["configuredNew"] = bool(new["configured"])
+            if not row["configuredNew"]:
+                department = old["department"]
+                rows.append(row)
+                break
+        row["recentOld"] = bool(old["recent"])
+        if row["recentOld"]:
+            row["recentNew"] = bool(new["recent"])
+            if not row["recentNew"]:
+                department = old["department"]
+                rows.append(row)
+                break
+        rows.append(row)
+    case = {"kind": "protect", "beforeLen": len(before),
+            "afterLen": len(after), "rows": rows}
+    return case, department
+
+
+def protect(before, after):
+    """末路保护判定唯一来源 Rust bot-continuity-check；Rust
+    不可用 fail-closed 抛 ValueError 拒绝配置变更。"""
+    if _rust_disabled():
+        return protect_python(before, after)
+    before = list(before)
+    after = list(after)
+    case, department = _protect_case(before, after)
+    verdict = _judge_or_raise(case)
+    violation = verdict["violation"]
+    if violation:
+        raise ValueError("last_department_route:" + department
+                         + ":" + violation["field"])
+    if verdict["lengthMismatch"]:
+        raise ValueError(
+            "zip() argument 2 is shorter than argument 1"
+            if len(after) < len(before)
+            else "zip() argument 2 is longer than argument 1")
 
 
 def observe(runtime, root, seat, binding, source, ok, *, action=None, invocation=None):
@@ -97,7 +364,7 @@ def coverage(root, runtime, registry, index, now=time.time):
     return rows
 
 
-def protect(before, after):
+def protect_python(before, after):
     for old, new in zip(before, after, strict=True):
         for field in ("configured", "recent"):
             if old[field] and not new[field]:

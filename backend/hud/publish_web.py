@@ -27,6 +27,18 @@ advisory-live 供给链 (DeepSeek编码5): snapshot_loop 2f 步节流
 advisory-live.json (advisory-live/v1, 源读不到 degraded 明标照发)
 并经本脚本唯一写者同源双发 public 与已存在的 dist (亦在
 DEFAULT_FILES 随全量发布); advisory 永不改既有判定。
+sansheng-live 供给链 (邮箱意见P8): live_producers_loop sansheng
+步每 120s 生产 backend/data/sansheng-live.json, snapshot_loop
+2i 步每轮经本脚本唯一写者同源双发 public 与已存在的 dist
+(亦在 DEFAULT_FILES 随全量发布); 此前只在 refresh 全量发布时
+进 public、dist 为 build 时旧拷贝, 两份停 11:05:57Z 约 10.3h。
+dashboard/realtime-search 供给链 (邮箱意见P9): live_producers_loop
+dashboard 步 (年龄 >900s 才重扫) 生产 backend/data/
+dashboard-live.json、realtime 步每 120s 生产
+realtime-search-live.json, snapshot_loop 2j/2k 步每轮经本脚本
+唯一写者同源双发 public 与已存在的 dist (亦在 DEFAULT_FILES
+随全量发布); 此前同型缺口只在 refresh 全量发布时进 public、
+dist 为 build 时旧拷贝。常驻 snapshot_loop 须官方重启才生效。
 tasks-live 供给链 (加速前端12-A): snapshot_loop 2e 步每轮生产
 (collector/tasks_live.py 只读投影承诺账本产 backend/data/tasks-live.json)
 并经本脚本唯一写者同源双发 public 与已存在的 dist (亦在 DEFAULT_FILES

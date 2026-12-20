@@ -27,7 +27,10 @@ class TruthRefresh(unittest.TestCase):
         self.addCleanup(os.environ.pop, "SEAT_BINDINGS_SEATS_DIR", None)
         os.environ.pop("BOT_QUOTA_TRUTH_REFRESH", None)
 
-    def seed(self, recon_fp=None, age_sec=60):
+    def seed(self, recon_fp=None, age_sec=None):
+        # 新鲜夹具年龄须小于现行节流闸 (验收7闸3600->45后60秒已属过期)
+        if age_sec is None:
+            age_sec = max(1, bq.TRUTH_MAX_AGE_SEC // 2)
         gen = (NOW - datetime.timedelta(seconds=age_sec)).isoformat()
         # 真夹具 (指南落地12 返工): 新鲜轮每次全量重构建对账,
         # skipped 须三指纹相等; 旧自洽桩名册会被判漂移修复/失败,

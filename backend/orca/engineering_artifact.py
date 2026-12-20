@@ -2,6 +2,21 @@
 
 Trusted local host only. No model calls, checkout, shell, deployment or acceptance.
 The manifest is written last; an incomplete directory is never a valid artifact.
+
+判定单源 Rust（加速Rust30，工部施工待刑部独立审）：
+safe_path 相对路径安全闸判定唯一来源 console-core
+safe-path-check --stdin kind safe_path（backend/core-rust/
+src/safe_path.rs）。本模块只提取布尔/数值事实并保 oracle
+访问/短路顺序（isinstance→len→not value→split 逐段
+PART.fullmatch/lower、首个坏段短路，病态 str 子类覆盖
+行为逐字保真）：路径原文/分段、密钥不入 stdin，env 仅
+PATH；分段正则与 lower 检查、split 迭代留 Python 明标
+未迁。原判定留 safe_path_python 作 oracle/回滚
+（SAFE_PATH_RUST_CHECK=0 纯 Python 降级非等价明标，
+只许限时应急）；二进制缺失/超时/畸形/假 verdict 全事实
+expected 严格比对拒绝时 fail-closed：raise 同一
+ValueError('unsafe relative path')，绝不放行，记
+LAST_SAFE_PATH_RUST_ERROR，不造绿。
 """
 import argparse
 import hashlib
@@ -24,10 +39,135 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def safe_path(value):
+def safe_path_python(value):
     if (not isinstance(value, str) or len(value) > 512 or not value
             or any(not PART.fullmatch(p) or p.lower() in ('.', '..', '.git')
                    for p in value.split('/'))):
+        raise ValueError('unsafe relative path')
+    return value
+
+
+# ---- Rust 单判定薄壳（safe_path）----
+LAST_SAFE_PATH_RUST_ERROR = None
+_SAFE_PATH_RUST_TIMEOUT_SEC = 5
+
+
+class _SafePathRustUnavailable(Exception):
+    pass
+
+
+def _safe_path_rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("SAFE_PATH_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (Path(__file__).resolve().parent.parent / "core-rust"
+            / "target" / "release" / "console-core")
+
+
+def _safe_path_canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _safe_path_expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    safe = bool(case["isStr"] and case["length"] is not None
+                and case["length"] <= 512
+                and case["isEmpty"] is False
+                and case["badPartCount"] == 0)
+    return _safe_path_canon({"safe": safe})
+
+
+def _safe_path_judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛不可用异常。"""
+    global LAST_SAFE_PATH_RUST_ERROR
+    try:
+        expected = _safe_path_expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _SafePathRustUnavailable(
+            "binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _SafePathRustUnavailable(
+            f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "safe-path-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_SAFE_PATH_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _SafePathRustUnavailable(
+            f"timeout_{_SAFE_PATH_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _SafePathRustUnavailable(
+            f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _SafePathRustUnavailable(
+            "malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _SafePathRustUnavailable(
+            f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _SafePathRustUnavailable(
+            "malformed_result: verdict contradicts facts")
+    LAST_SAFE_PATH_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def safe_path(value):
+    """相对路径安全闸判定唯一来源 Rust safe-path-check
+    kind safe_path；Rust 不可用 fail-closed：raise 同一
+    ValueError('unsafe relative path')，绝不放行，记
+    LAST_SAFE_PATH_RUST_ERROR。事实提取保 oracle 访问/
+    短路顺序，异常原样抛出；路径原文/分段不入 stdin。"""
+    if _safe_path_rust_disabled():
+        return safe_path_python(value)
+    global LAST_SAFE_PATH_RUST_ERROR
+    is_str = isinstance(value, str)
+    length = len(value) if is_str else None
+    is_empty = None
+    part_count = None
+    bad_count = None
+    if is_str and length <= 512:
+        is_empty = not value
+        if not is_empty:
+            part_count = 0
+            bad_count = 0
+            for part in value.split('/'):
+                part_count += 1
+                if not PART.fullmatch(part) or \
+                        part.lower() in ('.', '..', '.git'):
+                    bad_count = 1
+                    break
+    case = {"kind": "safe_path", "isStr": is_str,
+            "length": length, "isEmpty": is_empty,
+            "partCount": part_count, "badPartCount": bad_count}
+    try:
+        verdict = _safe_path_judge(case)
+    except _SafePathRustUnavailable as exc:
+        LAST_SAFE_PATH_RUST_ERROR = str(exc)
+        raise ValueError('unsafe relative path') from None
+    if not verdict["safe"]:
         raise ValueError('unsafe relative path')
     return value
 

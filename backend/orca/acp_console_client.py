@@ -4,6 +4,25 @@
 权限: session/request_permission 不自动批 —— 落 hook-inbox pending 卡 (与审批hook同一收件箱),
 等控制台写 decisions/<id>.json; 决策 approver 必须在授权名单 (用户/小总/chief/频道负责人)
 内才生效, 名单外/超时一律 reject_once (不授权). 归档 done/ 留证据.
+判定单源 Rust（加速Rust29，工部施工待刑部独立审）：
+_permission_selection 权限选择安全闸判定唯一来源
+console-core permission-selection-check --stdin kind
+permission（backend/core-rust/src/permission_selection.rs）。
+本模块只提取布尔事实并保 oracle 访问/短路顺序（decision
+非 dict 作 None、approver 默认 ""、storage_ready 真值求值
+在 approver 名单检查之前、kind 提取在 authorized 之后、
+opts 过滤逐字保留、approver/kind 原样返回、option 为原
+dict 对象）：approver 原文、optionId、路径、密钥不入
+stdin，env 仅 PATH；decision/opts 过滤、approver/kind
+提取、按 selectedKind 取首个匹配 opt、outcome 组装与
+hook-inbox IO 留 Python 明标未迁。原判定留
+_permission_selection_python 作 oracle/回滚
+（ACP_PERMISSION_RUST_CHECK=0 纯 Python 降级非等价明
+标，只许限时应急）；二进制缺失/超时/畸形/假 verdict
+全事实 expected 严格比对拒绝时 fail-closed：
+authorized=False，只选 reject_once（有则选）否则
+cancelled，绝不 allow，记 LAST_PERMISSION_RUST_ERROR，
+不造绿。
 用法: acp_console_client.py "<prompt>" [--cwd DIR] [--hold 120]
 输出 JSON: ok/stage/sessionId/streamedText/permissionCards/stopReason."""
 import argparse, hashlib, json, os, queue, secrets, stat, subprocess, sys, threading, time
@@ -153,7 +172,7 @@ def _unlink_at(dir_fd, name):
     except FileNotFoundError:
         pass
 
-def _permission_selection(decision, opts, storage_ready):
+def _permission_selection_python(decision, opts, storage_ready):
     decision = decision if isinstance(decision, dict) else None
     approver = (decision or {}).get("approver", "")
     authorized = bool(storage_ready and isinstance(approver, str)
@@ -169,6 +188,160 @@ def _permission_selection(decision, opts, storage_ready):
            "allow_always" if (authorized and kind == "always") else "reject_once"
     opt = next((o for o in opts if o.get("kind") == want), None) or \
           next((o for o in opts if o.get("kind") == "reject_once"), None)
+    outcome = {"outcome": "selected", "optionId": opt["optionId"]} if opt \
+        else {"outcome": "cancelled"}
+    return {"approver": approver, "authorized": authorized, "kind": kind,
+            "option": opt, "outcome": outcome}
+
+# ---- Rust 单判定薄壳（_permission_selection）----
+LAST_PERMISSION_RUST_ERROR = None
+_PERMISSION_RUST_TIMEOUT_SEC = 5
+
+
+class _PermissionRustUnavailable(Exception):
+    pass
+
+
+def _permission_rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("ACP_PERMISSION_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (Path(__file__).resolve().parent.parent / "core-rust"
+            / "target" / "release" / "console-core")
+
+
+def _permission_canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _permission_expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    authorized = bool(case["storageReady"]
+                      and case["approverAuthorized"] is True)
+    want = "allow_once" if (authorized
+                            and case["kindAllow"] is True) else \
+           "allow_always" if (authorized
+                              and case["kindAlways"] is True) else \
+           "reject_once"
+    has = {"allow_once": case["hasAllowOnce"],
+           "allow_always": case["hasAllowAlways"],
+           "reject_once": case["hasRejectOnce"]}
+    selected = want if has[want] else \
+        "reject_once" if case["hasRejectOnce"] else "cancelled"
+    return _permission_canon({"authorized": authorized, "want": want,
+                              "selectedKind": selected})
+
+
+def _permission_judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛不可用异常。"""
+    global LAST_PERMISSION_RUST_ERROR
+    try:
+        expected = _permission_expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _PermissionRustUnavailable(
+            "binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _PermissionRustUnavailable(
+            f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "permission-selection-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_PERMISSION_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _PermissionRustUnavailable(
+            f"timeout_{_PERMISSION_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _PermissionRustUnavailable(
+            f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _PermissionRustUnavailable(
+            "malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _PermissionRustUnavailable(
+            f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _PermissionRustUnavailable(
+            "malformed_result: verdict contradicts facts")
+    LAST_PERMISSION_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _permission_selection(decision, opts, storage_ready):
+    """权限选择判定唯一来源 Rust permission-selection-check
+    kind permission；Rust 不可用 fail-closed：authorized
+    =False，只选 reject_once（有则选）否则 cancelled，绝
+    不 allow，记 LAST_PERMISSION_RUST_ERROR。事实提取保
+    oracle 访问/短路顺序，异常原样抛出；approver 原文/
+    optionId 不入 stdin。"""
+    if _permission_rust_disabled():
+        return _permission_selection_python(decision, opts, storage_ready)
+    global LAST_PERMISSION_RUST_ERROR
+    decision = decision if isinstance(decision, dict) else None
+    approver = (decision or {}).get("approver", "")
+    storage_ready_fact = bool(storage_ready)
+    approver_authorized_fact = None if not storage_ready_fact else \
+        bool(isinstance(approver, str) and approver in AUTHORIZED)
+    authorized_fact = bool(storage_ready_fact
+                           and approver_authorized_fact)
+    kind = (decision or {}).get("kind")
+    if not isinstance(opts, list) or len(opts) > 128:
+        opts = []
+    opts = [option for option in opts
+            if isinstance(option, dict) and isinstance(option.get("kind"), str)
+            and isinstance(option.get("optionId"), str)
+            and 0 < len(option["optionId"]) <= 1024]
+    # kind 比较在 opts 过滤之后（oracle want 求值点），保异常顺序。
+    kind_allow_fact = None if not authorized_fact else \
+        bool(kind == "allow")
+    kind_always_fact = None if (not authorized_fact
+                                or kind_allow_fact) else \
+        bool(kind == "always")
+    case = {"kind": "permission",
+            "storageReady": storage_ready_fact,
+            "approverAuthorized": approver_authorized_fact,
+            "kindAllow": kind_allow_fact,
+            "kindAlways": kind_always_fact,
+            "hasAllowOnce": any(o.get("kind") == "allow_once"
+                                for o in opts),
+            "hasAllowAlways": any(o.get("kind") == "allow_always"
+                                  for o in opts),
+            "hasRejectOnce": any(o.get("kind") == "reject_once"
+                                 for o in opts)}
+    try:
+        verdict = _permission_judge(case)
+    except _PermissionRustUnavailable as exc:
+        LAST_PERMISSION_RUST_ERROR = str(exc)
+        authorized = False
+        selected_kind = "reject_once" if case["hasRejectOnce"] \
+            else "cancelled"
+    else:
+        authorized = verdict["authorized"]
+        selected_kind = verdict["selectedKind"]
+    opt = next((o for o in opts if o.get("kind") == selected_kind),
+               None) if selected_kind != "cancelled" else None
     outcome = {"outcome": "selected", "optionId": opt["optionId"]} if opt \
         else {"outcome": "cancelled"}
     return {"approver": approver, "authorized": authorized, "kind": kind,

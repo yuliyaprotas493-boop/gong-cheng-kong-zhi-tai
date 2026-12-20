@@ -9,6 +9,16 @@ learning_alarms.py 的校验/去重/锁/outbox/deliver，不另起账本：
   freshness-live / relay-status / seat-bindings / tasks-live /
   learning/routine-log），越阈值 emit 告警；源恢复时自动 resolve
   本程序探针名下旧告警（读数更新亦关旧读数条），不关人工告警。
+  自动关走 learning_alarms CAS 条件关闭（指南落地34，快照
+  count/last_seen/reopen_count 锁内比对）：changed 指 CAS 比对
+  不符（快照后记录被改动，如 duplicate/reopen）而非本轮关闭了
+  什么，此形不误关、计 auto_resolve_skipped 明标 changed 并
+  附 cas_mismatch=true，下轮新快照重试；changed 与
+  already_resolved 双真（比对不符且现已他人关闭）明标
+  changed_already_resolved，不误称未关闭/下轮重试（指南39）；
+  invalid
+  >0 另 emit 稳定指纹 critical 升级告警（指南落地37，去重只
+  更新 count，invalid 消失且源全可读时自动关升级条）。
   指纹去重沿用 learning_alarms（同探针同读数只更新 count/last_seen）；
   停更类读数用稳定桶（如 stale>300s）不用精确秒数，防每轮新条刷屏。
   源缺失/损坏本身 emit 一条 source 告警且不自动关其他告警（读不到
@@ -76,6 +86,11 @@ HEALTH_STALE_SEC = 300       # 与横幅 at 年龄口径一致（>5 分钟 unkno
 TASKS_STALE_SEC = 300        # 与 snapshot_loop tasks 过期口径一致
 SEAT_BINDINGS_STALE_SEC = 26 * 3600  # 与派活预检真相源过期口径一致
 ROUTINE_STALE_SEC = 3600     # routine 搭 15 分钟巡检，>1 小时未跑即停更
+# 指南落地37：invalid 快照自动升级告警的合成探针名（稳定指纹去重）
+INVALID_SNAPSHOT_PROBE = "alarm-schedule-invalid-snapshot"
+# 指南落地40：升级条自身快照畸形的二级 meta 升级探针名（有界不递归，
+# meta 自身畸形只明标 skipped invalid，不再三级升级）
+INVALID_SNAPSHOT_META_PROBE = "alarm-schedule-invalid-snapshot-meta"
 
 
 class SourceError(Exception):
@@ -537,8 +552,10 @@ def _deepseek_dedup_field(alarms):
                 "deduped_count": None, "duplicate_fingerprints": [],
                 "duplicate_fingerprint_count": None,
                 "total_count_before": None, "total_count_after": None,
+                # 指南落地40：只报异常类型不回显原文（畸形 count 等
+                # 字段值会被 dedup_alarms 异常文本带出 tick 输出）
                 "warning": (f"deepseek dedup_alarms 核对未做成"
-                            f"（{type(e).__name__}: {e}）；既有判定照常，"
+                            f"（{type(e).__name__}）；既有判定照常，"
                             "本字段不作去重证据")}
 
 
@@ -584,10 +601,31 @@ def emit_one(args, at, data):
     return la.cmd_emit(ns)
 
 
+def _cas_snapshot_ok(rec):
+    """指南落地34/37：自动关候选快照 CAS 三字段形状是否合格。
+
+    id 非空串、count 整数≥1（布尔拒）、reopen_count 整数≥0
+    （布尔拒、缺失按 0）、last_seen 非空合法 ISO；不合格即
+    invalid，fail-closed 绝不无条件关。"""
+    count, reopen = rec.get("count"), rec.get("reopen_count", 0)
+    last_seen = rec.get("last_seen")
+    try:
+        la.parse_time(last_seen, "last_seen")
+        last_ok = isinstance(last_seen, str) and bool(last_seen.strip())
+    except la.Reject:
+        last_ok = False
+    return (isinstance(rec.get("id"), str) and bool(rec["id"])
+            and isinstance(count, int) and not isinstance(count, bool)
+            and count >= 1
+            and isinstance(reopen, int) and not isinstance(reopen, bool)
+            and reopen >= 0 and last_ok)
+
+
 def run_probe_tick(args, at):
     data_dir = Path(args.data_dir).expanduser() if args.data_dir \
         else DEFAULT_DATA_DIR
     emitted, resolved, source_errors, notes, owned_all = [], [], [], [], set()
+    resolve_skipped = []  # 指南落地34：CAS changed/invalid 跳过明标
     quarantined = []   # 审查修复4：隔离明细浮到 tick 结果，不静默
     active = {}   # probe -> fingerprint（本轮仍越阈值的）
     for name, fn in PROBES:
@@ -621,9 +659,110 @@ def run_probe_tick(args, at):
     # 自动关旧条：仅限本轮成功读到的源所拥有的探针名，且该条不是
     # 本轮仍越阈值的同一指纹（读数已更新/已恢复才关）。人工探针名
     # 不在 owned 内，永不自动关。
+    # 指南落地34 原子条件关闭：快照带 count/last_seen/reopen_count
+    # 传 cmd_resolve 的 expect_*（指南落地32 同一 CAS 入口，
+    # learning_alarms 在 store 锁内比对），list 后同指纹新失败
+    # （duplicate 更新 count/last_seen，或已解决后 reopen 同 id 改
+    # reopen_count）changed=true 不关、不计 auto_resolved，计
+    # auto_resolve_skipped 明标，下轮新快照重试；changed 语义是
+    # CAS 比对不符=快照后记录被改动、本轮未关闭（指南39 澄清，
+    # 条目附 cas_mismatch/already_resolved 两布尔消歧，旧
+    # skipped=changed 值保留兼容）。changed 与 already_resolved
+    # 双真=比对不符且现已他人关闭：明标 changed_already_resolved，
+    # 理由照实说已关闭非本轮关、无需下轮重试，不再被 changed
+    # 分支吞掉误称未关闭。快照字段缺失/畸形 fail-closed 绝不
+    # 无条件关，同样明标 invalid 跳过（与 changed 区分：那是
+    # 数据/版本问题不是新失败）。每条候选恰入 auto_resolved /
+    # auto_resolve_skipped 之一，不重复计数。
     listing = la.cmd_list(SimpleNamespace(
         store=args.store, now=la.iso(at), status=None))
     quarantined += listing.get("quarantined") or []
+    # 指南落地37：invalid 无自动升级告警残余。预扫本轮候选中的
+    # invalid 条数（口径与下方自动关循环一致，升级条自身除外）：
+    # >0 时 emit 一条稳定指纹 critical/immediate 合成升级告警
+    # （probe+reading 指纹去重，持续 invalid 只更新 count 不刷屏；
+    # 首发/reopen 进 new_critical 当次 summary+deliver 升级，
+    # duplicate 不重复投递），并登记 active 防本轮/下轮被自动关
+    # 循环误关自身；invalid 消失且本轮无源读不到（source_errors
+    # 为空才算真恢复、读不到≠已恢复）时升级条归 owned，下方
+    # 循环以 CAS 自动关。emit 失败同其他探针 emit 抛 Reject
+    # 使 tick exit1 明标，不静默吞。
+    invalid_n = sum(
+        1 for rec in listing["alarms"]
+        if rec["status"] != "resolved" and rec["probe"] in owned_all
+        and rec["probe"] not in (INVALID_SNAPSHOT_PROBE,
+                                 INVALID_SNAPSHOT_META_PROBE)
+        and active.get(rec["probe"]) != rec["fingerprint"]
+        and not _cas_snapshot_ok(rec))
+    # 指南落地40：升级条自身 CAS 快照畸形（count 0/负/字符串/布尔、
+    # reopen_count 负/字符串/布尔、id 空等；last_seen 畸形已被
+    # learning_alarms 隔离不在此列）时，旧口径 invalid 消失后只在
+    # auto_resolve_skipped 记 invalid 永不浮现、invalid 持续时 emit
+    # duplicate 可能 count 字符串 +=1 崩 tick 或 reopen 畸形被 active
+    # 隐藏。预扫 malformed_escalation_n：>0 时不 emit 原升级条，改
+    # emit 二级 meta critical/immediate（稳定指纹去重、首发/reopen
+    # 进 new_critical、duplicate 不重复投递），active 登记 meta 防
+    # 本轮误关，升级条自身归 owned 由下方循环照常记 skipped
+    # invalid 一次（不双计、不无条件关）；meta 自身也畸形时不 emit
+    # meta（防 duplicate 同形崩/隐藏，有界不三级），两条均归 owned
+    # 由循环各记 skipped invalid 明标。malformed==0 时 meta 条归
+    # owned 随循环 CAS 关闭（invalid 持续也关：meta 条件已消失；
+    # meta 自身畸形则 skipped invalid 明标）；invalid 与 malformed
+    # 均消失且无 source_errors 时升级条与 meta 一并 CAS 关闭，
+    # source_errors 非空且两者均 0 时两条都不关（读不到≠恢复）。
+    # auto_handled/needs 只写计数与处置，不回显畸形字段原文。
+    malformed_escalation_n = sum(
+        1 for rec in listing["alarms"]
+        if rec["status"] != "resolved"
+        and rec["probe"] == INVALID_SNAPSHOT_PROBE
+        and not _cas_snapshot_ok(rec))
+    malformed_meta_n = sum(
+        1 for rec in listing["alarms"]
+        if rec["status"] != "resolved"
+        and rec["probe"] == INVALID_SNAPSHOT_META_PROBE
+        and not _cas_snapshot_ok(rec))
+
+    def emit_escalation(probe, reading, needs, auto_handled):
+        result = emit_one(args, at, alarm(
+            probe, reading, "invalid=0", "other", needs,
+            severity="critical", immediate=True,
+            auto_handled=auto_handled))
+        quarantined.extend(result.get("quarantined") or [])
+        rec = result["alarm"]
+        active[rec["probe"]] = rec["fingerprint"]
+        emitted.append({
+            "probe": rec["probe"], "id": rec["id"],
+            "reading": rec["reading"], "severity": rec["severity"],
+            "duplicate": result["duplicate"],
+            "reopened": bool(result.get("reopened")),
+            "count": rec["count"]})
+
+    if malformed_escalation_n:
+        owned_all |= {INVALID_SNAPSHOT_PROBE,
+                      INVALID_SNAPSHOT_META_PROBE}
+        if not malformed_meta_n:
+            emit_escalation(
+                INVALID_SNAPSHOT_META_PROBE, "invalid-snapshot-meta",
+                "刑部/尚书核 invalid 升级条自身快照字段为何畸形"
+                "（升级条 count、reopen_count、id 畸形致其 fail-closed "
+                "关不掉且原升级路径可能崩/被隐藏，靠此 meta 条浮现）",
+                f"本轮 {malformed_escalation_n} 条升级条自身快照畸形，"
+                "未 emit 原升级条（防 duplicate 崩/隐藏），改发 meta "
+                "升级；升级条 skipped invalid 明标未关闭")
+    elif invalid_n:
+        emit_escalation(
+            INVALID_SNAPSHOT_PROBE, "invalid-snapshot",
+            "刑部/尚书核告警 store 快照字段为何畸形（count、"
+            "last_seen、reopen_count 缺失或畸形致旧告警 fail-closed "
+            "关不掉，系统性畸形靠此升级条浮现）",
+            f"本轮 {invalid_n} 条候选快照 invalid 跳过"
+            "未关闭（明细见 auto_resolve_skipped 与 "
+            "tick log 计数）")
+        owned_all |= {INVALID_SNAPSHOT_PROBE,
+                      INVALID_SNAPSHOT_META_PROBE}
+    elif not source_errors:
+        owned_all |= {INVALID_SNAPSHOT_PROBE,
+                      INVALID_SNAPSHOT_META_PROBE}
     for rec in listing["alarms"]:
         if rec["status"] == "resolved" or rec["probe"] not in owned_all:
             continue
@@ -632,12 +771,53 @@ def run_probe_tick(args, at):
         reason = ("探针读数已更新，旧读数条自动关闭（新条另记）"
                   if rec["probe"] in active
                   else "探针本轮读数已恢复到阈值内，自动关闭")
+        count, reopen = rec.get("count"), rec.get("reopen_count", 0)
+        last_seen = rec.get("last_seen")
+        if not _cas_snapshot_ok(rec):
+            resolve_skipped.append({
+                "probe": rec["probe"], "id": rec.get("id"),
+                "skipped": "invalid",
+                "reason": "list 快照 count、last_seen、reopen_count "
+                          "缺失或畸形，fail-closed 未关闭"})
+            continue
         _res = la.cmd_resolve(SimpleNamespace(
             store=args.store, now=la.iso(at), id=rec["id"],
-            by="alarm-schedule", resolution=reason))
+            by="alarm-schedule", resolution=reason,
+            expect_count=count, expect_last_seen=last_seen,
+            expect_reopen_count=reopen))
         quarantined += _res.get("quarantined") or []
-        resolved.append({"probe": rec["probe"], "id": rec["id"],
-                         "reason": reason})
+        if _res.get("changed") is True and _res.get("already_resolved"):
+            # 双真（指南39）：CAS 比对不符且当前已 resolved——
+            # 已被他人关闭、非本轮关，本轮未重复关；照实明标，
+            # 不误称未关闭、不说下轮重试（下轮快照已是 resolved
+            # 不再是候选）。不计 auto_resolved 冒充本轮关。
+            resolve_skipped.append({
+                "probe": rec["probe"], "id": rec["id"],
+                "skipped": "changed_already_resolved",
+                "cas_mismatch": True, "already_resolved": True,
+                "reason": "CAS 比对不符（快照后记录被改动）且当前"
+                          "已关闭，非本轮自动关闭，本轮未重复关"})
+        elif _res.get("changed") is True:
+            # changed=CAS 比对不符（快照后被改动，如 duplicate/
+            # reopen），不是本轮关闭了什么；仍 open，下轮重试。
+            resolve_skipped.append({
+                "probe": rec["probe"], "id": rec["id"],
+                "skipped": "changed",
+                "cas_mismatch": True, "already_resolved": False,
+                "reason": "CAS 比对不符（快照后记录被改动，如同"
+                          "指纹新失败 duplicate/reopen），未关闭，"
+                          "下轮新快照重试"})
+        elif _res.get("already_resolved"):
+            # 快照后已被他人/并发 tick 关掉：不是本轮关的，不计
+            # auto_resolved 冒充，明标跳过保计数守恒。
+            resolve_skipped.append({
+                "probe": rec["probe"], "id": rec["id"],
+                "skipped": "already_resolved",
+                "cas_mismatch": False, "already_resolved": True,
+                "reason": "快照后已被他人关闭，非本轮自动关闭"})
+        else:
+            resolved.append({"probe": rec["probe"], "id": rec["id"],
+                             "reason": reason})
     # DeepSeek编码4：freshness/dedup advisory 附加字段（不改判定）。
     try:
         _current = la.cmd_list(SimpleNamespace(
@@ -650,11 +830,13 @@ def run_probe_tick(args, at):
                   "total_count_before": None, "total_count_after": None,
                   "basis": "deepseek dedup_alarms advisory",
                   "warning": (f"当前告警列表重读失败"
-                              f"（{type(e).__name__}: {e}），dedup 核对"
+                              f"（{type(e).__name__}），dedup 核对"
                               "未做成；既有判定照常")}
     else:
         _dedup = _deepseek_dedup_field(_current)
     return {"emitted": emitted, "auto_resolved": resolved,
+            **({"auto_resolve_skipped": resolve_skipped}
+               if resolve_skipped else {}),
             **({"quarantined_count": len(quarantined),
                 "quarantined": quarantined} if quarantined else {}),
             "source_errors": source_errors, "notes": notes,
@@ -934,6 +1116,9 @@ def cmd_tick(args):
                           "cmd": args.cmd, "ok": True,
                           "emitted": len(probe["emitted"]) if probe else 0,
                           "auto_resolved": len(probe["auto_resolved"])
+                          if probe else 0,
+                          "auto_resolve_skipped": len(
+                              probe.get("auto_resolve_skipped") or [])
                           if probe else 0,
                           "source_errors": len(probe["source_errors"])
                           if probe else 0,

@@ -2,19 +2,37 @@
 
 The payload is data, never shell/PTY input. A host menu may poll read_request()
 and answer the exact sequence with write_reply().
+
+判定单源 Rust（加速Rust32 工部施工待刑部独立审，本地未推
+云端）：validate_text 上下文文本校验判定唯一来源
+console-core context-text-check --stdin kind context_text
+（backend/core-rust/src/context_text.rs）。本模块只提取
+布尔/钳制数值事实并保 oracle 短路顺序（isStr→nonEmpty→
+utf8Ok→byteSize→hasControl，短路未取事实标 null 且 Rust
+校验一致性；byteSize 钳制 min(字节长,16385)，合法域内即
+真实字节长、域外映射 16385 仍超限故钳制等价，超大文本
+原文不入 stdin）：文本原文/路径、密钥不入 stdin，env 仅
+PATH；session 校验、私有目录/文件读写与 packet 校验留
+Python 明标未迁。原判定留 validate_text_python 作
+oracle/回滚（CONTEXT_TEXT_RUST_CHECK=0 纯 Python 降级非
+等价明标，只许限时应急）；二进制缺失/超时/畸形/假
+verdict 全事实 expected 严格比对拒绝时 fail-closed：
+raise ValueError('context text required')，绝不放行，记
+LAST_CONTEXT_TEXT_RUST_ERROR，不造绿。
 """
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 
 MAX_TEXT_BYTES = 16 * 1024
 SESSION_RE = re.compile(r"[0-9a-f]{32}\Z")
 
 
-def validate_text(value):
+def validate_text_python(value):
     if not isinstance(value, str) or not value:
         raise ValueError("context text required")
     try:
@@ -27,6 +45,145 @@ def validate_text(value):
            for char in value):
         raise ValueError("control characters are not allowed")
     return len(raw)
+
+
+# ---- Rust 单判定薄壳（validate_text）----
+LAST_CONTEXT_TEXT_RUST_ERROR = None
+_CONTEXT_TEXT_RUST_TIMEOUT_SEC = 5
+_CONTEXT_TEXT_MESSAGES = {
+    "required": "context text required",
+    "invalid_utf8": "invalid UTF-8 context",
+    "too_large": "context text too large",
+    "control": "control characters are not allowed",
+}
+
+
+class _ContextTextRustUnavailable(Exception):
+    pass
+
+
+def _context_text_rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("CONTEXT_TEXT_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (Path(__file__).resolve().parent.parent / "core-rust"
+            / "target" / "release" / "console-core")
+
+
+def _context_text_canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _context_text_expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    if not (case["isStr"] and case["nonEmpty"] is True):
+        code, size = "required", None
+    elif case["utf8Ok"] is not True:
+        code, size = "invalid_utf8", None
+    elif case["byteSize"] is None or case["byteSize"] > MAX_TEXT_BYTES:
+        code, size = "too_large", None
+    elif case["hasControl"] is True:
+        code, size = "control", None
+    else:
+        code, size = "ok", case["byteSize"]
+    return _context_text_canon({"code": code, "size": size})
+
+
+def _context_text_judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛不可用异常。"""
+    global LAST_CONTEXT_TEXT_RUST_ERROR
+    try:
+        expected = _context_text_expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _ContextTextRustUnavailable(
+            "binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _ContextTextRustUnavailable(
+            f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "context-text-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_CONTEXT_TEXT_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _ContextTextRustUnavailable(
+            f"timeout_{_CONTEXT_TEXT_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _ContextTextRustUnavailable(
+            f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _ContextTextRustUnavailable(
+            "malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _ContextTextRustUnavailable(
+            f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _ContextTextRustUnavailable(
+            "malformed_result: verdict contradicts facts")
+    LAST_CONTEXT_TEXT_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def validate_text(value):
+    """上下文文本校验判定唯一来源 Rust context-text-check
+    kind context_text；Rust 不可用 fail-closed：raise
+    ValueError('context text required')，绝不放行，记
+    LAST_CONTEXT_TEXT_RUST_ERROR。事实提取保 oracle 短路
+    顺序（isStr→nonEmpty→utf8Ok→钳制 byteSize→
+    hasControl）；文本原文不入 stdin。"""
+    if _context_text_rust_disabled():
+        return validate_text_python(value)
+    global LAST_CONTEXT_TEXT_RUST_ERROR
+    is_str = isinstance(value, str)
+    non_empty = bool(value) if is_str else None
+    utf8_ok = None
+    byte_size = None
+    has_control = None
+    if is_str and non_empty:
+        try:
+            raw = value.encode("utf-8", "strict")
+        except UnicodeError:
+            utf8_ok = False
+        else:
+            utf8_ok = True
+            byte_size = min(len(raw), MAX_TEXT_BYTES + 1)
+            if byte_size <= MAX_TEXT_BYTES:
+                has_control = any(
+                    (ord(char) < 32 and char not in "\n\t")
+                    or ord(char) == 127 for char in value)
+    case = {"kind": "context_text", "isStr": is_str,
+            "nonEmpty": non_empty, "utf8Ok": utf8_ok,
+            "byteSize": byte_size, "hasControl": has_control}
+    try:
+        verdict = _context_text_judge(case)
+    except _ContextTextRustUnavailable as exc:
+        LAST_CONTEXT_TEXT_RUST_ERROR = str(exc)
+        raise ValueError("context text required") from None
+    if verdict["code"] != "ok":
+        raise ValueError(_CONTEXT_TEXT_MESSAGES[verdict["code"]])
+    return verdict["size"]
 
 
 def _session_id(value):

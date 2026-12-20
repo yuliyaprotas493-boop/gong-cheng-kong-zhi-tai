@@ -3,6 +3,19 @@
 
 落盘(控制台数据同级, 本目录):
   quota-live.json    <- ../hud/quota.py 产出 quota.json 原子同步
+  quota-history.jsonl<- quota 同步+镜像成功后自动登记一行 (指南落地25,
+                        scripts/quota_history.py, 幂等 skipped, 登记失败
+                        fail-soft 明标在 quota 步 quotaHistory 不阻断刷新;
+                        指南落地26: 失败 status 白名单收紧, 早期 quota
+                        失败而终局 all quota 段独成功且落盘对账成立时
+                        在 quota-rust-all 步补登记; 指南落地29: 登记
+                        失败另经 learning_alarms emit 主动报警留痕
+                        (默认 store, alarm_schedule 汇总/巡检可读);
+                        指南落地31: 登记成功自动 resolve 本 probe 旧
+                        告警, resolve 失败 fail-soft 明标不阻断;
+                        指南落地32: resolve 带快照 CAS 条件锁内
+                        比对, 快照后新失败 changed=CAS比对不符
+                        未关不误关; 指南39 双真单计消歧)
   sessions-live.json <- ../collector/collector.py --out 数据目录
   orca-live.json     <- refresh_orca.py 只读直读 ORCA_DB
   cost-live.json     <- cost_refresh.py 跑 ../scripts/cost_by_person.py
@@ -52,6 +65,20 @@ DATA.mkdir(parents=True, exist_ok=True)
 COLLECTOR = Path(os.environ.get("COLLECTOR_PY", BACKEND / "collector/collector.py"))
 QUOTA_PY = Path(os.environ.get("QUOTA_PY", BACKEND / "hud/quota.py"))
 QUOTA_SRC = Path(os.environ.get("QUOTA_SRC", BACKEND / "hud/quota.json"))
+# 指南落地25: quota 同步成功后自动登记 quota-history (scripts/quota_history.py,
+# 指南落地23 写侧)。登记目录恒 backend/data (guide_metrics 读侧默认同目录;
+# DATA 指别处时 _mirror_quota_to_backend 已把同快照镜像到 backend/data,
+# 只登记这一份唯一 history, 不在 DATA 另起第二份读侧读不到的)。
+QUOTA_HISTORY_PY = Path(os.environ.get(
+    "QUOTA_HISTORY_PY", BACKEND.parent / "scripts/quota_history.py"))
+# 指南落地29: 登记失败主动报警走既有 learning_alarms emit (不新建
+# 第二套告警系统、不改 alarm_schedule): 默认 store 即
+# backend/data/learning/alarms.jsonl, alarm_schedule summary/deliver
+# 与巡检读同一份。QUOTA_HISTORY_ALARM_STORE 仅隔离/测试指向临时
+# store; 生产不设走 learning_alarms 自身默认, 防读侧读不到。
+LEARNING_ALARMS_PY = Path(os.environ.get(
+    "LEARNING_ALARMS_PY", BACKEND.parent / "scripts/learning_alarms.py"))
+QUOTA_HISTORY_ALARM_STORE = os.environ.get("QUOTA_HISTORY_ALARM_STORE")
 REFRESH_ORCA = HERE / "refresh_orca.py"
 REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
@@ -640,10 +667,542 @@ def _mirror_quota_to_backend():
     except Exception as e:
         return False, str(e)[:300]
 
-def _quota_chain(before_fetched):
-    """有真实依赖的一条链, 内部串行: quota -> bot_quota -> collector -> context -> rollover。
-    collector 嵌 quota/bot-quota 摘要, context 读本轮 sessions, rollover 读 context+台账。"""
-    steps = []
+# 指南落地26: 登记失败 status 白名单。真 quota_history.py 失败只出
+# rejected (exit2 拒绝) / error (exit1 IO 错); failed 是本函数自造的
+# 归一失败态。假脚本/版本错位自报 appended/skipped 却 rc!=0、未知
+# status、非字符串 status 一律归 failed, 不透传假成功态。
+_QUOTA_HISTORY_FAIL_RC = {"rejected": 2, "error": 1, "failed": None}
+# 指南落地26返工 (刑部封驳): 键两侧可选引号 (JSON/字典 repr 形
+# {"token": "…"}、{'token': '…'}、"api_key" = …、'api_key' = …、
+# 键带空格/引号混排 " token " : …、转义引号 {\"token\": \"…\"}
+# 全族打码); cookie 值吃分号链 (cookie: a=…; b=… 第二对不漏);
+# Bearer 短值 (<16 字符 SECRET_RES 不覆盖) 单独打码。
+# 返工2 (刑部复审窄封同族三形): ①敏感键干后允许后缀段
+# (secret_key/token_value/password_hash/api_key_value/
+# auth_token_value 等后缀复合键, [_-] 分隔段任意、紧贴后缀只认
+# key/value/hash 等词表+复数 s/数字, 不吃中文诊断词如
+# token 计数不一致 的后半 fetched_at 仍保留); ②cookie 复数键
+# cookies (KV 表/cookie 专用式/词表同步, set-cookie(s) 同理);
+# ③cookie 链段允许空格等号 (b = … / b= … / b =…), 链分隔
+# 分号/逗号, 空格分隔的后续 k=v 对也吃。顺手同族: 反引号/弯
+# 引号键与值、=>/->/:= 分隔、credential/session/pwd/auth/key
+# 等敏感干 (author/secretary/keyboard 等词尾不合后缀表不误伤)。
+_SENSITIVE_SUFFIX = (
+    r"(?:[_-][A-Za-z0-9]+|key|value|hash|id|text|header|data|"
+    r"url|uri|name|code|info|es|s|[0-9]+)*")
+_SENSITIVE_KEY = (
+    r"(endpoint|raw[\s_-]?keys?|detail|needs|authorization|cookies?|"
+    r"access[\s_-]?token|api[\s_-]?key|access[\s_-]?key|"
+    r"private[\s_-]?key|session|pwd|"
+    r"\w*token|\w*secret|\w*password|\w*passwd|\w*credential|"
+    r"\w*auth|\w*key)" + _SENSITIVE_SUFFIX)
+_SENSITIVE_QUOTE = r"[\"'`“”‘’]"
+_SENSITIVE_VALUE = (
+    r"(\\?\"[^\"]*\\?\"|\\?'[^']*\\?'|`[^`]*`|“[^”]*”|‘[^’]*’|\S+)")
+_SENSITIVE_KV_RE = re.compile(
+    r"(?i)(?:\\?" + _SENSITIVE_QUOTE + r"\s*){0,2}\b" + _SENSITIVE_KEY +
+    r"\b(?:\s*\\?" + _SENSITIVE_QUOTE + r"){0,2}"
+    r"(\s*(?:=>|->|:=|[:=])\s*|\s+)" + _SENSITIVE_VALUE)
+# cookie 链段: k=v 对等号两侧可有空格 (b = …/b= …/b =…), 裸段
+# (无等号) 也吃 (夹带值安全优先, 与返工分号链取舍同口径)。
+_COOKIE_SEGMENT = r"(?:[^;,\s=]+(?:\s*=\s*[^;,\s]+)?)"
+_SENSITIVE_COOKIE_RE = re.compile(
+    r"(?i)(?:\\?" + _SENSITIVE_QUOTE + r"\s*){0,2}"
+    r"\b(?:set[_-])?cookies?" + _SENSITIVE_SUFFIX +
+    r"\b(?:\s*\\?" + _SENSITIVE_QUOTE + r"){0,2}"
+    r"(\s*(?:=>|->|:=|[:=])\s*|\s+)"
+    r"(?:\\?\"[^\"]*\\?\"|\\?'[^']*\\?'|`[^`]*`|“[^”]*”|‘[^’]*’|"
+    + _COOKIE_SEGMENT + r")"
+    r"(?:\s*[;,]\s*(?:\\?\"[^\"]*\\?\"|\\?'[^']*\\?'|`[^`]*`|"
+    r"“[^”]*”|‘[^’]*’|" + _COOKIE_SEGMENT + r")"
+    r"|\s+[^;,\s=]+\s*=\s*[^;,\s]+)*[;,]?")
+_BEARER_RE = re.compile(r"(?i)\bBearer\b\s*[:=]?\s*\S+")
+_SENSITIVE_WORD_RE = re.compile(
+    r"(?i)\b(endpoint|raw[_-]?keys?|detail|needs|authorization|"
+    r"cookies?)(?:[_-][A-Za-z0-9]+)*\b")
+_URL_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://\S+")
+_ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~+-]+){2,}/?")
+_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s\"']*")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+def _sanitize_history_reason(value):
+    """登记 reason 脱敏 (指南落地26): 只收字符串 (非字符串丢弃,
+    防 dict/list 整包带 endpoint/raw_keys 泄漏); 剥控制符/换行;
+    密钥形状/敏感键值/URL/本机绝对路径打码, 保留可诊断的其余文本
+    (如 fetched_at 不可解析、quota-live 读不到)。返回 '' 表无可用。"""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    s = _CONTROL_RE.sub(" ", value)
+    for rx in SECRET_RES:
+        s = rx.sub("[redacted]", s)
+    s = _BEARER_RE.sub("[redacted]", s)
+    s = _SENSITIVE_COOKIE_RE.sub("[redacted]", s)
+    s = _SENSITIVE_KV_RE.sub("[redacted]", s)
+    s = _SENSITIVE_WORD_RE.sub("[redacted]", s)
+    s = _URL_RE.sub("[redacted]", s)
+    s = _WIN_PATH_RE.sub("[path]", s)
+    s = _ABS_PATH_RE.sub("[path]", s)
+    return s.strip()[:300]
+
+def register_quota_history(data_dir=None, script=None, timeout=15):
+    """指南落地25: quota-live 同步成功后登记一行 quota-history。
+
+    子进程跑 scripts/quota_history.py --data-dir <backend/data>
+    (白名单/幂等 skipped 全靠它自身, 本函数不改口径、不回填)。
+    fail-soft: 任何失败 (脚本不在/拒绝 exit2/IO 错/超时/输出不可解析)
+    都只返回 {ok: False, status, reason, rc} 明标, 绝不抛错、
+    不改 quota 步 ok、不阻断刷新主链, 也不假绿报 appended。
+    成功返回 {ok: True, status: appended|skipped, fetched_at, 计数}。
+    指南落地26: 成功须 rc0 且 status appended/skipped; 失败 status
+    只许白名单真失败态且与 rc 配对 (rejected=2/error=1), 其余
+    (appended/skipped 却 rc!=0、未知、非字符串、rc 不配对) 一律
+    归 failed 且不回显原 status; reason 过脱敏才透传。"""
+    script = Path(script) if script is not None else QUOTA_HISTORY_PY
+    data_dir = Path(data_dir) if data_dir is not None else BACKEND / "data"
+    try:
+        if not script.exists():
+            return {"ok": False, "status": "failed", "rc": None,
+                    "reason": "quota_history.py 不在"}
+        r = run_step("quota-history",
+                     [sys.executable, str(script),
+                      "--data-dir", str(data_dir)], timeout=timeout)
+        try:
+            doc = json.loads(r.get("out_full") or "")
+        except Exception:
+            doc = {}
+        if not isinstance(doc, dict):
+            doc = {}
+        status = doc.get("status")
+        rc = r.get("rc")
+        if rc == 0 and status in ("appended", "skipped"):
+            out = {"ok": True, "status": status, "rc": rc}
+            fetched = doc.get("fetched_at")
+            if isinstance(fetched, str):
+                try:
+                    datetime.fromisoformat(fetched.replace("Z", "+00:00"))
+                    out["fetched_at"] = fetched
+                except Exception:
+                    pass  # 非 ISO 时间戳不透传 (防夹带敏感串)
+            for k in ("providers_kept", "dropped_providers",
+                      "dropped_lanes"):
+                v = doc.get(k)
+                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                    out[k] = v
+            reason = _sanitize_history_reason(doc.get("reason"))
+            if reason:
+                out["reason"] = reason
+            return out
+        if (isinstance(status, str) and status in _QUOTA_HISTORY_FAIL_RC
+                and status != "failed"
+                and _QUOTA_HISTORY_FAIL_RC[status] == rc):
+            fail_status = status
+            note = ""
+        else:
+            fail_status = "failed"
+            note = (f"quota_history rc={rc} 自报状态不在失败白名单"
+                    f"或与退出码不配对, 已归 failed")
+        reason = (_sanitize_history_reason(doc.get("reason"))
+                  or _sanitize_history_reason(r.get("err"))
+                  or note
+                  or f"quota_history rc={rc} 输出不可解析")
+        if note and note not in reason:
+            reason = f"{note}; {reason}"[:300]
+        return {"ok": False, "status": fail_status,
+                "rc": rc, "reason": reason}
+    except Exception as e:  # fail-soft 兜底: 登记失败不拖垮刷新
+        return {"ok": False, "status": "failed", "rc": None,
+                "reason": f"登记异常: {type(e).__name__}"[:300]}
+
+def _alarm_quota_history_failure(result, fetched_at=None, script=None,
+                                 store=None, timeout=15):
+    """指南落地29: quota-history 登记失败主动报警留痕 (fail-soft)。
+
+    子进程跑 scripts/learning_alarms.py emit, 落既有告警 store
+    (默认 backend/data/learning/alarms.jsonl; alarm_schedule 的
+    summary/deliver 与巡检读同一份, 不新建第二套、不改其代码)。
+    去重口径: probe=quota-history-register, reading=
+    "status=<白名单status> fetched_at=<ISO|unknown>", learning_alarms
+    指纹=probe+reading, 故同 fetched_at+status 只更新 count/last_seen
+    不重复建条刷屏; 不同快照 fetched_at 不同各建一条 (每份未登记
+    快照是独立事实); fetched_at 缺失/非 ISO 归 unknown 桶同 status
+    合并一条防刷屏, 不回显原值。reason 过既有脱敏才进 needs,
+    status 只认白名单其余归 failed, 不回显密钥/路径原文 (emit 输出
+    含 store 路径只解析 ok/duplicate 不透传)。
+    成功 (ok=True) 不写报警直接返回 None; 报警本身失败 (脚本不在/
+    emit 非0/输出不可解析/异常) 只把 alarm={ok:False,reason} 明标
+    回 result 并打 stderr, 绝不抛错、不翻步 ok、不阻断刷新。"""
+    if not isinstance(result, dict) or result.get("ok"):
+        return None
+    status = result.get("status")
+    if status not in ("failed", "rejected", "error"):
+        status = "failed"
+    fetched = "unknown"
+    if isinstance(fetched_at, str) and fetched_at:
+        try:
+            datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+            fetched = fetched_at
+        except Exception:
+            pass  # 非 ISO 不透传 (防夹带敏感串), 归 unknown 桶
+    reason = _sanitize_history_reason(result.get("reason")) \
+        or "quota-history 登记失败 (无可用 reason)"
+    script = Path(script) if script is not None else LEARNING_ALARMS_PY
+    store = store if store is not None else QUOTA_HISTORY_ALARM_STORE
+    try:
+        if not script.exists():
+            raise FileNotFoundError("learning_alarms.py 不在")
+        cmd = [sys.executable, str(script), "emit",
+               "--probe", "quota-history-register",
+               "--reading", f"status={status} fetched_at={fetched}",
+               "--threshold", "appended|skipped",
+               "--category", "额度", "--severity", "warning",
+               "--auto-handled",
+               "refresh fail-soft 明标 quotaHistory+stderr, 未阻断刷新",
+               "--needs",
+               f"户部核 quota-history 登记失败 status={status} "
+               f"fetched_at={fetched}: {reason}"[:300]]
+        if store:
+            cmd += ["--store", str(store)]
+        r = run_step("quota-history-alarm", cmd, timeout=timeout)
+        try:
+            doc = json.loads(r.get("out_full") or "")
+        except Exception:
+            doc = {}
+        if r.get("rc") == 0 and isinstance(doc, dict) and doc.get("ok"):
+            result["alarm"] = {"ok": True,
+                               "probe": "quota-history-register",
+                               "duplicate": bool(doc.get("duplicate"))}
+        else:
+            note = (_sanitize_history_reason(r.get("err"))
+                    or f"learning_alarms emit rc={r.get('rc')} "
+                       f"输出不可解析")
+            result["alarm"] = {"ok": False, "reason": note}
+            print(f"quota-history 登记失败报警写失败 (fail-soft "
+                  f"不阻断刷新): {note}", file=sys.stderr)
+    except Exception as e:  # 报警写失败本身 fail-soft 明标不崩
+        note = ("learning_alarms.py 不在"
+                if isinstance(e, FileNotFoundError)
+                else f"报警异常: {type(e).__name__}")
+        result["alarm"] = {"ok": False, "reason": note}
+        print(f"quota-history 登记失败报警写失败 (fail-soft "
+              f"不阻断刷新): {note}", file=sys.stderr)
+    return result["alarm"]
+
+
+def _resolve_quota_history_alarms(result, script=None, store=None,
+                                  timeout=15):
+    """指南落地31: 登记成功后自动 resolve 本 probe 旧告警 (fail-soft)。
+
+    复用既有机制不新建第二套账: 子进程跑 scripts/learning_alarms.py
+    list 取快照, 只挑 probe=quota-history-register 且未处置
+    (open/acked) 的 id 逐条 resolve --by/--resolution, 与
+    alarm_schedule 只关 owned probe 旧条同口径。快照 id 之外
+    (list 后新发的人工/其他 probe 告警) 绝不关; list 输出含他人
+    告警详情只解析 id/probe/status 与 CAS 快照字段不透传。仅登记
+    成功 (ok 且 status=appended/skipped) 才动; store 文件不存在即
+    从未报警、无旧条可关, 直接返回 None 不调用 list (不建
+    lock/目录垃圾); 无匹配旧条同样返回 None 不写任何条目、不加
+    字段。真关了才明标 alarmResolve={ok,probe,resolved};
+    list/resolve 失败 (脚本不在/非0/输出不可解析/异常) fail-soft
+    明标 alarmResolve={ok:False,resolved,reason}+stderr, 已关的
+    照实计, 绝不抛错、不翻 quota 步 ok、不阻断刷新 (下轮成功再
+    重试)。
+    指南落地32 原子条件关闭: 快照带 count/last_seen/reopen_count
+    传 resolve --expect-*, learning_alarms 在 store 锁内比对,
+    list 后同指纹新失败 (duplicate/reopen) changed=true 不关、
+    不计 resolved, 明标 skippedChanged; changed 语义是 CAS
+    比对不符=快照后记录被改动、本轮未关闭 (指南39 澄清,
+    skippedCasMismatch 为同值别名字段, 旧 skippedChanged
+    保留兼容), 是新失败真实发生的预期保护结果非故障,
+    alarmResolve.ok 仍 True (resolved 照实计、计数>0 时才加
+    字段, 全 changed 时 resolved=0 不报已关), 下轮登记成功
+    以新快照重试。changed 与 already_resolved 双真 (比对不符
+    且现已他人关闭) 单计 skippedChangedAlreadyResolved
+    (别名 skippedCasMismatchAlreadyResolved), 不混入
+    skippedChanged 误示仍 open 待重试, 也不计 resolved 冒充
+    本轮关; 仅 already_resolved 单计 skippedAlreadyResolved
+    同理明标。快照字段
+    缺失/畸形 fail-closed 绝不无条件关, 按失败明标
+    ok=False+skippedInvalid+reason (与 changed 区分: 那是数据/
+    版本问题不是新失败)。
+    指南落地37: skippedInvalid>0 另 emit 一条同 probe
+    reading=invalid-snapshot 的 critical/immediate 升级告警
+    (指纹去重只更新 count 不刷屏, 结果明标 invalidEscalation,
+    emit 失败 fail-soft 不翻登记 ok); invalid 消失的下轮成功
+    resolve 一并 CAS 关该升级条, invalid 持续时绝不关它。
+    指南落地40: 升级条自身快照畸形 (count 0/负/字符串/布尔、
+    reopen_count 负/字符串/布尔、id 空等) 单独计
+    skippedInvalidEscalation, 不 emit 原升级条 (防 duplicate
+    崩/隐藏), 改 emit 同 probe reading=invalid-snapshot-meta
+    二级 meta critical/immediate (去重, 明标
+    invalidEscalationMeta, emit 失败 fail-soft 脱敏 reason 不翻
+    登记 ok), alarmResolve ok=False 不 return None 假绿;
+    skippedInvalid 并存时 invalidEscalation 明标未 emit 原因。
+    meta 健康条在升级条畸形消失后随 invalid 消失一并 CAS 关,
+    invalid 持续而畸形消失时也关 (条件已消失), 畸形持续时绝
+    不关 meta。meta 自身畸形单计 skippedInvalidEscalationMeta
+    明标 ok=False, 不计 skippedInvalid、不三级升级、不无条件
+    关。计数为 0 不加字段, 正常形状不变。"""
+    if (not isinstance(result, dict) or not result.get("ok")
+            or result.get("status") not in ("appended", "skipped")):
+        return None
+    script = Path(script) if script is not None else LEARNING_ALARMS_PY
+    store = store if store is not None else QUOTA_HISTORY_ALARM_STORE
+    # 有效 store 路径镜像 learning_alarms resolve_store: 给 .jsonl
+    # 文件用文件、给目录取其下 alarms.jsonl、不给走其默认
+    # backend/data/learning/alarms.jsonl。仅作存在性预检防无旧条
+    # 时 list 建 lock/目录; 真读写真相源仍是 learning_alarms。
+    if store:
+        store_path = Path(store).expanduser()
+        if store_path.suffix != ".jsonl":
+            store_path = store_path / "alarms.jsonl"
+    else:
+        store_path = BACKEND / "data/learning/alarms.jsonl"
+    if not store_path.exists():
+        return None
+    resolved = 0
+    skipped_changed = 0
+    skipped_changed_already = 0  # 指南39: 双真单计, 不混 changed
+    skipped_already = 0          # 指南39: 仅 already 明标
+    skipped_invalid = 0
+    # 指南落地40: 升级条/meta 自身畸形单独计数, 不混 skippedInvalid
+    skipped_invalid_escalation = 0
+    skipped_invalid_meta = 0
+    invalid_escalation = None  # 指南落地37: invalid 升级告警结果
+    invalid_escalation_meta = None  # 指南落地40: meta 升级结果
+
+    def _skip_fields():
+        # 指南39: changed=CAS 比对不符 (快照后被改动、未关),
+        # skippedCasMismatch 同值别名消歧, 旧字段保留兼容;
+        # 双真/仅 already 各自单计, 计数为 0 不加字段形状不变。
+        return {
+            **({"skippedChanged": skipped_changed,
+                "skippedCasMismatch": skipped_changed}
+               if skipped_changed else {}),
+            **({"skippedChangedAlreadyResolved":
+                skipped_changed_already,
+                "skippedCasMismatchAlreadyResolved":
+                skipped_changed_already}
+               if skipped_changed_already else {}),
+            **({"skippedAlreadyResolved": skipped_already}
+               if skipped_already else {})}
+    try:
+        if not script.exists():
+            raise FileNotFoundError("learning_alarms.py 不在")
+        # list/resolve 的 --store 是子命令参数, 须跟在子命令后
+        def _cmd(sub, *extra):
+            cmd = [sys.executable, str(script), sub, *extra]
+            if store:
+                cmd += ["--store", str(store)]
+            return cmd
+        r = run_step("quota-history-alarm-list", _cmd("list"),
+                     timeout=timeout)
+        try:
+            doc = json.loads(r.get("out_full") or "")
+        except Exception:
+            doc = {}
+        if (r.get("rc") != 0 or not isinstance(doc, dict)
+                or not doc.get("ok")
+                or not isinstance(doc.get("alarms"), list)):
+            note = (_sanitize_history_reason(r.get("err"))
+                    or f"learning_alarms list rc={r.get('rc')} "
+                       f"输出不可解析")
+            raise RuntimeError(note)
+        # 指南落地32: 快照须带 CAS 三字段且形状合法才准关;
+        # 本 probe 未处置条字段缺失/畸形 fail-closed 不无条件
+        # 关、计 skippedInvalid 明标 (不透传详情原文)。
+        entries = []
+        escalation_entries = []  # 指南落地37: 升级条自身单独收集
+        meta_entries = []  # 指南落地40: meta 条单独收集
+        for a in doc["alarms"]:
+            if not (isinstance(a, dict)
+                    and a.get("probe") == "quota-history-register"
+                    and a.get("status") in ("open", "acked")):
+                continue
+            count, reopen = a.get("count"), a.get("reopen_count")
+            last_seen = a.get("last_seen")
+            try:
+                datetime.fromisoformat(
+                    str(last_seen).strip().replace("Z", "+00:00"))
+                last_ok = isinstance(last_seen, str) \
+                    and bool(last_seen.strip())
+            except ValueError:
+                last_ok = False
+            if (isinstance(a.get("id"), str) and a["id"]
+                    and isinstance(count, int)
+                    and not isinstance(count, bool) and count >= 1
+                    and isinstance(reopen, int)
+                    and not isinstance(reopen, bool) and reopen >= 0
+                    and last_ok):
+                entry = (a["id"], count, last_seen.strip(), reopen)
+                if a.get("reading") == "invalid-snapshot":
+                    escalation_entries.append(entry)
+                elif a.get("reading") == "invalid-snapshot-meta":
+                    meta_entries.append(entry)
+                else:
+                    entries.append(entry)
+            elif a.get("reading") == "invalid-snapshot":
+                # 指南落地40: 升级条自身畸形单独计数 (旧口径不计
+                # invalid 又靠 emit duplicate 更新, count 字符串
+                # 会崩、reopen 畸形会被隐藏, invalid 消失后更永
+                # 不关无浮现假绿), 下方改发 meta 浮现
+                skipped_invalid_escalation += 1
+            elif a.get("reading") == "invalid-snapshot-meta":
+                # meta 自身畸形: 不计 skippedInvalid、不三级升级,
+                # 明标计数 ok=False, 不无条件关
+                skipped_invalid_meta += 1
+            else:
+                skipped_invalid += 1
+        if not skipped_invalid and not skipped_invalid_escalation:
+            # invalid 与升级条畸形均已消失: 升级条一并 CAS 关闭
+            entries += escalation_entries
+        if not skipped_invalid_escalation:
+            # 升级条畸形已消失: meta 健康条一并 CAS 关闭 (invalid
+            # 持续也关, meta 条件已消失); 畸形持续时绝不关 meta
+            entries += meta_entries
+        if (not entries and not skipped_invalid
+                and not skipped_invalid_escalation
+                and not skipped_invalid_meta):
+            return None  # 成功无旧条: 不写垃圾、不加字段
+        failures = []
+        for alarm_id, count, last_seen, reopen in entries:
+            rr = run_step(
+                "quota-history-alarm-resolve",
+                _cmd("resolve", "--id", alarm_id,
+                     "--by", "refresh-quota-history",
+                     "--resolution",
+                     f"quota-history 登记已恢复 "
+                     f"(status={result['status']}), 自动关闭旧告警",
+                     "--expect-count", str(count),
+                     "--expect-last-seen", last_seen,
+                     "--expect-reopen-count", str(reopen)),
+                timeout=timeout)
+            try:
+                rdoc = json.loads(rr.get("out_full") or "")
+            except Exception:
+                rdoc = {}
+            if (rr.get("rc") == 0 and isinstance(rdoc, dict)
+                    and rdoc.get("ok")
+                    and isinstance(rdoc.get("changed", False), bool)):
+                if rdoc.get("changed") and rdoc.get("already_resolved"):
+                    # 双真 (指南39): CAS 比对不符且现已他人关闭,
+                    # 非本轮关、无需下轮重试; 单计不混入
+                    # skippedChanged (那表示仍 open 待重试),
+                    # 也不计 resolved 冒充本轮关。
+                    skipped_changed_already += 1
+                elif rdoc.get("changed"):
+                    # changed=CAS 比对不符 (快照后被改动): 没关、
+                    # 不计 resolved, 明标计数, 下轮新快照重试
+                    skipped_changed += 1
+                elif rdoc.get("already_resolved"):
+                    # 仅已被他人关: 非本轮关, 明标不冒充 resolved
+                    skipped_already += 1
+                else:
+                    resolved += 1
+            else:
+                failures.append(
+                    _sanitize_history_reason(rr.get("err"))
+                    or f"learning_alarms resolve rc={rr.get('rc')} "
+                       f"输出不可解析")
+        def _emit_escalation(reading, auto_handled, needs):
+            # 指南落地37/40: 升级/meta 告警 emit (稳定指纹去重);
+            # 失败 fail-soft 明标脱敏 reason, 不翻登记 ok。
+            # auto_handled/needs 只写计数与处置, 不回显畸形原文。
+            er = run_step(
+                "quota-history-alarm-invalid-escalation",
+                _cmd("emit", "--probe", "quota-history-register",
+                     "--reading", reading,
+                     "--threshold", "invalid=0",
+                     "--category", "其他", "--severity", "critical",
+                     "--immediate", "--auto-handled", auto_handled,
+                     "--needs", needs),
+                timeout=timeout)
+            try:
+                edoc = json.loads(er.get("out_full") or "")
+            except Exception:
+                edoc = {}
+            if (er.get("rc") == 0 and isinstance(edoc, dict)
+                    and edoc.get("ok")):
+                return {"ok": True, "probe": "quota-history-register",
+                        "reading": reading,
+                        "duplicate": bool(edoc.get("duplicate"))}
+            return {"ok": False,
+                    "reason": (_sanitize_history_reason(er.get("err"))
+                               or f"learning_alarms emit "
+                                  f"rc={er.get('rc')} 输出不可解析")}
+
+        if skipped_invalid:
+            failures.append(
+                f"list 快照 {skipped_invalid} 条本 probe 告警 "
+                "count、last_seen、reopen_count 缺失或畸形, "
+                "fail-closed 未关闭")
+            if skipped_invalid_escalation:
+                # 升级条自身畸形: 不 emit 原条 (防 duplicate 崩/
+                # 隐藏), 明标未 emit 原因, 改由下方 meta 浮现
+                invalid_escalation = {
+                    "ok": False,
+                    "reason": "升级条自身快照畸形, 未 emit 原升级条 "
+                              "(防 duplicate 崩/隐藏), 改发 meta "
+                              "升级条浮现"}
+            else:
+                invalid_escalation = _emit_escalation(
+                    "invalid-snapshot",
+                    f"refresh 本轮 {skipped_invalid} 条快照 invalid "
+                    "fail-closed 未关闭, alarmResolve ok=False 明标",
+                    "刑部/户部核告警 store 快照字段为何畸形 "
+                    "(count、last_seen、reopen_count 缺失或畸形致"
+                    "旧告警关不掉)")
+        if skipped_invalid_escalation:
+            failures.append(
+                f"list 快照 {skipped_invalid_escalation} 条 invalid "
+                "升级条自身 count、last_seen、reopen_count 缺失或"
+                "畸形, fail-closed 未关闭, 改发 meta 升级浮现")
+            invalid_escalation_meta = _emit_escalation(
+                "invalid-snapshot-meta",
+                f"refresh 本轮 {skipped_invalid_escalation} 条升级条"
+                "自身快照畸形 fail-closed 未关闭, 未 emit 原升级条, "
+                "alarmResolve ok=False 明标",
+                "刑部/户部核 invalid 升级条自身快照字段为何畸形 "
+                "(升级条 count、reopen_count、id 畸形致其关不掉且"
+                "原升级路径可能崩/被隐藏)")
+        if skipped_invalid_meta:
+            failures.append(
+                f"list 快照 {skipped_invalid_meta} 条 invalid meta "
+                "升级条自身 count、last_seen、reopen_count 缺失或"
+                "畸形, fail-closed 未关闭 (不三级升级)")
+        if failures:
+            raise RuntimeError(failures[0])
+        result["alarmResolve"] = {
+            "ok": True, "probe": "quota-history-register",
+            "resolved": resolved, **_skip_fields()}
+    except Exception as e:  # resolve 失败本身 fail-soft 明标不崩
+        note = ("learning_alarms.py 不在"
+                if isinstance(e, FileNotFoundError)
+                else _sanitize_history_reason(str(e))
+                or f"旧告警关闭异常: {type(e).__name__}")
+        result["alarmResolve"] = {
+            "ok": False, "resolved": resolved, **_skip_fields(),
+            **({"skippedInvalid": skipped_invalid}
+               if skipped_invalid else {}),
+            **({"skippedInvalidEscalation":
+                skipped_invalid_escalation}
+               if skipped_invalid_escalation else {}),
+            **({"skippedInvalidEscalationMeta": skipped_invalid_meta}
+               if skipped_invalid_meta else {}),
+            **({"invalidEscalation": invalid_escalation}
+               if invalid_escalation is not None else {}),
+            **({"invalidEscalationMeta": invalid_escalation_meta}
+               if invalid_escalation_meta is not None else {}),
+            "reason": note}
+        print(f"quota-history 旧告警自动关闭失败 (fail-soft "
+              f"不阻断刷新): {note}", file=sys.stderr)
+    return result["alarmResolve"]
+
+
+def _quota_step(before_fetched):
+    """quota 单步: 跑 quota.py -> 原子同步 quota-live.json -> 镜像/history。
+    成功才推进 generatedAt(=fetched_at); 失败写 stale 明标 doc
+    (generatedAt=None), 旧值不冒充新鲜。高标准验收9 从 _quota_chain
+    抽出供 quota-only 车道复用, 行为与原链内一致。"""
     # 1) quota: 跑 quota.py -> 原子同步到 quota-live.json（优先走 Rust core quota-sync）
     core_bin = BACKEND / "core-rust/target/release/console-core"
     r = run_step("quota", [sys.executable, str(QUOTA_PY)])
@@ -695,12 +1254,66 @@ def _quota_chain(before_fetched):
         if not mok:
             r["ok"] = False
             r["err"] = (r.get("err") or "") + f" quota 镜像 backend/data 失败: {merr}"
-    steps.append(r)
+        else:
+            # 指南落地25: 原子同步+镜像成功后自动登记 quota-history 一行。
+            # 结果嵌 quota 步 quotaHistory 字段 (不另起 step: 独立步 ok=False
+            # 会翻 refresh 总 exit 违 fail-soft, ok=True 又假绿); 登记失败
+            # 只明标 status/reason+stderr 日志, 不改 r["ok"] 不阻断主链。
+            # 终局 all quota 段是同源同 fetched_at 复验, 已在此登记不重复。
+            r["quotaHistory"] = register_quota_history()
+            if not r["quotaHistory"]["ok"]:
+                print(f"quota-history 登记失败 (fail-soft 不阻断刷新): "
+                      f"{r['quotaHistory'].get('reason')}", file=sys.stderr)
+                _alarm_quota_history_failure(r["quotaHistory"],
+                                             r.get("fetched_at"))
+            else:
+                # 指南落地31: 登记恢复自动关本 probe 旧告警
+                _resolve_quota_history_alarms(r["quotaHistory"])
     # Always invalidate the old live decision on refresh failure. Keep the
     # private source file unchanged; consumers must not act on stale readings.
     if not r["ok"]:
         atomic_write_json(QUOTA_LIVE, {"fetched_at": None, "generatedAt": None, "stale": True, "providers": [],
                                       "pending": {}, "refreshFailed": True})
+    return r
+
+
+def _quota_lane(before_fetched=None):
+    """quota-only 车道 (高标准验收9 降龄): 只刷 quota 一步, 不跑全量
+    refresh (dashboard/orca/cost 等车道)。live_producers_loop quota
+    线程年龄闸触发、watchdog quota 线自愈共用。成功后把同一份
+    quota-live 镜像到旧链 orca-trial/quota-live.json (旧 watchdog
+    quota 线盯该文件, 镜像只在真刷新成功时写, 其 mtime 年龄与
+    generatedAt 同步, 不掩盖停更; 旧 watchdog 300s 闸保留作本车道
+    死亡时的兜底自愈)。镜像失败明标 oldChainMirror=false 不翻 ok
+    (backend/data 才是真相源), 旧链将按其闸自愈。"""
+    if before_fetched is None and QUOTA_SRC.exists():
+        try:
+            before_fetched = json.loads(QUOTA_SRC.read_text()).get("fetched_at")
+        except Exception:
+            before_fetched = None
+    r = _quota_step(before_fetched)
+    if r["ok"]:
+        dst = (Path.home() / "workspace/goals/second-chance/work"
+               / "orca-trial/quota-live.json")
+        if dst.parent.is_dir() and dst.resolve() != QUOTA_LIVE.resolve():
+            try:
+                doc = json.loads(QUOTA_LIVE.read_text(encoding="utf-8"))
+                ok, err = quota_overwrite_guard(dst, doc)
+                if ok:
+                    atomic_copy(QUOTA_LIVE, dst)
+                r["oldChainMirror"] = bool(ok)
+                if not ok:
+                    r["oldChainMirrorErr"] = err
+            except Exception as e:
+                r["oldChainMirror"] = False
+                r["oldChainMirrorErr"] = f"{type(e).__name__}: {e}"[:200]
+    return r
+
+
+def _quota_chain(before_fetched):
+    """有真实依赖的一条链, 内部串行: quota -> bot_quota -> collector -> context -> rollover。
+    collector 嵌 quota/bot-quota 摘要, context 读本轮 sessions, rollover 读 context+台账。"""
+    steps = [_quota_step(before_fetched)]
     # Read only the synchronized live output, including explicit failure.
     steps.append(run_step("bot_quota", [sys.executable, str(BACKEND / "hud/bot_quota.py")],
                           env={**os.environ, "QUOTA_SRC": str(QUOTA_LIVE)}))
@@ -764,7 +1377,12 @@ def _rust_all_final(before_fetched, include_snapshot, early_quota_ok):
     snapshot 段摘要由 Rust 用本轮内存结果回填(不旧一轮)。include_snapshot
     为 False(snapshot_loop 持锁)时 --only quota,ledger,file-index。
     子文档与落盘逐份对账; 对不上回退分段调用, 不断链。quota 段失败而
-    早期 quota 已成功时尝试单独重跑 quota-sync 恢复 quota-live 并明标。"""
+    早期 quota 已成功时尝试单独重跑 quota-sync 恢复 quota-live 并明标。
+    指南落地26: 早期 quota 失败而终局 quota 段独成功且落盘对账成立
+    (子文档 syncIdentical、quota-live 落盘 fetched_at 一致非失效态、
+    镜像 backend/data 后回读一致) 时补登记 quota-history, 结果挂
+    quota-rust-all 步 quotaHistory fail-soft 明标, 不翻步 ok/不阻断;
+    早期已成功 (已登记) 时不重复登记, 幂等 skipped 亦防双写。"""
     tasks = os.environ.get("CHANNEL_TASKS_DB") or str(DATA / "channel-tasks.json")
     cmd = [str(CORE_BIN), "all", str(DATA),
            "--quota-src", str(QUOTA_SRC), "--quota-out", str(QUOTA_LIVE),
@@ -826,15 +1444,101 @@ def _rust_all_final(before_fetched, include_snapshot, early_quota_ok):
         qr = run_step("quota-sync-restore",
                       [str(CORE_BIN), "quota-sync", str(QUOTA_SRC), str(QUOTA_LIVE)],
                       timeout=15)
-        steps.append({"step": "quota-rust-all", "ok": bool(qr["ok"]),
-                      "rc": qr["rc"], "sec": qr["sec"],
-                      "engine": "console-core-rust",
-                      "err": "" if qr["ok"] else
-                      "终局 all quota 段复验失败且单独恢复 quota-sync 亦失败, "
-                      "quota-live 为失效态: " + (quota_doc.get("error") or qr.get("err", ""))[:200],
-                      "backendMirror": _mirror_quota_to_backend()[0],
-                      "note": "早期 quota 成功但终局 all quota 段失败"
-                              + ("; 已单独重跑 quota-sync 恢复 quota-live" if qr["ok"] else "")})
+        _mok = _mirror_quota_to_backend()[0]
+        _step = {"step": "quota-rust-all", "ok": bool(qr["ok"]),
+                 "rc": qr["rc"], "sec": qr["sec"],
+                 "engine": "console-core-rust",
+                 "err": "" if qr["ok"] else
+                 "终局 all quota 段复验失败且单独恢复 quota-sync 亦失败, "
+                 "quota-live 为失效态: " + (quota_doc.get("error") or qr.get("err", ""))[:200],
+                 "backendMirror": _mok,
+                 "note": "早期 quota 成功但终局 all quota 段失败"
+                         + ("; 已单独重跑 quota-sync 恢复 quota-live" if qr["ok"] else "")}
+        if qr["ok"] and _mok:
+            # 指南落地25: restore 同步成功后登记 (早期已登记则幂等 skipped,
+            # 早期登记 fail-soft 失败则在此补登); 失败只明标不翻步 ok。
+            _step["quotaHistory"] = register_quota_history()
+            if not _step["quotaHistory"]["ok"]:
+                print(f"quota-history 登记失败 (fail-soft 不阻断刷新): "
+                      f"{_step['quotaHistory'].get('reason')}", file=sys.stderr)
+                _alarm_quota_history_failure(
+                    _step["quotaHistory"], quota_doc.get("fetched_at"))
+            else:
+                _resolve_quota_history_alarms(_step["quotaHistory"])
+        steps.append(_step)
+    elif not early_quota_ok and quota_seg_ok:
+        # 指南落地26: 早期 quota 失败 (未登记) 而终局 all quota 段独
+        # 成功: 落盘对账成立才补登记当时真快照, 不回填。早期已成功
+        # 登记的轮次走不到这里 (early_quota_ok=True), 不重复登记;
+        # quota_history 自身幂等 skipped 再防双写。登记/对账失败只
+        # 明标 quotaHistory, 登记失败不翻步 ok、不阻断其余步。
+        fetched = quota_doc.get("fetched_at")
+        reconcile_err = ""
+        if quota_doc.get("syncIdentical") is not True:
+            reconcile_err = "终局 quota 子文档 syncIdentical 非 true"
+        elif quota_doc.get("secretHits"):
+            reconcile_err = "终局 quota 子文档 secretHits 非空"
+        elif not isinstance(fetched, str) or not fetched:
+            reconcile_err = "终局 quota 子文档缺 fetched_at"
+        else:
+            try:
+                live = json.loads(QUOTA_LIVE.read_text(encoding="utf-8"))
+            except Exception:
+                live = None
+            if not isinstance(live, dict):
+                reconcile_err = "quota-live 落盘不可读/非对象"
+            elif live.get("fetched_at") != fetched:
+                reconcile_err = "quota-live 落盘 fetched_at 与子文档不一致"
+            elif live.get("stale") or live.get("refreshFailed"):
+                reconcile_err = "quota-live 落盘为失效态"
+            elif not (isinstance(live.get("providers"), list)
+                      and live["providers"]):
+                reconcile_err = "quota-live 落盘 providers 为空/非列表"
+        mirror_ok = False
+        if not reconcile_err:
+            mirror_ok, mirror_err = _mirror_quota_to_backend()
+            if not mirror_ok:
+                reconcile_err = f"quota 镜像 backend/data 失败: {mirror_err}"
+            else:
+                # 登记读 backend/data/quota-live.json: 回读核对镜像
+                # 落盘确为本轮快照, 不登记陈旧/异轮文件。
+                try:
+                    mirrored = json.loads(
+                        (BACKEND / "data" / "quota-live.json")
+                        .read_text(encoding="utf-8"))
+                except Exception:
+                    mirrored = None
+                if not (isinstance(mirrored, dict)
+                        and mirrored.get("fetched_at") == fetched
+                        and not mirrored.get("stale")
+                        and not mirrored.get("refreshFailed")):
+                    reconcile_err = "backend/data quota-live 回读与本轮快照不一致"
+        _step = {"step": "quota-rust-all", "ok": not reconcile_err,
+                 "rc": r["rc"], "sec": r["sec"],
+                 "engine": "console-core-rust",
+                 "err": _sanitize_history_reason(reconcile_err),
+                 "backendMirror": mirror_ok,
+                 "fetched_at": fetched if isinstance(fetched, str) else None,
+                 "note": "早期 quota 失败但终局 all quota 段成功"
+                         + ("; 落盘对账成立已补登记 quota-history"
+                            if not reconcile_err else
+                            "; 落盘对账不成立未登记")}
+        if reconcile_err:
+            _step["quotaHistory"] = {
+                "ok": False, "status": "failed", "rc": None,
+                "reason": _sanitize_history_reason(reconcile_err)
+                          or "落盘对账不成立未登记"}
+            # 对账不成立未登记同属登记失败面, 同 helper 报警不漏报
+            _alarm_quota_history_failure(_step["quotaHistory"], fetched)
+        else:
+            _step["quotaHistory"] = register_quota_history()
+            if not _step["quotaHistory"]["ok"]:
+                print(f"quota-history 登记失败 (fail-soft 不阻断刷新): "
+                      f"{_step['quotaHistory'].get('reason')}", file=sys.stderr)
+                _alarm_quota_history_failure(_step["quotaHistory"], fetched)
+            else:
+                _resolve_quota_history_alarms(_step["quotaHistory"])
+        steps.append(_step)
     return steps
 
 def _score_ledger_lane():
@@ -1006,6 +1710,355 @@ def _dashboard_rust():
     except Exception:
         return None
 
+# ---- dashboard 分片轮扫增量扫描 (高标准验收8) ----
+# 背景: 全量 workspace-scan 逐文件 stat 是瓶颈(实测 tools 158k 文件纯遍历 3.9s、
+# stat 后 63-102s), 全量 >=120s 预算截断 scanComplete=false, 且闸900+周期120 使
+# generatedAt 年龄锯齿 max1121s。改法: workspace 切单元(大顶按已知文件数递归拆
+# 子目录, 单元目标 <=15000 文件), 单元按 hash 分 16 片; 每周期只真扫 1 片
+# (Rust workspace-scan --units-file), 其余片用缓存聚合合并写 dashboard-live。
+# generatedAt=合并时刻每周期推进; 数据滞后有界(轮扫周期)且明标:
+# doc.scanMode/oldestShardAgeSec/shardCount, step 同步透传, 不拿合并时间冒充全量真扫。
+# 覆盖校验: 片指纹=单元清单 hash, 单元增删/拆分使受影响片失效优先重扫;
+# 覆盖不全(bootstrap 未完)不写 doc 不给假 0; 真扫未完整(scanComplete=false)
+# 保留旧片缓存合并, doc partial=true/failedShards 点名且 scanComplete=false,
+# 失败片下周期优先补扫; 真扫输出无效(scan=None: 旧二进制名字对不上/run 失败/
+# 解析无效)不论缓存有无一律回退全量, 不用旧片刷新 generatedAt 假绿(刑部条件2)。
+# 单片数据年龄: 16 片×写间隔约50-55s, 正常峰值约13-15分钟(实测749.9s 仍增长),
+# oldestShardAgeSec 明标, 探针 >1200s warn。等价性: 静态树分片合并与全量一致。
+# REFRESH_DASHBOARD_INCREMENTAL=0 回退全量 Rust 路径。
+
+def _dash_env_int(name, default):
+    try:
+        v = int(os.environ.get(name, ""))
+        return v if v > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+def _dash_cache_path():
+    return DASHBOARD_LIVE.with_name("dashboard-scan-cache.json")
+
+def _dash_load_cache(ws_root):
+    try:
+        c = json.loads(_dash_cache_path().read_text(encoding="utf-8"))
+        if isinstance(c, dict) and c.get("schema") == "console-dashboard-scan-cache/v1" \
+                and c.get("root") == str(ws_root) and isinstance(c.get("shards"), dict):
+            c.setdefault("splitHints", {})
+            return c
+    except Exception:
+        pass
+    return {"schema": "console-dashboard-scan-cache/v1", "root": str(ws_root),
+            "shards": {}, "splitHints": {}, "pointer": 0}
+
+def _dash_seed_top_files():
+    """上一份 dashboard-live 的一级目录文件数, 仅作首次拆分估计, 不作数据。"""
+    try:
+        d = json.loads(DASHBOARD_LIVE.read_text(encoding="utf-8"))
+        return {w["name"]: w.get("files", 0) for w in d.get("workspaces", [])
+                if isinstance(w, dict) and isinstance(w.get("name"), str)}
+    except Exception:
+        return {}
+
+def _dash_discover_units(ws_root, cache):
+    """切单元: 已知文件数>阈值的目录递归拆子项; 符号链接/特殊文件跳过(同全量口径)。
+    返回 (units, skipped_top_symlinks, known_files_by_unit)。"""
+    split_files = _dash_env_int("REFRESH_DASHBOARD_SPLIT_FILES", 15000)
+    known = {}
+    for sh in cache.get("shards", {}).values():
+        for rec in sh.get("units", []):
+            if isinstance(rec, dict) and isinstance(rec.get("name"), str):
+                known[rec["name"]] = rec.get("files", 0)
+    for unit, files in (cache.get("splitHints") or {}).items():
+        known[unit] = max(known.get(unit, 0), files or 0)
+    # 父目录已知文件数=缓存子单元求和, 否则拆分后父目录变未知、单元集振荡
+    _anc_sum = {}
+    for unit, files in list(known.items()):
+        parts = unit.split("/")
+        for i in range(1, len(parts)):
+            anc = "/".join(parts[:i])
+            _anc_sum[anc] = _anc_sum.get(anc, 0) + (files or 0)
+    for anc, files in _anc_sum.items():
+        known[anc] = max(known.get(anc, 0), files)
+    seed = _dash_seed_top_files()
+    units = []
+    skipped = 0
+    def expand(rel, depth):
+        path = ws_root / rel
+        try:
+            st = os.lstat(path)
+        except OSError:
+            units.append(rel)  # 消失竞态: 交 Rust 明标 complete=false, 不静默丢
+            return
+        import stat as _stat
+        if _stat.S_ISLNK(st.st_mode) or not (_stat.S_ISDIR(st.st_mode) or _stat.S_ISREG(st.st_mode)):
+            return  # 子级符号链接/特殊文件: 全量口径同样不计
+        if _stat.S_ISDIR(st.st_mode) and depth < 8:
+            files = known.get(rel, seed.get(rel) if "/" not in rel else None)
+            if files is not None and files > split_files:
+                try:
+                    children = sorted(os.scandir(path), key=lambda e: e.name)
+                except OSError:
+                    units.append(rel)
+                    return
+                if children:
+                    for ch in children:
+                        if "\n" in ch.name:
+                            units.append(rel)  # 名字含换行无法走 units-file, 整单元回退
+                            return
+                        expand(f"{rel}/{ch.name}", depth + 1)
+                    return
+        units.append(rel)
+    for entry in sorted(os.scandir(ws_root), key=lambda e: e.name):
+        if entry.is_symlink():
+            skipped += 1
+            continue
+        if "\n" in entry.name:
+            return None, skipped, known  # 无法分片, 调用方回退全量
+        expand(entry.name, 0)
+    return units, skipped, known
+
+def _dash_shard_of(unit, n_shards):
+    return int(hashlib.sha1(unit.encode("utf-8")).hexdigest()[:8], 16) % n_shards
+
+def _dash_fingerprint(units):
+    return hashlib.sha1("\n".join(sorted(units)).encode("utf-8")).hexdigest()
+
+def _dash_scan_shard(ws_root, units, known, budget):
+    """真扫一片: 大/未知单元先行。返回 scan dict 或 None(输出无效)。"""
+    ordered = sorted(units, key=lambda u: (0, 0, u) if u not in known
+                       else (1, -known[u], u))
+    units_file = DASHBOARD_LIVE.with_name(".dashboard-units.txt")
+    units_file.write_text("\n".join(ordered) + "\n", encoding="utf-8")
+    r = run_step("dashboard", [str(CORE_BIN), "workspace-scan", str(ws_root),
+                               "--budget", str(budget),
+                               "--units-file", str(units_file)],
+                 timeout=budget + 60)
+    if not r["ok"] or not r.get("out_full"):
+        return None
+    try:
+        scan = json.loads(r["out_full"])
+    except Exception:
+        return None
+    if not _valid_workspace_scan(scan):
+        return None
+    names = [w.get("name") for w in scan["workspaces"]]
+    if sorted(names) != sorted(units):
+        return None  # 旧二进制不认 --units-file 时回全量表, 名字对不上即判无效回退
+    return scan
+
+def _dashboard_doc(scan, source, extra=None):
+    from datetime import timedelta
+    tops = scan["workspaces"]
+    for w in tops:
+        w["dept"] = _dept_of(w["name"])
+    depts = []
+    for dept in _DEPT_ORDER:
+        rows = [w for w in tops if w["dept"] == dept]
+        depts.append({"dept": dept, "bytes": sum(w["bytes"] for w in rows),
+                      "dirs": [w["name"] for w in rows]})
+    cst = timezone(timedelta(hours=8))
+    doc = {
+        "schema": "console-dashboard/v1",
+        "generatedAt": datetime.now(cst).isoformat(timespec="seconds"),
+        "source": source,
+        "scanSeconds": round(scan["scanSeconds"], 1),
+        "scanComplete": bool(scan["scanComplete"]),
+        "skippedTopSymlinks": scan.get("skippedTopSymlinks", 0),
+        "server": {
+            "cpuPercent": _cpu_percent(), "cpuCores": os.cpu_count(),
+            "loadAvg": [round(x, 2) for x in os.getloadavg()],
+            "memory": _mem_info(),
+            "diskHome": _disk_info(str(Path.home())), "diskRoot": _disk_info("/"),
+        },
+        "workspaceTotalBytes": scan["workspaceTotalBytes"],
+        "workspaces": tops,
+        "departments": depts,
+        "deptRules": [{"dept": d, "keywords": k} for d, k in _DEPT_RULES],
+        "weights": scan["weights"],
+        "cleanable": {"items": scan["cleanableItems"],
+                      "whitelist": "仅 __pycache__/.vite/.cache/tmp 目录内文件与超过 7 天的 .log/.tmp；隐私与重要类永不一键清"},
+        "cleanChannel": "空间版不能直接删文件：界面发令只落账，由统筹跑 dashboard.py --clean-list 核对清单后 --clean --yes 执行并写日志",
+    }
+    if extra:
+        doc.update(extra)
+    return doc
+
+def _dashboard_incremental(ws_root):
+    """分片轮扫一周期。返回 step dict; None=增量路不可用, 调用方回退全量。"""
+    if os.environ.get("REFRESH_DASHBOARD_INCREMENTAL") == "0":
+        return None
+    n_shards = _dash_env_int("REFRESH_DASHBOARD_SHARDS", 16)
+    shard_budget = _dash_env_int("REFRESH_DASHBOARD_SHARD_BUDGET", 30)
+    bootstrap_budget = _dash_env_int("REFRESH_DASHBOARD_BOOTSTRAP_BUDGET", 420)
+    lock_path = DASHBOARD_LIVE.with_name(".dashboard-scan.lock")
+    lock_f = open(lock_path, "a+")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {"step": "dashboard", "ok": True, "deferred": True,
+                "engine": "console-core-rust-incremental",
+                "note": "另一轮分片扫描持锁进行中, 本轮不重复扫, 用上一份"}
+    t0 = time.time()
+    try:
+        cache = _dash_load_cache(ws_root)
+        scanned_shards = []
+        failed_shards = []
+        attempted = set()  # (片号, 指纹): 同指纹失败本轮不重试, 拆分后指纹变才重试
+        while True:
+            units, skipped, known = _dash_discover_units(ws_root, cache)
+            if units is None or not units:
+                return None
+            by_shard = {}
+            for u in units:
+                by_shard.setdefault(_dash_shard_of(u, n_shards), []).append(u)
+            valid = {}
+            invalid = []
+            for idx, shard_units in by_shard.items():
+                ent = cache["shards"].get(str(idx))
+                if ent and ent.get("fingerprint") == _dash_fingerprint(shard_units) \
+                        and ent.get("scanComplete"):
+                    valid[idx] = ent
+                else:
+                    invalid.append(idx)
+            if invalid:
+                # 覆盖修复/bootstrap: 本轮内多片补齐(受 bootstrap 预算界),
+                # 否则覆盖不全 doc 不更新, 年龄只会更差
+                targets = [i for i in sorted(invalid)
+                           if (i, _dash_fingerprint(by_shard[i])) not in attempted]
+            elif not scanned_shards and not failed_shards:
+                # 正常轮扫: 只真扫最旧一片
+                targets = [min(valid, key=lambda i: valid[i].get("scannedAt", 0))]
+            else:
+                targets = []
+            if not targets:
+                break
+            for idx in targets:
+                if scanned_shards and time.time() - t0 > bootstrap_budget:
+                    break
+                attempted.add((idx, _dash_fingerprint(by_shard[idx])))
+                scan = _dash_scan_shard(ws_root, by_shard[idx], known, shard_budget)
+                if scan is None:
+                    # 输出无效类(旧二进制名字对不上/run失败/解析无效): 不论
+                    # 缓存有无一律回退全量。有缓存时保留旧片每周期刷新
+                    # generatedAt 会使数据无限期停滞而探针假绿(刑部条件2);
+                    # 未完整类(scanComplete=false)才走下方 partial 明标。
+                    return None
+                scanned_shards.append(idx)
+                # 未完整单元记拆分提示, 下轮拆细再扫; 本片不入缓存冒充完整
+                for w in scan["workspaces"]:
+                    if not w.get("complete") and not w.get("notScanned") \
+                            and w.get("files", 0) > 0:
+                        cache["splitHints"][w["name"]] = max(
+                            cache["splitHints"].get(w["name"], 0), w["files"])
+                if scan["scanComplete"]:
+                    cache["shards"][str(idx)] = {
+                        "fingerprint": _dash_fingerprint(by_shard[idx]),
+                        "scannedAt": time.time(),
+                        "scanSeconds": scan["scanSeconds"],
+                        "scanComplete": True,
+                        "units": scan["workspaces"],
+                        "weights": scan["weights"],
+                        "cleanableItems": scan["cleanableItems"],
+                        "workspaceTotalBytes": scan["workspaceTotalBytes"],
+                    }
+                    for u in by_shard[idx]:
+                        cache["splitHints"].pop(u, None)
+                    if idx in failed_shards:
+                        failed_shards.remove(idx)
+                elif idx not in failed_shards:
+                    failed_shards.append(idx)
+                atomic_write_json(_dash_cache_path(), cache)  # 每片落盘, bootstrap 中途可观测/可续
+            if not invalid:
+                break  # 正常轮扫一周期一片
+            if time.time() - t0 > bootstrap_budget:
+                break
+            # 拆分/增删后单元集可能变化: 重新发现继续补齐, attempted 防同指纹死循环
+        # 合并: 覆盖须完整, 否则不写 doc(不给假 0), 明标失败待下轮补齐
+        units, skipped, known = _dash_discover_units(ws_root, cache)
+        if units is None:
+            return None
+        by_shard = {}
+        for u in units:
+            by_shard.setdefault(_dash_shard_of(u, n_shards), []).append(u)
+        missing = [idx for idx, su in by_shard.items()
+                   if not (cache["shards"].get(str(idx), {}).get("fingerprint")
+                           == _dash_fingerprint(su)
+                           and cache["shards"][str(idx)].get("scanComplete"))]
+        if missing:
+            return {"step": "dashboard", "ok": False, "partial": True,
+                    "engine": "console-core-rust-incremental",
+                    "sec": round(time.time() - t0, 2),
+                    "scannedShards": scanned_shards,
+                    "failedShards": sorted(failed_shards),
+                    "err": f"分片覆盖未齐(缺片{sorted(missing)}/{len(by_shard)}), "
+                           "未覆盖上一份 dashboard-live.json, 下轮继续补齐"}
+        now = time.time()
+        top_map = {}
+        weights = {k: {"bytes": 0, "count": 0}
+                   for k in ("privacy", "important", "cleanable")}
+        clean_items = []
+        total = 0
+        oldest_age = 0.0
+        for idx in by_shard:
+            ent = cache["shards"][str(idx)]
+            oldest_age = max(oldest_age, now - ent.get("scannedAt", now))
+            total += ent["workspaceTotalBytes"]
+            for k in weights:
+                weights[k]["bytes"] += ent["weights"][k]["bytes"]
+                weights[k]["count"] += ent["weights"][k]["count"]
+            clean_items.extend(ent["cleanableItems"])
+            for rec in ent["units"]:
+                top = rec["name"].split("/")[0]
+                agg = top_map.setdefault(top, {"name": top, "bytes": 0, "files": 0,
+                                               "nodeModulesBytes": 0, "complete": True})
+                agg["bytes"] += rec["bytes"]
+                agg["files"] += rec["files"]
+                agg["nodeModulesBytes"] += rec.get("nodeModulesBytes", 0)
+                agg["complete"] = agg["complete"] and bool(rec.get("complete"))
+        clean_items.sort(key=lambda x: (-x["bytes"], x["path"]))
+        tops = sorted(top_map.values(), key=lambda w: (-w["bytes"], w["name"]))
+        # 本轮真扫未完整片存在时 scanComplete=false + partial 明标到 doc,
+        # 不恒 true 假绿(刑部条件1); 正常轮扫 failed_shards 空才 true。
+        scan = {"scanSeconds": round(time.time() - t0, 1),
+                "scanComplete": not failed_shards,
+                "skippedTopSymlinks": skipped, "workspaceTotalBytes": total,
+                "workspaces": tops, "weights": weights,
+                "cleanableItems": clean_items[:50]}
+        extra = {"scanMode": "incremental-shard", "shardCount": len(by_shard),
+                 "unitCount": len(units),
+                 "partial": bool(failed_shards),
+                 "failedShards": sorted(failed_shards),
+                 "oldestShardAgeSec": round(oldest_age, 1),
+                 "scannedShardsThisCycle": scanned_shards}
+        doc = _dashboard_doc(
+            scan,
+            "console-core-rust workspace-scan 分片轮扫增量合并(每周期真扫1片, "
+            "其余片缓存聚合; generatedAt 为合并时刻, 最旧片年龄见 oldestShardAgeSec, "
+            "本轮真扫未完整见 partial/failedShards 且 scanComplete=false; "
+            "口径同全量扫描, cleanable 清单各片 Top50 合并取 Top50)",
+            extra)
+        atomic_write_json(DASHBOARD_LIVE, doc)
+        step = {"step": "dashboard", "ok": not failed_shards,
+                "engine": "console-core-rust-incremental",
+                "sec": round(time.time() - t0, 2),
+                "scanComplete": not failed_shards,
+                "partial": bool(failed_shards),
+                "scanMode": "incremental-shard",
+                "shardCount": len(by_shard), "unitCount": len(units),
+                "scannedShards": scanned_shards,
+                "failedShards": sorted(failed_shards),
+                "oldestShardAgeSec": round(oldest_age, 1),
+                "workspaceTotalBytes": total, "out": str(DASHBOARD_LIVE)}
+        if failed_shards:
+            step["err"] = (f"本轮真扫片{failed_shards}未完整, 已保留旧片缓存合并并明标, "
+                           "下周期优先补扫; 数据滞后见 oldestShardAgeSec")
+        return step
+    finally:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
+
 def _dashboard_py_fallback_ok(ws_root):
     """dashboard.py 硬编码扫 ~/workspace 并写 backend/data/dashboard-live.json;
     配置根/数据目录与之不一致时 fallback 会扫错根/写错处, 不许冒充成功。"""
@@ -1016,7 +2069,8 @@ def _dashboard_py_fallback_ok(ws_root):
         return False
 
 def _dashboard_lane():
-    """dashboard 全量遍历 ~/workspace(预算 120s)是 refresh 最重的一步, 且只是仪表盘页数据。
+    """dashboard 分片轮扫增量(高标准验收8, 每周期真扫1片合并缓存);
+    增量不可用时回退全量遍历 ~/workspace(预算 120s)。
     上一份在新鲜闸(600s, 与 console_wire 同口径)内时后台跑、本轮明标 deferred 不冒充完成;
     缺失/过期或 REFRESH_DASHBOARD_SYNC=1 时同步跑完才返回。单实例: 上一轮后台还在跑不重复起。"""
     ws_root = Path(os.environ.get("CONSOLE_WORKSPACE_DIR", Path.home() / "workspace"))
@@ -1026,6 +2080,10 @@ def _dashboard_lane():
                  "err": f"workspace 根不存在或不是目录: {ws_root}; 未覆盖上一份 dashboard-live.json",
                  "out": str(DASHBOARD_LIVE)}]
     if CORE_BIN.exists() and os.environ.get("REFRESH_DASHBOARD_PY") != "1":
+        # 分片轮扫增量优先(高标准验收8); None=增量不可用才回退全量
+        r = _dashboard_incremental(ws_root)
+        if r is not None:
+            return [r]
         r = _dashboard_rust()
         if r is not None:
             return [r]
@@ -1204,6 +2262,113 @@ def _selftest_dashboard():
                       step and step["ok"] and step.get("budgetNote")
                       and json.loads(DASHBOARD_LIVE.read_text())["workspaceTotalBytes"] == 5)
             os.environ.pop("REFRESH_DASHBOARD_BUDGET", None)
+            # 1b) 分片轮扫增量与全量等价(高标准验收8): 静态树逐字段一致,
+            # 改文件后轮扫满一轮再与全量一致; generatedAt/scanSeconds/source/server 除外
+            if CORE_BIN.exists():
+                ws2 = td / "ws2"
+                (ws2 / "memory").mkdir(parents=True)
+                (ws2 / "memory" / "note.md").write_text("12345")
+                (ws2 / "proj" / "node_modules" / "pkg").mkdir(parents=True)
+                (ws2 / "proj" / "node_modules" / "pkg" / "i.js").write_text("1234567")
+                (ws2 / "proj" / "__pycache__").mkdir()
+                (ws2 / "proj" / "__pycache__" / "x.pyc").write_text("123")
+                (ws2 / "proj" / "secret-token.txt").write_text("12")
+                (ws2 / "proj" / "old.log").write_text("1234")
+                _old = time.time() - 8 * 86400
+                os.utime(ws2 / "proj" / "old.log", (_old, _old))
+                (ws2 / "topfile.txt").write_text("99")
+                try:
+                    os.symlink(ws2 / "proj", ws2 / "linkdir")
+                except OSError:
+                    pass
+                os.environ["CONSOLE_WORKSPACE_DIR"] = str(ws2)
+                os.environ["REFRESH_DASHBOARD_SHARDS"] = "3"
+                os.environ["REFRESH_DASHBOARD_SPLIT_FILES"] = "2"
+                def _cmp_fields(doc):
+                    return {k: doc.get(k) for k in
+                            ("scanComplete", "skippedTopSymlinks",
+                             "workspaceTotalBytes", "workspaces", "departments",
+                             "weights", "cleanable")}
+                _full_step = _dashboard_rust()
+                _full_doc = json.loads(DASHBOARD_LIVE.read_text())
+                for _f in (DASHBOARD_LIVE, _dash_cache_path()):
+                    try:
+                        _f.unlink()
+                    except OSError:
+                        pass
+                _inc_step = _dashboard_incremental(ws2)
+                _inc_doc = json.loads(DASHBOARD_LIVE.read_text()) \
+                    if DASHBOARD_LIVE.exists() else {}
+                check("incremental-bootstrap-equiv-full",
+                      bool(_full_step and _full_step["ok"] and _inc_step
+                           and _inc_step["ok"]
+                           and _inc_doc.get("scanMode") == "incremental-shard"
+                           and _cmp_fields(_inc_doc) == _cmp_fields(_full_doc)))
+                (ws2 / "proj" / "node_modules" / "pkg" / "i.js").write_text("123456789")
+                for _ in range(3):
+                    _dashboard_incremental(ws2)
+                _inc_doc2 = json.loads(DASHBOARD_LIVE.read_text())
+                _dashboard_rust()
+                _full_doc2 = json.loads(DASHBOARD_LIVE.read_text())
+                check("incremental-after-rotation-equiv-full",
+                      _cmp_fields(_inc_doc2) == _cmp_fields(_full_doc2)
+                      and _inc_doc2["workspaceTotalBytes"]
+                      == _full_doc["workspaceTotalBytes"] + 2)
+                # 1c) 轮扫真扫未完整: 保留旧片合并但 doc/step 明标 partial
+                # +failedShards 且 scanComplete=false, 不恒 true 假绿(条件1);
+                # 恢复真扫后 partial 清除。注入未完整类(scanComplete=false),
+                # 输出无效类(scan=None)走 1d 回退全量, 两类不混。
+                _orig_scan_shard = globals()["_dash_scan_shard"]
+                try:
+                    globals()["_dash_scan_shard"] = lambda *a, **k: {
+                        "scanComplete": False, "workspaces": [],
+                        "weights": {k2: {"bytes": 0, "count": 0} for k2 in
+                                    ("privacy", "important", "cleanable")},
+                        "cleanableItems": [], "workspaceTotalBytes": 0,
+                        "scanSeconds": 0}
+                    _fail_step = _dashboard_incremental(ws2)
+                    _fail_doc = json.loads(DASHBOARD_LIVE.read_text())
+                finally:
+                    globals()["_dash_scan_shard"] = _orig_scan_shard
+                _rec_step = _dashboard_incremental(ws2)
+                _rec_doc = json.loads(DASHBOARD_LIVE.read_text())
+                check("rotation-failure-partial-marked",
+                      bool(_fail_step and _fail_step["ok"] is False
+                           and _fail_doc.get("partial") is True
+                           and _fail_doc.get("failedShards")
+                           and _fail_doc["failedShards"]
+                           == _fail_step.get("failedShards")
+                           and _fail_doc.get("scanComplete") is False
+                           and _fail_step.get("scanComplete") is False
+                           and str(_fail_doc["failedShards"][0])
+                           in _fail_step.get("err", "")
+                           and _rec_step and _rec_step["ok"]
+                           and _rec_doc.get("partial") is False
+                           and _rec_doc.get("failedShards") == []
+                           and _rec_doc.get("scanComplete") is True))
+                # 1d) 有缓存时旧二进制(scan=None 名字对不上): 一律回退全量,
+                # 不用旧片刷新 generatedAt 假绿(条件2)。先验增量返回 None
+                # 且 doc 原样未动, 再验 lane 真回退全量 Rust 路。
+                _doc_before = DASHBOARD_LIVE.read_text()
+                try:
+                    globals()["_dash_scan_shard"] = lambda *a, **k: None
+                    _none_ret = _dashboard_incremental(ws2)
+                    _doc_untouched = DASHBOARD_LIVE.read_text() == _doc_before
+                    _lane_steps = _dashboard_lane()
+                finally:
+                    globals()["_dash_scan_shard"] = _orig_scan_shard
+                _lane_doc = json.loads(DASHBOARD_LIVE.read_text())
+                check("cache-exists-old-binary-fallback-full",
+                      bool(_none_ret is None and _doc_untouched
+                           and _lane_steps and _lane_steps[0]["ok"]
+                           and _lane_steps[0].get("engine")
+                           == "console-core-rust"
+                           and "scanMode" not in _lane_doc
+                           and _lane_doc["workspaceTotalBytes"]
+                           == _full_doc2["workspaceTotalBytes"]))
+                os.environ.pop("REFRESH_DASHBOARD_SHARDS", None)
+                os.environ.pop("REFRESH_DASHBOARD_SPLIT_FILES", None)
+                os.environ["CONSOLE_WORKSPACE_DIR"] = str(ws)
             # 2) 缺失根: lane 明标失败且不覆盖上一份
             DASHBOARD_LIVE.write_text('{"sentinel": true}')
             os.environ["CONSOLE_WORKSPACE_DIR"] = str(td / "no-such-root")
@@ -1390,6 +2555,8 @@ def main():
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--selftest-dashboard", action="store_true")
     ap.add_argument("--selftest-rust-all", action="store_true")
+    ap.add_argument("--quota-only", action="store_true",
+                    help="只刷 quota 一步 (高标准验收9 降龄车道)")
     a = ap.parse_args()
     if a.start_watch:
         print(json.dumps(start_watch(), ensure_ascii=False))
@@ -1404,6 +2571,11 @@ def main():
     if a.status:
         print(json.dumps(status(), ensure_ascii=False, indent=1))
         return 0
+    if a.quota_only:
+        step = _quota_lane()
+        step.pop("out_full", None)
+        print(json.dumps(step, ensure_ascii=False))
+        return 0 if step.get("ok") else 1
     return refresh()
 
 if __name__ == "__main__":

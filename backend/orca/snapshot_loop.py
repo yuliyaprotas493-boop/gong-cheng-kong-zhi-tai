@@ -51,6 +51,44 @@
      degraded=true 时 skillRegistryError 明标降级不背书,
      与既有过期/发布错误并存追加不覆盖, 不连坐快照 ok)。
      SNAPSHOT_SKILL_REGISTRY_REFRESH=0 可关。
+  2i. publish_web.py --files sansheng-live.json 每轮同源双发
+     public 与已存在的 dist (2026-12-20 邮箱意见P8: 此前该文件
+     只在 refresh 全量 publish 时进 public, dist 只是 build 时
+     拷贝的旧 public; live_producers_loop 每 120s 只产
+     backend/data 版, public/dist 两份停 11:05:57Z 约 10.3h
+     被 600s 阈值标 stale, 静态路径送达未闭)。生产仍归
+     live_producers_loop 的 sansheng 步, 发布唯一写者仍
+     publish_web, 本步不重算不直写。源缺失/过期 (generatedAt
+     年龄 >300s, 生产周期 120s 的 2.5 倍; 前端 stale 阈值
+     600s 不变)/schema 非 console-sansheng/v1/同源不一致进
+     心跳 sanshengError 明标不假绿, 失败不连坐快照。
+     SNAPSHOT_SANSHENG_REFRESH=0 可关。常驻旧进程须经官方
+     --stop/--start 重启才生效, 本批不重启生产进程明标残余。
+  2j. publish_web.py --files dashboard-live.json 每轮同源双发
+     public 与已存在的 dist (2026-12-20 邮箱意见P9, P8 sansheng
+     同型缺口: 此前只在 refresh 全量 publish 时进 public、dist
+     为 build 时旧拷贝, public/dist 两份停 2026-12-19T18:53:52
+     +08:00)。生产仍归 live_producers_loop dashboard 步
+     (refresh._dashboard_lane, 文件年龄 >900s 才重扫, 扫描预算
+     120s), 发布唯一写者仍 publish_web, 本步不重算不直写。
+     源缺失/过期 (generatedAt 年龄 >1800s, 生产触发年龄 900s
+     的 2 倍; 前端 getDashboard 只验 schema
+     console-dashboard/v1 并按 generatedAt 显示年龄, 阈值不变)/
+     schema 不符/同源不一致进心跳 dashboardError 明标不假绿,
+     失败不连坐快照。SNAPSHOT_DASHBOARD_REFRESH=0 可关。
+  2k. publish_web.py --files realtime-search-live.json 每轮同源
+     双发 public 与已存在的 dist (2026-12-20 邮箱意见P9 同型
+     缺口: public/dist 两份停 2026-12-19T11:05:57Z)。生产仍归
+     live_producers_loop realtime 步 (collector/
+     realtime_search.py 每 120s 产 backend/data 版), 发布唯一
+     写者仍 publish_web, 本步不重算不直写。源缺失/过期
+     (generatedAt 年龄 >300s, 生产周期 120s 的 2.5 倍)/schema
+     非 console-realtime-search/v1 (与前端 getRealtimeSearch
+     同口径)/同源不一致进心跳 realtimeSearchError 明标不假
+     绿, 失败不连坐快照。SNAPSHOT_REALTIME_SEARCH_REFRESH=0
+     可关。2j/2k 常驻旧进程须经官方 --stop/--start 重启才
+     生效, 本批不重启任何常驻进程明标残余, 静态送达未闭
+     不冒充。
   2e. collector/tasks_live.py 生产 + publish_web.py --files
      tasks-live.json 同源双发 public 与已存在的 dist (2026-12-19
      加速前端12-A 建、返工收口: 生产原归 live_producers_loop tasks
@@ -195,6 +233,19 @@ BOT_QUOTA_PY = _env_path("BOT_QUOTA_PY", BACKEND / "hud/bot_quota.py")
 BOT_QUOTA_REFRESH = os.environ.get("SNAPSHOT_BOT_QUOTA_REFRESH", "1") != "0"
 SKILL_REGISTRY_REFRESH = os.environ.get("SNAPSHOT_SKILL_REGISTRY_REFRESH", "1") != "0"
 SKILL_REGISTRY_STALE_SEC = 300  # 生产周期 120s, 超 2.5 倍未推进明标过期
+SANSHENG_REFRESH = os.environ.get("SNAPSHOT_SANSHENG_REFRESH", "1") != "0"
+SANSHENG_STALE_SEC = 300  # 生产周期 120s, 超 2.5 倍未推进明标过期 (前端 stale 600s 不变)
+SANSHENG_SCHEMA = "console-sansheng/v1"  # 与前端 getSansheng 同口径
+DASHBOARD_REFRESH = os.environ.get("SNAPSHOT_DASHBOARD_REFRESH", "1") != "0"
+# dashboard 生产触发年龄 900s (live_producers_loop 年龄闸) + 扫描
+# 预算 120s, 健康年龄可达约 1140s; 1800s = 触发年龄 2 倍未推进
+# 才明标过期, 不拿 sansheng 的 300s 误标健康供给。
+DASHBOARD_STALE_SEC = 1800
+DASHBOARD_SCHEMA = "console-dashboard/v1"  # 与前端 getDashboard 同口径
+REALTIME_SEARCH_REFRESH = os.environ.get(
+    "SNAPSHOT_REALTIME_SEARCH_REFRESH", "1") != "0"
+REALTIME_SEARCH_STALE_SEC = 300  # 生产周期 120s, 超 2.5 倍未推进明标过期
+REALTIME_SEARCH_SCHEMA = "console-realtime-search/v1"  # 与前端 getRealtimeSearch 同口径
 TASKS_LIVE_PY = _env_path("TASKS_LIVE_PY", BACKEND / "collector/tasks_live.py")
 TASKS_REFRESH = os.environ.get("SNAPSHOT_TASKS_REFRESH", "1") != "0"
 TASKS_STALE_SEC = 300  # 本步每轮 (30s) 生产, 超 300s 未推进即生产步停更明标
@@ -362,6 +413,73 @@ def skill_registry_degraded(doc):
     consistent = (bool(reasons) and any_residual) if doc["degraded"] \
         else (not reasons and not any_residual)
     return (doc["degraded"] if consistent else None), reasons, counts
+
+def publish_live_step(result, prefix, filename, schema, stale_sec,
+                      refresh_on, switch_name, label, producer):
+    """周期同源双发步 (P9 2j/2k, 照 P8 2i sansheng 模式): 生产
+    归 live_producers_loop, 本步只经 publish_web 唯一写者一次
+    调用双发 public+已存在 dist, 不重算不直写。源缺失/过期/
+    schema 不符/同源不一致进 result[<prefix>Error] 明标不假绿,
+    失败不连坐快照 ok。心跳字段 <prefix>Step/GeneratedAt/
+    AgeSec/Outs/Error。"""
+    outs = health_outs()
+    src = DATA / filename
+    step_key, err_key = prefix + "Step", prefix + "Error"
+    if not refresh_on:
+        result[step_key] = {"ok": False, "skipped": True,
+                            "err": f"{switch_name}=0 已关{label}周期发布"}
+        result[err_key] = result[step_key]["err"]
+    elif not src.exists():
+        result[step_key] = {"ok": False,
+                            "err": f"{filename} 源缺失: {src} ({producer}未产出)"}
+        result[err_key] = result[step_key]["err"] + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+    elif not PUBLISH_WEB.exists():
+        result[step_key] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+        result[err_key] = result[step_key]["err"]
+    else:
+        cmd = [sys.executable, str(PUBLISH_WEB)]
+        for o in outs:
+            cmd += ["--out", str(o)]
+        cmd += ["--files", filename]
+        step = run(cmd, timeout=60,
+                   env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        result[step_key] = step
+        if not step["ok"]:
+            result[err_key] = (f"{prefix} 同源发布失败: "
+                               + (step["err"] or f"rc={step['rc']}"))
+    doc, parsed, non_object = load_json_object(src)
+    result[prefix + "GeneratedAt"] = doc.get("generatedAt")
+    result[prefix + "AgeSec"] = age_sec(doc.get("generatedAt"))
+    rows = []
+    for o in outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads((o / filename).read_text(
+                encoding="utf-8")).get("generatedAt")
+            same = src.exists() and sha256(o / filename) == sha256(src)
+        except Exception as _degraded_exc:
+            _degraded(f"snapshot_loop.cycle:{prefix}-outs", _degraded_exc)
+        rows.append({"out": str(o), "generatedAt": gen,
+                     "ageSec": age_sec(gen), "matchesData": same})
+    result[prefix + "Outs"] = rows
+    if err_key not in result:
+        if non_object or (parsed and doc.get("schema") != schema):
+            result[err_key] = (
+                f"{filename} 形状不对 (非对象或 schema="
+                f"{doc.get('schema')!r} 不是 {schema}), "
+                "前端拒读, 照发旧供给明标不假绿")
+        elif not doc.get("generatedAt"):
+            result[err_key] = f"{filename} 不存在或无 generatedAt, {label}数据读不到"
+        elif result[prefix + "AgeSec"] is None or result[prefix + "AgeSec"] > stale_sec or result[prefix + "AgeSec"] < -5:
+            result[err_key] = (f"{label}供给过期: generatedAt={doc.get('generatedAt')} "
+                               f"年龄={result[prefix + 'AgeSec']}s > {stale_sec}s, "
+                               f"{producer}可能停更, 照发旧供给明标不假绿")
+        elif any(not r["matchesData"] for r in rows):
+            result[err_key] = (f"{prefix} 同源副本与 data 版不一致: "
+                               + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                                           for r in rows))
+
 
 def cycle(state):
     """一轮重产+发布+校验。state 跨轮累计 cycles/failures, 返回本轮结果。"""
@@ -602,6 +720,85 @@ def cycle(state):
         result["skillRegistryError"] = (
             result["skillRegistryError"] + "; " + sr_deg_note
             if result.get("skillRegistryError") else sr_deg_note)
+    # 2i) sansheng-live 周期同源双发 (邮箱意见P8, 失败明标不连坐):
+    # 生产归 live_producers_loop sansheng 步 (每 120s 产
+    # backend/data 版), 此前只在 refresh 全量 publish 时进
+    # public、dist 为 build 时旧拷贝, 两份停 11:05:57Z 约
+    # 10.3h; 本步只经 publish_web 唯一写者一次调用双发
+    # public+已存在 dist, 不重算、不直写。源缺失/过期/schema
+    # 不符/同源不一致明标不假绿。
+    ss_outs = health_outs()
+    ss_file = DATA / "sansheng-live.json"
+    if not SANSHENG_REFRESH:
+        result["sanshengStep"] = {"ok": False, "skipped": True,
+                                  "err": "SNAPSHOT_SANSHENG_REFRESH=0 已关三省周期发布"}
+        result["sanshengError"] = result["sanshengStep"]["err"]
+    elif not ss_file.exists():
+        result["sanshengStep"] = {"ok": False,
+                                  "err": f"sansheng-live.json 源缺失: {ss_file} (live_producers_loop sansheng 步未产出)"}
+        result["sanshengError"] = result["sanshengStep"]["err"] + ", 本轮不发布, 同源旧拷贝不冒充新供给"
+    elif not PUBLISH_WEB.exists():
+        result["sanshengStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
+        result["sanshengError"] = result["sanshengStep"]["err"]
+    else:
+        ss_cmd = [sys.executable, str(PUBLISH_WEB)]
+        for o in ss_outs:
+            ss_cmd += ["--out", str(o)]
+        ss_cmd += ["--files", "sansheng-live.json"]
+        ss_step = run(ss_cmd, timeout=60,
+                      env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        result["sanshengStep"] = ss_step
+        if not ss_step["ok"]:
+            result["sanshengError"] = ("sansheng 同源发布失败: "
+                                       + (ss_step["err"] or f"rc={ss_step['rc']}"))
+    ss_doc, ss_parsed, ss_non_object = load_json_object(ss_file)
+    result["sanshengGeneratedAt"] = ss_doc.get("generatedAt")
+    result["sanshengAgeSec"] = age_sec(ss_doc.get("generatedAt"))
+    ss_rows = []
+    for o in ss_outs:
+        gen = None
+        same = False
+        try:
+            gen = json.loads((o / "sansheng-live.json").read_text(
+                encoding="utf-8")).get("generatedAt")
+            same = ss_file.exists() and sha256(o / "sansheng-live.json") == sha256(ss_file)
+        except Exception as _degraded_exc:
+            _degraded("snapshot_loop.cycle:sansheng-outs", _degraded_exc)
+        ss_rows.append({"out": str(o), "generatedAt": gen,
+                        "ageSec": age_sec(gen), "matchesData": same})
+    result["sanshengOuts"] = ss_rows
+    if "sanshengError" not in result:
+        if ss_non_object or (ss_parsed
+                             and ss_doc.get("schema") != SANSHENG_SCHEMA):
+            result["sanshengError"] = (
+                "sansheng-live.json 形状不对 (非对象或 schema="
+                f"{ss_doc.get('schema')!r} 不是 {SANSHENG_SCHEMA}), "
+                "前端拒读, 照发旧供给明标不假绿")
+        elif not ss_doc.get("generatedAt"):
+            result["sanshengError"] = "sansheng-live.json 不存在或无 generatedAt, 三省数据读不到"
+        elif result["sanshengAgeSec"] is None or result["sanshengAgeSec"] > SANSHENG_STALE_SEC or result["sanshengAgeSec"] < -5:
+            result["sanshengError"] = (f"三省供给过期: generatedAt={ss_doc.get('generatedAt')} "
+                                       f"年龄={result['sanshengAgeSec']}s > {SANSHENG_STALE_SEC}s, "
+                                       "live_producers_loop sansheng 步可能停更, 照发旧供给明标不假绿")
+        elif any(not r["matchesData"] for r in ss_rows):
+            result["sanshengError"] = ("sansheng 同源副本与 data 版不一致: "
+                                       + "; ".join(f"{r['out']} generatedAt={r['generatedAt']}"
+                                                   for r in ss_rows))
+    # 2j/2k) dashboard/realtime-search 周期同源双发 (邮箱意见P9,
+    # 照 2i sansheng 模式, 失败明标不连坐): 生产归
+    # live_producers_loop dashboard 步 (年龄 >900s 才重扫)/
+    # realtime 步 (每 120s), 此前只在 refresh 全量 publish 时
+    # 进 public、dist 为 build 时旧拷贝; 本步只经 publish_web
+    # 唯一写者一次调用双发 public+已存在 dist, 不重算不直写。
+    publish_live_step(result, "dashboard", "dashboard-live.json",
+                      DASHBOARD_SCHEMA, DASHBOARD_STALE_SEC,
+                      DASHBOARD_REFRESH, "SNAPSHOT_DASHBOARD_REFRESH",
+                      "数据仪表盘", "live_producers_loop dashboard 步")
+    publish_live_step(result, "realtimeSearch", "realtime-search-live.json",
+                      REALTIME_SEARCH_SCHEMA, REALTIME_SEARCH_STALE_SEC,
+                      REALTIME_SEARCH_REFRESH,
+                      "SNAPSHOT_REALTIME_SEARCH_REFRESH",
+                      "实时搜查", "live_producers_loop realtime 步")
     # 2e) tasks-live 生产+同源双发 (加速前端12-A 返工, 失败明标不连坐):
     # 生产收进本步 (live_producers_loop 无 --stop, 常驻旧进程不重启
     # 生产步永不生效; 本 loop 有官方 --stop/--start 可控重启)。
@@ -983,6 +1180,18 @@ def cycle(state):
         "skillRegistryResidualCounts": result.get("skillRegistryResidualCounts"),
         "skillRegistryOuts": result.get("skillRegistryOuts"),
         "skillRegistryError": result.get("skillRegistryError"),
+        "sanshengGeneratedAt": result.get("sanshengGeneratedAt"),
+        "sanshengAgeSec": result.get("sanshengAgeSec"),
+        "sanshengOuts": result.get("sanshengOuts"),
+        "sanshengError": result.get("sanshengError"),
+        "dashboardGeneratedAt": result.get("dashboardGeneratedAt"),
+        "dashboardAgeSec": result.get("dashboardAgeSec"),
+        "dashboardOuts": result.get("dashboardOuts"),
+        "dashboardError": result.get("dashboardError"),
+        "realtimeSearchGeneratedAt": result.get("realtimeSearchGeneratedAt"),
+        "realtimeSearchAgeSec": result.get("realtimeSearchAgeSec"),
+        "realtimeSearchOuts": result.get("realtimeSearchOuts"),
+        "realtimeSearchError": result.get("realtimeSearchError"),
         "tasksGeneratedAt": result.get("tasksGeneratedAt"),
         "tasksAgeSec": result.get("tasksAgeSec"),
         "tasksState": result.get("tasksState"),
@@ -1272,18 +1481,18 @@ def selftest():
     脚本进程内 exec 同一脚本文件 (独立命名空间, argv/env 注入,
     SystemExit/异常/stderr 还原 rc/err, finally 恢复
     argv/environ/cwd/sys.path/sys.modules 新增项); 白名单外命令
-    (如 shell 假 core) 仍真子进程。断言集不变 (55 条), 只换执行
+    (如 shell 假 core) 仍真子进程。断言集不变 (P8 sansheng 步加 1 条至 56 条, P9 dashboard/realtime 步加 2 条至 58 条), 只换执行
     载体不删场景。逐轮 stderr 进度 (动态序号 + checks 动态分母,
     不写死总轮数), 末尾 JSON 不变。验收时限公式: 真子进程数
     (约 31) x 当次单子进程 avg 上界 x 1.5 余量 + 进程内/IO 余量,
     并记录 load; 不写死 180/900s (定位批实测 avg 0.87s/max 2.88s
     时公式约 31x2.88x1.5=134s+余量)。生产 cycle/run 语义未改。
     """
-    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run
+    global DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, SANSHENG_REFRESH, DASHBOARD_REFRESH, REALTIME_SEARCH_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run
     checks = []
     def check(name, cond):
         checks.append({"name": name, "ok": bool(cond)})
-    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run)
+    saved = (DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, SANSHENG_REFRESH, DASHBOARD_REFRESH, REALTIME_SEARCH_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run)
     _t0 = time.time()
     _prog = {"cycle": 0, "real": 0, "inproc": 0, "real_cycles": 0,
              "inproc_enabled": False, "force_real": False, "by_script": {},
@@ -1360,6 +1569,22 @@ def selftest():
             "degraded": False, "degradedReasons": [],
             "residualCounts": {"legacy": 0, "noncanonical": 0, "homeResidual": 0, "unbound": 0, "invalid": 0, "orphan": 0},
             "byStatus": {"候选": 8, "试用": 0, "正式": 14, "观察": 0, "归档": 0}}))
+        SANSHENG_REFRESH = True
+        (DATA / "sansheng-live.json").write_text(json.dumps({
+            "schema": "console-sansheng/v1",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "staleAfterSec": 600, "roles": [], "departments": [],
+            "stages": [], "tasks": [], "rejections": [], "patrol": []}))
+        DASHBOARD_REFRESH = True
+        (DATA / "dashboard-live.json").write_text(json.dumps({
+            "schema": "console-dashboard/v1",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "scanComplete": True, "workspaces": []}))
+        REALTIME_SEARCH_REFRESH = True
+        (DATA / "realtime-search-live.json").write_text(json.dumps({
+            "schema": "console-realtime-search/v1",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "sources": [], "events": []}))
         TASKS_REFRESH = True
         # 假任务生产: 按 CONSOLE_DATA_DIR 写 tasks-live.json (2e 生产步)
         fake_tasks = td / "fake-tasks-live.py"
@@ -1541,6 +1766,39 @@ def selftest():
               and all(v == 0 for v in r1["skillRegistryResidualCounts"].values())
               and json.loads(HEARTBEAT.read_text())["skillRegistryDegraded"] is False
               and not r1.get("skillRegistryError"))
+        check("sansheng每轮同源双发且心跳透传 (P8)",
+              r1["sanshengStep"]["ok"]
+              and (PUBLISH_OUT / "sansheng-live.json").read_bytes()
+                  == (DATA / "sansheng-live.json").read_bytes()
+              and (dist_out / "sansheng-live.json").read_bytes()
+                  == (DATA / "sansheng-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["sanshengOuts"])
+              and r1["sanshengAgeSec"] is not None and r1["sanshengAgeSec"] < 60
+              and json.loads(HEARTBEAT.read_text())["sanshengGeneratedAt"]
+                  == r1["sanshengGeneratedAt"]
+              and not r1.get("sanshengError"))
+        check("dashboard每轮同源双发且心跳透传 (P9)",
+              r1["dashboardStep"]["ok"]
+              and (PUBLISH_OUT / "dashboard-live.json").read_bytes()
+                  == (DATA / "dashboard-live.json").read_bytes()
+              and (dist_out / "dashboard-live.json").read_bytes()
+                  == (DATA / "dashboard-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["dashboardOuts"])
+              and r1["dashboardAgeSec"] is not None and r1["dashboardAgeSec"] < 60
+              and json.loads(HEARTBEAT.read_text())["dashboardGeneratedAt"]
+                  == r1["dashboardGeneratedAt"]
+              and not r1.get("dashboardError"))
+        check("realtime-search每轮同源双发且心跳透传 (P9)",
+              r1["realtimeSearchStep"]["ok"]
+              and (PUBLISH_OUT / "realtime-search-live.json").read_bytes()
+                  == (DATA / "realtime-search-live.json").read_bytes()
+              and (dist_out / "realtime-search-live.json").read_bytes()
+                  == (DATA / "realtime-search-live.json").read_bytes()
+              and all(r["matchesData"] for r in r1["realtimeSearchOuts"])
+              and r1["realtimeSearchAgeSec"] is not None and r1["realtimeSearchAgeSec"] < 60
+              and json.loads(HEARTBEAT.read_text())["realtimeSearchGeneratedAt"]
+                  == r1["realtimeSearchGeneratedAt"]
+              and not r1.get("realtimeSearchError"))
         # 源缺失: 快照照常发布, skillRegistryError 明标不假绿
         (DATA / "skill-registry-live.json").unlink()
         r1d = cycle(state)
@@ -1995,10 +2253,10 @@ def selftest():
         # flock 单实例: 已持锁时第二把拿不到
         check("flock 首把拿到", acquire_lock())
         check("flock 第二把被拒(重复 watch 不双写)", not acquire_lock())
-    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run = saved
+    DATA, CORE_BIN, PUBLISH_WEB, PUBLISH_OUT, SNAPSHOT, PUBLISHED, HEARTBEAT, LOCKFILE, PIDFILE, CONTEXT_GUARD, CONTEXT_REFRESH, HEALTH_EXTRA_OUTS, BOT_QUOTA_PY, BOT_QUOTA_REFRESH, SKILL_REGISTRY_REFRESH, SANSHENG_REFRESH, DASHBOARD_REFRESH, REALTIME_SEARCH_REFRESH, TASKS_REFRESH, TASKS_LIVE_PY, ADVISORY_REFRESH, ADVISORY_LIVE_PY, SUPERVISOR_LIVENESS_REFRESH, SUPERVISOR_LIVENESS_LIVE_PY, HEARTBEAT_PROJECTION_PY, HEARTBEAT_PROJECTION_REFRESH, run = saved
     ok = all(c["ok"] for c in checks)
     # 计数守卫: 真子进程须降至约 150 以内且进程内/真烟雾真执行,
-    # 超标直接抛错不假绿 (不新增 check, 断言集保持 55 条不变)。
+    # 超标直接抛错不假绿 (不新增 check, 断言集保持不变)。
     print(f"selftest done cycles={_prog['cycle']} "
           f"real_cycles={_prog['real_cycles']} "
           f"subprocess_real={_prog['real']} inproc={_prog['inproc']} "

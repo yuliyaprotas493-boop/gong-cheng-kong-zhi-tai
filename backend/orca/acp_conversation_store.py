@@ -2,6 +2,23 @@
 
 Only opaque provider session IDs and scope fingerprints are stored; prompts and
 conversation transcripts remain with the provider and are never written here.
+
+判定单源 Rust（加速Rust33 工部施工待刑部独立审，本地未推
+云端）：_safe_session_id 会话标识校验判定唯一来源
+console-core session-id-check --stdin kind session_id
+（backend/core-rust/src/session_id.rs）。本模块只提取
+布尔/钳制数值事实并保 oracle 短路顺序（isStr→nonEmpty→
+utf8Ok→byteSize→hasControl，短路未取事实标 null 且 Rust
+校验一致性；byteSize 钳制 min(字节长,513)，合法域内即
+真实字节长、域外映射 513 仍超限故钳制等价，超长标识
+原文不入 stdin）：标识原文/路径、密钥不入 stdin，env 仅
+PATH；私有目录/文件读写、状态校验与 Conversation 锁
+逻辑留 Python 明标未迁。原判定留 _safe_session_id_python
+作 oracle/回滚（SESSION_ID_RUST_CHECK=0 纯 Python 降级
+非等价明标，只许限时应急）；二进制缺失/超时/畸形/假
+verdict 全事实 expected 严格比对拒绝时 fail-closed：
+raise StoreError('session_id_invalid')，绝不放行，记
+LAST_SESSION_ID_RUST_ERROR，不造绿。
 """
 import fcntl
 import hashlib
@@ -11,6 +28,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import subprocess
 import tempfile
 
 ALIAS_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
@@ -31,7 +49,7 @@ def _digest(value):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _safe_session_id(value):
+def _safe_session_id_python(value):
     if not isinstance(value, str) or not value:
         raise StoreError("session_id_invalid")
     try:
@@ -39,6 +57,139 @@ def _safe_session_id(value):
     except UnicodeError as exc:
         raise StoreError("session_id_invalid") from exc
     if len(raw) > SESSION_ID_MAX_BYTES or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise StoreError("session_id_invalid")
+    return value
+
+
+# ---- Rust 单判定薄壳（_safe_session_id）----
+LAST_SESSION_ID_RUST_ERROR = None
+_SESSION_ID_RUST_TIMEOUT_SEC = 5
+
+
+class _SessionIdRustUnavailable(Exception):
+    pass
+
+
+def _session_id_rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("SESSION_ID_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (Path(__file__).resolve().parent.parent / "core-rust"
+            / "target" / "release" / "console-core")
+
+
+def _session_id_canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _session_id_expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    if not (case["isStr"] and case["nonEmpty"] is True):
+        code, size = "required", None
+    elif case["utf8Ok"] is not True:
+        code, size = "invalid_utf8", None
+    elif case["byteSize"] is None or case["byteSize"] > SESSION_ID_MAX_BYTES:
+        code, size = "too_large", None
+    elif case["hasControl"] is True:
+        code, size = "control", None
+    else:
+        code, size = "ok", case["byteSize"]
+    return _session_id_canon({"code": code, "size": size})
+
+
+def _session_id_judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛不可用异常。"""
+    global LAST_SESSION_ID_RUST_ERROR
+    try:
+        expected = _session_id_expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _SessionIdRustUnavailable(
+            "binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _SessionIdRustUnavailable(
+            f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "session-id-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_SESSION_ID_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _SessionIdRustUnavailable(
+            f"timeout_{_SESSION_ID_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _SessionIdRustUnavailable(
+            f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _SessionIdRustUnavailable(
+            "malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _SessionIdRustUnavailable(
+            f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _SessionIdRustUnavailable(
+            "malformed_result: verdict contradicts facts")
+    LAST_SESSION_ID_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _safe_session_id(value):
+    """会话标识校验判定唯一来源 Rust session-id-check
+    kind session_id；Rust 不可用 fail-closed：raise
+    StoreError('session_id_invalid')，绝不放行，记
+    LAST_SESSION_ID_RUST_ERROR。事实提取保 oracle 短路
+    顺序（isStr→nonEmpty→utf8Ok→钳制 byteSize→
+    hasControl；oracle 超限 or 短路不扫控制字符）；
+    标识原文不入 stdin，ok 时返回原 value。"""
+    if _session_id_rust_disabled():
+        return _safe_session_id_python(value)
+    global LAST_SESSION_ID_RUST_ERROR
+    is_str = isinstance(value, str)
+    non_empty = bool(value) if is_str else None
+    utf8_ok = None
+    byte_size = None
+    has_control = None
+    if is_str and non_empty:
+        try:
+            raw = value.encode("utf-8", "strict")
+        except UnicodeError:
+            utf8_ok = False
+        else:
+            utf8_ok = True
+            byte_size = min(len(raw), SESSION_ID_MAX_BYTES + 1)
+            if byte_size <= SESSION_ID_MAX_BYTES:
+                has_control = any(ord(ch) < 32 or ord(ch) == 127
+                                  for ch in value)
+    case = {"kind": "session_id", "isStr": is_str,
+            "nonEmpty": non_empty, "utf8Ok": utf8_ok,
+            "byteSize": byte_size, "hasControl": has_control}
+    try:
+        verdict = _session_id_judge(case)
+    except _SessionIdRustUnavailable as exc:
+        LAST_SESSION_ID_RUST_ERROR = str(exc)
+        raise StoreError("session_id_invalid") from None
+    if verdict["code"] != "ok":
         raise StoreError("session_id_invalid")
     return value
 

@@ -3,7 +3,9 @@
 
 巡检线 (每 30s 一轮; 2026-12-15 触发线提前到半衰期, 数据年龄锯齿减半):
   collector  常驻进程活着 且 sessions-live.json 年龄 <90s; 死/僵 -> 重启常驻
-  quota      quota-live.json 年龄 <300s (原 600); 过期 -> refresh.py 全刷(含 orca+接线清单)
+  quota      quota-live.json 年龄 <60s (高标准验收9: 判据120, 原300
+             锯齿峰值348.8s; 日常生产归 live_producers_loop quota
+             线程闸45, 本线只作兜底); 过期 -> refresh.py --quota-only
   orca       orca-live.json 年龄 <150s (原 300); 过期 -> refresh_orca.py 只读直读
   infra      console-infra.json 年龄 <300s (原 600); 过期 -> toolkit/console_wire.py
   cost       cost-live.json 年龄 <300s (原 600); 过期 -> cost_refresh.py (含 token 真账采集)
@@ -138,7 +140,7 @@ FRESHNESS_PROBE = HERE / "freshness_probe.py"
 BACKEND_DATA = WORK / "data"
 
 # 线 -> (文件, 触发秒): 2026-12-15 半衰期触发 (600->300, 300->150), 年龄锯齿减半
-FILE_LINES = {"quota": (QUOTA, 300), "orca": (ORCA, 150), "infra": (INFRA, 300), "cost": (COST, 300),
+FILE_LINES = {"quota": (QUOTA, 60), "orca": (ORCA, 150), "infra": (INFRA, 300), "cost": (COST, 300),
               "context": (CONTEXT, 90)}
 BACKUP_LIMIT_SEC = 3600
 sys.path.insert(0, str(WORK / "crewvela"))
@@ -634,7 +636,8 @@ def heal(line):
         ok, sec, err = run([sys.executable, str(REFRESH), "--start-watch"], timeout=120)
         return ok and collector_pid() is not None, sec, err
     if line == "quota":
-        return run([sys.executable, str(REFRESH)], timeout=300)
+        # 验收9: 只刷 quota 一步, 不再全量 refresh 拖锯齿/负载
+        return run([sys.executable, str(REFRESH), "--quota-only"], timeout=180)
     if line == "orca":
         return run([sys.executable, str(REFRESH_ORCA)], timeout=120)
     if line == "infra":
@@ -846,7 +849,7 @@ def cycle():
               "goalWakeup": goal_wakeup,
               "degradedCounts": degraded_counts(),
               "goalAutorunDetail": health_mod.collect_goal_autorun_supply()[1],
-              "note": "collector 30s 自刷; quota/infra/cost 300s、orca 150s 半衰期触发重刷; "
+              "note": "collector 30s 自刷; quota 60s(验收9, 日常归 live_producers quota 线程闸45)、infra/cost 300s、orca 150s 触发重刷; "
                       "queue 积压自动桥投免费成员; context 真水位+自动压缩每90s一轮; "
                       "backup 每小时快照; sse 进程保活+/healthz 探活+假活判定"
                       "(seq 停涨且源文件变过/heartbeat 停/scan 停) 崩了自动拉起; "

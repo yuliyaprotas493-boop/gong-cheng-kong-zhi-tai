@@ -17,7 +17,8 @@ import { fileURLToPath } from "node:url";
 // C1 真隔离（刑部 conditional 改法①）：除 snapshot/tasks 两主夹具外，
 // public 其余 11 个真数据 json 一并写 demo 占位（无 schema，读取方
 // schema 校验不过走各自明标空态/读取失败态），整页不再真/演示混排，
-// 横幅「与真通账本完全隔离」才对整页成立。护栏不回退：13 个目标
+// 整页隔离才成立（横幅文案为全组合真口径「含演示数据…勿当真通
+// 账本」，单源混排态亦不失真，不再宣称完全隔离）。护栏不回退：13 个目标
 // 任一已存在且非 demo:true 一律拒绝覆盖（比原 2 文件更严）。
 export const DEMO_PLACEHOLDER_NAMES = [
   "advisory-live.json", "alarm-summary-live.json", "bot-quota-live.json",

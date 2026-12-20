@@ -1,4 +1,20 @@
-"""Private durable queue for signed proposal events; never enrolls goals."""
+"""Private durable queue for signed proposal events; never enrolls goals.
+
+判定单源 Rust（加速Rust25，工部施工待刑部独立审）：
+_valid_inbox_summary 摘要有效性判定唯一来源 console-core
+issue-inbox-summary-check --stdin
+（backend/core-rust/src/issue_inbox_summary.rs）。本模块只
+提取布尔/枚举事实并保 oracle 访问/短路顺序（短路后字段标
+None）：value/title/reference/url/kind/source/id 原文、
+路径、密钥不入 stdin，env 仅 PATH。原判定留
+_valid_inbox_summary_python 作 oracle/回滚
+（ISSUE_INBOX_SUMMARY_RUST_CHECK=0 纯 Python 降级非等价
+明标，只许限时应急）；二进制缺失/超时/畸形/假 verdict
+全事实 expected 严格比对拒绝时 fail-closed 返回 False
+（绝不放行无效摘要展示），记 LAST_RUST_ERROR，不造绿。
+_safe_source_url 解析/正则、linear UUID 正则、队列
+IO/锁/签名校验/摘要组装留 Python 明标未迁。
+"""
 import base64
 import fcntl
 import hashlib
@@ -9,6 +25,7 @@ import os
 import re
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -248,7 +265,7 @@ def _event_summary(source, raw, event_name, received_at, policy=None):
     return result
 
 
-def _valid_inbox_summary(value, source):
+def _valid_inbox_summary_python(value, source):
     kinds = {"issue", "issue_update", "issue_comment", "check_run", "pull_request_review",
              "pull_request_review_comment", "issue_status", "linear_issue", "linear_issue_update",
              "linear_issue_status", "linear_issue_comment"}
@@ -291,6 +308,320 @@ def _valid_inbox_summary(value, source):
             and isinstance(url, str) and (not url or _safe_source_url(source, url) == url)
             and (received is None or type(received) in (int, float) and received >= 0
                  and (type(received) is not float or math.isfinite(received))))
+
+
+
+# ---- Rust 单判定薄壳（_valid_inbox_summary）----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 5
+_HERE = Path(__file__).resolve().parent
+
+_STAGE_B = ("statusKindIsIssueStatus", "statusSourceGithub",
+            "ticketStatusOpenClosed", "ticketStatusNotIn",
+            "workflowKindIsLinearIssueStatus", "workflowSourceLinear",
+            "workflowIsStr", "workflowStripNonEmpty", "workflowLenLe128",
+            "workflowNoNul", "workflowNotIn", "sidSourceGithub",
+            "sidNotIn", "sidTypeInt", "sidPositive", "linearKindInSet",
+            "linearNotIn", "linearSourceLinear", "linearIdIsStr",
+            "linearIdUuid")
+_FINAL = ("kindIsStr", "kindInKinds", "titleIsStr", "titleLenLe160",
+          "referenceIsStr", "referenceLenLe128", "urlIsStr",
+          "urlEmptyOrSafe", "receivedIsNone", "receivedTypeNumeric",
+          "receivedNonNeg", "receivedFiniteOk")
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("ISSUE_INBOX_SUMMARY_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return _HERE.parent / "core-rust" / "target" / "release" / "console-core"
+
+
+def _canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义独立复算。"""
+    def verdict(failed):
+        return _canon({"valid": failed is None, "failedCheck": failed})
+    if not case["valueIsDict"]:
+        return verdict("valueNotDict")
+    if not case["requiredSubset"]:
+        return verdict("requiredMissing")
+    if case["hasExtraKeys"]:
+        return verdict("extraKeys")
+    if case["statusKindIsIssueStatus"]:
+        status_valid = bool(case["statusSourceGithub"]
+                            and case["ticketStatusOpenClosed"])
+    else:
+        status_valid = bool(case["ticketStatusNotIn"])
+    if case["workflowKindIsLinearIssueStatus"]:
+        workflow_valid = all(case[name] for name in (
+            "workflowSourceLinear", "workflowIsStr",
+            "workflowStripNonEmpty", "workflowLenLe128", "workflowNoNul"))
+    else:
+        workflow_valid = bool(case["workflowNotIn"])
+    if case["sidKindCat"] == "update_status":
+        sid_valid = all(case[name] for name in (
+            "sidSourceGithub", "sidTypeInt", "sidPositive"))
+    elif case["sidKindCat"] == "issue_comment":
+        sid_valid = bool(case["sidSourceGithub"] and (
+            case["sidNotIn"] or (case["sidTypeInt"] and case["sidPositive"])))
+    else:
+        sid_valid = bool(case["sidNotIn"])
+    if case["linearKindInSet"]:
+        linear_valid = bool(case["linearNotIn"] or (
+            case["linearSourceLinear"] and case["linearIdIsStr"]
+            and case["linearIdUuid"]))
+    else:
+        linear_valid = bool(case["linearNotIn"])
+    for ok, fail in [
+            (case["kindIsStr"], "kindNotStr"),
+            (case["kindInKinds"], "kindNotInKinds"),
+            (status_valid, "statusInvalid"),
+            (workflow_valid, "workflowStatusInvalid"),
+            (sid_valid, "sourceIdInvalid"),
+            (linear_valid, "linearSourceIdInvalid"),
+            (case["titleIsStr"], "titleNotStr"),
+            (case["titleLenLe160"], "titleTooLong"),
+            (case["referenceIsStr"], "referenceNotStr"),
+            (case["referenceLenLe128"], "referenceTooLong"),
+            (case["urlIsStr"], "urlNotStr"),
+            (case["urlEmptyOrSafe"], "urlUnsafe")]:
+        if not ok:
+            return verdict(fail)
+    received_valid = bool(case["receivedIsNone"] or (
+        case["receivedTypeNumeric"] and case["receivedNonNeg"]
+        and case["receivedFiniteOk"]))
+    return verdict(None if received_valid else "receivedInvalid")
+
+
+def _judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    global LAST_RUST_ERROR
+    try:
+        expected = _expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "issue-inbox-summary-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable(
+            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _RustUnavailable(
+            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
+            f"{str(doc)[:200]}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _RustUnavailable("malformed_result: verdict contradicts facts")
+    LAST_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _inbox_summary_case(value, source):
+    """只提取事实，保 oracle 访问/短路顺序；原文不入 case。
+
+    oracle 顺序：门 or 短路、received/url 取值、四子判定
+    eager 分支（各自 get kind/短路）、终链 and 短路（子判定
+    结果夹在事实之间决定后续访问）。
+    """
+    kinds = {"issue", "issue_update", "issue_comment", "check_run",
+             "pull_request_review", "pull_request_review_comment",
+             "issue_status", "linear_issue", "linear_issue_update",
+             "linear_issue_status", "linear_issue_comment"}
+    required = {"kind", "title", "reference", "receivedAt"}
+    optional = {"url", "ticketStatus", "sourceIssueId",
+                "sourceLinearIssueId", "workflowStatus"}
+    case = {"kind": "inbox_summary", "valueIsDict": isinstance(value, dict),
+            "requiredSubset": None, "hasExtraKeys": None, "sidKindCat": None}
+    for name in _STAGE_B + _FINAL:
+        case[name] = None
+    if not case["valueIsDict"]:
+        return case
+    case["requiredSubset"] = bool(required.issubset(value))
+    if not case["requiredSubset"]:
+        return case
+    case["hasExtraKeys"] = bool(set(value) - required - optional)
+    if case["hasExtraKeys"]:
+        return case
+    received = value["receivedAt"]
+    url = value.get("url", "")
+    # 子判定一 status
+    case["statusKindIsIssueStatus"] = value.get("kind") == "issue_status"
+    if case["statusKindIsIssueStatus"]:
+        case["statusSourceGithub"] = source == "github"
+        if case["statusSourceGithub"]:
+            case["ticketStatusOpenClosed"] = (
+                value.get("ticketStatus") in ("open", "closed"))
+        status_valid = bool(case["statusSourceGithub"]
+                            and case["ticketStatusOpenClosed"])
+    else:
+        case["ticketStatusNotIn"] = "ticketStatus" not in value
+        status_valid = case["ticketStatusNotIn"]
+    # 子判定二 workflow
+    workflow_status = value.get("workflowStatus")
+    case["workflowKindIsLinearIssueStatus"] = (
+        value.get("kind") == "linear_issue_status")
+    if case["workflowKindIsLinearIssueStatus"]:
+        case["workflowSourceLinear"] = source == "linear"
+        alive = case["workflowSourceLinear"]
+        if alive:
+            case["workflowIsStr"] = isinstance(workflow_status, str)
+            alive = case["workflowIsStr"]
+        if alive:
+            case["workflowStripNonEmpty"] = bool(workflow_status.strip())
+            alive = case["workflowStripNonEmpty"]
+        if alive:
+            case["workflowLenLe128"] = len(workflow_status) <= 128
+            alive = case["workflowLenLe128"]
+        if alive:
+            case["workflowNoNul"] = "\x00" not in workflow_status
+            alive = case["workflowNoNul"]
+        workflow_valid = alive
+    else:
+        case["workflowNotIn"] = "workflowStatus" not in value
+        workflow_valid = case["workflowNotIn"]
+    # 子判定三 sourceIssueId
+    source_id = value.get("sourceIssueId")
+    if value.get("kind") in ("issue_update", "issue_status"):
+        case["sidKindCat"] = "update_status"
+        case["sidSourceGithub"] = source == "github"
+        alive = case["sidSourceGithub"]
+        if alive:
+            case["sidTypeInt"] = type(source_id) is int
+            alive = case["sidTypeInt"]
+        if alive:
+            case["sidPositive"] = source_id > 0
+            alive = case["sidPositive"]
+        sid_valid = alive
+    elif value.get("kind") in ("issue", "issue_comment"):
+        case["sidKindCat"] = "issue_comment"
+        case["sidSourceGithub"] = source == "github"
+        sid_valid = case["sidSourceGithub"]
+        if sid_valid:
+            case["sidNotIn"] = "sourceIssueId" not in value
+            if not case["sidNotIn"]:
+                case["sidTypeInt"] = type(source_id) is int
+                if case["sidTypeInt"]:
+                    case["sidPositive"] = source_id > 0
+                sid_valid = bool(case["sidTypeInt"] and case["sidPositive"])
+    else:
+        case["sidKindCat"] = "other"
+        case["sidNotIn"] = "sourceIssueId" not in value
+        sid_valid = case["sidNotIn"]
+    # 子判定四 sourceLinearIssueId
+    linear_source_id = value.get("sourceLinearIssueId")
+    case["linearKindInSet"] = value.get("kind") in (
+        "linear_issue", "linear_issue_update", "linear_issue_status",
+        "linear_issue_comment")
+    if case["linearKindInSet"]:
+        case["linearNotIn"] = "sourceLinearIssueId" not in value
+        linear_valid = case["linearNotIn"]
+        if not linear_valid:
+            case["linearSourceLinear"] = source == "linear"
+            alive = case["linearSourceLinear"]
+            if alive:
+                case["linearIdIsStr"] = isinstance(linear_source_id, str)
+                alive = case["linearIdIsStr"]
+            if alive:
+                case["linearIdUuid"] = re.fullmatch(
+                    LINEAR_UUID_PATTERN, linear_source_id) is not None
+                alive = case["linearIdUuid"]
+            linear_valid = alive
+    else:
+        case["linearNotIn"] = "sourceLinearIssueId" not in value
+        linear_valid = case["linearNotIn"]
+    # 终链 and 短路
+    case["kindIsStr"] = isinstance(value["kind"], str)
+    if not case["kindIsStr"]:
+        return case
+    case["kindInKinds"] = value["kind"] in kinds
+    if not case["kindInKinds"]:
+        return case
+    if not (status_valid and workflow_valid and sid_valid and linear_valid):
+        return case
+    case["titleIsStr"] = isinstance(value["title"], str)
+    if not case["titleIsStr"]:
+        return case
+    case["titleLenLe160"] = len(value["title"]) <= 160
+    if not case["titleLenLe160"]:
+        return case
+    case["referenceIsStr"] = isinstance(value["reference"], str)
+    if not case["referenceIsStr"]:
+        return case
+    case["referenceLenLe128"] = len(value["reference"]) <= 128
+    if not case["referenceLenLe128"]:
+        return case
+    case["urlIsStr"] = isinstance(url, str)
+    if not case["urlIsStr"]:
+        return case
+    case["urlEmptyOrSafe"] = bool(not url or _safe_source_url(source, url) == url)
+    if not case["urlEmptyOrSafe"]:
+        return case
+    case["receivedIsNone"] = received is None
+    if case["receivedIsNone"]:
+        return case
+    case["receivedTypeNumeric"] = type(received) in (int, float)
+    if not case["receivedTypeNumeric"]:
+        return case
+    case["receivedNonNeg"] = received >= 0
+    if not case["receivedNonNeg"]:
+        return case
+    case["receivedFiniteOk"] = bool(
+        type(received) is not float or math.isfinite(received))
+    return case
+
+
+def _valid_inbox_summary(value, source):
+    """判定唯一来源 Rust issue-inbox-summary-check；Rust 不可用
+    fail-closed 返回 False（绝不放行无效摘要展示），记
+    LAST_RUST_ERROR。事实提取异常按 oracle 短路点原样抛出。"""
+    if _rust_disabled():
+        return _valid_inbox_summary_python(value, source)
+    global LAST_RUST_ERROR
+    case = _inbox_summary_case(value, source)
+    try:
+        verdict = _judge(case)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False
+    return verdict["valid"]
 
 
 def recent(path, queue, source, *, limit=INBOX_MAX_ITEMS, policy=None):

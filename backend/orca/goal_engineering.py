@@ -2,10 +2,32 @@
 
 The existing goal ledger and engineering_delivery remain authoritative. No model
 calls, candidate code execution, publishing or implied user acceptance.
+
+判定单源 Rust（加速Rust27，工部施工待刑部独立审）：
+_record_matches 判定链唯一来源 console-core
+engineering-record-check --stdin kind record
+（backend/core-rust/src/engineering_record.rs）。本模块
+只提取布尔事实并保 oracle 访问/短路顺序（短路后字段标
+None）：policy/spec/task/proof/evidence 原文、id/
+digest/invocation、路径、密钥不入 stdin，env 仅 PATH；
+identity 摘要留 Python 计算只送等值布尔。原判定留
+_record_matches_python 作 oracle/回滚
+（ENGINEERING_RECORD_RUST_CHECK=0 纯 Python 降级非
+等价明标，只许限时应急）；二进制缺失/超时/畸形/假
+verdict 全事实 expected 严格比对拒绝时 fail-closed
+返回 False（绝不放行不匹配交付记录），记
+LAST_RUST_ERROR，不造绿。patchSha hex 不匹配时 oracle
+回 HEX.fullmatch 的 None，verdict outcome=none 三态区
+分；等值步原始返回值（假值/真值非 bool）由薄壳本地保
+留回传不入 stdin。delivery_specs/validate（路径/
+allowlist 原文）、pending_tasks/pending/advance（IO/
+授权/交付执行）留 Python 明标未迁。
 """
 import hashlib
 import json
+import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -64,7 +86,7 @@ def validate(policy):
         raise ValueError('combined delivery allowlist is too large')
 
 
-def _record_matches(policy, spec, task, root_id):
+def _record_matches_python(policy, spec, task, root_id):
     proof = task.get('engineeringDelivery')
     if proof is None:
         return False
@@ -85,6 +107,220 @@ def _record_matches(policy, spec, task, root_id):
             and evidence.get('taskRevision') == task.get('revision')
             and evidence.get('invocation') == (task.get('textExecution') or {}).get('invocation')
             and evidence.get('planDigest') == policy['planDigest'])
+
+# ---- Rust 单判定薄壳（_record_matches）----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 5
+_HERE = Path(__file__).resolve().parent
+_STAGES = (("evidenceIsDict", "evidenceNotDict"),
+           ("schemaEq", "schemaMismatch"),
+           ("deliveryIdIsStr", "deliveryIdNotStr"),
+           ("deliveryIdEq", "deliveryIdMismatch"),
+           ("patchShaIsStr", "patchShaNotStr"),
+           ("patchShaHex", "patchShaHexInvalid"),
+           ("filesVerifiedTypeInt", "filesVerifiedNotInt"),
+           ("filesVerifiedRange", "filesVerifiedOutOfRange"),
+           ("baseCommitEq", "baseCommitMismatch"),
+           ("patchApplyVerifiedTrue", "patchApplyNotVerified"),
+           ("projectTestsVerifiedFalse", "projectTestsNotFalse"),
+           ("publishedFalse", "publishedNotFalse"),
+           ("outputDigestEq", "outputDigestMismatch"),
+           ("evidenceGoalIdEq", "evidenceGoalIdMismatch"),
+           ("evidenceTaskIdEq", "evidenceTaskIdMismatch"),
+           ("evidenceTaskRevisionEq", "evidenceTaskRevisionMismatch"),
+           ("evidenceInvocationEq", "evidenceInvocationMismatch"),
+           ("evidencePlanDigestEq", "evidencePlanDigestMismatch"))
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get(
+        "ENGINEERING_RECORD_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return _HERE.parent / "core-rust" / "target" / "release" / "console-core"
+
+
+def _canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    if not case["proofPresent"]:
+        return _canon({"matches": False, "outcome": "false",
+                       "failedCheck": "proofAbsent"})
+    failed = None
+    for name, fail in _STAGES:
+        if not case[name]:
+            failed = fail
+            break
+    if failed is None:
+        return _canon({"matches": True, "outcome": "true",
+                       "failedCheck": None})
+    outcome = "none" if failed == "patchShaHexInvalid" else "false"
+    return _canon({"matches": False, "outcome": outcome,
+                   "failedCheck": failed})
+
+
+def _judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    global LAST_RUST_ERROR
+    try:
+        expected = _expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "engineering-record-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable(
+            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _RustUnavailable(
+            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
+            f"{str(doc)[:200]}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _RustUnavailable("malformed_result: verdict contradicts facts")
+    LAST_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _record_case(policy, spec, task, root_id):
+    """只提取布尔事实 + 本地原始返回值，保 oracle 顺序。
+
+    oracle 顺序：task.get proof→None 即否（不算摘要）→
+    proof dict 时取 evidence/identity 并算 delivery_id
+    摘要（异常原样抛）→and 链逐项 get/下标/等值，首个
+    不成立即停、后续事实标 None 且不再访问。等值步原始
+    返回值本地保留（oracle and 链回该值本身，含
+    fullmatch 的 None 与非 bool 真/假值），不入 case；
+    原文不入 case。
+    """
+    case = {"kind": "record", "proofPresent": None}
+    for name, _fail in _STAGES:
+        case[name] = None
+    proof = task.get('engineeringDelivery')
+    if proof is None:
+        case["proofPresent"] = False
+        return case, False
+    case["proofPresent"] = True
+    evidence = proof.get('evidence') if isinstance(proof, dict) else None
+    identity = {key: value for key, value in proof.items() if key != 'deliveryId'} if isinstance(proof, dict) else {}
+    delivery_id = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    case["evidenceIsDict"] = isinstance(evidence, dict)
+    if not case["evidenceIsDict"]:
+        return case, False
+    raw = proof.get('schema') == 'console-engineering-delivery/v1'
+    case["schemaEq"] = bool(raw)
+    if not case["schemaEq"]:
+        return case, raw
+    case["deliveryIdIsStr"] = isinstance(proof.get('deliveryId'), str)
+    if not case["deliveryIdIsStr"]:
+        return case, False
+    raw = proof['deliveryId'] == delivery_id
+    case["deliveryIdEq"] = bool(raw)
+    if not case["deliveryIdEq"]:
+        return case, raw
+    case["patchShaIsStr"] = isinstance(proof.get('patchSha256'), str)
+    if not case["patchShaIsStr"]:
+        return case, False
+    raw = HEX.fullmatch(proof['patchSha256'])
+    case["patchShaHex"] = bool(raw)
+    if not case["patchShaHex"]:
+        return case, raw
+    case["filesVerifiedTypeInt"] = type(proof.get('filesVerified')) is int
+    if not case["filesVerifiedTypeInt"]:
+        return case, False
+    case["filesVerifiedRange"] = bool(1 <= proof['filesVerified'] <= 32)
+    if not case["filesVerifiedRange"]:
+        return case, False
+    raw = proof.get('baseCommit') == policy['baseCommit']
+    case["baseCommitEq"] = bool(raw)
+    if not case["baseCommitEq"]:
+        return case, raw
+    case["patchApplyVerifiedTrue"] = proof.get('patchApplyVerified') is True
+    if not case["patchApplyVerifiedTrue"]:
+        return case, False
+    case["projectTestsVerifiedFalse"] = proof.get('projectTestsVerified') is False
+    if not case["projectTestsVerifiedFalse"]:
+        return case, False
+    case["publishedFalse"] = proof.get('published') is False
+    if not case["publishedFalse"]:
+        return case, False
+    raw = proof.get('outputDigest') == (task.get('textExecution') or {}).get('outputDigest')
+    case["outputDigestEq"] = bool(raw)
+    if not case["outputDigestEq"]:
+        return case, raw
+    raw = evidence.get('goalId') == root_id
+    case["evidenceGoalIdEq"] = bool(raw)
+    if not case["evidenceGoalIdEq"]:
+        return case, raw
+    raw = evidence.get('taskId') == spec['taskId']
+    case["evidenceTaskIdEq"] = bool(raw)
+    if not case["evidenceTaskIdEq"]:
+        return case, raw
+    raw = evidence.get('taskRevision') == task.get('revision')
+    case["evidenceTaskRevisionEq"] = bool(raw)
+    if not case["evidenceTaskRevisionEq"]:
+        return case, raw
+    raw = evidence.get('invocation') == (task.get('textExecution') or {}).get('invocation')
+    case["evidenceInvocationEq"] = bool(raw)
+    if not case["evidenceInvocationEq"]:
+        return case, raw
+    raw = evidence.get('planDigest') == policy['planDigest']
+    case["evidencePlanDigestEq"] = bool(raw)
+    return case, raw
+
+
+def _record_matches(policy, spec, task, root_id):
+    """判定唯一来源 Rust engineering-record-check kind
+    record；Rust 不可用 fail-closed 返回 False，记
+    LAST_RUST_ERROR。事实提取/摘要异常按 oracle 短路点
+    原样抛出；原始返回值与 oracle 同形（含 None）。"""
+    if _rust_disabled():
+        return _record_matches_python(policy, spec, task, root_id)
+    global LAST_RUST_ERROR
+    case, raw = _record_case(policy, spec, task, root_id)
+    try:
+        _judge(case)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False
+    return raw
 
 
 def pending_tasks(store, root, goal, children, policy, step_state, *, now=None):

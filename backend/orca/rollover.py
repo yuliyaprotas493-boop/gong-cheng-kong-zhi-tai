@@ -14,6 +14,24 @@ agent/src/core/rollover.ts 的"交接说明→注入目标→源未动"三段式
 红线 (与汲取方案统一红线一致): 迁移永不自动执行会话动作——自动的只有判定与
 提案卡; 起新通道实例、关旧会话由人决定并执行 (档案里给的就是人可执行的下一步)。
 
+判定单源 Rust（加速Rust28，工部施工待刑部独立审）：
+validate_note 非空闸判定唯一来源 console-core
+rollover-note-check --stdin kind note
+（backend/core-rust/src/rollover_note.rs）。本模块只
+提取布尔/数值事实并保 oracle 访问顺序（textEmpty 求值
+与 oracle 首行逐字同式，非 str 假值走空、真值无 strip
+抛 AttributeError、bytes 在节包含检查抛 TypeError 均
+原样发生；空短路时四节 present 与 bodyLen 标 None）：
+说明原文、路径、密钥不入 stdin，env 仅 PATH；注释剥
+离与 bodyLen 计算留 Python 只送数值。原判定留
+validate_note_python 作 oracle/回滚
+（ROLLOVER_NOTE_RUST_CHECK=0 纯 Python 降级非等价明
+标，只许限时应急）；二进制缺失/超时/畸形/假 verdict
+全事实 expected 严格比对拒绝时 fail-closed 返回
+(False, [明确错误串])（绝不放行空/半成品说明），记
+LAST_RUST_ERROR，不造绿。提案/注入/cycle 等 IO 与人
+工流转留 Python 明标未迁。
+
 触发源 (cycle 每轮扫, 幂等):
   quota-hit  : collector 实时溢出台账 quota-hit-live.json (机制一产物);
   replaced   : bot-quota-live.json 席位 auto_replaced 告警 (换通道), 该席位下有活会话;
@@ -262,7 +280,7 @@ def build_note(p):
 """
 
 
-def validate_note(text):
+def validate_note_python(text):
     """非空闸 (铁律2): 四节齐 + 正文足量; 空/半成品拒。"""
     errs = []
     if not text or not text.strip():
@@ -274,6 +292,130 @@ def validate_note(text):
     if len(body.strip()) < MIN_NOTE_CHARS:
         errs.append(f"正文仅{len(body.strip())}字，不足{MIN_NOTE_CHARS}字线")
     return (not errs), errs
+
+
+# ---- Rust 单判定薄壳（validate_note）----
+LAST_RUST_ERROR = None
+_RUST_TIMEOUT_SEC = 5
+_NOTE_FACTS = ("sec1Present", "sec2Present", "sec3Present", "sec4Present")
+
+
+class _RustUnavailable(Exception):
+    pass
+
+
+def _rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("ROLLOVER_NOTE_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return HERE.parent / "core-rust" / "target" / "release" / "console-core"
+
+
+def _canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    if case["textEmpty"]:
+        return _canon({"ok": False, "errs": ["说明为空"]})
+    errs = [f"缺节: {sec}" for name, sec in zip(_NOTE_FACTS, NOTE_SECTIONS)
+            if not case[name]]
+    if case["bodyLen"] < MIN_NOTE_CHARS:
+        errs.append(f"正文仅{case['bodyLen']}字，不足{MIN_NOTE_CHARS}字线")
+    return _canon({"ok": not errs, "errs": errs})
+
+
+def _judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    global LAST_RUST_ERROR
+    try:
+        expected = _expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _RustUnavailable("binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _RustUnavailable(f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "rollover-note-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _RustUnavailable("malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _RustUnavailable(f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _RustUnavailable("malformed_result: verdict contradicts facts")
+    LAST_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _note_case(text):
+    """只提取布尔/数值事实，保 oracle 访问顺序。
+
+    textEmpty 求值与 oracle 首行逐字同式：假值（含
+    None/0/[]/b""）短路走空不碰 strip；真值无 strip 抛
+    AttributeError；bytes 过 strip 后在节包含检查抛
+    TypeError；自定义类型同理在 contains/re.sub 原样抛，
+    异常类型与发生点与 oracle 一致。空时其余事实标
+    None；非空逐节 contains 后才 re.sub 算 bodyLen。
+    说明原文不入 case。
+    """
+    case = {"kind": "note", "textEmpty": None, "bodyLen": None}
+    for name in _NOTE_FACTS:
+        case[name] = None
+    text_empty = not text or not text.strip()
+    case["textEmpty"] = text_empty
+    if text_empty:
+        return case
+    for name, sec in zip(_NOTE_FACTS, NOTE_SECTIONS):
+        case[name] = sec in text
+    body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    case["bodyLen"] = len(body.strip())
+    return case
+
+
+def validate_note(text):
+    """非空闸判定唯一来源 Rust rollover-note-check kind
+    note；Rust 不可用 fail-closed 返回 (False, [明确错误
+    串]) 绝不放行空/半成品说明，记 LAST_RUST_ERROR。
+    事实提取异常按 oracle 顺序原样抛出。"""
+    if _rust_disabled():
+        return validate_note_python(text)
+    global LAST_RUST_ERROR
+    case = _note_case(text)
+    try:
+        verdict = _judge(case)
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False, [f"说明校验不可用（Rust 判定故障，拒绝注入）: {exc}"]
+    return verdict["ok"], verdict["errs"]
 
 
 def ensure_note(p, force=False):

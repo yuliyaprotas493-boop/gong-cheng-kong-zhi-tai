@@ -2,16 +2,36 @@
 
 Only PNG/JPEG files selected by the operator are read. Payload bytes are held
 in memory for one invocation and are never copied to the Orca ledger.
+
+判定单源 Rust（加速Rust31 工部施工待刑部独立审，本地未推
+云端）：_dimensions 图片宽高范围判定唯一来源 console-core
+image-dimensions-check --stdin kind image_dimensions
+（backend/core-rust/src/image_dimensions.rs）。本模块只
+提取布尔/钳制数值事实并保 oracle 短路顺序（width 精确
+int→height 精确 int→数值比较，短路未取事实标 null 且
+Rust 校验一致性；两者精确时宽高钳制到 [-1,8193] 送
+Rust，合法域 1..8192 内不变、域外映射仍非法、乘积只
+在入域时决定故钳制等价，巨大 int 原文不入 stdin）：
+图片字节/路径、密钥不入 stdin，env 仅 PATH；PNG/JPEG
+解析、文件读取与 load/validate 其余逻辑留 Python 明标
+未迁。原判定留 _dimensions_python 作 oracle/回滚
+（IMAGE_DIMENSIONS_RUST_CHECK=0 纯 Python 降级非等价
+明标，只许限时应急）；二进制缺失/超时/畸形/假 verdict
+全事实 expected 严格比对拒绝时 fail-closed：raise 同一
+ImageInputError('image_dimensions_out_of_range')，绝不
+放行，记 LAST_IMAGE_DIMENSIONS_RUST_ERROR，不造绿。
 """
 from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
 import struct
+import subprocess
 import zlib
 
 MAX_IMAGES = 4
@@ -44,9 +64,131 @@ class ImagePayload:
                 "data": base64.b64encode(self.data).decode("ascii")}
 
 
-def _dimensions(width, height):
+def _dimensions_python(width, height):
     if (type(width) is not int or type(height) is not int or width < 1 or height < 1
             or width > MAX_DIMENSION or height > MAX_DIMENSION or width * height > MAX_PIXELS):
+        raise ImageInputError("image_dimensions_out_of_range")
+    return width, height
+
+
+# ---- Rust 单判定薄壳（_dimensions）----
+LAST_IMAGE_DIMENSIONS_RUST_ERROR = None
+_IMAGE_DIMENSIONS_RUST_TIMEOUT_SEC = 5
+
+
+class _ImageDimensionsRustUnavailable(Exception):
+    pass
+
+
+def _image_dimensions_rust_disabled():
+    """回滚开关动态读 env（免重启）；=0 时纯 Python 降级非等价明标。"""
+    return os.environ.get("IMAGE_DIMENSIONS_RUST_CHECK", "").strip() == "0"
+
+
+def _console_core_bin():
+    env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return (Path(__file__).resolve().parent.parent / "core-rust"
+            / "target" / "release" / "console-core")
+
+
+def _image_dimensions_canon(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _image_dimensions_expected_for(case):
+    """全事实 expected（护栏只拒不放行）；与 Rust 同语义复算。"""
+    valid = bool(case["widthExactInt"]
+                 and case["heightExactInt"] is True
+                 and case["width"] is not None
+                 and case["height"] is not None
+                 and 1 <= case["width"] <= MAX_DIMENSION
+                 and 1 <= case["height"] <= MAX_DIMENSION
+                 and case["width"] * case["height"] <= MAX_PIXELS)
+    return _image_dimensions_canon({"valid": valid})
+
+
+def _image_dimensions_judge(case):
+    """spawn Rust 判定一例；故障/假 verdict 抛不可用异常。"""
+    global LAST_IMAGE_DIMENSIONS_RUST_ERROR
+    try:
+        expected = _image_dimensions_expected_for(case)
+    except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
+        expected = None
+    binp = _console_core_bin()
+    if not binp.is_file() or not os.access(binp, os.X_OK):
+        raise _ImageDimensionsRustUnavailable(
+            "binary_missing_or_not_executable")
+    env = {}
+    if os.environ.get("PATH"):
+        env["PATH"] = os.environ["PATH"]
+    try:
+        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
+    except (ValueError, RecursionError) as exc:
+        raise _ImageDimensionsRustUnavailable(
+            f"encode_error: {type(exc).__name__}")
+    try:
+        proc = subprocess.run(
+            [str(binp), "image-dimensions-check", "--stdin"],
+            input=payload, capture_output=True, text=True, env=env,
+            timeout=_IMAGE_DIMENSIONS_RUST_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise _ImageDimensionsRustUnavailable(
+            f"timeout_{_IMAGE_DIMENSIONS_RUST_TIMEOUT_SEC}s")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _ImageDimensionsRustUnavailable(
+            f"spawn_error: {type(exc).__name__}")
+    try:
+        doc = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        raise _ImageDimensionsRustUnavailable(
+            "malformed_output: stdout 不是 JSON")
+    if (proc.returncode != 0 or not isinstance(doc, dict)
+            or doc.get("ok") is not True
+            or not isinstance(doc.get("results"), list)
+            or len(doc["results"]) != 1
+            or not isinstance(doc["results"][0], dict)
+            or doc["results"][0].get("status") != "ok"
+            or not isinstance(doc["results"][0].get("value"), str)):
+        raise _ImageDimensionsRustUnavailable(
+            f"malformed_result: rc={proc.returncode}")
+    verdict = doc["results"][0]["value"]
+    if expected is None or verdict != expected:
+        raise _ImageDimensionsRustUnavailable(
+            "malformed_result: verdict contradicts facts")
+    LAST_IMAGE_DIMENSIONS_RUST_ERROR = None
+    return json.loads(verdict)
+
+
+def _dimensions(width, height):
+    """图片宽高范围判定唯一来源 Rust image-dimensions-check
+    kind image_dimensions；Rust 不可用 fail-closed：raise
+    同一 ImageInputError，绝不放行，记
+    LAST_IMAGE_DIMENSIONS_RUST_ERROR。事实提取保 oracle
+    短路顺序（width 精确 int→height 精确 int→钳制数值，
+    精确 int 无子类覆盖行为）；图片字节/路径不入 stdin。"""
+    if _image_dimensions_rust_disabled():
+        return _dimensions_python(width, height)
+    global LAST_IMAGE_DIMENSIONS_RUST_ERROR
+    width_exact = type(width) is int
+    height_exact = (type(height) is int) if width_exact else None
+    width_fact = None
+    height_fact = None
+    if width_exact and height_exact:
+        width_fact = max(-1, min(MAX_DIMENSION + 1, width))
+        height_fact = max(-1, min(MAX_DIMENSION + 1, height))
+    case = {"kind": "image_dimensions",
+            "widthExactInt": width_exact,
+            "heightExactInt": height_exact,
+            "width": width_fact, "height": height_fact}
+    try:
+        verdict = _image_dimensions_judge(case)
+    except _ImageDimensionsRustUnavailable as exc:
+        LAST_IMAGE_DIMENSIONS_RUST_ERROR = str(exc)
+        raise ImageInputError(
+            "image_dimensions_out_of_range") from None
+    if not verdict["valid"]:
         raise ImageInputError("image_dimensions_out_of_range")
     return width, height
 
