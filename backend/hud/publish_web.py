@@ -294,13 +294,13 @@ def selftest():
         # 出口脱敏兜底 (整改2): 旧明细文件发布前白名单投影
         (data / "realtime-search-live.json").write_text(json.dumps({
             "schema": "console-realtime-search/v1",
-            "stateDir": "/home/u/secret-dir",
+            "stateDir": "/home/<user>/secret-dir",
             "daemon": {"running": True, "pid": 42,
-                       "cmd": "python3 /home/u/realtime_watch.py --watch"},
+                       "cmd": "python3 /home/<user>/realtime_watch.py --watch"},
             "counts": {"sources": 1, "errors": 1},
             "sources": [{"name": "甲源",
                          "url": "https://secret.example/feed?token=abc",
-                         "status": "error", "lastError": "boom /home/u",
+                         "status": "error", "lastError": "boom /home/<user>",
                          "hub": "https://hub.example"}],
             "events": [{"seq": 1, "source": "甲源",
                         "kind": "page_changed", "title": "私密标题",
@@ -315,7 +315,7 @@ def selftest():
         check("realtime旧明细发布前脱敏投影",
               not missing and rows[0]["state"] == "published"
               and "secret.example" not in published
-              and "/home/u" not in published
+              and "/home/<user>" not in published
               and "私密标题" not in published
               and "内容片段" not in published
               and '"pid"' not in published

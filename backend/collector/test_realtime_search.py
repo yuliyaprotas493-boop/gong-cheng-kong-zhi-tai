@@ -106,7 +106,7 @@ class RealtimeSearchTest(unittest.TestCase):
         write(self.dir / "state.json", json.dumps({
             "https://secret.example/feed?token=abc": {
                 "checked": "2026-12-15T06:00:00Z", "status": "ok",
-                "fails": 1, "last_error": "GET /home/u/x failed",
+                "fails": 1, "last_error": "GET /home/<user>/x failed",
                 "hub": "https://hub.example/push"}}))
         write(self.dir / "events.jsonl", json.dumps({
             "seq": 1, "at": "2026-12-15T06:00:00Z", "source": "甲源",
@@ -116,7 +116,7 @@ class RealtimeSearchTest(unittest.TestCase):
         detail = rs.collect(self.dir)
         pub = rs.public_projection(detail)
         blob = json.dumps(pub, ensure_ascii=False)
-        for leaked in ("secret.example", "token=abc", "/home/u",
+        for leaked in ("secret.example", "token=abc", "/home/<user>",
                        "hub.example", "私密标题", "a.example/private",
                        "内容片段", "stateDir", '"pid"', '"cmd"',
                        '"url"', '"hub"', '"lastError"', '"diff"',
