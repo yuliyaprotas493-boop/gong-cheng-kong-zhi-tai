@@ -267,6 +267,20 @@ def _snapshot_loop(action):
     except Exception:
         return {"loop": action, "ok": r["ok"], "err": r["err"]}
 
+def _collector_cmd(watch=False):
+    """collector 命令: SESSIONS 与 SPACE_SESSIONS 同路径时不传 --mirror-out。
+    CONSOLE_DATA_DIR 被钉到空间目录 (watchdog env) 时两路径重合,
+    传同路径 mirror 会被 collector 拒启整线停摆 (2026-12-21 00:46 实证);
+    同路径时主写即镜像, 省略不丢数据。"""
+    cmd = [sys.executable, str(COLLECTOR)]
+    if watch:
+        cmd += ["--watch", str(WATCH_SEC)]
+    cmd += ["--out", str(SPACE_SESSIONS)]
+    if os.path.realpath(SESSIONS) != os.path.realpath(SPACE_SESSIONS):
+        cmd += ["--mirror-out", str(SESSIONS)]
+    cmd += ["--feed-out", str(SPACE_FEED)]
+    return cmd
+
 def start_watch():
     with _start_lock():
         pid = daemon_pid()
@@ -278,8 +292,7 @@ def start_watch():
         log = open(LOGFILE, "ab")
         try:
             p = subprocess.Popen(
-                [sys.executable, str(COLLECTOR), "--watch", str(WATCH_SEC), "--out", str(SPACE_SESSIONS),
-                 "--mirror-out", str(SESSIONS), "--feed-out", str(SPACE_FEED)],
+                _collector_cmd(watch=True),
                 stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
         finally:
             log.close()
@@ -1324,9 +1337,7 @@ def _quota_chain(before_fetched):
         steps.append({"step": "collector", "ok": True, "via": f"watch-daemon pid={pid}",
                       "ageSec": round(age, 1)})
     else:
-        steps.append(run_step("collector",
-                              [sys.executable, str(COLLECTOR), "--out", str(SPACE_SESSIONS),
-                               "--mirror-out", str(SESSIONS), "--feed-out", str(SPACE_FEED)]))
+        steps.append(run_step("collector", _collector_cmd()))
     # 5) context: 真上下文水位+过线自动处置 (压缩派 worker, 本步只等快照)
     steps.append(run_step("context", [sys.executable, str(CONTEXT_GUARD), "--once"], timeout=180))
     # 5b) rollover: 带交接说明的会话迁移提案账 (只扫触发源出提案, 批准/执行由人;
