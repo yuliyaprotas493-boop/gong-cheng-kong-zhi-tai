@@ -15,6 +15,7 @@ const okDoc = (over = {}) => ({
   state: "ok", reasons: [],
   stale: false, consecutiveFailures: 0,
   degradedCounts: {total: 0, byType: {}},
+  readFailedProviders: [],
   ...over,
 })
 const lines = (v) => v.lines.join("\n")
@@ -880,6 +881,67 @@ test("加速学习36：分隔/Unicode括号/空对/新键名粘连双端同遮�
     "authorization%20failed", "token.count=3", "tokenCount=3",
     "monkey=banana", "publicKey=abc123",
   ]) assert.equal(heartbeatReasonLabel(r), r, r)
+})
+
+test("条件3：quota单家读失败非空显降级行+title/detail点名+tone非ok", () => {
+  const v = heartbeatSummaryView(okDoc({
+    state: "degraded", reasons: ["quota单家读失败: glm、minimax"],
+    readFailedProviders: ["glm", "minimax"],
+  }), NOW)
+  assert.equal(v.tone, "unknown")
+  assert.match(lines(v), /quota单家读失败：glm、minimax/)
+  assert.match(v.title, /quota单家读失败：glm、minimax/)
+  assert.match(v.detail, /quota单家读失败：glm、minimax/)
+  // state 被绕过写成 ok 也不假绿
+  const bypass = heartbeatSummaryView(okDoc({
+    readFailedProviders: ["glm"],
+  }), NOW)
+  assert.equal(bypass.tone, "unknown")
+  assert.match(bypass.title, /quota单家读失败：glm/)
+  assert.match(bypass.detail, /quota单家读失败：glm/)
+  assert.match(lines(bypass), /quota单家读失败：glm/)
+  // alert 时同样折叠外点名
+  const alert = heartbeatSummaryView(okDoc({
+    stale: true, state: "degraded",
+    reasons: ["quota单家读失败: glm"],
+    readFailedProviders: ["glm"],
+  }), NOW)
+  assert.equal(alert.tone, "alert")
+  assert.match(alert.title, /quota单家读失败：glm/)
+  assert.match(alert.detail, /quota单家读失败：glm/)
+})
+
+test("条件3：readFailedProviders缺失/null未知不假绿不误报，空数组ok", () => {
+  const d = okDoc(); delete d.readFailedProviders
+  for (const doc of [d, okDoc({readFailedProviders: null})]) {
+    const v = heartbeatSummaryView(doc, NOW)
+    assert.equal(v.tone, "unknown")
+    assert.match(v.title, /quota单家读失败名单/)
+    assert.match(lines(v),
+      /quota单家读失败：未知（字段缺失，不按无失败算）/)
+    assert.doesNotMatch(lines(v), /quota单家读失败：无/)
+  }
+  const ok = heartbeatSummaryView(okDoc(), NOW)
+  assert.equal(ok.tone, "ok")
+  assert.match(lines(ok), /quota单家读失败：无/)
+})
+
+test("条件3：readFailedProviders坏形状整卡unknown不回显", () => {
+  const bads = [
+    "glm", [1], ["/home/someone/x"], ["sk-fakefakefakefakefake"],
+    ["ghp_fakefakefakefake"], ["Ab3dEf6hIjKlMnOpQr"],
+    ["glm", "glm"], ["9glm"], ["a".repeat(33)],
+    Array.from({length: 17}, (_, i) => `p${i}`),
+  ]
+  for (const b of bads) {
+    const v = heartbeatSummaryView(okDoc({
+      readFailedProviders: b,
+    }), NOW)
+    assert.equal(v.tone, "unknown", JSON.stringify(b))
+    assert.equal(v.lines.length, 0, JSON.stringify(b))
+    assert.doesNotMatch(v.title + v.detail,
+      /abcdefgh12345678|someone|Ab3dEf6h/)
+  }
 })
 
 test("过期/未来：>300 秒或明显未来 unknown，旧数不显为现状", () => {

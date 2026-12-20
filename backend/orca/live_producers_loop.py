@@ -36,13 +36,17 @@ watchdog 只盯 collector/quota/cost/context/orca/infra, 不盯这三份。
             线程结果进心跳 quota 步/generatedAt.quota, 主周期卡住
             时心跳 quota 信息可能滞后, 以 quota-live generatedAt 为准。
 每轮写心跳 backend/data/live-producers-loop.json (pid/各源 generatedAt/最近错误)。
-单实例 pidfile + cmdline 核对。用法:
+单实例 flock 贯穿 watch 生命周期 (照 snapshot_loop 先例; 2026-12-20 下一批B:
+此前只有 pidfile+cmdline 核对, 手工双开 --watch 会双写且 pidfile 只记一个,
+ensure 并发也可双拉) + pidfile/cmdline 核对供探活。拿不到锁的 --watch
+退出码 3、--once 退出码 1, 都不写 pidfile/心跳/数据。flock 由内核在进程
+退出 (含 kill -9 崩溃) 时自动释放, 不留死锁, 无需删锁文件。用法:
   live_producers_loop.py --ensure   # 不在就拉起, 在就报 pid (watchdog 兜底 cron 每15分钟调)
   live_producers_loop.py --watch    # 常驻
-  live_producers_loop.py --once     # 跑一轮 (dashboard 仍按年龄闸)
+  live_producers_loop.py --once     # 跑一轮 (dashboard 仍按年龄闸; 常驻在跑时被拒不双写)
   live_producers_loop.py --status   # 只读心跳
 """
-import argparse, json, os, shutil, subprocess, sys, threading, time
+import argparse, fcntl, json, os, shutil, subprocess, sys, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,6 +54,7 @@ HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
 PIDFILE = DATA / ".live-producers-loop.pid"
+LOCKFILE = DATA / ".live-producers-loop.lock"
 HEARTBEAT = DATA / "live-producers-loop.json"
 LOGFILE = DATA / "live-producers-loop.log"
 INTERVAL = 30
@@ -116,8 +121,22 @@ def run_step(name, cmd, timeout=300):
             if x.get("partial") or x.get("failedShards"):
                 out["partial"] = bool(x.get("partial"))
                 out["failedShards"] = x.get("failedShards") or []
-            if x.get("providers") is not None:  # quota 单家 ok 明标透传
-                out["providers"] = x["providers"]
+            if x.get("providers") is not None or \
+                    x.get("providerStatus") is not None:
+                # quota 单家明标透传 (高标准验收9残余1): providers
+                # {name:ok} 分不清 pending/read_failed, providerStatus
+                # {name:status} 区分; 派生 readFailedProviders/degraded
+                # 只认 status==read_failed, pending_registration 是
+                # 未注册常态不算降级。不改 ok 语义 (fail-soft: 单家
+                # 读失败不翻心跳步 ok, 靠 degraded 明标不假绿)。
+                if x.get("providers") is not None:
+                    out["providers"] = x["providers"]
+                ps = x.get("providerStatus")
+                out["providerStatus"] = ps if isinstance(ps, dict) else {}
+                out["readFailedProviders"] = sorted(
+                    n for n, s in out["providerStatus"].items()
+                    if s == "read_failed")
+                out["degraded"] = bool(out["readFailedProviders"])
             if x.get("oldChainMirror") is not None:
                 out["oldChainMirror"] = x["oldChainMirror"]
         return out
@@ -166,8 +185,9 @@ def _quota_thread():
                      "import refresh,json;"
                      "print(json.dumps(refresh._quota_lane(),ensure_ascii=False))"],
                     150)
-                # providers 明标透传: 单家读失败靠 providers[].ok 可见,
-                # generatedAt 推进不掩盖单家失败 (探针只查整面年龄)。
+                # providers/providerStatus 明标透传: 单家 read_failed
+                # 靠心跳步 degraded/readFailedProviders 可见 (残余1),
+                # generatedAt 推进不掩盖单家失败。
                 with _quota_lock:
                     _quota_state["step"] = step
                     _quota_state["runs"] += 1
@@ -196,6 +216,27 @@ def _selftest_quota():
     check("missing-due", _quota_due(None, 0, now))
     check("backoff-holds", not _quota_due(None, now - 1, now))
     check("backoff-expires", _quota_due(None, now - QUOTA_FAIL_BACKOFF_SEC - 1, now))
+    # 残余1: run_step 透传 providerStatus 并派生 degraded/
+    # readFailedProviders; pending 不算降级, ok 语义不变。
+    def fake_quota_step(provider_status):
+        doc = {"step": "quota", "ok": True,
+               "providers": {n: s == "ok"
+                             for n, s in provider_status.items()},
+               "providerStatus": provider_status}
+        return run_step("quota", [sys.executable, "-c",
+                                  "import json;print(json.dumps("
+                                  + repr(doc) + "))"], 30)
+    s = fake_quota_step({"glm": "read_failed", "kimi": "pending_registration",
+                         "minimax": "ok"})
+    check("read-failed-degraded", s["ok"] and s["degraded"]
+          and s["readFailedProviders"] == ["glm"]
+          and s["providerStatus"]["kimi"] == "pending_registration")
+    s = fake_quota_step({"kimi": "pending_registration", "minimax": "ok"})
+    check("pending-not-degraded", s["ok"] and not s["degraded"]
+          and s["readFailedProviders"] == [])
+    s = fake_quota_step({"glm": "ok", "minimax": "ok"})
+    check("all-ok-clean", s["ok"] and not s["degraded"]
+          and s["readFailedProviders"] == [])
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False))
     return 0 if ok else 1
@@ -249,6 +290,85 @@ def cycle():
     return hb
 
 
+_lock_fd = None
+def acquire_lock():
+    """flock 单实例锁, 贯穿 watch 生命周期: 拿到才算本实例, 拿不到
+    已有常驻在跑。fd 必须活到进程结束 (勿回收/勿关), 内核在进程
+    退出或崩溃 (kill -9) 时自动释放, 不留死锁。照 snapshot_loop
+    acquire_lock 先例, 另把 pid 写进锁文件供人工诊断 (谁持锁)。"""
+    global _lock_fd
+    # 不做"本进程已持锁"短路: 每次都真开新 fd 抢 flock (锁绑打开文件
+    # 描述, 同进程第二把也会被内核拒), 自测证明的是真 flock 不是标志位。
+    DATA.mkdir(parents=True, exist_ok=True)
+    # O_CLOEXEC 显式关继承: flock 绑打开文件描述, cycle 子进程若继承
+    # 锁 fd, 父死子活锁不释放 (审查条件2; subprocess 默认 close_fds
+    # 之外再加一层, 不靠默认)。不开 O_TRUNC: 抢锁前截断会抹掉持锁者 pid。
+    fd = os.open(LOCKFILE, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False
+    try:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass  # pid 只是诊断信息, 写失败不影响锁本身, 不因此拒启
+    _lock_fd = fd
+    return True
+
+
+def acquire_single_instance():
+    """watch/--once 入口: flock + 过渡期 legacy 检查 (审查条件1)。
+    生产旧进程是无锁旧代码, 新实例抢锁会成功并与旧进程双写;
+    抢锁后查 pidfile/cmdline, 有活着的非本进程实例 (legacy) 则
+    释放锁拒启。旧进程按预案先 kill 再 ensure 时此检查自然放行
+    (pidfile 残留死 pid, daemon_pid 判 None)。"""
+    if not acquire_lock():
+        return False
+    legacy = daemon_pid()
+    if legacy and legacy != os.getpid():
+        _release_lock()
+        return False
+    return True
+
+
+def _release_lock():
+    """仅自测用: 主动释放本进程的锁。生产路径靠进程退出由内核释放。"""
+    global _lock_fd
+    if _lock_fd is not None:
+        os.close(_lock_fd)
+        _lock_fd = None
+
+
+def _selftest_lock():
+    """隔离自测: 锁文件指到临时目录, 不碰生产 DATA。证明首把拿到、
+    第二把被拒、释放后可再拿。跨进程/崩溃语义由外部隔离测试证明。"""
+    global LOCKFILE
+    import tempfile
+    checks = []
+    def check(name, cond):
+        checks.append({"name": name, "ok": bool(cond)})
+    saved = LOCKFILE
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            LOCKFILE = Path(td) / ".live-producers-loop.lock"
+            check("first-acquire", acquire_lock())
+            check("second-acquire-refused", not acquire_lock())
+            check("lockfile-records-pid",
+                  LOCKFILE.read_text().strip() == str(os.getpid()))
+            _release_lock()
+            check("reacquire-after-release", acquire_lock())
+            _release_lock()
+    finally:
+        _release_lock()
+        LOCKFILE = saved
+    ok = all(c["ok"] for c in checks)
+    print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False))
+    return 0 if ok else 1
+
+
 def daemon_pid():
     try:
         pid = int(PIDFILE.read_text().strip())
@@ -274,12 +394,38 @@ def ensure():
         if daemon_pid() == p.pid and HEARTBEAT.exists():
             return {"loop": "started", "pid": p.pid, "alive": True}
         time.sleep(1)
+    if p.poll() is not None:
+        # 并发 ensure 竞态: 两路都查到无 daemon 都拉起, flock 只放行
+        # 一个, 输家退出码 3。退出码 3 本身就是 already-running 的
+        # 权威信号 (审查条件3): 赢家抢锁成功到写 pidfile 间有窗口,
+        # 此刻 daemon_pid() 可能还查不到, 不能因此误报 start-failed。
+        if p.returncode == 3:
+            winner = daemon_pid()
+            if not winner:
+                try:
+                    winner = int(LOCKFILE.read_text().strip()) or None
+                except Exception:
+                    winner = None
+            return {"loop": "already-running", "pid": winner,
+                    "note": f"并发 ensure 输家 pid={p.pid} 已被单实例锁拒退"}
+        winner = daemon_pid()
+        if winner and winner != p.pid:
+            return {"loop": "already-running", "pid": winner,
+                    "note": f"并发 ensure 输家 pid={p.pid} 已被单实例锁拒退"}
     return {"loop": "started-unverified" if p.poll() is None else "start-failed",
             "pid": p.pid, "alive": p.poll() is None, "log": str(LOGFILE)}
 
 
 def watch():
     DATA.mkdir(parents=True, exist_ok=True)
+    if not acquire_single_instance():
+        # 第二实例 (含过渡期 legacy 旧进程在跑): 不写 pidfile/心跳,
+        # 立刻大声退出 (退出码 3 同 collector)
+        print(json.dumps({"ok": False, "loop": "already-running",
+                          "pid": daemon_pid(),
+                          "err": "flock 被占, 已有常驻在跑, 本实例退出不双写"},
+                         ensure_ascii=False), flush=True)
+        return 3
     PIDFILE.write_text(str(os.getpid()))
     threading.Thread(target=_quota_thread, name="quota-lane",
                      daemon=True).start()
@@ -303,18 +449,31 @@ def main():
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--selftest-quota", action="store_true")
+    ap.add_argument("--selftest-lock", action="store_true")
     a = ap.parse_args()
     if a.selftest_quota:
         return _selftest_quota()
+    if a.selftest_lock:
+        return _selftest_lock()
     if a.watch:
-        watch()
-        return 0
+        return watch()
     if a.status:
         print(json.dumps({"pid": daemon_pid(),
                           "heartbeat": json.loads(HEARTBEAT.read_text()) if HEARTBEAT.exists() else None},
                          ensure_ascii=False))
         return 0
-    print(json.dumps(ensure() if a.ensure else cycle(), ensure_ascii=False))
+    if a.ensure:
+        print(json.dumps(ensure(), ensure_ascii=False))
+        return 0
+    # --once (及无参默认): 与常驻同锁, 常驻在跑时被拒不双写 (照
+    # snapshot_loop --once 先例, 退出码 1)
+    if not acquire_single_instance():
+        print(json.dumps({"ok": False, "loop": "already-running",
+                          "pid": daemon_pid(),
+                          "err": "常驻循环在跑, --once 不双写不写心跳"},
+                         ensure_ascii=False))
+        return 1
+    print(json.dumps(cycle(), ensure_ascii=False))
     return 0
 
 

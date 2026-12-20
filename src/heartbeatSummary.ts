@@ -54,6 +54,15 @@ const isBadDegradedKey = (k: string): boolean =>
   || k.split(":").some((seg) => isTokenLikeSeg(seg)
     || /^(?:sk-|gh[pousr]_|github_pat_)/i.test(seg));
 
+// 条件3 quota 单家读失败名单：与生产者 _valid_provider 同口径
+// （严名形、token 形与裸 key 前缀拒收）。缺失/null 是未知明标
+// 不按无失败算；[] 是已知无失败；形状坏整卡 unknown 不回显。
+const PROVIDER_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const isBadProvider = (name: unknown): boolean =>
+  typeof name !== "string" || !PROVIDER_RE.test(name)
+  || isTokenLikeSeg(name)
+  || /^(?:sk-|gh[pousr]_|github_pat_)/i.test(name);
+
 // reasons 第二层防线：生产者已脱敏，前端再见疑似未脱敏串
 // （绝对/Windows/UNC/~/相对上跳路径、凭据头、token 前缀、
 // URL 内嵌凭据、≥32 位 hex、控制符）只遮蔽该条不回显，
@@ -1219,11 +1228,27 @@ export function heartbeatSummaryView(d: any, nowMs: number = Date.now()): Heartb
     }
   }
 
+  // 条件3：readFailedProviders 缺失/null=未知，[]=已知无失败，
+  // 非空合法=单家读失败降级点名；形状坏（非数组/非字符串/
+  // 名形不合/重复/>16/token 形）整卡 unknown 不回显。
+  const rfp = d.readFailedProviders;
+  let readFailed: string[] | null = null;
+  if (rfp !== undefined && rfp !== null) {
+    if (!Array.isArray(rfp) || rfp.length > 16
+        || rfp.some(isBadProvider)
+        || new Set(rfp).size !== rfp.length)
+      return bad("心跳投影数据形状不对（readFailedProviders 非合法 provider 名单），不能当心跳正常。");
+    readFailed = rfp;
+  }
+  const quotaNote = readFailed !== null && readFailed.length > 0
+    ? `quota单家读失败：${readFailed.join("、")}` : null;
+
   const unknownParts: string[] = [];
   if (!isCount(failures)) unknownParts.push("连续失败次数");
   if (typeof stale !== "boolean") unknownParts.push("stale 标记");
   if (dcTotal === null) unknownParts.push("降级计数总数");
   if (dcByType === null) unknownParts.push("降级计数分类");
+  if (readFailed === null) unknownParts.push("quota单家读失败名单");
 
   const lines: string[] = [
     `状态 state：${d.state}${d.state === "degraded" ? "（投影降级，见下方 reasons）" : ""}`,
@@ -1244,6 +1269,9 @@ export function heartbeatSummaryView(d: any, nowMs: number = Date.now()): Heartb
       + (entries.length ? `；byType：${shown}${entries.length > 10 ? `，另 ${entries.length - 10} 类未显示` : ""}` : "；byType：无分类")
       + (sum !== dcTotal ? `（byType 合计 ${sum} 与 total 不一致，含未回显键，只认 total）` : ""));
   }
+  lines.push(readFailed === null
+    ? "quota单家读失败：未知（字段缺失，不按无失败算）"
+    : quotaNote ?? "quota单家读失败：无");
   if (d.reasons.length > 0) {
     for (const r of d.reasons.slice(0, 20)) lines.push(`reasons：${heartbeatReasonLabel(r)}`);
     if (d.reasons.length > 20) lines.push(`reasons 另 ${d.reasons.length - 20} 条未显示`);
@@ -1255,17 +1283,21 @@ export function heartbeatSummaryView(d: any, nowMs: number = Date.now()): Heartb
   if (alert)
     return {
       tone: "alert",
-      title: `心跳投影报警：${stale === true ? "stale（心跳过期）" : ""}${stale === true && isCount(failures) && failures > 0 ? " · " : ""}${isCount(failures) && failures > 0 ? `连续失败 ${failures} 次` : ""}`,
-      detail: `数据时间 ${d.generatedAt}（${heartbeatAgeLabel(ageMs)}），state=${d.state}。本地接读，空间未部署前你入口还看不到这张卡。`,
+      title: `心跳投影报警：${stale === true ? "stale（心跳过期）" : ""}${stale === true && isCount(failures) && failures > 0 ? " · " : ""}${isCount(failures) && failures > 0 ? `连续失败 ${failures} 次` : ""}${quotaNote ? ` · ${quotaNote}` : ""}`,
+      detail: `数据时间 ${d.generatedAt}（${heartbeatAgeLabel(ageMs)}），state=${d.state}。${quotaNote ? `${quotaNote}。` : ""}本地接读，空间未部署前你入口还看不到这张卡。`,
       lines,
     };
-  if (d.state === "degraded" || unknownParts.length > 0)
+  // quota 单家读失败非空即使 state 被绕过写成 ok 也不假绿：
+  // tone 降 unknown，title/detail 折叠外点名（banner 无需改）。
+  if (d.state === "degraded" || unknownParts.length > 0 || quotaNote)
     return {
       tone: "unknown",
       title: d.state === "degraded"
-        ? "心跳投影降级（状态未知，不等于正常）"
-        : `心跳投影部分未知：${unknownParts.join("、")}（不按 0/正常算）`,
-      detail: `数据时间 ${d.generatedAt}（${heartbeatAgeLabel(ageMs)}），state=${d.state}。本地接读，空间未部署前你入口还看不到这张卡。`,
+        ? `心跳投影降级（${quotaNote ? `${quotaNote}，` : ""}状态未知，不等于正常）`
+        : quotaNote && unknownParts.length === 0
+          ? `心跳投影降级（${quotaNote}，不按正常算）`
+          : `心跳投影部分未知：${[...unknownParts, ...(quotaNote ? [quotaNote] : [])].join("、")}（不按 0/正常算）`,
+      detail: `数据时间 ${d.generatedAt}（${heartbeatAgeLabel(ageMs)}），state=${d.state}。${quotaNote ? `${quotaNote}。` : ""}本地接读，空间未部署前你入口还看不到这张卡。`,
       lines,
     };
   return {

@@ -70,8 +70,40 @@ def good_source():
     }
 
 
-def project(src):
-    return hp.Projector(src, NOW).project()
+def project(src, read_failed=()):
+    # 条件3: 名单由第二源派生传入; 夹具默认已知无失败 []。
+    # read_failed=None 模拟未接第二源 (未知, 不假绿)。
+    if read_failed is None:
+        return hp.Projector(src, NOW).project()
+    return hp.Projector(src, NOW,
+                        read_failed_providers=list(read_failed)).project()
+
+
+def good_live(quota_step=None):
+    """live-producers-loop.json 好源夹具 (唯一 quota 步)。"""
+    if quota_step is None:
+        quota_step = {"step": "quota", "ok": True,
+                      "providerStatus": {"glm": "ok",
+                                         "deepseek": "ok",
+                                         "kimi": "pending_registration"},
+                      "readFailedProviders": [], "degraded": False}
+    # 返工: 真 schema + 新鲜 at/generatedAt.quota (对齐 NOW,
+    # at 年龄 10s ≤180、quota 年龄 20s ≤120, 防夹具本身过期)。
+    return {"schema": "console-live-producers-loop/v1",
+            "at": "2026-12-19T15:59:50Z",
+            "generatedAt": {"quota": "2026-12-19T15:59:40Z"},
+            "steps": [{"step": "realtime", "ok": True}, quota_step]}
+
+
+def write_both(td, live):
+    (td / "snapshot-loop-live.json").write_text(
+        json.dumps(good_source()), encoding="utf-8")
+    if isinstance(live, bytes):
+        (td / "live-producers-loop.json").write_bytes(live)
+    elif live is not None:
+        (td / "live-producers-loop.json").write_text(
+            live if isinstance(live, str) else json.dumps(live),
+            encoding="utf-8")
 
 
 def main():
@@ -166,8 +198,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as td:
         td = pathlib.Path(td)
-        (td / "snapshot-loop-live.json").write_text(
-            json.dumps(good_source()), encoding="utf-8")
+        write_both(td, good_live())
         script = pathlib.Path(__file__).resolve().parent \
             / "heartbeat_projection.py"
         r = subprocess.run([sys.executable, str(script),
@@ -177,7 +208,9 @@ def main():
         check("CLI ok exit0 原子写产物无路径",
               r.returncode == 0 and out.exists()
               and "/home/" not in out.read_text(encoding="utf-8")
-              and json.loads(out.read_text())["generatedAt"] == NOW)
+              and json.loads(out.read_text())["generatedAt"] == NOW
+              and json.loads(out.read_text())["readFailedProviders"]
+              == [])
         (td / "snapshot-loop-live.json").write_text("{bad",
                                                    encoding="utf-8")
         r = subprocess.run([sys.executable, str(script),
@@ -1126,6 +1159,213 @@ def main():
     ] + keep35r
     check("学习36 正常近邻/锁死清单照显不误伤",
           all(hp.sanitize(c) == c for c in keep36))
+
+    # --- 条件3: quota degraded 接控制台读取方 (第二源派生) ---
+    def build_with(live):
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            write_both(td, live)
+            return hp.build(td, NOW)
+
+    doc = build_with(good_live())
+    check("条件3 pending不算降级 空名单已知无失败 state=ok",
+          doc["readFailedProviders"] == [] and doc["state"] == "ok"
+          and doc["reasons"] == [])
+    doc = build_with(good_live({
+        "step": "quota", "ok": True,
+        "err": "token=supersecretvalue /home/someone/key",
+        "providers": {"glm": False},
+        "providerStatus": {"minimax": "read_failed", "glm": "read_failed",
+                           "deepseek": "ok",
+                           "kimi": "pending_registration"},
+        "readFailedProviders": ["glm", "minimax"], "degraded": True}))
+    text = json.dumps(doc, ensure_ascii=False)
+    check("条件3 read_failed派生排序 degraded 点名 reason",
+          doc["readFailedProviders"] == ["glm", "minimax"]
+          and doc["state"] == "degraded"
+          and any("quota单家读失败" in r and "glm" in r
+                  and "minimax" in r for r in doc["reasons"]))
+    check("条件3 原始err/providers/providerStatus不进投影",
+          "supersecretvalue" not in text and "/home/" not in text
+          and "providerStatus" not in doc and "providers" not in doc
+          and "pending_registration" not in text)
+    doc = build_with(good_live({
+        "step": "quota",
+        "readFailedProviders": ["minimax", "glm", "glm"]}))
+    check("条件3 只剩名单无providerStatus 去重排序受理",
+          doc["readFailedProviders"] == ["glm", "minimax"]
+          and doc["state"] == "degraded")
+    doc = build_with(good_live({"step": "quota",
+                                "providerStatus": {}}))
+    check("返工 providerStatus空表无信息 未知置null degraded",
+          doc["readFailedProviders"] is None
+          and doc["state"] == "degraded" and doc["reasons"])
+    # 空表带名单/degraded 亦未知 (空表不被名单救活)
+    doc = build_with(good_live({"step": "quota",
+                                "providerStatus": {},
+                                "readFailedProviders": [],
+                                "degraded": False}))
+    check("返工 providerStatus空表带空名单仍未知",
+          doc["readFailedProviders"] is None
+          and doc["state"] == "degraded")
+
+    unknown_lives = [
+        ("第二源文件缺失", None),
+        ("第二源坏JSON", "{bad"),
+        ("第二源非对象", '["x"]'),
+        ("第二源坏UTF-8", b'{"steps": "\xff"}'),
+        ("无quota步", {**good_live(),
+                       "steps": [{"step": "realtime", "ok": True}]}),
+        ("多quota步", {**good_live(),
+                       "steps": [good_live()["steps"][1],
+                                 good_live()["steps"][1]]}),
+        ("steps非数组", {**good_live(), "steps": {}}),
+        ("旧步形只有providers (未重启)",
+         good_live({"step": "quota", "ok": True,
+                    "providers": {"glm": True}})),
+    ]
+    bad_unknown = []
+    for name, live in unknown_lives:
+        d = build_with(live)
+        if not (d["readFailedProviders"] is None
+                and d["state"] == "degraded" and d["reasons"]):
+            bad_unknown.append(name)
+    check("条件3 文件/步/字段缺失置null degraded明标未知",
+          not bad_unknown)
+    if bad_unknown:
+        print("  unknown漏:", bad_unknown)
+
+    bad_steps = [
+        {"step": "quota", "readFailedProviders": ["/home/someone/x"]},
+        {"step": "quota",
+         "readFailedProviders": ["sk-fakefakefakefakefake"]},
+        {"step": "quota",
+         "readFailedProviders": ["ghp_fakefakefakefake"]},
+        {"step": "quota",
+         "readFailedProviders": ["Ab3dEf6hIjKlMnOpQr"]},
+        {"step": "quota", "readFailedProviders": [123]},
+        {"step": "quota", "readFailedProviders": "glm"},
+        {"step": "quota",
+         "readFailedProviders": [f"p{i}" for i in range(17)]},
+        {"step": "quota",
+         "readFailedProviders": ["glm"] * 33},
+        {"step": "quota",
+         "providerStatus": {"sk-fakefakefakefakefake": "read_failed"}},
+        {"step": "quota", "providerStatus": {"glm": 1}},
+        {"step": "quota", "providerStatus": []},
+    ]
+    bad_shape = []
+    for st in bad_steps:
+        d = build_with(good_live(st))
+        t = json.dumps(d, ensure_ascii=False)
+        if not (d["readFailedProviders"] is None
+                and d["state"] == "degraded"
+                and "abcdefgh12345678" not in t
+                and "/home/" not in t):
+            bad_shape.append(st)
+    check("条件3 坏名/token形/路径形/超上限置null且不回显",
+          not bad_shape)
+    if bad_shape:
+        print("  shape漏:", bad_shape)
+
+    mismatch_steps = [
+        {"step": "quota",
+         "providerStatus": {"glm": "read_failed"},
+         "readFailedProviders": []},
+        {"step": "quota",
+         "providerStatus": {"glm": "read_failed"},
+         "readFailedProviders": ["glm"], "degraded": False},
+        {"step": "quota",
+         "providerStatus": {"glm": "ok"}, "degraded": True},
+        {"step": "quota", "readFailedProviders": ["glm"],
+         "degraded": "yes"},
+    ]
+    check("条件3 providerStatus/名单/degraded对账不一致置null",
+          all(build_with(good_live(st))["readFailedProviders"] is None
+              and build_with(good_live(st))["state"] == "degraded"
+              for st in mismatch_steps))
+    doc = project(good_source(), read_failed=None)
+    check("条件3 Projector未接第二源默认未知不假绿",
+          doc["readFailedProviders"] is None
+          and doc["state"] == "degraded")
+
+    # --- 返工三洞: 年龄门 / status 白名单 (空表见上) ---
+    def live_mut(mut):
+        live = good_live()
+        mut(live)
+        return live
+
+    stale_lives = [
+        ("at过期181s", live_mut(
+            lambda l: l.update(at="2026-12-19T15:56:59Z"))),
+        ("at缺失", live_mut(lambda l: l.pop("at"))),
+        ("at未来", live_mut(
+            lambda l: l.update(at="2026-12-19T16:00:01Z"))),
+        ("at不可解析", live_mut(lambda l: l.update(at="2020年"))),
+        ("at非字符串", live_mut(lambda l: l.update(at=123))),
+        ("quota过期121s", live_mut(lambda l: l.update(
+            generatedAt={"quota": "2026-12-19T15:57:59Z"}))),
+        ("quota缺失", live_mut(lambda l: l.update(generatedAt={}))),
+        ("generatedAt缺失", live_mut(lambda l: l.pop("generatedAt"))),
+        ("generatedAt非对象", live_mut(
+            lambda l: l.update(generatedAt="2026-12-19T15:59:40Z"))),
+        ("quota未来", live_mut(lambda l: l.update(
+            generatedAt={"quota": "2026-12-19T16:00:01Z"}))),
+        ("quota不可解析", live_mut(lambda l: l.update(
+            generatedAt={"quota": "not-a-time"}))),
+        ("schema不符", live_mut(
+            lambda l: l.update(schema="live-producers-loop/v1"))),
+        ("schema缺失", live_mut(lambda l: l.pop("schema"))),
+        # 非空旧名单过期亦未知, 不冒充现状
+        ("非空名单at过期", {**good_live({
+            "step": "quota",
+            "providerStatus": {"glm": "read_failed"},
+            "readFailedProviders": ["glm"], "degraded": True}),
+            "at": "2020-01-01T00:00:00Z",
+            "generatedAt": {"quota": "2020-01-01T00:00:00Z"}}),
+        ("只剩非空名单quota过期", {**good_live({
+            "step": "quota", "readFailedProviders": ["glm"]}),
+            "generatedAt": {"quota": "2026-12-19T15:00:00Z"}}),
+    ]
+    bad_stale = [name for name, live in stale_lives
+                 if not (build_with(live)["readFailedProviders"]
+                         is None
+                         and build_with(live)["state"] == "degraded"
+                         and build_with(live)["reasons"])]
+    check("返工 第二源年龄门过期/缺失/未来/不可解析/schema置null",
+          not bad_stale)
+    if bad_stale:
+        print("  stale漏:", bad_stale)
+    # 边界恰 180s/120s 放行; now 不可解析置未知不放行
+    doc = build_with(live_mut(lambda l: l.update(
+        at="2026-12-19T15:57:00Z",
+        generatedAt={"quota": "2026-12-19T15:58:00Z"})))
+    check("返工 年龄门边界at180s/quota120s放行 state=ok",
+          doc["readFailedProviders"] == [] and doc["state"] == "ok")
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+        write_both(td, good_live())
+        doc = hp.build(td, "not-a-time")
+    check("返工 now不可解析置null未知不放行",
+          doc["readFailedProviders"] is None
+          and doc["state"] == "degraded")
+
+    bad_status = ["unknown", "exploded", "Read_Failed", "OK", "",
+                   "pending", None, 1, ["ok"]]
+    bad_status_leak = []
+    for v in bad_status:
+        d = build_with(good_live({
+            "step": "quota",
+            "providerStatus": {"glm": v, "deepseek": "ok"}}))
+        t = json.dumps(d, ensure_ascii=False)
+        if not (d["readFailedProviders"] is None
+                and d["state"] == "degraded"
+                and "exploded" not in t and "Read_Failed" not in t):
+            bad_status_leak.append(v)
+    check("返工 未知status值整字段null不回显",
+          not bad_status_leak)
+    if bad_status_leak:
+        print("  status漏:", bad_status_leak)
 
     failed = [n for n, ok in CHECKS if not ok]
     print(f"heartbeat_projection test {len(CHECKS)-len(failed)}"

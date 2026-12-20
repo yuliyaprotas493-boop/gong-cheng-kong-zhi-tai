@@ -19,7 +19,16 @@ botQuotaTruthRefresh/指纹/tasksByMappedStatus/lastError):
   tasksGeneratedAt/AgeSec/State/Total/ByStatus/Error、
   advisoryGeneratedAt/AgeSec/State/Error、
   contextGeneratedAt/AgeSec/Error、
-  degradedCounts{total,byType} (键不含路径才进 byType, 否则只计总数)。
+  degradedCounts{total,byType} (键不含路径才进 byType, 否则只计总数)、
+  readFailedProviders (同目录 live-producers-loop.json 唯一 quota 步
+  providerStatus 中 read_failed 键派生, 与步上同名字段/degraded 对账;
+  第二源须 schema 相符且 at 年龄 ≤180s、generatedAt.quota 年龄
+  ≤120s (缺失/未来/不可解析/过期一律未知, 非空旧名单亦不冒充
+  现状); providerStatus 空表=无信息未知、状态值只认
+  ok/pending_registration/read_failed 白名单其余整字段未知;
+  第二源缺失/坏/无或多 quota 步/字段缺失/名形不合/对账不一致一律
+  null + 明标未知不按无失败算, 空数组才是已知无失败; 不透传
+  err/providers/providerStatus 原始文本)。
 
 脱敏: 所有字符串过 sanitize()——剥 /home/<user> 与仓根及常见绝对
 路径 (含 /workspace/run/bin 等根、UNC 与混合起头三段形、~user、
@@ -73,6 +82,44 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+class _LazyRe:
+    """巨型脱敏正则懒编译代理 (3倍基准整改): 顶层 39 个 re.compile
+    实测占 import 约 8s 的九成 (stub 编译 import 0.42s)。模式串构造
+    便宜照常顶层做, 真编译推迟到首次 search/sub/match/split;
+    干净字符串走 sanitize 快速通道时永不编译。语义与 re.Pattern
+    一致, 编译后缓存。"""
+    __slots__ = ("_pattern", "_flags", "_compiled")
+
+    def __init__(self, pattern, flags=0):
+        self._pattern = pattern
+        self._flags = flags
+        self._compiled = None
+
+    def _get(self):
+        if self._compiled is None:
+            self._compiled = re.compile(self._pattern, self._flags)
+        return self._compiled
+
+    def search(self, *a, **k):
+        return self._get().search(*a, **k)
+
+    def match(self, *a, **k):
+        return self._get().match(*a, **k)
+
+    def sub(self, *a, **k):
+        return self._get().sub(*a, **k)
+
+    def split(self, *a, **k):
+        return self._get().split(*a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+def _lazy_compile(pattern, flags=0):
+    return _LazyRe(pattern, flags)
+
+
 SCHEMA = "snapshot-loop-public/v1"
 SOURCE_SCHEMA = "snapshot-loop/v1"
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -95,6 +142,153 @@ def _token_like_key(k):
     """≥16 位纯 ASCII 字母数字混合键疑似裸 token, 不回显。"""
     return len(k) >= 16 and k.isascii() and k.isalnum() \
         and any(c.isdigit() for c in k) and any(c.isalpha() for c in k)
+
+
+# quota 单家读失败名单 (条件3): provider 名严形, token 形与裸
+# key 前缀拒收不回显; 原始数组 >32 或去重后 >16 整字段未知。
+_PROVIDER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+_PROVIDER_BAD_PREFIX = ("sk-", "ghp_", "gho_", "ghu_", "ghs_",
+                        "ghr_", "github_pat_")
+
+
+def _valid_provider(name):
+    return isinstance(name, str) and bool(_PROVIDER_RE.match(name)) \
+        and not _token_like_key(name) \
+        and not name.lower().startswith(_PROVIDER_BAD_PREFIX)
+
+
+def _provider_list(raw):
+    """合法名单去重排序返回; 形状坏返回 None (整字段未知)。"""
+    if not isinstance(raw, list) or len(raw) > 32 \
+            or not all(_valid_provider(x) for x in raw):
+        return None
+    out = sorted(set(raw))
+    return out if len(out) <= 16 else None
+
+
+# 返工 (刑部封驳三洞): 第二源年龄门 + status 白名单 + 空表未知。
+# at≤180s (心跳 INTERVAL=30s 留周期耗时余量), generatedAt.quota
+# ≤120s (与 quota 新鲜度判据一致); 缺失/未来/不可解析/过期/schema
+# 不符一律未知, 非空旧名单亦不冒充现状。status 只认三值, 其余
+# (含生产者明标的 unknown/大小写变体/空串) 整字段未知不回显;
+# providerStatus 空表是同步失败回退的无信息形, 不是全健康。
+LIVE_SCHEMA = "console-live-producers-loop/v1"
+LIVE_AT_MAX_AGE_SEC = 180
+LIVE_QUOTA_MAX_AGE_SEC = 120
+_PROVIDER_STATUSES = ("ok", "pending_registration", "read_failed")
+
+
+def _parse_ts(v):
+    """ISO 时间戳 -> aware datetime; 不可解析/非字符串返回 None。"""
+    if not isinstance(v, str) or len(v) > 64:
+        return None
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _fresh_enough(v, now, max_age_sec):
+    ts = _parse_ts(v)
+    return ts is not None and 0 <= (now - ts).total_seconds() \
+        <= max_age_sec
+
+
+def derive_read_failed_providers(step):
+    """quota 步 -> (名单|None, reason|None)。
+
+    只认 providerStatus 值恰为 read_failed 的键 (pending_
+    registration 不算降级); 状态值白名单外 (含 unknown) 与
+    providerStatus 空表整字段未知; 步上 readFailedProviders/
+    degraded 在场须与派生对账一致; 只剩名单无 providerStatus
+    时按数组校验受理 (含 [], 步上显式断言)。字段全缺 (常驻
+    loop 未重启旧步形) 是未知不是无失败。reason 只含已校验
+    provider 名, 不回显原值/err。
+    """
+    field = "readFailedProviders"
+    if not isinstance(step, dict):
+        return None, f"{field} quota 步非对象, 未知置 null"
+    has_status = "providerStatus" in step
+    has_list = field in step
+    if not has_status and not has_list:
+        return None, (f"{field} quota 步缺 providerStatus/"
+                      f"{field} (旧步形或未重启), 未知置 null "
+                      "不按无失败算")
+    derived = None
+    if has_status:
+        status = step["providerStatus"]
+        if isinstance(status, dict) and not status:
+            return None, (f"{field} providerStatus 空表无信息, "
+                          "未知置 null 不按无失败算")
+        if not isinstance(status, dict) \
+                or not all(_valid_provider(k) for k in status) \
+                or not all(v in _PROVIDER_STATUSES
+                           for v in status.values()):
+            return None, (f"{field} providerStatus 形状坏或状态值"
+                          "不在白名单, 未知置 null 不回显原值")
+        derived = _provider_list(
+            [k for k, v in status.items() if v == "read_failed"])
+        if derived is None:
+            return None, (f"{field} 派生名单名形不合或超上限, "
+                          "未知置 null 不回显原值")
+    listed = None
+    if has_list:
+        listed = _provider_list(step[field])
+        if listed is None:
+            return None, (f"{field} 名单形状坏 (非数组/名形不合/"
+                          "超上限), 未知置 null 不回显原值")
+    if derived is not None and listed is not None \
+            and derived != listed:
+        return None, (f"{field} 与 providerStatus 派生对账"
+                      "不一致, 未知置 null")
+    value = derived if derived is not None else listed
+    if "degraded" in step:
+        deg = step["degraded"]
+        if not isinstance(deg, bool) or deg != bool(value):
+            return None, (f"{field} 与 quota 步 degraded 对账"
+                          "不一致, 未知置 null")
+    if value:
+        return value, "quota单家读失败: " + "、".join(value)
+    return value, None
+
+
+def load_read_failed_providers(data_dir, now_iso=None):
+    """读同目录 live-producers-loop.json 唯一 quota 步派生名单。
+
+    返回 (名单|None, [reasons]); 文件缺失/坏/无或多 quota 步
+    一律未知明标, 不回显路径/原文。年龄门: schema 相符且
+    at 年龄 ≤180s、generatedAt.quota 年龄 ≤120s, 缺失/未来/
+    不可解析/过期一律未知 (非空旧名单亦然); now 不可解析
+    同样未知不放行。
+    """
+    doc, reason = load_source(
+        pathlib.Path(data_dir) / "live-producers-loop.json",
+        label="quota心跳源")
+    if reason:
+        return None, [reason + ", readFailedProviders 未知置 null"]
+    now = _parse_ts(now_iso)
+    generated = doc.get("generatedAt")
+    if now is None or doc.get("schema") != LIVE_SCHEMA \
+            or not _fresh_enough(doc.get("at"), now,
+                                 LIVE_AT_MAX_AGE_SEC) \
+            or not isinstance(generated, dict) \
+            or not _fresh_enough(generated.get("quota"), now,
+                                 LIVE_QUOTA_MAX_AGE_SEC):
+        return None, ["quota心跳源过期/时间缺失或schema不符, "
+                      "readFailedProviders 未知置 null "
+                      "不按无失败算"]
+    steps = doc.get("steps")
+    if not isinstance(steps, list) \
+            or not all(isinstance(s, dict) for s in steps):
+        return None, ["readFailedProviders quota心跳源 steps "
+                      "形状坏, 未知置 null"]
+    quota = [s for s in steps if s.get("step") == "quota"]
+    if len(quota) != 1:
+        return None, [f"readFailedProviders quota 步数量 "
+                      f"{len(quota)} 非唯一, 未知置 null"]
+    value, why = derive_read_failed_providers(quota[0])
+    return value, [why] if why else []
 
 # 加速学习32返工 (刑部conditional): Python \w/\b 为 Unicode
 # (含中文), 前端 JS \w/\b 为 ASCII——中文紧贴时生产者负向
@@ -699,7 +893,7 @@ _TAIL_WORD_CAP = "|".join(_fwcap(w) for w in
 _FIRST_SEG = "|".join(_fw(w) for w in
                       ("token", "secret", "password", "passwd",
                        "credential", "credentials", "creds", "auth",
-                       "session", "otp", "totp", "mfa", "verification",
+                       "session", "mfa", "verification",
                        "salt", "hash", "jwt", "signature", "hmac",
                        "passphrase", "dsn"))
 _LETTER = r"(?:[A-Za-z\uff21-\uff3a\uff41-\uff5a]|" + _LETTER_ESC + r")"
@@ -737,7 +931,7 @@ _KEY_PREFIX = "|".join(_fw(w) for w in
                         "bearer", "csrf", "refresh", "license",
                         "hmac", "signature", "passphrase",
                         "activation", "product", "registration",
-                        "credentials", "otp", "totp", "mfa",
+                        "credentials", "mfa",
                         "verification", "database", "connection",
                         "conn", "dsn"))
 _COMPOUND_KEY = (
@@ -768,7 +962,7 @@ _COMPOUND_KEY = (
     r"|(?:" + "|".join(_fw(w) for w in
                        ("token", "secret", "password", "passwd",
                         "auth", "credential", "credentials", "creds",
-                        "session", "otp", "totp", "mfa",
+                        "session", "mfa",
                         "verification", "salt", "hash", "jwt",
                         "signature", "hmac", "passphrase")) + r")"
     r"(?-i:(?:(?:" + _TAIL_WORD_CAP + r"))+)"
@@ -814,7 +1008,7 @@ _SECRET_KEY = (
     + "|".join(_fw(w) for w in
                ("token", "secret", "password", "passwd", "pwd",
                 "session", "sid", "auth", "credential",
-                "credentials", "creds", "otp", "totp", "passcode",
+                "credentials", "creds", "passcode",
                 "apikey", "jwt", "signature", "hmac", "passphrase",
                 "database-url", "connection-string", "dsn",
                 "dsn-url", "database-dsn", "db-url", "conn-string",
@@ -857,7 +1051,7 @@ _LOCATOR_KV_GUARD = (
     r"|(?:\\*[\"'\u201c\u2018\u201e\u201a`]))"
     + r"(?:" + _fw("primary") + r"|" + _STATUS + r")"
     r"(?![A-Za-z0-9]))")
-_SECRET_KV_RE = re.compile(
+_SECRET_KV_RE = _lazy_compile(
     r"(?i)" + _BND + _LOCATOR_KV_GUARD + r"(" + _SECRET_KEY
     + r"(?:" + _SEGCH + r")?)"
     r"(" + _Q + _SP + r"*(?:" + _SEP + _SP + r"*)+)"
@@ -868,12 +1062,12 @@ _SECRET_KV_RE = re.compile(
 # password\u0022值/sessionToken'值'), 段内 ASCII 门
 # (token"说明"/password"策略" 照显; "token": "值" 键后引号段
 # 内容仅冒号空格无 ASCII 不误吃, 仍走 KV 分隔分支)。
-_SECRET_KV_QUOTE_RE = re.compile(
+_SECRET_KV_QUOTE_RE = _lazy_compile(
     r"(?i)" + _BND + _LOCATOR_KV_GUARD + r"(" + _SECRET_KEY
     + r")" + _QSEG_GATED)
 # 凭据键括号粘连 (password（值）/token【值】), 值门见
 # _BSEG_VALUE_GATED (token[count] 照显)。
-_SECRET_KV_BRACKET_RE = re.compile(
+_SECRET_KV_BRACKET_RE = _lazy_compile(
     r"(?i)" + _BND + _NORMAL_KV_GUARD + r"(" + _SECRET_KEY + r")(?:"
     + _BSEG_VALUE_GATED + r"|" + _SSEG_VALUE_GATED
     + r"|" + _DSEG_VALUE_GATED + r"|" + _ESEG_VALUE_GATED
@@ -892,7 +1086,7 @@ _HEADER_NAME = (_fw("authorization") + r"|" + _fw("cookie") + r"|"
                 + _fw("proxy-authenticate") + r"|"
                 + _fw("proxy-authorization") + r"|"
                 + _fw("authentication"))
-_AUTH_HEADER_RE = re.compile(
+_AUTH_HEADER_RE = _lazy_compile(
     r"(?i)" + _BND + r"(" + _HEADER_NAME + r")"
     r"(" + _Q + _SP + r"*(?:(?:" + _SEP + _SP + r"*)+|"
     + _SP + r"+(?=(?:" + "|".join(_fw(w) for w in
@@ -904,7 +1098,7 @@ _AUTH_HEADER_RE = re.compile(
     r"(?:" + _QSEG + r"(?:\s*;[^\r\n]*)?|[^\r\n]*)")
 # 加速学习35②同族: 头名无分隔引号粘连 (authorization"值"/
 # cookie"session=值"), ASCII 门 (authorization"校验失败" 照显)。
-_AUTH_QUOTE_RE = re.compile(
+_AUTH_QUOTE_RE = _lazy_compile(
     r"(?i)" + _BND + r"(" + _HEADER_NAME
     + r")(?:" + _QSEG_GATED + r"|" + _BSEG_GATED
     + r"|" + _SSEG_GATED + r"|" + _DSEG_GATED
@@ -914,7 +1108,7 @@ _AUTH_QUOTE_RE = re.compile(
 # 加速学习33返工2: bearer 两侧空格分隔调序标点分支在前, 纯空格
 # 分支值含 ASCII 字母数字门 (bearer 校验失败照显)。加速学习34:
 # bearer全角类+引号/分隔/空格转义容错 (ｂｅａｒｅｒ 校验失败照显)。
-_BEARER_RE = re.compile(
+_BEARER_RE = _lazy_compile(
     r"(?i)" + _BND + _fw("bearer") + r"(?:" + _Q
     + r"(?:" + _SP + r"*" + _SEP + r")+" + _SP + r"*"
     r"(?:" + _QSEG + r"|[^\s\"',}\]]+(?:\\?[\"'][A-Za-z0-9_-]*)?)"
@@ -933,7 +1127,7 @@ _BEARER_RE = re.compile(
 # 裸 Basic 本体 (无 Authorization 字样, 返工2自查): 限 base64 形且
 # 大小写混合+数字/多大写, 防 "Basic setup/Configuration" 正常句误伤。
 # 加速学习34: basic全角类 (ＢＡＳＩＣ 本体遮、ＢＡＳＩＣ setup照显)。
-_BASIC_BARE_RE = re.compile(
+_BASIC_BARE_RE = _lazy_compile(
     _BND + _fw("basic") + r"(?:" + _Q
     + r"(?:" + _SP + r"*" + _SEP + r")+" + _SP + r"*" + _Q
     + r"|" + _SP + r"+" + _Q
@@ -951,7 +1145,7 @@ _BASIC_BARE_RE = re.compile(
 # Digest 校验失败/digest 说明/message digest 计算照显。
 # Negotiate/NTLM限长base64本体门 (NTLM 认证失败照显); Token
 # 裸scheme限>=8位含数字串 (token expired/token 说明照显)。
-_DIGEST_BARE_RE = re.compile(
+_DIGEST_BARE_RE = _lazy_compile(
     r"(?i)" + _BND + _fw("digest") + r"(?:" + _Q
     + r"(?:" + _SP + r"*" + _SEP + r")+" + _SP + r"*"
     r"(?:" + _QSEG + r"|[^\r\n]*)"
@@ -971,7 +1165,7 @@ _DIGEST_BARE_RE = re.compile(
     + r"|" + _ESEG_GATED + r"[^\r\n]*"
     + r"|" + _CSEG_GATED + r"[^\r\n]*"
     + r"|" + _WSEG_LONG_GATED + r"[^\r\n]*)")
-_SCHEME_BARE_RE = re.compile(
+_SCHEME_BARE_RE = _lazy_compile(
     _BND + r"(?:" + _fw("negotiate") + r"|" + _fw("ntlm")
     + r")(?:" + _Q + r"(?:" + _SP + r"*" + _SEP + r")+" + _SP
     + r"*" + _Q + r"|" + _SP + r"+" + _Q
@@ -1000,7 +1194,7 @@ _SCHEME_BARE_RE = re.compile(
 # 加速学习36①同族: 凭据键/头名无分隔长含数字串粘连
 # (tokenabcXYZ123456/secretabcXYZ123456, bearer/jwt 同门;
 # tokenCount=3/passwordPolicy 照显)。
-_STICK_LONG_RE = re.compile(
+_STICK_LONG_RE = _lazy_compile(
     r"(?i)" + _BND + _NORMAL_KV_GUARD + r"(" + "|".join(_fw(w) for w in
         ("token", "secret", "password", "passwd", "auth",
          "credential", "credentials", "session", "otp", "totp",
@@ -1362,7 +1556,7 @@ _GATED_CAMEL_PREFIX = (
 # =primary 照显; callbackUrl 单数非值门键照显不变)
 _GATED_SUFFIX_CAP = (_SENS_SUFFIX_CAP + r"|"
                      + "|".join(_fwcap(w) for w in ("Url", "Uri")))
-_GATED_KEY_RE = re.compile(
+_GATED_KEY_RE = _lazy_compile(
     r"(?i)" + _BND + _NORMAL_KV_GUARD + r"(" + _GATED_KEY
     # 38键前置段 prod_solr_url/env_prod_tokenIds + 分隔任意后缀
     # token_extra/solr_url_backup (38返工①链尾元数据排除)
@@ -1387,7 +1581,7 @@ _GATED_KEY_RE = re.compile(
     + r"|" + _BSEG_VALUE_GATED + r"|" + _SSEG_VALUE_GATED
     + r"|" + _QSEG_VALUE_GATED + r"|" + _CSEG_VALUE_GATED
     + r"|" + _WSEG_LONG_GATED + r")")
-_GATED_KEY_WWWSEG_RE = re.compile(
+_GATED_KEY_WWWSEG_RE = _lazy_compile(
     r"(?i)" + _BND + _NORMAL_KV_GUARD + r"(" + _GATED_KEY_WWWSEG + r")"
     r"(?:" + _SEGCH + r"(?:" + _TAIL_WORD + r"))*"
     r"(?:(?:" + _SP + r"*" + _Q + _SP + r"*" + _SEP + r")+" + _SP + r"*"
@@ -1415,7 +1609,7 @@ _GATED_KEY_WWWSEG_RE = re.compile(
 # 加速学习35: scheme 字母转义/全角斜杠 (htt\u0070s：／／user@host
 # 类, scheme 锚定+@ 才遮, https：／／host／path 无 @ 照显);
 # 协议相对双斜杠扩全角 (／／user@host 遮、／／host／path 照显)。
-_URL_CRED_RE = re.compile(
+_URL_CRED_RE = _lazy_compile(
     r"((?<![A-Za-z0-9_])(?:[A-Za-z\uff21-\uff3a\uff41-\uff5a]|"
     + _LETTER_ESC + r")"
     r"(?:[A-Za-z0-9+.\-\uff21-\uff3a\uff41-\uff5a\uff10-\uff19]|"
@@ -1426,11 +1620,11 @@ _URL_CRED_RE = re.compile(
     r"[^/\\／＼\s@\"'?#]+@")
 # 加速学习35①同族: JWT/bare key 前缀字母转义 (\u0065yJ…/
 # s\u006b-…/AKI\u0041…), 精确大小写不扩异case/全角。
-_JWT_RE = re.compile(
+_JWT_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_])" + _esc("eyJ")
     + r"[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"
     r"(?![A-Za-z0-9_])")
-_BARE_KEY_RE = re.compile(
+_BARE_KEY_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_])(?:" + _esc("sk") + r"-[A-Za-z0-9_\-]{8,}|"
     + _esc("gh") + r"(?:[pousr]|" + "|".join(
         _uesc(ord(c)) for c in "pousr") + r")_[A-Za-z0-9_\-]{8,}|"
@@ -1458,7 +1652,7 @@ _QUOTED_INNER = (
     # 的 \\" 是转义引号不算路径; 真 UNC "\\server\share" 与
     # 转义 UNC "\\\\server\\share" (后一对 \\ 后接字母) 同遮。
     + r"|[\\＼]{2}(?=[^\s\"'“”‘’\\＼,}\]]))")
-_QUOTED_PATH_RE = re.compile(
+_QUOTED_PATH_RE = _lazy_compile(
     r"([\"'])[^\"']*" + _QUOTED_INNER + r"[^\"']*\1"
     r"|[“‘][^“”‘’]*" + _QUOTED_INNER + r"[^“”‘’]*[”’]")
 # 加速学习31 observe 六形之根路径成包 (刑部终复核2 优先序
@@ -1489,7 +1683,7 @@ _QUOTED_PATH_RE = re.compile(
 # 等价标点; 访问／home页面 (根后中文无分隔) 照显不变,
 # ／／home／user 协议相对形照显、／＼home＼user 混合形遮。
 _BARE_END = r"(?=$|[\s\"',}\]:;)，。；：）】”’])"
-_HOME_RE = re.compile(
+_HOME_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_/.\-\\／＼．－\uff21-\uff3a\uff41-\uff5a\uff10-\uff19])(?:(?:"
     + _SL + r"|" + _MIXSL + r")(?:" + _ROOT_HOME + r")"
     + _SL + r"+[^/\\／＼\s\"']+"
@@ -1509,7 +1703,7 @@ _HOME_RE = re.compile(
 # //host\path 根名表外照显)。
 # 加速学习35③: 其余根同 home 全角化 (／tmp／file、/ｔｍｐ/file、
 # ／／tmp＼file 遮; ／／host／path、中文／英文 照显)。
-_ABS_PATH_RE = re.compile(
+_ABS_PATH_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_/.\-\\／＼．－\uff21-\uff3a\uff41-\uff5a\uff10-\uff19])(?:"
     + _SLF + r"(?:" + _ROOT_OTHER + r")(?:"
     + _SL + r"[^\s\"',}\]]*|(?=\s|$|[\"',}\]，。；：）】”’]))"
@@ -1519,7 +1713,7 @@ _ABS_PATH_RE = re.compile(
     + _SLB + r"[^\s\"',}\]]*)" + _TAIL)
 # 加速学习35: 盘符字母转义/全角斜杠 (Ｃ：＼Users、C：／Users、
 # \u0043:\Users 遮; C：盘说明无分隔照显)。
-_WIN_PATH_RE = re.compile(
+_WIN_PATH_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-z\uff21-\uff3a\uff41-\uff5a]|"
     + _LETTER_ESC + r")[:：]" + _SL + r"[^\s\"',}\]]*"
     r"(?: [^\s\"',}\]]+" + _SLB + r"[^\s\"',}\]]*)*")
@@ -1542,7 +1736,7 @@ _WIN_PATH_RE = re.compile(
 # 加速学习35③: UNC 全角平移 (＼＼server＼share＼file、
 # ／＼server＼share＼file 三段混合遮; ／＼host＼path 两段混合
 # 与 ASCII 同照显残余口径不变)。
-_UNC_PATH_RE = re.compile(
+_UNC_PATH_RE = _lazy_compile(
     # 38窄豁免同 _QUOTED_INNER: \\ 后接引号/反斜杠是多重转义
     # JSON 引号形 (\\\\"primary\\\\") 不算 UNC 起头; 真 UNC
     # \\server\share、\\?\UNC\server、转义 \\\\server 同遮。
@@ -1581,7 +1775,7 @@ _UNC_PATH_RE = re.compile(
 # 安全侧, 前端既有口径。
 # 加速学习35③: 全角波浪 ～/全角斜杠平移 (～／user／file、
 # ～user／file 遮; 好的～继续/约～30 秒/1～2 照显)。
-_TILDE_PATH_RE = re.compile(
+_TILDE_PATH_RE = _lazy_compile(
     r"(?:[~～](?:[A-Za-z\uff21-\uff3a\uff41-\uff5a]|"
     + _LETTER_ESC + r")"
     r"[A-Za-z0-9_.\-\uff21-\uff3a\uff41-\uff5a\uff10-\uff19"
@@ -1596,7 +1790,7 @@ _TILDE_PATH_RE = re.compile(
 # 单点照显, a/../file 前置斜杠、.../file 双端照显不变)。
 # 加速学习35③: 全角点/斜杠上跳 (．．／outside／file 遮;
 # 说明．．．继续/．／README.md 照显)。
-_DOTDOT_PATH_RE = re.compile(
+_DOTDOT_PATH_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_/.\-／．－\uff21-\uff3a\uff41-\uff5a\uff10-\uff19])[.．]{2}" + _SL
     + r"[^\s\"',}\]]*" + _TAIL)
 # 相对路径含敏感独立段 (加速学习30): 段须 secret/key/token/
@@ -1647,7 +1841,7 @@ _SENS_SEG = (
     + _fw("password") + r"|" + _fw("passwd") + r")"
     r"(?:[.．]" + _ALNUM_RUN + r")?"
     r"(?=$|[\s\"',}\]:;)，。；：）】”’]))")
-_REL_SECRET_PATH_RE = re.compile(
+_REL_SECRET_PATH_RE = _lazy_compile(
     r"(?<![A-Za-z0-9_/.\-／．－\uff21-\uff3a\uff41-\uff5a\uff10-\uff19])" + _SLF + r"?(?:"
     r"(?:[.．]{1,2}" + _SL + r"+)(?:" + _SEG + _SL + r"+)*"
     + _SENS_SEG + r"(?:" + _SL + r"+" + _SEG + r")*"
@@ -1692,19 +1886,94 @@ _ENCODED_DETECTORS = (
 _SPLIT_CHARS = ("\"'`\u201c\u2018\u201e\u201a\u201d\u2019/\\／＼"
                 "|@^&#%+*!?;,$~.-_:：=＝"
                 + _BOPEN_CHARS + _BCLOSE_CHARS)
-_SCHEME_SPLIT_RE = re.compile(
+_SCHEME_SPLIT_RE = _lazy_compile(
     r"[\s" + _cls_inner(_SPLIT_CHARS) + r"]|"
     + "|".join(_uesc(ord(c)) for c in sorted(set(_SPLIT_CHARS))))
-_SCHEME_NAME_RE = re.compile(
+_SCHEME_NAME_RE = _lazy_compile(
     r"(?i)^(?:" + "|".join(_fw(w) for w in
                            ("negotiate", "ntlm", "token", "jwt"))
     + r")")
+
+
+_FAST_OK_RE = re.compile(
+    r"^[A-Za-z0-9 _.:+\-,()/\u3400-\u9fff"
+    r"。，、；？！·—…「」『』《》〈〉【】（）]*\Z")
+_FAST_BAD_WORDS = (
+    "token", "secret", "password", "passwd", "bearer", "auth",
+    "credential", "cookie", "jwt", "signature", "hmac", "key",
+    "eyj", "akia", "asia", "github", "basic", "digest",
+    "negotiate", "ntlm", "private", "session", "apikey",
+    "passphrase", "dsn", "connection", "database", "redis",
+    "connstr", "www-authenticate", "proxy-authorization",
+    "salt", "id_rsa", ".env", "./",
+    # 闭包词表 (独立审查封驳补): 生成式锚点词干/头段/尾段
+    "creds", "passcode", "value", "code", "data",
+    "text", "string", "content", "plaintext", "hash",
+    "endpoint", "host", "verification",
+    "header", "csrf", "webhook", "signing", "encryption",
+    "callback", "redirect", "refresh", "access", "client",
+    "cache", "queue", "broker", "ldap", "ftp", "smtp", "mysql",
+    "postgres", "mongo", "oracle", "kafka", "solr", "elastic",
+    "memcache", "rabbit", "jdbc", "amqp", "s3", "gcs", "pg",
+    "oauth", "user", "account",
+)
+_FAST_BAD_SEG = (
+    "home", "workspace", "users", "root", "var", "etc", "usr",
+    "tmp", "opt", "srv", "mnt", "proc", "sys", "dev", "bin",
+    "lib", "data", "config", "secret", "token", "credential",
+    "password", "private", "key", "ssh", "aws", "gnupg",
+)
+# 短词干: 两侧皆小写字母时是普通词内子串 (residual/registry)
+# 不拦; 词首/词尾/camel/分隔形才拦 (dbUrl/apiCode/sessionId)。
+_FAST_SHORT_WORDS = ("pwd", "sid", "db", "api", "pg", "s3", "gcs",
+                     "ftp", "uri", "url", "str", "otp", "totp",
+                     "mfa", "dsn")
+_FAST_BARE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_)"
+    r"|[A-Za-z]:/")
+
+
+def _fast_clean(s, limit):
+    """快速通道判据 (保守): 字符集只含字母数字、空格 _.:+-/、
+    CJK 与常用 CJK 标点; 无 ..、//、盘符形、裸键前缀、
+    32+ 十六进制串、敏感键名子串 (大小写不敏感); 斜杠分段
+    无根名/敏感段且不以 . 起头; 长度不超 limit。此条件下
+    sanitize 全套正则均不可能命中: 路径类须引号/反斜杠/
+    波浪/根段/上跳, URL 凭据须 @, 编码须 %, 键值/头类须
+    敏感键名, JWT 须 eyJ, 裸键须 sk-/AKIA 等前缀, HEX 须
+    32+ 十六进制。任一不满足走全套脱敏, 不降口径。"""
+    if len(s) > limit or ".." in s or "//" in s \
+            or s.startswith("/") or not _FAST_OK_RE.match(s):
+        return False
+    low = s.lower()
+    if any(w in low for w in _FAST_BAD_WORDS):
+        return False
+    for w in _FAST_SHORT_WORDS:
+        i = low.find(w)
+        while i >= 0:
+            before = s[i - 1] if i else ""
+            after = s[i + len(w)] if i + len(w) < len(s) else ""
+            tail = s[i + len(w):i + len(w) + 3]
+            plural = tail[:1] == "s" and not tail[1:2].islower() \
+                or tail[:2] == "es" and not tail[2:3].islower()
+            if plural or not (before.islower() and after.islower()):
+                return False
+            i = low.find(w, i + 1)
+    if _HEX_RE.search(s) or _FAST_BARE_RE.search(s):
+        return False
+    for seg in (low.split("/") if "/" in low else ()):
+        seg = seg.strip()
+        if seg.startswith(".") or any(w in seg for w in _FAST_BAD_SEG):
+            return False
+    return True
 
 
 def sanitize(value, limit=200):
     """字符串脱敏: 密钥打码 -> 路径剥除 -> 指纹形打码 -> 截断。
     先脱敏后截断, 防密钥跨截断边界漏出半截。"""
     s = _CTRL_RE.sub(" ", str(value))
+    if _fast_clean(s, limit):
+        return s
     if _PCT_RE.search(s) and _decoded_sensitive(s):
         s2 = re.sub(r"\S+", lambda m: "[encoded]"
                     if _PCT_RE.search(m.group(0))
@@ -1751,10 +2020,31 @@ def sanitize(value, limit=200):
 
 
 class Projector:
-    def __init__(self, src, now_iso):
+    def __init__(self, src, now_iso, read_failed_providers=None,
+                 read_failed_reasons=()):
         self.src = src if isinstance(src, dict) else {}
         self.now_iso = now_iso
         self.reasons = []
+        # 条件3: 名单由 build() 从第二源派生传入; 未接第二源
+        # 直构造时默认未知 (None), 绝不默认空数组假绿。传入值
+        # 再严校验一遍, 非空必带降级 reason 与 state 对账。
+        self.read_failed_reasons = list(read_failed_reasons)
+        if read_failed_providers is None:
+            self.read_failed_providers = None
+            if not self.read_failed_reasons:
+                self.read_failed_reasons = [
+                    "readFailedProviders 未接 quota 第二源, "
+                    "未知置 null 不按无失败算"]
+        else:
+            checked = _provider_list(read_failed_providers)
+            self.read_failed_providers = checked
+            if checked is None:
+                self.read_failed_reasons = [
+                    "readFailedProviders 名单形状坏, 未知置 null "
+                    "不回显原值"]
+            elif checked and not self.read_failed_reasons:
+                self.read_failed_reasons = [
+                    "quota单家读失败: " + "、".join(checked)]
 
     def bad(self, field, why):
         self.reasons.append(sanitize(f"{field} {why}"))
@@ -1961,30 +2251,33 @@ class Projector:
             "contextAgeSec": self.age("contextAgeSec"),
             "contextError": self.error("contextError"),
             "degradedCounts": self.degraded_counts(),
+            "readFailedProviders": self.read_failed_providers,
         }
+        for r in self.read_failed_reasons:
+            self.reasons.append(sanitize(r))
         doc["reasons"] = self.reasons[:20]
         doc["state"] = "degraded" if self.reasons else "ok"
         return doc
 
 
-def load_source(path):
+def load_source(path, label="心跳源"):
     """返回 (doc, source_reason): 缺失/坏 JSON/非对象明标不编数。
     异常原文含本机路径, 只报类型不回显。"""
     try:
         raw = pathlib.Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}, "心跳源缺失, 投影未知不编数"
+        return {}, f"{label}缺失, 投影未知不编数"
     except UnicodeDecodeError:
         # 坏 UTF-8 走 degraded 写降级文件 exit1, 不崩溃留旧投影 (返工1)
-        return {}, "心跳源坏 UTF-8, 投影未知不编数"
+        return {}, f"{label}坏 UTF-8, 投影未知不编数"
     except OSError as e:
-        return {}, f"心跳源读不到 ({type(e).__name__}), 投影未知不编数"
+        return {}, f"{label}读不到 ({type(e).__name__}), 投影未知不编数"
     try:
         doc = json.loads(raw, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
-        return {}, "心跳源坏 JSON, 投影未知不编数"
+        return {}, f"{label}坏 JSON, 投影未知不编数"
     if not isinstance(doc, dict):
-        return {}, "心跳源非对象, 投影未知不编数"
+        return {}, f"{label}非对象, 投影未知不编数"
     return doc, None
 
 
@@ -2011,7 +2304,12 @@ def atomic_write_json(path, doc):
 def build(data_dir, now_iso):
     src, reason = load_source(pathlib.Path(data_dir)
                               / "snapshot-loop-live.json")
-    return Projector(src, now_iso).project(source_reason=reason)
+    # 条件3: readFailedProviders 真源在第二源 quota 步, snapshot
+    # 源无此字段, 只加白名单会永远缺失; 两源同目录一起读。
+    names, name_reasons = load_read_failed_providers(data_dir, now_iso)
+    return Projector(src, now_iso, read_failed_providers=names,
+                     read_failed_reasons=name_reasons).project(
+                         source_reason=reason)
 
 
 def main(argv=None):
