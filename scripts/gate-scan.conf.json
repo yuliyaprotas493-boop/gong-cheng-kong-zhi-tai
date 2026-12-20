@@ -12,6 +12,21 @@
     "someone",
     "x"
   ],
+  "placeholder_bracket_words": [
+    "user",
+    "username",
+    "user-name",
+    "user_name",
+    "name",
+    "your",
+    "your-name",
+    "your_name",
+    "your-username",
+    "your_username",
+    "placeholder",
+    "id",
+    "slug"
+  ],
   "snapshot_placeholder_dates": [
     "2026-01-01",
     "1970-01-01"

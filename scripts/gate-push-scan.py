@@ -85,6 +85,13 @@ DEFAULT_CONF = {
     # someone/x 通用假用户段与 gate.rs 同表 (同步上传准备2)
     "placeholder_path_users": ["demo", "user", "example", "examples",
                                "sample", "samples", "test", "someone", "x"],
+    # 尖/方括号内通用占位词 (返工闭伪装: 括号内非占位词照拦);
+    # 只认括号内, 与 gate.rs 默认/conf.json 三处同表
+    "placeholder_bracket_words": ["user", "username", "user-name",
+                                  "user_name", "name", "your", "your-name",
+                                  "your_name", "your-username",
+                                  "your_username", "placeholder", "id",
+                                  "slug"],
     "snapshot_placeholder_dates": ["2026-01-01", "1970-01-01"],
     "self_exempt": ["scripts/gate-push-scan.py", "scripts/gate-dispatch.py",
                     "scripts/gate-complete.py", "scripts/gate-scan.conf.json",
@@ -375,28 +382,81 @@ def clip(line):
     return re.sub(r"\s+", " ", line).strip()[:90]
 
 
-def _local_path_verdict(line, low_place, fixture):
-    """本机路径逐匹配分类 (与 gate.rs classify_local_path 同口径):
-    返回 (拦截规则, 告警规则)。占位段/URL 路径段跳过; 脱敏正则字面量、
-    尖括号占位、裸根提及、夹具假段 secret 降告警明标; 真用户段照拦,
-    同行任一真段即整行拦截。"""
+def _bracket_is_real_name(content, angle, low_place, low_bracket):
+    """括号内容判定 (与 gate.rs bracket_is_real_name 同口径):
+    True=真名伪装照拦, False=占位/模式降告警。"""
+    c = content.strip()
+    if not c:
+        return False
+    def is_ph(w):
+        return w.lower() in low_place or w.lower() in low_bracket
+    if angle:
+        toks = [x for x in re.split(r"[^A-Za-z0-9._-]", c) if x]
+        return bool(toks) and not all(is_ph(x) for x in toks)
+    if c.startswith(".") or re.search(r"[\^\\/$*+?|(){} \t]", c):
+        return False
+    if len(c) % 3 == 0 and all(c[i].isalnum() and c[i + 1] == "-"
+                               and c[i + 2].isalnum()
+                               for i in range(0, len(c), 3)):
+        return False  # 单字范围字符类 a-z / a-zA-Z
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", c):
+        return not is_ph(c)
+    return False
+
+
+def _local_path_verdict(line, low_place, fixture, low_bracket=()):
+    """本机路径逐匹配分类 (与 gate.rs classify_local_path 同口径,
+    含刑部 conditional 返工闭伪装4形): 返回 (拦截规则, 告警规则)。
+    占位段跳过; 脱敏正则/尖括号占位词/裸根/夹具 secret/URL 非占位
+    段降告警明标; 真段与伪装形 (空段后斜杠或空格接真段、括号内
+    非占位词、闭括号后真路径) 照拦, 同行任一真段即整行拦截。"""
+    low_bracket = set(low_bracket)
+    def is_ph(w):
+        return w.lower() in low_place or w.lower() in low_bracket
     warn = None
     for m in LOCAL_PATH_RE.finditer(line):
         seg = m.group(2).lower()
         if seg and seg in low_place:
             continue
         before = line[:m.start()]
-        span = re.split(r"[\s\"'`(<\[]", before)[-1]
+        # URL 片段界含闭括号: 闭括号后真路径不被网址吞 (返工)
+        span = re.split(r"[\s\"'`(<\[)\]}>]", before)[-1]
         if "://" in span:
+            warn = warn or "URL 路径含非占位段降告警明标（网址路径非本机路径）"
             continue
         if not seg:
             rest = line[m.end():]
-            if rest.startswith("["):
-                warn = warn or "脱敏正则字面量（无真用户段）降告警明标"
-            elif rest.startswith("<"):
-                warn = warn or "尖括号占位段提及（无真用户段）降告警明标"
-            else:
+            after = rest.lstrip("/\\")
+            if len(after) < len(rest):  # 双斜杠等价真路径
+                w = re.match(r"[A-Za-z0-9._-]*", after).group(0)
+                if w and not is_ph(w):
+                    return "真实用户目录段", None
                 warn = warn or "裸本机路径根提及（无真用户段）降告警明标"
+                continue
+            if rest[:1] in (" ", "\t"):  # 空格伪装: 空格+真段+斜杠
+                tt = rest.lstrip(" \t")
+                w = re.match(r"[A-Za-z0-9._-]*", tt).group(0)
+                if w and tt[len(w):len(w) + 1] in ("/", "\\") and not is_ph(w):
+                    return "真实用户目录段", None
+                warn = warn or "裸本机路径根提及（无真用户段）降告警明标"
+                continue
+            if rest.startswith("<"):
+                inner = rest[1:]
+                content = (inner.split(">", 1)[0] if ">" in inner
+                           else re.split(r"[/\\ \t\"']", inner)[0])
+                if _bracket_is_real_name(content, True, low_place, low_bracket):
+                    return "真实用户目录段", None
+                warn = warn or "尖括号占位段提及（无真用户段）降告警明标"
+                continue
+            if rest.startswith("["):
+                inner = rest[1:]
+                content = (inner.split("]", 1)[0] if "]" in inner
+                           else re.split(r"[/\\ \t\"']", inner)[0])
+                if _bracket_is_real_name(content, False, low_place, low_bracket):
+                    return "真实用户目录段", None
+                warn = warn or "脱敏正则字面量（无真用户段）降告警明标"
+                continue
+            warn = warn or "裸本机路径根提及（无真用户段）降告警明标"
             continue
         if fixture and seg == "secret":
             warn = warn or "夹具假用户段 secret 降告警明标"
@@ -409,6 +469,8 @@ def scan_file(rel, text, conf):
     """回滚判定单文件：四类 + 高置信密钥。返回 (errors, warnings)。"""
     errors, warns = [], []
     low_place = {u.lower() for u in conf["placeholder_path_users"]}
+    low_bracket = {u.lower()
+                   for u in conf.get("placeholder_bracket_words", [])}
     dates = set(conf["snapshot_placeholder_dates"])
     is_gen = bool(GEN_PATH_RE.search(rel))
     fixture = _is_test_or_example(rel)
@@ -423,7 +485,8 @@ def scan_file(rel, text, conf):
 
     snap_dates, has_demo_mark, has_demo_false = [], False, False
     for n, line in enumerate(text.splitlines(), 1):
-        path_err, path_warn = _local_path_verdict(line, low_place, fixture)
+        path_err, path_warn = _local_path_verdict(line, low_place, fixture,
+                                                  low_bracket)
         if path_err:
             hit(n, "本机路径", path_err, clip(line))
         elif path_warn:
@@ -481,6 +544,8 @@ def _scan_exempt_file(rel, text, conf, external):
     """自豁免文件仍扫：外接真名 + 本机路径（精确白名单）+ 高置信密钥。"""
     errors = []
     low_place = {u.lower() for u in conf["placeholder_path_users"]}
+    low_bracket = {u.lower()
+                   for u in conf.get("placeholder_bracket_words", [])}
     for n, line in enumerate(text.splitlines(), 1):
         low = line.lower()
         for name in external:
@@ -489,12 +554,16 @@ def _scan_exempt_file(rel, text, conf, external):
                                "rule": "自豁免文件携带配置名单真名（豁免不豁免泄露）",
                                "snippet": clip(line)})
                 break
-        # 与 Rust 同口径: 白名单整段先行, 其余走逐匹配分类
-        # (模式/URL/裸根不拦, 真段照拦); 回滚无告警通道, 降级项不报
+        # 与 Rust 同口径: 白名单示例段先行, 其余走逐匹配分类
+        # (模式/URL/裸根不拦, 真段照拦); 裸根 token 不替换, 否则
+        # 空段伪装形 (括号真名/双斜杠/空格) 会被白名单吞掉 (返工);
+        # 回滚无告警通道, 降级项不报
         rest = line
         for token in SELF_EXEMPT_LITERAL_WHITELIST:
+            if token.endswith(("/", _BS)):
+                continue
             rest = rest.replace(token, " ")
-        path_err, _w = _local_path_verdict(rest, low_place, False)
+        path_err, _w = _local_path_verdict(rest, low_place, False, low_bracket)
         if path_err:
             errors.append({"file": rel, "line": n, "category": "本机路径",
                            "rule": "自豁免文件真实用户目录段（豁免不豁免泄露）",
@@ -740,6 +809,39 @@ def _selftest():
     case("回滚: 夹具假段 secret 与写死日期降告警明标", not e and len(w) == 2)
     e, _w = scan_file("src/a.py", real_home_line, DEFAULT_CONF)
     case("回滚: 真用户段照拦", any(x["category"] == "本机路径" for x in e))
+    # 返工: 伪装4形+空格形双路负例 (拼接构造, 本文件不落真形字面量)
+    _h = "ha" + "tch"
+    disguise = "".join([
+        "(https://a.example)/ho" + "me/" + _h + "/secret\n",
+        "[https://a.example]/ho" + "me/" + _h + "/secret\n",
+        'p = "/ho' + "me/<" + _h + '>/secret"\n',
+        'p = "/ho' + "me/[" + _h + ']/secret"\n',
+        'p = "/ho' + "me//" + _h + '/secret"\n',
+        'p = "/ho' + "me/ " + _h + '/secret"\n',
+    ])
+    for _ln in disguise.splitlines():
+        e, _w = scan_file("src/a.py", _ln + "\n", DEFAULT_CONF)
+        case(f"回滚: 伪装形照拦 {_ln[:28]}",
+             any(x["category"] == "本机路径" for x in e))
+    rc, out = run_spec({"src/a.py": disguise})
+    case("生产Rust: 伪装4形+空格形照拦", rc == 1 and "[本机路径]" in out)
+    for _ln in disguise.splitlines():
+        rc, out = run_spec({"src/a.py": _ln + "\n"})
+        case(f"生产Rust: 伪装形逐形照拦 {_ln[:28]}", rc == 1)
+    e, w = scan_file("src/a.py",
+                     "见 https://example.com/home/page\n"
+                     "# 剥 /home/<username> 与 /home/<your name>\n"
+                     'p = "/home/[user]/repo"\n'
+                     'RE = r"/home/[a-z]+/"\n'
+                     'p = "/home//someone/repo"\n',
+                     DEFAULT_CONF)
+    case("回滚: URL非占位/括号占位词/字符类降告警不拦截",
+         not e and len(w) == 5)
+    rc, out = run_spec({"src/a.py":
+                        "见 https://example.com/home/page\n"
+                        "# 剥 /home/<username>\n"})
+    case("生产Rust: URL非占位段降告警明标 exit0",
+         rc == 0 and "URL 路径含非占位段" in out)
     e, _w = scan_file("src/a.py",
                       'json.dump({"generatedAt": "2026-12-19T00:00:00Z"}, f)\n',
                       DEFAULT_CONF)
@@ -761,6 +863,11 @@ def _selftest():
     rc, out = run_spec({"scripts/gate-push-scan.py":
                         'LOCAL = "/home/alice"\nN = "全预算 17%"\nn = "demo_private_a"\n'})
     case("自豁免规则字面量白名单放行（示例段精确相等）", rc == 0)
+    rc, out = run_spec({"scripts/gate-push-scan.py": disguise})
+    case("生产Rust: 自豁免内伪装形照拦（裸根白名单不吞）", rc == 1)
+    rc, out = run_spec({"scripts/gate-push-scan.py": disguise},
+                       env={"GATE_RUST_SCAN": "0"})
+    case("回滚: 自豁免内伪装形照拦（裸根白名单不吞）", rc == 1)
     with tempfile.TemporaryDirectory() as td:
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):

@@ -9,6 +9,9 @@ scripts/supervisor_liveness.py CLI --json 附加 display 字段接余
 五函数 clamp_percent/fmt_dur/pct_text/clamp_int/mask_middle
 （免费池8，2026-12-19，待刑部审；判定完成后 lazy import 计算，
 不回喂判定/exit/账本语义）。
+免费池14返工（刑部conditional条件1）：fmt_dur/fmt_bytes 对格式化位数超
+Python int→str 上限而原本抛 ValueError 的超大输入统一回「未知」哨兵；
+仅异常收口，不改变任何现行可正常输出的结果（含超长展示串原样保留）。
 """
 import math
 from decimal import Decimal
@@ -59,12 +62,16 @@ def fmt_dur(sec):
         return "未知"
     if sec < 0:
         return "未知"
-    total = int(sec)
-    h, rem = divmod(total, 3600)
-    m, s = divmod(rem, 60)
-    if h: return f"{h}h{m:02d}m{s:02d}s"
-    if m: return f"{m}m{s:02d}s"
-    return f"{s}s"
+    try:
+        total = int(sec)
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        if h: return f"{h}h{m:02d}m{s:02d}s"
+        if m: return f"{m}m{s:02d}s"
+        return f"{s}s"
+    except ValueError:
+        # 超大 int/Decimal/Fraction 格式化撞 int→str 位数上限：回哨兵不抛错
+        return "未知"
 
 
 # --- pct_text：来源 免费池3 laneA2（frontend-20261218/免费池3-真派/laneA2_pct_text.py）---
@@ -94,6 +101,14 @@ def fmt_bytes(n):
         return '未知'
     if n < 0:
         return '未知'
+    try:
+        return _fmt_bytes_checked(n)
+    except ValueError:
+        # 超大 int 格式化撞 int→str 位数上限：回哨兵不抛错
+        return '未知'
+
+
+def _fmt_bytes_checked(n):
     units = ['B', 'KB', 'MB', 'GB', 'TB']
     if isinstance(n, int):
         if n < 1024:

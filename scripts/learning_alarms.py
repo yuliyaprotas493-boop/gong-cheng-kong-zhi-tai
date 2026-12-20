@@ -121,6 +121,13 @@ rename/marker 写失败 Reject 且主文件逐字不动，已发生的归档
   python3 scripts/learning_alarms.py ack --id <id> --by shangshu
   python3 scripts/learning_alarms.py resolve --id <id> --by hubu \
       --resolution "额度已重置"
+  # 条件关闭 CAS（指南落地32，可选）：带 --expect-count/
+  # --expect-last-seen/--expect-reopen-count 时在 store 锁内
+  # 原子比对快照，任一不符（快照后同指纹新失败 duplicate 更新
+  # count/last_seen，或已解决后 reopen 同 id）不关闭不改记录，
+  # 返回 ok=true changed=true already_resolved=false exit0
+  # （CAS 拒绝是预期结果非错误，调用方须查 changed 不得计
+  # resolved）；不带条件参数的旧调用行为逐字不变。
   python3 scripts/learning_alarms.py summary [--now ISO] [--json]
   python3 scripts/learning_alarms.py deliver [--now ISO]
       [--outbox 文件或目录] [--data-dir backend/data]
@@ -1527,12 +1534,41 @@ def cmd_ack(args):
                 **_quarantined_field(quarantined)}
 
 
+def _expect_conditions(args):
+    """指南落地32 CAS 条件校验：返回 {字段: 期望值}（可为空）。
+
+    负数/畸形 expect 值在进锁前 Reject（exit1 不落盘不抛栈）；
+    非整数形由 argparse type=int 以 exit2 拒绝。expect-count
+    须>=1（count 自 1 起）、expect-reopen-count 须>=0、
+    expect-last-seen 须合法 ISO 时间。"""
+    expect = {}
+    count = getattr(args, "expect_count", None)
+    if count is not None:
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 1:
+            raise Reject(f"--expect-count 须为>=1 的整数：{count!r}")
+        expect["count"] = count
+    reopen = getattr(args, "expect_reopen_count", None)
+    if reopen is not None:
+        if isinstance(reopen, bool) or not isinstance(reopen, int) \
+                or reopen < 0:
+            raise Reject(
+                f"--expect-reopen-count 须为>=0 的整数：{reopen!r}")
+        expect["reopen_count"] = reopen
+    last_seen = getattr(args, "expect_last_seen", None)
+    if last_seen is not None:
+        parse_time(last_seen, "--expect-last-seen")
+        expect["last_seen"] = str(last_seen).strip()
+    return expect
+
+
 def cmd_resolve(args):
     if not norm(args.by):
         raise Reject("resolve 必须带 --by（谁处置的）")
     if not norm(args.resolution):
         raise Reject("resolve 必须带 --resolution（处置结果），"
                      "不许无说明关告警")
+    expect = _expect_conditions(args)
     at = now_dt(args.now)
     store = resolve_store(args.store, "alarms.jsonl")
     with locked(store):
@@ -1545,8 +1581,33 @@ def cmd_resolve(args):
                              f"坏行至 {quarantine_sidecar_path(store).name}，"
                              "好行保留）")
             raise
+        if expect:
+            # 指南落地32 原子条件关闭：仍在 locked(store) 锁内、
+            # 改 status 前比对快照条件，消除 list→resolve 间
+            # 同指纹新失败（duplicate 更新 count/last_seen，或
+            # resolve 后 reopen 同 id 改 reopen_count）被旧成功
+            # 误关的竞态窗。任一不符不关闭、不改记录、不落盘
+            # （隔离迁移口径与既有 writer 路径同）；changed 是
+            # 预期 CAS 结果非错误，ok=true exit0 明标，调用方
+            # 须查 changed、不得计入 resolved。存量字段畸形
+            # （非整数 count/reopen_count 等）一律按不符处理
+            # fail-closed。last_seen 按快照原文精确比对（list
+            # 输出即记录原文；异写同时刻只会误判 changed 跳过
+            # 关闭，安全侧）。
+            current = {"count": rec.get("count"),
+                       "last_seen": rec.get("last_seen"),
+                       "reopen_count": rec.get("reopen_count", 0)}
+            if any(current[k] != v or isinstance(current[k], bool)
+                   for k, v in expect.items()):
+                return {"ok": True, "changed": True,
+                        "already_resolved":
+                            rec["status"] == "resolved",
+                        "alarm": derived(rec, at),
+                        "store": str(store),
+                        **_quarantined_field(quarantined)}
         if rec["status"] == "resolved":
             return {"ok": True, "already_resolved": True,
+                    **({"changed": False} if expect else {}),
                     "alarm": derived(rec, at), "store": str(store),
                     **_quarantined_field(quarantined)}
         rec["status"] = "resolved"
@@ -1555,6 +1616,7 @@ def cmd_resolve(args):
         rec["resolution"] = norm(args.resolution)
         save_records(store, records)
         return {"ok": True, "already_resolved": False,
+                **({"changed": False} if expect else {}),
                 "alarm": derived(rec, at), "store": str(store),
                 **_quarantined_field(quarantined)}
 
@@ -2031,6 +2093,15 @@ def build_parser():
     p.add_argument("--id", required=True)
     p.add_argument("--by", required=True, help="谁处置的")
     p.add_argument("--resolution", required=True, help="处置结果")
+    p.add_argument("--expect-count", type=int, default=None,
+                   help="CAS 条件：记录 count 须等于此值才关"
+                        "（指南落地32，可选）")
+    p.add_argument("--expect-last-seen", default=None,
+                   help="CAS 条件：记录 last_seen 须等于此 ISO "
+                        "时间原文才关（可选）")
+    p.add_argument("--expect-reopen-count", type=int, default=None,
+                   help="CAS 条件：记录 reopen_count 须等于此值"
+                        "才关（可选）")
     p.set_defaults(fn=cmd_resolve)
 
     p = sub.add_parser("summary", help="生成一张汇总卡并落 outbox"

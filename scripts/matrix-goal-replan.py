@@ -70,7 +70,9 @@ import goal_replan_policy as policy
 fails = []
 QUICK = "--quick" in sys.argv[1:]
 MARKER = "fake-" + "sample-marker"
-BIN = ROOT / "backend" / "core-rust" / "target" / "release" / "console-core"
+BIN = Path(os.environ.get("CONSOLE_CORE_BIN", "").strip()).expanduser() \
+    if os.environ.get("CONSOLE_CORE_BIN", "").strip() \
+    else ROOT / "backend" / "core-rust" / "target" / "release" / "console-core"
 
 
 class _TextExcDict(dict):
