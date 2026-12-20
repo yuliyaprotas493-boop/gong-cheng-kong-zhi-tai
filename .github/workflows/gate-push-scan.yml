@@ -71,6 +71,36 @@ jobs:
         run: python3 scripts/matrix-model-resources.py --quick
       - name: cost-amount 矩阵抽样守卫（金额口径判定单源，二进制缺失硬失败不 SKIP 绿过）
         run: python3 scripts/matrix-cost-amount.py --quick
+      - name: context-guard 矩阵抽样守卫（水位判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-context-guard.py --quick
+      - name: seat-selection 矩阵抽样守卫（选源判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-seat-selection.py --quick
+      - name: seat-usage 矩阵抽样守卫（usage 归一判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-seat-usage.py --quick
+      - name: bot-continuity 矩阵抽样守卫（健康排序/末路保护判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-bot-continuity.py --quick
+      - name: receipt-recovery 矩阵抽样守卫（回执恢复身份门/裁决判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-receipt-recovery.py --quick
+      - name: goal-projection 矩阵抽样守卫（交付记账判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-goal-projection.py --quick
+      - name: issue-inbox-summary 矩阵抽样守卫（inbox 摘要有效性判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-issue-inbox-summary.py --quick
+      - name: public-model-candidate 矩阵抽样守卫（公开模型候选判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-public-model-candidate.py --quick
+      - name: engineering-record 矩阵抽样守卫（工程交付记录匹配判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-engineering-record.py --quick
+      - name: rollover-note 矩阵抽样守卫（交接说明非空闸判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-rollover-note.py --quick
+      - name: permission-selection 矩阵抽样守卫（权限选择安全闸判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-permission-selection.py --quick
+      - name: safe-path 矩阵抽样守卫（相对路径安全闸判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-safe-path.py --quick
+      - name: image-dimensions 矩阵抽样守卫（图片宽高范围判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-image-dimensions.py --quick
+      - name: context-text 矩阵抽样守卫（上下文文本校验判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-context-text.py --quick
+      - name: session-id 矩阵抽样守卫（会话标识校验判定单源，二进制缺失硬失败不 SKIP 绿过）
+        run: python3 scripts/matrix-session-id.py --quick
       - name: 安装 Node（制度检查两命令只用标准库，不装依赖）
         uses: actions/setup-node@v4
         with:
