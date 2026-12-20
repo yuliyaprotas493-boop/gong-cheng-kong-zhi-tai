@@ -37,6 +37,7 @@ import { LiveMark as DsLiveMark } from "./dsbot/avatar-live-lazy.js";
 import { OneScreen } from "./onescreen";
 import { ICON_FILL, ICON_PATHS, TAB_PATHS } from "./icons";
 import { plainApproval } from "./approvalPlain";
+import { focusWithUnmountFallback, returnFocusFromCollapse, returnFocusFromListCollapse, returnFocusIfInside } from "./focusCollapse";
 import { plainTaskStory, plainQueueStory } from "./plainEvent";
 import { BottomSheet } from "./ui/BottomSheet";
 import { OverviewHome } from "./ui/OverviewHome";
@@ -1336,7 +1337,7 @@ function FileCard({ file }: { file: FileMention }) {
     <div className={cls} role="group" aria-label={`文件 ${file.name}${file.size ? `，${file.size}` : ""}，没有附件，点不开`}>
       {inner}
     </div>
-  )}<button type="button" className="min-h-[44px] text-sm text-[var(--dim)]" onClick={()=>setDetails(v=>!v)} aria-expanded={details}>文件详情 {details?"▴":"›"}</button>{details&&<div className="grp p-3 break-all"><p className="text-sm">{file.name}</p><p className="wx3-meta">{file.url?"已登记附件地址，是否可访问以打开结果为准":"未登记附件地址，暂不能下载"}</p><button type="button" className="min-h-[44px] text-sm" onClick={async()=>{try{await navigator.clipboard.writeText(file.name);setFeedback("已复制文件名")}catch{setFeedback("复制失败，请手动选择文件名")}}}>复制文件名</button>{feedback&&<p role="status" className="wx3-meta">{feedback}</p>}</div>}</div>;
+  )}<button type="button" className="min-h-[44px] text-sm text-[var(--dim)]" onClick={(e)=>{if(details)returnFocusFromCollapse(e.currentTarget);setDetails(v=>!v)}} aria-expanded={details}>文件详情 {details?"▴":"›"}</button>{details&&<div data-collapse-panel className="grp p-3 break-all"><p className="text-sm">{file.name}</p><p className="wx3-meta">{file.url?"已登记附件地址，是否可访问以打开结果为准":"未登记附件地址，暂不能下载"}</p><button type="button" className="min-h-[44px] text-sm" onClick={async()=>{try{await navigator.clipboard.writeText(file.name);setFeedback("已复制文件名")}catch{setFeedback("复制失败，请手动选择文件名")}}}>复制文件名</button>{feedback&&<p role="status" className="wx3-meta">{feedback}</p>}</div>}</div>;
 }
 
 // Long-press message actions （照截图）: reaction bar + 回复/复制/选择文本.
@@ -1388,6 +1389,34 @@ function LongPressMenu({
   const current = reactions[msgKey] ?? "";
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  // 菜单是 portal 条件渲染，关闭即卸载：焦点在菜单内时掉 body（真渲染13
+  // 三档实测）。打开时记下原焦点，卸载时若焦点仍在菜单内（或已掉 body）
+  // 还给原处（如输入框）；回复等动作已把焦点移走时不抢。
+  const rootRef = useRef<HTMLDivElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    prevFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const root = rootRef.current;
+    return () => {
+      const prev = prevFocusRef.current;
+      const ae = document.activeElement;
+      if (
+        root &&
+        (ae === document.body || (ae instanceof Node && root.contains(ae)))
+      ) {
+        if (prev && prev !== document.body && prev.isConnected && !root.contains(prev)) {
+          // 原焦点随后同批卸载时走兜底链（真渲染14）。
+          focusWithUnmountFallback(prev, [root]);
+        } else if (prev && prev !== document.body && !prev.isConnected) {
+          // 原焦点已卸载：以菜单为锚还同作用域最近可聚焦/标题/主区。
+          focusWithUnmountFallback(root, [root], { anchorGone: true });
+        }
+      }
+    };
+  }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); closeRef.current(); } };
     document.addEventListener("keydown", key);
@@ -1442,6 +1471,7 @@ function LongPressMenu({
   );
   return createPortal(
     <div
+      ref={rootRef}
       className="wx-message-menu wx5-message-menu fixed inset-0 z-50"
       role="dialog"
       aria-modal="true"
@@ -1459,7 +1489,10 @@ function LongPressMenu({
             type="button"
             aria-label={more ? "收起更多表情" : "更多表情"}
             aria-expanded={more}
-            onClick={() => setMore((v) => !v)}
+            onClick={(e) => {
+              if (more) returnFocusFromCollapse(e.currentTarget);
+              setMore((v) => !v);
+            }}
             className={`grid h-12 w-12 shrink-0 place-items-center rounded-full ${
               more ? "bg-[var(--hover)] text-[var(--text)]" : "text-[var(--dim)]"
             }`}
@@ -1468,7 +1501,7 @@ function LongPressMenu({
           </button>
         </div>
         {more && (
-          <div className="obs-item flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-[var(--surface)] px-2 py-1.5 shadow-[0_12px_40px_-8px_rgba(0,0,0,0.35)]">
+          <div data-collapse-panel className="obs-item flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-[var(--surface)] px-2 py-1.5 shadow-[0_12px_40px_-8px_rgba(0,0,0,0.35)]">
             {REACTION_MORE.map(reactBtn)}
           </div>
         )}
@@ -1698,7 +1731,10 @@ function ActivityRow({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => {
+          if (open) returnFocusFromCollapse(e.currentTarget);
+          setOpen((v) => !v);
+        }}
         className="flex min-h-[48px] w-full min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-[15px] leading-6 text-[var(--dim)] hover:bg-[var(--surface-alt)]"
       >
         <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--faint)]" />
@@ -1706,7 +1742,7 @@ function ActivityRow({
         <span className="shrink-0 tabular-nums text-[var(--faint)]">{clockText(time)}</span>
         <span aria-hidden="true" className={`chevron shrink-0 ${open ? "open" : ""}`}>▾</span>
       </button>
-      <div className={`obs-collapse ${open ? "open" : ""}`}>
+      <div className={`obs-collapse ${open ? "open" : ""}`} inert={!open} aria-hidden={!open}>
         <div>
           <div className="px-2 pb-3 pl-6">
             <ExpandableText text={text} />
@@ -2086,14 +2122,17 @@ function GroupChat({
         <button
           type="button"
           aria-expanded={searchOpen}
-          onClick={() => setSearchOpen((v) => !v)}
+          onClick={(e) => {
+            if (searchOpen) returnFocusFromCollapse(e.currentTarget);
+            setSearchOpen((v) => !v);
+          }}
           className="wx3-text-button shrink-0"
         >
           {searchOpen ? "收起查找" : "查找聊天记录"}
         </button>
       </div>
       {searchOpen && (
-        <section aria-label="查找聊天记录" className="mb-3 rounded-[20px] bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
+        <section data-collapse-panel aria-label="查找聊天记录" className="mb-3 rounded-[20px] bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
           {searchQ.isPending ? (
             <p className="py-6 text-center text-sm text-[var(--dim)]">读取记录…</p>
           ) : (
@@ -2751,6 +2790,16 @@ function TasksPage({
   const [filter, setFilter] = useState<Status | "">("");
   const [query, setQuery] = useState("");
   const [showDone, setShowDone] = useState(false);
+  // 已完成展开/收起是两颗不同位置的钮，互换卸载时焦点掉 body（真渲染13
+  // 768/1280 实测）：动作前置标记，换钮后把焦点接到新钮。
+  const doneBtnRef = useRef<HTMLButtonElement>(null);
+  const doneFocusPendingRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!doneFocusPendingRef.current) return;
+    doneFocusPendingRef.current = false;
+    // 新钮随后又卸载（数据刷新）时走兜底链（真渲染14）。
+    if (doneBtnRef.current) focusWithUnmountFallback(doneBtnRef.current);
+  }, [showDone]);
   const [pinned, togglePin] = usePinnedTasks();
   const counts = useMemo(() => {
     const c = new Map<Status, number>();
@@ -2788,6 +2837,24 @@ function TasksPage({
   const rest = sortTasks(snap.tasks.filter((t) => !pinned.has(t.id) && matches(t)));
   const activeList = rest.filter((t) => t.status !== "DONE");
   const doneList = rest.filter((t) => t.status === "DONE");
+  // 性能（加速前端37）：置顶段同款限量 initial=20（承加速前端29/30）。
+  // pinnedList 已先经置顶分流/搜索/状态筛选/排序，页脚 total=筛选后
+  // 置顶数，置顶段标题计数仍全量不藏件；筛选/搜索一变复位展开态。
+  const pinnedBoardList = useListLimit(pinnedList.length);
+  const resetPinnedBoard = pinnedBoardList.reset;
+  // 性能（加速前端29）：桌面看板未完成件先经搜索/状态筛选/排序再限量
+  // initial=20（桌面口径同任务树/决策页），标题与筛选牌计数仍全量；
+  // 筛选/搜索一变复位展开态，不沿用旧筛选的展开件数（加速前端26）。
+  const activeBoardList = useListLimit(activeList.length);
+  const resetActiveBoard = activeBoardList.reset;
+  // 性能（加速前端30）：已完成段同款限量 initial=20。doneList 已先经
+  // 搜索/状态筛选/排序/置顶分流，页脚 total=筛选后未置顶 DONE 数
+  // （置顶 DONE 在置顶段另列）；标题「做完 M 件」与筛选牌计数仍全量。
+  // 筛选/搜索一变复位展开态；「展开/收起已完成」只管整段显隐，
+  // 页脚只在展开态出现，收起整段时一并复位件数。
+  const doneBoardList = useListLimit(doneList.length);
+  const resetDoneBoard = doneBoardList.reset;
+  useEffect(() => { resetPinnedBoard(); resetActiveBoard(); resetDoneBoard(); }, [filter, query, resetPinnedBoard, resetActiveBoard, resetDoneBoard]);
   const card = (t: Task) => (
     <TaskCard
       key={t.id}
@@ -2883,11 +2950,13 @@ function TasksPage({
           <h3 className="text-sm font-semibold text-[var(--dim)]">
             置顶 <span className="font-normal tabular-nums text-[var(--faint)]">{pinnedList.length}</span>
           </h3>
-          <div className="mt-2 space-y-1.5">{pinnedList.map(card)}</div>
+          <div className="mt-2 space-y-1.5">{pinnedList.slice(0, pinnedBoardList.limit).map(card)}</div>
+          <ListMoreFooter label="置顶任务" total={pinnedList.length} list={pinnedBoardList} />
         </section>
       )}
       <section aria-label="任务列表" className="mt-3">
-        <div className="space-y-1.5">{activeList.map(card)}</div>
+        <div className="space-y-1.5">{activeList.slice(0, activeBoardList.limit).map(card)}</div>
+        <ListMoreFooter label="任务看板" total={activeList.length} list={activeBoardList} />
         {activeList.length === 0 && pinnedList.length === 0 && doneList.length === 0 && (
           <div className="py-12 text-center">
             <p role="status" className="text-sm text-[var(--dim)]">
@@ -2907,12 +2976,16 @@ function TasksPage({
         )}
         {doneList.length > 0 &&
           (filter === "DONE" || showDone ? (
-            <div className="mt-2 space-y-1.5">{doneList.map(card)}</div>
+            <>
+              <div className="mt-2 space-y-1.5">{doneList.slice(0, doneBoardList.limit).map(card)}</div>
+              <ListMoreFooter label="已完成任务" total={doneList.length} list={doneBoardList} />
+            </>
           ) : (
             <button
+              ref={doneBtnRef}
               type="button"
               aria-expanded={false}
-              onClick={() => setShowDone(true)}
+              onClick={() => { doneFocusPendingRef.current = true; resetDoneBoard(); setShowDone(true); }}
               className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium text-[var(--dim)]"
             >
               已完成 {doneList.length} 个，展开
@@ -2921,9 +2994,10 @@ function TasksPage({
           ))}
         {showDone && filter !== "DONE" && doneList.length > 0 && (
           <button
+            ref={doneBtnRef}
             type="button"
             aria-expanded={true}
-            onClick={() => setShowDone(false)}
+            onClick={() => { doneFocusPendingRef.current = true; setShowDone(false); resetDoneBoard(); }}
             className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--surface-alt)] px-4 py-2.5 text-sm font-medium text-[var(--dim)]"
           >
             收起已完成
@@ -3893,7 +3967,10 @@ function DecisionOptionCard({
           <button
             type="button"
             aria-expanded={more}
-            onClick={() => setMore((v) => !v)}
+            onClick={(e) => {
+              if (more) returnFocusFromCollapse(e.currentTarget);
+              setMore((v) => !v);
+            }}
             className="mt-1 flex min-h-[48px] w-full items-center justify-start gap-1 text-[14px] font-medium text-[var(--dim)]"
           >
             {more ? "收起" : "其他回答"}
@@ -3970,7 +4047,10 @@ function DecisionOptionCard({
         type="button"
         aria-expanded={showDetail}
         aria-label={`${showDetail ? "收起" : "看看"}这件事的细节：${plainTaskTitle(t)}`}
-        onClick={() => setShowDetail((v) => !v)}
+        onClick={(e) => {
+          if (showDetail) returnFocusFromCollapse(e.currentTarget);
+          setShowDetail((v) => !v);
+        }}
         className="mt-1 flex min-h-[48px] w-full items-center px-1 text-[15px] font-medium text-[var(--dim)] underline-offset-2 hover:underline"
       >
         {showDetail ? "收起细节" : "看细节"}
@@ -4055,7 +4135,10 @@ function TaskChatCard({
         type="button"
         aria-expanded={open}
         aria-label={`${open ? "收起" : "看看"}细节：${plainTaskTitle(t)}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => {
+          if (open) returnFocusFromCollapse(e.currentTarget);
+          setOpen((v) => !v);
+        }}
         className="flex min-h-[68px] w-full items-center gap-3 py-3 text-left"
       >
         <StatusDot status={t.status} stale={stale} />
@@ -4090,7 +4173,7 @@ function TaskChatCard({
         </span>
       </button>
       {open && (
-        <div className="obs-item space-y-2 border-t border-[var(--border)] pb-4 pt-3">
+        <div data-collapse-panel className="obs-item space-y-2 border-t border-[var(--border)] pb-4 pt-3">
           {detailRows.map((r) => (
             <p key={r.label} className="text-[15px] leading-6">
               <span className="text-[var(--faint)]">{r.label}：</span>
@@ -4391,6 +4474,17 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
   const live = snap.sessionsLive;
   const ctx = snap.contextLive;
   const [sessionTab,setSessionTab]=useState("all"); const [sessionDetail,setSessionDetail]=useState<ReactNode>(null);
+  // 加速前端32：会话列表真数据59件（当前28+归档31）原全量渲染，
+  // 每行带水位+详情按钮，照顶部卡口径 initial=10 限量；先按状态
+  // tab 筛选再限量，标题/tab 计数全量不变，页脚 total 与筛选同源。
+  const sessionVisibleTotal = ctx.generatedAt && ctx.sessions.length > 0
+    ? sessionTab === "all"
+      ? ctx.sessions.length
+      : sessionTab === "archived"
+        ? ctx.sessions.filter((s) => s.action === "archived").length
+        : ctx.sessions.filter((s) => s.action !== "archived" && (sessionTab === "other" ? !["running", "active", "waiting", "idle"].includes(s.state) : sessionTab === "running" ? s.state === "running" || s.state === "active" : s.state === sessionTab)).length
+    : live.sessions.filter((s) => sessionTab === "all" || (sessionTab === "other" ? !["running", "waiting", "idle"].includes(s.state) : s.state === sessionTab)).length;
+  const sessionList = useListLimit(sessionVisibleTotal, TOP_CARD_INITIAL);
   if (!live.generatedAt && !ctx.generatedAt) {
     return (
       <section aria-label="会话实时态" className="grp px-5 py-4">
@@ -4501,7 +4595,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
             </ul>
           )}
         </div>
-        <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${current.length+archived.length}`},{id:"running",label:`运行 ${running}`},{id:"waiting",label:`等待 ${current.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${current.filter(s=>s.state==="idle").length}`},{id:"archived",label:`归档 ${archived.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{(sessionTab==="all"?[...primary,...idle,...archived]:sessionTab==="archived"?archived:current.filter(s=>sessionTab==="other"?!["running","active","waiting","idle"].includes(s.state):sessionTab==="running"?(s.state==="running"||s.state==="active"):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
+        <ApprovedTabs label="会话状态" value={sessionTab} onChange={(v)=>{setSessionTab(v);sessionList.reset();}} items={[{id:"all",label:`全部 ${current.length+archived.length}`},{id:"running",label:`运行 ${running}`},{id:"waiting",label:`等待 ${current.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${current.filter(s=>s.state==="idle").length}`},{id:"archived",label:`归档 ${archived.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{(sessionTab==="all"?[...primary,...idle,...archived]:sessionTab==="archived"?archived:current.filter(s=>sessionTab==="other"?!["running","active","waiting","idle"].includes(s.state):sessionTab==="running"?(s.state==="running"||s.state==="active"):s.state===sessionTab)).slice(0,sessionList.limit).map(row)}</ul><ListMoreFooter label="会话列表" total={sessionVisibleTotal} list={sessionList} /><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
       </section>
     );
   }
@@ -4553,7 +4647,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
       <p className="mt-1 text-[13px] leading-5 text-[var(--amber)]">
         {ctx.readError || (ctx.generatedAt ? "水位数据到了但一条会话水位都没有，下面是会话累计用量，不是当前上下文。" : "上下文水位暂无数据，下面是会话累计用量。")}
       </p>
-      <ApprovedTabs label="会话状态" value={sessionTab} onChange={setSessionTab} items={[{id:"all",label:`全部 ${live.sessions.length}`},{id:"running",label:`运行 ${live.sessions.filter(s=>s.state==="running").length}`},{id:"waiting",label:`等待 ${live.sessions.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${idle.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{live.sessions.filter(s=>sessionTab==="all"||(sessionTab==="other"?!["running","waiting","idle"].includes(s.state):s.state===sessionTab)).map(row)}</ul><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
+      <ApprovedTabs label="会话状态" value={sessionTab} onChange={(v)=>{setSessionTab(v);sessionList.reset();}} items={[{id:"all",label:`全部 ${live.sessions.length}`},{id:"running",label:`运行 ${live.sessions.filter(s=>s.state==="running").length}`},{id:"waiting",label:`等待 ${live.sessions.filter(s=>s.state==="waiting").length}`},{id:"idle",label:`空闲 ${idle.length}`},{id:"other",label:"其他"}]}/><ul className="grp-divide">{live.sessions.filter(s=>sessionTab==="all"||(sessionTab==="other"?!["running","waiting","idle"].includes(s.state):s.state===sessionTab)).slice(0,sessionList.limit).map(row)}</ul><ListMoreFooter label="会话列表" total={sessionVisibleTotal} list={sessionList} /><BottomSheet open={!!sessionDetail} title="会话详情" onClose={()=>setSessionDetail(null)}>{sessionDetail}</BottomSheet>
     </section>
   );
 }
@@ -4798,7 +4892,10 @@ function FoldRow({
         type="button"
         aria-expanded={open}
         aria-label={`${open ? "收起" : "点开看"}：${title}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => {
+          if (open && !page) returnFocusFromCollapse(e.currentTarget);
+          setOpen((v) => !v);
+        }}
         className="flex min-h-[48px] w-full items-center gap-2 py-2 text-left"
       >
         <span className="min-w-0 flex-1">
@@ -4820,7 +4917,7 @@ function FoldRow({
           {page?"›":open ? "▴" : "▾"}
         </span>
       </button>
-      {open && (page?<HomeSubpage title={title} nested onClose={()=>setOpen(false)}>{children}</HomeSubpage>:<div className="obs-item pb-3">{children}</div>)}
+      {open && (page?<HomeSubpage title={title} nested onClose={()=>setOpen(false)}>{children}</HomeSubpage>:<div data-collapse-panel className="obs-item pb-3">{children}</div>)}
     </div>
   );
 }
@@ -5590,6 +5687,14 @@ function ChatListSection({
   const [createError, setCreateError] = useState("");
   const [workFilter, setWorkFilter] = useState<WorkFilter>("all");
   const [searchOpen, setSearchOpen] = useState(false);
+  // 拉群选择器是 portal 条件渲染，关闭卸载时焦点掉 body（真渲染13 390
+  // 实测）：关闭前焦点在选择器内则还给「拉群」钮。
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const closeCreating = () => {
+    returnFocusIfInside(createBtnRef.current, pickerRef.current);
+    setCreating(false);
+  };
   const clusters = useMemo(() => clusterGroups(bots, fnOrder), [bots, fnOrder]);
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   const customRooms = rooms.filter((r) => r.kind === "custom");
@@ -5601,7 +5706,7 @@ function ChatListSection({
     : [];
   const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q)) : [];
   const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q)) : [];
-  useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();setCreating(false);}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
+  useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();closeCreating();}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
   const pickerMatch = (b: Bot) => `${displayName(b.name)} ${fnLabel(b.fn)}`.toLowerCase().includes(pickerQuery.trim().toLowerCase());
   const createGroup = useMutation({
     mutationFn: (args: { title: string; members: RoomMemberInput[] }) =>
@@ -5698,10 +5803,10 @@ function ChatListSection({
       <div className="flex items-center gap-2 px-1">
         <h2 className="min-w-0 flex-1 text-[17px] font-bold text-[var(--text)]">工作会话</h2>
         <button type="button" aria-expanded={searchOpen} aria-label="搜索工作会话"
-          onClick={() => { setSearchOpen((v) => !v); if (searchOpen) setQuery(""); }} className="icon-pill">
+          onClick={(e) => { if (searchOpen) returnFocusFromCollapse(e.currentTarget); setSearchOpen((v) => !v); if (searchOpen) setQuery(""); }} className="icon-pill">
           <Icon d={ICON.search} size={20} />
         </button>
-        <button type="button" aria-expanded={creating} onClick={() => setCreating((v) => !v)} aria-label="拉群" className="icon-pill">
+        <button ref={createBtnRef} type="button" aria-expanded={creating} onClick={() => { if (creating) closeCreating(); else setCreating(true); }} aria-label="拉群" className="icon-pill">
           <Icon d={ICON.plus} size={20} />
         </button>
       </div>
@@ -5711,14 +5816,14 @@ function ChatListSection({
         pending: rooms.filter((r) => r.unreplied > 0).length + (chiefUnreplied > 0 ? 1 : 0),
       }} />
       {searchOpen && (
-        <input type="search" autoFocus aria-label="搜索会话或联系人" placeholder="搜索群聊、联系人、最近消息"
+        <input data-collapse-panel type="search" autoFocus aria-label="搜索会话或联系人" placeholder="搜索群聊、联系人、最近消息"
           value={query} onChange={(e) => setQuery(e.target.value)}
           className="min-h-[52px] w-full bg-[var(--surface)] px-5 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
       )}
       {creating && createPortal(
-        <div className="wx5-picker-overlay" role="dialog" aria-modal="true" aria-label="选择联系人">
+        <div ref={pickerRef} className="wx5-picker-overlay" role="dialog" aria-modal="true" aria-label="选择联系人">
         <div className="wx-picker wx5-picker-page space-y-3 bg-[var(--surface)] p-3">
-          <div className="wx5-picker-head"><button type="button" disabled={createGroup.isPending} onClick={()=>setCreating(false)}>取消</button><b>选择联系人</b><button type="button" disabled={createGroup.isPending || !picked.size} onClick={submitCreate}>{createGroup.isPending?"建群中…":`确定 (${picked.size})`}</button></div>
+          <div className="wx5-picker-head"><button type="button" disabled={createGroup.isPending} onClick={closeCreating}>取消</button><b>选择联系人</b><button type="button" disabled={createGroup.isPending || !picked.size} onClick={submitCreate}>{createGroup.isPending?"建群中…":`确定 (${picked.size})`}</button></div>
           <input type="search" aria-label="搜索待选成员" placeholder="搜索成员" value={pickerQuery} onChange={e=>setPickerQuery(e.target.value)} className="wx5-picker-search" />
           {picked.size>0 && <div className="wx5-picked" aria-label="已选成员">{bots.filter(b=>picked.has(b.name)).map(b=><button key={b.name} type="button" aria-label={`取消选择${displayName(b.name)}`} onClick={()=>setPicked(prev=>{const next=new Set(prev);next.delete(b.name);return next})}><Avatar name={b.name} size={30}/><span>{displayName(b.name)} ×</span></button>)}</div>}
           <input
@@ -5967,6 +6072,33 @@ function QueueStrip() {
   });
   const entries = queueQ.data?.entries ?? [];
   const [open, setOpen] = useState(false);
+  // 重试读取丢焦修复（21批）：两钮去 disabled 改 aria-busy+同步守卫防连点重复请求；
+  // 读取期错误段/横幅保持挂载焦点留钮，成功后其卸载则焦点落计数行，不落 BODY。
+  // pending 只由用户点重试置位，后台轮询成功不抢焦；失败清 pending，焦点留重试钮。
+  // 无数据时 refetch 会把 status 打回 pending（isError 变 false），靠此记忆保持错误段挂载。
+  const [queueReadFailed, setQueueReadFailed] = useState(false);
+  useEffect(() => {
+    if (queueQ.isError) setQueueReadFailed(true);
+    else if (queueQ.isSuccess) setQueueReadFailed(false);
+  }, [queueQ.isError, queueQ.isSuccess]);
+  const retryReadInFlight = useRef(false);
+  const retryReadFocusPending = useRef(false);
+  const queueSummaryRef = useRef<HTMLParagraphElement>(null);
+  const retryRead = () => {
+    retryReadFocusPending.current = true;
+    if (retryReadInFlight.current || queueQ.isFetching) return;
+    retryReadInFlight.current = true;
+    void queueQ.refetch().finally(() => { retryReadInFlight.current = false; });
+  };
+  useEffect(() => {
+    if (!retryReadFocusPending.current || queueQ.isFetching) return;
+    if (queueQ.isSuccess) {
+      retryReadFocusPending.current = false;
+      queueSummaryRef.current?.focus({ preventScroll: true });
+    } else if (queueQ.isError) {
+      retryReadFocusPending.current = false;
+    }
+  }, [queueQ.isSuccess, queueQ.isError, queueQ.isFetching, queueQ.data]);
   const countSummary = `在跑 ${queueQ.data?.running ?? 0} · 排队 ${queueQ.data?.queued ?? 0}${(queueQ.data?.failed ?? 0) > 0 ? ` · 失败 ${queueQ.data?.failed}` : ""}`;
   const summary = queueQ.data
     ? `${countSummary}${queueQ.isError ? " · 更新失败" : ""}`
@@ -5982,19 +6114,19 @@ function QueueStrip() {
     <section aria-label="消息队列" style={{borderBottom:"1px solid var(--border)"}}>
       <HomePageRow title="消息队列" value={summary} onClick={() => setOpen(true)} />
       {open && <HomeSubpage title="消息队列" onClose={() => setOpen(false)}>
-      {!queueQ.data ? queueQ.isFetching || queueQ.isPending ? (
-        <p role="status" className="text-sm text-[var(--dim)]">正在读取消息队列…</p>
-      ) : queueQ.isError ? (
+      {!queueQ.data ? queueQ.isError || queueReadFailed ? (
         <div className="space-y-3">
           <p role="alert" className="text-sm text-[var(--red)]">消息队列读取失败，无法确认当前状态。</p>
-          <button type="button" onClick={() => void queueQ.refetch()} disabled={queueQ.isFetching} className="min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] disabled:opacity-50">重试读取</button>
+          <button type="button" onClick={retryRead} aria-busy={queueQ.isFetching || undefined} className={`min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] ${queueQ.isFetching ? "opacity-50" : ""}`}>重试读取</button>
         </div>
+      ) : queueQ.isFetching || queueQ.isPending ? (
+        <p role="status" className="text-sm text-[var(--dim)]">正在读取消息队列…</p>
       ) : null : <>
       {queueQ.isError && <div role="alert" className="space-y-2 text-sm text-[var(--red)]">
         <p>更新失败，以下为最近一次读取的队列状态。</p>
-        <button type="button" onClick={() => void queueQ.refetch()} disabled={queueQ.isFetching} className="min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] disabled:opacity-50">重试读取</button>
+        <button type="button" onClick={retryRead} aria-busy={queueQ.isFetching || undefined} className={`min-h-[44px] rounded-full bg-[var(--surface-alt)] px-4 text-sm font-medium text-[var(--text)] ${queueQ.isFetching ? "opacity-50" : ""}`}>重试读取</button>
       </div>}
-      <p className="text-sm text-[var(--dim)]">在跑 {queueQ.data.running ?? 0} · 排队中 {queueQ.data.queued ?? 0} · 已暂停 {queueQ.data.paused ?? 0} · 失败 {queueQ.data.failed ?? 0}</p>
+      <p ref={queueSummaryRef} tabIndex={-1} className="text-sm text-[var(--dim)]">在跑 {queueQ.data.running ?? 0} · 排队中 {queueQ.data.queued ?? 0} · 已暂停 {queueQ.data.paused ?? 0} · 失败 {queueQ.data.failed ?? 0}</p>
       {latest.length === 0 ? <p className="py-4 text-sm text-[var(--dim)]">暂无消息队列记录。</p> : <div className="grp grp-divide">
         {latest.map((e) => (
           <p key={e.id} className="flex flex-wrap items-center gap-2 px-4 py-3 text-[14px] leading-5 text-[var(--dim)]">
@@ -6131,6 +6263,7 @@ function ChatHome({
   // （派活 / 待我定 / 快捷）. Everything the old eight small tiles did
   // lives inside 快捷， one tap away, instead of eating two rows.
   const [quickOpen, setQuickOpen] = useState(false);
+  const quickBtnRef = useRef<HTMLButtonElement>(null);
   const [homeDetail, setHomeDetail] = useState<"reminder" | "capabilities" | null>(null);
   const [openSections, setOpenSections] = useState<Set<string>>(new Set());
   const toggleSection = (id: string) => setOpenSections(prev => prev.has(id) ? new Set() : new Set([id]));
@@ -6289,9 +6422,13 @@ function ChatHome({
         </button>
         <button
           type="button"
+          ref={quickBtnRef}
           aria-label={quickOpen ? "收起快捷功能" : "快捷功能：刷新、查预算、问情况、看制度"}
           aria-expanded={quickOpen}
-          onClick={() => setQuickOpen((v) => !v)}
+          onClick={(e) => {
+            if (quickOpen) returnFocusFromCollapse(e.currentTarget);
+            setQuickOpen((v) => !v);
+          }}
           className={`flex min-h-[80px] min-w-0 flex-col items-center justify-center gap-1 rounded-[20px] px-2 py-3 text-center ${
             quickOpen
               ? "bg-[var(--accent)] text-[var(--on-accent)]"
@@ -6310,7 +6447,7 @@ function ChatHome({
         </button>
       </nav>
       {quickOpen && (
-        <div className="obs-panel hidden grid-cols-4 gap-1.5 rounded-[20px] bg-[var(--surface)] p-2 md:grid">
+        <div data-collapse-panel className="obs-panel hidden grid-cols-4 gap-1.5 rounded-[20px] bg-[var(--surface)] p-2 md:grid">
           {(
             [
               { label: "刷新", icon: ICON.refresh, run: onRefresh },
@@ -6360,7 +6497,8 @@ function ChatHome({
               key={item.label}
               type="button"
               aria-label={item.label}
-              onClick={() => {
+              onClick={(e) => {
+                returnFocusIfInside(quickBtnRef.current, e.currentTarget.closest("[data-collapse-panel]") as HTMLElement | null);
                 setQuickOpen(false);
                 item.run();
               }}
@@ -7213,12 +7351,12 @@ function MobileTaskCard({
               <span className="text-[var(--dim)]">负责</span>
               <b className="text-[var(--text)]">{t.owner ? displayName(t.owner) : "还没派人"}</b>
               {t.reviewer && <><span aria-hidden="true" className="text-[var(--faint)]">→</span><span className="text-[var(--dim)]">验收</span><b className="text-[var(--text)]">{displayName(t.reviewer)}</b></>}
-              <button type="button" aria-expanded={assignOpen} aria-label={`${t.owner ? "换人派" : "派给谁"}：${plainTaskTitle(t)}`} onClick={() => { setAssignOpen((v) => !v); setPendingAssignee(""); }} className="ml-auto flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[14px] font-medium text-[var(--text)]">
+              <button type="button" aria-expanded={assignOpen} aria-label={`${t.owner ? "换人派" : "派给谁"}：${plainTaskTitle(t)}`} onClick={(e) => { if (assignOpen) returnFocusFromCollapse(e.currentTarget); setAssignOpen((v) => !v); setPendingAssignee(""); }} className="ml-auto flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[14px] font-medium text-[var(--text)]">
                 {assignOpen ? "收起" : t.owner ? "换人派" : "派给谁"}
               </button>
             </div>
             {assignOpen && (
-              <div className="mt-1">
+              <div data-collapse-panel className="mt-1">
                 <div className="flex flex-wrap gap-2" role="group" aria-label="选派给谁">
                   {bots.filter((b) => b.name !== t.owner).slice(0, 12).map((b) => (
                     <button key={b.name} type="button" aria-pressed={pendingAssignee === b.name} aria-label={`拟派给${displayName(b.name)}${b.fn ? `，${b.fn}` : ""}${b.running ? "，正在干" : b.stale ? "，可能卡住" : ""}`} onClick={() => setPendingAssignee(b.name)} className={`flex min-h-[48px] items-center gap-1.5 rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === b.name ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>
@@ -7667,7 +7805,7 @@ function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:Sans
 type SanshengData = {
   goalRuntime?:unknown; resources?:unknown;
   schema: string; generatedAt: string; wired?: boolean;
-  readError?: string; stuckMin?: number;
+  readError?: string; stuckMin?: number; stale?: boolean; staleReason?: string;
   roles: { role: string; duty: string; who: string }[];
   departments: { dept: string; duty: string; who: string }[];
   stages: { key: string; label: string; count: number }[];
@@ -7995,7 +8133,11 @@ function MobileAgents({
                     : `展开其余 ${stuckBots.length - 3} 个可能卡住的人`
                 }
                 aria-expanded={showAllStuck}
-                onClick={() => setShowAllStuck((v) => !v)}
+                onClick={(e) => {
+                  if (showAllStuck)
+                    returnFocusFromListCollapse(e.currentTarget, e.currentTarget.parentElement, 3);
+                  setShowAllStuck((v) => !v);
+                }}
                 className="flex min-h-[48px] w-full items-center justify-center py-2 text-[15px] font-medium text-[var(--accent)]"
               >
                 {showAllStuck
@@ -8497,7 +8639,10 @@ function ProactiveCard({
         type="button"
         aria-expanded={open}
         aria-label={open ? "收起主动提醒" : `主动提醒：${headline}，点开逐条看`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => {
+          if (open) returnFocusFromCollapse(e.currentTarget);
+          setOpen((v) => !v);
+        }}
         className="flex min-h-[56px] w-full items-center gap-2.5 py-2 text-left"
       >
         <span
@@ -8524,7 +8669,7 @@ function ProactiveCard({
         </span>
       </button>}
       {(open || standalone) && (
-        <div className="obs-item space-y-2 border-t border-[var(--border)] pb-4 pt-3">
+        <div data-collapse-panel className="obs-item space-y-2 border-t border-[var(--border)] pb-4 pt-3">
           <ApprovedTabs label="主动提醒分类" value={category} onChange={setCategory} items={[{id:"all",label:`全部 ${uniqueItems.length}`},...[["decision","决策"],["error","异常"],["resource","资源"],["opportunity","机会"]].map(([id,label])=>({id,label:`${label} ${uniqueItems.filter(x=>groupOf(x)===id).length}`}))]}/>
           {shownItems.length === 0 ? (
             <p className="text-[15px] leading-6 text-[var(--dim)]">
@@ -9065,9 +9210,10 @@ function TaskTree({
               type="button"
               aria-expanded={isOpen}
               aria-label={`${isOpen ? "收起" : "展开"}「${plainTaskTitle(t)}」下面挂的 ${kids.length} 件`}
-              onClick={() =>
-                setOpenOverride((prev) => ({ ...prev, [t.id]: !isOpen }))
-              }
+              onClick={(e) => {
+                if (isOpen) returnFocusFromCollapse(e.currentTarget);
+                setOpenOverride((prev) => ({ ...prev, [t.id]: !isOpen }));
+              }}
               className="grid min-h-[48px] w-11 shrink-0 place-items-center text-[var(--faint)]"
             >
               <span
@@ -9113,6 +9259,7 @@ function TaskTree({
         </div>
         {isOpen && kids.length > 0 && (
           <div
+            data-collapse-panel
             className={
               depth < 5
                 ? "ml-[17px] border-l border-[var(--border)] pl-1.5"
@@ -9152,7 +9299,7 @@ function TaskTree({
             aria-label="收起任务树全部层级"
             disabled={snap.tasks.length === 0}
             title={snap.tasks.length === 0 ? "任务树是空的，没有可收起的层级" : undefined}
-            onClick={() => setAll(false)}
+            onClick={() => { returnFocusFromCollapse(); setAll(false); }}
             className="flex min-h-[48px] items-center rounded-full px-3 text-[13px] font-medium text-[var(--dim)] hover:bg-[var(--surface-alt)]"
           >
             全部收起
@@ -9666,6 +9813,15 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
       t.status === "BLOCKED" ||
       taskStale(t, nowMs),
   );
+  // 加速前端31：处置区卡住件真数据近400件（BLOCKED为主）原全量渲染，
+  // 桌面任务页+手机背景区共用本组件，照顶部卡口径 initial=10 限量；
+  // 先按状态筛选再限量，标题「N 件卡住」全量不变，页脚可展开全部。
+  const stuckList = useListLimit(stuck.length, TOP_CARD_INITIAL);
+  // 加速前端36：处置历史原全量渲染（logQ dispositions），照卡住件同口径
+  // initial=10 限量；先取全量数组同源 total 再 slice，页脚可展开全部，
+  // 空态判定仍全量，标题「N 件卡住」不受影响。
+  const dispositions = logQ.data?.dispositions ?? [];
+  const logList = useListLimit(dispositions.length, TOP_CARD_INITIAL);
   const act = async (t: Task, op: "resume" | "reassign" | "cancel") => {
     const toKey = reassignTo[t.id] ?? "";
     if (op === "reassign" && !toKey) { setError("改派先选接手的人。"); return; }
@@ -9726,9 +9882,9 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
       )}
       {error && <p role="alert" className="mt-2 text-sm text-[var(--red)]">{error}</p>}
       {done && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{done}</p>}
-<ApprovedTabs label="异常处置" items={[{"id": "stuck", "label": "当前异常"}, {"id": "log", "label": "处置历史"}]} value={section} onChange={setSection}/><div hidden={section!=="stuck"}>
+<ApprovedTabs label="异常处置" items={[{"id": "stuck", "label": "当前异常"}, {"id": "log", "label": "处置历史"}]} value={section} onChange={(v) => { setSection(v); stuckList.reset(); logList.reset(); }}/><div hidden={section!=="stuck"}>
       <div className="grp-divide mt-1">
-        {stuck.map((t) => (
+        {stuck.slice(0, stuckList.limit).map((t) => (
           <div key={t.id} id={`disposition-${t.id}`} className="py-3">
             <button className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left" onClick={()=>{setSelected(t.id);setPending(null);setNote("")}}><span className="min-w-0 break-words font-medium">{plainTaskTitle(t)}</span><span className="text-xs text-[var(--dim)]">{STATUS_LABEL[t.status]} ›</span></button>{selected===t.id&&<BottomSheet open={selected===t.id} title="异常任务处置" onClose={()=>{setSelected("");setPending(null)}}><div className="space-y-3 py-3"><strong>{plainTaskTitle(t)}</strong><div className="space-y-2">{t.dependsOn.map(id=>{const d=taskById.get(id);return d&&d.status!=="DONE"?<div key={id} className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(d)} · {STATUS_LABEL[d.status]}<div aria-hidden="true">↓</div></div>:null})}<div className="rounded-lg border border-[var(--border)] p-2 text-center text-sm">{plainTaskTitle(t)}</div></div>
             <p className="mt-0.5 text-[13px] leading-5 text-[var(--dim)]">
@@ -9767,11 +9923,12 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
           </div>
         ))}
       </div>
+      <ListMoreFooter label="卡住任务" total={stuck.length} list={stuckList} />
       </div>
-      {(logQ.data?.dispositions.length ?? 0) > 0 && (
+      {dispositions.length > 0 && (
         <div hidden={section!=="log"}>
           <div className="grp-divide">
-            {(logQ.data?.dispositions ?? []).map((d) => {
+            {dispositions.slice(0, logList.limit).map((d) => {
               const task = snap.tasks.find((t) => t.id === d.taskId);
               return (
                 <p key={d.id} className="py-2 text-[13px] leading-5 text-[var(--dim)]">
@@ -9783,6 +9940,7 @@ function DispositionCards({ snap, bots, chiefCn }: { snap: Snapshot; bots: Bot[]
               );
             })}
           </div>
+          <ListMoreFooter label="处置历史" total={dispositions.length} list={logList} />
         </div>
       )}
     </section>
@@ -10292,11 +10450,30 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
   const history = entries.filter(
     (e) => e.status === "cancelled" || (e.status === "delivered" && !isRunning(e)),
   );
+  // 加速前端33：消息队列历史（getQueue 上限200）原全量渲染，桌面手机
+  // 共用本卡照顶部卡口径 initial=10 限量；先按状态筛选再限量，
+  // tab「历史 N」与页脚 total 同源全量，页脚可展开全部。
+  const historyList = useListLimit(history.length, TOP_CARD_INITIAL);
+  // 加速前端34：进行中 tab（默认 tab，getQueue 上限200）原按道全量渲染，
+  // 照顶部卡口径 initial=10 全局限量；先按状态筛选再 slice 后分道，
+  // tab「进行中 N」、道头「N 条」与页脚 total 同源全量，页脚可展开全部。
+  const activeList = useListLimit(active.length, TOP_CARD_INITIAL);
+  // 加速前端35：异常 tab（getQueue 上限200）原 [...needsCheck,...dead]
+  // 全量渲染，照顶部卡口径 initial=10 限量；先按状态筛选合并再 slice，
+  // tab「异常 N」与页脚 total 同源全量，页脚可展开全部。
+  const errorEntries = [...needsCheck, ...dead];
+  const errorList = useListLimit(errorEntries.length, TOP_CARD_INITIAL);
   const lanes = new Map<string, QueueEntry[]>();
   for (const e of active) {
     const list = lanes.get(e.to) ?? [];
     list.push(e);
     lanes.set(e.to, list);
+  }
+  const visibleLanes = new Map<string, QueueEntry[]>();
+  for (const e of active.slice(0, activeList.limit)) {
+    const list = visibleLanes.get(e.to) ?? [];
+    list.push(e);
+    visibleLanes.set(e.to, list);
   }
   const botByCn = new Map(bots.map((b) => [displayName(b.name), b]));
   const statusWord = (e: QueueEntry) =>
@@ -10412,10 +10589,10 @@ function QueueBoard({ bots }: { bots: Bot[] }) {
           </p>
           {notice && <p role="status" className="mt-1 text-[14px] font-medium text-[var(--text)]">{notice}</p>}
           {error && <p role="alert" className="mt-1 text-[14px] text-[var(--red)]">{error}</p>}
-          <ApprovedTabs label="消息队列分类" value={queueTab} onChange={v=>{setQueueTab(v);setQueueMenu("");}} items={[{id:"active",label:`进行中 ${active.length}`},{id:"error",label:`异常 ${needsCheck.length+dead.length}`},{id:"history",label:`历史 ${history.length}`}]} />
-          {queueTab==="active" && (active.length===0?<p className="py-4 text-sm text-[var(--dim)]">没有在跑或排队的消息。</p>:[...lanes.entries()].map(([to,list],li)=><div key={to} className="q-lane mt-2 border-t border-[var(--border)] pt-2" style={{animationDelay:`${Math.min(li,6)*60}ms`}}><p className="flex items-center gap-2">{botByCn.get(to)&&<Avatar name={botByCn.get(to)!.name} running={botByCn.get(to)!.running} size={32}/>}<b>{to}</b><span className="text-sm text-[var(--dim)]">{list.length} 条</span></p><ul className="q-pane grp-divide">{list.map(entryRow)}</ul></div>))}
-          {queueTab==="error"&&<><p className="py-2 text-sm text-[var(--dim)]">统筹负责核对未确认投递的消息。{needsCheck.length+dead.length===0?"暂无异常。":"未确认前不当作成功。"}</p><ul className="q-pane grp-divide">{[...needsCheck,...dead].map(entryRow)}</ul></>}
-          {queueTab==="history"&&<>{history.length===0?<p className="py-4 text-sm text-[var(--dim)]">暂无历史消息。</p>:<ul className="q-pane grp-divide">{history.map(entryRow)}</ul>}</>}
+          <ApprovedTabs label="消息队列分类" value={queueTab} onChange={v=>{setQueueTab(v);setQueueMenu("");historyList.reset();activeList.reset();errorList.reset();}} items={[{id:"active",label:`进行中 ${active.length}`},{id:"error",label:`异常 ${errorEntries.length}`},{id:"history",label:`历史 ${history.length}`}]} />
+          {queueTab==="active" && (active.length===0?<p className="py-4 text-sm text-[var(--dim)]">没有在跑或排队的消息。</p>:<>{[...visibleLanes.entries()].map(([to,list],li)=><div key={to} className="q-lane mt-2 border-t border-[var(--border)] pt-2" style={{animationDelay:`${Math.min(li,6)*60}ms`}}><p className="flex items-center gap-2">{botByCn.get(to)&&<Avatar name={botByCn.get(to)!.name} running={botByCn.get(to)!.running} size={32}/>}<b>{to}</b><span className="text-sm text-[var(--dim)]">{lanes.get(to)?.length ?? list.length} 条</span></p><ul className="q-pane grp-divide">{list.map(entryRow)}</ul></div>)}<ListMoreFooter label="消息队列进行中" total={active.length} list={activeList} /></>)}
+          {queueTab==="error"&&<><p className="py-2 text-sm text-[var(--dim)]">统筹负责核对未确认投递的消息。{errorEntries.length===0?"暂无异常。":"未确认前不当作成功。"}</p><ul className="q-pane grp-divide">{errorEntries.slice(0,errorList.limit).map(entryRow)}</ul><ListMoreFooter label="消息队列异常" total={errorEntries.length} list={errorList} /></>}
+          {queueTab==="history"&&<>{history.length===0?<p className="py-4 text-sm text-[var(--dim)]">暂无历史消息。</p>:<><ul className="q-pane grp-divide">{history.slice(0,historyList.limit).map(entryRow)}</ul><ListMoreFooter label="消息队列历史" total={history.length} list={historyList} /></>}</>}
 
         </>
       )}
@@ -11217,6 +11394,16 @@ export function App() {
   // ----- 传话： composer sends to the chief; search mode keeps filtering --
   const [composerMode, setComposerMode] = useState<"send" | "search">("send");
   const [quickOpen, setQuickOpen] = useState(false);
+  // 输入区快捷面板/侧边大菜单条件渲染卸载时焦点掉 body（真渲染13 390
+  // 实测）：关闭前焦点在面板/菜单内则还给各自触发钮。
+  const quickBtnRef = useRef<HTMLButtonElement>(null);
+  const quickPanelRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeMenu = () => {
+    returnFocusIfInside(menuBtnRef.current, menuRef.current);
+    setMenuOpen(false);
+  };
   const [composerError, setComposerError] = useState("");
   const [noticeAction, setNoticeAction] = useState<{
     label: string;
@@ -12367,6 +12554,7 @@ export function App() {
     return (
       <div
         key={bot.name}
+        data-edit-only
         draggable
         onDragStart={() => {
           dragRef.current = { listKey, name: bot.name };
@@ -12564,7 +12752,9 @@ export function App() {
               type="button"
               aria-pressed={editMode}
               aria-label={editMode ? "改完了" : "改这个页面"}
-              onClick={() => {
+              onClick={(e) => {
+                if (editMode)
+                  returnFocusFromCollapse(e.currentTarget, { editExit: true });
                 setEditMode((v) => !v);
                 setConfirmReset(false);
               }}
@@ -12579,7 +12769,7 @@ export function App() {
             </button>
           </div>
           {editMode && (
-            <div className="obs-panel thin-scroll mt-3 max-h-[52dvh] overflow-y-auto rounded-[24px] bg-[var(--surface)] px-5 py-4">
+            <div data-edit-only className="obs-panel thin-scroll mt-3 max-h-[52dvh] overflow-y-auto rounded-[24px] bg-[var(--surface)] px-5 py-4">
               <p className="flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
                 编辑中
                 <span role="status" className="font-normal text-[var(--dim)]">
@@ -12915,14 +13105,16 @@ export function App() {
                           type="button"
                           aria-expanded={!isCollapsed}
                           aria-label={`${isCollapsed ? "展开" : "收起"}${fnLabel(g.fn)}的 ${list.length} 个人`}
-                          onClick={() =>
+                          onClick={(e) => {
+                            if (!isCollapsed && !editMode)
+                              returnFocusFromCollapse(e.currentTarget);
                             setSideOpen((prev) => {
                               const next = new Set(prev);
                               if (next.has(g.fn)) next.delete(g.fn);
                               else next.add(g.fn);
                               return next;
-                            })
-                          }
+                            });
+                          }}
                           className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-[var(--hover)]"
                         >
                           <span
@@ -12959,7 +13151,7 @@ export function App() {
                           群聊
                         </button>
                       </div>
-                      <div className={`obs-collapse ${isCollapsed && !editMode ? "" : "open"}`}>
+                      <div className={`obs-collapse ${isCollapsed && !editMode ? "" : "open"}`} inert={isCollapsed && !editMode} aria-hidden={isCollapsed && !editMode}>
                         <div className={editMode ? "space-y-1.5" : undefined}>
                           {list.map((b) =>
                             editMode ? botEditRow(b, `cluster-${g.fn}`, list) : botRow(b),
@@ -13043,6 +13235,7 @@ export function App() {
           <div className="mx-auto flex w-full max-w-[768px] items-center justify-between gap-2.5 px-4 pb-1 pt-2 md:justify-start md:px-5 md:py-2.5">
             {["chat", "decision", "tasks", "agents", "more"].includes(view.kind) ? (
               <button
+                ref={menuBtnRef}
                 type="button"
                 aria-label="打开菜单"
                 aria-expanded={menuOpen}
@@ -13156,7 +13349,9 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               type="button"
               aria-label={editMode ? "改完了" : "改这个页面"}
               aria-pressed={editMode}
-              onClick={() => {
+              onClick={(e) => {
+                if (editMode)
+                  returnFocusFromCollapse(e.currentTarget, { editExit: true });
                 setEditMode((v) => !v);
                 setMobileOpen(false);
               }}
@@ -13217,7 +13412,17 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
             data-testid="demo-banner"
             className="shrink-0 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2 text-center text-[13px] font-semibold leading-5 text-[var(--accent)]"
           >
-            演示数据，不是现况 · 仅用于本地预览，与真通账本完全隔离
+            含演示数据，不是现况 · 仅用于本地预览，勿当真通账本
+          </div>
+        )}
+        {/* App 层 stale 徽标（邮箱意见P5）：三省快照过期时全局明标，
+            不必进面板才看得见；面板内已有横幅故该页不重复，demo
+            横幅已明标不是现况故 demo 时不叠加，底栏五项不变。 */}
+        {sansheng?.stale && !sansheng.readError && !snap?.dataStatus?.demo
+          && !(view.kind === "panel" && view.panel === "sansheng") && (
+          <div role="status" data-testid="sansheng-stale-badge"
+            className="shrink-0 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2 text-center text-[13px] font-medium leading-5 tabular-nums text-[var(--amber)]">
+            三省六部数据已过期{sansheng.staleReason ? `：${sansheng.staleReason}` : ""}，下面不是现况
           </div>
         )}
         {dataStale && (
@@ -13880,7 +14085,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
           >
             <div className="relative mx-auto w-full max-w-[768px] pb-3 pt-1">
               {quickOpen && (
-                <div className="obs-item absolute bottom-full left-0 right-0 mb-2 grid grid-cols-5 gap-1.5 rounded-[24px] border border-[var(--chat-line)] bg-[var(--chat-bg)] p-2 shadow-lg">
+                <div ref={quickPanelRef} data-collapse-panel className="obs-item absolute bottom-full left-0 right-0 mb-2 grid grid-cols-5 gap-1.5 rounded-[24px] border border-[var(--chat-line)] bg-[var(--chat-bg)] p-2 shadow-lg">
                   {(
                     [
                       {
@@ -13943,6 +14148,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                       type="button"
                       aria-label={item.label}
                       onClick={() => {
+                        returnFocusIfInside(quickBtnRef.current, quickPanelRef.current);
                         setQuickOpen(false);
                         item.run();
                       }}
@@ -13993,9 +14199,13 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               >
                 <button
                   type="button"
+                  ref={quickBtnRef}
                   aria-label={quickOpen ? "收起快捷功能" : "快捷功能：刷新、派活、找话、查预算、看制度"}
                   aria-expanded={quickOpen}
-                  onClick={() => setQuickOpen((v) => !v)}
+                  onClick={() => {
+                    if (quickOpen) returnFocusIfInside(quickBtnRef.current, quickPanelRef.current);
+                    setQuickOpen((v) => !v);
+                  }}
                   className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${
                     quickOpen
                       ? "bg-[var(--bubble-me)] text-white"
@@ -14011,6 +14221,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     onClick={() => {
                       setComposerMode("send");
                       setComposerError("");
+                      requestAnimationFrame(() => composerRef.current?.focus());
                     }}
                     className="flex min-h-[44px] shrink-0 items-center rounded-full bg-[var(--bubble-me)] px-3.5 text-sm font-medium text-white"
                   >
@@ -14150,6 +14361,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
       {/* ---------- side big-type menu （照截图） ---------- */}
       {menuOpen && (
         <div
+          ref={menuRef}
           className="mist-strong absolute inset-0 z-40 flex flex-col md:hidden"
           role="dialog"
           aria-label="菜单"
@@ -14176,7 +14388,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   type="button"
                   aria-label={item.label}
                   onClick={() => {
-                    setMenuOpen(false);
+                    closeMenu();
                     item.run();
                   }}
                   className="flex min-h-[60px] w-full items-center gap-5 py-2 text-left text-[28px] font-semibold leading-9 text-[var(--text)]"
@@ -14199,7 +14411,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   type="button"
                   aria-label={`跟${chiefDisplay}聊天`}
                   onClick={() => {
-                    setMenuOpen(false);
+                    closeMenu();
                     openChiefInbox();
                   }}
                   className="flex min-h-[52px] w-full items-center gap-3.5 py-1.5 text-left text-[17px] text-[var(--text)]"
@@ -14222,7 +14434,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   type="button"
                   aria-label={`跟${displayName(b.name)}单聊`}
                   onClick={() => {
-                    setMenuOpen(false);
+                    closeMenu();
                     openSingle(b);
                   }}
                   className="flex min-h-[52px] w-full items-center gap-3.5 py-1.5 text-left text-[17px] text-[var(--text)]"
@@ -14245,7 +14457,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     type="button"
                     aria-label={`打开聊天 ${r.title}`}
                     onClick={() => {
-                      setMenuOpen(false);
+                      closeMenu();
                       if (r.kind === "single" && chief && r.id === `single:${chief.name}`)
                         openChiefInbox();
                       else
@@ -14276,7 +14488,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 type="button"
                 aria-label="查看全部聊天"
                 onClick={() => {
-                  setMenuOpen(false);
+                  closeMenu();
                   openView({ kind: "chat" });
                 }}
                 className="flex min-h-[52px] w-full items-center gap-3.5 py-1.5 text-left text-[17px] text-[var(--dim)]"
@@ -14293,7 +14505,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
               type="button"
               aria-label="新建：跟总指挥派活"
               onClick={() => {
-                setMenuOpen(false);
+                closeMenu();
                 composeToChief("派个活：");
               }}
               className="flex min-h-[56px] items-center gap-2 rounded-full bg-[var(--primary)] px-7 py-3 text-[17px] font-semibold text-white shadow-[0_10px_28px_-8px_rgba(154,75,39,0.45)]"
@@ -14306,7 +14518,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 type="button"
                 aria-label="历史搜索"
                 onClick={() => {
-                  setMenuOpen(false);
+                  closeMenu();
                   openView({ kind: "panel", panel: "search" });
                 }}
                 className="grid h-12 w-12 place-items-center rounded-full text-[var(--text)] hover:bg-[var(--surface-alt)]"
@@ -14317,7 +14529,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 type="button"
                 aria-label="打开设置"
                 onClick={() => {
-                  setMenuOpen(false);
+                  closeMenu();
                   openView({ kind: "settings" });
                 }}
                 className="grid h-12 w-12 place-items-center rounded-full text-[var(--text)] hover:bg-[var(--surface-alt)]"
@@ -14329,7 +14541,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
           <button
             type="button"
             aria-label="关闭菜单"
-            onClick={() => setMenuOpen(false)}
+            onClick={closeMenu}
             className="float-btn absolute right-4 top-4"
           >
             <Icon d={ICON.x} size={20} />

@@ -35,6 +35,30 @@ for args,e in [(("abcdef",),"ab***ef"),(("abcd",2),"***"),(("",2),""),((None,2),
 # safe_text (池6路B新增)
 for args,e in [(("abc",),"abc"),(("",),""),((None,),"") ,((None,"x"),"x"),((True,"x"),"x"),((b"a","x"),"x"),((123,"x"),"x"),(([],"x"),"x"),((None,None),""),((None,123),""),(("a",None),"a")]:
     check(f"safe_text{args}",safe_text(*args),e)
+# 免费池14 边界特征化（超大有限数展示串无上限为现行语义，锁长度防悄变；超大 int 抛错漏探见下方返工回归）
+for a,e in [("1e999",None),("inf%",None),("nan",None),("1_0",10),(10**100,100),(Decimal(55),None),(-0.9,0),("55%%",None),(" % ",None),(float("-inf"),None)]:
+    check(f"clamp_percent14{a!r}",clamp_percent(a),e)
+for a,e in [(None,"未知"),(float("nan"),"未知"),(float("-inf"),"未知"),(Decimal("Infinity"),"未知"),(Decimal("sNaN"),"未知"),(Fraction(-1,2),"未知"),(Decimal("-0"),"0s"),(0.999,"0s")]:
+    check(f"fmt_dur14{a!r}",fmt_dur(a),e)
+check("fmt_dur14_huge_len",len(fmt_dur(1e308)),312)
+for a,e in [(10**100,"100%"),(-(10**100),"0%"),(Decimal(50),"未知"),(float("-inf"),"未知"),(99.5,"100%"),(0.5,"1%")]:
+    check(f"pct_text14{a!r}",pct_text(a),e)
+for a,e in [(Decimal(1024),"未知"),("1024","未知"),(float("nan"),"未知"),(float("-inf"),"未知"),(1048575.9,"1.0MB"),(1023.95,"1.0KB"),(0.4,"0B"),(0.5,"1B"),(1024**4,"1.0TB")]:
+    check(f"fmt_bytes14{a!r}",fmt_bytes(a),e)
+check("fmt_bytes14_huge_len",len(fmt_bytes(1e308)),300)
+for args,e in [((10**100,0,10),10),((-0.9,-10,10),0),((Decimal(5),0,10),None),((5,0.0,10),None),((float("inf"),0,10),None),(("5",0,10),None),((5,0,10.0),None)]:
+    check(f"clamp_int14{args}",clamp_int(*args),e)
+for args,e in [(("abcdef",10**100),"abcdef"),(("",3),""),(("abcdef",-1),""),((None,3),""),((b"abc",2),"")]:
+    check(f"truncate14{args}",truncate_text(*args),e)
+for args,e in [(("abcdef",10**100),"***"),(("abcdef",-1),"***"),((123,2),""),(("abcdef",2.0),"***"),(("abcdefg",3),"abc***efg")]:
+    check(f"mask14{args}",mask_middle(*args),e)
+for args,e in [((None,b"x"),""),((0,"x"),"x"),((False,"x"),"x")]:
+    check(f"safe_text14{args}",safe_text(*args),e)
+# 免费池14返工回归（刑部conditional条件2）：超大输入格式化撞 int→str 4300位上限，
+# 原抛 ValueError，现统一回「未知」哨兵不抛错
+check("fmt_dur14r_huge_int",fmt_dur(10**5000),"未知")
+check("fmt_bytes14r_huge_int",fmt_bytes(10**5000),"未知")
+check("fmt_dur14r_huge_decimal",fmt_dur(Decimal("1e5000")),"未知")
 if fails:
     print(f"FAIL {len(fails)}/{count}"); [print(" ",f) for f in fails]; sys.exit(1)
 print(f"PASS {count}/{count} (七函数关键例+safe_text)")

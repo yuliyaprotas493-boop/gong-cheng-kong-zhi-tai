@@ -111,6 +111,12 @@ SUCCESSION_RE = re.compile(
     r"^succession_rerun=(?:done seq=([1-9]\d*) exit=([012])"
     r"|none reason=(probe-exit0|probe-exit2|probe-unavailable|round-aborted))$")
 TAIL_PREFIXES = ("succession_rerun", "ensure_watch ", "patrol_attribution ")
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_surrogates(text):
+    """免费池15：孤代理字符替换为 U+FFFD（无代理字符原样返回）。"""
+    return _SURROGATE_RE.sub("\ufffd", text)
 
 
 def _time_ok(hhmmss):
@@ -123,6 +129,20 @@ def _steps(s, label, domain, errors):
         return []
     out = []
     for tok in s.split(","):
+        if len(tok) > 18:
+            # 免费池15：超长步号 token 不做 int 转换（>4300 位撞
+            # int→str 上限抛 ValueError），错误摘录截 120 字防超长
+            # 输出；入列用规范化值（去前导零后 ≤18 位转 int、更长
+            # 用规范串），保重复步号检测语义与原 int 路径一致。
+            canon = tok.lstrip("0") or "0"
+            if tok.startswith("0"):
+                errors.append(f"{label} 步号 {truncate_text(tok, 120)}"
+                              " 非规范写法（前导零）")
+            else:
+                errors.append(f"{label} 步号 {truncate_text(tok, 120)}"
+                              f" 不在域 {sorted(domain)} 内")
+            out.append(int(canon) if len(canon) <= 18 else canon)
+            continue
         n = int(tok)
         if str(n) != tok:
             errors.append(f"{label} 步号 {tok} 非规范写法（前导零）")
@@ -141,11 +161,18 @@ def verify(summary, anchor_hhmmss, tail=False):
     时旧行为逐字不变。
     """
     errors = []
-    if not re.fullmatch(r"\d{6}", anchor_hhmmss or ""):
+    # 免费池15：anchor 非字符串（int/bool/list/bytes 等）回既有错误
+    # 信息，不让 re.fullmatch 抛 TypeError（CLI 恒传 str，API 直调防护）
+    if not isinstance(anchor_hhmmss, str) \
+            or not re.fullmatch(r"\d{6}", anchor_hhmmss):
         return False, ["anchor 须为 HHMMSS 六位"]
     if not _time_ok(anchor_hhmmss):
         return False, [f"anchor {anchor_hhmmss} 时刻不合法（HH<24、MM<60、SS<60）"]
     summary = safe_text(summary)  # 非字符串按空摘要判错（原为 AttributeError 崩溃）
+    # 免费池15：孤代理字符（argv surrogateescape/API 直调）替换为
+    # U+FFFD，防错误摘录 json/文本打印与 summary_size encode 抛
+    # UnicodeEncodeError；定式行恒 ASCII，判定语义不变
+    summary = _sanitize_surrogates(summary)
     if not summary.strip():
         return False, ["摘要为空：双定式行缺失，摘要证据不成立"
                        "（不等于机制失败，机制定性归分类器日志判定）"]
@@ -592,7 +619,10 @@ def main(argv=None):
         try:
             with open(args.summary_file, encoding="utf-8") as f:
                 summary = f.read()
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
+            # 免费池16：非法字节 UnicodeDecodeError（ValueError 子类，
+            # 非 OSError）原漏捕抛 traceback 且 exit1 冒充证据不成立；
+            # 与读文件失败同口径 exit2、stderr 明标，不假绿
             print(f"读摘要文件失败: {e}", file=sys.stderr)
             return 2
     else:
@@ -600,8 +630,9 @@ def main(argv=None):
     ok, errors = verify(summary, args.anchor, tail=args.tail)
     if args.json:
         payload = {"ok": ok, "anchor": args.anchor, "errors": errors,
-                          "summary_size": fmt_bytes(
-                              len(safe_text(summary).encode("utf-8"))),
+                          "summary_size": fmt_bytes(len(
+                              _sanitize_surrogates(
+                                  safe_text(summary)).encode("utf-8"))),
                           "note": "摘要证据校验，不等于机制定性；"
                                   "caller自报不可区分手动冒充"}
         if args.tail:

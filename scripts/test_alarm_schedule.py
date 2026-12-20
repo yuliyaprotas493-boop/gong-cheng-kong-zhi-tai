@@ -459,6 +459,327 @@ class AlarmScheduleTest(unittest.TestCase):
         self.assertEqual(log[-1]["quarantined_count"], 0)
         self.assertEqual(log[-1]["quarantine_pending_count"], 1)
 
+    def test_auto_resolve_cas_race_and_invalid_snapshot(self):
+        # 指南落地34：list 快照后同指纹新失败（duplicate/reopen）
+        # 不得被本轮恢复误关——CAS changed 跳过明标、下轮重试关成；
+        # 快照字段畸形 fail-closed invalid 跳过；快照后已被他人关
+        # already_resolved 跳过不冒充本轮关。进程内注入竞态，
+        # store/data 全隔离。
+        sys.path.insert(0, str(SCRIPT.parent))
+        import alarm_schedule as sched
+        import learning_alarms as la
+        from types import SimpleNamespace
+        at = la.parse_time("2026-12-19T08:30:00+08:00", "at")
+
+        def emit_glm(store, now):
+            return la.cmd_emit(SimpleNamespace(
+                store=str(store), now=now, data=None,
+                probe="glm-week-quota", reading="0", threshold="10",
+                category="quota", severity="critical",
+                auto_handled=None, needs="户部核 glm 额度",
+                next_daily_summary=None, overdue_hours=None,
+                unfixable=False, needs_decision=False, immediate=True,
+                recipient_vacant=False, vacant_seats=[]))["alarm"]
+
+        def tick(store, inject=None):
+            args = SimpleNamespace(store=str(store),
+                                   data_dir=str(self.data),
+                                   vacant_seats=[])
+            if inject is None:
+                return sched.run_probe_tick(args, at)
+            real_list, done = la.cmd_list, {"v": False}
+
+            def racing(ns):
+                out = real_list(ns)
+                if not done["v"]:
+                    done["v"] = True
+                    inject(out)
+                return out
+            la.cmd_list = racing
+            try:
+                return sched.run_probe_tick(args, at)
+            finally:
+                la.cmd_list = real_list
+
+        def rec_of(store):
+            return [json.loads(l) for l in
+                    Path(store).read_text(encoding="utf-8")
+                    .splitlines() if l.strip()][0]
+
+        for shape in ("duplicate", "reopen", "already", "both",
+                      "invalid"):
+            store = self.root / f"cas-{shape}.jsonl"
+            first = emit_glm(store, T0)
+
+            def inject(out, shape=shape, store=store, first=first):
+                if shape == "duplicate":
+                    emit_glm(store, "2026-12-19T08:29:00+08:00")
+                elif shape == "reopen":
+                    la.cmd_resolve(SimpleNamespace(
+                        store=str(store),
+                        now="2026-12-19T08:28:00+08:00",
+                        id=first["id"], by="other",
+                        resolution="他人已处置"))
+                    emit_glm(store, "2026-12-19T08:29:00+08:00")
+                elif shape == "already":
+                    la.cmd_resolve(SimpleNamespace(
+                        store=str(store),
+                        now="2026-12-19T08:28:00+08:00",
+                        id=first["id"], by="other",
+                        resolution="他人已处置"))
+                elif shape == "both":
+                    # 指南39 双真：duplicate 改 count 后他人关闭，
+                    # CAS 比对不符且现已 resolved
+                    emit_glm(store, "2026-12-19T08:29:00+08:00")
+                    la.cmd_resolve(SimpleNamespace(
+                        store=str(store),
+                        now="2026-12-19T08:29:30+08:00",
+                        id=first["id"], by="other",
+                        resolution="他人已处置"))
+                else:  # invalid：快照 count 畸形（布尔）
+                    for a in out["alarms"]:
+                        if a["id"] == first["id"]:
+                            a["count"] = True
+
+            out = tick(store, inject)
+            self.assertEqual(out["auto_resolved"], [], shape)
+            skipped = out["auto_resolve_skipped"]
+            self.assertEqual(len(skipped), 1, shape)
+            self.assertEqual(skipped[0]["id"], first["id"], shape)
+            rec = rec_of(store)
+            if shape == "duplicate":
+                self.assertEqual(skipped[0]["skipped"], "changed")
+                # 指南39：changed=CAS 比对不符消歧字段+文案
+                self.assertEqual(
+                    (skipped[0]["cas_mismatch"],
+                     skipped[0]["already_resolved"]), (True, False))
+                self.assertIn("CAS 比对不符", skipped[0]["reason"])
+                self.assertIn("未关闭", skipped[0]["reason"])
+                self.assertEqual((rec["status"], rec["count"]),
+                                 ("open", 2))
+            elif shape == "reopen":
+                self.assertEqual(skipped[0]["skipped"], "changed")
+                self.assertEqual(
+                    (skipped[0]["cas_mismatch"],
+                     skipped[0]["already_resolved"]), (True, False))
+                self.assertEqual((rec["status"], rec["reopen_count"]),
+                                 ("open", 1))
+            elif shape == "already":
+                self.assertEqual(skipped[0]["skipped"],
+                                 "already_resolved")
+                self.assertEqual(
+                    (skipped[0]["cas_mismatch"],
+                     skipped[0]["already_resolved"]), (False, True))
+                self.assertEqual(rec["resolved_by"], "other")
+            elif shape == "both":
+                # 双真不被 changed 吞：已关闭非本轮关、不误称
+                # 未关闭/下轮重试、不计 auto_resolved（上已断言）
+                self.assertEqual(skipped[0]["skipped"],
+                                 "changed_already_resolved")
+                self.assertEqual(
+                    (skipped[0]["cas_mismatch"],
+                     skipped[0]["already_resolved"]), (True, True))
+                self.assertIn("已关闭", skipped[0]["reason"])
+                self.assertIn("非本轮", skipped[0]["reason"])
+                self.assertNotIn("未关闭", skipped[0]["reason"])
+                self.assertNotIn("下轮", skipped[0]["reason"])
+                self.assertEqual((rec["status"], rec["resolved_by"]),
+                                 ("resolved", "other"))
+            else:
+                self.assertEqual(skipped[0]["skipped"], "invalid")
+                self.assertEqual(rec["status"], "open")
+            if shape in ("duplicate", "reopen"):
+                # 下轮新快照重试：正常关、无跳过字段（形状不变）
+                out = tick(store)
+                self.assertEqual(len(out["auto_resolved"]), 1, shape)
+                self.assertNotIn("auto_resolve_skipped", out, shape)
+                rec = rec_of(store)
+                self.assertEqual(rec["status"], "resolved", shape)
+                self.assertEqual(rec["resolved_by"], "alarm-schedule",
+                                 shape)
+
+    def test_invalid_snapshot_escalation_alarm(self):
+        # 指南落地37：invalid 快照跳过须自动升级告警——首发
+        # critical 进 new_critical、持续 invalid 同指纹去重只
+        # 更新 count 不重复升级、invalid 消失后升级条随旧条
+        # 一并自动关。进程内注入畸形快照，store/data 全隔离。
+        sys.path.insert(0, str(SCRIPT.parent))
+        import alarm_schedule as sched
+        import learning_alarms as la
+        from types import SimpleNamespace
+        at = la.parse_time("2026-12-19T08:30:00+08:00", "at")
+        store = self.root / "invalid-esc.jsonl"
+        first = la.cmd_emit(SimpleNamespace(
+            store=str(store), now=T0, data=None,
+            probe="glm-week-quota", reading="0", threshold="10",
+            category="quota", severity="critical", auto_handled=None,
+            needs="户部核 glm 额度", next_daily_summary=None,
+            overdue_hours=None, unfixable=False, needs_decision=False,
+            immediate=True, recipient_vacant=False,
+            vacant_seats=[]))["alarm"]
+
+        def tick(invalid=False):
+            args = SimpleNamespace(store=str(store),
+                                   data_dir=str(self.data),
+                                   vacant_seats=[])
+            if not invalid:
+                return sched.run_probe_tick(args, at)
+            real_list, done = la.cmd_list, {"v": False}
+
+            def racing(ns):
+                out = real_list(ns)
+                if not done["v"]:
+                    done["v"] = True
+                    for a in out["alarms"]:
+                        if a["id"] == first["id"]:
+                            a["count"] = True
+                return out
+            la.cmd_list = racing
+            try:
+                return sched.run_probe_tick(args, at)
+            finally:
+                la.cmd_list = real_list
+
+        def recs():
+            return [json.loads(l) for l in
+                    store.read_text(encoding="utf-8").splitlines()
+                    if l.strip()]
+
+        out = tick(invalid=True)
+        self.assertEqual(out["auto_resolve_skipped"][0]["skipped"],
+                         "invalid")
+        esc = [r for r in recs()
+               if r["probe"] == "alarm-schedule-invalid-snapshot"]
+        self.assertEqual(len(esc), 1)
+        self.assertEqual((esc[0]["status"], esc[0]["severity"],
+                          esc[0]["count"]), ("open", "critical", 1))
+        self.assertIn("alarm-schedule-invalid-snapshot",
+                      [e["probe"] for e in out["new_critical"]])
+        # 持续 invalid：去重 count=2、不再进 new_critical、不刷屏
+        out = tick(invalid=True)
+        esc = [r for r in recs()
+               if r["probe"] == "alarm-schedule-invalid-snapshot"]
+        self.assertEqual((len(esc), esc[0]["count"],
+                          esc[0]["status"]), (1, 2, "open"))
+        self.assertNotIn("alarm-schedule-invalid-snapshot",
+                         [e["probe"] for e in out["new_critical"]])
+        # invalid 消失（真快照合格）：旧条与升级条一并自动关
+        out = tick()
+        self.assertNotIn("auto_resolve_skipped", out)
+        by_probe = {r["probe"]: r for r in recs()}
+        self.assertEqual(by_probe["glm-week-quota"]["status"],
+                         "resolved")
+        self.assertEqual(
+            by_probe["alarm-schedule-invalid-snapshot"]["status"],
+            "resolved")
+        self.assertEqual(
+            by_probe["alarm-schedule-invalid-snapshot"]
+            ["resolved_by"], "alarm-schedule")
+
+    def test_invalid_escalation_malformed_meta_alarm(self):
+        # 指南落地40：升级条自身快照畸形（count 字符串/reopen
+        # 字符串）须发二级 meta 升级——首发进 new_critical、持续
+        # 去重不重复投递、invalid 并存不崩不 emit 原条、修复后
+        # meta+升级条一并关、meta 自身畸形只 skipped 明标不三级。
+        # 真 store 落盘畸形（非快照注入），store/data 全隔离。
+        sys.path.insert(0, str(SCRIPT.parent))
+        import alarm_schedule as sched
+        import learning_alarms as la
+        from types import SimpleNamespace
+        at = la.parse_time("2026-12-19T08:05:00+08:00", "at")
+        esc_probe = "alarm-schedule-invalid-snapshot"
+        meta_probe = "alarm-schedule-invalid-snapshot-meta"
+
+        def emit(store, probe, reading):
+            return la.cmd_emit(SimpleNamespace(
+                store=str(store), now=T0, data=None, probe=probe,
+                reading=reading, threshold="invalid=0",
+                category="other", severity="critical",
+                auto_handled=None, needs="核畸形",
+                next_daily_summary=None, overdue_hours=None,
+                unfixable=False, needs_decision=False, immediate=True,
+                recipient_vacant=False, vacant_seats=[]))["alarm"]
+
+        def corrupt(store, probe, **kw):
+            rows = [json.loads(l) for l in
+                    Path(store).read_text(encoding="utf-8")
+                    .splitlines() if l.strip()]
+            for r in rows:
+                if r["probe"] == probe:
+                    r.update(kw)
+            Path(store).write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                        for r in rows), encoding="utf-8")
+
+        def tick(store):
+            return sched.run_probe_tick(SimpleNamespace(
+                store=str(store), data_dir=str(self.data),
+                vacant_seats=[]), at)
+
+        def recs(store):
+            return [json.loads(l) for l in
+                    Path(store).read_text(encoding="utf-8")
+                    .splitlines() if l.strip()]
+
+        # 升级条 count 字符串、invalid 已消失：meta 首发浮现
+        store = self.root / "meta1.jsonl"
+        emit(store, esc_probe, "invalid-snapshot")
+        corrupt(store, esc_probe, count="bad-count")
+        out = tick(store)
+        meta = [r for r in recs(store) if r["probe"] == meta_probe]
+        self.assertEqual((len(meta), meta[0]["status"],
+                          meta[0]["severity"], meta[0]["reading"]),
+                         (1, "open", "critical",
+                          "invalid-snapshot-meta"))
+        self.assertIn(meta_probe,
+                      [e["probe"] for e in out["new_critical"]])
+        self.assertEqual(
+            [s["probe"] for s in out["auto_resolve_skipped"]],
+            [esc_probe])
+        self.assertNotIn("bad-count",
+                         json.dumps(out, ensure_ascii=False))
+        # 持续畸形：meta 去重 count=2、不重复进 new_critical
+        out = tick(store)
+        meta = [r for r in recs(store) if r["probe"] == meta_probe]
+        self.assertEqual((len(meta), meta[0]["count"]), (1, 2))
+        self.assertNotIn(meta_probe,
+                         [e["probe"] for e in out["new_critical"]])
+        # 修复升级条：meta+升级条一并自动关、无跳过字段
+        corrupt(store, esc_probe, count=1)
+        out = tick(store)
+        self.assertNotIn("auto_resolve_skipped", out)
+        by_probe = {r["probe"]: r for r in recs(store)}
+        self.assertEqual(by_probe[esc_probe]["status"], "resolved")
+        self.assertEqual(by_probe[meta_probe]["status"], "resolved")
+        self.assertEqual(by_probe[meta_probe]["resolved_by"],
+                         "alarm-schedule")
+        # invalid + 升级条 reopen 字符串并存：发 meta 不崩、
+        # 原升级条未被 duplicate 更新、两条 skipped 明标
+        store = self.root / "meta2.jsonl"
+        emit(store, "glm-week-quota", "0")
+        corrupt(store, "glm-week-quota", count=True)
+        emit(store, esc_probe, "invalid-snapshot")
+        corrupt(store, esc_probe, reopen_count="bad")
+        out = tick(store)
+        rows = recs(store)
+        self.assertTrue(any(r["probe"] == meta_probe
+                            and r["status"] == "open" for r in rows))
+        self.assertEqual([r for r in rows
+                          if r["probe"] == esc_probe][0]["count"], 1)
+        self.assertEqual(
+            sorted(s["probe"] for s in out["auto_resolve_skipped"]),
+            sorted([esc_probe, "glm-week-quota"]))
+        # meta 自身畸形单独存在：skipped invalid 明标、不三级
+        store = self.root / "meta3.jsonl"
+        emit(store, meta_probe, "invalid-snapshot-meta")
+        corrupt(store, meta_probe, count=0)
+        out = tick(store)
+        self.assertEqual(
+            [s["probe"] for s in out["auto_resolve_skipped"]],
+            [meta_probe])
+        self.assertEqual(len(recs(store)), 1)
+        self.assertEqual(out["new_critical"], [])
+
     def test_usage_error_exit2(self):
         code, out, err = self.run_cli("daily", T1, "--daily-at", "99:99")
         self.assertEqual(code, 2)

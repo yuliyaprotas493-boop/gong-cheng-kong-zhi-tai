@@ -79,6 +79,48 @@ round 2 位；quiet/threshold 非数值/bool/非有限、threshold<=0，
 percent 与 multiple 均 None，不抛错、不出 JSON Infinity），
 补 percent 钳 100 不显超额倍数的残余；仍只供人读、
 不回喂判定，assess_member 与文本模式不变。
+免费池16（2026-12-20，施工待刑部独立审）：①ratio 有限极大
+（如 1e308）时 ratio*100 溢出 inf 致 percent=None 与 multiple
+并列，改 ratio>=1 直接 percent=100（与 clamp 语义等价，正常
+输出不变）；②账本 member_id 含孤代理字符（JSON \\ud800 转义）
+致 CLI 文本/--json 整行打印抛 UnicodeEncodeError，打印边界
+递归替换 U+FFFD（判定/比较/存储仍用原串，verdict/exit 不变）。
+免费池17（2026-12-20，施工待刑部独立审）：承免费池16残余，
+_display_fields 直调时 member_id_masked 等文本字段仍可含孤代理，
+改在其出口对返回 dict 递归替换 U+FFFD（复用打印边界同一函数）；
+判定/verdict/exit 不变，无孤代理时正常输出逐字不变。
+免费池18（2026-12-20，施工待刑部独立审）：账本证据路径含 NUL
+字节（JSON \\u0000 转义）时 Path.stat() 抛 ValueError（非
+OSError）原漏捕，CLI 文本/--json 整批 traceback 且 exit1 冒充
+疑似卡死；_evidence_mtime 改捕 (OSError, ValueError) 回 None，
+走既有证据缺失口径（evidence_missing 明标、不免检、其余实际
+动作照判），正常路径输出逐字不变。
+免费池19（2026-12-20，施工待刑部独立审）：账本/登记极端时刻
+（如更新时间 9999-12-31T23:00:00+00:00、0001-01-01T00:00:00+14:00）
+parse_time 可解析，但 fmt_time 换算 +08 越界抛 OverflowError，
+CLI 文本/--json 整批 traceback 且 exit1 冒充疑似卡死；fmt_time
+改捕 OverflowError 回原时区 isoformat（只影响展示串，判定/比较
+仍用原 datetime，未来时刻照旧不参与判定、极端过去动作照判），
+正常时刻输出逐字不变。
+免费池20（2026-12-20，施工待刑部独立审）：证据文件 mtime
+年≥10000（或早于公元1年）时 datetime.fromtimestamp 抛
+ValueError（平台不同亦可 OverflowError/OSError）原漏捕，CLI
+文本/--json 整批 traceback 且 exit1 冒充疑似卡死；
+_evidence_mtime 改捕三类回 None，走既有证据缺失口径
+（evidence_missing 明标、不免检、其余实际动作照判），
+正常 mtime 输出逐字不变。
+免费池21（2026-12-20，施工待刑部独立审）：畸形账本形状
+doc=[]/null 等假值原被 (doc or {}) 吞成空账本、batches=
+{}/"x"/[123] 原遍历跳过，CLI rc0 报「无进行中批次」假绿；
+doc="x"/123 原 AttributeError traceback exit1 冒充疑似卡死。
+CLI 加载入口加 _validate_ledger_shape 容器形状校验（顶层须
+dict、commitments/batches 若存在须 list 且元素须 dict、批次
+成员承诺ids 若存在且非 None 须 list；缺键仍按空处理），畸形
+抛 ValueError 走既有读文件错误口径 exit2 明标、不进判定，
+正常空 batches 与正常批次输出逐字不变，阈值/verdict 不变。
+免费池21返工（刑部conditional，待复核）：同层补 commitments[i]
+.id 若存在须 str（缺 id 保留 unknown）、成员承诺ids 元素须
+str，嵌套 list 不可哈希 traceback 与数字 id 未明标同走 exit2。
 用法：
   python3 scripts/supervisor_liveness.py --selftest
   python3 scripts/supervisor_liveness.py [--ledger 路径]
@@ -135,7 +177,13 @@ def parse_time(s):
 
 
 def fmt_time(dt):
-    return dt.astimezone(_tz()).isoformat(timespec="seconds")
+    try:
+        return dt.astimezone(_tz()).isoformat(timespec="seconds")
+    except OverflowError:
+        # 免费池19：极端时刻（9999 年末 +00 / 0001 年初 +14 等）
+        # 换算 +08 越界，原抛 OverflowError 整批 traceback exit1
+        # 冒充卡死；回原时区 isoformat 只降展示口径，判定不变
+        return dt.isoformat(timespec="seconds")
 
 
 def quantile(sorted_vals, q):
@@ -214,9 +262,19 @@ def _evidence_mtime(path_str):
     for cand in candidates:
         try:
             st = cand.stat()
-        except OSError:
+        except (OSError, ValueError):
+            # 免费池18：含 NUL 字节路径 stat 抛 ValueError
+            # （embedded null byte，非 OSError），原漏捕整批
+            # traceback exit1 冒充卡死；与不存在同口径回 None
             continue
-        return datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+        try:
+            return datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            # 免费池20：mtime 年≥10000/早于公元1年 fromtimestamp
+            # 抛 ValueError（平台不同亦可 OverflowError/OSError），
+            # 原漏捕整批 traceback exit1 冒充卡死；时刻不可表示
+            # 与不可解析同口径回 None 走证据缺失，不钳制造假时刻
+            return None
     return None
 
 
@@ -353,6 +411,54 @@ def assess_member(item, workers_by_id, all_workers, now):
     return result
 
 
+def _validate_ledger_shape(doc):
+    """免费池21：CLI 加载入口账本容器形状校验（畸形明标不假绿）。
+
+    只认容器形状，不判字段值语义（状态词表等归既有报警）：
+    顶层须 dict；commitments/batches 若存在须 list 且元素须
+    dict；批次「成员承诺ids」若存在且非 None 须 list（字符串
+    原逐字遍历造假成员、数字原 TypeError traceback）。缺键仍
+    按空处理，正常 {"batches":[]} 输出逐字不变。畸形抛
+    ValueError，由 main 既有读文件错误口径 exit2 明标。
+    免费池21返工（刑部conditional，待复核）：同层补用作字典键/
+    查找键的 id 元素类型——commitments[i].id 若存在须 str
+    （缺 id 保留现行 unknown 口径）、成员承诺ids 元素须 str；
+    嵌套 list 原不可哈希 TypeError traceback exit1 冒充卡死、
+    数字 id 原 rc0 unknown 未明标形状畸形，现同走 exit2。
+    """
+    if not isinstance(doc, dict):
+        raise ValueError("账本形状不对：顶层应为对象，实为 "
+                         f"{type(doc).__name__}")
+    for key in ("commitments", "batches"):
+        if key not in doc:
+            continue
+        val = doc[key]
+        if not isinstance(val, list):
+            raise ValueError(f"账本形状不对：{key} 应为数组，实为 "
+                             f"{type(val).__name__}")
+        for i, item in enumerate(val):
+            if not isinstance(item, dict):
+                raise ValueError(f"账本形状不对：{key}[{i}] 应为对象，"
+                                 f"实为 {type(item).__name__}")
+    for i, item in enumerate(doc.get("commitments") or []):
+        if "id" in item and not isinstance(item["id"], str):
+            raise ValueError("账本形状不对："
+                             f"commitments[{i}].id 应为字符串，"
+                             f"实为 {type(item['id']).__name__}")
+    for i, batch in enumerate(doc.get("batches") or []):
+        ids = batch.get("成员承诺ids")
+        if ids is not None and not isinstance(ids, list):
+            raise ValueError("账本形状不对："
+                             f"batches[{i}].成员承诺ids 应为数组，"
+                             f"实为 {type(ids).__name__}")
+        for j, cid in enumerate(ids or []):
+            if not isinstance(cid, str):
+                raise ValueError(
+                    "账本形状不对："
+                    f"batches[{i}].成员承诺ids[{j}] 应为字符串，"
+                    f"实为 {type(cid).__name__}")
+
+
 def assess_batch_members(doc, workers_by_id, now):
     """账本全部进行中批次成员判定：[{batch_id, **assess_member}]。
     已收口/监督中断批次不判（监督中断已有专报警，恢复进行中后
@@ -388,6 +494,9 @@ def _display_fields(row):
     threshold_clamped_sec 为阈值钳制
     [600,3600] 后的显示值（生产阈值本就在界内，恒等于
     threshold_sec；合成界外行只钳显示、不改判定阈值）。
+    免费池17：出口对返回 dict 递归替换孤代理为 U+FFFD，
+    直调本函数亦不漏（原仅 CLI 打印边界收口）；无孤代理
+    时逐字不变，数值/None 不受影响。
     """
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
@@ -405,12 +514,17 @@ def _display_fields(row):
                 and math.isfinite(quiet) and math.isfinite(threshold)):
             ratio = quiet / threshold
             if math.isfinite(ratio):
-                percent = clamp_percent(ratio * 100)
+                # 免费池16：ratio>=1 时 percent 恒钳 100，直接给值
+                # 防 ratio*100 溢出 inf 被 clamp_percent 判 None
+                # （与 multiple 并列显未知）；ratio<1 路径逐字不变
+                percent = 100 if ratio >= 1 else clamp_percent(ratio * 100)
                 multiple = round(ratio, 2)
     except (OverflowError, ZeroDivisionError):
         percent = None
         multiple = None
-    return {
+    # 免费池17：出口统一收口孤代理（_sanitize_surrogates 定义于
+    # 本文件后段，调用时已加载）；键为固定 ASCII、数值原样透传
+    return _sanitize_surrogates({
         "member_id_masked": mask_middle(row.get("member_id"), keep=4),
         "quiet_text": fmt_dur(quiet),
         "threshold_text": fmt_dur(threshold),
@@ -419,7 +533,7 @@ def _display_fields(row):
         "quiet_over_threshold_multiple": multiple,
         "threshold_clamped_sec": clamp_int(
             threshold, THRESHOLD_FLOOR_SEC, THRESHOLD_CEIL_SEC),
-    }
+    })
 
 
 # ---------------------------------------------------------------- 自测
@@ -686,6 +800,27 @@ def _selftest():
     return 0 if ok else 1
 
 
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_surrogates(obj):
+    """免费池16：打印边界递归替换孤代理字符为 U+FFFD。
+
+    账本 JSON 的 \\ud800 类转义可造出孤代理 member_id/batch_id，
+    原 CLI 文本/--json 整行 print 抛 UnicodeEncodeError 且
+    exit1 冒充疑似卡死。只在输出边界替换，判定/比较/存储仍用
+    原串；无代理字符时逐字不变。
+    """
+    if isinstance(obj, str):
+        return _SURROGATE_RE.sub("\ufffd", obj)
+    if isinstance(obj, dict):
+        return {_sanitize_surrogates(k): _sanitize_surrogates(v)
+                for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_surrogates(v) for v in obj]
+    return obj
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="监督存活判定（只读）")
     ap.add_argument("--selftest", action="store_true")
@@ -704,6 +839,7 @@ def main(argv=None):
     try:
         doc = json.loads(Path(args.ledger).expanduser()
                          .read_text(encoding="utf-8"))
+        _validate_ledger_shape(doc)  # 免费池21：畸形形状 exit2 不假绿
         wdoc = json.loads(Path(args.workers).expanduser()
                           .read_text(encoding="utf-8"))
         workers = wdoc["workers"]
@@ -726,19 +862,21 @@ def main(argv=None):
                 r["display"] = _display_fields(r)
             except (Exception, SystemExit) as e:  # noqa: BLE001 显示面不连坐判定面
                 r["display"] = {"display_error": type(e).__name__}
-        print(json.dumps({"now": fmt_time(now), "members": rows,
-                          "suspected_stuck": len(stuck)},
-                         ensure_ascii=False, indent=1))
+        print(json.dumps(_sanitize_surrogates(
+            {"now": fmt_time(now), "members": rows,
+             "suspected_stuck": len(stuck)}),
+            ensure_ascii=False, indent=1))
     elif not rows:
         print("无进行中批次成员可判（batches 为空或全已收口/监督中断），"
               "不假报全员存活")
     else:
         for r in rows:
-            print(f"{r.get('batch_id', '-')} {r['member_id']} "
-                  f"verdict={r['verdict']} last_action={r['last_action']}"
-                  f"（{r['last_action_source']}）quiet={r['quiet_sec']}s "
-                  f"threshold={r['threshold_sec']}s "
-                  f"baseline={r['baseline']} 样本={r['baseline_samples']}")
+            print(_sanitize_surrogates(
+                f"{r.get('batch_id', '-')} {r['member_id']} "
+                f"verdict={r['verdict']} last_action={r['last_action']}"
+                f"（{r['last_action_source']}）quiet={r['quiet_sec']}s "
+                f"threshold={r['threshold_sec']}s "
+                f"baseline={r['baseline']} 样本={r['baseline_samples']}"))
     return 1 if stuck else 0
 
 

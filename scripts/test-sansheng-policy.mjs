@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {normalizeOrganizationSnapshot,unavailableOrganization,resourceSummary,ledgerHasEvidence} from "../src/sanshengPolicy.ts";
+import {normalizeOrganizationSnapshot,unavailableOrganization,resourceSummary,ledgerHasEvidence,sanshengStale} from "../src/sanshengPolicy.ts";
 
 const snapshot = {schema:"console-sansheng/v1",roles:[],departments:[],stages:[{key:"done",count:1}],tasks:[{id:"one"}],rejections:[],patrol:[]};
 
@@ -26,4 +26,24 @@ test("only aggregate resource fields are exposed and verification cannot be prom
 });
 test("invalid snapshot fails closed",()=>{
   for(const value of [null,{}, {...snapshot,patrol:null},{...snapshot,roles:[null]}])assert.throws(()=>normalizeOrganizationSnapshot(value));
+});
+
+test("sansheng stale threshold marks old snapshot, keeps fresh",()=>{
+  const now=Date.parse("2026-12-20T00:00:00Z");
+  assert.equal(sanshengStale("2026-12-19T23:59:00Z",600,now).stale,false);
+  const old=sanshengStale("2026-12-19T23:00:00Z",600,now);
+  assert.equal(old.stale,true);assert.match(old.staleReason,/没更新/);
+  assert.equal(sanshengStale("",600,now).stale,true);
+  assert.equal(sanshengStale("2026-12-20T01:00:00Z",600,now).stale,true);
+  assert.equal(sanshengStale("2026-12-19T23:00:00Z",undefined,now).stale,true);
+  // P4 对齐：600=生产周期120s×5；恰600秒不 stale、601秒 stale
+  assert.equal(sanshengStale("2026-12-19T23:50:00Z",600,now).stale,false);
+  assert.equal(sanshengStale("2026-12-19T23:49:59Z",600,now).stale,true);
+  // 刑部审条件3：阈值封顶 600，异常大值/旧快照1800不掩盖 stale
+  assert.equal(sanshengStale("2020-01-01T00:00:00Z",999999999,now).stale,true);
+  assert.equal(sanshengStale("2026-12-19T23:49:59Z",999999999,now).stale,true);
+  assert.equal(sanshengStale("2026-12-19T23:50:00Z",999999999,now).stale,false);
+  assert.equal(sanshengStale("2026-12-19T23:45:00Z",1800,now).stale,true);
+  assert.equal(sanshengStale("2026-12-19T23:59:00Z",999999999,now).stale,false);
+  assert.equal(sanshengStale("2026-12-19T23:45:00Z",60,now).stale,true);
 });

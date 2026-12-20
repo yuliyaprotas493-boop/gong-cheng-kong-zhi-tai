@@ -6,6 +6,8 @@
 临界与中文多字节）、CLI --json 附加 summary_size 且 exit 码不变、
 文本模式输出不变、跨 cwd 运行导入成立。
 """
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -96,6 +98,68 @@ with tempfile.TemporaryDirectory() as td:
     r = run(["--anchor", ANCHOR, "--summary-text", GOOD, "--json"], cwd=td)
     chk("cli cross-cwd import", r.returncode == 0
         and json.loads(r.stdout)["ok"] is True)
+
+# 免费池15 调用方韧性回归：anchor 非字符串不抛 TypeError
+for v in (223152, True, ["223152"], b"223152", float("nan"), {"a": 1}):
+    ok, errs = psv.verify(GOOD, v)
+    chk(f"anchor non-str {type(v).__name__} fail no crash",
+        ok is False and errs == ["anchor 须为 HHMMSS 六位"])
+# 超长步号 token：不撞 int 4300 位上限、错误摘录截断不超长
+def patrol_with_steps(steps):
+    return GOOD.replace("fail_steps=none", f"fail_steps={steps}").replace(
+        "exit=0 verdict=ok", "exit=1 verdict=mechanism_failed")
+for digits in (100, 4000, 5000, 100000):
+    ok, errs = psv.verify(patrol_with_steps("9" * digits), ANCHOR)
+    chk(f"huge step {digits} fail bounded",
+        ok is False and any("不在域" in e and len(e) <= 170
+                            and (digits <= 120 or "…" in e) for e in errs))
+ok, errs = psv.verify(patrol_with_steps("0" + "9" * 5000), ANCHOR)
+chk("huge step leading-zero", ok is False
+    and any("前导零" in e and len(e) <= 170 for e in errs))
+ok, errs = psv.verify(patrol_with_steps("9" * 5000 + "," + "9" * 5000), ANCHOR)
+chk("huge step duplicate detected", ok is False
+    and any("步号在三表中重复" in e for e in errs))
+ok, errs = psv.verify(patrol_with_steps("9" * 5000 + "," + "8" * 5000), ANCHOR)
+chk("distinct huge steps no false duplicate", ok is False
+    and not any("步号在三表中重复" in e for e in errs))
+ok, errs = psv.verify(patrol_with_steps("0" * 5000 + "1,1"), ANCHOR)
+chk("huge leading-zero value duplicate with 1", ok is False
+    and any("前导零" in e for e in errs)
+    and any("步号在三表中重复" in e for e in errs))
+# 孤代理字符：判定不变、摘录替换 U+FFFD、main --json 不抛编码错
+chk("surrogate extra line still ok",
+    psv.verify(GOOD + "\n\ud800", ANCHOR) == (True, []))
+ok, errs = psv.verify("ensure_watch \ud800" + "x" * 300, ANCHOR)
+chk("surrogate excerpt replaced encodable", ok is False
+    and any("\ufffd" in e for e in errs)
+    and json.dumps({"errors": errs}, ensure_ascii=False).encode("utf-8"))
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = psv.main(["--anchor", ANCHOR, "--summary-text",
+                   GOOD + "\n\ud800", "--json"])
+chk("main json surrogate no crash", rc == 0
+    and json.loads(buf.getvalue())["ok"] is True)
+
+# 免费池16：--summary-file 非法字节/读失败回既有错误口径 exit2、
+# 不抛 traceback、不假绿（原 UnicodeDecodeError 漏捕 exit1+traceback）
+with tempfile.TemporaryDirectory() as td:
+    badf = Path(td) / "bad.bin"
+    badf.write_bytes(b"\xff\xfe invalid \x80")
+    for extra in ([], ["--json"]):
+        r = run(["--anchor", ANCHOR, "--summary-file", str(badf)] + extra)
+        chk(f"illegal-bytes {extra} exit2 no traceback",
+            r.returncode == 2 and r.stdout == ""
+            and "读摘要文件失败" in r.stderr
+            and "can't decode" in r.stderr
+            and "Traceback" not in r.stderr)
+    r = run(["--anchor", ANCHOR, "--summary-file", str(Path(td) / "nope")])
+    chk("missing file exit2 unchanged", r.returncode == 2
+        and "读摘要文件失败" in r.stderr and "Traceback" not in r.stderr)
+    goodf = Path(td) / "good.txt"
+    goodf.write_text(GOOD, encoding="utf-8")
+    r = run(["--anchor", ANCHOR, "--summary-file", str(goodf)])
+    chk("good file exit0 unchanged", r.returncode == 0
+        and r.stdout == "ok 双定式行齐且自洽\n")
 
 print(f"{'PASS' if not bad else 'FAIL'} {total - bad}/{total}")
 sys.exit(1 if bad else 0)

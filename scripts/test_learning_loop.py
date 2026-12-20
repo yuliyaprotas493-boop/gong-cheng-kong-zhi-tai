@@ -375,7 +375,8 @@ class LearningLoopTest(unittest.TestCase):
         code, out, _ = self.run_cli("eval-run")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["passed"], 4)
-        # 真种子隔离导入（store 隔离、仓库根为真仓库）：13 条全过
+        # 真种子隔离导入（store 隔离、仓库根为真仓库）：15 条全过
+        # （含 LEARN-014 refill 侧 batch_gate、LEARN-015 claim 侧未知拒绝锚点，2026-12-20 新增）
         real_root = SCRIPT.parent.parent
         real_store = self.root / "real-store"
         def real_cli(*argv):
@@ -389,12 +390,12 @@ class LearningLoopTest(unittest.TestCase):
             "backend/examples/learning-evals.example.json")
         self.assertEqual(code, 0, err)
         report = json.loads(out)
-        self.assertEqual(report["seed_cases"], 13)
-        self.assertEqual(report["imported_count"], 13)
+        self.assertEqual(report["seed_cases"], 15)
+        self.assertEqual(report["imported_count"], 15)
         self.assertGreaterEqual(report["patterns_total"], 13)
         code, out, err = real_cli("eval-run")
         self.assertEqual(code, 0, err + out)
-        self.assertEqual(json.loads(out)["passed"], 13)
+        self.assertEqual(json.loads(out)["passed"], 15)
 
     def test_concurrent_dual_store_apply_same_memory(self):
         cids = []

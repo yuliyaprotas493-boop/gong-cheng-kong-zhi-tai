@@ -2,6 +2,7 @@ import {useState,useEffect,useRef,type KeyboardEvent} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
+import {returnFocusFromCollapse} from "./focusCollapse"
 import "./goalControls.css"
 // 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
 // 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
@@ -114,6 +115,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [ticketHistories,setTicketHistories]=useState<Record<string,TicketHistory>>({})
   const [ticketHistoryLoading,setTicketHistoryLoading]=useState<Record<string,boolean>>({})
   const [ticketHistoryErrors,setTicketHistoryErrors]=useState<Record<string,string>>({})
+  const ticketHistoryInFlight=useRef<Set<string>>(new Set())
   const [scheduleList,setScheduleList]=useState<ScheduleList>()
   const [scheduleError,setScheduleError]=useState("")
   const [schedulePrompt,setSchedulePrompt]=useState("")
@@ -377,13 +379,15 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     finally{if(current())setIntakeInboxLoading(false)}
   }
   async function loadTicketHistory(item:IntakeEvent){
+    if(ticketHistoryInFlight.current.has(item.id))return
+    ticketHistoryInFlight.current.add(item.id)
     setTicketHistoryLoading(current=>({...current,[item.id]:true}))
     setTicketHistoryErrors(current=>({...current,[item.id]:""}))
     try{
       const history:TicketHistory=await api("intake_ticket_history",{queue:item.queue,source:item.source,itemId:item.id,id:undefined})
       setTicketHistories(current=>({...current,[item.id]:history}))
     }catch(e){setTicketHistoryErrors(current=>({...current,[item.id]:e instanceof Error?e.message:"连接中断，请刷新核对。"}))}
-    finally{setTicketHistoryLoading(current=>({...current,[item.id]:false}))}
+    finally{ticketHistoryInFlight.current.delete(item.id);setTicketHistoryLoading(current=>({...current,[item.id]:false}))}
   }
   function sameScope(left?:Record<string,string>,right?:Record<string,string>){
     const a=left||{},b=right||{}
@@ -844,9 +848,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 {item.ticketStatus&&<p>外部 Issue 状态：{ticketStatus[item.ticketStatus]||"未知"}</p>}
                 {item.kind==="linear_issue_status"&&item.workflowStatus&&<p>Linear 工作流状态：{item.workflowStatus}</p>}
                 {ticketKind&&<>
-                  <button type="button" aria-expanded={Boolean(history)} disabled={ticketHistoryLoading[item.id]} onClick={()=>history?setTicketHistories(current=>{const next={...current};delete next[item.id];return next}):void loadTicketHistory(item)}>{ticketHistoryLoading[item.id]?"正在读取…":history?"收起记录":"查看记录"}</button>
-                  {ticketHistoryErrors[item.id]&&<p role="alert">{ticketHistoryErrors[item.id]}（不是没有记录）<button type="button" disabled={ticketHistoryLoading[item.id]} aria-busy={ticketHistoryLoading[item.id]} onClick={()=>void loadTicketHistory(item)}>重试</button></p>}
-                  {history&&<section aria-label="工单记录">
+                  <button type="button" aria-expanded={Boolean(history)} aria-busy={ticketHistoryLoading[item.id]||undefined} onClick={(e)=>{if(ticketHistoryLoading[item.id])return;if(history)returnFocusFromCollapse(e.currentTarget);history?setTicketHistories(current=>{const next={...current};delete next[item.id];return next}):void loadTicketHistory(item)}}>{ticketHistoryLoading[item.id]?"正在读取…":history?"收起记录":"查看记录"}</button>
+                  {ticketHistoryErrors[item.id]&&<p role="alert">{ticketHistoryErrors[item.id]}（不是没有记录）<button type="button" aria-busy={ticketHistoryLoading[item.id]||undefined} onClick={(e)=>{if(ticketHistoryLoading[item.id])return;e.currentTarget.closest("li")?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus();void loadTicketHistory(item)}}>重试</button></p>}
+                  {history&&<section data-collapse-panel aria-label="工单记录">
                     
                     {!history.events.length&&<p>暂无记录。</p>}
                     <ol>{history.events.map((event,i)=>{

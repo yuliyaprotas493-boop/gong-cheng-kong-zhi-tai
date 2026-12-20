@@ -327,7 +327,7 @@ class ReserveCase(unittest.TestCase):
                                review_receipt=str(receipt),
                                quota_live=quota, seat_bindings=bindings)
         self.assertTrue(out["queue"]["reserve_needed"])
-        self.assertIn("队列断档警告", out["queue_reserve_warning"])
+        self.assertIn("队列断档报警", out["queue_reserve_warning"])
 
     def test_update_no_warning_with_reserve_or_all_done(self):
         receipt = self.dir / "receipt.json"

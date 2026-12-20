@@ -127,7 +127,7 @@ export function AdvisorySummaryBanner() {
   });
   const d = q.data;
   const view: AdvisoryView = !d && q.isError
-    ? { tone: "unknown", title: "附加核对读取失败（非批准）",
+    ? { tone: "unknown", title: q.error instanceof Error && q.error.message.startsWith("演示隔离占位") ? "附加核对未接入演示页（演示隔离占位，非批准）" : "附加核对读取失败（非批准）",
         detail: `advisory 数据没读到（${q.error instanceof Error ? q.error.message : "读取失败"}），不能当核对通过；既有判定照常。`,
         lines: [] }
     : !d

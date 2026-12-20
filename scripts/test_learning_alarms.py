@@ -215,6 +215,80 @@ class LearningAlarmsTest(unittest.TestCase):
                          "2026-12-19T11:00:00+08:00")
         self.assertEqual(len(self.records()), 1)
 
+    def test_resolve_cas_expect_conditions(self):
+        # 指南落地32: 条件关闭 CAS——快照后 duplicate/reopen 不关,
+        # 未变正常关, 无条件旧调用照关, 畸形 expect 拒绝不落盘
+        def resolve(aid, *extra):
+            return self.run_cli(
+                "resolve", "--store", str(self.store), "--id", aid,
+                "--by", "refresh-quota-history",
+                "--resolution", "登记已恢复", *extra)
+        # 快照后 duplicate emit (count/last_seen 变): changed 不关
+        _, out, _ = self.emit()
+        aid = out["alarm"]["id"]
+        snap = ("--expect-count", "1", "--expect-last-seen", T0,
+                "--expect-reopen-count", "0")
+        self.emit(now="2026-12-19T10:00:00+08:00")
+        before = self.store.read_bytes()
+        code, out, _, err = resolve(aid, *snap)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["ok"] and out["changed"])
+        self.assertFalse(out["already_resolved"])
+        self.assertEqual(self.store.read_bytes(), before)  # 不改记录
+        self.assertEqual(self.records()[0]["status"], "open")
+        # 未变 (新快照 count=2): 正常关 changed=false
+        code, out, _, err = resolve(
+            aid, "--expect-count", "2",
+            "--expect-last-seen", "2026-12-19T10:00:00+08:00",
+            "--expect-reopen-count", "0")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(out["changed"] or out["already_resolved"])
+        self.assertEqual(self.records()[0]["status"], "resolved")
+        # 快照后 resolve+reopen 同 id (reopen_count 变): 不关新一轮
+        _, out, _ = self.emit(probe="p-cas", reading=1)
+        aid2 = out["alarm"]["id"]
+        resolve(aid2)  # 无条件旧调用照关 (向后兼容)
+        self.assertEqual(
+            [r for r in self.records() if r["id"] == aid2][0]["status"],
+            "resolved")
+        self.emit(probe="p-cas", reading=1,
+                  now="2026-12-20T09:00:00+08:00")  # reopen 同 id
+        before = self.store.read_bytes()
+        code, out, _, err = resolve(
+            aid2, "--expect-count", "1", "--expect-last-seen", T0,
+            "--expect-reopen-count", "0")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["changed"])
+        self.assertFalse(out["already_resolved"])
+        self.assertEqual(self.store.read_bytes(), before)
+        rec = [r for r in self.records() if r["id"] == aid2][0]
+        self.assertEqual((rec["status"], rec["reopen_count"]),
+                         ("open", 1))
+        # 部分条件亦可: 只 expect-reopen-count 对上即关
+        code, out, _, err = resolve(aid2, "--expect-reopen-count", "1")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(out["changed"])
+        # 畸形 expect: 负数/零 count/坏时间 Reject exit1, 非整数
+        # argparse exit2, 均不落盘不 traceback
+        _, out, _ = self.emit(probe="p-cas2", reading=1)
+        aid3 = out["alarm"]["id"]
+        before = self.store.read_bytes()
+        for extra, want in ((("--expect-count", "-1"), 1),
+                            (("--expect-count", "0"), 1),
+                            (("--expect-reopen-count", "-2"), 1),
+                            (("--expect-last-seen", "不是时间"), 1),
+                            (("--expect-count", "1.5"), 2),
+                            (("--expect-reopen-count", "x"), 2)):
+            code, _, _, err = resolve(aid3, *extra)
+            self.assertEqual(code, want, (extra, err))
+            self.assertNotIn("Traceback", err)
+        self.assertEqual(self.store.read_bytes(), before)
+        # 无条件旧调用输出形状不变 (无 changed 字段)
+        code, out, _, err = resolve(aid3)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("changed", out)
+        self.assertFalse(out["already_resolved"])
+
     def test_overdue_escalation_with_now(self):
         # 截止 = 下一次每日汇总；--now 越过截止且未处置 -> 逾期升级直达
         _, out, _ = self.emit(next_daily_summary="2026-12-20T09:00:00+08:00")

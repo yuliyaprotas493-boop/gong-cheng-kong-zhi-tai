@@ -309,6 +309,824 @@ def main():
     check("返工2 正常句/相对路径/JSON下一字段不误伤",
           all(k in hp.sanitize(c) for c, k in keep_cases))
 
+    # --- 加速学习30: 协议相对仅用户名/相对敏感段/AKIA/URL编码 ---
+    leak30 = [
+        ("上游 //someuser@host/x 失败", "someuser"),
+        ("上游 //abcdefgh12345678@host/x 失败", "abcdefgh12345678"),
+        ("读 ./secret/key 失败", "secret/key"),
+        ("读 workspace/secret/key 失败", "secret/key"),
+        ("读 secret/key 失败", "secret/key"),
+        ("读 config/credentials.json 失败", "credentials"),
+        ("读 ../secret/key 失败", "secret/key"),
+        ("读 ./config/api_key.json 失败", "api_key"),
+        ("读 ./.env 失败", ".env"),
+        ("读 ./id_rsa 失败", "id_rsa"),
+        ("读 config/password.txt 失败", "password.txt"),
+        ("key AKIAIOSFODNN7EXAMPLE 失效", "AKIAIOSFODNN7EXAMPLE"),
+        ("key ASIAIOSFODNN7EXAMPLE 失效", "ASIAIOSFODNN7EXAMPLE"),
+        ("读 %2Fhome%2Fsomeone%2Fkey 失败", "someone"),
+        ("上游 https%3A%2F%2Fsomeuser%40host%2Fx 失败", "someuser"),
+        ("token%3Dabc12345678 失效", "abc12345678"),
+        ("读 ./secret%2Fkey 失败", "secret"),
+        ("读 %252Fhome%252Fsomeone%252Fkey 失败", "someone"),
+        ("key %41KIAIOSFODNN7EXAMPLE 失效", "KIAIOSFODNN7EXAMPLE"),
+        # 返工2 (刑部复核 conditional): 非标准分隔符 scheme
+        # 单/零斜杠 userinfo 与敏感段间多斜杠, 编码形同遮
+        ("上游 https:/someuser:fakepass@host/x 失败", "fakepass"),
+        ("上游 https:someuser@host 失败", "someuser"),
+        ("上游 https%3A%2Fsomeuser%40host 失败", "someuser"),
+        ("上游 https%3Asomeuser%40host 失败", "someuser"),
+        ("读 secret//key 失败", "secret//key"),
+        ("读 secret///key 失败", "secret///key"),
+        ("读 config//credentials.json 失败", "credentials"),
+        (r"读 secret\/key 失败", "secret"),
+        ("读 secret%2F%2Fkey 失败", "secret"),
+        # 返工2 全量自查同类: 段间多斜杠前置段/上跳形、
+        # scheme 单反斜杠 userinfo、引号内双斜杠根
+        ("读 a//secret/key 失败", "secret/key"),
+        ("读 ..//secret/key 失败", "secret/key"),
+        ("上游 https:\\someuser@host 失败", "someuser"),
+        ('读 "//home/user/key" 失败', "/home/user"),
+        # 返工3 (刑部终复核 conditional): 正反混合斜杠分隔符
+        # scheme/协议相对/引号内混合根, 编码形同遮; 同类另修
+        # 引号内单分隔混合根 "/home\\user/file.txt"
+        (r"上游 https:/\/someuser@host 失败", "someuser"),
+        (r"上游 https:\/someuser@host 失败", "someuser"),
+        (r"上游 /\/someuser@host 失败", "someuser"),
+        (r"上游 \/\/someuser@host 失败", "someuser"),
+        ("上游 https%3A%2F%5Csomeuser%40host 失败", "someuser"),
+        (r'读 "//home\user\file.txt" 失败', "file.txt"),
+        (r'读 "/\home/user/file.txt" 失败', "file.txt"),
+        (r"上游 https:\\/someuser@host 失败", "someuser"),
+        (r'读 "/home\user/file.txt" 失败', "file.txt"),
+    ]
+    bad30 = [(c, hp.sanitize(c)) for c, n in leak30 if n in hp.sanitize(c)]
+    check("学习30 协议相对/相对敏感段/AKIA/编码全打码", not bad30)
+    if bad30:
+        print("  leak30:", bad30)
+    keep30 = [
+        "//host/path 正常", "//host/@user 正常", "//host?x=@y 正常",
+        "//cdn.example.com/lib.js 正常", "// note @alice",
+        "https://host/@user 正常", "https://host:8080/path 正常",
+        "./README.md 正常", "backend/data/x.json 正常",
+        "docs/keyboard.md 正常", "monkey/tokenizer.md 正常",
+        "secretary/notes.md 正常", "docs/password/policy.md 正常",
+        "config/.env.example 正常", "./id_rsa.pub 正常",
+        "authorization failed", "cookie 校验失败",
+        "https%3A%2F%2Fhost%2F%40user 正常", "path%2Fto%2Ffile 正常",
+        "authorization%20failed", "AKIA123 太短照显",
+        # 返工2 防改宽误伤: scheme 后普通文本/无 @、时间/比例
+        # 冒号、普通相对路径双斜杠非敏感段照显; 刑部裁定不
+        # 阻断形 //secret/key、//home/user/key、a//user@host
+        # 保持照显锁口径
+        "https:host/path 正常", "https:/host/path 正常",
+        "https: 正常说明 @alice", "时间 12:30:45 正常",
+        "比例 3:2 正常", "ratio:3/2 正常",
+        "docs//keyboard.md 正常", "backend//data/x.json 正常",
+        "//secret/key 正常", "//home/user/key 正常",
+        "a//someuser@host 正常", "https://host/secret/key 正常",
+        "config//.env.example 正常", "docs//password/policy.md 正常",
+        '读 "//host/path" 正常', '读 "//secret/key" 正常',
+        # 返工3 防改宽误伤: 混合分隔无 @/路径内 a\\/ 形/引号内
+        # 根后无分隔/普通反斜杠文本/@ 在反斜杠后路径段形照显
+        r"https:\host/path 正常", r"\/host/path 正常",
+        r"a\/someuser@host 正常", r"a\/\someuser@host 正常",
+        '读 "//home" 正常', r"普通反斜杠 a\b 文本正常",
+        r"上游 https://some\user@host 正常",
+    ]
+    check("学习30 正常句/普通相对名/编码正常URL不误伤",
+          all(hp.sanitize(c) == c for c in keep30))
+
+    # --- 加速学习31: observe六形根路径/tilde/混合UNC成包 ---
+    leak31 = [
+        (r"读 \home\user\file.txt 失败", "file.txt"),
+        (r"读 \Users\someuser\file.txt 失败", "someuser"),
+        (r"读 /home\user/file.txt 失败", "file.txt"),
+        (r"读 /Users\someuser\file.txt 失败", "someuser"),
+        (r"读 /tmp\file.txt 失败", "file.txt"),
+        (r"读 \tmp\file.txt 失败", "file.txt"),
+        (r"读 \var\log\file.txt 失败", "file.txt"),
+        (r"读 \root\file.txt 失败", "file.txt"),
+        (r"读 \workspace\repo\file.txt 失败", "file.txt"),
+        (r"读 \/home\user\file.txt 失败", "file.txt"),
+        (r"读 /\home\user\file.txt 失败", "file.txt"),
+        (r"读 \/tmp\file.txt 失败", "file.txt"),
+        ("读 %5Chome%5Cuser%5Cfile.txt 失败", "user"),
+        ("读 %2Fhome%5Cuser%5Cfile.txt 失败", "user"),
+        (r"读 /home//user/file.txt 失败", "file.txt"),
+        (r"读 /home\/user/file.txt 失败", "file.txt"),
+        (r"x=\home\user\file.txt 失败", "file.txt"),
+        (r"读 ~\user\file.txt 失败", "file.txt"),
+        (r'读 "~\user\file.txt" 失败', "file.txt"),
+        (r"读 ~someuser\file.txt 失败", "file.txt"),
+        ("读 %7E%5Cuser%5Cfile.txt 失败", "user"),
+        (r"读 \/server\share\file.txt 失败", "file.txt"),
+        (r"读 /\server\share\file.txt 失败", "file.txt"),
+        (r"读 \/server\share/file.txt 失败", "file.txt"),
+        (r"读 \/server\my share\file.txt 失败", "file.txt"),
+        ("读 %5C%2Fserver%5Cshare%5Cfile.txt 失败", "server"),
+    ]
+    bad31 = [(c, hp.sanitize(c)) for c, n in leak31 if n in hp.sanitize(c)]
+    check("学习31 observe六形根路径/tilde/混合UNC全打码", not bad31)
+    if bad31:
+        print("  leak31:", bad31)
+    keep31 = [
+        # 混合UNC两段形与协议相对/普通反斜杠照显锁口径
+        r"\/host\path 正常", r"/\host\path 正常", r"\/host/path 正常",
+        "//host/path 正常", "//home/user/key 正常", "//secret/key 正常",
+        r"a\b 正常", r"\\ 表示反斜杠",
+        # 反斜杠起头根裸形照显 (/tmp 裸形既有遮蔽不变)
+        r"\tmp 正常", r"\home 正常", r"\/home 正常",
+        # 无起头分隔/路径内嵌根照显 (引号内嵌整段剥不变)
+        '"home/user/file.txt" 正常', "a/home/user/file.txt 正常",
+        r"a\home\user\file.txt 正常",
+        # tilde 数字形照显 (裸 ~user 遮蔽为既有口径)
+        "~30 秒正常", "1~2 正常",
+        "https://host/@user 正常", "authorization failed",
+        "cookie 校验失败",
+    ]
+    check("学习31 正常句/两段混合UNC/根裸形不误伤",
+          all(hp.sanitize(c) == c for c in keep31))
+
+    # --- 加速学习32: 31残余/explore双端对齐 ---
+    leak32 = [
+        (r"读 ..\outside\file.txt 失败", "file.txt"),
+        ("读 ../outside/file.txt 失败", "file.txt"),
+        (r"读 .\home\someuser\file.txt 失败", "someuser"),
+        ("读 ./home/" + "someuser/file.txt 失败", "someuser"),
+        (r"读 .\Users\someuser\file.txt 失败", "someuser"),
+        ("读 -/home/" + "someuser/file.txt 失败", "someuser"),
+        ("读 --/home/" + "someuser/file.txt 失败", "someuser"),
+        ("读 -/Users/" + "someuser/file.txt 失败", "someuser"),
+        (r"读 //home\someuser\file.txt 失败", "someuser"),
+        (r"读 //tmp\file.txt 失败", "file.txt"),
+        (r"读 ///home\someuser\file.txt 失败", "someuser"),
+        (r"读 \/server/share\file.txt 失败", "file.txt"),
+        (r"读 /\server/share\file.txt 失败", "file.txt"),
+        (r"读 \/server/my share\file.txt 失败", "file.txt"),
+        (r"读 \HOME\someuser\file.txt 失败", "someuser"),
+        ("读 /HOME/someuser/file.txt 失败", "someuser"),
+        ("读 /HoMe/someuser/file.txt 失败", "someuser"),
+        (r"读 \VAR\log\file.txt 失败", "file.txt"),
+        ('读 "/HOME/someuser/file.txt" 失败', "someuser"),
+        ("读 ~30/path 失败", "/path"),
+        (r"读 ~30\path 失败", r"\path"),
+        ("读 /home 失败", "/home"),
+        ("读 /Users 失败", "/Users"),
+        (r"读 /home\\ 失败", "home"),
+        (r"读 \home\\ 失败", "home"),
+        (r"读 \/home\ 失败", "home"),
+        ("读 %2E%2E%5Coutside%5Cfile.txt 失败", "outside"),
+        ("读 %2E%5Chome%5Csomeuser%5Cfile.txt 失败", "someuser"),
+        ("读 -%2Fhome%2Fsomeuser%2Ffile.txt 失败", "someuser"),
+        ("读 %2F%2Fhome%5Csomeuser%5Cfile.txt 失败", "someuser"),
+        ("读 %5C%2Fserver%2Fshare%5Cfile.txt 失败", "server"),
+        ("读 %2FHOME%2Fsomeuser%2Ffile.txt 失败", "someuser"),
+        ("读 %7E30%2Fpath 失败", "path"),
+    ]
+    bad32 = [(c, hp.sanitize(c)) for c, n in leak32 if n in hp.sanitize(c)]
+    check("学习32 explore形双端对齐全打码", not bad32)
+    if bad32:
+        print("  leak32:", bad32)
+    keep32 = [
+        # 31锁死正常清单不误伤
+        "//host/path 正常", "//home/user/key 正常",
+        "https://host/@user 正常", "a/home/user 正常",
+        ".env.example 正常", "id_rsa.pub 正常",
+        "docs/keyboard.md 正常", "./README.md 正常",
+        "backend/data/x.json 正常", "~30秒正常", "1~2 正常",
+        r"\/host\path 正常", r"\/host/path/file 正常",
+        "authorization failed", "cookie 校验失败",
+        "时间 12:30 正常", "比例 3:2 正常",
+        # 窄修边界: 非home相对/全正斜杠三段/裸形锁口径
+        "./data/x.json 正常", "./homework/file.txt 正常",
+        "-/homework/file.txt 正常", r"\/server/share/file.txt 正常",
+        r"\home 正常", r"\/home 正常", r"/\home 正常",
+        "//home 正常", "example.com/home 正常", "~30 正常",
+        r"//host\path 正常",
+    ]
+    check("学习32 正常句/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep32))
+
+    # --- 加速学习32返工: 中文紧贴 (刑部conditional) ---
+    # Python \w/\b Unicode 含中文致负向断言放行, 改 ASCII
+    # 口径; 同病 \b 处 (token/authorization/Bearer/Basic/
+    # scheme/JWT/sk-/Windows/hex) 一并回归。
+    leak32r = [
+        ("读/home/" + "someuser/file.txt", "someuser"),
+        ("读./home/" + "someuser/file.txt", "someuser"),
+        ("读-/home/" + "someuser/file.txt", "someuser"),
+        (r"读..\outside\file.txt", "outside"),
+        (r"读//home\someuser\file.txt", "someuser"),
+        (r"读\/server/share\file.txt", "share"),
+        ("a~30/path", "/path"),
+        ("读token=ZZZVAL123", "ZZZVAL123"),
+        ("读authorization: ZZZVAL123", "ZZZVAL123"),
+        ("读Bearer ZZZVAL123", "ZZZVAL123"),
+        ("读Basic dXNlcjpwYXNz1234", "dXNlcjpwYXNz1234"),
+        ("读https:user@host", "user@host"),
+        ("读eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart",
+         "eyJhbGci"),
+        ("读sk-" + "abcdefgh12345678", "abcdefgh12345678"),
+        (r"读C:\someuser\file.txt", "someuser"),
+        ("读" + "a1" * 20, "a1" * 20),
+        ("值" + "a1" * 20 + "中文", "a1" * 20),
+    ]
+    bad32r = [(c, hp.sanitize(c)) for c, n in leak32r
+              if n in hp.sanitize(c)]
+    check("学习32返工 中文紧贴/a~30全打码不留尾段", not bad32r)
+    if bad32r:
+        print("  leak32r:", bad32r)
+    keep32r = [
+        "读./README.md", "访问/home页面", "example.com/home",
+        "a/home/user", "~30秒正常", "1~2 正常", "~30 正常",
+        # 31锁死清单不误伤
+        "//host/path 正常", "//home/user/key 正常",
+        "https://host/@user 正常", ".env.example 正常",
+        "id_rsa.pub 正常", "docs/keyboard.md 正常",
+        "./README.md 正常", "backend/data/x.json 正常",
+        r"\/host\path 正常", "authorization failed",
+        "cookie 校验失败", "时间 12:30 正常", "比例 3:2 正常",
+    ]
+    check("学习32返工 正常形/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep32r))
+
+    # --- 加速学习33: 32 explore 双端差两形对齐 (安全侧) ---
+    # (1) authorization 中文键=值生产者本遮, 前端补 Unicode
+    # 词类; (2) ~٣٠/path 前端本遮, 生产者后续类扩 \w 并补
+    # 前端通用 tilde 形, 前端补 ~/ 无断言形 (a~/path)。
+    leak33 = [
+        ("authorization 中文键=值abc", "值abc"),
+        ("cookie 中文键=值abc", "值abc"),
+        ("set-cookie 中文键=值abc", "值abc"),
+        ("Authorization  中文键=值abc", "值abc"),
+        ("authorization 中文键=", "中文键"),
+        ("authorization éé=值abc", "值abc"),
+        ("authorization%20中文键%3D值abc", "值abc"),
+        ("~٣٠/path", "/path"),
+        (r"~٣٠\path", r"\path"),
+        ("a~٣٠/path", "/path"),
+        ("读~٣٠/path", "/path"),
+        ("~３０/path", "/path"),
+        ("~中文/path", "/path"),
+        ("~30秒/天", "/天"),
+        ("a~/path", "/path"),
+        ('"~٣٠/path"', "/path"),
+    ]
+    bad33 = [(c, hp.sanitize(c)) for c, n in leak33
+             if n in hp.sanitize(c)]
+    check("学习33 explore差两形双端对齐全打码", not bad33)
+    if bad33:
+        print("  leak33:", bad33)
+    keep33 = [
+        "authorization failed", "cookie 校验失败",
+        "authorization 校验失败", "cookie 中文键 校验失败",
+        "authorization ***",
+        "~30秒", "读~30秒", "a~30秒",
+        "~٣٠秒", "读~٣٠秒", "a~٣٠秒", "~٣٠", "1~٢",
+        # 31/32锁死清单不误伤
+        "//host/path 正常", "//home/user/key 正常",
+        "https://host/@user 正常", "a/home/user 正常",
+        ".env.example 正常", "id_rsa.pub 正常",
+        "docs/keyboard.md 正常", "./README.md 正常",
+        "backend/data/x.json 正常", "~30秒正常", "1~2 正常",
+        r"\/host\path 正常", "时间 12:30 正常", "比例 3:2 正常",
+    ]
+    check("学习33 正常近邻/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep33))
+
+    # --- 加速学习33返工 (刑部conditional): 全角分隔符凭据形
+    # 生产者漏遮前端遮, 分隔类扩 [:：=＝] 对齐前端; 同病
+    # 全量自查双端一并对齐: 头后键全角等号/bearer/basic
+    # 分隔/URL scheme 全角冒号/Win 盘符全角冒号+C:/ 形。
+    leak33r = [
+        ("authorization：中文键=值abcXYZ", "值abcXYZ"),
+        ("authorization＝值abcXYZ", "值abcXYZ"),
+        ("cookie：中文键=值abcXYZ", "值abcXYZ"),
+        ("cookie＝值abcXYZ", "值abcXYZ"),
+        ("set-cookie：中文键=值abcXYZ", "值abcXYZ"),
+        ("set-cookie＝值abcXYZ", "值abcXYZ"),
+        ("token：值abcXYZ", "值abcXYZ"),
+        ("password：值abcXYZ", "值abcXYZ"),
+        ("token＝值abcXYZ", "值abcXYZ"),
+        ("password＝值abcXYZ", "值abcXYZ"),
+        ("secret：值abcXYZ", "值abcXYZ"),
+        ("api_key：值abcXYZ", "值abcXYZ"),
+        ('"token"："值abcXYZ"', "值abcXYZ"),
+        ("'authorization'：'值abcXYZ'", "值abcXYZ"),
+        ("token ： 值abcXYZ", "值abcXYZ"),
+        ("authorization 中文键＝值abcXYZ", "值abcXYZ"),
+        ("cookie abc＝值abcXYZ", "值abcXYZ"),
+        ("bearer：值abcXYZ", "值abcXYZ"),
+        ("bearer＝值abcXYZ", "值abcXYZ"),
+        ("bearer:值abcXYZ", "值abcXYZ"),
+        ("Basic：dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ("https：//user:passabcXYZ@host/path", "passabcXYZ"),
+        ("https：userabcXYZ@host", "userabcXYZ"),
+        (r"C：\Users\userabcXYZ\file.txt", "userabcXYZ"),
+        ("C：/Users/" + "user" + "abcXYZ" + "/file.txt", "user" + "abcXYZ"),
+        ("C:/Users/" + "user" + "abcXYZ" + "/file.txt", "user" + "abcXYZ"),
+    ]
+    bad33r = [(c, hp.sanitize(c)) for c, n in leak33r
+              if n in hp.sanitize(c)]
+    check("学习33返工 全角分隔符凭据形全打码", not bad33r)
+    if bad33r:
+        print("  leak33r:", bad33r)
+    keep33r = [
+        "说明：authorization 校验失败", "说明：cookie 校验失败",
+        "时间：12:30", "时间：12：30 正常", "时间 12：30 正常",
+        "token 校验失败", "password 校验失败",
+        "比例：3：2 正常", "Basic：setup 正常",
+        "C：盘说明正常", "https：//host/path 正常",
+        "https：//host/@user 正常", "note：说明正常",
+    ] + keep33
+    check("学习33返工 全角正常句/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep33r))
+
+    # --- 加速学习33返工2 (刑部复审conditional): bearer 两侧
+    # 空格分隔形生产者漏尾 (Bearer *** 值abcXYZ), 双端分隔
+    # 调序标点分支在前; basic 同调序; bearer 纯空格分支值含
+    # ASCII 门 (bearer 校验失败照显, 标点分隔纯值照遮)。
+    leak33r2 = [
+        ("bearer ： 值abcXYZ", "值abcXYZ"),
+        ("bearer : 值abcXYZ", "值abcXYZ"),
+        ("bearer = 值abcXYZ", "值abcXYZ"),
+        ("bearer\t：\t值abcXYZ", "值abcXYZ"),
+        ("bearer ＝ 值abcXYZ", "值abcXYZ"),
+        ("bearer ： 值", "值"),
+        ("Basic : dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ("Basic = dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ("token ： bearer ： 值abcXYZ", "值abcXYZ"),
+        ("authorization bearer ： 值abcXYZ", "值abcXYZ"),
+    ]
+    bad33r2 = [(c, hp.sanitize(c)) for c, n in leak33r2
+               if n in hp.sanitize(c)]
+    check("学习33返工2 bearer两侧空格分隔形全打码不留尾",
+          not bad33r2)
+    if bad33r2:
+        print("  leak33r2:", bad33r2)
+    keep33r2 = [
+        "Basic：setup 正常", "Basic ： setup 正常",
+        "basic setup 正常", "bearer 校验失败",
+        "说明：bearer 校验失败", "bearer值说明正常",
+    ] + keep33r
+    check("学习33返工2 正常近邻/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep33r2))
+
+    # --- 加速学习33返工3 (刑部终复核conditional): bearer/basic
+    # 引号值双端漏遮, 值前 ["']? + 键后引号容错, 纯空格 ASCII
+    # 门跳引号; 分隔类 [:：=＝]+ 吃双分隔符不漏尾。
+    leak33r3 = [
+        ('bearer ： "值abcXYZ"', "值abcXYZ"),
+        ('bearer "值abcXYZ"', "值abcXYZ"),
+        ('"bearer": "abcXYZ123"', "abcXYZ123"),
+        ('Basic ： "dXNlcjpwYXNz123"', "dXNlcjpwYXNz123"),
+        ("bearer ： '值abcXYZ'", "值abcXYZ"),
+        ('bearer = "abcXYZ123"', "abcXYZ123"),
+        ("bearer '值abcXYZ'", "值abcXYZ"),
+        ('Basic "dXNlcjpwYXNz123"', "dXNlcjpwYXNz123"),
+        ('"basic": "dXNlcjpwYXNz123"', "dXNlcjpwYXNz123"),
+        ('token: "abcXYZ123"', "abcXYZ123"),
+        ('"token": "abcXYZ123"', "abcXYZ123"),
+        ('"authorization": "Bearer abcXYZ123"', "abcXYZ123"),
+        ("bearer := 值abcXYZ", "值abcXYZ"),
+        ("bearer ：： 值abcXYZ", "值abcXYZ"),
+        ("token := 值abcXYZ", "值abcXYZ"),
+        ('token := "值abcXYZ"', "值abcXYZ"),
+        ("authorization := 值abcXYZ", "值abcXYZ"),
+        ('Basic := "dXNlcjpwYXNz123"', "dXNlcjpwYXNz123"),
+        ("password == 值abcXYZ", "值abcXYZ"),
+        ('bearer "值 abcXYZ"', "abcXYZ"),
+        ('bearer: "值 abcXYZ"', "abcXYZ"),
+        ('token: "abc def123XYZ"', "def123XYZ"),
+        ('token: bearer "abc def123XYZ"', "def123XYZ"),
+        ("bearer : : 值abcXYZ", "值abcXYZ"),
+        ("token : : 值abcXYZ", "值abcXYZ"),
+        ('Basic : : "dXNlcjpwYXNz123"', "dXNlcjpwYXNz123"),
+        ("authorization : : 值abcXYZ", "值abcXYZ"),
+    ]
+    bad33r3 = [(c, hp.sanitize(c)) for c, n in leak33r3
+               if n in hp.sanitize(c)]
+    check("学习33返工3 引号值/双分隔符全打码不留尾",
+          not bad33r3)
+    if bad33r3:
+        print("  leak33r3:", bad33r3)
+    keep33r3 = [
+        'bearer "校验失败"', "bearer '校验失败'",
+        'bearer "校验失败" 说明正常', 'Basic "setup 正常"',
+        "比例 := 3:2 正常", "note := 说明正常",
+        "时间::12:30 正常", 'bearer "校验失败 说明正常"',
+        "Basic : : setup 正常",
+    ] + keep33r2
+    check("学习33返工3 引号正常近邻/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep33r3))
+
+    # --- 加速学习33返工4 (刑部终复核2 conditional): 转义引号
+    # 值双端漏遮 + BASIC 大写 scheme 本体照显 + 引号收口粘尾。
+    leak33r4 = [
+        ('bearer \\"abcXYZ123\\"', "abcXYZ123"),
+        ('BEARER \\"abcXYZ123\\"', "abcXYZ123"),
+        ('bearer: \\"abcXYZ123\\"', "abcXYZ123"),
+        ('{\\"bearer\\":\\"abcXYZ123\\"}', "abcXYZ123"),
+        ("bearer \\'abcXYZ123\\'", "abcXYZ123"),
+        ('bearer "值\\"abcXYZ"', "abcXYZ"),
+        ('Basic \\"dXNlcjpwYXNz123\\"', "dXNlcjpwYXNz123"),
+        ("BASIC dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ('BASIC \\"dXNlcjpwYXNz123\\"', "dXNlcjpwYXNz123"),
+        ("BaSiC dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ('{\\"basic\\":\\"dXNlcjpwYXNz123\\"}', "dXNlcjpwYXNz123"),
+        ('token: \\"abcXYZ123\\"', "abcXYZ123"),
+        ('{\\"token\\":\\"abcXYZ123\\"}', "abcXYZ123"),
+        ('token: "abc"XYZ123', "XYZ123"),
+        ('token: \\"abc\\"XYZ123', "XYZ123"),
+        ('password: \\"abcXYZ123\\"', "abcXYZ123"),
+        ('authorization: \\"abcXYZ123\\"', "abcXYZ123"),
+        ('{\\"authorization\\":\\"Bearer abcXYZ123\\"}', "abcXYZ123"),
+        ('authorization \\"Bearer abcXYZ123\\"', "abcXYZ123"),
+        ("authorization BASIC dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ('cookie: \\"session=abcXYZ123\\"', "abcXYZ123"),
+        ('{\\"cookie\\":\\"session=abcXYZ123\\"}', "abcXYZ123"),
+        ('token: bearer \\"abcXYZ123\\"', "abcXYZ123"),
+        ('bearer "abcXYZ123"XYZ789', "XYZ789"),
+        ('Basic "dXNlcjpwYXNz123"XYZ789', "XYZ789"),
+        ('token: abc"XYZ123', "XYZ123"),
+    ]
+    bad33r4 = [(c, hp.sanitize(c)) for c, n in leak33r4
+               if n in hp.sanitize(c)]
+    check("学习33返工4 转义引号/BASIC大写/收口粘尾全打码不留尾",
+          not bad33r4)
+    if bad33r4:
+        print("  leak33r4:", bad33r4)
+    keep33r4 = [
+        'bearer \\"校验失败\\"', 'bearer \\"校验失败\\" 401 说明正常',
+        'bearer \\"校验失败 说明正常\\"', "BASIC setup 正常",
+        'Basic "setup 正常"', 'BASIC "setup 正常"',
+    ] + keep33r3
+    check("学习33返工4 转义引号正常近邻/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep33r4))
+
+    # --- 加速学习34 (33残余explore四类): 全角键名/scheme、
+    # \u0022键引号、裸Digest、camelCase复合键双端同口径 ---
+    leak34 = [
+        ("ｔｏｋｅｎ：abcXYZ123", "abcXYZ123"),
+        ("ＴＯＫＥＮ＝abcXYZ123", "abcXYZ123"),
+        ("ｐａｓｓｗｏｒｄ: abcXYZ123", "abcXYZ123"),
+        ("tｏｋen: abcXYZ123", "abcXYZ123"),
+        ("ａｐｉ＿ｋｅｙ=abcXYZ123", "abcXYZ123"),
+        ("api＿key=abcXYZ123", "abcXYZ123"),
+        ("ａｃｃｅｓｓＴｏｋｅｎ=abcXYZ123", "abcXYZ123"),
+        ("ｓｅｓｓｉｏｎｔｏｋｅｎ=abcXYZ123", "abcXYZ123"),
+        ("ｃｏｏｋｉｅ 中文键=abcXYZ123", "abcXYZ123"),
+        ("ａｕｔｈｏｒｉｚａｔｉｏｎ Ｂｅａｒｅｒ abcXYZ123", "abcXYZ123"),
+        ("Ｂｅａｒｅｒ abcXYZ123", "abcXYZ123"),
+        ("ｂｅａｒｅｒ：abcXYZ123", "abcXYZ123"),
+        ("ＢＡＳＩＣ dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ("ｂａｓｉｃ dXNlcjpwYXNz123", "dXNlcjpwYXNz123"),
+        ("Ｄｉｇｅｓｔ username=\"u1\", response=\"abcXYZ123\"", "abcXYZ123"),
+        ("ｈｔｔｐｓ：user1:abcXYZ123@host.example", "abcXYZ123"),
+        ("Ｃ：\\someone\\file.txt", "someone"),
+        ('{\\u0022token\\u0022:\\u0022abcXYZ123\\u0022}', "abcXYZ123"),
+        ("token\\u0022:\\u0022abcXYZ123", "abcXYZ123"),
+        ("\\u0022token\\u0022: abcXYZ123", "abcXYZ123"),
+        ("bearer \\u0022abcXYZ123\\u0022", "abcXYZ123"),
+        ("Basic \\u0022dXNlcjpwYXNz123\\u0022", "dXNlcjpwYXNz123"),
+        ('{\\u0027token\\u0027:\\u0027abcXYZ123\\u0027}', "abcXYZ123"),
+        ("token\\u003dabcXYZ123", "abcXYZ123"),
+        ("token\\u003a abcXYZ123", "abcXYZ123"),
+        ("bearer\\u0020abcXYZ123", "abcXYZ123"),
+        ("“token”: “abcXYZ123”", "abcXYZ123"),
+        ("`token`: `abcXYZ123`", "abcXYZ123"),
+        ("Digest username=\"u1\", realm=\"r1\", nonce=\"n1\", "
+         "uri=\"/x\", response=\"abcXYZ123\"", "abcXYZ123"),
+        ("Digest response=abcXYZ123", "abcXYZ123"),
+        ("digest: abcXYZ123", "abcXYZ123"),
+        ("DIGEST username=u1, response=abcXYZ123", "abcXYZ123"),
+        ("Digest \"abcXYZ123\"", "abcXYZ123"),
+        ("Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAA"
+         "AAAAAAAAAAAbEdAAAADw==", "TlRMTVNT"),
+        ("NTLM TlRMTVNTUAABAAAAB4IIogAAAAAAAAAA"
+         "AAAAAAAAAAAbEdAAAADw==", "TlRMTVNT"),
+        ("Token abcXYZ123", "abcXYZ123"),
+        ("sessionToken=abcXYZ123", "abcXYZ123"),
+        ("authToken=abcXYZ123", "abcXYZ123"),
+        ("secretKey=abcXYZ123", "abcXYZ123"),
+        ("csrfToken=abcXYZ123", "abcXYZ123"),
+        ("bearerToken=abcXYZ123", "abcXYZ123"),
+        ("accessKey=abcXYZ123", "abcXYZ123"),
+        ("encryptionKey=abcXYZ123", "abcXYZ123"),
+        ("appSecret=abcXYZ123", "abcXYZ123"),
+        ("userPassword=abcXYZ123", "abcXYZ123"),
+        ("passwordHash=abcXYZ123", "abcXYZ123"),
+        ("SessionToken=abcXYZ123", "abcXYZ123"),
+        ("session_token=abcXYZ123", "abcXYZ123"),
+        ("secret_key=abcXYZ123", "abcXYZ123"),
+        ("auth_token_value=abcXYZ123", "abcXYZ123"),
+        ("tokenValue=abcXYZ123", "abcXYZ123"),
+        ("SESSIONTOKEN=abcXYZ123", "abcXYZ123"),
+        ("oauth2Token=abcXYZ123", "abcXYZ123"),
+        ("\"sessionToken\": \"abcXYZ123\"", "abcXYZ123"),
+    ]
+    bad34 = [(c, hp.sanitize(c)) for c, n in leak34
+             if n in hp.sanitize(c)]
+    check("学习34 全角/\\u0022/裸Digest/camel复合键全打码不留尾",
+          not bad34)
+    if bad34:
+        print("  leak34:", bad34)
+    keep34 = [
+        "ｔｏｋｅｎ 说明正常", "ｂｅａｒｅｒ 校验失败",
+        "ＢＡＳＩＣ setup 正常", "Digest 校验失败", "digest 说明正常",
+        "message digest 计算完成", "Digest \"校验失败\"",
+        "NTLM 认证失败", "Negotiate 认证失败", "token expired 说明",
+        "tokenCount=3", "secretCount=2", "passwordPolicy=严格",
+        "authMode=oauth", "sessionCount=5", "monkey=banana",
+        "keyboard=us", "hotkey=ctrl", "sort-key=name",
+        "primary-key=id 说明", "publicKey=abc123", "public_key=abc123",
+        "tokenizer：说明正常", "secretary：说明正常",
+        "Ｃ：盘说明", "clientId=abc123", "username=u1",
+        "说明：全角文字照显１２３",
+    ] + keep33r4
+    check("学习34 正常近邻/锁死清单不误伤",
+          all(hp.sanitize(c) == c for c in keep34))
+
+    # --- 加速学习34返工 (刑部conditional): 分隔敏感词前置形
+    # password_hash/token_value/secret-value + apisecret/
+    # credentials/otpCode 双端同漏; 切段首段+值义尾段遮,
+    # 元数据尾段照显; saltValue/hashValue 同批闭 ---
+    leak34r = [
+        (c + "abcXYZ123", "abcXYZ123") for c in [
+            "password_hash:", "password-hash=", "token_value=",
+            "token-value=", "secret_value=", "secret-value=",
+            "apisecret=", "credentials=", "otpCode=",
+            "passwd_hash=", "auth_value=", "credential_value=",
+            "token_hash=", "password_digest=", "password_salt=",
+            "password_plaintext=", "password_hash_value=",
+            "passwordHashValue=", "passwordSalt=", "secretvalue=",
+            "tokenhash=", "authsecret=", "jwtsecret=", "apitoken=",
+            "adminpassword=", "sessionkey=", "licensekey=",
+            "user_credentials=", "credentialsValue=",
+            "userCredentials=", "otp_code=", "otpcode=",
+            "totpCode=", "otp_value=", "mfaCode=",
+            "verificationCode=", "saltValue=", "hashValue=",
+            "salt_value=", "hash_value=", "apisecret_value=",
+            "apikey_value=", "passcode=", "pass_code=", "passCode=",
+            "creds=", "userCreds=", "apicredentials=",
+            "TOKEN_VALUE=", "Password_Hash=",
+            "ｐａｓｓｗｏｒｄ＿ｈａｓｈ＝",
+        ]
+    ] + [("password%5fhash%3dabcXYZ123", "abcXYZ123")]
+    bad34r = [(c, hp.sanitize(c)) for c, n in leak34r
+              if n in hp.sanitize(c)]
+    check("学习34返工 分隔前置/apisecret/credentials/otpCode全打码",
+          not bad34r)
+    if bad34r:
+        print("  leak34r:", bad34r)
+    keep34r = [
+        "token_count=3", "password_policy=严格", "secret_count=2",
+        "token_type=bearer", "password_length=12",
+        "secret_name=说明", "token_name=说明", "otp_enabled=true",
+        "credentials_file=说明", "credential_count=2",
+        "credentials_count=2", "totp_enabled=true", "otp_type=totp",
+        "otp_length=6", "hash_count=2", "salt_length=16",
+        "password_hash_count=2", "token_value_count=2",
+        "token_data_type=说明", "pass_value=说明", "passValue=说明",
+        "verify_value=说明", "key_value=说明", "publickey=abc123",
+    ] + keep34
+    check("学习34返工 元数据尾段/正常近邻照显不误伤",
+          all(hp.sanitize(c) == c for c in keep34r))
+
+    # --- 加速学习34返工2 (刑部复审conditional): 点/斜杠/转义
+    # 分隔三形双端同漏; 切段分隔扩标点/空格/转义标点运行,
+    # 元数据尾段点形与正常清单照显 ---
+    leak34r2 = [(c + "abcXYZ123", "abcXYZ123") for c in [
+            'token.value=',
+            'password.hash=',
+            'secret.value=',
+            'otp.code=',
+            'salt.value=',
+            'credentials.value=',
+            'auth.code=',
+            'session.value=',
+            'hash.value=',
+            'password/hash=',
+            'token/value=',
+            'secret/key=',
+            'api.key=',
+            'api/key=',
+            'private.key=',
+            'session.id=',
+            'password\\u005fhash=',
+            'token\\u002dvalue=',
+            'secret\\u005fvalue=',
+            'token\\u002evalue=',
+            'password\\u002ehash=',
+            'token\\u002fvalue=',
+            'password\\u002fhash=',
+            'token value=',
+            'password hash=',
+            'api key=',
+            'api:key=',
+            'private:key=',
+            'token．value=',
+            'token／value=',
+            'password\\hash=',
+            'token..value=',
+            'token//value=',
+            'my.token.value=',
+            'my/token/value=',
+            'token+value=',
+            'token|value=',
+            'token(value)=',
+            '[token]=',
+            'token%2evalue%3d',
+            'api%2ekey%3d',
+            '\\u002etoken.value=',
+            'my\\u002etoken.value=',
+            'pass.code=',
+            'apikey.value=',
+            'TOKEN.VALUE=',
+        ]]
+    bad34r2 = [(c, hp.sanitize(c)) for c, n in leak34r2
+               if n in hp.sanitize(c)]
+    check("学习34返工2 点/斜杠/转义分隔全打码", not bad34r2)
+    if bad34r2:
+        print("  leak34r2:", bad34r2)
+    keep34r2 = [
+        'token.count=3',
+        'password.policy=strict',
+        'secret.name=main',
+        'otp.enabled=true',
+        'credentials.file=config',
+        'hash.type=sha256',
+        'token.type=bearer',
+        'app.version=1.2.3',
+        'config.file=app.json',
+        '.env.example',
+        'id_rsa.pub',
+        '//host/path',
+        'https://host/@user',
+        'password.hash.count=2',
+        'token.value.count=2',
+        'key.value=说明',
+        'public.key=abc123',
+        'sort.key=name',
+        'data.value=说明',
+        'token count=3',
+        'password policy: strict',
+        'public key=abc123',
+        'token value 说明',
+        'my.token.count=3',
+        'tokenCount=3',
+        'monkey=banana',
+        'keyboard=us',
+        'publicKey=abc123',
+        'public_key=abc123',
+        'secretary：说明正常',
+        'tokenizer：说明正常',
+    ]
+    check("学习34返工2 元数据点形/正常清单照显不误伤",
+          all(hp.sanitize(c) == c for c in keep34r2))
+
+    # --- 加速学习35 (34残余三类): 字母转义键名/scheme、
+    # bearer无分隔引号形、全角路径根名/全角斜杠, 双端同口径 ---
+    leak35 = [(c + "abcXYZ123", "abcXYZ123") for c in [
+            'tok\\u0065n=', 'pass\\u0077ord=', '\\u0074oken=',
+            'toke\\u006E=', '\\uff54oken=', 'sessionTok\\u0065n=',
+            'sessi\\u006fnToken=', 'api_k\\u0065y=', 'ap\\u0069secret=',
+            'token_valu\\u0065=', 'bear\\u0065r ', 'bear\\u0065r: ',
+            'authoriz\\u0061tion: Bearer ', 'bas\\u0069c dXNlcjpwYXNz',
+            'dig\\u0065st response=', 'bearer"', "bearer'",
+            'bearer\\u0022', 'bearer[', 'token"', 'password"',
+            'authorization"', 'Basic"dXNlcjpwYXNz', 'Digest"',
+            '／home／user／', '／ｈｏｍｅ／user／', '/ｈｏｍｅ/user/',
+            '／tmp／', '．／home／user／', '＼＼server＼share＼',
+            '～／user／', '．．／outside／', 'secret／', 'ｓｅｃｒｅｔ／',
+        ]]
+    bad35 = [(c, hp.sanitize(c)) for c, n in leak35
+             if n in hp.sanitize(c)]
+    check("学习35 字母转义/引号粘连/全角路径全打码", not bad35)
+    if bad35:
+        print("  leak35:", bad35)
+    keep35 = [
+        'tok\\u0065n count=3', 'pass\\u0077ord policy: strict',
+        'bear\\u0065r 校验失败', '字母转义 tok\\u0065n 表示 token',
+        '\\u0065 表示字母 e', 'h\\u0065llo=world',
+        'bearer"校验失败"', 'bearer[校验失败]', 'Basic"setup guide"',
+        'token"说明"', '中文／英文对照', '说明／备注：正常',
+        '比例 1／2', '访问／home页面', '／／host／path',
+        '／／home／user／key', 'docs／keyboard.md',
+        'config／.env.example', '好的～继续', '约～30 秒',
+        '全角标点：，。！？',
+    ] + keep34r2
+    check("学习35 正常近邻/锁死清单照显不误伤",
+          all(hp.sanitize(c) == c for c in keep35))
+
+    # --- 加速学习35返工 (刑部conditional): 尖/花括号粘连 +
+    # bearer/斜杠粘连同族 scheme/键/头名双端同闭, 值门不变 ---
+    leak35r = [(c, n) for c, n in [
+        ("bearer<FAKE35C3>", "FAKE35C3"), ("bearer{FAKE35C4}", "FAKE35C4"),
+        ("bearer＜FAKE35X9＞", "FAKE35X9"), ("bearer｛FAKE35X9｝", "FAKE35X9"),
+        ("password<FAKE35D1>", "FAKE35D1"),
+        ("basic<FAKE35D2QUJDREVGR0hJSg==>", "FAKE35D2"),
+        ("bearer/FAKE35D6", "FAKE35D6"), ("bearer／FAKE35X9", "FAKE35X9"),
+        ("digest<FAKE35X9>", "FAKE35X9"), ("digest/FAKE35X9", "FAKE35X9"),
+        ("authorization<FAKE35X9>", "FAKE35X9"),
+        ("cookie{FAKE35X9}", "FAKE35X9"), ("cookie/FAKE35X9", "FAKE35X9"),
+        ("token<FAKE35X9>", "FAKE35X9"), ("sessionToken{FAKE35X9}", "FAKE35X9"),
+        ("negotiate<QUJDREVGR0hJSktMTU5PUFFSU1Q=>", "QUJDREVGR0h"),
+        ("ntlm/QUJDREVGR0hJSktMTU5PUFFSU1Q=", "QUJDREVGR0h"),
+        ("password/FAKE35X9", "FAKE35X9"),
+        (r"bearer\u003cFAKE35X9\u003e", "FAKE35X9"),
+        (r"bearer\u002fFAKE35X9", "FAKE35X9"),
+    ]]
+    bad35r = [(c, hp.sanitize(c)) for c, n in leak35r
+              if n in hp.sanitize(c)]
+    check("学习35返工 尖花括号/斜杠粘连全打码", not bad35r)
+    if bad35r:
+        print("  leak35r:", bad35r)
+    keep35r = [
+        "bearer<校验失败>", "bearer{校验失败}", "bearer/校验失败",
+        "bearer／校验失败", r"bearer\u003c校验失败\u003e",
+        "token<count>=3", "token{count}", "password<policy>",
+        "password/reset", "basic<setup>", "basic/setup",
+        "digest<说明>", "authorization<校验失败>",
+        "sessionToken<count>", "说明<备注>", "中文{说明}文本",
+    ] + keep35
+    check("学习35返工 正常近邻/锁死清单照显不误伤",
+          all(hp.sanitize(c) == c for c in keep35r))
+
+    # --- 加速学习36 (35残余四类): 其他分隔符粘连/其余Unicode
+    # 括号/空括号后粘连/新头名键名, 双端同口径, 值门不变 ---
+    leak36 = [(c, n) for c, n in [
+        ("bearer|abcXYZ123", "abcXYZ123"),
+        ("bearer@abcXYZ123", "abcXYZ123"),
+        ("password|abcXYZ123", "abcXYZ123"),
+        ("bearer^abcXYZ123", "abcXYZ123"),
+        ("bearer&abcXYZ123", "abcXYZ123"),
+        ("bearer#abcXYZ123", "abcXYZ123"),
+        ("bearer%abcXYZ123", "abcXYZ123"),
+        ("bearer+abcXYZ123", "abcXYZ123"),
+        ("bearer*abcXYZ123", "abcXYZ123"),
+        ("bearer!abcXYZ123", "abcXYZ123"),
+        ("bearer?abcXYZ123", "abcXYZ123"),
+        ("bearer;abcXYZ123", "abcXYZ123"),
+        ("bearer,abcXYZ123", "abcXYZ123"),
+        ("token-abcXYZ123", "abcXYZ123"),
+        ("digest|abcXYZ123", "abcXYZ123"),
+        ("authorization@abcXYZ123", "abcXYZ123"),
+        ("cookie|session=abcXYZ123", "abcXYZ123"),
+        ("basic|dXNlcjpwYXNzMTIz", "dXNlcjpwYXNz"),
+        ("bearer〔abcXYZ123〕", "abcXYZ123"),
+        ("bearer«abcXYZ123»", "abcXYZ123"),
+        ("bearer‹abcXYZ123›", "abcXYZ123"),
+        ("bearer〚abcXYZ123〛", "abcXYZ123"),
+        ("bearer⟨abcXYZ123⟩", "abcXYZ123"),
+        ("bearer［abcXYZ123］", "abcXYZ123"),
+        (r"bearer\u3014abcXYZ123\u3015", "abcXYZ123"),
+        ("bearer<>abcXYZ123", "abcXYZ123"),
+        ("bearer{}abcXYZ123", "abcXYZ123"),
+        ("bearer[]abcXYZ123", "abcXYZ123"),
+        ('bearer""abcXYZ123', "abcXYZ123"),
+        ("token<>abcXYZ123", "abcXYZ123"),
+        ("bearer|<> abcXYZ123", "abcXYZ123"),
+        ("www-authenticate<abcXYZ123>", "abcXYZ123"),
+        ("www-authenticate: abcXYZ123", "abcXYZ123"),
+        ("www-authenticate/abcXYZ123", "abcXYZ123"),
+        ("jwt<abcXYZ123>", "abcXYZ123"),
+        ("jwt/abcXYZ123", "abcXYZ123"),
+        ("jwt=abcXYZ123", "abcXYZ123"),
+        ("jwt abcXYZ123456", "abcXYZ123"),
+        ("signature=abcXYZ123", "abcXYZ123"),
+        ("signature|abcXYZ123", "abcXYZ123"),
+        ("hmac<abcXYZ123>", "abcXYZ123"),
+        ("passphrase=abcXYZ123", "abcXYZ123"),
+        ("database-url=abcXYZ123", "abcXYZ123"),
+        ("database-url<abcXYZ123>", "abcXYZ123"),
+        ("connection-string/abcXYZ123", "abcXYZ123"),
+        ("databaseUrl=abcXYZ123", "abcXYZ123"),
+        ("connectionString=abcXYZ123", "abcXYZ123"),
+        ("signature_value=abcXYZ123", "abcXYZ123"),
+        ("tokenabcXYZ123456", "abcXYZ123"),
+    ]]
+    bad36 = [(c, hp.sanitize(c)) for c, n in leak36
+             if n in hp.sanitize(c)]
+    check("学习36 分隔/括号/空对/新键名粘连全打码", not bad36)
+    if bad36:
+        print("  leak36:", bad36)
+    keep36 = [
+        "token|count=3", "bearer@校验失败", "password/reset",
+        "password|reset", "bearer, failed", "token, password 已轮换",
+        "bearer-token 校验失败", "digest-auth 说明",
+        "bearer«校验失败»", "token«count»=3", "bearer<>校验失败",
+        "token<>count=3", "jwt 校验失败", "jwt expired",
+        "signature policy", "hmac-sha256 校验", "jwt-hs256 算法",
+        "signature<rs256>", "passphrase policy",
+        "www-authenticate 缺失", "database-url 配置缺失",
+        "connection-string 配置缺失", "callbackUrl=https://host/cb",
+        "authorization%20failed", "token.count=3",
+    ] + keep35r
+    check("学习36 正常近邻/锁死清单照显不误伤",
+          all(hp.sanitize(c) == c for c in keep36))
+
     failed = [n for n, ok in CHECKS if not ok]
     print(f"heartbeat_projection test {len(CHECKS)-len(failed)}"
           f"/{len(CHECKS)} PASS")
