@@ -239,7 +239,7 @@ export function MobileTasks({
         {!anyShown && (
           <div className="py-12 text-center">
             <p role="status" className="text-[15px] text-[var(--dim)]">
-              {q || bucket !== "all"
+              {q || bucket !== "all" || ownerFilter
                 ? "当前筛选没有符合的任务。"
                 : snap.dataStatus?.tasksNote
                   ? `${snap.dataStatus.tasksNote}——所以这里看不到任务，不等于现在没活干。`
@@ -247,10 +247,10 @@ export function MobileTasks({
                     ? "这里没有任务。还没接上数据时这里为空，不等于没活——回总览看顶部说明，或在仓库根跑 npm run doctor 看怎么接。"
                     : "这里没有任务。"}
             </p>
-            {(q || bucket !== "all") && (
+            {(q || bucket !== "all" || ownerFilter) && (
               <button
                 type="button"
-                aria-label="清除任务搜索和状态筛选"
+                aria-label="清除任务搜索、状态和负责人筛选"
                 onClick={() => { setQuery(""); setBucket("all"); setOwnerFilter(""); }}
                 className="mt-2 min-h-[48px] rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-medium text-[var(--text)]"
               >
