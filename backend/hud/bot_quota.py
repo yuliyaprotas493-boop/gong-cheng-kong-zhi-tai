@@ -286,14 +286,14 @@ def _apply_current_bindings(seats, alerts, quota, now, stale_reason, truth,
         return seats, alerts
     sid_counts = {}
     for s in truth["seats"]:
-        if isinstance(s, dict) and s.get("orgSeatId"):
+        if isinstance(s, dict) and isinstance(s.get("orgSeatId"), str) and s.get("orgSeatId"):
             sid_counts[s["orgSeatId"]] = sid_counts.get(s["orgSeatId"], 0) + 1
     truth_by_seat = {}
     for s in truth["seats"]:
         if not isinstance(s, dict):
             continue
         sid, channel = s.get("orgSeatId"), s.get("truthChannel")
-        if not sid or not channel or sid_counts.get(sid, 0) > 1:
+        if not isinstance(sid, str) or not isinstance(channel, str) or not sid or not channel or sid_counts.get(sid, 0) > 1:
             continue
         truth_by_seat[sid] = s
     if not truth_by_seat:
@@ -397,8 +397,6 @@ def _evaluate_python(quota, registry, index, *, now=None, error=None, truth=None
                             if nxt else "无已核实额度候选，需核对"),
                            "status": row["status"]})
         seats.append(row)
-    seats, alerts = _apply_current_bindings(seats, alerts, quota, now,
-                                            stale_reason, truth)
     channels = build_channels(quota, stale_reason)
     return {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
             "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
@@ -699,9 +697,10 @@ def evaluate(quota, registry, index, *, now=None, error=None, truth=None,
             engine = "rust-unavailable"
         else:
             LAST_RUST_ERROR = None
-    seats, alerts = _apply_current_bindings(
-        seats, alerts, quota, now, stale_reason, truth,
-        force_status="unavailable" if engine else None)
+    if engine:
+        seats, alerts = _apply_current_bindings(
+            seats, alerts, quota, now, stale_reason, truth,
+            force_status="unavailable")
     channels = build_channels(quota, stale_reason)
     result = {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
               "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
@@ -730,9 +729,14 @@ def main():
     except (OSError, ValueError, TypeError, KeyError):
         registry, index, error = {"seats": {}}, {}, "roster_unreadable"
     truth_refresh = ensure_truth_fresh(DATA)
+    truth = read_truth_reconcile(DATA)
     result = evaluate(quota, registry, index, error=error,
-                      truth=read_truth_reconcile(DATA),
-                      truth_refresh=truth_refresh)
+                      truth=truth, truth_refresh=truth_refresh)
+    # 现绑覆盖只在投影出口做, 判定层保持 Rust 单源矩阵等价
+    result["seats"], result["alerts"] = _apply_current_bindings(
+        result["seats"], result["alerts"], quota,
+        datetime.datetime.now(datetime.timezone.utc),
+        result.get("staleReason"), truth)
     runtime.atomic_json(OUT, result)
     print(f"wrote {OUT} seats={len(result['seats'])} alerts={len(result['alerts'])} stale={result['stale']}")
     return int(result["stale"])

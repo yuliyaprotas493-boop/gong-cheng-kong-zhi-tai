@@ -58,6 +58,8 @@ class CurrentBinding(unittest.TestCase):
         registry, index = registry_index()
         doc = bot_quota._evaluate_python(quota(), registry, index,
                                          now=NOW, truth=TRUTH)
+        doc["seats"], doc["alerts"] = bot_quota._apply_current_bindings(
+            doc["seats"], doc["alerts"], quota(), NOW, None, TRUTH)
         seat = doc["seats"][0]
         self.assertEqual(seat["configuredProvider"], "deepseek-flash")
         self.assertEqual(seat["currentProvider"], "deepseek-flash")
@@ -85,6 +87,8 @@ class CurrentBinding(unittest.TestCase):
              "verificationStatus": "已核实", "routeState": "verified"}]}
         doc = bot_quota._evaluate_python(quota(), registry, index,
                                          now=NOW, truth=truth)
+        doc["seats"], doc["alerts"] = bot_quota._apply_current_bindings(
+            doc["seats"], doc["alerts"], quota(), NOW, None, truth)
         self.assertEqual(doc["seats"][0]["status"], "quota_ok")
         self.assertEqual(doc["seats"][0]["weekRemainPct"], 90)
         self.assertEqual(doc["alerts"], [])
