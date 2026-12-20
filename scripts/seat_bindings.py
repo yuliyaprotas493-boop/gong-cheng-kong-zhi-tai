@@ -140,6 +140,9 @@ PROVIDER_FAMILY = {
     "kimi": "Kimi", "codex": "Codex", "claude-code": "Claude Code",
     "gemini-cli": "Gemini CLI", "qoder": "Qoder", "qoder-cn": "Qoder CN",
     "zcode": "ZCode", "opencode-go": "OpenCode Go",
+    # 2026-12-20 换绑实测通道：openai-next 中转上的 DeepSeek/Gemini 模型，
+    # 不是 OpenCode Go 订阅、也不是 Gemini CLI 账号，明标中转不冒充。
+    "deepseek-flash": "DeepSeek", "gemini-relay": "Gemini中转",
 }
 
 def bindings_fingerprint(doc):
@@ -157,13 +160,18 @@ def bindings_fingerprint(doc):
 
 # BOT.md 持续来源关键词 -> provider（只认明文出现，不猜）
 CHANNEL_KEYWORDS = [
+    (r"DeepSeek\s*Flash中转", "deepseek-flash"),
+    (r"Gemini中转", "gemini-relay"),
     (r"MiniMax", "minimax"), (r"GLM", "glm"), (r"agy|反重力", "antigravity"),
     (r"Muse\s*本体", "muse-host"), (r"Kimi", "kimi"), (r"Codex", "codex"),
     (r"Qoder\s*CN|qoderclicn", "qoder-cn"), (r"Qoder", "qoder"),
     (r"Gemini\s*CLI", "gemini-cli"), (r"OpenCode", "opencode-go"),
     (r"ZCode", "zcode"),
 ]
-DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?")
+DATE_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?)?")
+LOCAL_TZ = timezone(timedelta(hours=8))  # 档案无时区时刻按 Asia/Shanghai 计
 
 
 def read_json(path):
@@ -194,7 +202,26 @@ def parse_iso(s):
         return None
 
 
-def claim_from_bot(bot_text):
+def parse_claimed_at(raw):
+    """统一解析档案日期串为带时区时刻；非法返回 None。
+
+    日期-only 取 +08 当日 00:00；无时区时刻按 +08；Z/偏移串按其
+    自带时区解析（guide5 C1：UTC 串不得按 +08 误读）。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        s += "T00:00:00"
+    elif len(s) > 10 and s[10] == " ":
+        s = s[:10] + "T" + s[11:]
+    dt = parse_iso(s)
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=LOCAL_TZ) if dt.tzinfo is None else dt
+
+
+def claim_from_bot(bot_text, now=None):
     """从 BOT.md 提取档案自报：通道 provider、落位/核查日期。只提取不采信。"""
     if not bot_text:
         return None, None, []
@@ -210,11 +237,16 @@ def claim_from_bot(bot_text):
     if "未绑定" in bot_text and not src:
         provider = None
     dates = DATE_RE.findall(bot_text)
-    # 自报日只认不晚于今天的日期：档案里的额度重置日等未来日期不是自报日，
-    # 误取会把 claimedAt 写成未来并绕过自报过期检查（指南落地5实证六席）
-    today = today_local().isoformat()
-    past = [d for d in dates if d[:10] <= today]
-    return provider, (max(past) if past else None), dates
+    # 自报日只认不晚于当前时刻的日期：档案里的额度重置日等未来日期不是
+    # 自报日，误取会把 claimedAt 写成未来并绕过自报过期检查（指南落地5
+    # 实证六席）。统一解析后按真实时刻过滤取最大（guide5 C1：混格式
+    # 字典序可取更早、同日未来时刻须滤、UTC 串按自带时区），返回原文串。
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=LOCAL_TZ)
+    past = [(dt, d) for d in dates
+            if (dt := parse_claimed_at(d)) is not None and dt <= now]
+    return provider, (max(past)[1] if past else None), dates
 
 
 def _evidence_file(gate, entry, evidence_dir, slug, problems):
@@ -578,8 +610,7 @@ def check(doc, max_quota_age_hours=26, max_claim_age_days=7, now=None):
             problems.append(f"{tag} 真测未验：自报通道 {s['claimedProvider']} "
                             f"无独立真测回执（自报日 {s['claimedAt']}）")
         if s["claimedAt"]:
-            d = parse_iso(s["claimedAt"].replace(" ", "T") + ":00+08:00"
-                          if len(s["claimedAt"]) == 16 else s["claimedAt"] + "T00:00:00+08:00")
+            d = parse_claimed_at(s["claimedAt"])
             if d and (now - d).total_seconds() > max_claim_age_days * 86400:
                 problems.append(f"{tag} 自报过期：档案最新日期 {s['claimedAt']} "
                                 f"超 {max_claim_age_days} 天未复核")
@@ -781,6 +812,30 @@ def selftest():
             "- 持续来源：MiniMax连接\n- 状态：2020-01-02 换绑，"
             "原GLM 2999-01-01 11:08 重置\n")
         assert _prov == "minimax" and _claim == "2020-01-02", (_prov, _claim)
+        # guide5 C1 三探针（固定 now=2026-12-20 12:00+08 确定性判定）：
+        # 探针1 混格式按真实时刻取晚（字典序 T09 会误胜空格 11:00）；
+        # 探针2 同日未来时刻滤除；探针3 UTC Z 串按 UTC 解析不按 +08。
+        _now = datetime(2026, 12, 20, 12, 0, tzinfo=LOCAL_TZ)
+        _c1 = claim_from_bot(
+            "2026-12-20T09:00 核查，2026-12-20 11:00 复核，"
+            "2026-12-20 落位", now=_now)[1]
+        assert _c1 == "2026-12-20 11:00", _c1
+        _c2 = claim_from_bot(
+            "2026-12-20 08:00 核查，2026-12-20 15:00 重置",
+            now=_now)[1]
+        assert _c2 == "2026-12-20 08:00", _c2
+        _c3 = claim_from_bot(
+            "2026-12-20T05:00:00Z 重置，2026-12-19T20:00:00Z 核查，"
+            "2026-12-19 23:00 落位", now=_now)[1]
+        assert _c3 == "2026-12-19T20:00:00Z", _c3
+        # 偏移串同口径：03:30+00:00=11:30+08 取晚，04:30+00:00 未来滤除
+        _c4 = claim_from_bot(
+            "2026-12-20T03:30:00+00:00 核查，2026-12-20 11:00 落位，"
+            "2026-12-20T04:30:00+00:00 重置", now=_now)[1]
+        assert _c4 == "2026-12-20T03:30:00+00:00", _c4
+        # 非法日期跳过不冒充自报日
+        assert claim_from_bot("2026-13-40 10:00 坏日期",
+                              now=_now)[1] is None
         assert "gongbu-1" in table(doc)
 
         # ---- 四闸证据夹具：造齐判上岗，缺一/伪造/过期/有条件仍候选 ----

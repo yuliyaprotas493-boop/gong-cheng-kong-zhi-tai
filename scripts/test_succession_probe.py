@@ -310,7 +310,15 @@ class ProbeCase(unittest.TestCase):
         self.assertEqual([r["seq"] for r in rows], [1, 2])
         self.assertEqual(rows[1]["prev"]["seq"], 1)
         self.assertEqual(rows[0]["ledger"]["version"], 1)
-        self.assertEqual(rows[0]["actions"][0]["category"], "阻塞待迁")
+        # 波6分片D 留痕裁剪：非 wake 列明项不进 trace actions，
+        # 计数在 summary、总数/省略数明标；stdout actions 全量不变
+        self.assertEqual(rows[0]["summary"].get("阻塞待迁"), 1)
+        self.assertGreaterEqual(rows[0]["actions_omitted"], 1)
+        self.assertEqual(rows[0]["actions_total"],
+                         len(rows[0]["actions"])
+                         + rows[0]["actions_omitted"])
+        self.assertTrue(all(a["wake"] or a["category"] == "报警"
+                            for a in rows[0]["actions"]))
         # 手动跑默认 caller=manual，不冒充无人触发
         _, out3 = self.run_probe(now="2026-12-19T15:16:00+08:00")
         self.assertEqual(out3["caller"], "manual")

@@ -26,8 +26,17 @@ exit: 0=三 loop 均存活 (check-only 时另要求心跳未超阈); 1=有 loop 
 边界: watchdog 本体仍在仓外 goals/second-chance/work/orca-trial/
 (可用 env CONSOLE_WATCHDOG_PY 覆盖); 本脚本只拉起不改其口径。
 不推云端、不部署、不动暂停项目。
+
+波6分片D: ensure 模式末尾顺带跑 data_governance.py patrol (组织防
+膨胀治理每日轮转+水位, 脚本内部节流, 多数轮次只 stat)。治理结果记
+result.governance, 失败记 governanceError; 不改三 loop 的 ok/exit
+口径 (ensure_watch 只认 ok), 水位报警面走 alarm_schedule governance
+源进告警卡。env CONSOLE_GOVERNANCE=0 可关 (测试/急停)。check-only
+只读不跑治理。本脚本留痕 append 持 ensure-loops.jsonl.gov-lock
+哨兵锁 (与治理轮转共锁, 锁内开文件防落旧 inode)。
 """
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -101,8 +110,14 @@ def run_ensure(loop, timeout=150):
     before = probe(loop)
     t0 = time.time()
     try:
+        env = dict(os.environ)
+        if name == "watchdog":
+            # env 持久化 (2026-12-20 自主唤醒同步): 数据目录钉死生产目录,
+            # 不靠调用方 shell; autorun config 在此注入绝对路径。
+            env["CONSOLE_DATA_DIR"] = str(WATCHDOG_PY.parent)
+            env["CONSOLE_GOAL_AUTORUN_CONFIG"] = str(DATA / "goal-autorun.json")  # 2026-12-20 绽批准启用单目标灰度; 急停=删此注入+删config+重启watchdog
         r = subprocess.run([sys.executable] + cmd, capture_output=True,
-                           text=True, timeout=timeout)
+                           text=True, timeout=timeout, env=env)
         out, rc = r.stdout.strip(), r.returncode
         err = r.stderr.strip()[-300:]
     except subprocess.TimeoutExpired:
@@ -125,6 +140,53 @@ def run_ensure(loop, timeout=150):
             "ok": after["alive"]}
 
 
+def run_governance(timeout=120):
+    """治理 patrol 子进程 (节流在治理脚本内)。返回紧凑摘要 dict;
+    任何失败抛异常由调用方记 governanceError, 不拖垮 loop ensure。
+    波8分片A P0-1: 独立进程组, 超时 killpg 整组清理 (不留孤儿
+    持锁); stdout 非 JSON 时带 stderr 尾巴抛错明标。"""
+    import signal
+    script = REPO / "scripts" / "data_governance.py"
+    p = subprocess.Popen([sys.executable, str(script), "patrol"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException as exc:  # 超时/自身被信号: 整组清理不留孤儿
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        try:
+            p.wait(timeout=5)
+        except Exception:
+            pass
+        for pipe in (p.stdout, p.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:
+                pass
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise TimeoutError(
+                f"governance patrol timeout {timeout}s")
+        raise
+    try:
+        doc = json.loads(out)
+    except Exception:
+        raise RuntimeError(
+            f"governance stdout 非JSON exit={p.returncode} "
+            f"stderr尾:{(err or '')[-200:]}")
+    return {"exit": p.returncode, "applied": doc.get("applied"),
+            "alarms": doc.get("alarms"),
+            "cooldownBlocked": doc.get("cooldown_blocked"),
+            "dataBytes": doc.get("data_bytes_excl_archive"),
+            "archiveBytes": doc.get("archive_bytes")}
+
+
 def selftest():
     checks = []
     def check(label, cond):
@@ -136,6 +198,7 @@ def selftest():
     check("heartbeat_age 缺文件判 None", heartbeat_age("/nonexistent/x.json", "at") is None)
     check("三 loop 顺序与 cron 一致",
           [l[0] for l in LOOPS] == ["watchdog", "snapshot_loop", "live_producers"])
+    check("治理脚本存在", (REPO / "scripts" / "data_governance.py").is_file())
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
     return 0 if ok else 1
@@ -163,11 +226,32 @@ def main():
                   "at": now_iso(), "ok": ok, "steps": steps,
                   "recovered": [s["name"] for s in steps if s["recovered"]],
                   "durationSec": round(time.time() - t0, 2)}
+        if os.environ.get("CONSOLE_GOVERNANCE") != "0":
+            try:
+                result["governance"] = run_governance()
+            except Exception as e:  # 治理失败明标, 不改 loop ok/exit
+                result["governanceError"] = str(e)[:200]
+        else:
+            # 波8分片A P0-3: 急停明标, alarm 探针据此抑制 stale
+            result["governanceSkipped"] = True
     if not a.no_log:
         try:
             DATA.mkdir(parents=True, exist_ok=True)
-            with open(LOG, "a", encoding="utf-8") as f:
-                f.write(json.dumps(result, ensure_ascii=False) + "\n")
+            # 哨兵锁内开文件 append: 与治理轮转互斥, 不落旧 inode
+            # 波8分片A P0-1: 锁等待带超时, 超时 logError 明标不死等
+            with open(str(LOG) + ".gov-lock", "a+") as lock_f:
+                _deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        fcntl.flock(lock_f,
+                                    fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= _deadline:
+                            raise TimeoutError("ensure留痕锁超时30s")
+                        time.sleep(0.05)
+                with open(LOG, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(result, ensure_ascii=False) + "\n")
         except Exception as e:  # 留痕失败明标, 不掩盖恢复结果
             result["logError"] = str(e)[:200]
     print(json.dumps(result, ensure_ascii=False, indent=1))

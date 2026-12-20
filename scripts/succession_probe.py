@@ -77,6 +77,7 @@ import fcntl
 import json
 import math
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -1048,6 +1049,32 @@ def read_prev_trace(trace_path):
     }, ""
 
 
+def _trim_queue_for_trace(queue):
+    """留痕 queue 裁剪（波6分片D 单行防膨胀）：stdout 全量不变，
+    只裁 trace 行——长 id 列表换计数、长说明字符串截断、advisory
+    basis/ranked_top 不进留痕。判定字段（reserve_needed 等标量）
+    原样保留，patrol_attribution 只读 reserve_needed 不受影响。"""
+    if not isinstance(queue, dict):
+        return queue
+    trimmed = {}
+    for k, v in queue.items():
+        if k in ("unfinished_ids", "dispatchable_ids",
+                 "ledger_running_worker_ids", "unledgered_running_ids",
+                 "skipped"):
+            trimmed[k + "_count"] = len(v) if isinstance(v, list) else v
+        elif isinstance(v, str) and len(v) > 200:
+            trimmed[k] = v[:120] + f"…[留痕截断{len(v)}字]"
+        elif isinstance(v, dict):
+            trimmed[k] = {kk: (vv[:120] + f"…[留痕截断{len(vv)}字]"
+                               if isinstance(vv, str) and len(vv) > 200
+                               else vv)
+                          for kk, vv in v.items()
+                          if kk not in ("basis", "ranked_top")}
+        else:
+            trimmed[k] = v
+    return trimmed
+
+
 def append_trace(trace_path, out, exit_code, caller, prev):
     """追加一行留痕（flock 防并发交错）。失败抛异常由调用方报警，
     不改探针 exit 口径。返回本轮 seq。"""
@@ -1080,6 +1107,17 @@ def append_trace(trace_path, out, exit_code, caller, prev):
         _aa_clean = {**_aa_clean, "state": "degraded",
                      **({"degraded": True}
                         if "degraded" in _aa_clean else {})}
+    # 波8分片A P0-5: 未知 category 默认保留进留痕 (新类不静默
+    # 丢); 仅已知类 (CATEGORY_ORDER) 的非 wake 列明项才省略计数
+    _trace_actions = [
+        {"id": a.get("id"), "category": a.get("category"),
+         "wake": a.get("wake")}
+        if isinstance(a, dict)
+        else {"id": None, "category": None, "wake": None}
+        for a in actions
+        if not isinstance(a, dict) or a.get("wake")
+        or a.get("category") == "报警"
+        or a.get("category") not in CATEGORY_ORDER]
     record = {
         "schema": "succession-probe-trace/v1",
         "seq": seq, "at": out.get("at"), "caller": caller,
@@ -1113,12 +1151,12 @@ def append_trace(trace_path, out, exit_code, caller, prev):
             ("ok", "idle_stuck", "gap", "running_count", "target_running",
              "would_dispatch", "logged", "deduped", "fingerprint",
              "error")},
-        "queue": out.get("queue"),
-        "actions": [{"id": a.get("id"), "category": a.get("category"),
-                     "wake": a.get("wake")}
-                    if isinstance(a, dict)
-                    else {"id": None, "category": None, "wake": None}
-                    for a in actions],
+        "queue": _trim_queue_for_trace(out.get("queue")),
+        # 留痕 actions 只留 wake/报警类（处置与归因判定依据），
+        # 非 wake 列明项计数在 summary、总数/省略数明标，不静默丢
+        "actions": _trace_actions,
+        "actions_total": len(actions),
+        "actions_omitted": len(actions) - len(_trace_actions),
         "alarm": out.get("alarm"),
         "prev": prev,
     }
@@ -1134,10 +1172,34 @@ def append_trace(trace_path, out, exit_code, caller, prev):
     record, _record_tainted = _sanitize_advisory_for_trace(record)
     line = json.dumps(record, ensure_ascii=False, sort_keys=True,
                       allow_nan=False) + "\n"
-    with open(path, "a", encoding="utf-8") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.write(line)
-        f.flush()
+    # 哨兵锁（波6分片D）：与 data_governance 轮转共持
+    # <trace>.gov-lock，锁内开文件 append，轮转替换 inode 时
+    # 不落旧文件丢行；文件自身 flock 保留防并发交错。
+    with open(str(path) + ".gov-lock", "a+") as lock_f:
+        # 波8分片A P0-1: 锁等待带超时30s, 超时抛错由调用方明标
+        # trace.error, 不无限死等拖垮巡检
+        _deadline = time.monotonic() + 30
+        while True:
+            try:
+                fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= _deadline:
+                    raise TimeoutError("trace哨兵锁超时30s")
+                time.sleep(0.05)
+        with open(path, "a", encoding="utf-8") as f:
+            # 内层文件锁同带30s超时 (波8复审封驳改法1)
+            _dl2 = time.monotonic() + 30
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= _dl2:
+                        raise TimeoutError("trace文件锁超时30s")
+                    time.sleep(0.05)
+            f.write(line)
+            f.flush()
     return seq
 
 

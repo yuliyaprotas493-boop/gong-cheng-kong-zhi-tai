@@ -56,7 +56,67 @@ error/warn 回执恰给一个主分类（覆盖断言：分类数=error+仅warn
     回执，或同 task_id 账本审查席已换席且旧 seat 与现审查席
     不符、已有更晚无 error 且 seat=现审查席的绑定回执（依据
     same_task_id_ledger_reviewer，MiniMax编码7 核账修复：旧件
-    重签亦无法绑定、不得虚增重签队列；同批次不放宽跨席）
+    重签亦无法绑定、不得虚增重签队列；同批次不放宽跨席），
+    或同 task_id 账本已完成且审查席已有无 error 绑定件（不论
+    先后，依据 same_task_id_ledger_completed，刑部审MiniMax
+    编码9 guide4 裁定、波3分片B 落地：异席件非重签对象；
+    任务未完成不放宽、本件即审查席件不触发），
+    或同批次账本条全完成且逐条最新无 error、seat 对应其审查席
+    的绑定件为 pass（依据 same_batch_ledger_all_completed，波4
+    分片2 统筹授权 stable35 裁定：本件 task_id 不在账本、result
+    规范 pass/conditional（reject 异议不放宽）、error 仅
+    task_id_not_in_ledger（supervisor 监督席另容
+    unknown_seat）；规范席本件另须同批同席绑定件实存，supervisor
+    非审查席无同席绑定可言，须 task_id 为监督形且以逐条 proper
+    绑定件代同席并在 superseded_by 明标 supervisor_exception；
+    批次任一条未完成/任一条无 proper 绑定件/无同席件/result
+    不规范/task_id 已在账本/其他 error 一律不放宽；既有依据
+    优先，本依据殿后，审计字段 batch_key/batch_ledger_ids/
+    proper_binding_files 随 superseded_by 明标），
+    或同批次工作候选条全完成且由共同异席审查席逐条最新
+    proper 绑定 pass 且全晚于本件（依据
+    same_batch_ledger_completed_cross_seat，波5分片C C7
+    跨席口径：本件 task_id 不在账本、result 规范
+    pass/conditional（reject 异议不放宽）、error 恰
+    task_id_not_in_ledger、seat 规范且非监督形；同批账本
+    条排除监督条/本件席自有条/返工阶段条（逐条入 audit
+    明标，含阶段词排除条须已完成且审查席同共同异席），
+    余候选非空全完成、
+    审查席全异于本件席且有共同审查席、逐条账本审查回执
+    与最新 proper 件同名、最新 proper 同刻异结论不放宽；
+    排除条创建时间可解析且早于最晚 proper pass，同批
+    本件席/共同异席不早于最早 proper 的 conditional/
+    reject 异议件存在不放宽；候选任一未完成/无 proper/
+    最新 proper 非 pass
+    一律不放宽，既有依据与同批全完成优先，本依据殿后，
+    审计字段 batch_key/candidate_ledger_ids/
+    proper_binding_files/excluded_ledger_ids/
+    cross_reviewer_seats/old_seat 随 superseded_by 明标），
+    或旧件已被完成账本条的 proper 绑定 pass 件以 evidence
+    路径+notes 原回执链逐字点名覆盖（依据
+    evidence_linked_ledger_completed，波7分片C 残余4裁定：
+    无 batch_key/中文 task_id/非规范 seat/result 非白名单
+    的旧件同批依据够不着，但补登承诺已真审完成时旧件非
+    重签对象；护栏：旧件 task_id 不在账本、error 恰子集
+    {task_id_not_in_ledger,result_not_whitelisted,
+    bad_task_id,unknown_seat} 且含 task_id_not_in_ledger、
+    result 规范 pass/conditional 或无歧义 remap
+    （conditional_pass，或 conditional（有条件通过，N条件）
+    且 N>=1、conditions 恰 N 条非空；reject 类永不放宽）、
+    verdict 若有须与结论一致、seat 规范或规范席前缀形
+    （<规范席>-<后缀> 且前缀恰 proper 席）、非监督形；
+    proper 件无 error、canonical pass、task_id 在账本且
+    状态完成、seat 对应审查席且不对应负责席、账本审查
+    回执与 proper 件路径对账、at 严格晚于旧件、evidence
+    以完整路径段含旧件、notes 含逐字链
+    「旧文件名(task_id,result,at)」、非监督/自有任务；
+    候选账本条恰 1 个（多条认领同一旧件 fail-closed）；
+    同 task_id 晚于旧件且未被 proper 链点名的
+    conditional/reject 异议（时刻不可解析亦然）或
+    proper 任务不早于 proper 的 conditional/reject
+    存在不放宽；审计字段 ledger_id/old_seat/
+    old_result_mapped/chain 随 superseded_by 明标，
+    本依据最殿后）
     （warn 允许但明标 superseded_by.warnings；监督任务与
     审查席自有任务不作 superseder，同批依据明标 same_batch
     与 same_task_id 区分）。旧件保留为历史、不再作迁完成依据。
@@ -334,7 +394,8 @@ def scan(paths, now=None, workspace_root=None, repo_root=None,
         if doc is None:
             rows.append({"file": _display(p), "task_id": None, "seat": None,
                          "result": None, "canonical_result": None,
-                         "at": None,
+                         "at": None, "evidence": None, "notes": None,
+                         "conditions": None, "verdict": None,
                          "errors": [(code, detail)], "warnings": [],
                          "infos": []})
             continue
@@ -350,6 +411,14 @@ def scan(paths, now=None, workspace_root=None, repo_root=None,
                      "canonical_result": canonical_result(doc.get("result"))
                      if isinstance(doc, dict) else None,
                      "at": doc.get("at") if isinstance(doc, dict) else None,
+                     "evidence": doc.get("evidence")
+                     if isinstance(doc, dict) else None,
+                     "notes": doc.get("notes")
+                     if isinstance(doc, dict) else None,
+                     "conditions": doc.get("conditions")
+                     if isinstance(doc, dict) else None,
+                     "verdict": doc.get("verdict")
+                     if isinstance(doc, dict) else None,
                      "errors": errs, "warnings": warns, "infos": infos})
     return rows
 
@@ -455,7 +524,536 @@ def _row_at(row):
         else None
 
 
-def _find_superseder(row, rows, ledger_by_id):
+def _same_batch_all_completed(row, rows, ledger_by_id, ledger_items):
+    """同批账本条全完成放宽（波4分片2 统筹授权，stable35 型）。
+
+    护栏全齐才返回 (superseder_row, audit)，任一不齐 (None, None)：
+    本件 task_id 不在账本、result 规范 pass/conditional
+    （reject 不放宽）、error 必含且仅 task_id_not_in_ledger（supervisor 监督形另容 unknown_seat）；
+    同 batch_key 账本条（id/登记id 命中批次键）非空且全「完成」；
+    逐条最新无 error、seat 对应其审查席的绑定件（proper）
+    为 pass；
+    规范席本件另须同批同席 proper 绑定件，supervisor 非审查席
+    以逐条 proper 代同席并明标 supervisor_exception；conditional
+    本件须严格早于全部 proper pass。只读分类，
+    不改回执/账本、不代签；旧件保留为历史。
+    """
+    if not ledger_items or ledger_by_id is None:
+        return None, None
+    tid, seat = row.get("task_id"), row.get("seat")
+    if not isinstance(tid, str) or tid in ledger_by_id:
+        return None, None
+    # Gemini 独审返工：本件 reject 是异议不得被同批完成吞掉，
+    # 只放 pass/conditional；error 必须真含 task_id_not_in_ledger
+    if row.get("canonical_result") not in ("pass", "conditional"):
+        return None, None
+    supervisor_exception = seat == "supervisor" \
+        and _is_supervisor_task(tid)
+    if seat not in SEAT_CANONICAL and not supervisor_exception:
+        return None, None
+    allowed = {"task_id_not_in_ledger"} | (
+        {"unknown_seat"} if supervisor_exception else set())
+    ecodes = {c for c, _ in row["errors"]}
+    if "task_id_not_in_ledger" not in ecodes or ecodes - allowed:
+        return None, None
+    bk = batch_key(tid)
+    if not bk:
+        return None, None
+    batch, seen = [], set()
+    for it in ledger_items:
+        if not isinstance(it, dict) or not it.get("id") \
+                or it["id"] in seen:
+            continue
+        if bk in _norm_tokens(it["id"]) \
+                or bk in _norm_tokens(it.get("登记id") or ""):
+            batch.append(it)
+            seen.add(it["id"])
+    if not batch or any(it.get("状态") != "完成" for it in batch):
+        return None, None
+    proper_files, proper_rows = [], []
+    for it in batch:
+        cands = [o for o in rows
+                 if o is not row and not o["errors"]
+                 and o.get("canonical_result") in RESULT_CANONICAL
+                 and o.get("task_id") == it["id"]
+                 and seat_slug_set(o.get("seat"))
+                 & seat_slug_set(it.get("审查席"))]
+        if not cands:
+            return None, None
+        cands.sort(key=lambda o: (_row_at(o) or
+                                  datetime.min.replace(tzinfo=CST),
+                                  o["file"]))
+        # Gemini 独审返工：逐条以最新 proper 件为准且须 pass，
+        # 最新件 conditional/reject（结论冲突未闭）不放宽
+        if cands[-1].get("canonical_result") != "pass":
+            return None, None
+        proper_rows.append(cands[-1])
+        proper_files.append(cands[-1]["file"])
+    same_seat = [o for o in proper_rows
+                 if seat_slug_set(o.get("seat"))
+                 & seat_slug_set(seat)]
+    if not supervisor_exception and not same_seat:
+        return None, None
+    pool = same_seat or proper_rows
+    pool.sort(key=lambda o: (_row_at(o) or
+                             datetime.min.replace(tzinfo=CST),
+                             o["file"]))
+    # Gemini 复审返工：conditional 本件须早于同席/逐条 proper
+    # pass（同刻取严），晚于绑定 pass 的 conditional 是新异议
+    # 不得被同批完成吞掉；pass 本件与完成结论一致不设时序
+    if row.get("canonical_result") == "conditional":
+        rat = _row_at(row)
+        oats = [_row_at(o) for o in proper_rows]
+        if rat is None or any(o is None or o <= rat for o in oats):
+            return None, None
+    audit = {
+        "batch_key": bk,
+        "batch_ledger_ids": [it["id"] for it in batch],
+        "batch_ledger_count": len(batch),
+        "proper_binding_files": proper_files,
+        "same_seat_binding_file": pool[-1]["file"] if same_seat else None,
+        "supervisor_exception": supervisor_exception,
+        "guard_checks": [
+            "task_id_not_in_ledger", "canonical_result",
+            "batch_ledger_all_completed",
+            "every_ledger_item_proper_binding",
+            "supervisor_exception" if supervisor_exception
+            else "same_seat_binding_exists"]
+            + (["conditional_before_proper_pass"]
+               if row.get("canonical_result") == "conditional"
+               else []),
+    }
+    return pool[-1], audit
+
+
+def _is_stage_task(task_id):
+    toks = set(_norm_tokens(task_id))
+    return bool(toks & _STAGE_TOKENS) or any(
+        re.fullmatch(r"rework\d+|final\d+", t) for t in toks)
+
+
+def _same_batch_cross_seat_completed(row, rows, ledger_by_id,
+                                     ledger_items):
+    """同批候选全完成跨席放宽（波5分片C，C7 刑部旧件型）。
+
+    旧件 task_id 不在账本、同批工作候选条已由共同异席审查席
+    真审绑定 pass 并完成时，旧件非重签对象。护栏全齐才返回
+    (superseder_row, audit)，任一不齐 (None, None)：本件
+    canonical pass/conditional（reject 不放宽）、error 恰
+    task_id_not_in_ledger、seat 规范、非监督形；同 batch_key
+    账本条排除监督条/本件席自有条（负责席对应本件 seat）/
+    返工阶段条（逐条入 audit 明标，监督/自有只认负责席
+    纯粹者），余候选非空且全完成；候选审查席全异于本件席
+    且有共同审查席，含阶段词排除条须已完成且审查席同共同
+    异席；逐条最新 proper 绑定件为 pass、全严格晚于本件、
+    账本审查回执与 proper 件相对路径对账、最新同刻异结论
+    不放宽；排除条创建时间可解析且早于最晚 proper pass；
+    同批未被 proper 覆盖的异议不放宽。只读分类。
+    """
+    if not ledger_items or ledger_by_id is None:
+        return None, None
+    tid, seat = row.get("task_id"), row.get("seat")
+    if not isinstance(tid, str) or tid in ledger_by_id:
+        return None, None
+    if row.get("canonical_result") not in ("pass", "conditional"):
+        return None, None
+    if seat not in SEAT_CANONICAL or _is_supervisor_task(tid):
+        return None, None
+    if {c for c, _ in row["errors"]} != {"task_id_not_in_ledger"}:
+        return None, None
+    rat = _row_at(row)
+    bk = batch_key(tid)
+    if rat is None or not bk:
+        return None, None
+    batch, seen = [], set()
+    for it in ledger_items:
+        if not isinstance(it, dict) or not it.get("id"):
+            continue
+        # 归批口径收紧（Gemini 独审返工）：id/登记id 的批次键
+        # 须恰为 bk，他批条仅 token 含 bk 不得拼单；同 id 重复
+        # 条（先完成吞后阻塞）fail-closed 不放宽
+        keys = {batch_key(it["id"]),
+                batch_key(it.get("登记id") or "")} - {None}
+        if keys != {bk}:
+            continue
+        if it["id"] in seen:
+            return None, None
+        batch.append(it)
+        seen.add(it["id"])
+    candidates, excluded = [], []
+    for it in batch:
+        reg = it.get("登记id") or ""
+        # 排除只认角色纯粹者：监督条负责席须恰尚书、自有条
+        # 负责席须恰本件席，联合负责/误含词的工作条回候选
+        if (_is_supervisor_task(it["id"])
+                or _is_supervisor_task(reg)) \
+                and seat_slug_set(it.get("负责席")) == {"shangshu"}:
+            excluded.append((it, "supervisor"))
+        elif seat_slug_set(it.get("负责席")) == {seat}:
+            excluded.append((it, "old_seat_own"))
+        elif _is_stage_task(it["id"]) or _is_stage_task(reg):
+            excluded.append((it, "stage"))
+        else:
+            candidates.append(it)
+    if not candidates or any(it.get("状态") != "完成"
+                             for it in candidates):
+        return None, None
+    reviewer_sets = [seat_slug_set(it.get("审查席"))
+                     for it in candidates]
+    if any(not s or seat_slug_set(seat) & s for s in reviewer_sets):
+        return None, None
+    common = set.intersection(*reviewer_sets)
+    if not common:
+        return None, None
+    # 阶段条是后续阶段工作而非原审对象（Gemini 独审返工）：
+    # 含阶段词的排除条不论排除理由，须已完成且审查席同共同
+    # 异席；阻塞阶段条是未闭跟进，不得被候选 pass 洗白
+    for it, _reason in excluded:
+        reg = it.get("登记id") or ""
+        if _is_stage_task(it["id"]) or _is_stage_task(reg):
+            if it.get("状态") != "完成" or not (
+                    seat_slug_set(it.get("审查席")) & common):
+                return None, None
+    proper_rows = []
+    for it in candidates:
+        if seat_slug_set(it.get("负责席")) & common:
+            return None, None  # 共同审查席自审候选，不作依据
+        cands = [o for o in rows
+                 if o is not row and not o["errors"]
+                 and o.get("canonical_result") in RESULT_CANONICAL
+                 and o.get("task_id") == it["id"]
+                 and seat_slug_set(o.get("seat"))
+                 & seat_slug_set(it.get("审查席"))
+                 and seat_slug_set(o.get("seat")) & common
+                 and not (seat_slug_set(o.get("seat"))
+                          & seat_slug_set(seat))
+                 and not (seat_slug_set(o.get("seat"))
+                          & seat_slug_set(it.get("负责席")))]
+        if not cands or any(_row_at(o) is None for o in cands):
+            return None, None
+        cands.sort(key=lambda o: (_row_at(o), o["file"]))
+        latest = cands[-1]
+        # 最新同刻异结论真歧义，不靠文件名排序取末项放宽
+        if len({o.get("canonical_result") for o in cands
+                if _row_at(o) == _row_at(latest)}) > 1:
+            return None, None
+        if latest.get("canonical_result") != "pass" \
+                or _row_at(latest) <= rat:
+            return None, None
+        # 账本审查回执须与 proper 件同名（adjudicate 绑定
+        # 对账），防跨批拼单/回执与账本脱节
+        receipt_ref = it.get("审查回执") or ""
+        if not isinstance(receipt_ref, str) or not receipt_ref \
+                or receipt_ref.startswith(("/", "~")) \
+                or ".." in receipt_ref or "\\" in receipt_ref \
+                or not (latest["file"] == receipt_ref
+                        or latest["file"].endswith(
+                            "/" + receipt_ref)):
+            return None, None
+        proper_rows.append(latest)
+    latest_proper_at = max(_row_at(o) for o in proper_rows)
+    earliest_proper_at = min(_row_at(o) for o in proper_rows)
+    for it, _reason in excluded:
+        created = ab.parse_at(it.get("创建时间")) \
+            if isinstance(it.get("创建时间"), str) else None
+        if created is None or created >= latest_proper_at:
+            return None, None
+    # 同批异议件（本件席或共同异席、含带 error 件与绑定候选
+    # 件）不早于最早 proper pass 者是未被 proper 覆盖的新
+    # 异议，不得被吞；时刻不可解析 fail-closed
+    for o in rows:
+        if o is row:
+            continue
+        if o.get("canonical_result") not in ("conditional",
+                                             "reject"):
+            continue
+        if not (seat_slug_set(o.get("seat"))
+                & (seat_slug_set(seat)
+                   | set().union(*reviewer_sets))):
+            continue
+        if bk not in _norm_tokens(o.get("task_id")):
+            continue
+        oat = _row_at(o)
+        if oat is None or oat >= earliest_proper_at:
+            return None, None
+    proper_rows.sort(key=lambda o: (_row_at(o), o["file"]))
+    audit = {
+        "batch_key": bk,
+        "candidate_ledger_ids": [it["id"] for it in candidates],
+        "candidate_ledger_count": len(candidates),
+        "proper_binding_files": [o["file"] for o in proper_rows],
+        "excluded_ledger_ids": [
+            {"id": it["id"], "reason": reason}
+            for it, reason in excluded],
+        "cross_reviewer_seats": sorted(common),
+        "old_seat": seat,
+        "guard_checks": [
+            "task_id_not_in_ledger", "canonical_result",
+            "errors_exactly_task_id_not_in_ledger",
+            "candidates_all_completed",
+            "common_cross_reviewer_seat",
+            "every_candidate_latest_proper_pass_after_old",
+            "ledger_receipt_matches_proper",
+            "excluded_created_not_after_proper",
+            "no_uncovered_dissent"],
+    }
+    return proper_rows[-1], audit
+
+
+
+_EVIDENCE_LINKED_ERRORS = {"task_id_not_in_ledger",
+                           "result_not_whitelisted", "bad_task_id",
+                           "unknown_seat"}
+_CONDITIONAL_N_RE = re.compile(r"^conditional（有条件通过，([0-9]+)条件）$")
+
+
+def _mapped_old_result(row):
+    """旧件结论无歧义映射：规范 pass/conditional 原样；
+    conditional_pass 与 conditional（有条件通过，N条件）
+    （N>=1 且 conditions 恰 N 条非空字符串）映射 conditional；
+    其余（含 reject/rejected/partial）None 不放宽。"""
+    canon = row.get("canonical_result")
+    if canon in ("pass", "conditional"):
+        return canon
+    result = row.get("result")
+    if result == "conditional_pass":
+        conds = row.get("conditions")
+        if conds is None:
+            # 缺 conditions 仅兼容波6补登前旧件（idle 首审
+            # 2026-12-19 无此键，靠 proper 链+完成账本背书）；
+            # 时窗后新件缺键不放宽，防缺键绕过
+            rat = _row_at(row)
+            cutoff = ab.parse_at("2026-12-20T00:00:00+08:00")
+            if rat is None or cutoff is None or rat >= cutoff:
+                return None
+        elif not (isinstance(conds, list) and conds
+                  and all(isinstance(c, str) and c.strip()
+                          for c in conds)):
+            return None
+        return "conditional"
+    if isinstance(result, str):
+        m = _CONDITIONAL_N_RE.match(result)
+        if m and int(m.group(1)) >= 1:
+            conds = row.get("conditions")
+            if isinstance(conds, list) \
+                    and len(conds) == int(m.group(1)) \
+                    and all(isinstance(c, str) and c.strip()
+                            for c in conds):
+                return "conditional"
+    return None
+
+
+def _seat_prefix_base(seat):
+    """规范席前缀形 <规范席>-<后缀> 的基席（xingbu-fe27-1220
+    -> xingbu）；规范席本身或表外形返回 None。"""
+    if not isinstance(seat, str) or seat in SEAT_CANONICAL:
+        return None
+    for slug in sorted(SEAT_CANONICAL, key=len, reverse=True):
+        if seat.startswith(slug + "-") \
+                and re.fullmatch(r"[a-z0-9][a-z0-9-]*",
+                                 seat[len(slug) + 1:]):
+            # 后缀段含他席词干/shadow/bot/supervisor 是混席
+            # 冒充（xingbu-gongbu-1220/xingbu-shadow），不认前缀形
+            segs = set(seat[len(slug) + 1:].split("-"))
+            if segs & (_SEAT_STEMS | {"shadow", "bot",
+                                      "supervisor", "sup"}):
+                return None
+            return slug
+    return None
+
+
+def _path_segment_match(entry, file_path):
+    """evidence 条目与旧件路径完整路径段对账（拒子串冒充：
+    fe27-xingbu.json.bak 不命中 fe27-xingbu.json）。"""
+    if not isinstance(entry, str) or not entry \
+            or entry.startswith(("/", "~")) or "\\" in entry \
+            or ".." in entry.split("/"):
+        return False
+    return entry == file_path \
+        or file_path.endswith("/" + entry) \
+        or entry.endswith("/" + file_path)
+
+
+def _chain_in_notes(notes, chain):
+    """逐字链须处 notes 的「原回执链[...]」段内（补登重签
+    既有格式），拒「未审 old(...)」「未通过;old(...)」式
+    否定语境子串命中。"""
+    if not isinstance(notes, str) \
+            or notes.count("原回执链[") != 1:
+        return False
+    seg = notes.find("原回执链[")
+    end = notes.find("]", seg)
+    return end > seg and seg < notes.find(chain, seg) < end
+
+
+_REJECT_LIKE = {"reject", "rejected", "封驳", "驳回", "不通过",
+                "fail", "failed"}
+
+
+def _is_reject_like(row):
+    return row.get("canonical_result") == "reject" \
+        or row.get("result") in _REJECT_LIKE \
+        or row.get("verdict") in _REJECT_LIKE
+
+
+def _evidence_linked_completed(row, rows, ledger_by_id, ledger_items):
+    """证据链点名覆盖放宽（波7分片C，残余4 型）。
+
+    旧件无 batch_key/中文 task_id/非规范 seat/result 非白名单，
+    同批依据够不着；但完成账本条的 proper 绑定 pass 件已在
+    evidence 以完整路径、notes 以逐字原回执链点名覆盖本件时，
+    旧件非重签对象。护栏全齐才返回 (proper_row, audit)，
+    任一不齐 (None, None)：旧件 task_id 不在账本、非监督形、
+    error 子集且含 task_id_not_in_ledger、结论无歧义映射
+    pass/conditional（reject 永不放宽）、verdict 若有须一致、
+    seat 规范或规范席前缀形；proper 无 error、canonical
+    pass、账本条完成、seat 对应审查席且不对应负责席、账本
+    审查回执路径对账、at 严格晚于旧件、evidence 路径段
+    命中旧件、notes 含逐字链、旧席与 proper 席对应
+    （规范席交集或前缀基席恰 proper 席）、非监督/自有
+    任务；认领账本条恰 1 个；未被链点名的同 task_id
+    晚异议与 proper 任务晚异议存在不放宽。只读分类。
+    """
+    if not ledger_items or ledger_by_id is None:
+        return None, None
+    tid, seat = row.get("task_id"), row.get("seat")
+    if not isinstance(tid, str) or not tid or tid in ledger_by_id:
+        return None, None
+    if _is_supervisor_task(tid):
+        return None, None
+    ecodes = {c for c, _ in row["errors"]}
+    if "task_id_not_in_ledger" not in ecodes \
+            or ecodes - _EVIDENCE_LINKED_ERRORS:
+        return None, None
+    mapped = _mapped_old_result(row)
+    if mapped not in ("pass", "conditional"):
+        return None, None
+    # result_not_whitelisted 与映射形态须一致（规范结论不带此
+    # error、remap 结论必带），防 error 清洗冒充规范件
+    if (row.get("canonical_result") in ("pass", "conditional")) \
+            == ("result_not_whitelisted" in ecodes):
+        return None, None
+    verdict = row.get("verdict")
+    if verdict is not None and verdict not in (
+            {"pass", "通过"} if mapped == "pass"
+            else {"conditional", "有条件通过"}):
+        return None, None
+    prefix_base = _seat_prefix_base(seat)
+    if seat not in SEAT_CANONICAL and prefix_base is None:
+        return None, None
+    if ("unknown_seat" in ecodes) != (prefix_base is not None):
+        return None, None
+    rat = _row_at(row)
+    if rat is None:
+        return None, None
+    chain = (f"{Path(row['file']).name}({tid},{row.get('result')},"
+             f"{row.get('at')})")
+    # 账本同 id 重复条 fail-closed（先完成吞后阻塞防拼单）
+    seen_ids = [it.get("id") for it in ledger_items
+                if isinstance(it, dict)]
+    if len(seen_ids) != len(set(seen_ids)):
+        dup = {i for i in seen_ids if seen_ids.count(i) > 1}
+    else:
+        dup = set()
+    candidates = []  # (ledger_item, proper_row)
+    for o in rows:
+        if o is row or o["errors"] \
+                or o.get("canonical_result") != "pass":
+            continue
+        otid = o.get("task_id")
+        if not isinstance(otid, str) or otid not in ledger_by_id \
+                or otid in dup:
+            continue
+        if _is_supervisor_task(otid) or _own_task_seat(otid):
+            continue
+        oat = _row_at(o)
+        if oat is None or oat <= rat:
+            continue
+        item = ledger_by_id[otid] or {}
+        if item.get("状态") != "完成":
+            continue
+        if not (seat_slug_set(o.get("seat"))
+                & seat_slug_set(item.get("审查席"))):
+            continue
+        if seat_slug_set(o.get("seat")) \
+                & seat_slug_set(item.get("负责席")):
+            continue
+        receipt_ref = item.get("审查回执") or ""
+        if not isinstance(receipt_ref, str) or not receipt_ref \
+                or not _path_segment_match(receipt_ref, o["file"]):
+            continue
+        # 旧席须与 proper 席对应：规范席交集，或前缀基席恰
+        # proper 席（xingbu-fe27-1220 只认 xingbu proper）
+        if prefix_base is not None:
+            if o.get("seat") != prefix_base:
+                continue
+        elif not (seat_slug_set(seat)
+                  & seat_slug_set(o.get("seat"))):
+            continue
+        ev = o.get("evidence")
+        if not isinstance(ev, list) or not any(
+                _path_segment_match(e, row["file"]) for e in ev):
+            continue
+        if not _chain_in_notes(o.get("notes"), chain):
+            continue
+        candidates.append((item, o))
+    if len(candidates) != 1:
+        # 认领账本条恰 1 且 proper 件恰 1：双账本认领/同账本
+        # 同刻或异刻多 proper 均依据真歧义，fail-closed
+        return None, None
+    item, proper = candidates[0]
+    proper_at = _row_at(proper)
+    # 异议窗口：同 task_id、晚于旧件、结论 conditional/reject
+    # （含 remap conditional 与 reject 类原文）且未被 proper
+    # 链逐字点名者，是未覆盖新异议；时刻不可解析 fail-closed。
+    # proper 任务本身不早于 proper 的 conditional/reject 件
+    # （绑定结论冲突未闭）亦不放宽。
+    tid_norm = tid.strip().casefold()
+    for o in rows:
+        if o is row or o is proper:
+            continue
+        o_mapped = _mapped_old_result(o)
+        o_reject = _is_reject_like(o)
+        o_tid = o.get("task_id")
+        if isinstance(o_tid, str) \
+                and o_tid.strip().casefold() == tid_norm \
+                and (o_mapped == "conditional" or o_reject
+                     or o.get("result") == "partial"):
+            oat = _row_at(o)
+            if oat is None:
+                return None, None
+            if oat >= rat:
+                # 链点名豁免须异议早于 proper（proper 不可能
+                # 覆盖其后才出现的异议）；同刻异议亦不放宽
+                o_chain = (f"{Path(o['file']).name}({o_tid},"
+                           f"{o.get('result')},{o.get('at')})")
+                if not (oat < proper_at and _chain_in_notes(
+                        proper.get("notes"), o_chain)):
+                    return None, None
+        if o.get("task_id") == proper.get("task_id") \
+                and (o.get("canonical_result")
+                     in ("conditional", "reject") or o_reject
+                     or o.get("result") == "partial"):
+            oat = _row_at(o)
+            if oat is None or oat >= proper_at:
+                return None, None
+    audit = {
+        "ledger_id": item["id"],
+        "old_seat": seat,
+        "old_result_mapped": mapped,
+        "chain": chain,
+        "guard_checks": [
+            "task_id_not_in_ledger", "errors_subset",
+            "result_unambiguous_mapping", "seat_canonical_or_prefix",
+            "ledger_completed_proper_pass",
+            "ledger_receipt_matches_proper",
+            "evidence_path_segment_match", "notes_chain_exact",
+            "single_claiming_ledger_item", "no_uncovered_dissent"],
+    }
+    return proper, audit
+
+
+def _find_superseder(row, rows, ledger_by_id, ledger_items=None):
     """更晚、无 error 的合格回执（同 task_id/同批次绑定/换席绑定）。
 
     一般须同席；唯一跨席例外（MiniMax编码7）：同 task_id 在
@@ -463,18 +1061,50 @@ def _find_superseder(row, rows, ledger_by_id):
     旧件重签亦无法绑定，现行依据为后件。监督任务/审查席自有
     任务不作 superseder；同批次须有账本且 superseder 的
     task_id 在账本（绑定证明），无账本只认同 task_id 同席。
-    返回 (superseder_row, basis) 或 (None, None)。
+    既有依据皆无时才试同批全完成放宽（_same_batch_all_completed，
+    波4分片2 授权，殿后不抢既有 basis），其后才试同批候选
+    全完成跨席放宽（_same_batch_cross_seat_completed，波5
+    分片C C7 口径），其后才试证据链点名覆盖放宽
+    （_evidence_linked_completed，波7分片C 残余4裁定，
+    最殿后）。
+    返回 (superseder_row, basis, audit) 或 (None, None, None)。
     """
     at = _row_at(row)
     if at is None or not row.get("seat"):
-        return None, None
+        return None, None, None
     bk = batch_key(row.get("task_id"))
     best = {}  # basis -> (key, row)；同 task_id 依据优先于同批次
     for o in rows:
         if o is row or o["errors"] or not o.get("canonical_result"):
             continue
         oat = _row_at(o)
-        if oat is None or oat <= at:
+        if oat is None:
+            continue
+        # 刑部审MiniMax编码9裁定（guide4 型，波3分片B 落地）：
+        # 同 task_id 账本已完成、审查席已有无 error 绑定件（不论
+        # 在异席件之前或之后，如 guide4 门下件在前、liveness/
+        # f5f8/stable94 门下件在后但任务为审查席自有任务被下方
+        # own-task 排除），异席件非重签对象判 superseded。护栏：
+        # 仅账本状态恰「完成」+后件 seat 恰对应账本审查席+本件
+        # seat 与审查席不符三者齐备才触发；任务未完成不放宽，
+        # 本件即审查席件不触发（仍走原更晚同席逻辑）。
+        if o.get("task_id") and o["task_id"] == row.get("task_id") \
+                and ledger_by_id is not None \
+                and o["task_id"] in ledger_by_id:
+            _led = ledger_by_id[o["task_id"]] or {}
+            _rev = _led.get("审查席")
+            if _led.get("状态") == "完成" \
+                    and seat_slug_set(o.get("seat")) \
+                    & seat_slug_set(_rev) \
+                    and not (seat_slug_set(row["seat"])
+                             & seat_slug_set(_rev)):
+                basis = "same_task_id_ledger_completed"
+                key = (oat, o["file"])
+                if basis not in best or key > best[basis][0]:
+                    best[basis] = (key, o)
+                # 不 continue：更晚件仍走原逻辑登记
+                # same_task_id_ledger_reviewer 优先依据
+        if oat <= at:
             continue
         same_seat = bool(seat_slug_set(row["seat"])
                          & seat_slug_set(o.get("seat")))
@@ -504,10 +1134,23 @@ def _find_superseder(row, rows, ledger_by_id):
         if basis not in best or key > best[basis][0]:
             best[basis] = (key, o)
     for basis in ("same_task_id", "same_task_id_ledger_reviewer",
+                  "same_task_id_ledger_completed",
                   "same_batch_ledger_bound"):
         if basis in best:
-            return best[basis][1], basis
-    return None, None
+            return best[basis][1], basis, None
+    sup, audit = _same_batch_all_completed(
+        row, rows, ledger_by_id, ledger_items)
+    if sup is not None:
+        return sup, "same_batch_ledger_all_completed", audit
+    sup, audit = _same_batch_cross_seat_completed(
+        row, rows, ledger_by_id, ledger_items)
+    if sup is not None:
+        return sup, "same_batch_ledger_completed_cross_seat", audit
+    sup, audit = _evidence_linked_completed(
+        row, rows, ledger_by_id, ledger_items)
+    if sup is not None:
+        return sup, "evidence_linked_ledger_completed", audit
+    return None, None, None
 
 
 def ledger_candidates(row, ledger_items, limit=3):
@@ -668,7 +1311,8 @@ def build_disposition(rows, ledger_by_id=None, ledger_items=None):
             continue
         ecodes = [c for c, _ in row["errors"]]
         wcodes = [c for c, _ in row["warnings"]]
-        sup, basis = _find_superseder(row, rows, ledger_by_id)
+        sup, basis, sup_audit = _find_superseder(
+            row, rows, ledger_by_id, ledger_items)
         remap = None
         if row.get("result") in RESULT_REMAP \
                 and "result_not_whitelisted" in ecodes:
@@ -727,7 +1371,8 @@ def build_disposition(rows, ledger_by_id=None, ledger_items=None):
                                "at": sup.get("at"),
                                "warning_codes":
                                    [c for c, _ in sup["warnings"]],
-                               "basis": basis}
+                               "basis": basis,
+                               **(sup_audit or {})}
                               if sup is not None else None),
             "result_remap": remap,
             "ledger_candidates": cands,
@@ -1115,6 +1760,107 @@ def selftest():
           at="2026-12-19T20:00:00+08:00")
         w("x2-new.json", task_id="AUTO-fe89-a-1219", seat="menxia",
           result="pass", at="2026-12-19T21:00:00+08:00")
+        # 刑部审MiniMax编码9裁定 guide4 型：账本完成+门下绑定
+        # pass 在前，异席刑部件 superseded 出队；负例：账本未
+        # 完成（阻塞）同型不放宽，异席件仍 needs_resign；
+        # own-task 型：AUTO-xingbu-* 任务门下件在后亦出队
+        w("g1-menxia.json", task_id="AUTO-fe88-a-1219", seat="menxia",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("g1-xingbu.json", task_id="AUTO-fe88-a-1219",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("g2-menxia.json", task_id="AUTO-fe87-a-1219", seat="menxia",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("g2-xingbu.json", task_id="AUTO-fe87-a-1219",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("g3-xingbu.json", task_id="AUTO-xingbu-fe86-a-1219",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("g3-menxia.json", task_id="AUTO-xingbu-fe86-a-1219",
+          seat="menxia", result="pass",
+          at="2026-12-19T21:00:00+08:00")
+        # 波4分片2 同批全完成放宽（stable35 型）：绑定件在前、
+        # 监督/刑部 stray 在后，既有更晚依据不触发；护栏全齐
+        # 才 superseded，basis/audit 明标。负例逐护栏拆一：
+        # 批次一条未完成 / 一条无 proper 绑定 / 无同席件 /
+        # result 不规范 / task_id 已在账本带其他 error /
+        # 非 supervisor 未知席，一律不放宽。
+        w("b77-a-bound.json", task_id="AUTO-menxia-stable77-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b77-c-bound.json", task_id="AUTO-xingbu-stable77-c-1220",
+          seat="menxia", result="pass",
+          at="2026-12-19T20:00:00+08:00")
+        w("b77-sup.json", task_id="supervisor-stable77-1220",
+          seat="supervisor", result="pass",
+          at="2026-12-19T21:00:00+08:00")
+        w("b77-xingbu.json", task_id="AUTO-supervisor-stable77-1220",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b77-nobody.json",
+          task_id="AUTO-supervisor-stable77-x-1220", seat="nobody",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b78-a-bound.json", task_id="AUTO-menxia-stable78-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b78-c-bound.json", task_id="AUTO-xingbu-stable78-c-1220",
+          seat="menxia", result="pass",
+          at="2026-12-19T20:00:00+08:00")
+        w("b78-xingbu.json", task_id="AUTO-supervisor-stable78-1220",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b79-a-bound.json", task_id="AUTO-menxia-stable79-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b79-xingbu.json", task_id="AUTO-supervisor-stable79-1220",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b80-a-bound.json", task_id="AUTO-xingbu-stable80-a-1220",
+          seat="menxia", result="pass",
+          at="2026-12-19T20:00:00+08:00")
+        w("b80-xingbu.json", task_id="AUTO-supervisor-stable80-1220",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b81-a-bound.json", task_id="AUTO-menxia-stable81-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b81-xingbu.json", task_id="AUTO-supervisor-stable81-1220",
+          result="partial", at="2026-12-19T21:00:00+08:00")
+        w("b82-a-bound.json", task_id="AUTO-menxia-stable82-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b82-xingbu.json", task_id="AUTO-menxia-stable82-a-1220",
+          result="pass", conditions=["c"],
+          at="2026-12-19T21:00:00+08:00")
+        # Gemini 独审返工负例：本件 reject 异议 / 逐条最新
+        # proper 件 conditional（结论冲突未闭）不放宽
+        w("b83-a-bound.json", task_id="AUTO-menxia-stable83-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b83-xingbu.json", task_id="AUTO-supervisor-stable83-1220",
+          result="reject", conditions=["改法"],
+          at="2026-12-19T21:00:00+08:00")
+        w("b84-a-bound.json", task_id="AUTO-menxia-stable84-a-1220",
+          result="conditional", conditions=["c"],
+          at="2026-12-19T20:00:00+08:00")
+        w("b84-xingbu.json", task_id="AUTO-supervisor-stable84-1220",
+          result="pass", at="2026-12-19T21:00:00+08:00")
+        w("b85-a-bound.json", task_id="AUTO-menxia-stable85-a-1220",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("b85-xingbu.json", task_id="AUTO-supervisor-stable85-1220",
+          result="conditional", conditions=["新异议"],
+          at="2026-12-19T21:00:00+08:00")
+        # 波5分片C 同批跨席放宽（C7 型）：刑部旧件不在账本，
+        # 候选全完成+门下异席 proper pass 在后，监督/自有/返工
+        # 排除条阻塞不挡；负例候选阻塞+门下 conditional 不放。
+        w("c70-old.json", task_id="ACCEL-FE70-20261219",
+          result="conditional", conditions=["c"],
+          at="2026-12-19T20:00:00+08:00")
+        w("c70-a-bound.json", task_id="AUTO-fe70-a-1219",
+          seat="menxia", result="pass",
+          at="2026-12-19T21:00:00+08:00")
+        w("c70-b-bound.json", task_id="AUTO-fe70-b-1219",
+          seat="menxia", result="pass",
+          at="2026-12-19T21:05:00+08:00")
+        w("c71-old.json", task_id="ACCEL-FE71-20261219",
+          result="pass", at="2026-12-19T20:00:00+08:00")
+        w("c71-a-bound.json", task_id="AUTO-fe71-a-1219",
+          seat="menxia", result="pass",
+          at="2026-12-19T21:00:00+08:00")
+        w("c72-old.json", task_id="ACCEL-FE72-20261219",
+          result="conditional", conditions=["c"],
+          at="2026-12-19T20:00:00+08:00")
+        w("c72-a-bound.json", task_id="AUTO-fe72-a-1219",
+          seat="menxia", result="conditional", conditions=["c"],
+          at="2026-12-19T21:00:00+08:00")
         # 坏件不崩：bad json 归 needs_resign
         (dd / "bad.json").write_text("{bad", encoding="utf-8")
         # MiniMax编码7：误放的非回执件（无必填字段）处置文案明标
@@ -1137,6 +1883,48 @@ def selftest():
         led_items.append({"id": "AUTO-fe89-a-1219", "审查席": "刑部",
                           "负责席": "工部一席",
                           "登记id": "fe89-a-1219", "状态": "阻塞"})
+        led_items.append({"id": "AUTO-fe88-a-1219", "审查席": "门下",
+                          "负责席": "工部一席",
+                          "登记id": "fe88-a-1219", "状态": "完成"})
+        led_items.append({"id": "AUTO-fe87-a-1219", "审查席": "门下",
+                          "负责席": "工部一席",
+                          "登记id": "fe87-a-1219", "状态": "阻塞"})
+        led_items.append({"id": "AUTO-xingbu-fe86-a-1219",
+                          "审查席": "门下", "负责席": "刑部",
+                          "登记id": "xingbu-fe86-a-1219",
+                          "状态": "完成"})
+        for _id, _rev, _own, _st in (
+                ("AUTO-menxia-stable77-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-xingbu-stable77-c-1220", "门下", "刑部", "完成"),
+                ("AUTO-menxia-stable78-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-xingbu-stable78-c-1220", "门下", "刑部", "阻塞"),
+                ("AUTO-menxia-stable79-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-xingbu-stable79-c-1220", "门下", "刑部", "完成"),
+                ("AUTO-xingbu-stable80-a-1220", "门下", "刑部", "完成"),
+                ("AUTO-menxia-stable81-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-menxia-stable82-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-menxia-stable83-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-menxia-stable84-a-1220", "刑部", "门下", "完成"),
+                ("AUTO-menxia-stable85-a-1220", "刑部", "门下", "完成")):
+            led_items.append({"id": _id, "审查席": _rev,
+                              "负责席": _own,
+                              "登记id": _id[5:], "状态": _st})
+        for _id, _rev, _own, _st, _rec in (
+                ("AUTO-fe70-a-1219", "门下", "工部一席", "完成",
+                 "c70-a-bound.json"),
+                ("AUTO-fe70-b-1219", "门下", "工部一席", "完成",
+                 "c70-b-bound.json"),
+                ("AUTO-fe70-sup-1219", "刑部", "尚书", "阻塞", ""),
+                ("AUTO-fe70-xingbu-1219", "门下", "刑部", "阻塞", ""),
+                ("AUTO-fe70-rework-1219", "门下", "工部一席",
+                 "完成", ""),
+                ("AUTO-fe71-a-1219", "门下", "工部一席", "完成",
+                 "c71-a-bound.json"),
+                ("AUTO-fe72-a-1219", "门下", "工部一席", "阻塞", "")):
+            led_items.append(
+                {"id": _id, "审查席": _rev, "负责席": _own,
+                 "登记id": _id[5:], "状态": _st, "审查回执": _rec,
+                 "创建时间": "2026-12-19T19:00:00+08:00"})
         led_by = {i["id"]: i for i in led_items}
         drows = scan(sorted(dd.glob("*.json")), now=now,
                      workspace_root=ws, repo_root=repo,
@@ -1187,9 +1975,556 @@ def selftest():
             by_file["x2-old.json"]["disposition"]
             == "result_remap_needs_resign"
             and by_file["x2-old.json"]["resign_queue"])
+        chk("disp guide4 ledger-completed cross-seat superseded",
+            by_file["g1-xingbu.json"]["disposition"] == "superseded"
+            and by_file["g1-xingbu.json"]["superseded_by"]["basis"]
+            == "same_task_id_ledger_completed"
+            and not by_file["g1-xingbu.json"]["resign_queue"])
+        chk("disp ledger-unfinished cross-seat not superseded",
+            by_file["g2-xingbu.json"]["disposition"] == "needs_resign"
+            and by_file["g2-xingbu.json"]["resign_queue"])
+        chk("disp own-task ledger-completed superseded",
+            by_file["g3-xingbu.json"]["disposition"] == "superseded"
+            and by_file["g3-xingbu.json"]["superseded_by"]["basis"]
+            == "same_task_id_ledger_completed")
+        # 波4分片1刑部审条件（波5分片D补）：completed 三护栏
+        # 分支仓内自测。构造行直测 _find_superseder（候选件
+        # errors=[]，不靠 error 过滤冒充护栏本身）：
+        # 1) 绑定件非审查席不触发；2) 本件即审查席+更早绑定
+        # 件不触发新 basis；3) 早绑定件+晚审查席件时 basis
+        # 为 same_task_id_ledger_reviewer 且依据件为晚件。
+        def _mkrow(_file, _seat, _at, _tid):
+            return {"file": _file, "seat": _seat, "at": _at,
+                    "task_id": _tid, "errors": [],
+                    "canonical_result": "pass"}
+        _led_done = {"审查席": "门下", "负责席": "工部一席",
+                     "状态": "完成"}
+        _own1 = _mkrow("h1-own.json", "xingbu",
+                       "2026-12-19T21:00:00+08:00",
+                       "AUTO-fe85-a-1219")
+        _cand1 = _mkrow("h1-hubu.json", "hubu",
+                        "2026-12-19T20:00:00+08:00",
+                        "AUTO-fe85-a-1219")
+        chk("guard completed non-reviewer binding not superseded",
+            _find_superseder(_own1, [_own1, _cand1],
+                             {"AUTO-fe85-a-1219": _led_done})
+            == (None, None, None))
+        _own2 = _mkrow("h2-own.json", "menxia",
+                       "2026-12-19T21:00:00+08:00",
+                       "AUTO-fe84-a-1219")
+        _cand2 = _mkrow("h2-menxia.json", "menxia",
+                        "2026-12-19T20:00:00+08:00",
+                        "AUTO-fe84-a-1219")
+        chk("guard completed own-is-reviewer earlier binding none",
+            _find_superseder(_own2, [_own2, _cand2],
+                             {"AUTO-fe84-a-1219": _led_done})
+            == (None, None, None))
+        _own3 = _mkrow("h3-own.json", "xingbu",
+                       "2026-12-19T21:00:00+08:00",
+                       "AUTO-fe83-a-1219")
+        _early3 = _mkrow("h3-early.json", "menxia",
+                         "2026-12-19T20:00:00+08:00",
+                         "AUTO-fe83-a-1219")
+        _late3 = _mkrow("h3-late.json", "menxia",
+                        "2026-12-19T21:30:00+08:00",
+                        "AUTO-fe83-a-1219")
+        _sup3, _basis3, _audit3 = _find_superseder(
+            _own3, [_own3, _early3, _late3],
+            {"AUTO-fe83-a-1219": _led_done})
+        chk("guard completed late reviewer basis wins late file",
+            _basis3 == "same_task_id_ledger_reviewer"
+            and _sup3 is not None
+            and _sup3["file"] == "h3-late.json"
+            and _audit3 is None)
+        # Gemini 复核补强（防时间短路假绿）：1/2 候选改晚于
+        # 本件仍不触发 completed（2 走原 same_task_id）；
+        # 3 反序输入仍选晚件（不靠输入顺序取末项）。
+        _cand1_late = _mkrow("h1-hubu-late.json", "hubu",
+                             "2026-12-19T21:30:00+08:00",
+                             "AUTO-fe85-a-1219")
+        chk("guard completed late non-reviewer still none",
+            _find_superseder(_own1, [_own1, _cand1_late],
+                             {"AUTO-fe85-a-1219": _led_done})
+            == (None, None, None))
+        _cand2_late = _mkrow("h2-menxia-late.json", "menxia",
+                             "2026-12-19T21:30:00+08:00",
+                             "AUTO-fe84-a-1219")
+        _sup2l, _basis2l, _ = _find_superseder(
+            _own2, [_own2, _cand2_late],
+            {"AUTO-fe84-a-1219": _led_done})
+        chk("guard own-reviewer late binding same_task not completed",
+            _basis2l == "same_task_id"
+            and _sup2l is not None
+            and _sup2l["file"] == "h2-menxia-late.json")
+        _sup3r, _basis3r, _ = _find_superseder(
+            _own3, [_late3, _early3, _own3],
+            {"AUTO-fe83-a-1219": _led_done})
+        chk("guard late reviewer wins reversed input order",
+            _basis3r == "same_task_id_ledger_reviewer"
+            and _sup3r is not None
+            and _sup3r["file"] == "h3-late.json")
+        chk("disp same-batch all-completed xingbu superseded",
+            by_file["b77-xingbu.json"]["disposition"] == "superseded"
+            and by_file["b77-xingbu.json"]["superseded_by"]["basis"]
+            == "same_batch_ledger_all_completed"
+            and by_file["b77-xingbu.json"]["superseded_by"]
+            ["batch_key"] == "stable77"
+            and by_file["b77-xingbu.json"]["superseded_by"]
+            ["batch_ledger_count"] == 2
+            and by_file["b77-xingbu.json"]["superseded_by"]
+            ["same_seat_binding_file"].endswith("b77-a-bound.json")
+            and not by_file["b77-xingbu.json"]["superseded_by"]
+            ["supervisor_exception"]
+            and not by_file["b77-xingbu.json"]["resign_queue"])
+        chk("disp same-batch supervisor exception marked",
+            by_file["b77-sup.json"]["disposition"] == "superseded"
+            and by_file["b77-sup.json"]["superseded_by"]["basis"]
+            == "same_batch_ledger_all_completed"
+            and by_file["b77-sup.json"]["superseded_by"]
+            ["supervisor_exception"]
+            and by_file["b77-sup.json"]["superseded_by"]
+            ["same_seat_binding_file"] is None
+            and len(by_file["b77-sup.json"]["superseded_by"]
+                    ["proper_binding_files"]) == 2)
+        chk("disp same-batch unknown seat not superseded",
+            by_file["b77-nobody.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b77-nobody.json"]["resign_queue"])
+        chk("disp same-batch one unfinished not superseded",
+            by_file["b78-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b78-xingbu.json"]["resign_queue"])
+        chk("disp same-batch missing proper binding not superseded",
+            by_file["b79-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b79-xingbu.json"]["resign_queue"])
+        chk("disp same-batch no same-seat binding not superseded",
+            by_file["b80-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b80-xingbu.json"]["resign_queue"])
+        chk("disp same-batch bad result not superseded",
+            by_file["b81-xingbu.json"]["disposition"]
+            == "result_remap_needs_resign"
+            and by_file["b81-xingbu.json"]["resign_queue"])
+        chk("disp same-batch in-ledger other error not superseded",
+            by_file["b82-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b82-xingbu.json"]["resign_queue"])
+        chk("disp same-batch reject dissent not superseded",
+            by_file["b83-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b83-xingbu.json"]["resign_queue"])
+        chk("disp same-batch latest proper conditional not superseded",
+            by_file["b84-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b84-xingbu.json"]["resign_queue"])
+        chk("disp same-batch late conditional dissent not superseded",
+            by_file["b85-xingbu.json"]["disposition"]
+            == "needs_resign"
+            and by_file["b85-xingbu.json"]["resign_queue"])
+        chk("disp cross-seat double candidate superseded audit",
+            by_file["c70-old.json"]["disposition"] == "superseded"
+            and by_file["c70-old.json"]["superseded_by"]["basis"]
+            == "same_batch_ledger_completed_cross_seat"
+            and by_file["c70-old.json"]["superseded_by"]
+            ["candidate_ledger_count"] == 2
+            and by_file["c70-old.json"]["superseded_by"]
+            ["cross_reviewer_seats"] == ["menxia"]
+            and {e["reason"] for e in
+                 by_file["c70-old.json"]["superseded_by"]
+                 ["excluded_ledger_ids"]}
+            == {"supervisor", "old_seat_own", "stage"}
+            and not by_file["c70-old.json"]["resign_queue"])
+        chk("disp cross-seat single candidate pass superseded",
+            by_file["c71-old.json"]["disposition"] == "superseded"
+            and by_file["c71-old.json"]["superseded_by"]["basis"]
+            == "same_batch_ledger_completed_cross_seat")
+        chk("disp cross-seat blocked candidate not superseded",
+            by_file["c72-old.json"]["disposition"] == "needs_resign"
+            and by_file["c72-old.json"]["resign_queue"])
+        # 波5分片C 负例攻击矩阵：构造行直测跨席函数逐护栏拆一
+        # （候选件 errors=[]，不靠 error 过滤冒充护栏本身）。
+        def _c7_case():
+            _old = {"file": "c7-old.json", "seat": "xingbu",
+                    "at": "2026-12-19T20:00:00+08:00",
+                    "task_id": "ACCEL-FE60-20261219",
+                    "errors": [("task_id_not_in_ledger", "x")],
+                    "canonical_result": "conditional"}
+            _proper = {"file": "console-cloud-latest/receipts/"
+                       "c7-a-bound.json", "seat": "menxia",
+                       "at": "2026-12-19T21:00:00+08:00",
+                       "task_id": "AUTO-fe60-a-1219", "errors": [],
+                       "canonical_result": "pass"}
+            _items = [{"id": "AUTO-fe60-a-1219", "审查席": "门下",
+                       "负责席": "工部一席",
+                       "登记id": "fe60-a-1219", "状态": "完成",
+                       "审查回执": "receipts/c7-a-bound.json",
+                       "创建时间": "2026-12-19T19:00:00+08:00"}]
+            return _old, [_old, _proper], _items
+
+        def _c7_run(_old, _rows, _items):
+            return _same_batch_cross_seat_completed(
+                _old, _rows, {i["id"]: i for i in _items}, _items)
+
+        _o, _r, _i = _c7_case()
+        chk("cross-seat direct positive",
+            _c7_run(_o, _r, _i)[0] is not None)
+        _neg = []
+        _o, _r, _i = _c7_case(); _o["canonical_result"] = "reject"
+        _neg.append(("reject old", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _i[0]["状态"] = "阻塞"
+        _neg.append(("candidate blocked", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-b-1219",
+                       登记id="fe60-b-1219", 状态="阻塞"))
+        _neg.append(("double candidate one blocked", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _r.append(dict(_r[1], file="c7-a-cond.json",
+                       at="2026-12-19T21:30:00+08:00",
+                       canonical_result="conditional"))
+        _neg.append(("latest proper conditional", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _r[1]["at"] = _o["at"]
+        _neg.append(("proper not after old", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _i[0]["审查席"] = "刑部"
+        _r[1]["seat"] = "xingbu"
+        _neg.append(("reviewer same seat", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-b-1219",
+                       登记id="fe60-b-1219", 审查席="户部",
+                       审查回执="c7-b-bound.json"))
+        _r.append(dict(_r[1], file="c7-b-bound.json", seat="hubu",
+                       task_id="AUTO-fe60-b-1219"))
+        _neg.append(("no common reviewer", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i = [dict(_i[0], id="AUTO-fe60-xingbu-1219",
+                   登记id="fe60-xingbu-1219", 负责席="刑部")]
+        _neg.append(("no candidate all excluded", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-rework-1219",
+                       登记id="fe60-rework-1219", 状态="阻塞",
+                       创建时间="2026-12-19T22:00:00+08:00"))
+        _neg.append(("excluded created after proper", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-rework-1219",
+                       登记id="fe60-rework-1219", 状态="阻塞",
+                       创建时间="bad"))
+        _neg.append(("excluded created unparseable", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-rework-1219",
+                       登记id="fe60-rework-1219", 状态="阻塞",
+                       审查席="刑部"))
+        _neg.append(("stage reviewer not common", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _r.append({"file": "c7-late.json", "seat": "xingbu",
+                   "at": "2026-12-19T22:00:00+08:00",
+                   "task_id": "ACCEL-FE60-RE-20261219",
+                   "errors": [("task_id_not_in_ledger", "x")],
+                   "canonical_result": "reject"})
+        _neg.append(("late same-seat dissent", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _o["errors"] = _o["errors"] + [("bad_at", "x")]
+        _neg.append(("extra error code", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _o["task_id"] = "AUTO-fe60-a-1219"
+        _neg.append(("task id in ledger", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _r = [_o]
+        _neg.append(("missing proper", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _r[1]["seat"] = "hubu"
+        _neg.append(("proper not reviewer seat", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i[0]["审查回执"] = "receipts/other.json"
+        _neg.append(("ledger receipt mismatch", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _r.append(dict(_r[1], file="c7-a-tie.json",
+                       canonical_result="reject"))
+        _neg.append(("latest proper tie diff result", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _o["seat"] = "nobody"
+        _neg.append(("unknown old seat", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _o["task_id"] = "supervisor-fe60-1219"
+        _neg.append(("supervisor shaped old", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-rework-1219",
+                       登记id="fe60-rework-1219", 状态="阻塞"))
+        _neg.append(("stage blocked not washed", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], id="AUTO-fe60-sup-1219",
+                       登记id="fe60-sup-1219", 状态="阻塞"))
+        _neg.append(("supervisor impure owner candidate", _o, _r, _i))
+        _o, _r, _i = _c7_case(); _o["seat"] = "gongbu-1"
+        _i[0]["负责席"] = "工部二席"
+        _i.append(dict(_i[0], id="AUTO-fe60-c-1219",
+                       登记id="fe60-c-1219", 负责席="工部",
+                       状态="阻塞"))
+        _neg.append(("own joint owner candidate", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _r.append({"file": "c7-menxia-dissent.json",
+                   "seat": "menxia",
+                   "at": "2026-12-19T21:30:00+08:00",
+                   "task_id": "ACCEL-FE60-X-20261219",
+                   "errors": [("task_id_not_in_ledger", "x")],
+                   "canonical_result": "conditional"})
+        _neg.append(("late common-seat dissent", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _r.append({"file": "c7-badat-dissent.json", "seat": "xingbu",
+                   "at": "bad", "task_id": "ACCEL-FE60-X-20261219",
+                   "errors": [("bad_at", "x")],
+                   "canonical_result": "reject"})
+        _neg.append(("dissent unparseable at", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i.append(dict(_i[0], 状态="阻塞"))
+        _neg.append(("duplicate ledger id", _o, _r, _i))
+        _o, _r, _i = _c7_case()
+        _i[0] = dict(_i[0], id="AUTO-fe61-a-1219",
+                     登记id="fe61-fe60-a-1219")
+        _r[1] = dict(_r[1], task_id="AUTO-fe61-a-1219")
+        _neg.append(("cross-batch token拼单", _o, _r, _i))
+        for _name, _o, _r, _i in _neg:
+            chk(f"cross-seat negative {_name}",
+                _c7_run(_o, _r, _i) == (None, None))
+        # 波7分片C 证据链点名覆盖（残余4 型）：构造行直测逐护栏拆一
+        def _el_case():
+            _old = {"file": "console-cloud-latest/receipts/el-old.json",
+                    "seat": "xingbu-el-1220",
+                    "at": "2026-12-19T20:00:00+08:00",
+                    "task_id": "旧批次甲", "result": "pass",
+                    "canonical_result": "pass", "verdict": "pass",
+                    "conditions": None, "evidence": ["ev.md"],
+                    "notes": "old",
+                    "errors": [("bad_task_id", "x"),
+                               ("unknown_seat", "x"),
+                               ("task_id_not_in_ledger", "x")],
+                    "warnings": []}
+            _proper = {"file": "console-cloud-latest/receipts/"
+                       "el-bound.json", "seat": "xingbu",
+                       "at": "2026-12-19T21:00:00+08:00",
+                       "task_id": "BACKFILL-EL-20261220",
+                       "result": "pass", "canonical_result": "pass",
+                       "verdict": None, "conditions": [],
+                       "evidence": ["console-cloud-latest/receipts/"
+                                    "el-old.json"],
+                       "notes": "原回执链[el-old.json(旧批次甲,pass,"
+                                "2026-12-19T20:00:00+08:00)]",
+                       "errors": [], "warnings": []}
+            _items = [{"id": "BACKFILL-EL-20261220", "审查席": "刑部",
+                       "负责席": "工部", "状态": "完成",
+                       "审查回执": "receipts/el-bound.json"}]
+            return _old, [_old, _proper], _items
+
+        def _el_run(_old, _rows, _items):
+            return _evidence_linked_completed(
+                _old, _rows, {i["id"]: i for i in _items}, _items)
+
+        _o, _r, _i = _el_case()
+        _sup, _audit = _el_run(_o, _r, _i)
+        chk("evidence-linked direct positive prefix seat",
+            _sup is not None and _audit["ledger_id"]
+            == "BACKFILL-EL-20261220"
+            and _audit["old_result_mapped"] == "pass")
+        # remap 两形正例：conditional_pass / conditional（N条件）
+        for _res, _conds in (("conditional_pass", None),
+                             ("conditional（有条件通过，2条件）",
+                              ["c1", "c2"])):
+            _o, _r, _i = _el_case()
+            _o.update(seat="xingbu", task_id="el-shadow-1219",
+                      result=_res, canonical_result=None,
+                      verdict="有条件通过", conditions=_conds,
+                      errors=[("result_not_whitelisted", "x"),
+                              ("task_id_not_in_ledger", "x")])
+            _r[1]["notes"] = (f"原回执链[el-old.json(el-shadow-1219,{_res},"
+                              "2026-12-19T20:00:00+08:00)]")
+            chk(f"evidence-linked remap positive {_res}",
+                _el_run(_o, _r, _i)[0] is not None)
+        _neg = []
+        _o, _r, _i = _el_case(); _o["result"] = "rejected"
+        _o["canonical_result"] = None
+        _o["errors"] = [("result_not_whitelisted", "x"),
+                        ("task_id_not_in_ledger", "x")]
+        _r[1]["notes"] = "原回执链[el-old.json(旧批次甲,rejected,2026-12-19T20:00:00+08:00)]"
+        _neg.append(("reject old never washed", _o, _r, _i))
+        _o, _r, _i = _el_case(); _i[0]["状态"] = "阻塞"
+        _neg.append(("ledger unfinished", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r[1]["evidence"] = ["console-cloud-latest/receipts/"
+                             "el-old.json.bak"]
+        _neg.append(("evidence substring imposter", _o, _r, _i))
+        _o, _r, _i = _el_case(); _r[1]["notes"] = "el-old.json 旧批次甲 pass"
+        _neg.append(("notes chain not exact", _o, _r, _i))
+        _o, _r, _i = _el_case(); _r[1]["at"] = _o["at"]
+        _neg.append(("proper not after old", _o, _r, _i))
+        _o, _r, _i = _el_case(); _r[1]["seat"] = "menxia"
+        _i[0]["审查席"] = "门下"
+        _neg.append(("prefix seat proper mismatch", _o, _r, _i))
+        _o, _r, _i = _el_case(); _o["seat"] = "nobody"
+        _neg.append(("unknown seat no prefix", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o["errors"] = _o["errors"] + [("evidence_invalid", "x")]
+        _neg.append(("extra error code", _o, _r, _i))
+        _o, _r, _i = _el_case(); _o["verdict"] = "封驳"
+        _neg.append(("verdict contradicts result", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o.update(seat="xingbu", result="conditional（有条件通过，2条件）",
+                  canonical_result=None, verdict="有条件通过",
+                  conditions=["only-one"],
+                  errors=[("result_not_whitelisted", "x"),
+                          ("task_id_not_in_ledger", "x")])
+        _r[1]["notes"] = ("原回执链[el-old.json(旧批次甲,"
+                          "conditional（有条件通过，2条件）,"
+                          "2026-12-19T20:00:00+08:00)]")
+        _neg.append(("conditional N mismatch", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o.update(seat="xingbu", result="conditional（有条件通过，0条件）",
+                  canonical_result=None, verdict="有条件通过",
+                  conditions=[],
+                  errors=[("result_not_whitelisted", "x"),
+                          ("task_id_not_in_ledger", "x")])
+        _r[1]["notes"] = ("原回执链[el-old.json(旧批次甲,"
+                          "conditional（有条件通过，0条件）,"
+                          "2026-12-19T20:00:00+08:00)]")
+        _neg.append(("conditional zero N", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _i.append({"id": "BACKFILL-EL2-20261220", "审查席": "刑部",
+                   "负责席": "工部", "状态": "完成",
+                   "审查回执": "receipts/el-bound2.json"})
+        _r.append(dict(_r[1], file="console-cloud-latest/receipts/"
+                       "el-bound2.json", task_id="BACKFILL-EL2-20261220"))
+        _neg.append(("two ledger items claim old", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": "2026-12-19T20:30:00+08:00",
+                   "task_id": "旧批次甲", "result": "conditional",
+                   "canonical_result": "conditional",
+                   "errors": [("task_id_not_in_ledger", "x")],
+                   "warnings": []})
+        _neg.append(("uncovered dissent before proper", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": "bad",
+                   "task_id": "旧批次甲", "result": "reject",
+                   "canonical_result": "reject",
+                   "errors": [("bad_at", "x")], "warnings": []})
+        _neg.append(("dissent unparseable at", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append(dict(_r[1], file="console-cloud-latest/receipts/"
+                       "el-late-cond.json",
+                       at="2026-12-19T21:30:00+08:00",
+                       result="conditional",
+                       canonical_result="conditional",
+                       conditions=["新异议"]))
+        _neg.append(("proper task late conditional", _o, _r, _i))
+        _o, _r, _i = _el_case(); _i[0]["负责席"] = "刑部"
+        _neg.append(("proper self review owner", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _i[0]["审查回执"] = "receipts/other.json"
+        _neg.append(("ledger receipt mismatch", _o, _r, _i))
+        _o, _r, _i = _el_case(); _o["task_id"] = "BACKFILL-EL-20261220"
+        _neg.append(("old task in ledger", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o["errors"] = [("task_id_not_in_ledger", "x")]
+        _neg.append(("unknown seat error cleaned", _o, _r, _i))
+        _o, _r, _i = _el_case(); _r = [_o]
+        _neg.append(("missing proper", _o, _r, _i))
+        # Gemini 独审返工负例：链点名异议晚于 proper / 同刻
+        # 异议 / verdict 驳回异议 / partial 异议 / seat 混席 /
+        # 链否定语境 / 多 proper 同刻并列
+        _o, _r, _i = _el_case()
+        _r[1]["notes"] += (";el-dissent.json(旧批次甲,rejected,"
+                           "2026-12-19T21:30:00+08:00)")
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": "2026-12-19T21:30:00+08:00",
+                   "task_id": "旧批次甲", "result": "rejected",
+                   "canonical_result": None,
+                   "errors": [("result_not_whitelisted", "x"),
+                              ("task_id_not_in_ledger", "x")],
+                   "warnings": []})
+        _neg.append(("chained dissent after proper", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": _o["at"],
+                   "task_id": "旧批次甲", "result": "conditional",
+                   "canonical_result": "conditional",
+                   "errors": [("task_id_not_in_ledger", "x")],
+                   "warnings": []})
+        _neg.append(("same instant dissent", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": "2026-12-19T20:30:00+08:00",
+                   "task_id": "旧批次甲", "result": "pass",
+                   "canonical_result": "pass", "verdict": "驳回",
+                   "errors": [("task_id_not_in_ledger", "x")],
+                   "warnings": []})
+        _neg.append(("verdict reject dissent", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append({"file": "console-cloud-latest/receipts/el-dissent.json",
+                   "seat": "xingbu", "at": "2026-12-19T20:30:00+08:00",
+                   "task_id": "旧批次甲", "result": "partial",
+                   "canonical_result": None,
+                   "errors": [("result_not_whitelisted", "x"),
+                              ("task_id_not_in_ledger", "x")],
+                   "warnings": []})
+        _neg.append(("partial dissent", _o, _r, _i))
+        _o, _r, _i = _el_case(); _o["seat"] = "xingbu-gongbu-1220"
+        _neg.append(("seat prefix mixed other seat", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r[1]["notes"] = ("未审 el-old.json(旧批次甲,pass,"
+                          "2026-12-19T20:00:00+08:00)")
+        _neg.append(("chain negation context", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append(dict(_r[1], file="other/receipts/el-bound.json"))
+        _neg.append(("multi proper same instant tie", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o.update(seat="xingbu", task_id="el-shadow-1219",
+                  result="conditional_pass", canonical_result=None,
+                  verdict="有条件通过", conditions=[" "],
+                  errors=[("result_not_whitelisted", "x"),
+                          ("task_id_not_in_ledger", "x")])
+        _r[1]["notes"] = ("原回执链[el-old.json(el-shadow-1219,"
+                          "conditional_pass,"
+                          "2026-12-19T20:00:00+08:00)]")
+        _neg.append(("conditional_pass blank conditions", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r[1]["notes"] = ("未通过;el-old.json(旧批次甲,pass,"
+                          "2026-12-19T20:00:00+08:00)")
+        _neg.append(("chain semicolon negation", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o.update(seat="xingbu", task_id="el-shadow-1219",
+                  result="conditional_pass", canonical_result=None,
+                  verdict="有条件通过", conditions=[],
+                  errors=[("result_not_whitelisted", "x"),
+                          ("task_id_not_in_ledger", "x")])
+        _r[1]["notes"] = ("原回执链[el-old.json(el-shadow-1219,"
+                          "conditional_pass,"
+                          "2026-12-19T20:00:00+08:00)]")
+        _neg.append(("conditional_pass empty conditions", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _o.update(seat="xingbu", task_id="el-shadow-1219",
+                  at="2026-12-20T01:00:00+08:00",
+                  result="conditional_pass", canonical_result=None,
+                  verdict="有条件通过", conditions=None,
+                  errors=[("result_not_whitelisted", "x"),
+                          ("task_id_not_in_ledger", "x")])
+        _r[1]["at"] = "2026-12-20T02:00:00+08:00"
+        _r[1]["notes"] = ("原回执链[el-old.json(el-shadow-1219,"
+                          "conditional_pass,"
+                          "2026-12-20T01:00:00+08:00)]")
+        _neg.append(("conditional_pass no conditions after cutoff",
+                     _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r[1]["notes"] += " 原回执链[other.json(x,pass,y)]"
+        _neg.append(("two chain segments", _o, _r, _i))
+        _o, _r, _i = _el_case()
+        _r.append(dict(_r[1], file="other/receipts/el-bound.json",
+                       at="2026-12-19T21:30:00+08:00"))
+        _neg.append(("multi proper diff instant", _o, _r, _i))
+        for _name, _o, _r, _i in _neg:
+            chk(f"evidence-linked negative {_name}",
+                _el_run(_o, _r, _i) == (None, None))
         chk("disp non-receipt artifact flagged not resign",
             by_file["m1.json"]["disposition"] == "needs_resign"
             and "疑非回执件" in by_file["m1.json"]["next_action"])
+        chk("disp items no internal fields leak",
+            all("evidence" not in _it and "notes" not in _it
+                and "conditions" not in _it
+                for _it in disp["items"]))
         chk("disp coverage exact",
             disp["summary"]["coverage"]["unclassified"] == 0
             and disp["summary"]["classified"]

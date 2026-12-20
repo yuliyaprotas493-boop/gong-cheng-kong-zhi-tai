@@ -62,6 +62,7 @@ state 损坏、emit 被拒、summary/deliver 失败——保持未投递不假�
 """
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, time as dtime, timezone
 from pathlib import Path
@@ -86,6 +87,14 @@ HEALTH_STALE_SEC = 300       # 与横幅 at 年龄口径一致（>5 分钟 unkno
 TASKS_STALE_SEC = 300        # 与 snapshot_loop tasks 过期口径一致
 SEAT_BINDINGS_STALE_SEC = 26 * 3600  # 与派活预检真相源过期口径一致
 ROUTINE_STALE_SEC = 3600     # routine 搭 15 分钟巡检，>1 小时未跑即停更
+# 提速3倍-B 账本积压上限（统筹定数建议，改数只改此两常量）：
+# AUTO 阻塞 24 = 批上限 8 × 3 审查道（门下/刑部/条件复核）在途
+# 上限；稳态每周期关闭须 ≥ 新开路，超 24 即处置速度落后增速。
+# 坏回执 0 容差：receipts 目录内不可解析 .json 即脏数据，须逐条
+# 归因（改名归位/重签），不设容差掩盖。探针复用 auto_backlog
+# triage+cap_probe（阈值注入式，路3 已落地），不另设分类口径。
+CAP_AUTO_BLOCKED = 24
+CAP_BAD_RECEIPTS = 0
 # 指南落地37：invalid 快照自动升级告警的合成探针名（稳定指纹去重）
 INVALID_SNAPSHOT_PROBE = "alarm-schedule-invalid-snapshot"
 # 指南落地40：升级条自身快照畸形的二级 meta 升级探针名（有界不递归，
@@ -359,11 +368,204 @@ def probe_routine(data_dir, at):
     return alarms, owned, notes
 
 
+def probe_auto_backlog(data_dir, at):
+    """账本 AUTO 积压/坏回执上限探针（提速3倍-B 接巡检注入）。
+
+    复用 auto_backlog.triage 分类与 cap_probe 阈值判定（唯一口径，
+    不另算）；阈值取本文件 CAP_* 常量注入。账本缺失/损坏抛
+    SourceError（读不到≠已恢复，不关旧条）。回执目录与 triage
+    CLI 默认同口径：仓库 receipts + frontend-20261218/receipts，
+    按 data_dir（backend/data）相对推导，隔离测试指临时 data 时
+    自动落到临时区同名目录。读数用稳定桶（>上限）防每轮新条
+    刷屏，实数写 auto_handled/needs；恢复到上限内自动关旧条。
+    """
+    ledger = data_dir / "commitments.json"
+    if not ledger.is_file():
+        raise SourceError("commitments.json 不存在")
+    repo_guess = data_dir.parent.parent
+    receipt_dirs = [str(repo_guess / "receipts"),
+                    str(repo_guess.parent / "frontend-20261218"
+                        / "receipts")]
+    try:
+        import auto_backlog
+        r = auto_backlog.triage(
+            str(ledger), str(data_dir / "workers-live.json"),
+            receipt_dirs, now=at, cap_auto=CAP_AUTO_BLOCKED,
+            cap_bad_receipts=CAP_BAD_RECEIPTS)
+    except (Exception, SystemExit) as exc:
+        raise SourceError(f"auto_backlog triage 读不到（{exc}）")
+    alarms, notes = [], []
+    owned = {"auto-backlog-cap", "bad-receipts-cap"}
+    cp = r["cap_probe"]
+    counts = r["counts"]
+    detail = (f"AUTO阻塞{r['auto_blocked']}（ready"
+              f"{counts['ready_adjudicate']}/conditional"
+              f"{counts['conditional_unclosed']}/门下审"
+              f"{counts['menxia_review']}/刑部审"
+              f"{counts['xingbu_review_supervisor'] + counts['xingbu_review_other']}"
+              f"/running{counts['running']}），巡检到期"
+              f"{len(r['inspect_overdue'])}，坏回执"
+              f"{r['bad_receipt_files']}")
+    if "auto_blocked" in cp["exceeded"]:
+        alarms.append(alarm(
+            "auto-backlog-cap", f"auto_blocked>{CAP_AUTO_BLOCKED}",
+            f"auto_blocked<={CAP_AUTO_BLOCKED}", "other",
+            "尚书按 auto_backlog triage 排批处置（ready 零新开路"
+            "adjudicate、真审批量≥4摊薄、conditional 逐条闭条件），"
+            f"当前{detail}",
+            auto_handled=f"探针读数：{detail}；阈值来源巡检注入"
+                         f"CAP_AUTO_BLOCKED={CAP_AUTO_BLOCKED}"))
+    if "bad_receipt_files" in cp["exceeded"]:
+        alarms.append(alarm(
+            "bad-receipts-cap", f"bad_receipts>{CAP_BAD_RECEIPTS}",
+            f"bad_receipts<={CAP_BAD_RECEIPTS}", "other",
+            "尚书逐条归因坏回执文件（日志误名改名归位/空文件核"
+            f"来源/真回执重签绑定），不盲删；当前{detail}",
+            auto_handled=f"探针读数：{detail}；阈值来源巡检注入"
+                         f"CAP_BAD_RECEIPTS={CAP_BAD_RECEIPTS}"))
+    if not alarms:
+        notes.append(f"auto-backlog 上限内：{detail}")
+    return alarms, owned, notes
+
+
+GOVERNANCE_PATROL_STALE_SEC = 2 * 3600  # patrol 搭15分钟巡检, >2h未跑=停更
+
+
+def probe_governance(data_dir, at):
+    """组织防膨胀治理水位探针（波6分片D）：水位阈值唯一口径在
+    data_governance.WATER/ARCHIVE_CAP，本探针只 stat 不另设数；
+    patrol 状态文件判治理轮转是否停更。超水位/停更 emit 进告警卡，
+    恢复自动关。状态文件缺失/损坏按停更报警（不抛 SourceError，
+    水位部分仍可读、旧水位条照常可关）。
+    波8分片A P0-1/3：import 失败转 SourceError 隔离（run_probe_tick
+    只捕 SourceError，裸抛会拖垮整轮自动关）；读 ensure-loops
+    尾行监控 governanceError/异常 exit/尾行损坏直发
+    governance-error（exit=1 是水位报警已由 governance-water
+    覆盖不双报；exit=2 已在运行，连续3轮才报卡死）；急停
+    （env CONSOLE_GOVERNANCE=0 或 ensure 尾行 governanceSkipped
+    is True）抑制 patrol-stale 误报；只判 ensure 模式尾行。"""
+    try:
+        import data_governance as dg
+    except Exception as exc:
+        raise SourceError(f"data_governance import 失败（{exc}）")
+    alarms, notes = [], []
+    owned = {"governance-water", "governance-patrol-stale",
+             "governance-error"}
+    over = []
+    for rel, cap in dg.WATER.items():
+        p = data_dir / rel
+        size = p.stat().st_size if p.is_file() else 0
+        if size > cap:
+            over.append(f"{rel} {size // 1024}KB>{cap // 1024}KB")
+    archive = data_dir / "archive"
+    archive_bytes = sum(f.stat().st_size for f in archive.rglob("*")
+                        if f.is_file()) if archive.is_dir() else 0
+    if archive_bytes > dg.ARCHIVE_CAP:
+        over.append(f"archive/ {archive_bytes // 1048576}MB"
+                    f">{dg.ARCHIVE_CAP // 1048576}MB")
+    if over:
+        alarms.append(alarm(
+            "governance-water", "over:" + ",".join(
+                o.split(" ")[0] for o in over),
+            "全部文件<=水位", "other",
+            "尚书核治理轮转（data_governance.py patrol 每日自动轮转；"
+            "commitments/tasks/sessions 超限须账本正规迁移/投影瘦身，"
+            f"不手改）；当前 {'; '.join(over)}",
+            auto_handled="探针读数：" + "; ".join(over)))
+    state_path = archive / ".governance-state.json"
+    last = None
+    try:
+        last = float(json.loads(state_path.read_text(
+            encoding="utf-8")).get("last_patrol_at"))
+    except Exception:
+        last = None
+    age = None if last is None else at.timestamp() - last
+    # --- 波8分片A P0-3：ensure 尾行执行结果监控 ---
+    # 复审封驳改法2: 先滤空行再取末3行; 逐行判 dict; exit 须
+    # type is int (bool 不放行); governance 键在但非法=报错不掩盖;
+    # 仅键缺失且 governanceSkipped is True 才判
+    # 急停抑制 stale。
+    gov_err = None
+    stopped = os.environ.get("CONSOLE_GOVERNANCE") == "0"
+    tail_rows = []
+    try:
+        raw = (data_dir / "ensure-loops.jsonl").read_bytes()[-262144:]
+        lines = [ln for ln in
+                 raw.decode("utf-8", "replace").splitlines()
+                 if ln.strip()]
+        for ln in lines[-20:]:
+            tail_rows.append(json.loads(ln))
+        # 只判 ensure 模式行 (check-only 只读不跑治理, 不误报);
+        # 非 dict 行仍算损坏直报
+        if not tail_rows or not all(isinstance(r, dict)
+                                    for r in tail_rows):
+            gov_err = "ensure尾行缺失/非对象"
+        else:
+            tail_rows = [r for r in tail_rows
+                         if r.get("mode") == "ensure"][-3:]
+            if not tail_rows:
+                gov_err = "ensure尾行无 ensure 模式记录"
+    except Exception as exc:
+        gov_err = f"ensure尾行读不到/损坏（{exc}）"
+    if gov_err is None:
+        row = tail_rows[-1]
+        if row.get("governanceError"):
+            gov_err = f"governanceError: {row['governanceError']}"
+        elif "governance" in row:
+            gov = row["governance"]
+            if not isinstance(gov, dict):
+                gov_err = f"governance 字段非法: {gov!r:.80}"
+            else:
+                rc = gov.get("exit")
+                if type(rc) is not int or rc not in (0, 1, 2):
+                    gov_err = f"governance exit={rc!r} 异常"
+                elif rc == 1 and not gov.get("alarms"):
+                    gov_err = "governance exit=1 但无水位报警(非水位失败)"
+                elif rc == 2 and len(tail_rows) >= 3 and all(
+                        isinstance(r.get("governance"), dict)
+                        and type(r["governance"].get("exit")) is int
+                        and r["governance"]["exit"] == 2
+                        for r in tail_rows[-3:]):
+                    gov_err = "governance exit=2 连续3轮（锁卡死疑）"
+        elif row.get("governanceSkipped") is True:
+            stopped = True   # 急停/钩子未跑：抑制 stale 误报
+            notes.append("governance 急停或钩子未跑（ensure尾行无"
+                         "governance字段），patrol-stale 抑制")
+        else:
+            gov_err = "ensure尾行无 governance 执行结果"
+    if gov_err:
+        alarms.append(alarm(
+            "governance-error", gov_err[:120],
+            "governance exit=0/1 且无 governanceError", "other",
+            "尚书核治理 patrol 执行失败（ensure_loops 第1步子进程"
+            "异常/超时/状态损坏），修后下轮 ensure 尾行恢复自动关",
+            auto_handled="探针读数：" + gov_err[:200]))
+    if (age is None or age > GOVERNANCE_PATROL_STALE_SEC) \
+            and not stopped:
+        alarms.append(alarm(
+            "governance-patrol-stale",
+            f"patrol_stale>{GOVERNANCE_PATROL_STALE_SEC}s",
+            f"patrol_age<={GOVERNANCE_PATROL_STALE_SEC}s", "other",
+            "尚书核 ensure_loops 治理钩子（巡检第1步顺带 patrol，"
+            "CONSOLE_GOVERNANCE=0 为急停关）为何停更",
+            auto_handled="探针读数：last_patrol_at "
+                         + ("缺失/损坏" if age is None
+                            else f"年龄 {int(age)}s")))
+    if not alarms:
+        notes.append("governance 水位内，patrol 年龄 "
+                     + ("未知(急停抑制)" if age is None
+                        else f"{int(age)}s")
+                     + f"，archive {archive_bytes // 1024}KB")
+    return alarms, owned, notes
+
+
 PROBES = [
     ("quota", probe_quota), ("health", probe_health),
     ("freshness", probe_freshness), ("relay", probe_relay),
     ("seat-bindings", probe_seat_bindings), ("tasks", probe_tasks),
     ("learning-routine", probe_routine),
+    ("auto-backlog", probe_auto_backlog),
+    ("governance", probe_governance),
 ]
 
 

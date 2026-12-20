@@ -10,7 +10,10 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "orca"),
                 str(HERE.parent / "collector")]
 import bot_quota  # noqa: E402
 
-NOW = datetime.datetime(2026, 12, 20, 13, 30, tzinfo=datetime.timezone.utc)
+# 动态时钟：写死日期会随真实时间推进过期（freshness 上限 900s），
+# 任何走系统时钟的路径都会把夹具判 stale。NOW 取运行时刻，
+# fetched_at/generatedAt 与注入的 now 同源，永不过期。
+NOW = datetime.datetime.now(datetime.timezone.utc)
 
 
 def quota():

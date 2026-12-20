@@ -25,7 +25,9 @@ class AlarmScheduleTest(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.root = Path(self.td.name)
-        self.data = self.root / "data"
+        # 与生产 backend/data 同深度：auto-backlog 探针按 data_dir
+        # 相对推导仓库 receipts 目录（提速3倍-B）
+        self.data = self.root / "backend" / "data"
         (self.data / "learning").mkdir(parents=True)
         self.store = self.root / "alarms.jsonl"
         self.outbox = self.root / "alarm-outbox.jsonl"
@@ -61,6 +63,22 @@ class AlarmScheduleTest(unittest.TestCase):
         (self.data / "learning" / "routine-log.jsonl").write_text(
             json.dumps({"at": at, "caller": "watchdog-cron", "ok": True,
                         "eval_new_failures": [], "apply_errors": []}) + "\n",
+            encoding="utf-8")
+        # 提速3倍-B：auto-backlog 探针源（空账本=上限内）
+        self.write_json("commitments.json",
+                        {"meta": {"version": 1}, "commitments": []})
+        self.write_json("workers-live.json", {"workers": []})
+        # 波6分片D：governance 探针源（patrol 刚跑、水位内=健康）
+        from datetime import datetime
+        (self.data / "archive").mkdir(exist_ok=True)
+        (self.data / "archive" / ".governance-state.json").write_text(
+            json.dumps({"last_patrol_at": datetime.fromisoformat(at)
+                        .timestamp(), "alarms": []}), encoding="utf-8")
+        # 波8分片A P0-3：ensure 尾行治理执行结果健康
+        (self.data / "ensure-loops.jsonl").write_text(
+            json.dumps({"mode": "ensure", "ok": True,
+                        "governance": {"exit": 0, "applied": False,
+                                       "alarms": []}}) + "\n",
             encoding="utf-8")
 
     def run_cli(self, cmd, now=T0, *extra):
@@ -100,6 +118,65 @@ class AlarmScheduleTest(unittest.TestCase):
         self.assertEqual(hs["overall"], "ok")
         self.assertTrue(any("kimi" in n for n in out["probe"]["notes"]))
         self.assertEqual(self.records(), [])
+
+    def test_governance_water_and_stale_probe(self):
+        # 波6分片D：超水位+patrol停更报警，恢复自动关
+        (self.data / "collector-watch.log").write_bytes(b"y" * 1_100_000)
+        (self.data / "archive" / ".governance-state.json").unlink()
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        probes = sorted(e["probe"] for e in out["probe"]["emitted"])
+        self.assertEqual(probes, ["governance-patrol-stale",
+                                  "governance-water"], out)
+        self.write_sources(at="2026-12-19T00:15:00+00:00")
+        (self.data / "collector-watch.log").write_bytes(b"y" * 100)
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T08:15:00+08:00")
+        self.assertEqual(code, 0, err)
+        open_probes = [r["probe"] for r in self.records()
+                       if r["status"] == "open"]
+        self.assertNotIn("governance-water", open_probes)
+        self.assertNotIn("governance-patrol-stale", open_probes)
+
+    def test_governance_error_and_stopped_probe(self):
+        # 波8分片A P0-3：governanceError 直发告警，恢复自动关；
+        # 急停尾行抑制 patrol-stale
+        (self.data / "ensure-loops.jsonl").write_text(
+            json.dumps({"mode": "ensure", "ok": True,
+                        "governanceError": "patrol timeout 120s"})
+            + "\n", encoding="utf-8")
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        probes = [e["probe"] for e in out["probe"]["emitted"]]
+        self.assertIn("governance-error", probes, out)
+        # 急停 + 状态停更：不发 stale，error 恢复自动关
+        (self.data / "archive" / ".governance-state.json").unlink()
+        (self.data / "ensure-loops.jsonl").write_text(
+            json.dumps({"mode": "ensure", "ok": True,
+                        "governanceSkipped": True}) + "\n",
+            encoding="utf-8")
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T08:15:00+08:00")
+        self.assertEqual(code, 0, err)
+        probes = [e["probe"] for e in out["probe"]["emitted"]]
+        self.assertNotIn("governance-patrol-stale", probes, out)
+        open_probes = [r["probe"] for r in self.records()
+                       if r["status"] == "open"]
+        self.assertNotIn("governance-error", open_probes)
+        # 复审边界：非 dict 尾行 / governance:null+mode=ensure
+        # 须报 governance-error 不崩 tick、不掩盖
+        for bad in ('[1,2]\n',
+                    json.dumps({"mode": "ensure",
+                                "governance": None}) + "\n",
+                    json.dumps({"mode": "ensure", "governance":
+                                {"exit": True}}) + "\n"):
+            (self.data / "ensure-loops.jsonl").write_text(
+                bad, encoding="utf-8")
+            code, out, err = self.run_cli(
+                "probe-tick", now="2026-12-19T08:30:00+08:00")
+            self.assertEqual(code, 0, err)
+            probes = [e["probe"] for e in out["probe"]["emitted"]]
+            self.assertIn("governance-error", probes, (bad, out))
 
     def test_quota_critical_dedup_and_recovery_auto_resolve(self):
         self.write_sources(glm_pct=0)
@@ -779,6 +856,50 @@ class AlarmScheduleTest(unittest.TestCase):
             [meta_probe])
         self.assertEqual(len(recs(store)), 1)
         self.assertEqual(out["new_critical"], [])
+
+    def test_auto_backlog_cap_alarm_dedup_and_recovery(self):
+        # 提速3倍-B：AUTO 阻塞 25 > 上限 24 报警、去重、恢复自动关
+        items = [{"id": f"AUTO-x{i}", "负责席": "工部一席",
+                  "审查席": "刑部", "状态": "阻塞",
+                  "登记id": f"x{i}", "下一动作": "待审"}
+                 for i in range(25)]
+        self.write_json("commitments.json",
+                        {"meta": {"version": 2}, "commitments": items})
+        self.write_json("workers-live.json", {"workers": [
+            {"id": f"x{i}", "finishedAt": "2026-12-19T07:00:00+08:00"}
+            for i in range(25)]})
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        emitted = [e for e in out["probe"]["emitted"]
+                   if e["probe"] == "auto-backlog-cap"]
+        self.assertEqual(len(emitted), 1)
+        self.assertFalse(emitted[0]["duplicate"])
+        code, out, err = self.run_cli(
+            "probe-tick", "2026-12-19T08:15:00+08:00")
+        emitted = [e for e in out["probe"]["emitted"]
+                   if e["probe"] == "auto-backlog-cap"]
+        self.assertTrue(emitted[0]["duplicate"])
+        # 恢复到上限内：自动关旧条
+        self.write_json("commitments.json",
+                        {"meta": {"version": 3}, "commitments": []})
+        code, out, err = self.run_cli(
+            "probe-tick", "2026-12-19T08:30:00+08:00")
+        self.assertEqual(code, 0, err)
+        recs = [r for r in self.records()
+                if r["probe"] == "auto-backlog-cap"]
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["status"], "resolved")
+
+    def test_bad_receipts_cap_alarm(self):
+        # 坏回执上限 0：receipts 目录一个不可解析 .json 即报警
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        (receipts / "bad.json").write_text("not json", encoding="utf-8")
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        emitted = [e for e in out["probe"]["emitted"]
+                   if e["probe"] == "bad-receipts-cap"]
+        self.assertEqual(len(emitted), 1)
 
     def test_usage_error_exit2(self):
         code, out, err = self.run_cli("daily", T1, "--daily-at", "99:99")
