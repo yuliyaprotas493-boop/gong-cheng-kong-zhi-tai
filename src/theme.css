@@ -1,4 +1,10 @@
-@import "tailwindcss";
+/* Tailwind 只扫真正写类名的地方（2026-12-20 构建提速）：默认自动扫描
+   整个仓库（backend/scripts/learn*-ext/巨型 md 等三千多文件）找候选类，
+   前端类名只在 src 与 index.html。source(none) 关自动扫描后显式指定，
+   副本实测 dist 逐字节一致；将来类名写到别处须同步加 @source。 */
+@import "tailwindcss" source(none);
+@source "../index.html";
+@source "./";
 @import "tailwindcss-safe-area";
 /* 编队图谱样式已停用（2026-12-14 串台修复）：所有人全景改简洁列表，
    不再加载 dsh-context 的绝对定位图谱样式。源文件保留在 src/dsh/。 */

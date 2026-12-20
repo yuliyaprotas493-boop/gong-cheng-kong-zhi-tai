@@ -29,16 +29,22 @@ const asyncFirstScreenCss = {
   },
 };
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), asyncFirstScreenCss],
+// 构建提速（2026-12-20）：vite 本体已换 rolldown-vite（Rust 打包器，
+// package.json 别名，API 与 Vite 7 一致）；plugin-react 只为 dev 的
+// Fast Refresh 服务，build 时它对每个文件跑一遍 Babel 却不改变产物
+// （副本实测去掉后 dist 逐字节一致），故只在 serve 时挂。JSX 转译由
+// rolldown 内置 oxc 完成。若将来升 Vite 8（原生 rolldown）删别名即可。
+export default defineConfig(({ command }) => ({
+  plugins: [
+    ...(command === "serve" ? [react()] : []),
+    tailwindcss(),
+    asyncFirstScreenCss,
+  ],
   // 相对路径：构建出的 dist 丢到任何静态目录都能打开。
   base: "./",
   // 首屏分包（2026-12-18 兵部路A）：只做不改 UI 的构建层瘦身。
-  esbuild: {
-    // 产物不带第三方 license 注释块；debugger 语句生产环境直接丢弃。
-    legalComments: "none",
-    drop: ["debugger"],
-  },
+  // 原 esbuild legalComments/drop 配置在 rolldown 下不生效且类型不认，
+  // 已删：oxc 压缩默认同样丢 debugger 与 license 注释（实测产物无两者）。
   build: {
     // Tailwind v4 本就要求现代浏览器（color-mix/@property），JS 目标抬到
     // es2022 少做语法降级转译，主包更小、解析更快。es2022 ≈ Safari 15.4+/
@@ -54,6 +60,10 @@ export default defineConfig({
     cssCodeSplit: true,
     // 构建时不逐文件算 gzip（只影响构建速度与日志，不影响产物）。
     reportCompressedSize: false,
+    // 压缩走 Rust：JS 用 oxc、CSS 用 lightningcss（rolldown-vite 支持；
+    // 回退原版 vite 时须一并删掉这两行，原版不认 oxc）。
+    minify: "oxc",
+    cssMinify: "lightningcss",
     // 框架代码单独成包: 改业务代码时浏览器不用重下 React, 首屏少等。
     rollupOptions: {
       output: {
@@ -77,4 +87,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
