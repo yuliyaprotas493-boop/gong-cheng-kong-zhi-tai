@@ -499,7 +499,7 @@ export const api: ApiClient = {
         const sess = Array.isArray(base.sessionsLive.sessions) ? base.sessionsLive.sessions : [];
         const seenName = new Map<string, number>();
         base.agents = sess
-          .filter((s: Any) => s.state === "running" || s.state === "unverified" || s.state === "waiting")
+          .filter((s: Any) => s.state === "running" || s.state === "unverified")
           .map((s: Any, i: number) => {
             let name = s.displayName || s.seatName || s.agent || `会话${i + 1}`;
             const n = (seenName.get(name) ?? 0) + 1;
@@ -512,7 +512,7 @@ export const api: ApiClient = {
               fn: s.fn || "其他职能",
               model: s.model || s.agent || "",
               effort: "",
-              status: s.state === "running" ? "RUNNING" : s.state === "unverified" ? "UNVERIFIED" : "WAITING",
+              status: s.state === "running" ? "RUNNING" : "UNVERIFIED",
               thinking: s.state === "unverified" ? "可能卡住(10-30分钟没动静)" : "",
               task: s.title || "",
               updatedAt: s.lastActivityAt || d.generatedAt || now(),
@@ -708,6 +708,20 @@ export const api: ApiClient = {
         storeMtime: "", reason: "", degraded: null, degradedReasons: [],
         residualCounts: null,
         readError: `没读到技能登记读数（${msg}）${msg === DEMO_PLACEHOLDER_NOTE ? "" : "：供给还没发布到页面同源"}` };
+    }
+  },
+  // 同步登记真读（2026-12-20 绽定全体一致）：scripts/sync_registry.py
+  // 生成 sync-registry-live.json，席位技能/何时用/提示词指纹真源，
+  // 读不到明标不回写死假数据。
+  getSyncRegistry: async () => {
+    try {
+      const d = await fetchJson("./sync-registry-live.json");
+      if (!d || d.schema !== "console-sync-registry/v1" || !Array.isArray(d.seats))
+        throw new Error("数据形状不对");
+      return { ...d, wired: true };
+    } catch (e) {
+      return { wired: false, seats: [], counts: null, generatedAt: "",
+        readError: "同步登记读不到：供给还没发布到页面同源" };
     }
   },
   // 告警汇总接读（加速学习14）：只读 alarm-summary-live.json

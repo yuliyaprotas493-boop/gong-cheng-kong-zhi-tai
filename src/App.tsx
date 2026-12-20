@@ -4630,7 +4630,7 @@ function SessionsLiveCard({ snap }: { snap: Snapshot }) {
     <section aria-label="会话实时态" className="grp px-5 py-4">
       <p className="text-[17px] font-bold leading-6 text-[var(--text)]">
         {live.counts.sessions} 个会话 · {live.counts.running} 在干 ·{" "}
-        {live.counts.waiting} 等你
+        {live.counts.waitingForYou ?? live.counts.waiting} 件事等你
       </p>
       {live.byAgent.length > 0 && (
         <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[13px] leading-5 tabular-nums text-[var(--dim)]">
@@ -8359,9 +8359,11 @@ function buildBots(snap: Snapshot, routes: Routes | undefined, now: number): Bot
   const byName = new Map<string, Bot>();
   for (const fn of routes?.functions ?? []) {
     for (const a of fn.agents) {
-      // 纯历史 agent（7 天以上没活动/没记录）不进名册：治「87 人 0 人在干」
-      // 把历史累计人数当现有人数。feed 里真报到的工位下面还会补进来。
-      if (!a.last || now - (parseTime(a.last) ?? 0) > 7 * 24 * 60 * 60 * 1000) continue;
+      // 人数两层口径（绽2026-12-20定）：正式人数只算三省六部制度席位；
+      // 集群临时Agent是小弟，历史登记归档不计人数。routes 历史小弟
+      // 只有心跳新鲜（30分钟内）且自称在跑才进当前名册，治累计到200人。
+      const ageMs = a.last ? now - (parseTime(a.last) ?? 0) : Infinity;
+      if (!(a.seat > 0) && !(a.running && ageMs <= 30 * 60 * 1000)) continue;
       byName.set(a.name, {
         name: a.name,
         seat: a.seat,
@@ -11823,6 +11825,11 @@ export function App() {
   const dataAge = dataMs !== null ? now - dataMs : null;
   const dataStale = !!snap && source === "workspace" && (dataMs === null || (dataAge ?? 0) > 180_000);
   const runningBots = bots.filter((b) => b.running).length;
+  // 正式人数=制度席位（contextLive逐席表，14席）；小弟=临时Agent单独计数，
+  // 心跳新鲜未finish才算在跑，历史登记不混入正式人数。
+  const formalSeats = snap?.contextLive?.seats?.length || null;
+  const runningXiaodi = bots.filter((b) => b.running && !(b.seat > 0)).length;
+  const peopleLabel = `正式${formalSeats ?? "席位未知"}${formalSeats ? "席" : ""} · 小弟${runningXiaodi}个在跑`;
   const realtimeMeta = realtime
     ? `${realtime.counts.sources} 源 · 最后查 ${
         realtime.lastCheckedAt ? listTimeLabel(realtime.lastCheckedAt) : "还没"
@@ -12347,7 +12354,7 @@ export function App() {
         ? `${decisionGates} 件事等你拍板，点选项就行`
         : "没有等你拍板的事，有事在下面打字"
       : view.kind === "agents"
-        ? `${bots.length} 个人 · ${runningBots} 人在干${staleBots ? ` · ${staleBots} 人可能卡住` : ""}${stoppedBots ? ` · ${stoppedBots} 人已停` : ""}`
+        ? `${peopleLabel}${staleBots ? ` · ${staleBots} 个可能卡住` : ""}（历史登记不计人数）`
         : view.kind === "tasks"
       ? snap && tasksUnwiredOf(snap) ? "任务未接通 · 空着不等于没活" : `${snap?.tasks.length ?? 0} 个任务 · 完成 ${doneTasks}/${snap?.tasks.length ?? 0}${decisionGates ? ` · ${decisionGates} 个等你拍板` : ""}`
       : view.kind === "task" && currentTask
@@ -12359,9 +12366,9 @@ export function App() {
               ? `${decisionGates} 件事等你拍板`
               : "没有等你拍板的事"
             : view.kind === "fleet"
-      ? `${bots.length} 个人 · ${runningBots} 个正在干活${staleBots ? ` · ${staleBots} 个可能卡住` : ""} · 点一个人只看他`
+      ? `${peopleLabel} · 点一个人只看他`
       : view.kind === "group"
-      ? `${bots.length} 个人 · ${groupMeta.total || snap?.messages.length || 0} 条记录${
+      ? `${peopleLabel} · ${groupMeta.total || snap?.messages.length || 0} 条记录${
           groupMeta.source === "stored" ? " · 存下来的情况" : ""
         }`
       : view.kind === "profile" && currentBot
@@ -12717,7 +12724,7 @@ export function App() {
     { id: "feishu", label: "飞书提问", icon: ICON.feishu2, meta: "未绑定" },
     { id: "archlog", label: "日志与索引", icon: ICON.list, meta: "总索引 528 条" },
     { id: "memory", label: "记忆时间线", icon: ICON.clock, meta: "新说法替代旧说法" },
-    { id: "skills", label: "技能库", icon: ICON.star, meta: "25 个 · 5 缺说明头" },
+    { id: "skills", label: "技能库", icon: ICON.star, meta: "席位技能 · 提示词同步真源" },
     { id: "eval", label: "评测榜", icon: ICON.chart, meta: "按记录算" },
     { id: "browser", label: "浏览器", icon: ICON.site, meta: "只看 · 任务事件" },
     { id: "acp", label: "ACP 接入", icon: ICON.platform, meta: "入口状态" },
@@ -12897,9 +12904,9 @@ export function App() {
           </div>
           <div className="mt-2 flex max-w-full flex-wrap items-center gap-2 px-1 text-xs text-[var(--dim)]">
             <span className="tabular-nums">
-              <span className="text-base font-semibold text-[var(--text)]">{bots.length}</span> 个人
+              <span className="text-base font-semibold text-[var(--text)]">{formalSeats}</span> 正式席
               {" · "}
-              <span className="text-base font-semibold text-[var(--text)]">{runningBots}</span> 人在干活
+              <span className="text-base font-semibold text-[var(--text)]">{runningXiaodi}</span> 小弟在跑
             </span>
             <button
               type="button"
@@ -13039,7 +13046,7 @@ export function App() {
                     所有人 · 任务 · 往来
                   </span>
                   <span className="block truncate text-xs tabular-nums text-[var(--faint)]">
-                    {bots.length} 个人 · {runningBots} 个正在干活{staleBots ? ` · ${staleBots} 个人可能卡住` : ""}
+                    {peopleLabel}{staleBots ? ` · ${staleBots} 个可能卡住` : ""}
                   </span>
                 </span>
               </button>
@@ -13668,6 +13675,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                 <FleetPanel
                   snap={snap}
                   bots={bots}
+                  formalSeats={formalSeats}
                   chief={chief}
                   fnOrder={fnOrder}
                   sameModel={sameModel}
@@ -13766,7 +13774,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                     },
                     {
                       label: "所有人全景",
-                      meta: `${bots.length} 个人 · ${runningBots} 个在干活`,
+                      meta: peopleLabel,
                       icon: ICON.panorama,
                       color: "#7c5cd6",
                       run: () => openView({ kind: "fleet" }),
@@ -13830,7 +13838,7 @@ className="flex items-center justify-center gap-2 truncate text-base font-bold l
                   chiefCn={chiefDisplay}
                   query={settingsQuery}
                   setQuery={setSettingsQuery}
-                  footer={`${heartbeatAge !== null ? `最后更新 ${ageText(heartbeatAge)} · ` : ""}${bots.length} 个人 · ${runningBots} 个正在干活${staleBots ? ` · ${staleBots} 个人可能卡住` : ""}`}
+                  footer={`${heartbeatAge !== null ? `最后更新 ${ageText(heartbeatAge)} · ` : ""}${peopleLabel}${staleBots ? ` · ${staleBots} 个可能卡住` : ""}`}
                   groups={[
                     [
                       {

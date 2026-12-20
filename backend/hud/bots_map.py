@@ -97,6 +97,28 @@ CHANNEL_LEDGER = [
         "note": "2026-12-17 真测可用（本会话即在 opencode-go 跑通）；额度接口未注册读不到百分比，属通道可用≠额度已接线",
     },
     {
+        "provider": "deepseek-flash", "label": "DeepSeek Flash中转",
+        "channelType": "api_key_shell", "connector": "custom.openai-next",
+        "status": "usable", "verifiedAt": "2026-12-20",
+        "action": {
+            "login": "—（中转密钥壳，无需客户端登录）",
+            "fillKey": "中转后台取 key → 安全入口注册 custom.openai-next",
+            "rotateKey": "报401/限流即停派报警，在中转后台重发 key 覆盖 custom.openai-next 后换绑复测",
+        },
+        "note": "2026-12-20 五席真测通过（deepseek-v4.1-flash）；中转无余量接口，余量未知明标，失败熔断+逐次记usage",
+    },
+    {
+        "provider": "gemini-relay", "label": "Gemini中转",
+        "channelType": "api_key_shell", "connector": "custom.openai-next",
+        "status": "usable", "verifiedAt": "2026-12-20",
+        "action": {
+            "login": "—（中转密钥壳，无需客户端登录；非Gemini CLI账号）",
+            "fillKey": "中转后台取 key → 安全入口注册 custom.openai-next",
+            "rotateKey": "报401/限流即停派报警，在中转后台重发 key 覆盖 custom.openai-next 后换绑复测",
+        },
+        "note": "2026-12-20 三席真测通过（gemini-4-hydrogen）；中转无余量接口，余量未知明标，失败熔断+逐次记usage",
+    },
+    {
         "provider": "qoder-cn", "label": "Qoder CN",
         "channelType": "account_subscription", "connector": "custom.qoder-cn",
         "status": "pending_registration", "verifiedAt": "2026-12-17",
@@ -255,8 +277,11 @@ def switch_hint(botquota, seat):
         candidate = row.get("boundProvider")
         return _hint(f"历史记录提及 {candidate or '未知'}，实际换绑尚未核实", None, candidate)
     if status == "auto_replaced" and botquota.get("bindingVerified") is True:
-        return _hint(f"席位已自动换绑到 {row.get('boundProvider')}",
-                     row.get("boundProvider"), row.get("boundProvider"))
+        # 夜刷新修复: 投影不自作主张换绑, 旧 auto_replaced 状态不作
+        # 已换绑证据; 现绑以 currentProvider/truthChannel 为准。
+        current = row.get("currentProvider") or row.get("truthChannel")
+        return _hint(f"旧投影 auto_replaced 不认作换绑；现绑 {current or '未知'}，"
+                     "换绑走正规程序", None, current)
     if status in ("low_no_fallback", "provider_missing", "read_failed", "pending_registration"):
         return _hint(f"席位状态 {status}，无已核实备用通道，需用户定夺", None)
     if status == "ok":

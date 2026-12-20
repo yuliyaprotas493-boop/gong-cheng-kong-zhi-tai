@@ -1,0 +1,16 @@
+{
+ "fingerprint": "5172ff387a01b4825e1ff9c03ffb2ed9a83b30f9c7af7afb4c463653c7528797",
+ "counts": {
+  "skills": 107,
+  "skillsOk": 100,
+  "seats": 14,
+  "seatsWithSkills": 14,
+  "promptDriftSeats": 14,
+  "promptBodyDriftSeats": 0,
+  "missingBoundSkills": 0,
+  "boundUniqueSkills": 14,
+  "boundSeatSkillPairs": 19,
+  "unboundSkills": 93
+ },
+ "note": "入仓基线只存指纹与计数，不含本地数据；技能/提示词/制度变更同步后显式 --update-baseline 并随提交入仓"
+}

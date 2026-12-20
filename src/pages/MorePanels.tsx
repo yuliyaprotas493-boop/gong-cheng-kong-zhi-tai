@@ -861,9 +861,11 @@ function FleetPanelInner({
   bots,
   chief,
   onBot,
+  formalSeats = null,
 }: {
   snap: Snapshot;
   bots: Bot[];
+  formalSeats?: number | null;
   chief: Bot | null;
   fnOrder: string[];
   sameModel: Map<string, { index: number; total: number }>;
@@ -925,7 +927,7 @@ function FleetPanelInner({
           : { word: "无记录", color: "var(--border)" };
   return (
     <div>
-      <section className="grp p-3 space-y-3" aria-label="团队人员状态"><div className="flex items-center gap-3"><div className="shrink-0 text-center"><b className="text-2xl">{bots.length}</b><p className="wx3-meta">总人数</p></div><div className="min-w-0 flex-1"><div aria-hidden="true" className="flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]">{filters.slice(1).map((f,i)=><span key={f.id} style={{flex:counts[f.id],background:["var(--green)","var(--amber)","var(--dim)","var(--faint)","var(--border)"][i],transition:"flex 240ms"}}/>)}</div><div className="mt-2 grid grid-cols-2 gap-1">{filters.slice(1).map(f=><button key={f.id} type="button" aria-label={`只看${f.label}的人，共 ${counts[f.id]} 个`} aria-pressed={filter===f.id} onClick={()=>{setFilter(f.id);setVisible(30)}} className="min-h-[44px] px-1 text-left text-sm">{f.label} <b>{counts[f.id]}</b></button>)}</div></div></div></section>
+      <section className="grp p-3 space-y-3" aria-label="团队人员状态"><div className="flex items-center gap-3"><div className="shrink-0 text-center"><b className="text-2xl">{formalSeats ?? "—"}</b><p className="wx3-meta">正式席位</p><p className="wx3-meta">小弟{counts.running}个在跑</p></div><div className="min-w-0 flex-1"><div aria-hidden="true" className="flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]">{filters.slice(1).map((f,i)=><span key={f.id} style={{flex:counts[f.id],background:["var(--green)","var(--amber)","var(--dim)","var(--faint)","var(--border)"][i],transition:"flex 240ms"}}/>)}</div><div className="mt-2 grid grid-cols-2 gap-1">{filters.slice(1).map(f=><button key={f.id} type="button" aria-label={`只看${f.label}的人，共 ${counts[f.id]} 个`} aria-pressed={filter===f.id} onClick={()=>{setFilter(f.id);setVisible(30)}} className="min-h-[44px] px-1 text-left text-sm">{f.label} <b>{counts[f.id]}</b></button>)}</div></div></div><p className="wx3-meta">口径：正式人数只算三省六部制度席位；集群临时Agent是小弟单独计数，心跳新鲜未收工才算在跑，历史登记归档不计人数。</p></section>
       {/* 搜索 + 筛选吸顶：不透明米黄底，滚动时盖住列表但不与卡片叠压混排 */}
       <div className="sticky top-0 z-10 -mx-1 bg-[var(--bg)] px-1 pb-2.5 pt-1">
         <input

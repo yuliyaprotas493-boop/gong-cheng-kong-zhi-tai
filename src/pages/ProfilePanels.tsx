@@ -170,6 +170,37 @@ function SkillRegistrySectionInner() {
     </section>
   );
 }
+
+const SEAT_CN: Record<string,string> = {muse:"Muse 总指挥",taizi:"太子","zhongshu-1":"中书一席","zhongshu-2":"中书二席",menxia:"门下",shangshu:"尚书","libu-li":"吏部","libu-li2":"礼部",hubu:"户部",xingbu:"刑部","bingbu-1":"兵部一席","bingbu-2":"兵部二席","gongbu-1":"工部一席","gongbu-2":"工部二席"};
+// 席位技能与提示词同步（2026-12-20 绽定全体一致）：真读
+// sync-registry-live.json，每席配备技能、何时用、提示词指纹；
+// 读不到明标，不用写死目录冒充。
+function SeatSyncSectionInner() {
+  const q = useQuery({ queryKey: ["sync-registry"],
+    queryFn: () => api.getSyncRegistry(), refetchInterval: 30000 });
+  const d: any = q.data;
+  return (
+    <section className="grp p-3 space-y-2" aria-label="席位技能与提示词同步">
+      <div className="compact-section-head"><span>席位技能 · 提示词同步</span>
+        <span className="compact-meta">{d?.wired ? `技能 ${d.counts.skills} · 席位 ${d.counts.seats}` : "同步真源"}</span></div>
+      {q.isPending ? <p className="text-sm text-[var(--dim)]">读取同步登记中…</p>
+       : !d?.wired ? <p className="text-sm text-[var(--dim)]">{d?.readError}</p>
+       : (<>
+        <p className="text-sm text-[var(--dim)]">提示词正文漂移 {d.counts.promptBodyDriftSeats} 席 · 绑定技能缺失 {d.counts.missingBoundSkills} · 数据时间 {registryTimeLabel(d.generatedAt)}</p>
+        <ul className="space-y-2">
+          {d.seats.map((s: any) => (
+            <li key={s.slug} className="text-sm leading-6 [overflow-wrap:anywhere]">
+              <span className="text-[var(--text)]">{SEAT_CN[s.slug] || s.slug}</span>
+              <span className="compact-meta"> 提示词 {s.promptBodyLocal || "缺"}{s.promptBodyException ? "（本机专属句例外）" : ""}</span>
+              {s.skills.length === 0
+                ? <div className="text-[var(--dim)]">无必须调用技能</div>
+                : s.skills.map((k: any) => (
+                  <div key={k.path} className="text-[var(--dim)]">必须调用 {k.name}：{k.when}</div>))}
+            </li>))}
+        </ul></>)}
+    </section>
+  );
+}
 function SkillsPanelInner({ onAsk }: { onAsk: (text: string) => void }) {
   const {ApprovedTabs,HomePageRow,HomeSubpage}=useDeps();
   const [query, setQuery] = useState("");
@@ -228,7 +259,8 @@ function SkillsPanelInner({ onAsk }: { onAsk: (text: string) => void }) {
     list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
   return (
     <div className="space-y-5">
-      <div className="compact-section-head"><span>技能目录</span><span className="compact-meta">{SKILLS.length} 个</span></div>
+      <div className="compact-section-head"><span>技能目录</span><span className="compact-meta">常用 {SKILLS.length} 个 · 全量见上方同步真源</span></div>
+      <SeatSyncSectionInner />
       <SkillRegistrySectionInner />
       <section className="grp p-3 space-y-2" aria-label="技能健康检查"><div className="flex h-3 rounded-full overflow-hidden">{["ok","nofm","dup"].map((h,i)=><span key={h} style={{flex:SKILLS.filter(s=>s.health===h).length,background:["var(--green)","var(--amber)","var(--red)"][i]}}/>)}</div><ApprovedTabs label="技能健康筛选" value={health} onChange={setHealth} items={[{id:"all",label:"全部"},...[["ok","正常"],["nofm","缺说明头"],["dup","重名条目"]].map(([id,label])=>({id,label:`${label} ${SKILLS.filter(s=>s.health===id).length}`}))]}/></section>
       <details className="compact-detail compact-help"><summary>使用说明与检查结果</summary><p>黄点：缺说明头（5 个）；红点：重名（1 组）。归档只是收起，随时恢复，永不删除。</p></details>

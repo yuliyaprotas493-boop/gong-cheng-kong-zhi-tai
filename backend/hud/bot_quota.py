@@ -267,6 +267,83 @@ def read_truth_reconcile(data_dir=DATA):
         return None
 
 
+def _apply_current_bindings(seats, alerts, quota, now, stale_reason, truth,
+                            force_status=None):
+    """现绑真相源覆盖显示判定 (夜刷新修复)。
+
+    registry bindings 是 org 候选序, 不是现绑: 旧判定按候选序取主通道、
+    额度不够就给 fallback_candidate/recommendedProvider, 控制台遂显示
+    成已自动换绑到候选通道 (如 GLM), 与 seat-bindings 真相源现绑
+    (DeepSeek/Gemini 中转等) 不符。truth 在场时以 truthChannel 为现绑
+    唯一口径: configured/current 显示现绑, candidates 只列现绑, 删除
+    recommendedProvider, status 只报现绑通道额度证据; 额度不够/未映射
+    只报警明标, 不自作主张换绑, 换绑走正规程序 (改档案+真测+审查)。
+    boundProvider 强制 None: 额度投影不是执行回执, 不升级。truth 缺席
+    或无有效席位时原样返回, org 候选判定保留给派发门对照。truth 记录
+    缺 orgSeatId/重复/truthChannel 为空不参与覆盖 (防错配与混口径)。
+    """
+    if not truth or not isinstance(truth.get("seats"), list):
+        return seats, alerts
+    sid_counts = {}
+    for s in truth["seats"]:
+        if isinstance(s, dict) and s.get("orgSeatId"):
+            sid_counts[s["orgSeatId"]] = sid_counts.get(s["orgSeatId"], 0) + 1
+    truth_by_seat = {}
+    for s in truth["seats"]:
+        if not isinstance(s, dict):
+            continue
+        sid, channel = s.get("orgSeatId"), s.get("truthChannel")
+        if not sid or not channel or sid_counts.get(sid, 0) > 1:
+            continue
+        truth_by_seat[sid] = s
+    if not truth_by_seat:
+        return seats, alerts
+    truth_names = {row.get("seat") for row in seats
+                   if row.get("seatId") in truth_by_seat and row.get("seat")}
+    # stale/降级时不删旧告警 (防静默清空), 只覆盖现绑显示字段
+    kept_alerts = list(alerts) if (force_status or stale_reason) else [
+        a for a in alerts if not (
+        isinstance(a, dict) and a.get("seat") in truth_names
+        and a.get("status") in ("fallback_candidate", "auto_replaced",
+                                "low_quota", "quota_unknown",
+                                "provider_missing", "read_failed",
+                                "pending_registration", "quota_unmapped",
+                                "metered_disabled", "source_missing_or_changed",
+                                "model_not_authorized", "check_unavailable",
+                                "unverified_binding"))]
+    for row in seats:
+        t = truth_by_seat.get(row.get("seatId"))
+        if not t:
+            continue
+        channel = t["truthChannel"]
+        row["configuredProvider"] = channel
+        row["currentProvider"] = channel
+        row["bindingSource"] = "seat-bindings-truth"
+        row["candidates"] = [channel]
+        row["boundProvider"] = None
+        row.pop("recommendedProvider", None)
+        row["truthChannel"] = channel
+        row["truthVerificationStatus"] = t.get("verificationStatus")
+        row["truthRouteState"] = t.get("routeState")
+        if force_status or stale_reason:
+            row["status"] = force_status or "stale"
+            row["weekRemainPct"] = None
+            continue
+        evidence = qe.route_evidence(quota, channel, None, now)
+        row["weekRemainPct"] = evidence.get("weekRemainPct")
+        row["status"] = evidence.get("status") or "quota_unknown"
+        if row["status"] == "quota_ok" \
+                and t.get("verificationStatus") != "已核实":
+            row["status"] = "unverified_binding"
+        if row["status"] != "quota_ok":
+            kept_alerts.append({
+                "seat": row.get("seat"), "from": channel, "to": None,
+                "reason": (f"现绑通道 {channel} 额度状态：{row['status']}；"
+                           "只报警明标，不自动换绑，换绑走正规程序"),
+                "status": row["status"]})
+    return seats, kept_alerts
+
+
 def _evaluate_python(quota, registry, index, *, now=None, error=None, truth=None):
     """Python 原判定, 仅供 BOT_QUOTA_RUST_CHECK=0 回滚与矩阵对照。"""
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -320,6 +397,8 @@ def _evaluate_python(quota, registry, index, *, now=None, error=None, truth=None
                             if nxt else "无已核实额度候选，需核对"),
                            "status": row["status"]})
         seats.append(row)
+    seats, alerts = _apply_current_bindings(seats, alerts, quota, now,
+                                            stale_reason, truth)
     channels = build_channels(quota, stale_reason)
     return {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
             "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),
@@ -620,6 +699,9 @@ def evaluate(quota, registry, index, *, now=None, error=None, truth=None,
             engine = "rust-unavailable"
         else:
             LAST_RUST_ERROR = None
+    seats, alerts = _apply_current_bindings(
+        seats, alerts, quota, now, stale_reason, truth,
+        force_status="unavailable" if engine else None)
     channels = build_channels(quota, stale_reason)
     result = {"channelTypeLabels": dict(bots_map.CHANNEL_TYPE_LABELS),
               "channelTypeNotes": dict(bots_map.CHANNEL_TYPE_NOTES),

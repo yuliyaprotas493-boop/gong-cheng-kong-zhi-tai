@@ -871,7 +871,7 @@ def collect(max_age_h=168):
             "waitingForYou": waiting, "sessions": sessions, "quota": quota,
             "hookEventsRecent": events[-20:],
             "degradedCounts": degraded_counts(),
-            "counts": {"sessions": len(sessions), "waiting": len(waiting),
+            "counts": {"sessions": len(sessions), "waiting": sum(1 for s in sessions if s["state"] == "waiting"), "waitingForYou": len(waiting),
                        "running": sum(1 for s in sessions if s["state"] == "running"),
                        "unverified": sum(1 for s in sessions if s["state"] == "unverified"),
                        "active": sum(1 for s in sessions if s["state"] == "active"),
