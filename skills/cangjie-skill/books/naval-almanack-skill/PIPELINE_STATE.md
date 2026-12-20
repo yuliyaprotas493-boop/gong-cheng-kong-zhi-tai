@@ -3,7 +3,7 @@
 > 断点续跑用。每完成一个阶段更新此文件。
 
 - **书**: 《纳瓦尔宝典：财富与幸福指南》 (Naval Ravikant / Eric Jorgenson, 2020)
-- **源文件**: `/Users/kangarooking/Downloads/《纳瓦尔宝典财富和幸福指南》.md` (240 KB / 2863 行)
+- **源文件**: `~/Downloads/《纳瓦尔宝典财富和幸福指南》.md` (240 KB / 2863 行)
 - **产物目录**: `books/naval-almanack-skill/`
 - **流水线**: RIA-TV++ (cangjie-skill)
 
@@ -15,7 +15,7 @@
 - [x] **阶段 2: RIA++ 构造 skill** → 19 个 skill 的 `SKILL.md` (已完成, 含六段 R/I/A1/A2/E/B)
 - [x] **阶段 3: Zettelkasten 链接** → `INDEX.md` + `GLOSSARY.md` (已完成, related_skills 已回填)
 - [x] **阶段 4: 压力测试 (darwin 兼容)** → 19 个 `test-prompts.json` + `test-results.md` (已完成, 全部 100% 通过; 降级自测方式已注明)
-- [x] **阶段 5: 交付** → `DIGEST.md` 已生成; 19 个 skill 已安装到 `/Users/kangarooking/Desktop/mygGit/codex-DeepSeek-v4/cangjie-skill-test/.claude/skills/` 并完成完整性校验 (19/19 frontmatter 有效, test-prompts.json 全部合法)
+- [x] **阶段 5: 交付** → `DIGEST.md` 已生成; 19 个 skill 已安装到 `~/Desktop/mygGit/codex-DeepSeek-v4/cangjie-skill-test/.claude/skills/` 并完成完整性校验 (19/19 frontmatter 有效, test-prompts.json 全部合法)
 
 ## 下一步
 
