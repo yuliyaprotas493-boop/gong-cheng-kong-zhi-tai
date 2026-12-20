@@ -67,6 +67,8 @@ QUOTA_PY = Path(os.environ.get("QUOTA_PY", BACKEND / "hud/quota.py"))
 QUOTA_SRC = Path(os.environ.get("QUOTA_SRC", BACKEND / "hud/quota.json"))
 # 指南落地25/29: quota 同步后登记唯一 history (backend/data), 失败走 learning_alarms 报警;
 # QUOTA_HISTORY_ALARM_STORE 仅隔离/测试, 生产不设防读侧读不到。
+QUOTA_HISTORY_PY = Path(os.environ.get(
+    "QUOTA_HISTORY_PY", BACKEND.parent / "scripts/quota_history.py"))
 LEARNING_ALARMS_PY = Path(os.environ.get(
     "LEARNING_ALARMS_PY", BACKEND.parent / "scripts/learning_alarms.py"))
 QUOTA_HISTORY_ALARM_STORE = os.environ.get("QUOTA_HISTORY_ALARM_STORE")
