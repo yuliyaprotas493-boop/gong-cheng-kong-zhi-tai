@@ -59,3 +59,26 @@ shots/
 *.bak*
 *.lock
 backend/orca/snapshot-seq.json
+
+# 凭据与本机数据库（邮箱意见P2 条目17/24：check-ignore 抽查发现缺口，
+# 已跟踪文件无一命中；公开仓一次全量提交不得带上令牌/私钥/本地库）
+.local-token
+.local-token.*
+*.pem
+*.key
+id_ed25519
+id_ed25519.*
+id_rsa
+id_rsa.*
+.netrc
+db.json
+credentials.json
+
+# quota 历史运行态（同步上传准备3 核缺口）：默认写 backend/data 已被
+# backend/data/* 覆盖，此处兜底 --data-dir 指到仓内其他位置；含真实
+# 账号额度快照行，严禁入仓。.DS_Store 为系统垃圾。
+quota-history.jsonl
+.DS_Store
+
+# tsc 增量缓存（邮箱意见P6：移出 node_modules 防重装丢缓存）
+*.tsbuildinfo

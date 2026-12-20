@@ -76,6 +76,81 @@
 //                              金额 status missing 判定, agent/model/
 //                              status 原文不入 stdin 只送布尔/类别/
 //                              数值编码, 畸形 exit2)
+//   console-core context-guard-check --stdin (生产单判定:
+//                              context_guard 水位判定核 window_for/
+//                              seat_unknown_reason/est_after/
+//                              claude_est_usd/collect 行水位/
+//                              decide 处置 plan, agent/model/
+//                              channel/title 原文不入 stdin 只送
+//                              布尔/类别/数值编码, 畸形 exit2)
+//   console-core seat-selection-check --stdin (生产单判定:
+//                              seat_selection assess/probe/recent/
+//                              recommend/apply 判定核, seat/binding/
+//                              receipt 原文不入 stdin 只送布尔/数值
+//                              编码, 畸形 exit2)
+//   console-core seat-usage-check --stdin (生产单判定:
+//                              seat_usage extract_usage usage 归一
+//                              判定核, resp/model/正文原文不入
+//                              stdin 只送布尔/数值编码, 畸形 exit2)
+//   console-core bot-continuity-check --stdin (生产单判定:
+//                              bot_continuity prefer_healthy
+//                              failed 谓词+稳定排序/protect 末路
+//                              保护判定核, seat/binding/health/
+//                              department 原文不入 stdin 只送
+//                              布尔/数值编码, 畸形 exit2)
+//   console-core receipt-recovery-check --stdin (生产单判定:
+//                              receipt_recovery 身份门短路链/
+//                              回执裁决判定核, task/receipt/
+//                              prompt/摘要原文不入 stdin 只送
+//                              布尔事实, 畸形 exit2)
+//   console-core goal-projection-check --stdin (生产单判定:
+//                              goal_projection delivery_recorded
+//                              交付记账判定核, task/goal/proof/
+//                              evidence/digest 原文不入 stdin
+//                              只送布尔事实, 畸形 exit2)
+//   console-core issue-inbox-summary-check --stdin (生产单判定:
+//                              github_issue_queue _valid_inbox_summary
+//                              摘要有效性判定核, value/title/url/kind/
+//                              source/id 原文不入 stdin 只送布尔/枚举
+//                              事实, 畸形 exit2)
+//   console-core public-model-candidate-check --stdin (生产单判定:
+//                              public_model_data named_model/candidate
+//                              候选判定核, source/response/data/model/
+//                              价格原文不入 stdin 只送布尔事实, 畸形 exit2)
+//   console-core engineering-record-check --stdin (生产单判定:
+//                              goal_engineering _record_matches
+//                              交付记录匹配判定核, policy/spec/task/
+//                              proof/evidence/digest 原文不入 stdin
+//                              只送布尔事实, 畸形 exit2)
+//   console-core rollover-note-check --stdin (生产单判定:
+//                              rollover validate_note 交接说明
+//                              非空闸判定核, 说明原文/路径不入
+//                              stdin 只送布尔/数值事实, 畸形 exit2)
+//   console-core permission-selection-check --stdin (生产单判定:
+//                              acp_console_client _permission_selection
+//                              权限选择安全闸判定核, approver 原文/
+//                              optionId 不入 stdin 只送布尔事实,
+//                              畸形 exit2)
+//   console-core safe-path-check --stdin (生产单判定:
+//                              engineering_artifact safe_path
+//                              相对路径安全闸判定核, 路径原文/
+//                              分段不入 stdin 只送布尔/数值事实,
+//                              畸形 exit2)
+//   console-core image-dimensions-check --stdin (生产单判定:
+//                              acp_images _dimensions 图片宽高
+//                              范围判定核, 图片字节/路径不入
+//                              stdin 只送布尔/钳制数值事实,
+//                              畸形 exit2)
+//   console-core context-text-check --stdin (生产单判定:
+//                              terminal_context validate_text
+//                              上下文文本校验判定核, 文本原文
+//                              不入 stdin 只送布尔/钳制数值事实,
+//                              畸形 exit2)
+//   console-core session-id-check --stdin (生产单判定:
+//                              acp_conversation_store
+//                              _safe_session_id 会话标识校验
+//                              判定核, 标识原文不入 stdin
+//                              只送布尔/钳制数值事实, 畸形 exit2)
 //   console-core batch-check --stdin (批量判定: 一次 spawn 处理多条
 //                              channel-task/route-attention/goal-contract/
 //                              issue-event 判定可混批, 逐条
@@ -103,6 +178,7 @@ mod goal_replan;
 mod goal_review;
 mod model_resources;
 mod cost_amount;
+mod context_guard;
 mod goal_schedule;
 mod guard_evidence;
 mod health;
@@ -116,6 +192,20 @@ mod org;
 mod resource_config;
 mod quota;
 mod route_attention;
+mod seat_selection;
+mod bot_continuity;
+mod receipt_recovery;
+mod goal_projection;
+mod issue_inbox_summary;
+mod public_model_candidate;
+mod engineering_record;
+mod rollover_note;
+mod permission_selection;
+mod safe_path;
+mod image_dimensions;
+mod context_text;
+mod session_id;
+mod seat_usage;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -3300,6 +3390,66 @@ fn main() -> ExitCode {
             Some("--stdin") if args.len() == 3 => cost_amount::cost_amount_check_stdin_cli(),
             _ => { eprintln!("用法: console-core cost-amount-check --stdin"); ExitCode::from(2) }
         },
+        Some("context-guard-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => context_guard::context_guard_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core context-guard-check --stdin"); ExitCode::from(2) }
+        },
+        Some("seat-selection-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => seat_selection::seat_selection_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core seat-selection-check --stdin"); ExitCode::from(2) }
+        },
+        Some("seat-usage-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => seat_usage::seat_usage_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core seat-usage-check --stdin"); ExitCode::from(2) }
+        },
+        Some("bot-continuity-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => bot_continuity::bot_continuity_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core bot-continuity-check --stdin"); ExitCode::from(2) }
+        },
+        Some("receipt-recovery-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => receipt_recovery::receipt_recovery_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core receipt-recovery-check --stdin"); ExitCode::from(2) }
+        },
+        Some("goal-projection-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => goal_projection::goal_projection_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core goal-projection-check --stdin"); ExitCode::from(2) }
+        },
+        Some("issue-inbox-summary-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => issue_inbox_summary::issue_inbox_summary_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core issue-inbox-summary-check --stdin"); ExitCode::from(2) }
+        },
+        Some("public-model-candidate-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => public_model_candidate::public_model_candidate_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core public-model-candidate-check --stdin"); ExitCode::from(2) }
+        },
+        Some("engineering-record-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => engineering_record::engineering_record_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core engineering-record-check --stdin"); ExitCode::from(2) }
+        },
+        Some("rollover-note-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => rollover_note::rollover_note_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core rollover-note-check --stdin"); ExitCode::from(2) }
+        },
+        Some("permission-selection-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => permission_selection::permission_selection_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core permission-selection-check --stdin"); ExitCode::from(2) }
+        },
+        Some("safe-path-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => safe_path::safe_path_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core safe-path-check --stdin"); ExitCode::from(2) }
+        },
+        Some("image-dimensions-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => image_dimensions::image_dimensions_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core image-dimensions-check --stdin"); ExitCode::from(2) }
+        },
+        Some("context-text-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => context_text::context_text_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core context-text-check --stdin"); ExitCode::from(2) }
+        },
+        Some("session-id-check") => match args.get(2).map(|x| x.as_str()) {
+            Some("--stdin") if args.len() == 3 => session_id::session_id_check_stdin_cli(),
+            _ => { eprintln!("用法: console-core session-id-check --stdin"); ExitCode::from(2) }
+        },
         Some("batch-check") => match args.get(2).map(|x| x.as_str()) {
             Some("--stdin") if args.len() == 3 => batch::batch_check_stdin_cli(),
             _ => { eprintln!("用法: console-core batch-check --stdin"); ExitCode::from(2) }
@@ -3670,11 +3820,17 @@ fn main() -> ExitCode {
             };
             let mut out: Option<PathBuf> = None;
             let mut budget: u64 = 120;
+            let mut units_file: Option<PathBuf> = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--budget" => {
                         budget = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(120);
+                        i += 2;
+                    }
+                    "--units-file" => {
+                        // 分片扫描(高标准验收8): 每行一个单元相对路径
+                        units_file = args.get(i + 1).map(PathBuf::from);
                         i += 2;
                     }
                     v if !v.starts_with("--") && out.is_none() => {
@@ -3684,7 +3840,15 @@ fn main() -> ExitCode {
                     _ => i += 1,
                 }
             }
-            let (doc_text, ok) = dashboard::workspace_scan_json(&root, out.as_deref(), budget);
+            let (doc_text, ok) = match &units_file {
+                Some(uf) => {
+                    let units: Vec<String> = std::fs::read_to_string(uf)
+                        .map(|t| t.lines().map(|l| l.to_string()).collect())
+                        .unwrap_or_default();
+                    dashboard::workspace_scan_units_json(&root, &units, out.as_deref(), budget)
+                }
+                None => dashboard::workspace_scan_json(&root, out.as_deref(), budget),
+            };
             println!("{doc_text}");
             ExitCode::from(if ok { 0 } else { 1 })
         }
@@ -3797,7 +3961,7 @@ fn main() -> ExitCode {
             ExitCode::from(if ok { 0 } else { 1 })
         }
         _ => {
-            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest|health|scan|claim-check|transition-check|prepare-check|refill-check|artifact-check|snapshot-check|quota-evidence-check|bot-quota-check|goal-contract-check|issue-event-check|channel-task-check|route-attention-check|org-check|resource-config-check|goal-replan-check|goal-schedule-check|goal-review-check|model-resources-check|cost-amount-check|batch-check|gate-scan|health-json|claim-decide> ...");
+            eprintln!("用法: console-core <all|snapshot|translate|quota-sync|ledger|file-index|workspace-scan|selftest|health|scan|claim-check|transition-check|prepare-check|refill-check|artifact-check|snapshot-check|quota-evidence-check|bot-quota-check|goal-contract-check|issue-event-check|channel-task-check|route-attention-check|org-check|resource-config-check|goal-replan-check|goal-schedule-check|goal-review-check|model-resources-check|cost-amount-check|context-guard-check|batch-check|gate-scan|health-json|claim-decide> ...");
             ExitCode::from(2)
         }
     }

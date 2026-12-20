@@ -124,6 +124,34 @@ class TestSansheng(unittest.TestCase):
                  {"stage": "executing", "title": "future", "lastActivityAt": (now + timedelta(hours=1)).isoformat()}]
         self.assertEqual([n["kind"] for n in sansheng.butler_patrol(tasks, now=now)], ["unknown", "unknown"])
 
+    def test_snapshot_caps_lists_for_ingest(self):
+        # 空间 ingest schema tasks/rejections/patrol 上限 500：超限
+        # 整类拒收曾致 console_live.sansheng 停更约 10 小时。投影
+        # 未完成优先、stages 计数全量、截断明标 note/tasksTotal。
+        with tempfile.TemporaryDirectory() as d:
+            tasks = [{"id": f"done-{i}", "title": f"已完成{i}",
+                      "stage": "done",
+                      "lastActivityAt": f"2026-12-19T{i % 24:02d}:00:00+00:00",
+                      "rejections": [{"reason": "驳", "at": "2026-12-19T00:00:00+00:00"}]}
+                     for i in range(600)]
+            tasks += [{"id": f"run-{i}", "title": f"执行中{i}",
+                       "stage": "executing", "lastActivityAt": ""}
+                      for i in range(3)]
+            (Path(d) / "sansheng-ledger.json").write_text(
+                json.dumps({"tasks": tasks}))
+            out = sansheng.snapshot(d)
+        self.assertEqual(len(out["tasks"]), 500)
+        self.assertEqual(out["tasksTotal"], 603)
+        self.assertTrue(out["tasksTruncated"])
+        self.assertEqual({t["id"] for t in out["tasks"]
+                          if t["stage"] == "executing"},
+                         {"run-0", "run-1", "run-2"})
+        counts = {s["key"]: s["count"] for s in out["stages"]}
+        self.assertEqual(counts["done"], 600)
+        self.assertEqual(counts["executing"], 3)
+        self.assertEqual(len(out["rejections"]), 500)
+        self.assertIn("500/603", out["note"])
+
     def test_resource_projection_no_model_or_source_ids(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

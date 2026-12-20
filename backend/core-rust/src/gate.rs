@@ -55,6 +55,7 @@ pub struct GateHit {
 pub struct Conf {
     pub private_names: Vec<String>,
     pub placeholder_path_users: Vec<String>,
+    pub placeholder_bracket_words: Vec<String>,
     pub snapshot_placeholder_dates: Vec<String>,
     pub self_exempt: Vec<String>,
 }
@@ -65,6 +66,13 @@ fn default_conf() -> Conf {
         // someone/x 为通用假用户段 (夹具与文档示例惯用), 与 demo 同级占位;
         // 真用户名不等于这两词, 照拦 (同步上传准备2 gate51 处置)。
         placeholder_path_users: ["demo", "user", "example", "examples", "sample", "samples", "test", "someone", "x"]
+            .iter().map(|s| s.to_string()).collect(),
+        // 尖/方括号内通用占位词 (返工: 括号内非占位词=真名伪装照拦);
+        // 只认括号内, 裸段同名 (如 name) 不因此放行。三处同表:
+        // gate.rs 默认 / gate-push-scan.py DEFAULT_CONF / conf.json。
+        placeholder_bracket_words: ["user", "username", "user-name", "user_name",
+            "name", "your", "your-name", "your_name", "your-username",
+            "your_username", "placeholder", "id", "slug"]
             .iter().map(|s| s.to_string()).collect(),
         snapshot_placeholder_dates: vec!["2026-01-01".into(), "1970-01-01".into()],
         self_exempt: [
@@ -188,6 +196,7 @@ pub fn load_conf(layers: &[(PathBuf, bool)]) -> Result<(Conf, Vec<String>, BTree
             }
         };
         merge(&mut conf.placeholder_path_users, "placeholder_path_users");
+        merge(&mut conf.placeholder_bracket_words, "placeholder_bracket_words");
         merge(&mut conf.snapshot_placeholder_dates, "snapshot_placeholder_dates");
         merge(&mut conf.self_exempt, "self_exempt");
         loaded.push(path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
@@ -284,27 +293,119 @@ fn local_path_matches(line: &str) -> Vec<(String, String, usize, usize)> {
     out
 }
 
-/// 本机路径逐匹配分类 (同步上传准备2 gate51 处置, 精确上下文):
-/// Error=真用户段照拦; Warn=无真段的模式提及降告警明标 (脱敏正则
-/// 字面量 /home/[^..]、尖括号占位 /home/<user>、裸根提及 "/home/"、
-/// 夹具假段 secret); Skip=占位段或 URL 路径段 (https://host/home/page
-/// 是网址路径不是本机路径)。同行任一 Error 即整行拦截, Warn 不掩盖
-/// 真段——把真路径包进正则/URL/夹具仍拦 (负例守)。
+/// 本机路径逐匹配分类 (同步上传准备2 gate51 处置 + 刑部 conditional
+/// 返工闭伪装4形, 精确上下文):
+/// Error=真用户段照拦, 含伪装形: 空段后斜杠/空格接真段 (双斜杠真
+/// 路径等价)、尖/方括号内非占位词 (真名套括号)、闭括号后真路径
+/// (URL 片段界含闭括号, 不被网址吞); Warn=无真段的模式提及降告警
+/// 明标 (脱敏正则字面量、尖括号占位词、裸根提及、夹具假段 secret、
+/// URL 路径非占位段不静默); Skip=占位段。同行任一 Error 即整行
+/// 拦截, Warn 不掩盖真段。
 #[derive(PartialEq)]
 enum PathClass { Skip, Warn(&'static str), Error(bool) }
 
+fn word_prefix(s: &str) -> &str {
+    let e = s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        .unwrap_or(s.len());
+    &s[..e]
+}
+
+fn is_placeholder_word(w: &str, placeholders: &BTreeSet<String>,
+                       bracket: &BTreeSet<String>) -> bool {
+    let low = w.to_ascii_lowercase();
+    placeholders.contains(&low) || bracket.contains(&low)
+}
+
+/// 括号内容判定: true=真名伪装照拦, false=占位/模式降
+/// 告警。尖括号内按词元全占位才降告警 (混真名照拦); 方括号纯词
+/// 非占位照拦, 字符类/转义/范围/省略号形是正则模式降告警。
+fn bracket_is_real_name(content: &str, angle: bool,
+                        placeholders: &BTreeSet<String>,
+                        bracket: &BTreeSet<String>) -> bool {
+    let c = content.trim();
+    if c.is_empty() { return false; }
+    if angle {
+        let toks: Vec<&str> = c.split(|ch: char| !(ch.is_ascii_alphanumeric()
+            || matches!(ch, '.' | '_' | '-'))).filter(|t| !t.is_empty()).collect();
+        return !toks.is_empty()
+            && !toks.iter().all(|t| is_placeholder_word(t, placeholders, bracket));
+    }
+    // 方括号: 正则字符类形 (否定/转义/类内斜杠空白/元字符/省略号/
+    // 单字范围如 a-z、a-zA-Z) 降告警; 纯词非占位照拦
+    if c.starts_with('.') || c.chars().any(|ch| matches!(ch,
+        '^' | '\\' | '/' | '$' | '*' | '+' | '?' | '|' | '(' | ')' | '{' | '}')
+        || ch.is_whitespace()) { return false; }
+    let b = c.as_bytes();
+    let is_range_class = b.len() % 3 == 0 && (0..b.len()).step_by(3)
+        .all(|i| b[i].is_ascii_alphanumeric() && b[i + 1] == b'-'
+             && b[i + 2].is_ascii_alphanumeric());
+    if is_range_class { return false; }
+    if c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        && c.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+        return !is_placeholder_word(c, placeholders, bracket);
+    }
+    false
+}
+
 fn classify_local_path(line: &str, seg: &str, start: usize, end: usize,
-                       placeholders: &BTreeSet<String>, fixture: bool) -> PathClass {
+                       placeholders: &BTreeSet<String>,
+                       bracket: &BTreeSet<String>, fixture: bool) -> PathClass {
     if !seg.is_empty() && placeholders.contains(seg) { return PathClass::Skip; }
-    // URL 上下文: 匹配前同一无空白/引号片段含 :// 即网址路径段
+    // URL 上下文: 匹配前同一片段含 :// 即网址路径段; 片段界含闭括号
+    // (返工: 闭括号后的真路径不再被前面的网址吞掉)
     let before = &line[..start];
-    let span_start = before.rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | '[' | '<'))
+    let span_start = before.rfind(|c: char| c.is_whitespace()
+        || matches!(c, '"' | '\'' | '`' | '(' | '[' | '<' | ')' | ']' | '}' | '>'))
         .map(|i| i + before[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
-    if before[span_start..].contains("://") { return PathClass::Skip; }
+    if before[span_start..].contains("://") {
+        // URL 内非占位段降告警明标不静默 (返工); 占位段已在上方 Skip
+        return PathClass::Warn("URL 路径含非占位段降告警明标（网址路径非本机路径）");
+    }
     if seg.is_empty() {
         let rest = &line[end..];
-        if rest.starts_with('[') { return PathClass::Warn("脱敏正则字面量（无真用户段）降告警明标"); }
-        if rest.starts_with('<') { return PathClass::Warn("尖括号占位段提及（无真用户段）降告警明标"); }
+        // 空段后斜杠接真段: 双斜杠等价真路径照拦; 接占位段降告警
+        let after_slashes = rest.trim_start_matches(['/', '\\']);
+        if after_slashes.len() < rest.len() {
+            let w = word_prefix(after_slashes);
+            if !w.is_empty() && !is_placeholder_word(w, placeholders, bracket) {
+                return PathClass::Error(true);
+            }
+            return PathClass::Warn("裸本机路径根提及（无真用户段）降告警明标");
+        }
+        // 空段后空格接真段再接斜杠照拦 (空格伪装)
+        if rest.starts_with([' ', '\t']) {
+            let t = rest.trim_start_matches([' ', '\t']);
+            let w = word_prefix(t);
+            if !w.is_empty() && t[w.len()..].starts_with(['/', '\\'])
+                && !is_placeholder_word(w, placeholders, bracket) {
+                return PathClass::Error(true);
+            }
+            return PathClass::Warn("裸本机路径根提及（无真用户段）降告警明标");
+        }
+        if let Some(inner) = rest.strip_prefix('<') {
+            let content = inner.split(['>', '/', '\\', ' ', '\t', '"', '\''])
+                .next().unwrap_or("");
+            // 尖括号内可含空格词组: 有闭括号时取整段内容判定
+            let content = match inner.find('>') {
+                Some(i) => &inner[..i],
+                None => content,
+            };
+            if bracket_is_real_name(content, true, placeholders, bracket) {
+                return PathClass::Error(true);
+            }
+            return PathClass::Warn("尖括号占位段提及（无真用户段）降告警明标");
+        }
+        if let Some(inner) = rest.strip_prefix('[') {
+            let content = match inner.find(']') {
+                Some(i) => &inner[..i],
+                None => inner.split(['/', '\\', ' ', '\t', '"', '\''])
+                    .next().unwrap_or(""),
+            };
+            if bracket_is_real_name(content, false, placeholders, bracket) {
+                return PathClass::Error(true);
+            }
+            return PathClass::Warn("脱敏正则字面量（无真用户段）降告警明标");
+        }
         return PathClass::Warn("裸本机路径根提及（无真用户段）降告警明标");
     }
     if fixture && seg == "secret" {
@@ -314,11 +415,12 @@ fn classify_local_path(line: &str, seg: &str, start: usize, end: usize,
 }
 
 /// 整行本机路径判定: 返回 (拦截规则, 告警规则), 至多各一。
-fn local_path_verdict(line: &str, placeholders: &BTreeSet<String>, fixture: bool)
+fn local_path_verdict(line: &str, placeholders: &BTreeSet<String>,
+                      bracket: &BTreeSet<String>, fixture: bool)
     -> (Option<String>, Option<&'static str>) {
     let mut warn = None;
     for (_token, seg, start, end) in local_path_matches(line) {
-        match classify_local_path(line, &seg, start, end, placeholders, fixture) {
+        match classify_local_path(line, &seg, start, end, placeholders, bracket, fixture) {
             PathClass::Skip => {}
             PathClass::Warn(r) => { if warn.is_none() { warn = Some(r); } }
             PathClass::Error(has_seg) => {
@@ -691,6 +793,8 @@ pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, V
     let mut warns = Vec::new();
     let placeholders: BTreeSet<String> = conf.placeholder_path_users.iter()
         .map(|u| u.to_ascii_lowercase()).collect();
+    let bracket: BTreeSet<String> = conf.placeholder_bracket_words.iter()
+        .map(|u| u.to_ascii_lowercase()).collect();
     let dates: BTreeSet<&str> = conf.snapshot_placeholder_dates.iter().map(|s| s.as_str()).collect();
     let is_gen = is_gen_path(rel);
     let fixture = is_fixture_path(rel);
@@ -707,7 +811,7 @@ pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, V
     let mut has_demo_false = false;
     for (n, line) in text.lines().enumerate() {
         let n = n + 1;
-        let (path_err, path_warn) = local_path_verdict(line, &placeholders, fixture);
+        let (path_err, path_warn) = local_path_verdict(line, &placeholders, &bracket, fixture);
         if let Some(rule) = path_err {
             hit(&mut errors, n, "本机路径", rule, clip(line));
         } else if let Some(rule) = path_warn {
@@ -818,6 +922,8 @@ pub fn run_gate_files(root: &Path, layers: &[(PathBuf, bool)],
     let mut fixture_files = 0usize;
     let placeholders: BTreeSet<String> = conf.placeholder_path_users.iter()
         .map(|u| u.to_ascii_lowercase()).collect();
+    let bracket: BTreeSet<String> = conf.placeholder_bracket_words.iter()
+        .map(|u| u.to_ascii_lowercase()).collect();
     for rel in &files {
         let p = root.join(rel);
         // 路径级硬拦 (清单即入仓): 运行态路径 / 备份文件, 自豁免不
@@ -854,12 +960,18 @@ pub fn run_gate_files(root: &Path, layers: &[(PathBuf, bool)],
                     }
                 }
                 for (token, seg, st, en) in local_path_matches(line) {
-                    if SELF_EXEMPT_LITERAL_WHITELIST.contains(&token.as_str()) { continue; }
-                    match classify_local_path(line, &seg, st, en, &placeholders, false) {
+                    // 白名单只放行整段示例段/裸根告警; 空段伪装形
+                    // (括号真名/双斜杠/空格) token 虽是裸根也照拦 (返工)
+                    let whitelisted = SELF_EXEMPT_LITERAL_WHITELIST
+                        .contains(&token.as_str());
+                    match classify_local_path(line, &seg, st, en, &placeholders, &bracket, false) {
                         PathClass::Skip => {}
-                        PathClass::Warn(r) => warns.push(GateHit {
-                            file: rel.clone(), line: n, category: "本机路径",
-                            rule: r.into(), snippet: clip(line) }),
+                        PathClass::Warn(r) => if !whitelisted {
+                            warns.push(GateHit {
+                                file: rel.clone(), line: n, category: "本机路径",
+                                rule: r.into(), snippet: clip(line) })
+                        },
+                        PathClass::Error(_) if whitelisted && !seg.is_empty() => {}
                         PathClass::Error(_) => {
                             errors.push(GateHit { file: rel.clone(), line: n, category: "本机路径",
                                 rule: "自豁免文件真实用户目录段（豁免不豁免泄露）".into(),
@@ -1163,9 +1275,11 @@ mod tests {
         // 夹具写死日期
         warn_only("backend/orca/test_a.py",
             "json.dump({\"generatedAt\": \"2026-12-19T00:00:00Z\"}, f)\n");
-        // 占位段 someone/x 与 URL 路径段静默放行 (无告警)
-        for line in ["p = \"/home/someone/repo\"\n", "note:/home/x 冒号形\n",
-                     "见 https://example.com/home/page\n"] {
+        // URL 路径非占位段降告警明标不静默 (刑部返工)
+        warn_only("src/a.py", "见 https://example.com/home/page\n");
+        warn_only("src/a.py", &format!("见 https://example.com/ho{}/alice/page\n", "me"));
+        // 占位段 someone/x 静默放行 (无告警)
+        for line in ["p = \"/home/someone/repo\"\n", "note:/home/x 冒号形\n"] {
             let (e, w) = scan_file_content("src/a.py", line, &conf());
             assert!(e.is_empty() && w.is_empty(), "{line}: {e:?} {w:?}");
         }
@@ -1180,6 +1294,32 @@ mod tests {
             let (e, _) = scan_file_content(rel, &line, &conf());
             assert!(e.iter().any(|h| h.category == "本机路径"), "{rel} {line} 真段须拦");
         }
+        // 返工负例: 伪装4形+空格形照拦 (拼接构造, 本文件不落真形字面量)
+        let h = "ha".to_string() + "tch";
+        for line in [
+            format!("(https://a.example)/ho{}/{h}/secret\n", "me"),
+            format!("[https://a.example]/ho{}/{h}/secret\n", "me"),
+            format!("p = \"/ho{}/<{h}>/secret\"\n", "me"),
+            format!("p = \"/ho{}/[{h}]/secret\"\n", "me"),
+            format!("p = \"/ho{}//{h}/secret\"\n", "me"),
+            format!("p = \"/ho{}/ {h}/secret\"\n", "me"),
+            format!("p = \"/ho{}/<alice>/secret\"\n", "me"),
+            format!("p = \"/ho{}/[alice]/secret\"\n", "me"),
+        ] {
+            let (e, _) = scan_file_content("src/a.py", &line, &conf());
+            assert!(e.iter().any(|x| x.category == "本机路径"),
+                "伪装形须拦: {line} {e:?}");
+            // 夹具内同样照拦
+            let (e, _) = scan_file_content("scripts/test_a.py", &line, &conf());
+            assert!(e.iter().any(|x| x.category == "本机路径"),
+                "夹具内伪装形须拦: {line}");
+        }
+        // 返工正例: 括号占位词/字符类/占位双斜杠仍降告警不拦截
+        warn_only("src/a.py", "# 剥 /home/<username> 与 /home/<your name>\n");
+        warn_only("src/a.py", "p = \"/home/[user]/repo\"\n");
+        warn_only("src/a.py", "RE = r\"/home/[a-z]+/\"\n");
+        warn_only("src/a.py", "p = \"/home//someone/repo\"\n");
+        warn_only("src/a.py", "p = \"/home/ someone/repo\"\n");
         // 负例: 真 GitHub 令牌 (含与正则字面量同行) 照拦
         let tok = format!("{}{}", concat!("github_", "pat_"), "Z9x8Y7w6V5u4T3s2R1q0P9o8");
         for line in [format!("T = \"{tok}\"\n"),

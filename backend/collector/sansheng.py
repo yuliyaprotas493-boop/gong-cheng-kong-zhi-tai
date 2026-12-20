@@ -76,6 +76,12 @@ def roster_rows(registry):
             [row(label, "dept") for label in DEPARTMENTS])
 
 STUCK_MIN = 30  # 执行中超过 30 分钟无落盘活动，管家催活/建议换人
+STALE_AFTER_SEC = 600  # sansheng-live 快照过期阈值（邮箱意见P4 对齐）：
+# 生产周期 live_producers_loop INTERVAL=120s（sleep120+cycle，dashboard
+# 步偶发耗时拉长单轮），前端 30s 重拉；600=5 个生产周期，容单轮慢步与
+# 发布/重拉延迟，又不把十几分钟旧数当现况（旧 1800=15 周期借催活
+# 30 分钟口径，与采集周期不匹配）。读取方按 generatedAt 年龄超此值标
+# stale，不拿旧快照冒充现况。
 
 
 def transition(task, to, reason=""):
@@ -191,6 +197,61 @@ def read_ledger(path):
     return tasks, "loaded"
 
 
+INGEST_LIST_CAP = 500  # 空间 sanshengDataSchema 对 tasks/rejections/
+# patrol 的数组上限（zod .max(500)）：2026-12-20 实测 tasks 涨到 1080
+# 后 ingest 每轮整类拒收、console_live.sansheng 停更约 10 小时而宿主
+# 文件新鲜。生产者投影必须先封顶，stages 计数仍按全量，截断明标
+# note/tasksTotal，不静默丢数冒充全量。
+
+
+def _cap_text(value, cap):
+    text = value if isinstance(value, str) else ""
+    return text if len(text) <= cap else text[:cap - 1] + "…"
+
+
+def project_lists(tasks):
+    """按 ingest 上限投影 tasks/rejections/patrol（只投影不改账本）。
+
+    tasks 未完成全量优先、已完成按最后活动倒序补足；单任务 title/
+    rejections 与 rejections/patrol 文本按 schema 长度上限截断，
+    防单个字段超限整类拒收。返回 (tasks, rejections, patrol, note)。
+    """
+    ordered = sorted(tasks, key=lambda t: str(t.get("lastActivityAt") or ""),
+                     reverse=True)
+    ordered.sort(key=lambda t: t.get("stage") == "done")
+    projected = []
+    for t in ordered[:INGEST_LIST_CAP]:
+        row = dict(t)
+        row["title"] = _cap_text(t.get("title", ""), 1000)
+        row["rejections"] = [
+            {**r, "reason": _cap_text(r.get("reason", ""), 2000)}
+            for r in t.get("rejections", [])[-50:]]
+        projected.append(row)
+    rejections = sorted(
+        ({"task": _cap_text(t.get("title", ""), 1000), **r,
+          "reason": _cap_text(r.get("reason", ""), 2000)}
+         for t in tasks for r in t.get("rejections", [])),
+        key=lambda r: str(r.get("at") or ""), reverse=True)
+    patrol = [{"task": _cap_text(n.get("task", ""), 1000),
+               "kind": n.get("kind", ""),
+               "text": _cap_text(n.get("text", ""), 2000)}
+              for n in butler_patrol(tasks)]
+    parts = []
+    if len(projected) < len(tasks):
+        parts.append(f"tasks 投影 {len(projected)}/{len(tasks)}"
+                     "（未完成优先+已完成按最后活动倒序，"
+                     "stages 计数为全量）")
+    if len(rejections) > INGEST_LIST_CAP:
+        parts.append(f"rejections 投影 {INGEST_LIST_CAP}/{len(rejections)}"
+                     "（按时间倒序）")
+    if len(patrol) > INGEST_LIST_CAP:
+        parts.append(f"patrol 投影 {INGEST_LIST_CAP}/{len(patrol)}")
+    note = ("；".join(parts) + "；空间 ingest 上限 500，超限整类拒收"
+            if parts else "")
+    return (projected, rejections[:INGEST_LIST_CAP],
+            patrol[:INGEST_LIST_CAP], note)
+
+
 def snapshot(data_dir=None):
     root = Path(data_dir) if data_dir is not None else DATA
     registry = organization.load_or_initialize(root)
@@ -198,23 +259,25 @@ def snapshot(data_dir=None):
     roles, departments = roster_rows(registry)
     tasks, ledger_status = read_ledger(root / "sansheng-ledger.json")
     counts = {s: sum(1 for t in tasks if t.get("stage") == s) if ledger_status == "loaded" else None for s in STAGES}
+    projected, rejections, patrol, note = project_lists(tasks)
     return {
         "schema": "console-sansheng/v1",
         "generatedAt": _now(),
         "ledgerStatus": ledger_status,
+        "note": note,
         "goalRuntime": read_projection(),
         "resources": resources,
         "roles": roles,
         "departments": departments,
         "organization": organization.public_roster(registry),
         "stages": [{"key": s, "label": STAGE_LABEL[s], "count": counts[s]} for s in STAGES],
-        "tasks": tasks,
-        "rejections": [
-            {"task": t.get("title", ""), **r}
-            for t in tasks for r in t.get("rejections", [])
-        ],
-        "patrol": butler_patrol(tasks),
+        "tasks": projected,
+        "tasksTotal": len(tasks),
+        "tasksTruncated": len(projected) < len(tasks),
+        "rejections": rejections,
+        "patrol": patrol,
         "stuckMin": STUCK_MIN,
+        "staleAfterSec": STALE_AFTER_SEC,
     }
 
 

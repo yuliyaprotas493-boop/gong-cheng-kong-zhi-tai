@@ -121,6 +121,279 @@
   比对只拒不放行; 矩阵 `scripts/matrix-cost-amount.py`
   全量 pool=1854/--quick 266 零不一致
   (CI 跑 --quick)。
+- `context-guard-check --stdin`: context_guard 水位判定核
+  单判定 (window_for 窗口表 + seat_unknown_reason 通道
+  分类 + est_after/claude_est_usd 估算 + collect 行水位
+  usedPct/overLine/idleHours + decide 处置 plan,
+  加速Rust19 工部施工待刑部独立审); Python
+  `backend/orca/context_guard.py` 薄壳只提取事实并保
+  oracle 访问/短路顺序 (agent/model/channel/title 原文
+  不入 stdin 只送布尔/类别码/数值编码, 浮点 verdict 按
+  bits 回传, env 仅 PATH), collect/decide 批量一次
+  spawn, read_* 解析/build_seat_water/去重排序/压缩
+  执行/落盘组装留 Python 明标未迁; 畸形 exit 2, 回滚
+  `CONTEXT_GUARD_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed (window=null/席位
+  judge-unavailable/est_after=null/claude_est=inf/
+  collect overLine=False/decide 无 job 无 approval,
+  记 LAST_RUST_ERROR), 假 verdict 护栏全事实 expected
+  严格比对只拒不放行; 矩阵
+  `scripts/matrix-context-guard.py` 全量 pool=165/
+  --quick 54 零不一致 (CI 跑 --quick)。
+- `seat-selection-check --stdin`: seat_selection 选源判定核
+  单判定 (assess 五段门 + probe 门/author + recent_response
+  900 秒新鲜谓词 + recommend qualifies/排序 + apply 门,
+  加速Rust20 刑部独立审 pass，限本地判定等价/护栏口径); Python
+  `backend/orca/seat_selection.py` 薄壳只提取事实并保
+  oracle 访问/短路顺序 (seat/binding/receipt 原文不入
+  stdin 只送布尔/数值编码, env 仅 PATH), 配置/回执 IO/
+  锁/run_bound/evidenceRevision 组装留 Python 明标未迁;
+  畸形 exit 2, 回滚 `SEAT_SELECTION_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed (assess/probe/
+  recommend/apply 抛 rust-unavailable、recent 返回 None,
+  记 LAST_RUST_ERROR), 假 verdict 护栏全事实 expected
+  严格比对只拒不放行; 矩阵 `scripts/matrix-seat-selection.py`
+  全量 pool=683/--quick 256 零不一致 (CI 跑 --quick)。
+- `seat-usage-check --stdin`: seat_usage usage 归一判定核
+  单判定 (_int 谓词含 bool 子类 + prompt->input 回退 +
+  cache_read->details.cached 回退 + cache_creation or 0
+  折叠 + completion->output 回退 + anthropic 样式按键
+  存在性判定与 contextTokens 两口径, 加速Rust21 刑部独立审
+  pass，限本地判定等价/护栏口径); Python `backend/orca/seat_usage.py`
+  薄壳只提取事实并保 oracle 访问/短路顺序 (resp/usage/
+  details 原文、model、正文不入 stdin 只送布尔/数值
+  编码, env 仅 PATH), 账本 IO/CLI/时间戳留 Python
+  明标未迁; 畸形 exit 2, 回滚 `SEAT_USAGE_RUST_CHECK=0`
+  纯 Python 降级非等价, 判定故障 fail-closed (extract
+  返回 None、record 不落账, 记 LAST_RUST_ERROR), 假
+  verdict 护栏全事实 expected 严格比对只拒不放行;
+  矩阵 `scripts/matrix-seat-usage.py` 全量 pool=993/
+  --quick 334 零不一致 (CI 跑 --quick)。
+- `bot-continuity-check --stdin`: bot_continuity 健康排序/
+  末路保护判定核单判定 (prefer_healthy failed 谓词 source
+  空/health 异常/completed is False/type(at) 恰 int/float
+  bool 不算/0<=checked-at<300+稳定排序、protect 逐行
+  configured/recent 首个违规/zip strict 长度不一致,
+  加速Rust22 刑部独立审 pass，限本地判定等价/护栏口径,
+  残余 int 超 i128/非 list·Decimal 非等价/spawn 未压测
+  见更新记录); Python
+  `backend/orca/bot_continuity.py` 薄壳只提取事实并保
+  oracle 访问/短路顺序 (seat/binding/source/health/
+  department 原文、路径不入 stdin 只送布尔/数值编码,
+  env 仅 PATH), workspace/evidence 路径哈希、health IO、
+  coverage/councils/deliberate/checkout/duty_status、落盘
+  留 Python 明标未迁; 畸形 exit 2, 回滚
+  `BOT_CONTINUITY_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed (两函数抛 ValueError
+  rust-unavailable 拒绝排序/配置变更, 记 LAST_RUST_ERROR),
+  假 verdict 护栏全事实 expected 严格比对只拒不放行;
+  矩阵 `scripts/matrix-bot-continuity.py` 全量 pool=289/
+  --quick 124 零不一致 (CI 跑 --quick)。
+- `receipt-recovery-check --stdin`: receipt_recovery 回执
+  恢复判定核单判定 (recover_claim 身份门短路链 state/
+  owner/status/claimRevision/identity 六字段/identifier
+  首个不等即拒、回执裁决非 dict/字段不等落 fallback 且
+  state completed/resource_waiting 才回原回执, 加速Rust23
+  刑部独立审 pass, 限本地判定等价/护栏口径, 推云另行
+  授权); Python
+  `backend/orca/receipt_recovery.py` 薄壳只提取布尔事实
+  并保 oracle 访问/短路顺序 (task/run/receipt 原文、
+  seat/action/scope/prompt/摘要/invocation/fingerprint、
+  路径不入 stdin, env 仅 PATH), 哈希/路径/lock/
+  identifier 回调/回执 IO 与 JSON 解析/异常分类留 Python
+  明标未迁; 畸形 exit 2, 回滚
+  `RECEIPT_RECOVERY_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed (身份门抛 ValueError
+  rust-unavailable 拒绝恢复、回执裁决落 fallback
+  needs_review, 记 LAST_RUST_ERROR), 假 verdict 护栏
+  全事实 expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-receipt-recovery.py` 全量 pool=181/
+  --quick 77 零不一致 (CI 跑 --quick)。
+- `goal-projection-check --stdin`: goal_projection 交付
+  记账判定核单判定 (delivery_recorded proof/evidence 非
+  dict 即未记账, schema/outputDigest 相等且为 str、
+  evidence 五字段相等、patchApplyVerified is True、
+  projectTestsVerified is False、published is False,
+  and 短路, 加速Rust24 刑部独立审pass (限本地判定等价/护栏), 推云另行
+  授权); Python `backend/collector/goal_projection.py`
+  薄壳只提取布尔事实并保 oracle 访问/短路顺序 (task/
+  goal/proof/evidence 原文、id/digest/invocation、路径
+  不入 stdin, env 仅 PATH), read_projection IO/授权
+  摘要/phase/state 集合成员/投影组装/异常分类留 Python
+  明标未迁; 畸形 exit 2, 回滚
+  `GOAL_PROJECTION_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed 返回 False 绝不误报记账、记
+  LAST_RUST_ERROR, 假 verdict 护栏全事实 expected 严格
+  比对只拒不放行; 矩阵 `scripts/matrix-goal-projection.py`
+  全量 pool=246/--quick 76 零不一致 (CI 跑 --quick)。
+- `issue-inbox-summary-check --stdin`: github_issue_queue
+  inbox 摘要有效性判定核单判定 (_valid_inbox_summary 非
+  dict/缺 required/有 extra 即无效, status/workflow/
+  sourceIssueId/sourceLinearIssueId 四子判定按 kind 分支,
+  kind/title/reference/url/receivedAt 终链 and 短路,
+  加速Rust25 刑部独立审pass（限本地判定等价/护栏口径）, 推云另行授权);
+  Python `backend/orca/github_issue_queue.py` 薄壳只提取
+  布尔/枚举事实并保 oracle 访问/短路顺序 (value/title/
+  reference/url/kind/source/id 原文、路径不入 stdin,
+  env 仅 PATH), _safe_source_url 解析/正则、linear UUID
+  正则、队列 IO/锁/签名校验/摘要组装留 Python 明标未迁;
+  畸形 exit 2, 回滚 `ISSUE_INBOX_SUMMARY_RUST_CHECK=0`
+  纯 Python 降级非等价, 判定故障 fail-closed 返回 False
+  绝不放行无效摘要、记 LAST_RUST_ERROR, 假 verdict 护栏
+  全事实 expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-issue-inbox-summary.py` 全量 pool=374/
+  --quick 84 零不一致 (CI 跑 --quick)。
+- `public-model-candidate-check --stdin`: public_model_data
+  candidate/named_model 候选判定核单判定 (named: source
+  假即否、adapter/protocol 为 ag-ui 时须 modelVerified
+  is True; candidate 续链 data dict/version==1、fetchedAt
+  类型/新鲜度、发布新鲜度、分值类型/有限/区间逐项短路,
+  加速Rust26 刑部独立审pass（限本地判定等价/护栏口径）, 推云另行授权);
+  Python `backend/orca/public_model_data.py` 薄壳只提取
+  布尔事实并保 oracle 访问/短路顺序 (source/response/
+  data/model/价格原文、路径不入 stdin, env 仅 PATH),
+  网络抓取/CSV/Decimal 价格解析/查表组装留 Python 明标
+  未迁; 畸形 exit 2, 回滚
+  `PUBLIC_MODEL_CANDIDATE_RUST_CHECK=0` 纯 Python 降级
+  非等价, 判定故障 fail-closed named False/candidate
+  None、记 LAST_RUST_ERROR, 假 verdict 护栏全事实
+  expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-public-model-candidate.py` 全量
+  pool=375/--quick 141 零不一致 (CI 跑 --quick)。
+- `engineering-record-check --stdin`: goal_engineering
+  _record_matches 交付记录匹配判定核单判定 (proof 缺失
+  即否, evidence dict/schema/deliveryId str+摘要等值/
+  patchSha256 str+64hex/filesVerified 恰 int 1..32/
+  baseCommit/patchApplyVerified is True/projectTests
+  Verified/published is False/outputDigest/evidence
+  五字段等值 and 短路; hex 不匹配 outcome=none 对应
+  oracle 回 None, 加速Rust27 刑部独立审pass（限本地判定等价/护栏口径）,
+  推云另行授权); Python `backend/orca/goal_engineering.py`
+  薄壳只提取布尔事实并保 oracle 访问/短路顺序 (policy/
+  spec/task/proof/evidence 原文、id/digest/invocation、
+  路径不入 stdin, env 仅 PATH), identity 摘要计算与
+  validate/pending/advance 留 Python 明标未迁; 畸形
+  exit 2, 回滚 `ENGINEERING_RECORD_RUST_CHECK=0` 纯
+  Python 降级非等价, 判定故障 fail-closed 返回 False
+  绝不放行不匹配交付记录、记 LAST_RUST_ERROR, 假
+  verdict 护栏全事实 expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-engineering-record.py` 全量
+  pool=213/--quick 91 零不一致 (CI 跑 --quick)。
+- `rollover-note-check --stdin`: rollover
+  validate_note 交接说明非空闸判定核单判定 (空只一条
+  说明为空, NOTE_SECTIONS 四节缺节按序, 去 HTML 注释
+  后 strip 长度 <80 正文不足在后, errs 逐字;
+  加速Rust28 刑部独立审pass (限本地判定等价/护栏口径), 推云另行授权); Python
+  `backend/orca/rollover.py` 薄壳只提取布尔/数值事实
+  并保 oracle 访问顺序 (非 str 异常形原样, 空短路其余
+  null; 说明原文/路径不入 stdin, env 仅 PATH), 注释
+  剥离/bodyLen 计算与提案/注入/cycle 留 Python 明标
+  未迁; 畸形 exit 2, 回滚
+  `ROLLOVER_NOTE_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed 返回 (False, [明确错误串]) 绝不
+  放行空/半成品说明、记 LAST_RUST_ERROR, 假 verdict
+  护栏全事实 expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-rollover-note.py` 全量 pool=250/
+  --quick 99 零不一致 (CI 跑 --quick)。
+- `permission-selection-check --stdin`: acp_console_client
+  _permission_selection 权限选择安全闸判定核单判定
+  (authorized=storage 真值且 approver 在名单, want=
+  allow/always/reject_once, selectedKind 先 want 无则
+  reject_once 兜底再无 cancelled; 加速Rust29 刑部独立审pass
+  (限本地判定等价/护栏口径), 推云另行授权); Python
+  `backend/orca/acp_console_client.py` 薄壳只提取布尔
+  事实并保 oracle 访问/短路顺序 (短路未取 null 校验
+  一致性; approver 原文/optionId 不入 stdin, env 仅
+  PATH), decision/opts 过滤、取 opt、outcome 组装与
+  hook-inbox IO 留 Python 明标未迁; 畸形 exit 2, 回滚
+  `ACP_PERMISSION_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed authorized=False 只选
+  reject_once 或 cancelled 绝不 allow、记
+  LAST_PERMISSION_RUST_ERROR, 假 verdict 护栏全事实
+  expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-permission-selection.py` 全量
+  pool=2934/--quick 216 零不一致 (CI 跑 --quick)。
+- `safe-path-check --stdin`: engineering_artifact
+  safe_path 相对路径安全闸判定核单判定
+  (非 str/len>512/空/任一分段不匹配 [A-Za-z0-9_.-]+
+  或 lower 在 ./../.git 内则 unsafe raise, 否则原样
+  返回; 加速Rust30 刑部独立审pass
+  (限本地判定等价/护栏口径), 推云另行
+  授权); Python `backend/orca/engineering_artifact.py`
+  薄壳只提取 isStr/length/isEmpty/partCount/
+  badPartCount 布尔/数值事实并保 oracle 访问/短路顺序
+  (短路未取 null 校验一致性; 路径原文/分段不入 stdin,
+  env 仅 PATH), 分段正则/lower/split 迭代与
+  parse/materialize 留 Python 明标未迁; 畸形 exit 2,
+  回滚 `SAFE_PATH_RUST_CHECK=0` 纯 Python 降级非等价,
+  判定故障 fail-closed raise 同一 ValueError 绝不放行、
+  记 LAST_SAFE_PATH_RUST_ERROR, 假 verdict 护栏全事实
+  expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-safe-path.py` 全量
+  pool=424/--quick 183 零不一致 (CI 跑 --quick)。
+- `image-dimensions-check --stdin`: acp_images
+  _dimensions 图片宽高范围判定核单判定
+  (type 精确 int 且 1..8192 且乘积<=20_000_000
+  否则 raise ImageInputError, 否则返回宽高;
+  加速Rust31 刑部独立审pass（限本地判定等价/护栏口径），本地未推云端); Python
+  `backend/orca/acp_images.py` 薄壳只提取
+  widthExactInt/heightExactInt/width/height
+  布尔/钳制数值事实并保 oracle 短路顺序
+  (短路未取 null 校验一致性, 钳制 [-1,8193]
+  等价; 图片字节/路径不入 stdin, env 仅
+  PATH), PNG/JPEG 解析与文件读取留 Python
+  明标未迁; 畸形 exit 2, 回滚
+  `IMAGE_DIMENSIONS_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed raise 同一
+  ImageInputError 绝不放行、记
+  LAST_IMAGE_DIMENSIONS_RUST_ERROR, 假 verdict
+  护栏全事实 expected 严格比对只拒不放行; 矩阵
+  `scripts/matrix-image-dimensions.py` 全量
+  pool=702/--quick 181 零不一致 (CI 跑 --quick)。
+- `context-text-check --stdin`: terminal_context
+  validate_text 上下文文本校验判定核单判定
+  (非 str/空 required、UTF-8 编码失败
+  invalid_utf8、字节长>16384 too_large、
+  控制字符 control、否则返回字节长;
+  加速Rust32 刑部独立审pass（限本地判定等价/护栏口径），本地未推云端); Python
+  `backend/orca/terminal_context.py` 薄壳只提取
+  isStr/nonEmpty/utf8Ok/byteSize/hasControl
+  布尔/钳制数值事实并保 oracle 短路顺序
+  (短路未取 null 校验一致性, byteSize 钳制
+  min(字节长,16385) 等价; 文本原文/路径不入
+  stdin, env 仅 PATH), session 校验、私有
+  目录/文件读写与 packet 校验留 Python
+  明标未迁; 畸形 exit 2, 回滚
+  `CONTEXT_TEXT_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed raise
+  ValueError('context text required') 绝不
+  放行、记 LAST_CONTEXT_TEXT_RUST_ERROR, 假
+  verdict 护栏全事实 expected 严格比对只拒
+  不放行; 矩阵 `scripts/matrix-context-text.py`
+  全量 pool=268/--quick 160 零不一致
+  (CI 跑 --quick)。
+- `session-id-check --stdin`: acp_conversation_store
+  _safe_session_id 会话标识校验判定核单判定
+  (非 str/空、UTF-8 编码失败、字节长>512、
+  控制字符 ord<32 或 127 四档同 raise
+  StoreError('session_id_invalid')、否则返回原串;
+  加速Rust33 刑部独立审pass，本地未推云端); Python
+  `backend/orca/acp_conversation_store.py` 薄壳只提取
+  isStr/nonEmpty/utf8Ok/byteSize/hasControl
+  布尔/钳制数值事实并保 oracle 短路顺序
+  (短路未取 null 校验一致性, byteSize 钳制
+  min(字节长,513) 等价; 标识原文/路径不入
+  stdin, env 仅 PATH), 私有目录/文件读写、
+  状态校验与锁逻辑留 Python
+  明标未迁; 畸形 exit 2, 回滚
+  `SESSION_ID_RUST_CHECK=0` 纯 Python
+  降级非等价, 判定故障 fail-closed raise
+  StoreError('session_id_invalid') 绝不
+  放行、记 LAST_SESSION_ID_RUST_ERROR, 假
+  verdict 护栏全事实 expected 严格比对只拒
+  不放行; 矩阵 `scripts/matrix-session-id.py`
+  全量 pool=262/--quick 160 零不一致
+  (CI 跑 --quick)。
 - `selftest`: 37 项(JSON 解析/密钥扫描/转译/快照/额度同步含等长改动与
   生产形幂等/账本对账/文件索引含原地 append 与 tab 文件名缓存反例/
   all 合并与摘要新鲜与 --only 子集/工作空间扫描)。

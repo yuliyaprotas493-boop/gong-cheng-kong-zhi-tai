@@ -81,13 +81,27 @@ fn scan_top(
         complete: true,
         ..Default::default()
     };
-    let top_important = IMPORTANT_TOP.contains(&top_name);
+    // top_name 可为分片单元相对路径(高标准验收8: 如 goals/second-chance/work);
+    // important 口径按一级目录(首段)判, 与全量扫描同口径。
+    let top_important = IMPORTANT_TOP.contains(&top_name.split('/').next().unwrap_or(top_name));
     // 栈元素: (绝对路径, rel 字符串, 是否目录)——目录判定来自 DirEntry.file_type(),
     // 不再对每个文件做 symlink_metadata+metadata 两次 stat。
     let top_path = root.join(top_name);
-    let top_is_dir = fs::symlink_metadata(&top_path)
-        .map(|m| m.file_type().is_dir())
-        .unwrap_or(false);
+    let top_is_dir = match fs::symlink_metadata(&top_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            // 单元是符号链接: 与全量口径(跳过)不同, 分片模式明标不完整, 不给假 0
+            rec.complete = false;
+            out.tops.push(rec);
+            return;
+        }
+        Ok(m) => m.file_type().is_dir(),
+        Err(_) => {
+            // 单元不存在/不可读: 明标不完整, 不给假 0 冒充扫过(缺失当零陷阱)
+            rec.complete = false;
+            out.tops.push(rec);
+            return;
+        }
+    };
     let mut stack: Vec<(PathBuf, String, bool)> = vec![(top_path, top_name.to_string(), top_is_dir)];
     let mut since_check: u32 = 0;
     while let Some((cur, rel, is_dir)) = stack.pop() {
@@ -192,18 +206,40 @@ fn scan_top(
     out.tops.push(rec);
 }
 
-pub fn workspace_scan_json(root: &Path, out_path: Option<&Path>, budget_sec: u64) -> (String, bool) {
-    let t0 = Instant::now();
-    // argv --budget 可至 u64::MAX: Instant 加法溢出 panic, 钳到一年
-    // (扫描实际远早于此结束, 合法预算判定不变)。
-    let deadline = t0
-        .checked_add(Duration::from_secs(budget_sec.max(1)))
-        .unwrap_or_else(|| t0 + Duration::from_secs(31_536_000));
-    let now_sec = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+/// 分片扫描(高标准验收8): 只扫给定单元相对路径清单, 输出与全量同形状
+/// (workspaces 每项 name=单元路径, weights/cleanableItems 为本片聚合)。
+/// 调用方 refresh.py 按片缓存合并; 单元缺失/符号链接明标 complete=false 不给假 0。
+pub fn workspace_scan_units_json(
+    root: &Path,
+    units: &[String],
+    out_path: Option<&Path>,
+    budget_sec: u64,
+) -> (String, bool) {
+    let bad = units.is_empty()
+        || units.iter().any(|u| {
+            u.is_empty()
+                || u.starts_with('/')
+                || u.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+        });
+    if bad || !root.is_dir() {
+        let mut out = String::from(
+            r#"{"schema":"console-workspace-scan/v1","engine":"console-core-rust","ok":false,"scanComplete":false,"error":"#,
+        );
+        esc("workspace-scan units invalid or root unreadable", &mut out);
+        out.push_str(r#","workspaceTotalBytes":0,"workspaces":[],"weights":{"privacy":{"bytes":0,"count":0},"important":{"bytes":0,"count":0},"cleanable":{"bytes":0,"count":0}},"cleanableItems":[]}"#);
+        return (out, false);
+    }
+    // 保调用方顺序(大单元先扫, 防 straggler 晚启动), 仅去重
+    let mut seen = std::collections::HashSet::new();
+    let names: Vec<String> = units
+        .iter()
+        .filter(|u| seen.insert((*u).clone()))
+        .cloned()
+        .collect();
+    scan_named_json(root, names, 0, 0, out_path, budget_sec)
+}
 
+pub fn workspace_scan_json(root: &Path, out_path: Option<&Path>, budget_sec: u64) -> (String, bool) {
     // 根目录不存在/不可读/不是目录: 返回错误(ok=false), 绝不写出空表覆盖上一份好数据
     let rd = match fs::read_dir(root) {
         Ok(rd) => rd,
@@ -233,9 +269,28 @@ pub fn workspace_scan_json(root: &Path, out_path: Option<&Path>, budget_sec: u64
         }
     }
     top_names.sort();
+    scan_named_json(root, top_names, skipped_top_symlinks, root_entry_errors, out_path, budget_sec)
+}
+
+fn scan_named_json(
+    root: &Path,
+    top_names: Vec<String>,
+    skipped_top_symlinks: u64,
+    root_entry_errors: u64,
+    out_path: Option<&Path>,
+    budget_sec: u64,
+) -> (String, bool) {
+    let t0 = Instant::now();
+    // argv --budget 可至 u64::MAX: Instant 加法溢出 panic, 钳到一年
+    let deadline = t0
+        .checked_add(Duration::from_secs(budget_sec.max(1)))
+        .unwrap_or_else(|| t0 + Duration::from_secs(31_536_000));
+    let now_sec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let all_top_names = top_names.clone();
     let total_tops = top_names.len();
-
     let queue: Mutex<VecDeque<String>> = Mutex::new(top_names.into_iter().collect());
     let timed_out = AtomicBool::new(false);
     let n_threads = std::thread::available_parallelism()
