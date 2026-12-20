@@ -9,6 +9,7 @@
 """
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -41,6 +42,19 @@ def item(cid, status, patrol="2026-12-19T18:00:00+08:00", **extra):
 
 
 class ProbeCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        env_bin = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+        core_bin = Path(env_bin) if env_bin else (
+            HERE.parent / "backend" / "core-rust" / "target" / "release" / "console-core"
+        )
+        if not (core_bin.is_file() and os.access(core_bin, os.X_OK)):
+            raise AssertionError(
+                f"console-core binary missing or not executable: {core_bin} "
+                "(set CONSOLE_CORE_BIN or run: "
+                "cargo build --release --manifest-path backend/core-rust/Cargo.toml)"
+            )
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)

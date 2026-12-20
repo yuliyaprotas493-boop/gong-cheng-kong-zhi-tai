@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """夜刷新回归: bot_quota 显示读现绑真相源, 不按旧候选序自作主张换绑。"""
 import datetime
+import os
 import pathlib
 import sys
 import unittest
@@ -57,6 +58,19 @@ TRUTH = {"generatedAt": NOW.isoformat(), "summary": {}, "seats": [
 
 
 class CurrentBinding(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        env_bin = os.environ.get("CONSOLE_CORE_BIN", "").strip()
+        core_bin = pathlib.Path(env_bin) if env_bin else (
+            HERE.parent / "core-rust" / "target" / "release" / "console-core"
+        )
+        if not (core_bin.is_file() and os.access(core_bin, os.X_OK)):
+            raise AssertionError(
+                f"console-core binary missing or not executable: {core_bin} "
+                "(set CONSOLE_CORE_BIN or run: "
+                "cargo build --release --manifest-path backend/core-rust/Cargo.toml)"
+            )
+
     def test_truth_wins_over_candidate_order(self):
         registry, index = registry_index()
         doc = bot_quota._evaluate_python(quota(), registry, index,

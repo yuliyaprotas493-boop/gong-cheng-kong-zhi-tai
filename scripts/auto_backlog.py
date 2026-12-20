@@ -493,9 +493,15 @@ def scan_receipts(dirs):
 
 
 def triage(ledger_path, workers_path, receipt_dirs, batch_max=8, min_batch=4,
-           now=None, workspace_root=None, repo_root=None):
+           now=None, workspace_root=None, repo_root=None,
+           cap_auto=None, cap_bad_receipts=None):
     if batch_max < 1 or min_batch < 1:
         raise ValueError("--batch-max/--min-batch 须 >=1")
+    for _name, _val in (("cap_auto", cap_auto),
+                        ("cap_bad_receipts", cap_bad_receipts)):
+        if _val is not None and (
+                isinstance(_val, bool) or not isinstance(_val, int) or _val < 0):
+            raise ValueError(f"--{_name.replace('_', '-')} 须 >=0 整数")
     doc, by = load_ledger(ledger_path)
     workers = {}
     if workers_path and Path(workers_path).exists():
@@ -582,16 +588,31 @@ def triage(ledger_path, workers_path, receipt_dirs, batch_max=8, min_batch=4,
             lanes.append({"lane": who, "ids": chunk, "new_lanes": 1,
                           "closes": len(chunk),
                           "net_positive_warning": len(chunk) < min_batch})
+    auto_blocked = sum(len(v) for v in cats.values())
     pending = sum(len(v) for k, v in cats.items() if k != "running")
+    exceeded = []
+    if cap_auto is not None and auto_blocked > cap_auto:
+        exceeded.append("auto_blocked")
+    if cap_bad_receipts is not None and bad > cap_bad_receipts:
+        exceeded.append("bad_receipt_files")
+    cap_probe = {
+        "cap_auto": cap_auto,
+        "cap_bad_receipts": cap_bad_receipts,
+        "auto_blocked": auto_blocked,
+        "bad_receipt_files": bad,
+        "exceeded": exceeded,
+        "ok": not exceeded,
+    }
     return {"schema": "auto-backlog-triage/v1",
             "at": now.isoformat(timespec="seconds"),
             "ledger_version": (doc.get("meta") or {}).get("version"),
             "commitments": len(by),
-            "auto_blocked": sum(len(v) for v in cats.values()),
+            "auto_blocked": auto_blocked,
             "pending_finished": pending,
             "counts": {k: len(v) for k, v in cats.items()},
             "categories": cats, "bad_receipt_files": bad,
             "inspect_overdue": overdue, "batch_plan": lanes,
+            "cap_probe": cap_probe,
             "net_note": "每条审签路自身必增1条AUTO；批内关闭数须≥新开路数"
                         "净增才不升，批量≥%d摊薄，单条审签常态化必净增。"
                         % min_batch}
@@ -599,7 +620,8 @@ def triage(ledger_path, workers_path, receipt_dirs, batch_max=8, min_batch=4,
 
 def cmd_triage(a):
     r = triage(a.ledger, a.workers, a.receipts_dir, a.batch_max, a.min_batch,
-               workspace_root=a.workspace_root, repo_root=a.repo_root)
+               workspace_root=a.workspace_root, repo_root=a.repo_root,
+               cap_auto=a.cap_auto, cap_bad_receipts=a.cap_bad_receipts)
     if a.json:
         print(json.dumps(r, ensure_ascii=False, indent=1))
     else:
@@ -629,6 +651,16 @@ def _positive_int(v):
         raise argparse.ArgumentTypeError(f"{v!r} 不是整数")
     if n < 1:
         raise argparse.ArgumentTypeError(f"{v} 须 >=1")
+    return n
+
+
+def _nonneg_int(v):
+    try:
+        n = int(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v!r} 不是整数")
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"{v} 须 >=0")
     return n
 
 
@@ -718,6 +750,23 @@ def selftest():
                        workspace_root=td, repo_root=td)
         chk("triage UTC now shown +08:00",
             r_utc["at"] == "2026-12-19T21:00:00+08:00")
+        chk("cap_probe default ok", r["cap_probe"]["ok"] and r["cap_probe"]["exceeded"] == [])
+        r_cap_hit = triage(str(led), str(wk), [str(rd)], now=now,
+                           workspace_root=td, repo_root=td,
+                           cap_auto=9, cap_bad_receipts=0)
+        chk("cap_probe both exceeded",
+            r_cap_hit["cap_probe"]["exceeded"] == ["auto_blocked", "bad_receipt_files"]
+            and not r_cap_hit["cap_probe"]["ok"])
+        r_cap_eq = triage(str(led), str(wk), [str(rd)], now=now,
+                          workspace_root=td, repo_root=td,
+                          cap_auto=10, cap_bad_receipts=1)
+        chk("cap_probe exact boundary ok",
+            r_cap_eq["cap_probe"]["ok"] and r_cap_eq["cap_probe"]["exceeded"] == [])
+        try:
+            triage(str(led), str(wk), [str(rd)], now=now, cap_auto=-1)
+            chk("cap_probe rejects negative cap", False)
+        except ValueError:
+            chk("cap_probe rejects negative cap", True)
         good = receipt("AUTO-a")
         def chkdoc(d, cid="AUTO-a", rev="刑部", own="工部一席"):
             return check_receipt_doc(d, cid, rev, own, now=now,
@@ -856,6 +905,8 @@ def main():
             s.add_argument("--receipts-dir", action="append", default=[])
             s.add_argument("--batch-max", type=_positive_int, default=8)
             s.add_argument("--min-batch", type=_positive_int, default=4)
+            s.add_argument("--cap-auto", type=_nonneg_int, default=None)
+            s.add_argument("--cap-bad-receipts", type=_nonneg_int, default=None)
             s.add_argument("--json", action="store_true")
     a = p.parse_args()
     if a.selftest:
