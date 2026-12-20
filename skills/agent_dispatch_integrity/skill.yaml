@@ -1,0 +1,159 @@
+name: agent_dispatch_integrity
+title: Dispatch with a verified handoff
+description: Dispatch work to coding agents or a multi model cluster with a verified handoff packet carrying
+  the seat role prompt, truthful staffing, persistent seats on verified channels, resident independent
+  review with a fix method on rejection, an exclusive claim ledger, a named supervisor, dispatchable reserve
+  refilled before reporting, authorized scope, executor receipt and observed progress. Use before delegating,
+  transplanting reference code, or reporting delegated work as running, reviewed or complete.
+category: Work and knowledge
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:4861ee77-a8e8-4b4c-be4e-795bc8643286
+  - message:assistant-msg-01a269fd-0e3f-7c02-975f-9fa1447e8f45
+  - message:6f054ca8-9d22-4305-8c67-e18ae9592eca
+  - message:9f5c401c-52b5-4a12-9faa-64de0e0aa86d
+  - message:dbb29fb1-8325-41a9-97c8-b5fac1a1c51a
+  - message:3aafdc9b-481f-44cf-990d-a91736731699
+  - message:97326747-ea06-4f78-b009-f99ace2389ec
+  - message:9bdc8e6c-2ce0-4da5-a4b4-d9abd197f370
+  - message:cb597f3b-8d1f-4d8c-b585-f59632601ac2
+  - message:5e44dfee-c2b5-4970-8e11-ff127b02e26d
+  - message:5a3081b0-9c0c-4f71-b782-21ead828322e
+  - message:assistant-msg-01a26b21-e0fe-7c5c-ab4b-bbaccc6c1cc5
+  - message:58e5aee2-bfea-41c6-a973-4da9a067fe93
+  - message:886ff5f1-e107-4fa9-9aed-957a67d69221
+  - message:de12c3bd-b620-48a1-8a43-0e672a41e0c4
+  - message:59b17b19-4d63-4db1-8b5d-6cb0237875ef
+  - message:cfe03ee8-8ec0-43ea-8028-d7a291265a79
+  - message:80013787-7872-42b8-88ff-8f9f2c1973fb
+  - message:7947383d-b8b3-4516-a073-486111cb2f16
+  - message:189b0b79-281f-4acb-8b42-86f6ecc27c75
+  - message:c59c93e5-6ed3-413a-bd25-83ef4f210329
+  - message:d7b083ce-0c2c-40ed-8ce8-048b96de36d6
+  - message:a294718d-c10d-4c8a-9bd4-b6ae7ad242bb
+  - message:3068d412-4b7f-446b-9a22-34deef45999a
+  - message:41847a51-6904-4484-ba12-f6ab06b9e2fd
+  - message:acd6d088-94cc-4b3b-9cdf-a3ca6915554c
+  - message:b66934b4-d96b-44df-a9ac-c7ff77e263e2
+  - message:35620cc1-1293-486d-9257-f9557c020e07
+  - message:dfb72df8-aa44-4263-a8ad-4b196e1655fc
+  - message:6cd9610c-3373-41f0-ac48-d819817150e1
+  - message:4f586a71-b51d-404c-a38e-f63c968b59b3
+  - message:6af93205-56b1-41f7-8592-d91025a1eca4
+  - message:08515534-133e-47c5-b12e-672a515db290
+  - message:2c0a1609-2b16-4155-8c76-a2cf3c35df51
+  - message:8c5ae5ec-bf66-448f-86d5-672e92dddac7
+  - message:89140f79-bb80-4d5d-8b40-ecd8b12e7dbf
+  - message:e4f3c4da-e109-4ce3-9bb9-2b38ad83712d
+  - message:0512b27a-0b04-4275-a951-076fb3db825b
+  - message:7fdd8b6e-902f-431c-90b8-0e62c6af0cf2
+  - message:c1c04935-b897-46fe-a00a-86cd06e1823a
+  - message:b8c0520d-ca85-4e01-a5b4-20035933d55d
+  - message:57fb9a4b-3656-4631-9dca-f004418c8eb0
+  - message:6e2602e1-00e9-4907-9512-74abcdf9a6e4
+  - message:7d4b5dca-5caa-4648-a0b6-8d138717bf62
+  - message:assistant-msg-01a28d62-bc3c-77a2-9519-fefa52009022
+  - message:44965137-d4c7-4a6b-9048-9312761581c4
+  - message:e3d96094-73c4-43f4-94ee-561ebee93d5d
+  - message:ce952071-00c8-46b9-a57d-460aa5d42d35
+  - message:assistant-msg-6ff7ad8e-f91e-5019-9da2-4fa4bb72cbc9
+  - message:assistant-msg-2d98913a-1ac3-375f-cb91-ea9caba8a712
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: In the 14 days after this update, across at least 10 observed dispatches, there
+      are zero user corrections for missing or summarized original material, wrong baseline, partial transplants
+      reported as complete, work labelled a cluster or independently reviewed without the recorded staffing
+      and verdict, analysis or preview requests landed without explicit approval, or implementation dispatched
+      before an asked for explanation. Every running claim cites fresh activity or is labelled possibly
+      stuck. Fewer than 10 observed dispatches is inconclusive rather than success. No roster or staffing
+      plan exceeds the standing permanent seat, elastic pool or native subagent ceilings, and seated,
+      registered but not seated and vacant seats are always counted separately. No permanent seat is counted
+      seated without a currently verified quota channel, persistent identity and memory and a real wake
+      reply, no lane is reported dispatched before its command, login and quota check passes, no standing
+      team work is done solo for speed, major dispatches carry a failure pre-mortem, and no report leads
+      with an internal verdict word the user must ask to have explained. Every deliverable passes resident
+      independent review before completion or upload, every rejection carries a fix direction and method,
+      every dispatch packet carries the seat role prompt and required skill with a loaded receipt, parallel
+      lanes are refilled without waiting for the user to ask, every running lane appears in the shared
+      ledger, no claimed or unknown outcome work is redispatched, and no report is so terse the user must
+      ask for it again in plain words. Every batch names a supervisor who neither builds nor reviews it
+      and judges lanes by real action rather than heartbeat, reserve is dispatchable and refilled before
+      a completion report, no lane gap waits for the user to ask, execution choices are decided without
+      handing them back, time sensitive steps are supervised against expiry with resends verified as actually
+      sent, and external patches are reconciled in isolation before production.
+    window_days: 14
+  needs_review: false
+  rationale: 'Three handoff failures in the evidence window share one mechanism: dispatch was not bound
+    to a receipt checked packet. A user prompt was summarized instead of forwarded verbatim, which the
+    assistant admitted in message:assistant-msg-01a269fd-0e3f-7c02-975f-9fa1447e8f45 after message:4861ee77-a8e8-4b4c-be4e-795bc8643286.
+    Work then proceeded on a copy after the user had said it was only a copy in message:dbb29fb1-8325-41a9-97c8-b5fac1a1c51a
+    and corrected it again in message:97326747-ea06-4f78-b009-f99ace2389ec, and source previously sent
+    to the user was also the copy in message:9bdc8e6c-2ce0-4da5-a4b4-d9abd197f370. Open source transplant
+    claims omitted existing avatars and animation in message:cb597f3b-8d1f-4d8c-b585-f59632601ac2 and
+    message:5e44dfee-c2b5-4970-8e11-ff127b02e26d, and a running claim collapsed when last activity was
+    checked in message:5a3081b0-9c0c-4f71-b782-21ead828322e and message:assistant-msg-01a26b21-e0fe-7c5c-ab4b-bbaccc6c1cc5.
+    Skill search found no dispatch handoff skill. I read the unmanaged second_chance skill at ~/workspace/custom-skills/second_chance/SKILL.md,
+    inventory revision a7c8a3ea5f025dde78515138e971a90a0757aeb27b547acd3cdb4bb6cd76e4e6, and it contains
+    reference and transplant slogans but no baseline identity, start receipt, parity inventory or observed
+    activity gate. This new skill operationalizes those checks without touching the separately measuring
+    live_change_verification skill. Update 2026-12-16: the user found queued work was not actually running
+    and ordered a standing rule in message:58e5aee2-bfea-41c6-a973-4da9a067fe93, then found one model
+    per lane had been called a cluster in message:886ff5f1-e107-4fa9-9aed-957a67d69221, asked who had
+    reviewed it in message:de12c3bd-b620-48a1-8a43-0e672a41e0c4, rejected one sentence reports in message:59b17b19-4d63-4db1-8b5d-6cb0237875ef,
+    and rejected dispatching learning instead of learning and explaining in message:cfe03ee8-8ec0-43ea-8028-d7a291265a79
+    and message:80013787-7872-42b8-88ff-8f9f2c1973fb. The same window also had analysis widened into live
+    product changes and a page fix widened into redesign, both corrected by the user and recorded in standing
+    rules. Skill search found no cluster staffing or scope gate, so this skill now records lanes, instances,
+    families and reviewer independence, labels downgraded work, and separates analysis, preview, arranging
+    a capability and landing or connecting it. Update 2026-12-16 evening: the user set fixed resident
+    seats plus a shared elastic pool and native subagent limits in message:7947383d-b8b3-4516-a073-486111cb2f16,
+    warning that without a fixed establishment Muse could expand without limit and waste quota, then ordered
+    every person and context reorganised under it in message:189b0b79-281f-4acb-8b42-86f6ecc27c75. The
+    resulting console still showed department seats as group chats in message:c59c93e5-6ed3-413a-bd25-83ef4f210329,
+    and the final report had to separate seated seats from registered occupants with no real workstation
+    and from vacant seats. This skill now reads capacity ceilings before proposing a roster and counts
+    those three seat states separately. The numeric ceilings stay in standing workspace rules rather than
+    in this skill. Update 2026-12-17: seats were registered with no real bot behind them and the user
+    corrected that a bot must persistently exist in message:d7b083ce-0c2c-40ed-8ce8-048b96de36d6 and message:a294718d-c10d-4c8a-9bd4-b6ae7ad242bb,
+    then found two seats bound to a channel with no quota left in message:3068d412-4b7f-446b-9a22-34deef45999a
+    because a two day old quota figure was treated as current. The whole fix was then done solo until
+    the user asked why no subordinates were used in message:41847a51-6904-4484-ba12-f6ab06b9e2fd and message:acd6d088-94cc-4b3b-9cdf-a3ca6915554c,
+    and lanes named after that included channels that failed on missing command, no login, invalid key
+    and forbidden access. The user also approved keeping only the future failure pre-mortem from a list
+    of prompt patterns in message:b66934b4-d96b-44df-a9ac-c7ff77e263e2, and had to ask what an internal
+    verdict report meant in message:35620cc1-1293-486d-9257-f9557c020e07. This skill now gates seated
+    status on a verified persistent source, verifies each lane can start, keeps standing team work dispatched,
+    adds the pre-mortem for major work and leads reports with plain meaning. Update 2026-12-19: the user
+    required review of every item with rejection sent back in message:dfb72df8-aa44-4263-a8ad-4b196e1655fc
+    and message:6cd9610c-3373-41f0-ac48-d819817150e1, said review belongs to resident staff rather than
+    temporary assignees in message:4f586a71-b51d-404c-a38e-f63c968b59b3 and message:6af93205-56b1-41f7-8592-d91025a1eca4,
+    and required a strict reviewer to give the production direction and method in message:2c0a1609-2b16-4155-8c76-a2cf3c35df51.
+    False reports were ordered into a register with nightly remediation in message:08515534-133e-47c5-b12e-672a515db290.
+    Parallel work still showed nobody working at the user entry in message:e4f3c4da-e109-4ce3-9bb9-2b38ad83712d
+    and the main agent was still doing the work alone in message:89140f79-bb80-4d5d-8b40-ecd8b12e7dbf.
+    Seat prompts turned out to be short profiles with placeholder memory and no injected rules in message:0512b27a-0b04-4275-a951-076fb3db825b,
+    message:7fdd8b6e-902f-431c-90b8-0e62c6af0cf2 and message:c1c04935-b897-46fe-a00a-86cd06e1823a. An
+    advisory lane approved a slow delivery route and was rejected as useless in message:b8c0520d-ca85-4e01-a5b4-20035933d55d,
+    after which the user ordered direct construction of an exclusive claim ledger with unknown outcomes
+    never redispatched in message:57fb9a4b-3656-4631-9dca-f004418c8eb0. Reports were also still too terse
+    to understand in message:8c5ae5ec-bf66-448f-86d5-672e92dddac7. This skill now gates completion on
+    resident review with a fix method, injects role material into the packet, keeps lanes filled and visible
+    in one ledger, and records false claims against the gate that missed them. Update 2026-12-20: a finished
+    batch left construction lanes stopped with only patrol running until the user asked in message:6e2602e1-00e9-4907-9512-74abcdf9a6e4
+    and said the method itself was wrong in message:7d4b5dca-5caa-4648-a0b6-8d138717bf62, which the assistant
+    admitted in message:assistant-msg-01a28d62-bc3c-77a2-9519-fefa52009022. The user then required a supervisor
+    seat among subagents for replies and progress in message:44965137-d4c7-4a6b-9048-9312761581c4, corrected
+    execution choices being handed back in message:e3d96094-73c4-43f4-94ee-561ebee93d5d, and corrected
+    literal execution without inferring purpose in message:ce952071-00c8-46b9-a57d-460aa5d42d35. A browser
+    step then stalled on an expired code delivered late in message:assistant-msg-6ff7ad8e-f91e-5019-9da2-4fa4bb72cbc9
+    and a resend that was agreed but never actually clicked in message:assistant-msg-2d98913a-1ac3-375f-cb91-ea9caba8a712,
+    until the user added the key herself. External patches forwarded the same night also needed isolation
+    and reconciliation against newer local fixes rather than direct application. This skill now requires
+    dispatchable reserve refilled before reporting, a named supervisor judging real action, execution
+    decisions kept, expiry supervised steps and isolated external intake.'
+  review_after: '2027-01-03T20:10:00+00:00'
+  reviewed_at: '2026-12-19T20:10:00+00:00'
+  run_id: sirun_20261220_skill_improvement

@@ -1,0 +1,115 @@
+name: model_cost_routing_preflight
+title: Route model work by funding source
+description: Check the funding source, channel type, banned routes, quota and reset time, thinking tier,
+  cap, expected burn and expected latency before dispatching model work, binding a permanent seat, running
+  experiments or using a public preset key, actually dispatch subscribed and free routes in low thinking
+  shape with usage evidence, and reroute slow free work off the critical path.
+category: Work and knowledge
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:37d66a51-872a-4f00-925f-3c4617b22ffa
+  - message:9fa30282-90de-4965-8bb8-c45e503daf8e
+  - message:assistant-msg-cf1ff169-890c-c7e2-7f3f-25d1e2975a70
+  - message:7a8059a8-8073-4ab2-8dfa-c3e61e142b35
+  - message:d98e91ce-ead1-44f0-9845-ac75dcf0112d
+  - message:assistant-msg-f4eaa627-d21b-9679-144b-9112b12d54de
+  - message:b9f5474f-568e-435a-9b73-ee602c376947
+  - message:1262d4db-37c0-4156-ab73-cedcb9fbe00d
+  - message:a4587816-92ac-4e79-83ce-1f5b157e8a1c
+  - message:d92349d4-7930-4136-9a18-12370bc18524-924a-42eb-8b9f-953a11fcfe2e
+  - message:f9075cf1-7c89-4151-b1c1-b7ede983dfcd
+  - message:96037777-af12-4ec4-a004-99ed910e7be7
+  - message:3068d412-4b7f-446b-9a22-34deef45999a
+  - message:fb1be3d2-db35-442d-bddc-442d83b60ba8
+  - message:acaa1600-861d-4ea7-97bd-7da814f18e3a
+  - message:573ad04f-71a1-42af-a38a-5263e5b763c7
+  - message:f245cf4f-41a2-4126-a039-7d6223dac1cd
+  - message:21e4f158-be24-40dc-955f-2010f1a8f0b6
+  - message:bcfe5f89-713a-4d32-9d5f-4d87f9700cf0
+  - message:1c6b6fd0-4f4f-45f4-99ab-e544c5d6f646
+  - message:a0e97aae-6df8-406c-a2d4-126fce90e163
+  - message:49dc8ccb-4c34-42cb-b168-bf5883cce7b4
+  - message:assistant-msg-01a28dae-21e6-7fa9-a8f5-23a7b910d152
+  - message:5ec7f903-67e6-471d-aecb-9d41b52ef4b1
+  - message:fc521ba7-1032-4b12-beeb-23edae25eab9
+  - message:22fea3db-6b4c-4a14-a795-e904f37ee288
+  - message:assistant-msg-01a28eae-ac73-7dc9-9712-9030ad378ced
+  - message:a9b089ca-3465-440b-b750-afb96f6c8e67
+  - message:7f069a18-f220-4cf0-a1eb-8299a6055779
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: In the 14 days after this update, across at least 10 observed model dispatches
+      or experiment batches, there are zero experiment or trial runs on a public preset key, zero days
+      where metered burn crosses the standing alert threshold without a same day report naming the route
+      and cause, every metered batch records its funding class, estimate and before and after balance,
+      and no free route that misses its checkpoint stays on the critical path without rerouting. Fewer
+      than 10 observed dispatches is inconclusive rather than success. No banned account or route is probed,
+      compared or recommended, and every long or high thinking tier run records its tier ceiling, a mid
+      run quota check and the stop threshold. No seat is bound to a channel with no quota or unknown quota,
+      quota refresh results reach seat level on the standing schedule, replacement happens only on confirmed
+      insufficiency to a candidate verified in the same round, and every channel record shows API key
+      shell or account subscription type with true test status and repair entry in both the local console
+      and the shared repository. Required subscribed and free routes carry real dispatched lanes with
+      model, usage, artifact and test evidence in every batch or are marked degraded by name, heavy thinking
+      providers are dispatched in low thinking short serial shape, truncated empty replies are not retried
+      in the same shape, quota is rechecked inside a batch before exhaustion, and the exact channel funding
+      each model name is named.
+    window_days: 14
+  needs_review: false
+  rationale: 'The largest new failure in the window was metered burn discovered by the user, not by the
+    system. The user asked why the relay was missing 40 plus and why subscriptions were not prioritized
+    in message:37d66a51-872a-4f00-925f-3c4617b22ffa and message:9fa30282-90de-4965-8bb8-c45e503daf8e.
+    Investigation reported balance falling from 58.08 to 10.12 dollars, with 43.39 dollars burned on 2026-12-13,
+    of which 30.76 dollars came from the public test site preset key used for experiments and trials and
+    12.59 dollars from Claude Code, in message:assistant-msg-cf1ff169-890c-c7e2-7f3f-25d1e2975a70. The
+    fix the user then ordered was a capped cheap preset in message:7a8059a8-8073-4ab2-8dfa-c3e61e142b35
+    and message:d98e91ce-ead1-44f0-9845-ac75dcf0112d, reported done in message:assistant-msg-f4eaa627-d21b-9679-144b-9112b12d54de.
+    Separately the user found subscribed quota untouched in message:b9f5474f-568e-435a-9b73-ee602c376947,
+    so routes were neither checked for usability nor preferred. I searched the skill catalog for quota,
+    budget routing and preset key cost control and found no covering skill. I read both managed learned
+    skills: agent_dispatch_integrity covers handoff packets, baseline identity, receipts and observed
+    progress, and live_change_verification covers rebuilt assets and multi run retests. Neither classifies
+    funding source, estimates burn, bars experiments on public preset keys or checks balance before and
+    after. Both are still inside their measurement windows until 2026-12-27, so this proposal adds one
+    distinct preflight method instead of layering onto either. The skill reads caps from standing rules
+    rather than hardcoding amounts, so it routes by the user''s current direction instead of preaching
+    thrift. Update 2026-12-16: the user corrected the free first routing in message:1262d4db-37c0-4156-ab73-cedcb9fbe00d,
+    saying efficiency is the requirement and a free model that cannot do the work should not be used,
+    then imposed a five minute limit in message:a4587816-92ac-4e79-83ce-1f5b157e8a1c after repeated progress
+    questions. This skill therefore estimates latency, sets checkpoints and reroutes missed free work
+    instead of treating quota saving as the goal. Update 2026-12-16 evening: asked for Antigravity quota,
+    the assistant checked and reported both the main account and a clone account, and the user reaffirmed
+    in message:f9075cf1-7c89-4151-b1c1-b7ede983dfcd that the clone account remains banned and asked why
+    Gemini quota had burned so fast, at what thinking level and on which model. The review found a highest
+    tier run burning most of a weekly pool and a high tier unbounded long task exhausting its pool as
+    context grew. The user approved the resulting route rules in message:96037777-af12-4ec4-a004-99ed910e7be7.
+    This skill now reads banned routes before any quota probe and includes thinking tier, context growth,
+    bounded task pieces, mid run checks and a stop threshold in the estimate. Update 2026-12-17: two seats
+    were bound to a channel with no quota in message:3068d412-4b7f-446b-9a22-34deef45999a. The user then
+    set quota refresh twice a day in message:fb1be3d2-db35-442d-bddc-442d83b60ba8, refresh reaching bot
+    level in message:acaa1600-861d-4ea7-97bd-7da814f18e3a and automatic replacement to the next channel
+    in message:573ad04f-71a1-42af-a38a-5263e5b763c7, asked why the existing quota system was not linked
+    in message:f245cf4f-41a2-4126-a039-7d6223dac1cd, and clarified the generic registered provider reading
+    in message:21e4f158-be24-40dc-955f-2010f1a8f0b6. Later the user required API key shells and true account
+    subscriptions to be distinguished transparently in message:bcfe5f89-713a-4d32-9d5f-4d87f9700cf0, in
+    both the local console and the GitHub repository in message:1c6b6fd0-4f4f-45f4-99ab-e544c5d6f646.
+    This skill now records channel type and repair entry, reuses the generic quota pipeline, and gates
+    seat binding and replacement on current round verification. Schedule times and thresholds stay in
+    standing rules. Update 2026-12-20: the user asked which of her models were actually being used in
+    message:a0e97aae-6df8-406c-a2d4-126fce90e163 and ordered one named route always used in message:49dc8ccb-4c34-42cb-b168-bf5883cce7b4,
+    after the assistant admitted large work had run mainly on its own subagents while subscribed routes
+    were only quota checked in message:assistant-msg-01a28dae-21e6-7fa9-a8f5-23a7b910d152. She then ordered
+    subscribed routes used in volume in message:5ec7f903-67e6-471d-aecb-9d41b52ef4b1 and message:fc521ba7-1032-4b12-beeb-23edae25eab9,
+    a weekly pool burned from ample to zero within about an hour, and she named high thinking as the cause
+    in message:22fea3db-6b4c-4a14-a795-e904f37ee288, which the assistant confirmed with truncated empty
+    replies and parallel open ended prompts in message:assistant-msg-01a28eae-ac73-7dc9-9712-9030ad378ced.
+    She also had to ask whose quota a model name drew on in message:a9b089ca-3465-440b-b750-afb96f6c8e67
+    and ordered the free pool used in message:7f069a18-f220-4cf0-a1eb-8299a6055779. This skill now separates
+    quota checking from real dispatch, requires low thinking shape and in batch rechecks, and names the
+    funding channel per model name.'
+  review_after: '2027-01-03T20:10:00+00:00'
+  reviewed_at: '2026-12-19T20:10:00+00:00'
+  run_id: sirun_20261220_skill_improvement

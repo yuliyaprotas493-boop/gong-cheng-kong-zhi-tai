@@ -1,0 +1,83 @@
+{
+  "name": "serial-novel-1m",
+  "displayName": "长篇连载写作协议",
+  "version": "6.2.0",
+  "description": "400 万字 / 2000 章中文网络连载写作工作流：路由层 SKILL.md + 26 份 references + 7 份模板 + 9 个零依赖脚本（8 写作 + 1 文档自检）+ 3 份 JSON Schema + T1–T4 文风四档 + 13 个评测用例（7 自动 + 6 人工）+ 20 条触发用例 + 最小示例项目 + 可选 MCP server（8 工具）。",
+  "author": "serial-novel-1m contributors",
+  "license": "MIT",
+  "keywords": [
+    "小说",
+    "网文",
+    "长篇连载",
+    "写作工作流",
+    "细纲",
+    "伏笔台账",
+    "2000章",
+    "MCP"
+  ],
+  "entry": "SKILL.md",
+  "triggers": {
+    "should": [
+      "写小说", "开新书", "写一章", "续写", "修文", "改稿",
+      "大纲", "细纲", "章纲", "人设", "世界观", "伏笔", "台账",
+      "连载", "日更", "爽点", "章节字数", "节奏", "签约文"
+    ],
+    "shouldNot": [
+      "会议纪要", "周报", "工作总结", "翻译", "PPT", "Excel",
+      "代码报错", "推荐几本小说", "小说网站怎么注册"
+    ]
+  },
+  "permissions": {
+    "filesystem": "读写用户指定的项目目录（设定/大纲/台账/正文）",
+    "process": "执行包内 python 脚本",
+    "network": "无"
+  },
+  "compatibility": [
+    "Claude Code",
+    "Codex CLI",
+    "Cursor",
+    "豆包 / 本地 Agent",
+    "任意扫描 SKILL.md 的宿主",
+    "任意 MCP 客户端"
+  ],
+  "files": [
+    "SKILL.md",
+    "README.md",
+    "INSTALL.md",
+    "MIGRATION.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "plugin.json",
+    "references",
+    "templates",
+    "scripts",
+    "schemas",
+    "evals",
+    "examples",
+    "mcp"
+  ],
+  "runtime": {
+    "python": ">=3.9",
+    "dependencies": []
+  },
+  "mcp": {
+    "transport": "stdio",
+    "command": "python",
+    "args": ["mcp/server.py"],
+    "tools": [
+      "wc_chapter",
+      "check_style",
+      "check_foreshadow",
+      "new_chapter",
+      "reindex",
+      "audit_50",
+      "diff_outline",
+      "migrate"
+    ]
+  },
+  "verify": {
+    "evals": "python evals/run_evals.py",
+    "mcp": "python mcp/selftest.py",
+    "example": "python examples/minimal/_run_demo.py"
+  }
+}

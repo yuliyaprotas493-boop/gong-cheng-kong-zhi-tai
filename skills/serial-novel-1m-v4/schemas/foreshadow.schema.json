@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://serial-novel.local/schemas/foreshadow.schema.json",
+  "title": "伏笔条目",
+  "description": "一条伏笔的字段契约，与 templates/03_伏笔台账.md 七列一一对应。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "content",
+    "type",
+    "plant_chapter",
+    "due_chapter",
+    "supports_twist",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^F-[0-9]{3}$",
+      "description": "全书唯一，不复用"
+    },
+    "content": {
+      "type": "string",
+      "minLength": 4,
+      "description": "读者看到了什么异常/承诺/物件，不写“主角身世之谜”这种空话"
+    },
+    "type": {
+      "type": "string",
+      "enum": ["短", "中", "长"],
+      "description": "短 ≤20 章；中 ≤100 章；长 ≤400 章"
+    },
+    "plant_chapter": {
+      "type": "string",
+      "pattern": "^[0-9]{1,4}([–\\-~][0-9]{1,4})?$"
+    },
+    "due_chapter": {
+      "type": "string",
+      "pattern": "^[0-9]{1,4}([–\\-~][0-9]{1,4})?$"
+    },
+    "supports_twist": {
+      "type": "string",
+      "minLength": 2,
+      "description": "支撑哪次反转；不支撑任何反转的伏笔考虑删"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["未收", "已收", "已废"]
+    },
+    "note": {
+      "type": "string",
+      "description": "跨卷标“跨卷”；已废必须写原因"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "已废" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["note"],
+        "properties": { "note": { "minLength": 2 } }
+      }
+    }
+  ]
+}

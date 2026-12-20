@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://serial-novel.local/schemas/chapter.schema.json",
+  "title": "章节元数据",
+  "description": "一章的字段契约。用于脚本校验与台账生成；不要求正文按此排版。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "chapter_no",
+    "title",
+    "chapter_type",
+    "hook_type",
+    "word_count",
+    "irreversible_change",
+    "status"
+  ],
+  "properties": {
+    "chapter_no": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "volume": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 40
+    },
+    "pov": {
+      "type": "string",
+      "minLength": 1,
+      "description": "视角人物；全章只写他能感知的"
+    },
+    "time": {
+      "type": "string",
+      "description": "故事内时间，如“第三日清晨”"
+    },
+    "location": {
+      "type": "string",
+      "minLength": 1
+    },
+    "present": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "在场人"
+    },
+    "chapter_type": {
+      "type": "string",
+      "enum": ["剧情", "对话", "战斗", "情感", "探查"]
+    },
+    "hook_type": {
+      "type": "string",
+      "enum": [
+        "危机",
+        "反转",
+        "期待",
+        "误会",
+        "新信息",
+        "倒计时",
+        "选择",
+        "身份揭露",
+        "关系撕裂",
+        "规则触发",
+        "未完成动作",
+        "代价到期",
+        "第三方介入"
+      ]
+    },
+    "word_count": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 6000,
+      "description": "默认目标 1800–2400；用户另定章长时按用户"
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": { "$ref": "#/$defs/scene" }
+    },
+    "info_gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reader_knows": { "type": "string" },
+        "protagonist_knows": { "type": "string" },
+        "antagonist_knows": { "type": "string" },
+        "revealed_this_chapter": { "type": "string" }
+      }
+    },
+    "cool_point": {
+      "type": "string",
+      "description": "本章爽点；没有则写“无”，但不建议连续 3 章无"
+    },
+    "cost": {
+      "type": "string",
+      "description": "爽点代价：欠债/结仇/暴露/损耗/责任/舆论"
+    },
+    "foreshadow_planted": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^F-[0-9]{3}$" }
+    },
+    "foreshadow_paid": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^F-[0-9]{3}$" }
+    },
+    "irreversible_change": {
+      "type": "string",
+      "minLength": 4,
+      "description": "本章结束时什么不可逆地变了；只写“情绪变了”不合格"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["草稿", "待审", "已定稿"]
+    }
+  },
+  "$defs": {
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["goal", "obstacle", "result", "reaction", "dilemma", "decision"],
+      "properties": {
+        "goal": { "type": "string", "minLength": 2 },
+        "obstacle": { "type": "string", "minLength": 2 },
+        "result": { "type": "string", "enum": ["成", "败", "半成"] },
+        "reaction": { "type": "string", "minLength": 2 },
+        "dilemma": { "type": "string", "minLength": 2 },
+        "decision": { "type": "string", "minLength": 2 }
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+name: motion-vocab
+title: Motion Vocabulary
+description: Reverse-lookup glossary that turns a vague description of a web animation or motion effect into its exact term. Use when naming a motion effect, or when optimizing animations so vague "premium feel" becomes precise terms and parameters.
+category: Work and knowledge
+include_in_prompt: false

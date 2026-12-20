@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://serial-novel.local/schemas/character.schema.json",
+  "title": "角色状态卡",
+  "description": "每章只改有变化的字段；不改整卡。反派也必须有一张。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "role", "updated_chapter"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 20 },
+    "role": {
+      "type": "string",
+      "enum": ["主角", "反派", "配角"]
+    },
+    "location": { "type": "string" },
+    "goal": {
+      "type": "string",
+      "description": "他想要的具体东西，不是“变强”"
+    },
+    "resources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "relation"],
+        "properties": {
+          "target": { "type": "string", "minLength": 1 },
+          "relation": { "type": "string", "minLength": 1 },
+          "debt": { "type": "string" }
+        }
+      }
+    },
+    "injury": { "type": "string" },
+    "knowledge": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "他掌握但还没说出口的信息"
+    },
+    "debts": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "emotion_baseline": { "type": "string" },
+    "bottom_line": {
+      "type": "string",
+      "description": "什么情况下他会翻脸"
+    },
+    "updated_chapter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000
+    }
+  }
+}

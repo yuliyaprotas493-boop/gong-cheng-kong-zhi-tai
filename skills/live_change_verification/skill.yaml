@@ -1,0 +1,152 @@
+name: live_change_verification
+title: Verify a live change
+description: Check a rebuilt app, artifact, space, replacement package or synced system at the exact entry
+  the user opens before reporting it as working, with real data whose timestamp keeps advancing, unreadable
+  values marked unknown, every named surface on the new version, rules wired as pre action gates in source
+  rather than only written, a public repository privacy and history scan, clean clone tests, continuous
+  integration parity, endpoint auth and error surfaces, a visual check, type matched scheduled action
+  arguments and repeated failure stopped or backed off.
+category: Work and knowledge
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - 6767-cfd1
+  - f0a4c7e6
+  - b22d6c7b
+  - b500f119
+  - 830e1de34b4a3a031b2aa7a6b6411e05d7f73b1ecdaa30766e9a5b14808fb96d
+  - message:209bc564-4a93-4711-ba73-aaba5ad5cfae
+  - message:7558ed22-c8bc-4176-8224-18d640d89f05
+  - message:e7761bd9-f49c-471e-93f0-9d6dfc384081
+  - cron:u05-console-daily-refresh
+  - cron:u05-delivery-sweep
+  - message:c193a382-a1c2-4bf8-8a75-e50331d724c3
+  - message:f002cbca-8f30-43df-97c0-5b21f3aea4cf
+  - message:60e757cb-f297-41e7-a2b9-bc7cfff93a33
+  - message:235e14f9-0f3d-4933-bd53-679f94210ea4
+  - message:c59c93e5-6ed3-413a-bd25-83ef4f210329
+  - message:666dfbfa-df17-4b4b-9497-c689fefd5b74
+  - message:6e170036-bf56-4a7c-a7e3-fea8ea9be3b7
+  - message:d27b8905-c0b2-412a-a798-a89478b0d1a8
+  - message:bcfe5f89-713a-4d32-9d5f-4d87f9700cf0
+  - message:1c6b6fd0-4f4f-45f4-99ab-e544c5d6f646
+  - message:assistant-msg-01a2834d-38da-756c-b5bc-cfe411c83ada
+  - message:e0d8142f-c337-4c5f-9520-6d3bf25d0cc9
+  - message:036806b3-e70d-42bf-ae08-66b9f2e8e73b
+  - message:7a112207-60fb-4290-9ea1-00d788d35e31
+  - message:78ca62a5-b3bf-48cd-b021-b0c8cfebee34
+  - message:461481b7-f782-400b-ac14-2b2b5cb39fee
+  - message:687917b3-b70f-4297-b861-39d06b678323
+  - message:627e6ec1-9018-4dd6-a14f-4696541e1a63
+  - message:5b828b69-8f05-41f6-a747-8cb57927f6d6
+  - message:9a366fe4-ff38-489e-a71a-7a17b351f1b4
+  - message:f3350a99-dd1f-43f1-9745-5df4831125f2
+  - message:ce13bf55-7374-48a6-8310-413268547907
+  - message:134ce404-e2ec-4bdd-b966-77cbaaeba120
+  - message:e2aade2f-e5c4-4741-af97-59b24b94f0a9
+  - message:4f17892e-5a8c-4a36-9d7c-c1e8ab3e17f3
+  - cron:u05-delivery-file-test-a
+  - message:669757dd-8f04-4e8f-aca1-c604fe85efac
+  - message:5a7cf864-80bd-4662-97ea-cfb1b1054976
+  - message:fd8709b8-6075-4621-bff3-0fc66c408921
+  - message:assistant-msg-01a28f9f-7e2f-7796-a409-02e91753bd8b
+  - cron:console-watchdog-backup
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: In the 30 days after this update, no build or artifact change is reported as done
+      while a referenced asset fails to load, the user entry is empty or stale, or a dependent schedule
+      keeps failing with the same error, and no behaviour change is reported as working on a single live
+      run. Every artifact repair records a successful scheduled run or a disabled job with the cause named.
+      No authoritative replacement package is downgraded to merge or preview choices, no change is called
+      synced while a named surface still holds the old version, and no seat or role passes verification
+      as a relabelled group object. No rule is reported in effect while it exists only as document text
+      without wired source, a real pipeline run and matching display, and no public push is reported clean
+      while a whole tree scan still finds private names, records, paths or financial rules in frontend,
+      generated or data files, with current tree and history reported separately. No realtime display
+      is reported fixed on a one time backfill without an advancing timestamp at the user entry, no unreadable
+      value shows as zero or blank, no replaced feed keeps a second writer, no demo or annotation removal
+      is reported complete with a leftover on any surface, every machine checkable rule runs as a pre
+      action gate in the shared repository with an automatic repair route, and no scheduled action is
+      left failing on an argument type mismatch. No repository is reported ready while clean clone tests
+      fail on host coupled fixtures, workflows lack a toolchain the code fail closes on, the pushed head
+      has no read continuous integration result, sibling endpoints lack the auth and host check, broad
+      handlers mask server faults, a gate passes a known bad input, dual implementations diverge on edge
+      inputs, or history cleanup leaves residual refs or backup material unreported. Repeated worker startup,
+      overload or admission timeouts trigger backoff and a broken feed report rather than retry pileup.
+    window_days: 30
+  needs_review: false
+  rationale: 'Two same-shape failures recurred in the window. A rebuilt deploy was reported done while
+    a renamed asset was missing, once with the JS file in 053b and again with CSS on 2026-11-26, because
+    hashes were not re-read for both file types after the rebuild. Separately, director contract rule
+    14 passed a live test in test 5 and failed the same check in test 6 (message 6767-cfd1), after earlier
+    single-pass fixes for the same rule in tests 2 and 4, so one passing run gave false confidence. I
+    read the second_chance skill at ~/workspace/custom-skills/second_chance/SKILL.md (revision
+    830e1de34b4a3a031b2aa7a6b6411e05d7f73b1ecdaa30766e9a5b14808fb96d, last checked 2026-11-23) and it
+    contains neither the hash re-check nor the multi-run retest, and it carries no managed flag so this
+    loop cannot update it. A skill search for live retest and deploy verification returned no covering
+    system skill, and the inventory shows 0 managed learned skills. This new skill codifies the two checks
+    as one reusable method, and its text now states explicitly that these are Muse''s own pre-report checks
+    and final acceptance verification stays with 绽, so it does not contradict the second_chance rule that
+    acceptance verification stays with 绽 and uploads do not wait for approval. Update 2026-12-16: what-went-wrong.md
+    recorded 310 failed runs of u05-console-daily-refresh and u05-delivery-sweep, each saying the artifact
+    server bundle was not built by the artifact builder and must not be built or edited through exec,
+    while the user reported in message:209bc564-4a93-4711-ba73-aaba5ad5cfae that the console they opened
+    loaded nothing after being told it was done, in message:7558ed22-c8bc-4176-8224-18d640d89f05 that
+    renamed groups had not followed into their entry, and in message:e7761bd9-f49c-471e-93f0-9d6dfc384081
+    that a half screen display defect was visible in their recording. Skill search found no artifact entry
+    or repeated schedule failure method, so this managed skill now covers artifact tool only changes,
+    full impact surface, user entry real data, visual viewport checks and stopping a deterministically
+    failing schedule. Update 2026-12-16 evening: a user supplied console package was first treated as
+    a candidate with merge, preview or archive choices, and the user corrected it in message:c193a382-a1c2-4bf8-8a75-e50331d724c3
+    and message:f002cbca-8f30-43df-97c0-5b21f3aea4cf to direct replacement with the package authoritative.
+    The user then asked in message:60e757cb-f297-41e7-a2b9-bc7cfff93a33 whether it had been uploaded to
+    the repository, in message:235e14f9-0f3d-4933-bd53-679f94210ea4 why the rules had not been uploaded
+    at the start and why the console itself still looked unchanged, and in message:666dfbfa-df17-4b4b-9497-c689fefd5b74
+    whether the repository was synced, while console code was still acknowledged as not synced back. A
+    screenshot correction in message:c59c93e5-6ed3-413a-bd25-83ef4f210329 showed department seats still
+    rendered as group chats when each seat should be a single bot direct chat. This skill now checks replacement
+    handling, every named sync surface separately, and the underlying object type and action path rather
+    than its label. Update 2026-12-17: a quota rule was first landed as document text and the user corrected
+    it in message:6e170036-bf56-4a7c-a7e3-fea8ea9be3b7 and message:d27b8905-c0b2-412a-a798-a89478b0d1a8,
+    telling Muse to change the repository source and connect the line. The channel type mechanism then
+    had to exist in both the local console and the GitHub repository in message:bcfe5f89-713a-4d32-9d5f-4d87f9700cf0
+    and message:1c6b6fd0-4f4f-45f4-99ab-e544c5d6f646. Code audit rounds also kept finding private material
+    in the public repository, including hardcoded private financial rules the earlier scan missed in message:assistant-msg-01a2834d-38da-756c-b5bc-cfe411c83ada,
+    a real snapshot file and a private project name, after which the user first said to delete history
+    in message:e0d8142f-c337-4c5f-9520-6d3bf25d0cc9 and then dropped it as too much trouble in message:036806b3-e70d-42bf-ae08-66b9f2e8e73b.
+    This skill now requires wired source plus a real run for rule changes and a whole tree privacy scan
+    with current tree and history separated. Update 2026-12-19: the user found recorded rules were still
+    broken because they were read on demand and asked for them to become program in message:7a112207-60fb-4290-9ea1-00d788d35e31,
+    with the condition that gates must not block autonomous running in message:78ca62a5-b3bf-48cd-b021-b0c8cfebee34,
+    then ordered the push scan wired into automatic checks in message:461481b7-f782-400b-ac14-2b2b5cb39fee.
+    The console still loaded slowly with zero people working in message:687917b3-b70f-4297-b861-39d06b678323,
+    data was still dated three days earlier in message:627e6ec1-9018-4dd6-a14f-4696541e1a63, the user
+    corrected that realtime refresh rather than a backfill was required in message:5b828b69-8f05-41f6-a747-8cb57927f6d6,
+    per bot context usage could not be read in message:9a366fe4-ff38-489e-a71a-7a17b351f1b4, and an expired
+    data pull still had not finished after two minutes in message:f3350a99-dd1f-43f1-9745-5df4831125f2
+    with the task chain unable to update in message:ce13bf55-7374-48a6-8310-413268547907. Demo content
+    and AI annotations remained after removal was reported in message:134ce404-e2ec-4bdd-b966-77cbaaeba120,
+    message:e2aade2f-e5c4-4741-af97-59b24b94f0a9 and message:4f17892e-5a8c-4a36-9d7c-c1e8ab3e17f3. What
+    went wrong also recorded scheduled runs failing on argument type mismatches, with string fields receiving
+    objects, in cron:u05-console-daily-refresh and cron:u05-delivery-file-test-a. This skill now proves
+    freshness by an advancing timestamp, marks unreadable values unknown, keeps one feed writer, re scans
+    removals on every surface, gates rules before the guarded action and type checks scheduled action
+    arguments with one real run. Update 2026-12-20: outside audits the user forwarded and ordered fixed
+    in message:fd8709b8-6075-4621-bff3-0fc66c408921, recorded in message:669757dd-8f04-4e8f-aca1-c604fe85efac
+    and message:5a7cf864-80bd-4662-97ea-cfb1b1054976, found defects internal checks had missed. A cleanup
+    comment had broken a test file syntax, workflows lacked the toolchain for a binary the code fail closes
+    on, sibling data endpoints lacked the token and host check, broad handlers masked server faults as
+    client conflicts, silent exception swallowing hid stalls, clean clone tests assumed runtime directories
+    and host skill files, dual implementations diverged on high code point names through runtime classification
+    tables, and deleted snapshots remained readable in history. After the rewrite the assistant still
+    had to report residual host refs and a backup mirror holding removed material in message:assistant-msg-01a28f9f-7e2f-7796-a409-02e91753bd8b.
+    What went wrong also recorded repeated space worker startup timeouts, overload rejections and database
+    admission timeouts across cron:u05-console-daily-refresh, cron:u05-delivery-sweep and cron:console-watchdog-backup.
+    This skill now requires clean clone tests, workflow parity with a read run result, whole surface auth
+    and error checks, gates proved able to fail, shared explicit comparison tables, history residue reporting
+    and overload backoff.'
+  review_after: '2027-01-19T20:10:00+00:00'
+  reviewed_at: '2026-12-19T20:10:00+00:00'
+  run_id: sirun_20261220_skill_improvement

@@ -1,0 +1,21 @@
+name: two_factor_authenticator_setup
+title: Set up authenticator two factor authentication
+description: Guide authenticator app two factor setup to a verified enabled state, including manual setup key entry when the QR code and authenticator are on the same phone.
+category: Privacy
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:565bb245-79ee-4979-8b5b-9d94dd284d97
+  - message:c53a2726-15ad-4dad-a4fa-c44f919349db
+  - message:e65a9c94-d9f9-4efe-b900-38bb95de5e2e
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: In the 90 days after this skill is added, every observed authenticator setup either reaches a verified enabled state or is left clearly unfinished, with zero suggestions to scan a screenshot or the same phone screen, zero setup keys, one time codes or recovery codes relayed through chat, and recovery codes confirmed saved before the final enable step. No observed setup is inconclusive rather than success.
+    window_days: 90
+  needs_review: false
+  rationale: 'During a GitHub two factor setup on 2026-12-16 the QR code and Google Authenticator were on the same phone. The user asked how to add it manually in message:565bb245-79ee-4979-8b5b-9d94dd284d97, then asked for the setup key to be sent in chat in message:c53a2726-15ad-4dad-a4fa-c44f919349db, then corrected the screenshot idea in message:e65a9c94-d9f9-4efe-b900-38bb95de5e2e because the authenticator cannot scan from the photo library. Skill search found no authenticator setup method. This skill records the same phone manual path in the browser on their phone, the long lived nature of the setup key, the risk of mixing setup pages, and recovery codes saved before enabling.'
+  review_after: '2027-03-16T12:42:00+00:00'
+  reviewed_at: '2026-12-16T12:42:00+00:00'
+  run_id: sirun_20261216_skill_improvement

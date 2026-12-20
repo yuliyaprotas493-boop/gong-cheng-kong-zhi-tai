@@ -1,0 +1,25 @@
+name: email_forwarding_setup
+title: Set up forwarding from an unconnected mailbox
+description: Set up automatic forwarding from a mailbox with no connector to a connected mailbox, with the sign in requirement stated plainly and arrival verified before it is called working.
+category: Communication
+include_in_prompt: false
+amends:
+  skill: email_management
+  reviewed_revision: 0f08e5a6f7bbd9597d039f2adcfe85b9155f8697c80cfbb85010d5f96781f3ec
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:875d3a81-da15-44ed-b4f0-2e9f5dc0fbd0
+  - message:707386ca-7f2a-474a-b8b2-f19c1f67d9c8
+  - message:e39f6c0a-630c-4acd-ab68-3d56677cab64
+  - message:160a00e0-e8cc-4b48-8101-85a61997f013
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: In the 90 days after this amendment is added, every observed forwarding setup from an unconnected mailbox states the one time sign in requirement before a route is chosen, offers self setup when account safety is a concern, asks for no authorisation code or password in chat, and is called working only after destination confirmation and an arriving test message. No observed setup is inconclusive rather than success.
+    window_days: 90
+  needs_review: false
+  rationale: 'On 2026-12-17 the user asked to bind a QQ mailbox with an authorisation code in message:875d3a81-da15-44ed-b4f0-2e9f5dc0fbd0 and chose forwarding to the connected Google mailbox in message:707386ca-7f2a-474a-b8b2-f19c1f67d9c8. The browser route then still required a QQ sign in, the user said the authorisation code was ready in message:e39f6c0a-630c-4acd-ab68-3d56677cab64, and then withdrew in message:160a00e0-e8cc-4b48-8101-85a61997f013 for fear of the account being banned. The first self setup instructions also pointed at the app before a correction named the web settings path and the destination confirmation step. Skill search found only the shipped email_management skill, which covers connected mailboxes and says nothing about forwarding setup, so this amendment adds the sign in disclosure, the self setup route and the confirmation plus test message verification.'
+  review_after: '2027-03-17T12:50:00+00:00'
+  reviewed_at: '2026-12-17T12:50:00+00:00'
+  run_id: sirun_20261217_skill_improvement
