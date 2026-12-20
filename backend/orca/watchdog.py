@@ -86,7 +86,6 @@ REFRESH_ORCA = HERE / "refresh_orca.py"
 REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
 BACKUP_PY = HERE / "backup.py"
-BACKUP_STATUS = HERE / "backup-status.json"
 sys.path.insert(0, str(HERE))
 import health as health_mod  # noqa: E402  日志轮转 + health-live 聚合
 import snapshot_guard  # noqa: E402  快照 seq/心跳盖章 + 旧 seq 拒收校验
@@ -95,6 +94,7 @@ QUEUE_BRIDGE = WORK / "crewvela/queue_bridge.py"
 # 目录对齐 (P1): live 数据与 pidfile 统一在 backend/data (refresh/collector 落盘处),
 # 不再盯 backend/orca 旧目录。CONSOLE_DATA_DIR 可覆盖。
 DATA = Path(os.environ.get("CONSOLE_DATA_DIR", WORK / "data"))
+BACKUP_STATUS = DATA / "backup-status.json"
 SESSIONS = DATA / "sessions-live.json"
 QUOTA = DATA / "quota-live.json"
 ORCA = DATA / "orca-live.json"

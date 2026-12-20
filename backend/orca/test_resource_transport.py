@@ -50,8 +50,9 @@ for line in sys.stdin:
             continue
         output({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"wrong-session"}}}})
         if bad:effort="low"
+        if mode=="downgrade":effort="mid"
         output({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":opts()}}})
-        if bad:continue
+        if bad or mode=="downgrade":continue
         output({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"result"}}}})
         r={"stopReason":"end_turn"}
     elif method=="session/cancel":break
@@ -86,6 +87,14 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(r["state"],"needs_review")
         self.assertEqual([c["method"] for c in calls].count("session/prompt"),1)
         self.assertTrue(any(c.get("method")=="session/cancel" and c["params"]["sessionId"]=="s1" for c in calls))
+
+    def test_downgrade_inside_allowed_range_is_rejected(self):
+        # max=high, allowed mid..high; adapter drops to mid mid-prompt.
+        r,calls=self.run_transport("downgrade")
+        self.assertEqual(r["state"],"needs_review")
+        self.assertEqual(r["attempts"][0]["requestedEffort"],"high")
+        self.assertEqual(r["attempts"][0]["observedEffort"],"mid")
+        self.assertTrue(any(c.get("method")=="session/cancel" for c in calls))
 
     def test_stream_text_overflow_is_needs_review_not_success_or_user_cancel(self):
         with patch.object(acp_client, "MAX_ACP_RESPONSE_BYTES", 3):

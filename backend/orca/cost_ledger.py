@@ -1,33 +1,12 @@
 #!/usr/bin/env python3
-"""token 真账层 (2026-12-15 低风险升级): 只记真数, 不估算金额。
-
-采集源 (都已在本目录, 不碰凭据不解密):
-  sessions-live.json  每会话累计 tokens{input,output,cacheRead,cacheWrite,reasoning,total}
-                      -> 按会话与账本上次累计做差, 落 delta 行; 首次见到落
-                      initial-snapshot 行 (历史累计, 起始未知, 明标不可按日拆分)。
-  context-state.json  压缩碎片 lastResult{before,after} 是上下文大小不是用量
-                      -> 落 observation 行, countInTotals=false, 绝不混进 token 合计。
-  context-live.json   cumulativeTokens 与 sessions total 同源同数 -> 只做对账, 不重复记。
-落盘 cost-ledger.jsonl (本目录, 新格式 v1), 每行:
-  {schema, id, ts, collectedAt, who, agent, sessionId, model,
-   tokens{input,output,cacheRead,cacheWrite,reasoning,total}, cumulativeTokens,
-   sourceCostUsd(源里有才记, 无则 null), source, kind, coverage, countInTotals}
-幂等: 同一累计值重复采集不落新行。金额口径见 cost_config.json/cost_amount.py
-(订阅摊销/按量实价/credits,估算明标待填不编);本层只记 token 真数,
-sourceCostUsd 只是源字段原样保存 (覆盖不全, 不可当总费用)。
-用法: cost_ledger.py [--collect] [--summary]
-      cost_ledger.py --aggregate [--by person|model|day|all]
-                     [--person X] [--model Y] [--from YYYY-MM-DD]
-                     [--to YYYY-MM-DD] [--csv PATH]
-聚合 (aggregate, 借 ccusage 按日×模型口径): 按人/按模型/按日三维,
-估算 (ccusage 价格表 estimatedCostUsd, 同日同人同模型取最新行防双计)
-与实付分开标 -- 本账无账单实付数据接入, actualPaidUsd 恒 null 明标,
-sourceCostUsd 只是源字段局部记录单列, 绝不冒充实付; 订阅摊销走
-cost_amount/cost_config 口径 (月费摊 token, isEstimate 明标, 待填
-渠道金额 null 不编)。按日只归 delta 行 (collectedAt 换算 Asia/
-Shanghai 日期) 与 ccusage 估算行 (自带 date); initial/reset 快照
-起始未知, 进「未归日」桶, 不硬拆到某天。
-"""
+"""token 真账层: 只记真数不估算。sessions-live 累计做差落 delta 行
+(首次 initial-snapshot 明标); context-state 只 observation 不入合计;
+context-live 只对账。落盘 cost-ledger.jsonl, 幂等。sourceCostUsd 为
+源累计费用做差后的增量, sourceCostCumulativeUsd 存累计原值 (整改2路4,
+旧账累计行做差兼容, 见 cost_deltas)。金额口径见 cost_amount/config,
+估算明标、实付恒 null 不冒充。用法: --collect/--summary/--aggregate
+[--by person|model|day|all] [--person X] [--model Y] [--from/--to 日期]
+[--csv PATH]; 按日只归 delta 行, 快照行进未归日桶不硬拆。"""
 import argparse, csv, fcntl, hashlib, io, json, os, sys, time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -36,6 +15,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LEDGER = HERE / "cost-ledger.jsonl"
 TOKEN_KEYS = ("input", "output", "cacheRead", "cacheWrite", "reasoning", "total")
+try: from cost_deltas import source_cost_deltas as _source_cost_deltas
+except ImportError: from .cost_deltas import source_cost_deltas as _source_cost_deltas
 
 
 def now_iso():
@@ -83,9 +64,15 @@ def collect(base=HERE, ledger_path=None):
         rows, _bad = read_ledger(ledger_path)
         seen_ids = {r.get("id") for r in rows}
         last_cum = {}  # (agent,sessionId) -> cumulativeTokens dict
+        last_cost = {}  # 上次累计 sourceCostUsd
         for r in rows:
             if r.get("countInTotals") and r.get("cumulativeTokens"):
                 last_cum[(r.get("agent"), r.get("sessionId"))] = r["cumulativeTokens"]
+            if r.get("countInTotals"):
+                cum_cost = _num(r.get("sourceCostCumulativeUsd"))
+                if cum_cost is None:
+                    cum_cost = _num(r.get("sourceCostUsd"))  # 旧行本身是累计
+                if cum_cost is not None: last_cost[(r.get("agent"), r.get("sessionId"))] = float(cum_cost)
         new_rows = []
         collected_at = now_iso()
 
@@ -114,6 +101,12 @@ def collect(base=HERE, ledger_path=None):
                 if delta["total"] < 0:  # 累计回退 (会话重建/源重置): 明标, 不记负账
                     delta, kind = cum, "reset-snapshot"
                     coverage = "源累计回退后重新快照: 与此前行可能重叠, 合计需谨慎"
+            cum_cost = _num((s.get("tokens") or {}).get("costUsd"))
+            if cum_cost is None: cost_delta = None
+            else:
+                prev_cost = last_cost.get(key)
+                cost_delta = float(cum_cost) if prev_cost is None or cum_cost < prev_cost \
+                    else float(cum_cost) - prev_cost
             rid = _row_id("sessions", key[0], key[1], cum["total"], cum["input"], cum["output"])
             if rid in seen_ids:
                 continue
@@ -125,7 +118,8 @@ def collect(base=HERE, ledger_path=None):
                 "sessionId": s.get("sessionId"),
                 "model": s.get("model") or "未记录",
                 "tokens": delta, "cumulativeTokens": cum,
-                "sourceCostUsd": _num((s.get("tokens") or {}).get("costUsd")),
+                "sourceCostUsd": cost_delta,
+                "sourceCostCumulativeUsd": cum_cost,
                 "source": "sessions-live.json", "kind": kind,
                 "coverage": coverage, "countInTotals": True})
 
@@ -194,7 +188,10 @@ def summary(ledger_path=LEDGER):
     totals = {k: 0 for k in TOKEN_KEYS}
     kinds = defaultdict(lambda: {"rows": 0, "totalTokens": 0})
     recorded_cost, recorded_cost_rows = 0.0, 0
-    for r in counted:
+    cost_deltas = _source_cost_deltas(rows)
+    for i, r in enumerate(rows):
+        if not r.get("countInTotals"):
+            continue
         t = _tokens(r.get("tokens"))
         for k in TOKEN_KEYS:
             totals[k] += t[k]
@@ -206,8 +203,8 @@ def summary(ledger_path=LEDGER):
         slot["rows"] += 1
         for k in TOKEN_KEYS:
             slot[k] += t[k]
-        if _num(r.get("sourceCostUsd")) is not None:
-            recorded_cost += float(r["sourceCostUsd"])
+        if i in cost_deltas:
+            recorded_cost += cost_deltas[i]
             recorded_cost_rows += 1
     ts_list = sorted(r["ts"] for r in counted if r.get("ts"))
     return {
@@ -230,7 +227,7 @@ def summary(ledger_path=LEDGER):
                     "估算明标,待填渠道金额null不编;本层只记token真数",
             "sourceCostUsdRecordedPartial": round(recorded_cost, 6),
             "sourceCostUsdRows": recorded_cost_rows,
-            "sourceCostUsdNote": "源字段原样保存的局部数 (覆盖不全), 不是总费用, 不可直接引用为花费",
+            "sourceCostUsdNote": "源累计费用已按会话做差记增量 (累计原值存 sourceCostCumulativeUsd), 覆盖不全, 不是总费用",
         },
     }
 
@@ -302,7 +299,9 @@ def aggregate(ledger_path=LEDGER, by="all", person=None, model=None,
                 return False
         return True
 
-    counted = [r for r in rows if r.get("countInTotals") and _keep(r)]
+    counted = [(i, r) for i, r in enumerate(rows)
+               if r.get("countInTotals") and _keep(r)]
+    cost_deltas = _source_cost_deltas(rows)  # 全历史做差, 过滤不重置累计
     # ccusage 估算去重: (date,agent,model) 取最新 collectedAt, 防当日长大双计
     latest_est = {}
     for r in rows:
@@ -323,14 +322,14 @@ def aggregate(ledger_path=LEDGER, by="all", person=None, model=None,
     out_dims = {}
     for dim in wanted:
         slots = {}
-        for r in counted:
+        for i, r in counted:
             s = slots.setdefault(dims[dim](r), _slot())
             t = _tokens(r.get("tokens"))
             s["rows"] += 1
             for k in TOKEN_KEYS:
                 s[k] += t[k]
-            if _num(r.get("sourceCostUsd")) is not None:
-                s["recordedSourceCostUsdPartial"] += float(r["sourceCostUsd"])
+            if i in cost_deltas:
+                s["recordedSourceCostUsdPartial"] += cost_deltas[i]
                 s["recordedSourceCostRows"] += 1
         for r in estimates:
             s = slots.setdefault(dims[dim](r), _slot())
@@ -351,13 +350,13 @@ def aggregate(ledger_path=LEDGER, by="all", person=None, model=None,
         out_dims[dim] = rows_out
 
     totals = _slot()
-    for r in counted:
+    for i, r in counted:
         t = _tokens(r.get("tokens"))
         totals["rows"] += 1
         for k in TOKEN_KEYS:
             totals[k] += t[k]
-        if _num(r.get("sourceCostUsd")) is not None:
-            totals["recordedSourceCostUsdPartial"] += float(r["sourceCostUsd"])
+        if i in cost_deltas:
+            totals["recordedSourceCostUsdPartial"] += cost_deltas[i]
             totals["recordedSourceCostRows"] += 1
     for r in estimates:
         totals["estimateRows"] += 1

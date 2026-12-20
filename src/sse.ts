@@ -43,6 +43,24 @@ function buildUrl(base: string, lastEventId: string): string {
   return path + (kept.length ? `?${kept.join("&")}` : "") + hash;
 }
 
+// 自动更新开关（整改2路5）：关时 SSE 事件不触发任何刷新，与轮询
+// refetchInterval 同口径；App 侧 setAuto 同步此旗（统一刷新入口）。
+let sseAutoRefresh = true;
+export function setSseAutoRefresh(enabled: boolean) { sseAutoRefresh = enabled; }
+export const sseAutoRefreshEnabled = () => sseAutoRefresh;
+// channel -> 只失效相关查询（局部更新，不再全局 invalidateQueries）。
+// 未知 channel 只刷 live，不叠加全量。
+export const SSE_CHANNEL_QUERIES: Record<string, string[]> = {
+  feed: ["live"], sessions: ["live"], context: ["live"], orcaLive: ["live"],
+  quota: ["live", "channel-ledger"], cost: ["live"], infra: ["live"],
+  watchdog: ["live"], queue: ["queue", "queue-board", "inbox"],
+  realtime: ["realtime-search"], sansheng: ["sansheng"],
+  taskpool: ["live"], comms: ["inbox", "rooms"], routes: ["routes"],
+  channel: ["inbox"], dashboard: ["dashboard"],
+};
+export const sseQueriesForChannel = (channel: string): string[] =>
+  SSE_CHANNEL_QUERIES[channel] ?? ["live"];
+
 export function startSse(onEvent: (channel: string, type: string) => void) {
   if (typeof EventSource === "undefined") return () => {};
   const url =
@@ -60,6 +78,7 @@ export function startSse(onEvent: (channel: string, type: string) => void) {
       retry = 0;
       setStatus("live");
       if (e.lastEventId) lastEventId = e.lastEventId;
+      if (!sseAutoRefresh) return; // 关自动更新：只记 seq 不刷新
       try {
         const msg = JSON.parse(e.data);
         onEvent(msg.channel || "", type);

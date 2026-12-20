@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { startSse } from "./sse";
+import { startSse, sseQueriesForChannel } from "./sse";
 import "./theme.css";
 import "./refine.css";
 import "./interaction-fixes.css";
@@ -82,6 +82,6 @@ void import("./mass1-b.css");
 void import("./mass1-c.css");
 whenIdle(() => {
   // SSE 实时推送：事件到达即失效缓存刷新，替 20 秒轮询（轮询降 60 秒兜底）
-  startSse(() => queryClient.invalidateQueries());
+  startSse((channel) => { for (const k of sseQueriesForChannel(channel)) void queryClient.invalidateQueries({ queryKey: [k] }); });
   void import("./subpages-interactions.css");
 });

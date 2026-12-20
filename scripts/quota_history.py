@@ -29,9 +29,7 @@ quota-history.jsonl 一行，供 guide_metrics.py 额度列起止双读数
 - 幂等去重：按 fetched_at 解析后时刻比（异时区同刻同判），
   已存在则不重复 append，输出 status=skipped 明标 exit 0。
   历史文件已有畸形行不触碰、不参与去重（读侧计数 gaps）。
-- 文件锁（quota-history.jsonl.lock flock 独占）防并发写坏；
-  锁内读历史判重再 append 单行、flush+fsync；历史末行无
-  换行时先补换行，不粘连坏行。
+- 文件锁防并发写坏；锁内判重 append、flush+fsync。
 
 用法：python3 scripts/quota_history.py [--data-dir DIR]
       python3 scripts/quota_history.py --selftest
@@ -151,9 +149,8 @@ def append_snapshot(data_dir):
     line = json.dumps(cleaned, ensure_ascii=False, allow_nan=False)
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
-        with open(hist_path.with_suffix(".jsonl.lock"), "a+",
-                  encoding="utf-8") as lock_f:
-            fcntl.flock(lock_f, fcntl.LOCK_EX)
+        with open(str(hist_path)+".gov-lock","a+") as g,open(hist_path.with_suffix(".jsonl.lock"),"a+") as lock_f:
+            fcntl.flock(g,fcntl.LOCK_EX);fcntl.flock(lock_f,fcntl.LOCK_EX)
             existing = ""
             if hist_path.exists():
                 existing = hist_path.read_text(encoding="utf-8",

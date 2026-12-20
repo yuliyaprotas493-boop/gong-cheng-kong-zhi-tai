@@ -39,10 +39,7 @@ live_blocked/验收 sha256/疑似卡死成员 id 集全等；recommend_count
 必入指纹——gap=0 时 would_dispatch 恒空，只含逐条会让推荐
 0→n 同指纹被去重吞行）不重复落盘防刷屏，输出
 deduped=true；状态或验收变化（指纹变）照常落新条，断档复发
-不被历史同指纹吞掉。落盘行是 logged=true/deduped=false 的
-真实副本（行在盘上即已落盘）；stdout 记录的 logged/deduped
-由 append_log 返回值回填，去重时 stdout logged=false 且日志
-无新行。--no-log 纯只读不落盘。
+不被历史同指纹吞掉。--no-log 纯只读不落盘。
 
 用法：
   python3 scripts/idle_refill_shadow.py --selftest
@@ -264,8 +261,8 @@ def append_log(log_path, record):
     尾行不可解析视为无上一条，照常 append（旧行保留不删）。"""
     p = Path(log_path).expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a+", encoding="utf-8") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    with open(str(p)+".gov-lock","a+") as g,open(p,"a+") as f:
+        fcntl.flock(g,fcntl.LOCK_EX);fcntl.flock(f.fileno(),fcntl.LOCK_EX)
         f.seek(0)
         lines = [ln for ln in f.read().splitlines() if ln.strip()]
         if lines:

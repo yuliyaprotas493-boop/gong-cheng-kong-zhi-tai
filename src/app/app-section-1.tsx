@@ -1,6 +1,7 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 import { type DecisionEntry, type InboxData, prefersReducedMotion, PULL_DISPATCH_TIMEOUT_MS, PULL_IDLE, type PullState, type RealtimeData, type RoomRef, routeViewKey, type SanshengData, useMdUp, useNow, type View, withPullTimeout } from "./index";
 import { api, type DashboardData, returnFocusIfInside, useEffect, useId, useMutation, useQuery, useQueryClient, useRef, useState } from "./externals";
+import { setSseAutoRefresh } from "../sse";
 
 // App 本体第 1 段（原 11148–11495 行）：hook 顺序与原 App 一致，入参 s 为前面各段的产出袋。
 export function useAppSection1(__bag: any) {
@@ -8,6 +9,7 @@ const mdUp = useMdUp();
   const routeOwner = useId();
   const queryClient = useQueryClient();
   const [auto, setAuto] = useState(true);
+  useEffect(() => { setSseAutoRefresh(auto); }, [auto]); // SSE 与轮询同受自动更新开关（整改2路5）
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<View>(() =>
     typeof window !== "undefined" &&

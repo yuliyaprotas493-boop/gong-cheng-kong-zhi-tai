@@ -9,7 +9,7 @@
 // 不冒充已送达、已保存到服务器。
 // ============================================================
 
-import { sanshengStale } from "./sanshengPolicy";
+import { sanshengStale } from "./sanshengPolicy"; import { cacheLive, staleLive, fetchQuota } from "./liveCache"; import { initLocalOutbox, sendLocal, resendLocal, decideLocal } from "./localOutbox";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -119,6 +119,8 @@ const state: Any = {
   costRows: [] as Any[],
   events: [] as Any[],
 };
+
+const persistLocalOutbox = initLocalOutbox(state);
 
 const roomMsg = (id: string, roomId: string, fromKind: string, fromCn: string, text: string, extra: Any = {}) => ({
   id, roomId, parentId: "", fromKind, fromKey: fromCn, fromCn, text, mentions: [],
@@ -479,6 +481,7 @@ export const api: ApiClient = {
     // catch 回明标原因，读不到不拖垮 snapshot 分支。snapshot 本身
     // 失败/形状不对时维持原分支，不拿任务数据冒充整页数据。
     const tasksLivePromise = fetchTasksLive();
+    const quotaPromise = fetchQuota(fetchJson);
     try {
       const d = await fetchJson("./console-snapshot.json");
       if (d && d.schema === "console-snapshot/v2" && d.firstScreen) {
@@ -577,23 +580,22 @@ export const api: ApiClient = {
               waitingPeople: base.sessionsLive.counts.waiting ?? 0,
               tasksNote: "任务历史还没接通：这里是会话和人数，不是任务件数",
               agents: [], latestEvent: "", messageCount: 0 }];
-        return {
-          snapshot: base, source: "workspace",
+        const quota = await quotaPromise; if (quota) base.quota = quota;
+        const liveResult = { snapshot: base, source: "workspace", diag, history,
           readAt: d.generatedAt || now(), feedMtimeMs: d.generatedAtMs ?? null,
-          diag,
-          decisions: state.decisions,
-          history,
-        };
+          decisions: state.decisions.filter((d: Any) => d.delivered === true) };
+        cacheLive(liveResult); return liveResult;
       }
       // demo 双源取或（刑部条件1）：快照形状不对也看两源标记，
       // tasks-live 单独 demo:true 横幅也要亮，不拿任务数据冒充整页。
       const tasksLiveBadShape = await tasksLivePromise;
+      const staleBad = staleLive("数据形状不对: 快照版本不认, 不是没人在干", (!!d && d.demo === true) || tasksLiveBadShape.demo === true, state.decisions.filter((x: Any) => x.delivered === true)); if (staleBad) return staleBad;
       base.dataStatus = { diag: "数据形状不对: 快照版本不认, 不是没人在干", ageSec: null,
         demo: (!!d && d.demo === true) || tasksLiveBadShape.demo === true,
         tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
-        diag: base.dataStatus.diag, decisions: state.decisions, history: [],
+        diag: base.dataStatus.diag, decisions: state.decisions.filter((d: Any) => d.delivered === true), history: [],
       };
     } catch (e) {
       // 文案按错误分(刑部审开箱条件2): 404=还没接数据(开箱空状态);
@@ -606,12 +608,13 @@ export const api: ApiClient = {
       // 仍 await tasks-live（自带 catch 与超时）透传其 demo，
       // tasks-live 单独 demo:true 横幅也要亮。
       const tasksLiveFetchFail = await tasksLivePromise;
+      const staleFail = staleLive(diag, tasksLiveFetchFail.demo === true, state.decisions.filter((x: Any) => x.delivered === true)); if (staleFail) return staleFail;
       base.dataStatus = { diag,
         ageSec: null, demo: tasksLiveFetchFail.demo === true,
         tasksNote: "任务链还没接通新数据：任务页空着不等于没活干" };
       return {
         snapshot: base, source: "stored", readAt: now(), feedMtimeMs: null,
-        diag: base.dataStatus.diag, decisions: state.decisions, history: [],
+        diag: base.dataStatus.diag, decisions: state.decisions.filter((d: Any) => d.delivered === true), history: [],
       };
     }
   },
@@ -804,37 +807,14 @@ export const api: ApiClient = {
   savePrefs: (a: Any) => { state.prefs = a.prefs; return ok({ savedAt: now() }); },
   getInbox: (a: Any = {}) => Promise.resolve({
     messages: state.inbox.slice(-(a.limit ?? 100)),
-    unreplied: state.inbox.filter((m: Any) => m.status === "pending").length,
+    unreplied: state.inbox.filter((m: Any) => m.status === "pending" || m.status === "failed").length,
   }),
-  sendMessage: (a: Any) => {
-    const m = {
-      id: a.id || nextId("inbox"), text: a.text || "", contextName: a.contextName || "",
-      contextSeat: a.contextSeat || 0, contextFn: a.contextFn || "", contextModel: a.contextModel || "",
-      contextEffort: a.contextEffort || "", contextLatest: a.contextLatest || "",
-      status: "pending", reply: "", error: "未连接：消息未送达",
-      createdAt: now(), updatedAt: now(), repliedAt: "",
-    };
-    state.inbox = [...state.inbox, m];
-    return Promise.resolve({ message: m });
-  },
-  resendMessage: (a: Any) => {
-    const m = state.inbox.find((x: Any) => x.id === a.id) ?? state.inbox[state.inbox.length - 1];
-    return Promise.resolve({ message: m ? { ...m, updatedAt: now() } : m });
-  },
-  decideGate: (a: Any) => {
-    const decision = { taskId: a.taskId, option: a.option, decidedAt: now() };
-    state.decisions = [...state.decisions.filter((d: Any) => d.taskId !== a.taskId), decision];
-    const message = {
-      id: a.id || nextId("inbox"), text: a.messageText || `拍板：${a.taskTitle || a.taskId} 选「${a.option}」`,
-      contextName: "", contextSeat: 0, contextFn: "", contextModel: "", contextEffort: "", contextLatest: "",
-      status: "pending", reply: "", error: "未连接：拍板只记本页",
-      createdAt: now(), updatedAt: now(), repliedAt: "",
-    };
-    state.inbox = [...state.inbox, message];
-    return Promise.resolve({ message, decision });
-  },
+  sendMessage: (a: Any) => sendLocal(state, persistLocalOutbox, now, nextId, a),
+  resendMessage: (a: Any) => resendLocal(state, persistLocalOutbox, now, a),
+  decideGate: (a: Any) => decideLocal(state, persistLocalOutbox, now, nextId, a),
   undoDecision: (a: Any) => {
     state.decisions = state.decisions.filter((d: Any) => d.taskId !== a.taskId);
+    persistLocalOutbox();
     return ok();
   },
   getReactions: () => Promise.resolve({ reactions: state.reactions }),

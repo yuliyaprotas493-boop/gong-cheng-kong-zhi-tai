@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """巡检末三行落盘记录器（续批33+返工两条件，本地未推云端，待刑部复核）。
 
-背景：续批32 两自然轮 cron result_summary 末三行
-（succession_rerun/ensure_watch/patrol_attribution）被宿主摘要生成侧
-整段丢弃/改写散文，cron 正文硬要求已到上限。仓库侧绕开宿主残余：
+背景：宿主摘要会丢末三行，仓库侧绕开：
 巡检轮结束前（第10步后、摘要前）把末三行原文落盘本机 jsonl，
 核验方以本文件 --check + 各步日志对账为准，宿主摘要仍写末三行
 但证据不依赖它。
@@ -257,8 +255,8 @@ def record(path, anchor, succession, ensure, patrol):
     path = Path(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a+", encoding="utf-8") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        with open(str(path)+".gov-lock","a+") as g,open(path,"a+") as f:
+            fcntl.flock(g,fcntl.LOCK_EX);fcntl.flock(f.fileno(),fcntl.LOCK_EX)
             f.seek(0)
             text = f.read()
             records, errors = _parse_lines(text)

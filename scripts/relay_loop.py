@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """relay_loop.py — 接力只读巡检（2026-12-19 焊账本：降格只读，永不发包）
 
-智囊团裁决落地：承诺账本（backend/data/commitments.json）唯一真相，
-execution_loop.py 是唯一派发入口（claim 独占领取 → dispatch-prepare
-注入+闸门 → 登记 → 迁在跑）。本程序 tick 只做只读巡检：
+账本唯一真相，execution_loop 是唯一派发入口。本程序只读巡检：
   - 读账本 + execution_loop.reconcile 对账 + 暂停/未知/领取/预检判定；
   - 写 relay-status.json 投影 + relay-alarms.jsonl 报警留痕（巡检输出）；
-  - 永不写账本、永不写 relay-state、永不发唤醒包（relay-outbox 不再追加），
+  - 永不写账本/state、不发唤醒包，
     重复 tick 不会重复派发；旧唤醒包只作投影不一致报警，裁定关闭时由
     execution_loop adjudicate 机制退役。
   - 暂停项目永不列入待派发（is_paused 唯一实现在 execution_loop，
@@ -46,17 +44,14 @@ WAKEUP_RUNNING = {"worker_running", "worker_spawned",
                   "worker_spawned_after_error"}
 WAKEUP_KNOWN = set(WAKEUP_BAD) | WAKEUP_RUNNING
 
-
 def now_of(args):
     if getattr(args, "now", None):
         dt = datetime.fromisoformat(args.now.replace("Z", "+00:00"))
         return (dt if dt.tzinfo else dt.replace(tzinfo=TZ)), True
     return datetime.now(TZ), False
 
-
 def fmt(dt):
     return dt.astimezone(TZ).isoformat(timespec="seconds")
-
 
 def parse_ts(s):
     try:
@@ -294,10 +289,7 @@ def _tick_locked(args, now, rehearsal, state_dir):
     }
     atomic_write(state_dir / "relay-status.json", status)
     if alarms:
-        with open(state_dir / "relay-alarms.jsonl", "a", encoding="utf-8") as f:
-            for a in alarms:
-                f.write(json.dumps({"at": fmt(now), **a},
-                                   ensure_ascii=False) + "\n")
+        append_alarms(state_dir, alarms, now)
     if args.json:
         print(json.dumps(status, ensure_ascii=False, indent=1))
     else:
@@ -310,6 +302,13 @@ def _tick_locked(args, now, rehearsal, state_dir):
         if status["ledger_note"]:
             print(f"  {status['ledger_note']}")
     return 0 if status["ok"] else 1
+
+
+def append_alarms(state_dir, alarms, now):
+    p=Path(state_dir)/"relay-alarms.jsonl"; p.parent.mkdir(parents=True,exist_ok=True)
+    with open(str(p)+".gov-lock","a+") as g:
+        fcntl.flock(g,fcntl.LOCK_EX)
+        with open(p,"a",encoding="utf-8") as f: f.writelines(json.dumps({"at":fmt(now),**a})+"\n" for a in alarms); f.flush(); os.fsync(f.fileno())
 
 
 def ack(args):

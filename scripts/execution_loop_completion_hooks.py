@@ -54,11 +54,14 @@ DEFAULT_LEDGER = REPO / "backend" / "data" / "commitments.json"
 
 
 def _append_jsonl(path, row):
+    # 持 <文件>.gov-lock 哨兵锁与 data_governance 轮转互斥, 锁内开文件
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    with open(str(path) + ".gov-lock", "a+") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def _learning_auto_scan(ledger_path, cid, to, now, trigger=None,

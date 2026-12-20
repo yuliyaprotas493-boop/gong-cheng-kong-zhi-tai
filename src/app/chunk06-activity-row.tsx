@@ -265,7 +265,7 @@ export function InboxThread({
                 <p className="mt-1 flex flex-wrap items-center justify-end gap-x-2 px-1 text-[12px] leading-4 text-[var(--chat-meta)]">
                   {m.status === "failed" ? (
                     <>
-                      <span className="font-medium text-[var(--red)]">{m.error || "没发出去"}</span>
+                      <span className="font-medium text-[var(--red)]">{m.delivery === "saved-local" ? "已保存本地草稿 · " : m.delivery === "local-draft" ? "本地草稿 · " : ""}{m.error || "没发出去"}</span>
                       <button
                         type="button"
                         disabled={resendingId === m.id}

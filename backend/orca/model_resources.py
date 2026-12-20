@@ -63,10 +63,7 @@ import quota_evidence as qe
 ADAPTERS = {"ag-ui": "AG-UI", "opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
             "gemini": "Gemini CLI", "qoder-cn": "Qoder CN", "mcode": "MiniMax mcode",
             "agy": "Antigravity"}
-# Adapter family guards: an ACP endpoint may expose other families' models
-# (agy lists claude-*; mcode lists minimax/DeepSeek-*). Authorizing those
-# under this adapter would corrupt family/quota accounting, so reject at
-# source registration, not by operator memory. Prefix -> adapter.
+# Adapter family guards: reject other families' models at registration.
 ADAPTER_MODEL_PREFIX = {"agy": "gemini-", "mcode": "minimax/MiniMax-"}
 ID = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 EFFORT_IDS = {"thought_level", "reasoning_effort", "effort", "thinking"}
@@ -439,7 +436,7 @@ def confirm(options, get_option, value):
 class BoundSession:
     def __init__(self, client, cwd, timeout=30):
         self.client, self.cwd, self.timeout = client, cwd, timeout
-        self.sid, self.options, self.allowed_efforts = None, [], []
+        self.sid, self.options, self.allowed_efforts, self.locked_effort = None, [], [], None
         self.resume_supported = False
         self.image_supported = False
 
@@ -511,6 +508,7 @@ class BoundSession:
             raise PreflightError("effort_outside_bounds")
         self.set(effort_option, level)
         self.allowed_efforts = allowed
+        self.locked_effort = level  # locked
         if not confirm(self.options, model_option, binding["model"]):
             raise PreflightError("model_changed_with_effort")
         return level
@@ -959,8 +957,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     def guard(options):
                                         opt = effort_option(options)
                                         actual = opt.get("currentValue") if opt else None
+                                        attempt["observedEffort"] = actual
                                         return (confirm(options, model_option, binding["model"])
-                                                and actual in session.allowed_efforts
+                                                and actual == session.locked_effort
                                                 and confirm(options, effort_option, actual))
                                     if not external:
                                         client.config_guard = guard
@@ -986,7 +985,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         rec["waitingReason"] = "quota_evidence_changed"
                                         atomic_json(receipt_path, rec)
                                         continue
-                                    attempt.update(sessionId=session.sid, effort=level, state="prompt_started")
+                                    attempt.update(sessionId=session.sid, effort=level, requestedEffort=level, observedEffort=None if external else level, state="prompt_started")
                                     rec["state"] = "in_flight"
                                     atomic_json(receipt_path, rec)  # crash fence before prompt transmission
                                     prompt_started = True

@@ -11,6 +11,10 @@ realtime_watch.py（workspace/realtime-search-20261215/landing）落在状态目
 
 输出 realtime-search-live.json（schema console-realtime-search/v1），
 前端「谁在干」卡片与「更多 → 实时搜查」面板读它。
+出口脱敏 (整改2): 默认输出是白名单公开投影——状态目录、daemon
+启动参数/pid、源原始链接、hub、错误原文、事件标题/链接/diff
+内容片段一律不出；完整明细只经 --detail-out 落本地文件
+(拒绝写进 public/dist 同源根)，供需鉴权的本地读取方使用。
 
 用法:
   python3 realtime_search.py                    # 读默认目录，写数据目录快照
@@ -37,6 +41,10 @@ DATA = Path(os.environ.get("CONSOLE_DATA_DIR", BACKEND / "data"))
 DEFAULT_STATE_DIR = Path(os.environ.get("REALTIME_SEARCH_DIR", Path.home() / "workspace/realtime-search-20261215/landing"))
 OUT = DATA / "realtime-search-live.json"
 SCHEMA = "console-realtime-search/v1"
+try:
+    from realtime_public import public_projection  # noqa: F401
+except ImportError:  # 包导入 (backend.collector.realtime_search)
+    from backend.collector.realtime_public import public_projection  # noqa: F401
 EVENT_TAIL_BYTES = 2_000_000
 
 
@@ -259,25 +267,43 @@ def collect(state_dir: Path, event_limit: int = 50) -> dict:
     }
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="读 realtime_watch 状态，产出控制台实时搜查快照")
-    ap.add_argument("--dir", default=str(DEFAULT_STATE_DIR), help="realtime_watch 状态目录")
-    ap.add_argument("--out", default=str(OUT), help="输出文件")
-    ap.add_argument("--events", type=int, default=50, help="事件最多带多少条")
-    ap.add_argument("--stdout", action="store_true", help="只打印，不写文件")
-    args = ap.parse_args()
-
-    state_dir = Path(os.path.expanduser(args.dir))
-    data = collect(state_dir, max(0, args.events))
-    text = json.dumps(data, ensure_ascii=False, indent=1)
-    if args.stdout:
-        print(text)
-        return 0
-    out = Path(os.path.expanduser(args.out))
+def _write_atomic(out: Path, text: str) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(out) + ".tmp")
     tmp.write_text(text + "\n", encoding="utf-8")
     os.replace(tmp, out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="读 realtime_watch 状态，产出控制台实时搜查快照")
+    ap.add_argument("--dir", default=str(DEFAULT_STATE_DIR), help="realtime_watch 状态目录")
+    ap.add_argument("--out", default=str(OUT),
+                    help="公开投影输出文件 (白名单脱敏, 可同源发布)")
+    ap.add_argument("--detail-out", default="",
+                    help="完整明细本地文件 (含链接/内容片段, 拒绝写进 public/dist)")
+    ap.add_argument("--events", type=int, default=50, help="事件最多带多少条")
+    ap.add_argument("--stdout", action="store_true",
+                    help="只打印公开投影，不写文件")
+    args = ap.parse_args()
+
+    detail_out = None
+    if args.detail_out:
+        detail_out = Path(os.path.expanduser(args.detail_out))
+        if any(part.lower().startswith(("public", "dist"))
+               for part in detail_out.parts):
+            ap.error("--detail-out 不许写进 public/dist 同源根 (明细不出站)")
+    state_dir = Path(os.path.expanduser(args.dir))
+    data = collect(state_dir, max(0, args.events))
+    if detail_out is not None:
+        _write_atomic(detail_out,
+                      json.dumps(data, ensure_ascii=False, indent=1))
+    public = public_projection(data)
+    text = json.dumps(public, ensure_ascii=False, indent=1)
+    if args.stdout:
+        print(text)
+        return 0
+    out = Path(os.path.expanduser(args.out))
+    _write_atomic(out, text)
     c = data["counts"]
     print(json.dumps({"ok": True, "out": str(out), "sources": c["sources"],
                       "errors": c["errors"], "events": data["eventsShown"],

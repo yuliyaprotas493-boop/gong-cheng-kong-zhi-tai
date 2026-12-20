@@ -817,9 +817,9 @@ def summary(base=HERE, config_path=None, ledger_path=None):
     base = Path(base)
     cfg, cfg_path = load_config(config_path or base / "cost_config.json")
     channels_cfg = cfg.get("channels") or []
-    rows, bad = cost_ledger.read_ledger(
-        Path(ledger_path) if ledger_path else base / "cost-ledger.jsonl")
-    counted = [r for r in rows if r.get("countInTotals")]
+    rows, bad = cost_ledger.read_ledger(Path(ledger_path) if ledger_path else base / "cost-ledger.jsonl")
+    counted = [(i, r) for i, r in enumerate(rows) if r.get("countInTotals")]
+    deltas = cost_ledger._source_cost_deltas(rows)
 
     agg = {}
     for ch in channels_cfg:
@@ -830,11 +830,11 @@ def summary(base=HERE, config_path=None, ledger_path=None):
             "credits": 0.0, "creditsSessions": 0}
     unmatched = {"rows": 0, "tokens": {k: 0 for k in TOKEN_KEYS}, "keys": set()}
     ledger_total = 0
-    # 渠道匹配批量判定 (一次 spawn); exc 按行序在聚合时重抛
+    # 渠道批量判定; exc 按行序重抛
     row_indices = _channel_indices(
         channels_cfg,
-        [(r.get("agent") or r.get("who"), r.get("model")) for r in counted])
-    for r, ch_index in zip(counted, row_indices):
+        [(r.get("agent") or r.get("who"), r.get("model")) for _, r in counted])
+    for (i, r), ch_index in zip(counted, row_indices):
         t = cost_ledger._tokens(r.get("tokens"))
         ledger_total += t["total"]
         if isinstance(ch_index, tuple):
@@ -851,8 +851,8 @@ def summary(base=HERE, config_path=None, ledger_path=None):
         for k in TOKEN_KEYS:
             a["tokens"][k] += t[k]
             a["models"][r.get("model") or "未记录"][k] += t[k]
-        if isinstance(r.get("sourceCostUsd"), (int, float)):
-            a["recordedSourceCostUsd"] += float(r["sourceCostUsd"])
+        if i in deltas:
+            a["recordedSourceCostUsd"] += deltas[i]
             a["recordedSourceCostRows"] += 1
 
     # credits 真数 (qoder 等 token 置 0 不入账本;从 sessions-live 读)

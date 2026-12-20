@@ -47,7 +47,12 @@ async function setup(ctx) {
           }
         } else if (req.kind === "question" && ctx.session?.form?.reply) {
           await ctx.session.form.reply({ id: req.requestId,
-            answers: Object.values(dec.answers || {}).map(a => a.selected || []) });
+            answers: Object.values(dec.answers || {}).map(a => {
+              const sel = Array.isArray(a?.selected) ? [...a.selected] : [];
+              const custom = typeof a?.custom === "string" ? a.custom.trim() : "";
+              if (custom && !sel.includes(custom)) sel.push(custom); // 补充文字不丢（整改2路5）
+              return sel;
+            }) });
         } else {
           continue;
         }

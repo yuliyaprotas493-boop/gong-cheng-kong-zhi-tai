@@ -286,7 +286,7 @@ const useTemplate = (text: string) => {
     });
     if (contextBot) {
       __bag.setNotice(
-        `已发给${chiefDisplay}，带了${__bag.displayName(contextBot.name)}的上下文。`,
+        `已提交给${chiefDisplay}（带${__bag.displayName(contextBot.name)}上下文），送达状态以聊天里的标记为准，未送达会明说。`,
       );
       __bag.setNoticeAction({ label: "看聊天", run: __bag.openChiefInbox });
     } else {

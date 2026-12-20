@@ -16,10 +16,8 @@
   ——距上次真轮转 >=24h 或可轮转文件超水位才真跑 rotate+workers+prune，
   其余轮次只 stat 水位更新状态文件；轮转后仍超水位 exit 1。
   水位报警面：alarm_schedule governance 源读状态文件+水位进告警卡。
-- 哨兵锁：轮转持 <文件>.gov-lock flock，写端（succession_probe /
-  ensure_loops / relay_loop / quota_history / completion_hooks /
-  patrol_tail_record / idle_refill_shadow 已接）append 前持同一
-  哨兵锁且锁内开文件，根治轮转窗口新 append 落旧 inode 丢失；
+- 哨兵锁：轮转与写端共持 <文件>.gov-lock、锁内开文件防丢写；
+  写端已全接锁（整改2路3补齐），ROTATE 只收接锁文件。
   全局锁序 gov-lock→写端自有锁→open，禁反向。collector-watch.log
   写端是 collector 子进程长驻 stdout fd（"ab"=O_APPEND，无法逐行持锁），不走本程序
   原子替换轮转（换 inode 后写全落已删文件），归 health.py
@@ -51,6 +49,7 @@ DATA = ROOT / "backend" / "data"
 ARCHIVE = DATA / "archive"
 
 # 轮转策略：文件 -> 活跃集保留尾行数（尾行是各探针/看护的判定依据，必须留）
+# 只轮转写端已真接 gov-lock 的文件; 未接锁日志暂不轮转 (见头注)
 ROTATE = {
     "succession-probe.jsonl": 40,      # 每行约55KB，探针只读尾行
     "relay-alarms.jsonl": 1000,

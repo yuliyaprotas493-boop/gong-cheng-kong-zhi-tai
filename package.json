@@ -67,7 +67,8 @@
     "demo": "node scripts/demo.mjs",
     "demo:clean": "node scripts/demo.mjs --clean",
     "verify:static-smoke": "node scripts/verify-static-smoke.mjs",
-    "test:doctor-mode": "node --test scripts/test-doctor-mode.mjs"
+    "test:doctor-mode": "node --test scripts/test-doctor-mode.mjs",
+    "test:send-not-fake-success-ui": "node --test scripts/test-send-not-fake-success-ui.mjs"
   },
   "type": "module",
   "version": "1.0.0"

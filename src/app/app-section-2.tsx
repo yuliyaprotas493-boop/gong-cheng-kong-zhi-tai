@@ -6,8 +6,12 @@ import { api, useEffect, useMemo, useMutation, useQuery, useRef, useState } from
 export function useAppSection2(__bag: any) {
 const resendMessage = useMutation({
     mutationFn: (id: string) => api.resendMessage({ id }),
-    onSuccess: () => {
-      __bag.setNotice("已叫总指挥了，他回复会直接出现在这里。");
+    onSuccess: (r: { message?: { status?: string; error?: string }; delivered?: boolean }) => {
+      if (r?.message?.status === "failed" || r?.delivered === false) {
+        __bag.setNotice(r?.message?.error || "重发仍未送达，原文已保存本地草稿。");
+      } else {
+        __bag.setNotice("已送达总指挥，他回复会直接出现在这里。");
+      }
       __bag.setNoticeAction(null);
     },
     onError: (e) =>

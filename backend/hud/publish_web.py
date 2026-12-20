@@ -59,6 +59,11 @@ backend/data/snapshot-loop-live.json 含 pid/本机绝对路径/指纹, 严禁
 (check_only 只查不删, 加速学习27返工)。前端读取方 UI 另批,
 本批只通供给。
 
+出口脱敏 (整改2): realtime-search-live.json 发布前再过一遍
+collector/realtime_public.public_projection 白名单投影 (生产端
+已默认脱敏, 此处兜底旧明细文件); 投影器加载失败拒绝发布并
+删同源旧拷贝, 绝不原样上站。目录/启动参数/原始链接/内容
+片段只留本地明细, 公开摘要与鉴权明细分开。
 红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假;
 public/ 下的拷贝全部被 .gitignore 挡住——真实运行数据严禁进公开仓。
 
@@ -93,6 +98,31 @@ DEFAULT_FILES = ["console-snapshot.json", "bot-quota-live.json", "dashboard-live
                  # 白名单投影 snapshot-loop-live, snapshot_loop 2g 步生产+双发;
                  # 原始心跳含 pid/绝对路径/指纹永不入发布清单)
                  "snapshot-loop-public.json"]
+
+
+_REDACTORS = {}
+
+
+def _redact_for_publish(name, doc):
+    """同源发布前脱敏: 目前 realtime-search 走白名单投影。
+
+    投影器是 collector/realtime_public.public_projection 单一
+    真源, 此处动态加载复用; 加载/投影失败抛错, 调用方按坏
+    供给处置 (不发布+删旧拷贝), 不回退原样发布。
+    """
+    if name != "realtime-search-live.json":
+        return doc
+    if "realtime" not in _REDACTORS:
+        import importlib.util
+        path = HERE.parent / "collector" / "realtime_public.py"
+        spec = importlib.util.spec_from_file_location(
+            "realtime_search_redactor", path)
+        if spec is None or spec.loader is None:
+            raise ValueError("realtime 脱敏投影器加载失败, 拒绝原样发布")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _REDACTORS["realtime"] = mod.public_projection
+    return _REDACTORS["realtime"](doc)
 
 
 def _atomic_bytes(dst, data):
@@ -164,6 +194,11 @@ def publish(files, out_dir, check_only=False, data_dir=None):
                     or doc.get("schema") != "console-health/v1"
                     or not isinstance(doc.get("goalAutorun"), dict)):
                 raise ValueError("health 形状不对 (缺 schema/goalAutorun)")
+            redacted = _redact_for_publish(name, doc)
+            if redacted is not doc:
+                doc = redacted
+                raw = (json.dumps(doc, ensure_ascii=False, indent=1)
+                       + "\n").encode("utf-8")
         except Exception as e:
             # 坏供给不发布, 且删各同源根旧拷贝防旧状态冒充现状
             for out in outs:
@@ -256,6 +291,37 @@ def selftest():
         check("check源缺失只查不删旧拷贝",
               missing == ["snapshot-loop-public.json"]
               and (out / "snapshot-loop-public.json").exists())
+        # 出口脱敏兜底 (整改2): 旧明细文件发布前白名单投影
+        (data / "realtime-search-live.json").write_text(json.dumps({
+            "schema": "console-realtime-search/v1",
+            "stateDir": "/home/u/secret-dir",
+            "daemon": {"running": True, "pid": 42,
+                       "cmd": "python3 /home/u/realtime_watch.py --watch"},
+            "counts": {"sources": 1, "errors": 1},
+            "sources": [{"name": "甲源",
+                         "url": "https://secret.example/feed?token=abc",
+                         "status": "error", "lastError": "boom /home/u",
+                         "hub": "https://hub.example"}],
+            "events": [{"seq": 1, "source": "甲源",
+                        "kind": "page_changed", "title": "私密标题",
+                        "link": "https://secret.example/p",
+                        "diff": "内容片段"}],
+            "errors": [{"source": "甲源", "error": "boom"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        rows, missing = publish(["realtime-search-live.json"],
+                                [out, dist], data_dir=data)
+        published = (out / "realtime-search-live.json").read_text(
+            encoding="utf-8")
+        check("realtime旧明细发布前脱敏投影",
+              not missing and rows[0]["state"] == "published"
+              and "secret.example" not in published
+              and "/home/u" not in published
+              and "私密标题" not in published
+              and "内容片段" not in published
+              and '"pid"' not in published
+              and json.loads(published)["redacted"] is True
+              and (dist / "realtime-search-live.json").read_bytes()
+              == (out / "realtime-search-live.json").read_bytes())
         (data / "publish-sources.json").unlink()
         (data / "health-live.json").unlink()
         rows, missing = publish(["health-live.json"], out, data_dir=data)

@@ -211,6 +211,27 @@ useEffect(() => {
         option,
         messageText: messageText ?? "",
       });
+      if (r.delivered === false || r.message?.status === "failed") {
+        // 未送达执行端：决定只存本地草稿，卡片保留待办，不隐藏假成功。
+        const timer = __bag.justDecidedTimers.current[key];
+        if (timer) clearTimeout(timer);
+        __bag.setLocalDecided((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        __bag.setJustDecided((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        __bag.queryClient.invalidateQueries({ queryKey: ["inbox"] });
+        __bag.setNotice(
+          `决定「${option}」已保存本地草稿，但未送达执行端，卡片保留，连接恢复后重发。`,
+        );
+        __bag.setNoticeAction(null);
+        return;
+      }
       // Merge the confirmed decision into the live cache at once; the
       // refetch that follows reads the same row back from the server.
       __bag.queryClient.setQueryData(["live"], (old) =>

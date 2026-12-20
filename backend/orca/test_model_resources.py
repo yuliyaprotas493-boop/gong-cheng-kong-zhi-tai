@@ -59,6 +59,9 @@ class Fake:
             if self.behavior.get("outside_bounds"):
                 self.effort="low"
                 self.config_violation=not self.config_guard(self.options())
+            if self.behavior.get("downgrade_inside_bounds"):
+                self.effort="mid"
+                self.config_violation=not self.config_guard(self.options())
             self.text_parts=["reply"]
             return {"result":{"stopReason":"end_turn"}}
         raise AssertionError(method)
@@ -159,6 +162,13 @@ class ResourceTests(unittest.TestCase):
     def test_runtime_outside_bounds_needs_review(self):
         self.bindings[0]["minEffort"]="mid";self.behaviors["oc"]={"outside_bounds":True}
         r=self.run_job(effort="max");self.assertEqual(r["state"],"needs_review");self.assertEqual(len(self.clients),1)
+
+    def test_runtime_downgrade_inside_bounds_needs_review(self):
+        self.bindings[0]["minEffort"]="mid";self.behaviors["oc"]={"downgrade_inside_bounds":True}
+        r=self.run_job(effort="max")
+        self.assertEqual(r["state"],"needs_review");self.assertEqual(len(self.clients),1)
+        self.assertEqual(r["attempts"][0]["requestedEffort"],"high")
+        self.assertEqual(r["attempts"][0]["observedEffort"],"mid")
 
     def test_reused_invocation_cannot_change_input_or_effort(self):
         self.run_job()

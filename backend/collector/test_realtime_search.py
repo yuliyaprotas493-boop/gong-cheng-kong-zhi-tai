@@ -96,6 +96,64 @@ class RealtimeSearchTest(unittest.TestCase):
         self.assertEqual(d["pending"], 2)
         self.assertEqual(d["seq"], 9)
 
+    def test_public_projection_redacts_detail(self):
+        write(self.dir / "sources.json", json.dumps({"sources": [
+            {"name": "https://secret.example/feed?token=abc",
+             "url": "https://secret.example/feed?token=abc",
+             "type": "feed", "interval": 60},
+            {"name": "甲源", "url": "https://a.example/feed",
+             "type": "feed", "interval": 60}]}))
+        write(self.dir / "state.json", json.dumps({
+            "https://secret.example/feed?token=abc": {
+                "checked": "2026-12-15T06:00:00Z", "status": "ok",
+                "fails": 1, "last_error": "GET /home/u/x failed",
+                "hub": "https://hub.example/push"}}))
+        write(self.dir / "events.jsonl", json.dumps({
+            "seq": 1, "at": "2026-12-15T06:00:00Z", "source": "甲源",
+            "source_url": "https://a.example/feed", "kind": "page_changed",
+            "title": "私密标题", "link": "https://a.example/private",
+            "diff": "内容片段 secret", "summary_len": 12}) + "\n")
+        detail = rs.collect(self.dir)
+        pub = rs.public_projection(detail)
+        blob = json.dumps(pub, ensure_ascii=False)
+        for leaked in ("secret.example", "token=abc", "/home/u",
+                       "hub.example", "私密标题", "a.example/private",
+                       "内容片段", "stateDir", '"pid"', '"cmd"',
+                       '"url"', '"hub"', '"lastError"', '"diff"',
+                       '"link"', '"title"', '"sourceUrl"'):
+            self.assertNotIn(leaked, blob)
+        self.assertTrue(pub["redacted"])
+        self.assertEqual(pub["sources"][0]["name"], "监控源1")
+        self.assertEqual(pub["sources"][1]["name"], "甲源")
+        self.assertEqual(pub["events"][0]["source"], "甲源")
+        self.assertEqual(pub["events"][0]["kind"], "page_changed")
+        self.assertEqual(pub["counts"]["errors"], 1)
+        # 明细仍完整保留在 collect 结果里 (本地鉴权读取)
+        self.assertIn("secret.example", json.dumps(detail))
+
+    def test_cli_public_out_and_detail_out_split(self):
+        out = self.dir / "out" / "realtime-search-live.json"
+        detail_out = self.dir / "local" / "realtime-detail.json"
+        write(self.dir / "sources.json", json.dumps({"sources": [
+            {"name": "甲源", "url": "https://a.example/feed",
+             "type": "feed", "interval": 60}]}))
+        r = subprocess.run(
+            [sys.executable, str(Path(rs.__file__)), "--dir", str(self.dir),
+             "--out", str(out), "--detail-out", str(detail_out)],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pub = json.loads(out.read_text(encoding="utf-8"))
+        det = json.loads(detail_out.read_text(encoding="utf-8"))
+        self.assertNotIn("a.example", json.dumps(pub))
+        self.assertIn("a.example", json.dumps(det))
+        # 明细拒绝写进 public 同源根
+        r2 = subprocess.run(
+            [sys.executable, str(Path(rs.__file__)), "--dir", str(self.dir),
+             "--out", str(out),
+             "--detail-out", str(self.dir / "public" / "d.json")],
+            capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r2.returncode, 0)
+
     def test_cli_writes_atomic_output(self):
         out = self.dir / "out" / "realtime-search-live.json"
         write(self.dir / "sources.json", json.dumps({"sources": [
