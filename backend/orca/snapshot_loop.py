@@ -206,7 +206,8 @@ def _env_path(name, default):
 DATA = _env_path("CONSOLE_DATA_DIR", BACKEND / "data")
 CORE_BIN = _env_path("CONSOLE_CORE_BIN", BACKEND / "core-rust/target/release/console-core")
 PUBLISH_WEB = _env_path("PUBLISH_WEB_PY", BACKEND / "hud/publish_web.py")
-PUBLISH_OUT = _env_path("SNAPSHOT_PUBLISH_OUT", REPO / "public")
+PUBLISH_OUT = _env_path("SNAPSHOT_PUBLISH_OUT", os.environ.get(
+    "CONSOLE_PRIVATE_OUT", str(Path.home() / ".local/share/console-private-web")))
 # health 额外同源根: None=自动 (public+已存在的 dist), 列表=显式 (可空)
 _health_extra_env = os.environ.get("SNAPSHOT_HEALTH_EXTRA_OUTS")
 HEALTH_EXTRA_OUTS = (None if _health_extra_env is None else
@@ -221,8 +222,7 @@ def health_outs():
     outs = [PUBLISH_OUT]
     extra = HEALTH_EXTRA_OUTS
     if extra is None:
-        extra = [REPO / "dist"] if (PUBLISH_OUT == REPO / "public"
-                                    and (REPO / "dist").is_dir()) else []
+        extra = []  # 拆出口: 不双发 dist
     for o in extra:
         if o not in outs:
             outs.append(o)

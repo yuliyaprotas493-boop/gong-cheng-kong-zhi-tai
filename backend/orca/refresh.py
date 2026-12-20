@@ -65,17 +65,8 @@ DATA.mkdir(parents=True, exist_ok=True)
 COLLECTOR = Path(os.environ.get("COLLECTOR_PY", BACKEND / "collector/collector.py"))
 QUOTA_PY = Path(os.environ.get("QUOTA_PY", BACKEND / "hud/quota.py"))
 QUOTA_SRC = Path(os.environ.get("QUOTA_SRC", BACKEND / "hud/quota.json"))
-# 指南落地25: quota 同步成功后自动登记 quota-history (scripts/quota_history.py,
-# 指南落地23 写侧)。登记目录恒 backend/data (guide_metrics 读侧默认同目录;
-# DATA 指别处时 _mirror_quota_to_backend 已把同快照镜像到 backend/data,
-# 只登记这一份唯一 history, 不在 DATA 另起第二份读侧读不到的)。
-QUOTA_HISTORY_PY = Path(os.environ.get(
-    "QUOTA_HISTORY_PY", BACKEND.parent / "scripts/quota_history.py"))
-# 指南落地29: 登记失败主动报警走既有 learning_alarms emit (不新建
-# 第二套告警系统、不改 alarm_schedule): 默认 store 即
-# backend/data/learning/alarms.jsonl, alarm_schedule summary/deliver
-# 与巡检读同一份。QUOTA_HISTORY_ALARM_STORE 仅隔离/测试指向临时
-# store; 生产不设走 learning_alarms 自身默认, 防读侧读不到。
+# 指南落地25/29: quota 同步后登记唯一 history (backend/data), 失败走 learning_alarms 报警;
+# QUOTA_HISTORY_ALARM_STORE 仅隔离/测试, 生产不设防读侧读不到。
 LEARNING_ALARMS_PY = Path(os.environ.get(
     "LEARNING_ALARMS_PY", BACKEND.parent / "scripts/learning_alarms.py"))
 QUOTA_HISTORY_ALARM_STORE = os.environ.get("QUOTA_HISTORY_ALARM_STORE")
@@ -268,18 +259,12 @@ def _snapshot_loop(action):
         return {"loop": action, "ok": r["ok"], "err": r["err"]}
 
 def _collector_cmd(watch=False):
-    """collector 命令: SESSIONS 与 SPACE_SESSIONS 同路径时不传 --mirror-out。
-    CONSOLE_DATA_DIR 被钉到空间目录 (watchdog env) 时两路径重合,
-    传同路径 mirror 会被 collector 拒启整线停摆 (2026-12-21 00:46 实证);
-    同路径时主写即镜像, 省略不丢数据。"""
-    cmd = [sys.executable, str(COLLECTOR)]
-    if watch:
-        cmd += ["--watch", str(WATCH_SEC)]
+    """同路径省略 --mirror-out, 防 collector 拒启 (2026-12-21 实证)。"""
+    cmd = [sys.executable, str(COLLECTOR)] + (["--watch", str(WATCH_SEC)] if watch else [])
     cmd += ["--out", str(SPACE_SESSIONS)]
     if os.path.realpath(SESSIONS) != os.path.realpath(SPACE_SESSIONS):
         cmd += ["--mirror-out", str(SESSIONS)]
-    cmd += ["--feed-out", str(SPACE_FEED)]
-    return cmd
+    return cmd + ["--feed-out", str(SPACE_FEED)]
 
 def start_watch():
     with _start_lock():

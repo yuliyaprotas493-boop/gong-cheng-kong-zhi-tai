@@ -64,8 +64,10 @@ collector/realtime_public.public_projection 白名单投影 (生产端
 已默认脱敏, 此处兜底旧明细文件); 投影器加载失败拒绝发布并
 删同源旧拷贝, 绝不原样上站。目录/启动参数/原始链接/内容
 片段只留本地明细, 公开摘要与鉴权明细分开。
-红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假;
-public/ 下的拷贝全部被 .gitignore 挡住——真实运行数据严禁进公开仓。
+红线: 只拷白名单文件, 原子写 (tmp+rename), 缺文件明标跳过不造假。
+拆公开出口 (2026-12-21): 真实 *-live.json 禁写仓内 public/dist, Pages
+只放壳与合成样例; 真实目标须 --out 工作树外私网目录。被拒明标
+refused-repo-out 并删旧拷贝。--sample 只写合成样例。
 
 用法:
   python3 backend/hud/publish_web.py                # 数据目录 -> public/
@@ -153,6 +155,10 @@ def health_source(data_dir):
     return None
 
 
+from publish_guard import is_repo_out as _is_repo_out  # noqa: E402
+from publish_guard import write_samples  # noqa: E402
+
+
 def publish(files, out_dir, check_only=False, data_dir=None):
     """发布到一个或多个同源根: out_dir 可为单个路径或路径列表。
     多目录时同一份字节原子写每一处 (唯一写者同源双发), 坏供给时
@@ -167,6 +173,19 @@ def publish(files, out_dir, check_only=False, data_dir=None):
     else:
         outs = [pathlib.Path(out_dir)]
     rows, missing = [], []
+    refused = [o for o in outs if _is_repo_out(o)]
+    if refused and not check_only:
+        # 真实数据不进工作树 public/dist: 删旧拷贝防冒充, 明标拒绝
+        for name in files:
+            for out in refused:
+                (out / name).unlink(missing_ok=True)
+            missing.append(name)
+            rows.append({"file": name, "state": "refused-repo-out",
+                         "src": str(data_dir / name),
+                         "outs": [str(o) for o in refused]})
+        outs = [o for o in outs if o not in refused]
+        if not outs:
+            return rows, missing
     for name in files:
         if name == "health-live.json":
             src = health_source(data_dir)
@@ -328,6 +347,14 @@ def selftest():
         # 仓内 backend/orca/health-live.json 若存在则 available 亦可接受
         check("无源明标missing或仓内源available",
               bool(missing) or rows[0]["state"] == "published")
+        (data / "tasks-live.json").write_text('{"real": true}',
+                                              encoding="utf-8")
+        rows, missing = publish(["tasks-live.json"], [REPO / "public"],
+                                data_dir=data)
+        check("真实数据写仓内public被拒且不落盘",
+              missing == ["tasks-live.json"]
+              and rows[0]["state"] == "refused-repo-out"
+              and not (REPO / "public" / "tasks-live.json").exists())
     failed = [n for n, ok in checks if not ok]
     print(f"publish_web selftest {len(checks)-len(failed)}/{len(checks)} PASS")
     return 1 if failed else 0
@@ -341,10 +368,18 @@ def main():
                     help=f"覆盖发布清单 (默认 {' '.join(DEFAULT_FILES)})")
     ap.add_argument("--check", action="store_true", help="只查供给是否齐, 不写文件")
     ap.add_argument("--selftest", action="store_true", help="隔离自测")
+    ap.add_argument("--sample", action="store_true",
+                    help="只写合成样例到仓内 public (明标演示, 非真实数据)")
     a = ap.parse_args()
     if a.selftest:
         sys.exit(selftest())
-    outs = a.out or [str(REPO / "public")]
+    if a.sample:
+        n = write_samples(REPO / "public", DEFAULT_FILES, _atomic_bytes)
+        print(f"wrote {n} synthetic samples -> {REPO / 'public'}")
+        return
+    outs = a.out or [os.environ.get(
+        "CONSOLE_PRIVATE_OUT",
+        str(pathlib.Path.home() / ".local/share/console-private-web"))]
     rows, missing = publish(a.files, outs, check_only=a.check)
     for r in rows:
         extra = (f" at={r['at']} ageSec={r['ageSec']}"
@@ -355,7 +390,7 @@ def main():
     else:
         print(f"wrote {len(rows) - len(missing)}/{len(rows)} -> {' + '.join(outs)}"
               + (f" (缺 {len(missing)}: {' '.join(missing)})" if missing else ""))
-        print("提示: public/ 拷贝被 .gitignore 挡住, 严禁 add 进公开仓")
+        print("提示: 真实数据只发工作树外私网目录, 仓内 public/dist 已拒写")
     sys.exit(1 if missing else 0)
 
 

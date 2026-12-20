@@ -23,14 +23,18 @@ HERE = Path(__file__).resolve().parent
 BACKUP_DIRNAME = "backups"
 STATUS_NAME = "backup-status.json"
 INCLUDE_GLOBS = ("*-live.json", "console-*.json", "watchdog-status.json",
-                 "commitments.json", "seat-bindings.json", "organization.json",
+                 "commitments.json", "channel-tasks.json",
+                 "seat-bindings.json", "organization.json",
                  "relay-state.json", "messages.jsonl", "context-state.json",
                  "context-models.json", "context-policy.json",
                  "context-approvals.json", "cost-ledger.jsonl")
-# 必备清单: 缺一备份即失败 (账本/消息/工人/任务/会话是恢复底线,
-# 其余 live 投影可再生不设必备)。空目录/扫错目录在此被拦, 不假绿。
-REQUIRED_FILES = ("commitments.json", "messages.jsonl", "workers-live.json",
-                  "tasks-live.json", "sessions-live.json")
+# 必备清单按丢了能否重建定 (2026-12-21 权威口径): commitments 唯一
+# 投递账本、channel-tasks 渠道任务存储、messages/relay-state/
+# seat-bindings 为权威数据缺一即失败; workers/tasks/sessions 等
+# *-live 投影可重建, 收集但不设必备。空目录/扫错目录在此被拦。
+REQUIRED_FILES = ("commitments.json", "channel-tasks.json", "messages.jsonl",
+                  "relay-state.json", "seat-bindings.json")
+AUTHORITY_FILES = frozenset(REQUIRED_FILES)
 
 
 def default_base():
@@ -38,7 +42,7 @@ def default_base():
     旧版默认脚本目录 backend/orca, 扫不到 live 数据却报已验证 (整改2路3)。"""
     return Path(os.environ.get("CONSOLE_DATA_DIR", HERE.parent / "data"))
 EXCLUDE_NAME_RE = re.compile(r"(?i)(secret|api[_-]?key|password|credential|access[_-]?token|^\.env)")
-SECRET_RES = [re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+SECRET_RES = [re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"),
               re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}"),
               re.compile(r"enc:v2:")]
 SNAP_RE = re.compile(r"^\d{8}-\d{2}(\d{2})?$")  # YYYYMMDD-HH 或同小时冲突时 -HHMM
@@ -91,6 +95,22 @@ def collect_sources(base):
                 skipped.append({"name": p.name, "reason": "密钥类文件名, 不备份"})
                 continue
             included.append(p)
+    # 权威文件分散多目录时显式配置额外源: BACKUP_EXTRA_SOURCES=
+    # "messages.jsonl:/path/messages.jsonl,channel-tasks.json:/path/..."
+    for pair in os.environ.get("BACKUP_EXTRA_SOURCES", "").split(","):
+        if ":" not in pair:
+            continue
+        name, path = pair.split(":", 1)
+        name, tp = name.strip(), Path(path.strip()).expanduser()
+        if name and name not in seen and tp.is_file() \
+                and not EXCLUDE_NAME_RE.search(name):
+            seen.add(name)
+            included.append(tp)
+    env_tasks = os.environ.get("CHANNEL_TASKS_DB")
+    if env_tasks and "channel-tasks.json" not in seen:
+        tp = Path(env_tasks).expanduser()
+        if tp.is_file():
+            included.append(tp)
     return included, skipped
 
 
@@ -227,14 +247,19 @@ def make_backup(base=None, force=False, now=None):
         for src in sources:
             data = src.read_bytes()
             hits = sum(len(rx.findall(data.decode("utf-8", "ignore"))) for rx in SECRET_RES)
-            if hits:
+            if hits and src.name not in AUTHORITY_FILES:
                 skipped.append({"name": src.name, "reason": f"疑似密钥内容命中 {hits} 处, 跳过不备份"})
                 continue
+            if hits:
+                # 权威账本跳过=不能接班; 本地私有快照(0700/0600)明标保留
+                skipped.append({"name": src.name,
+                                "reason": f"权威文件疑似密钥命中 {hits} 处, 私有快照保留"})
             (tmp_dir / src.name).write_bytes(data)
             pok, rows = parse_ok(src.name, data)
             entries.append({"name": src.name, "bytes": len(data), "sha256": sha256_bytes(data),
                             "sourceMtime": now_iso(src.stat().st_mtime),
                             "sourceAgeSec": round(now - src.stat().st_mtime, 1),
+                            "authority": src.name in AUTHORITY_FILES,
                             "parseOk": pok, "rows": rows})
         manifest = {"schema": "console-backup/v1", "createdAt": now_iso(now),
                     "createdAtEpoch": now, "snapshot": snap_dir.name,
@@ -244,6 +269,9 @@ def make_backup(base=None, force=False, now=None):
         (tmp_dir / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp_dir, snap_dir)
+        snap_dir.chmod(0o700)
+        for f in snap_dir.iterdir():
+            f.chmod(0o600)
         v = verify_snapshot(snap_dir)
         removed = prune(base, now)
         result = {"ok": v["ok"], "action": "created", "snapshot": snap_dir.name,
@@ -309,6 +337,7 @@ def restore_to(base, target):
             "files": [e["name"] for e in man.get("files", [])]}
 
 
+
 def status(base=None):
     base = Path(base) if base else default_base()
     latest = latest_snapshot(base)
@@ -330,6 +359,11 @@ def main():
     ap.add_argument("--drill", nargs="?", const="", default=None)
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--restore-to")
+    ap.add_argument("--trial", metavar="DIR",
+                    help="隔离试备到 DIR (不轮转不写指针)")
+    ap.add_argument("--restore-verify", metavar="DIR",
+                    help="隔离恢复到空目录 DIR 并对账")
+    ap.add_argument("--snapshot", help="快照名/路径 (restore-verify 用)")
     ap.add_argument("--data-dir", help="数据目录 (默认 CONSOLE_DATA_DIR 或 backend/data)")
     a = ap.parse_args()
     base = Path(a.data_dir) if a.data_dir else default_base()
@@ -340,6 +374,12 @@ def main():
         r = verify_snapshot(latest["dir"]) if latest else {"ok": False, "err": "无快照"}
     elif a.drill is not None:
         r = drill(base, a.drill or None)
+    elif a.trial:
+        import backup_recovery as br
+        r = br.trial_backup(base, a.trial)
+    elif a.restore_verify:
+        import backup_recovery as br
+        r = br.restore_verify(base, a.restore_verify, a.snapshot)
     elif a.restore_to:
         r = restore_to(base, a.restore_to)
     else:

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const distDir = resolve("dist");
@@ -29,4 +29,19 @@ if (missingAssets.length > 0) {
   throw new Error(`Missing generated Pages assets: ${missingAssets.join(", ")}`);
 }
 
+// 拆公开出口: dist 只许前端壳与合成样例, 真实数据文件名出现即失败
+const forbidden = readdirSync(distDir).filter((n) =>
+  (n.endsWith("-live.json") && !n.endsWith(".example.json")) ||
+  n === "console-snapshot.json" || n === "score-ledger.json");
+if (forbidden.length > 0) {
+  throw new Error(`dist contains real data files, refusing Pages publish: ${forbidden.join(", ")}`);
+}
+// 内容扫描防改名绕过: dist 根 json 非合成样例(demo=true)一律拒
+for (const n of readdirSync(distDir).filter((x) => x.endsWith(".json"))) {
+  let doc = null;
+  try { doc = JSON.parse(readFileSync(resolve(distDir, n), "utf8")); } catch {}
+  if (!doc || doc.demo !== true) {
+    throw new Error(`dist json is not a synthetic sample, refusing: ${n}`);
+  }
+}
 console.log(`Pages build verified: ${jsBundles.length} JavaScript bundle(s), ${assetReferences.length} existing asset reference(s).`);

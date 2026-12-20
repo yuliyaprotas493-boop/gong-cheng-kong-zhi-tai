@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import backup as bk  # noqa: E402
+import backup_recovery as br  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -140,6 +141,35 @@ def main():
                   "quota-history.jsonl", "learning/learning-triggers.jsonl",
                   "patrol-summary-tail.jsonl", "idle-refill-shadow.jsonl"}
         chk("ROTATE只含接锁文件", set(dg.ROTATE) <= locked, str(dg.ROTATE))
+
+        # 9. channel-tasks 必备 + 隔离试备不轮转不写指针 + 恢复对账
+        chk("channel-tasks在必备清单",
+            "channel-tasks.json" in bk.REQUIRED_FILES)
+        tdata = td / "tdata"; seed(tdata)
+        (tdata / "commitments.json").write_text(json.dumps(
+            {"commitments": [{"id": "a", "状态": "完成"},
+                             {"id": "b", "状态": "在跑"}]}))
+        (tdata / "channel-tasks.json").write_text(json.dumps(
+            {"tasks": [{"id": "a"}, {"id": "c"}]}))
+        before = sorted(x.name for x in tdata.iterdir())
+        tr = br.trial_backup(tdata, td / "trial")
+        chk("隔离试备成功不写指针不建backups",
+            tr["ok"] and tr["verified"] and not tr["pointerWritten"]
+            and not (tdata / "backup-status.json").exists()
+            and not (tdata / "backups").exists()
+            and sorted(x.name for x in tdata.iterdir()) == before, str(tr))
+        rv = br.restore_verify(tdata, td / "rv", tr["snapshot"])
+        chk("隔离恢复对账完成仍完成在途待核对",
+            rv["ok"] and rv["completedStillCompleted"] == 1
+            and rv["inflightNeedsVerify"] == 1
+            and rv["channelTasks"] == 2 and rv["idOverlap"] == 1
+            and not rv["schedulerStarted"] and not rv["sentAnything"],
+            str(rv))
+        miss = td / "miss"; seed(miss, skip=("channel-tasks.json",))
+        tr2 = br.trial_backup(miss, td / "trial2")
+        chk("试备缺channel-tasks fail点名",
+            not tr2["ok"]
+            and tr2["missingRequired"] == ["channel-tasks.json"], str(tr2))
 
     bad = [c for c in checks if not c[1]]
     print(f"{len(checks) - len(bad)}/{len(checks)} PASS")
