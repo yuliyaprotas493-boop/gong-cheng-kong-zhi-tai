@@ -209,7 +209,7 @@ export function SupervisorLivenessBanner() {
   });
   const d = q.data;
   const view: SupervisorLivenessView = !d && q.isError
-    ? { tone: "unknown", title: "监督存活读取失败（未知）",
+    ? { tone: "unknown", title: q.error instanceof Error && q.error.message.startsWith("演示隔离占位") ? "监督存活未接入演示页（演示隔离占位，未知）" : "监督存活读取失败（未知）",
         detail: `监督存活数据没读到（${q.error instanceof Error ? q.error.message : "读取失败"}），不能当无卡死；既有报警照常。`,
         lines: [] }
     : !d

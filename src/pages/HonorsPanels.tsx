@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS } from "../api";
+import { returnFocusFromListCollapse } from "../focusCollapse";
 import { GRANT_MEDALS, grantMedalOf, isCollectiveKey, computeHonors, MedalCoin, type Award } from "../honorsShared";
 const ICON = { medal: "medal", pause: "pause", play: "play" };
 export type HonorsDeps = {
@@ -280,7 +281,16 @@ export function HonorsPanel({deps,
             type="button"
             aria-expanded={showAll}
             aria-label={showAll ? "只看前 10 名" : `看全部 ${rows.length} 个人`}
-            onClick={() => setShowAll((v) => !v)}
+            onClick={(e) => {
+              // 收起时第 10 名之后的行卸载，焦点在其中则还给本钮（真渲染13）。
+              if (showAll)
+                returnFocusFromListCollapse(
+                  e.currentTarget,
+                  e.currentTarget.parentElement?.querySelector(".grp-divide"),
+                  10,
+                );
+              setShowAll((v) => !v);
+            }}
             className="flex min-h-[52px] w-full items-center justify-center border-t border-[var(--border)] text-[15px] font-medium text-[var(--accent)]"
           >
             {showAll ? "只看前 10 名" : `看全部 ${rows.length} 个人`}

@@ -9,6 +9,7 @@
 // 不冒充已送达、已保存到服务器。
 // ============================================================
 
+import { sanshengStale } from "./sanshengPolicy";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ApiResponse<_T = unknown, _K extends string = string> = any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -220,6 +221,7 @@ const realtimeEmpty = (readError: string) => ({
 });
 const sanshengEmpty = (readError: string) => ({
   schema: "console-sansheng/v1", generatedAt: "", wired: false, readError,
+  stale: true, staleReason: "没读到数据",
   ledgerStatus: "unknown", stuckMin: 30,
   roles: [], departments: [],
   stages: [
@@ -462,6 +464,12 @@ export const normalizeSkillRegistryDegraded = (d: Any): Any => {
            degradedReasons: d.degradedReasons, residualCounts: c };
 };
 
+// demo 隔离占位（demo.mjs 写的 demo:true 无真 schema 文件）空态措辞：
+// 占位是故意隔离、不是供给没发布，逐源严格判 d.demo===true 才换话，
+// 真缺失/形状不对保留「供给还没发布」原话（真渲染2）。
+const DEMO_PLACEHOLDER_NOTE = "演示隔离占位（demo:true），不是现况，真供给未接入演示页";
+const isDemoPlaceholder = (d: Any) => !!d && d.demo === true;
+
 export type ApiClient = Record<string, (args?: Any) => Promise<Any>>;
 export const api: ApiClient = {
   // ----- 全局状态：优先读 Rust 核心真快照，读不到回空状态 -----
@@ -624,7 +632,8 @@ export const api: ApiClient = {
     try {
       const d = await fetchJson("./sansheng-live.json");
       if (!d || d.schema !== "console-sansheng/v1") throw new Error("数据形状不对");
-      return { ...d, wired: true };
+      // 过期标 stale 不丢数据（邮箱意见P2 条目16，阈值后端 staleAfterSec）。
+      return { ...d, wired: true, ...sanshengStale(d.generatedAt, d.staleAfterSec, Date.now()) };
     } catch (e) {
       return sanshengEmpty(`没读到三省六部数据（${e instanceof Error ? e.message : "读取失败"}）`);
     }
@@ -669,11 +678,12 @@ export const api: ApiClient = {
     try {
       const d = await fetchJson("./health-live.json");
       if (!d || d.schema !== "console-health/v1" || !d.goalAutorun)
-        throw new Error("数据形状不对（缺 goalAutorun）");
+        throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对（缺 goalAutorun）");
       return { ...d, wired: true };
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "读取失败";
       return { wired: false,
-        readError: `没读到 health-live.json（${e instanceof Error ? e.message : "读取失败"}）：健康供给还没发布到页面同源` };
+        readError: `没读到 health-live.json（${msg}）${msg === DEMO_PLACEHOLDER_NOTE ? "" : "：健康供给还没发布到页面同源"}` };
     }
   },
   // 技能登记读数（加速学习7-B）：只读 skill-registry-live.json（后端
@@ -689,14 +699,15 @@ export const api: ApiClient = {
       const d = await fetchJson("./skill-registry-live.json");
       if (!d || d.schema !== "console-skill-registry/v1"
           || !["unregistered", "empty", "ok", "error"].includes(d.state))
-        throw new Error("数据形状不对");
+        throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对");
       return { ...d, wired: true, ...normalizeSkillRegistryDegraded(d) };
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "读取失败";
       return { wired: false, state: "unavailable", total: null,
         byStatus: null, recent: [], eventCount: null, generatedAt: "",
         storeMtime: "", reason: "", degraded: null, degradedReasons: [],
         residualCounts: null,
-        readError: `没读到技能登记读数（${e instanceof Error ? e.message : "读取失败"}）：供给还没发布到页面同源` };
+        readError: `没读到技能登记读数（${msg}）${msg === DEMO_PLACEHOLDER_NOTE ? "" : "：供给还没发布到页面同源"}` };
     }
   },
   // 告警汇总接读（加速学习14）：只读 alarm-summary-live.json
@@ -707,12 +718,13 @@ export const api: ApiClient = {
     try {
       const d = await fetchJson("./alarm-summary-live.json");
       if (!d || d.schema !== "alarm-summary-live/v1")
-        throw new Error("数据形状不对（schema 不是 alarm-summary-live/v1）");
+        throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对（schema 不是 alarm-summary-live/v1）");
       return { ...d, wired: true };
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "读取失败";
       return { wired: false, state: "unavailable", count: null,
         latest: null, entries: [], generatedAt: "", markdown: "",
-        readError: `没读到告警汇总（${e instanceof Error ? e.message : "读取失败"}）：供给还没发布到页面同源` };
+        readError: `没读到告警汇总（${msg}）${msg === DEMO_PLACEHOLDER_NOTE ? "" : "：供给还没发布到页面同源"}` };
     }
   },
   // advisory 附加核对接读（DeepSeek编码5）：只读 advisory-live.json
@@ -723,7 +735,7 @@ export const api: ApiClient = {
   getAdvisorySummary: async () => {
     const d = await fetchJson("./advisory-live.json");
     if (!d || d.schema !== "advisory-live/v1")
-      throw new Error("数据形状不对（schema 不是 advisory-live/v1），供给还没发布到页面同源");
+      throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对（schema 不是 advisory-live/v1），供给还没发布到页面同源");
     return { ...d, wired: true };
   },
   // 监督存活 display 接读（免费池11）：只读
@@ -734,7 +746,7 @@ export const api: ApiClient = {
   getSupervisorLiveness: async () => {
     const d = await fetchJson("./supervisor-liveness-live.json");
     if (!d || d.schema !== "supervisor-liveness-live/v1")
-      throw new Error("数据形状不对（schema 不是 supervisor-liveness-live/v1），供给还没发布到页面同源");
+      throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对（schema 不是 supervisor-liveness-live/v1），供给还没发布到页面同源");
     return { ...d, wired: true };
   },
   // 心跳投影接读（加速学习28）：只读 snapshot-loop-public.json
@@ -745,7 +757,7 @@ export const api: ApiClient = {
   getHeartbeatSummary: async () => {
     const d = await fetchJson("./snapshot-loop-public.json");
     if (!d || d.schema !== "snapshot-loop-public/v1")
-      throw new Error("数据形状不对（schema 不是 snapshot-loop-public/v1），供给还没发布到页面同源");
+      throw new Error(isDemoPlaceholder(d) ? DEMO_PLACEHOLDER_NOTE : "数据形状不对（schema 不是 snapshot-loop-public/v1），供给还没发布到页面同源");
     return { ...d, wired: true };
   },
   getRoutes: () => Promise.resolve({

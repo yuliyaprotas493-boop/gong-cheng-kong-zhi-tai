@@ -425,6 +425,16 @@ details[aria-label="任务依赖图"] button[aria-label^="依赖卡："] { conte
 .more-search-input:focus-visible,.file-tools-input:focus-visible{
   outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);
   outline-offset:-2px}
+/* 真渲染5键盘抽查+返工泛化：全部 type=search 输入的全局 focus-visible
+   shadow 环被 refine.css input[type=search] box-shadow:none!important
+   压掉，带 outline-none 者键盘聚焦不可见（侧栏「找人」实测，找任务/
+   搜索会话或联系人/找这条对话里的话等同根因）；泛化补 outline 环，
+   特异性 (0,2,1) 高于 outline-none 类与 Tailwind focus-visible:outline-none
+   (0,2,0)，与上方既有补环同值同 offset，已有环者视觉不变；选择器只
+   命中 search，不误伤 text/textarea/select 的既有环。 */
+input[type="search"]:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);
+  outline-offset:-2px}
 ::selection{background:var(--accent-soft);color:var(--text)}
 input,textarea{caret-color:var(--accent)}
 button,[role="button"],summary{-webkit-touch-callout:none}
@@ -508,3 +518,14 @@ div[role="list"][aria-busy="true"]::before{content:"";position:absolute;top:0;le
 
 /* 大规模24 更多子页补量:宽度未达48的四类钮只扩宽,不改视觉字号配色 */
 button[aria-label^="复制路径"],.bw-btn,.wx3-crumbs button{min-width:48px}
+
+/* 真渲染7:侧栏固定300px、功能格5列,原格宽53.6px/标签可用46px,
+   12px下4字(48px)与5字(60px)共11/20格省略号截断(768/1024/1280
+   同,「记忆时间线」「记忆审计」同显「记忆…」不可分辨,无title)。
+   只收容器与格内边距、标签降一档:格宽56.8px,5字×11px=55px整行
+   可见;列数/行高/配色/入口不变,大字号档仍可能截断(用户字号优先)。 */
+@media(min-width:768px){
+  aside[aria-label="bot 列表"]>div:last-child{padding-left:4px;padding-right:4px}
+  aside[aria-label="bot 列表"]>div:last-child>div:first-child{gap:2px}
+  aside[aria-label="bot 列表"]>div:last-child>div:first-child>button{padding-left:0;padding-right:0;font-size:.6875rem}
+}

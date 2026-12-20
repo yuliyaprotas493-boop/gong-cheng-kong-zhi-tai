@@ -294,7 +294,7 @@ button:active, [role="button"]:active { transform: none; }
 /* 页面入场：短促、不飘 */
 .obs-panel { animation: page-in 260ms var(--ease-out-soft) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(4px); } }
-.obs-collapse { transition: grid-template-rows 360ms var(--spring), opacity 220ms ease; }
+.obs-collapse { transition: grid-template-rows 360ms var(--spring), opacity 220ms ease, visibility 0s linear 360ms; }
 .chevron { transition: transform 360ms var(--spring); }
 
 input:focus-visible, textarea:focus-visible, select:focus-visible {

@@ -5,6 +5,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ComponentType, type Context } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS } from "../api";
+import { returnFocusFromCollapse, returnFocusIfInside } from "../focusCollapse";
 type Bot = any;
 type Snapshot = any;
 type RoomRef = any;
@@ -394,6 +395,8 @@ function RoomViewInner({
   const [manageError, setManageError] = useState("");
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const modeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const atPanelRef = useRef<HTMLDivElement | null>(null);
   // CrewVela reply modes, picked at the composer bottom.
   const [replyMode, setReplyMode] = useState<"admin" | "sequential" | "parallel">(
     ()=>readRoomDraft(roomRef.id)?.replyMode ?? "admin",
@@ -469,6 +472,13 @@ function RoomViewInner({
   useStickToBottom(scrollRef, settingsOpen ? 0 : messages.length, `room-${roomRef.id}`);
   const toggleRoomSettings = (next:boolean) => {
     if(next && !settingsOpen){roomReadPos.current=scrollRef.current?.scrollTop??0;setAtOpen(false);setModeOpen(false);}
+    if(!next && settingsOpen){
+      // 设置区条件渲染卸载：焦点在 fold 面板或 fold 页签内时掉 body
+      // （真渲染13 三档实测），关闭前还给设置钮；焦点在别处不动。
+      const ae=document.activeElement as HTMLElement|null;
+      if(ae && (ae.closest("[data-collapse-panel]") || (ae.getAttribute("aria-controls")||"").startsWith("room-fold-")))
+        settingsBtnRef.current?.focus({preventScroll:true});
+    }
     setSettingsOpen(next);
     setFold(next?"members":"");
   };
@@ -692,7 +702,13 @@ function RoomViewInner({
       aria-expanded={fold === id}
       aria-controls={`room-fold-${id}`}
       aria-label={`${fold === id ? "收起" : "打开"}${label}`}
-      onClick={() => setFold(fold === id ? "" : id)}
+      onClick={(e) => {
+        // 收起本 fold 还焦本钮；切换 fold 关旧面板时焦点在旧面板内
+        // 还给旧面板触发钮，不掉 body（真渲染13）。
+        if (fold === id) returnFocusFromCollapse(e.currentTarget);
+        else if (fold) returnFocusFromCollapse();
+        setFold(fold === id ? "" : id);
+      }}
       className={`flex min-h-[48px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium ${
         fold === id
           ? "bg-[var(--bubble-me)] text-white"
@@ -744,7 +760,7 @@ function RoomViewInner({
         <button
           type="button"
           aria-label={settingsOpen ? "回到聊天" : "回到聊天列表"}
-          onClick={() => { if (settingsOpen) toggleRoomSettings(false); else if(atOpen) setAtOpen(false); else onBack(); }}
+          onClick={(e) => { if (settingsOpen) toggleRoomSettings(false); else if(atOpen) { returnFocusIfInside(e.currentTarget, atPanelRef.current); setAtOpen(false); } else onBack(); }}
           className="float-btn md:hidden"
         >
           <Icon d={ICON.back} size={20} />
@@ -784,6 +800,7 @@ function RoomViewInner({
           </button>
         )}
         <button
+          ref={settingsBtnRef}
           type="button"
           aria-label={settingsOpen ? "收起聊天设置" : "聊天设置：成员、群记忆、待办、任务板、交接"}
           aria-expanded={settingsOpen}
@@ -810,7 +827,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "members" && (
-        <div id="room-fold-members" className="obs-panel group-func-panel compact-member-list mt-2">
+        <div data-collapse-panel id="room-fold-members" className="obs-panel group-func-panel compact-member-list mt-2">
           {members.map((m) => {
             const b = botByKey.get(m.key);
             return (
@@ -934,7 +951,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "memory" && (
-        <div id="room-fold-memory" className="obs-panel group-func-panel mt-2 space-y-2 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div data-collapse-panel id="room-fold-memory" className="obs-panel group-func-panel mt-2 space-y-2 rounded-[24px] bg-[var(--bubble-other)] p-3">
           <p className="text-sm leading-6 text-[var(--dim)]">
             这个聊天共享的记忆：约定、结论、你的偏好写在这里，群里的人干活时会带上。{chief ? displayName(chief.name) : "小总"}也会往里记。
           </p>
@@ -964,7 +981,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "todos" && (
-        <div id="room-fold-todos" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div data-collapse-panel id="room-fold-todos" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           {todos.length === 0 && (
             <p className="text-sm leading-6 text-[var(--dim)]">
               还没有待办。在下面加一条，群里的人和{chief ? displayName(chief.name) : "小总"}都看得到。
@@ -1059,7 +1076,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "tasks" && (
-        <div id="room-fold-tasks" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div data-collapse-panel id="room-fold-tasks" className="obs-panel group-func-panel mt-2 space-y-1.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           {roomTasks.length === 0 ? (
             <p className="text-sm leading-6 text-[var(--dim)]">
               群里的人手上现在没有未做完的任务。
@@ -1078,7 +1095,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "handoff" && (
-        <div id="room-fold-handoff">
+        <div data-collapse-panel id="room-fold-handoff">
         <HandoffFoldInner
           roomRef={roomRef}
           members={members}
@@ -1087,7 +1104,7 @@ function RoomViewInner({
       )}
 
       {settingsOpen && fold === "manage" && roomRef.kind === "custom" && (
-        <div id="room-fold-manage" className="obs-panel group-func-panel mt-2 space-y-2.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
+        <div data-collapse-panel id="room-fold-manage" className="obs-panel group-func-panel mt-2 space-y-2.5 rounded-[24px] bg-[var(--bubble-other)] p-3">
           <label className="block text-sm text-[var(--dim)]">
             群名
             <span className="mt-1 flex gap-1.5">
@@ -1554,7 +1571,7 @@ function RoomViewInner({
       <div className={`wx-room-dock absolute z-20 ${settingsOpen ? "hidden" : ""}`} onKeyDown={(e)=>{if(e.key!=="Escape")return;if(atOpen){e.preventDefault();setAtOpen(false);setMentionQuery("");composerRef.current?.focus();}else if(modeOpen){e.preventDefault();setModeOpen(false);modeBtnRef.current?.focus();}}}>
         <div className="relative mx-auto w-full max-w-[768px]">
           {atOpen && roomRef.kind !== "single" && (
-            <div className="obs-item thin-scroll absolute bottom-full left-0 right-0 mb-2 max-h-[46dvh] overflow-y-auto overscroll-contain rounded-[24px] bg-[var(--surface)] p-2 shadow-lg">
+            <div ref={atPanelRef} data-collapse-panel className="obs-item thin-scroll absolute bottom-full left-0 right-0 mb-2 max-h-[46dvh] overflow-y-auto overscroll-contain rounded-[24px] bg-[var(--surface)] p-2 shadow-lg">
               <p className="px-2 py-1 text-sm text-[var(--dim)]">
                 @谁就派给谁，@好几个人并行干、各自汇报
               </p>
@@ -1601,7 +1618,10 @@ function RoomViewInner({
                 type="button"
                 aria-expanded={modeOpen}
                 aria-haspopup="true"
-                onClick={() => setModeOpen((v) => !v)}
+                onClick={(e) => {
+                  if (modeOpen) returnFocusIfInside(e.currentTarget, e.currentTarget.parentElement);
+                  setModeOpen((v) => !v);
+                }}
                 className="flex min-h-[44px] items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--chat-meta)]"
               >
                 谁来回：{replyMode === "admin" ? "管事的回" : replyMode === "sequential" ? "几个人轮流回" : "几个人各自回"}
@@ -1701,10 +1721,11 @@ function RoomViewInner({
               }
               aria-expanded={roomRef.kind === "single" ? settingsOpen : atOpen}
               aria-haspopup={roomRef.kind === "single" ? undefined : "listbox"}
-              onClick={() => {
+              onClick={(e) => {
                 if (roomRef.kind === "single") {
                   toggleRoomSettings(!settingsOpen);
                 } else {
+                  if (atOpen) returnFocusIfInside(e.currentTarget, atPanelRef.current);
                   setMentionQuery("");
                   setAtOpen((v) => !v);
                 }

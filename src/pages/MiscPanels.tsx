@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, FIELDS } from "../api";
+import { returnFocusFromCollapse } from "../focusCollapse";
 // Icon 的 d 传的是图标名（与 App 内 ICON 映射同值），本地只留本页用到的三名。
 const ICON = { search: "search", x: "x", chevDown: "chevDown" };
 
@@ -383,7 +384,13 @@ export function ArchLogPanel({deps}:{deps:MiscDeps}) {
                     type="button"
                     aria-expanded={open}
                     aria-label={`${e.date} ${e.type} ${e.title}`}
-                    onClick={() => setOpenIdx(open ? null : idx)}
+                    onClick={(e) => {
+                      // 收起本条还焦触发钮；手风琴开新条关旧条时
+                      // 焦点在旧条内还给旧条触发钮，不掉 body。
+                      if (open) returnFocusFromCollapse(e.currentTarget);
+                      else returnFocusFromCollapse();
+                      setOpenIdx(open ? null : idx);
+                    }}
                     className="flex w-full items-start gap-3 px-5 py-4 text-left hover:bg-[var(--surface-alt)]"
                   >
                     <span className="min-w-0 flex-1">

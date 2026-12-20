@@ -1,4 +1,4 @@
-import { normalizeGoalRuntime } from "./goalRuntimePolicy";
+import { normalizeGoalRuntime } from "./goalRuntimePolicy.ts"; // 带 .ts 扩展名：node --test 直跑 ESM 需可解析（邮箱意见P3 修 test-sansheng-policy 既有红），vite/tsc 同认
 // Only normalize data read through the existing organization snapshot endpoint.
 // A missing file or invalid ledger is not evidence of zero work.
 export type LedgerStatus = "loaded" | "missing" | "invalid" | "unknown" | "legacy";
@@ -43,4 +43,21 @@ export function normalizeOrganizationSnapshot(value: unknown) {
 export function unavailableOrganization(reason: string) {
   return {schema:"console-sansheng/v1",generatedAt:"",wired:false,ledgerStatus:"unknown" as const,
           roles:[],departments:[],stages:[],tasks:[],rejections:[],patrol:[],resources:unknownResources(),goalRuntime:normalizeGoalRuntime(undefined,undefined),readError:reason};
+}
+
+// sansheng-live 过期判定（邮箱意见P2 条目16，P4 对齐周期）：阈值与后端
+// sansheng.py STALE_AFTER_SEC=600 同口径（生产周期 120s 的 5 倍），
+// 快照自带 staleAfterSec 时以快照为准但封顶 600（刑部审条件3：快照
+// 阈值异常写大不得掩盖 stale，后端 600 为权威上限；旧快照写 1800
+// 同样被封顶）。过期只标 stale 不丢数据，generatedAt 读不到或
+// 在未来同样标 stale（没法判新鲜不冒充现况）。
+export const SANSHENG_STALE_AFTER_SEC = 600;
+export function sanshengStale(generatedAt: unknown, staleAfterSec: unknown, nowMs: number) {
+  const limit = typeof staleAfterSec === "number" && staleAfterSec > 0 ? Math.min(staleAfterSec, SANSHENG_STALE_AFTER_SEC) : SANSHENG_STALE_AFTER_SEC;
+  const genMs = typeof generatedAt === "string" ? Date.parse(generatedAt) : NaN;
+  if (!Number.isFinite(genMs)) return {stale:true, staleReason:"generatedAt 读不到，没法判新鲜"};
+  const ageSec = Math.round((nowMs - genMs) / 1000);
+  if (ageSec < -5) return {stale:true, staleReason:`generatedAt 在未来 ${-ageSec} 秒，时间对不上`};
+  if (ageSec > limit) return {stale:true, staleReason:`${ageSec} 秒没更新（超过 ${limit} 秒）`};
+  return {stale:false, staleReason:""};
 }

@@ -189,11 +189,16 @@
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
+  /* 折叠态移出键盘焦点序与无障碍树（仅 opacity 0 时内部按钮仍可 Tab
+     到且焦点环被裁不可见）；visibility 延迟到收起动画结束再切，
+     展开时由 .open 的 transition-delay:0s 立即恢复可见。 */
+  visibility: hidden;
   transition:
     grid-template-rows 240ms var(--ease-obs),
-    opacity 200ms var(--ease-obs);
+    opacity 200ms var(--ease-obs),
+    visibility 0s linear 240ms;
 }
-.obs-collapse.open { grid-template-rows: 1fr; opacity: 1; }
+.obs-collapse.open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
 .obs-collapse > div { overflow: hidden; min-height: 0; }
 .chevron { display: inline-block; transition: transform 200ms var(--ease-obs); }
 .chevron.open { transform: rotate(180deg); }

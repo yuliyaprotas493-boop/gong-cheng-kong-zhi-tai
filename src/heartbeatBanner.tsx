@@ -24,7 +24,7 @@ export function HeartbeatSummaryBanner() {
   });
   const d = q.data;
   const view: HeartbeatView = !d && q.isError
-    ? { tone: "unknown", title: "心跳投影读取失败（状态未知）",
+    ? { tone: "unknown", title: q.error instanceof Error && q.error.message.startsWith("演示隔离占位") ? "心跳投影未接入演示页（演示隔离占位，状态未知）" : "心跳投影读取失败（状态未知）",
         detail: `心跳投影没读到（${q.error instanceof Error ? q.error.message : "读取失败"}），不能当心跳正常。`,
         lines: [] }
     : !d
