@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 import data_governance as dg
 
 
+def state_manifest_ok(r):
+    return r["backup_manifest"]["complete"] and r["apply_ok"]
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         data = Path(td) / "data"
@@ -40,7 +44,11 @@ def main():
         now = time.time()
         old = "2026-12-18T00:00:00Z"
         workers = [{"id": f"w{i}", "finishedAt": old} for i in range(120)]
-        workers.append({"id": "live-1", "heartbeatAt": "2026-12-20T13:00:00Z"})
+        # 波9修时间炸弹：心跳须相对 now（原写死时刻超TTL变僵尸）
+        from datetime import datetime, timezone as _tz
+        workers.append({"id": "live-1", "heartbeatAt":
+                        datetime.fromtimestamp(now, _tz.utc)
+                        .strftime("%Y-%m-%dT%H:%M:%SZ")})
         (data / "workers-live.json").write_text(
             json.dumps({"workers": workers}))
         r = dg.archive_workers(apply=True, now=now)
@@ -70,17 +78,30 @@ def main():
         assert r3["applied"], r3
         # 波8分片A P0-2：超水位触发同受6h冷却（防空转刷备份），
         # 冷却内不重跑但报警照常；冷却过后超水位立即轮转
+        # 波9 P1：collector-watch 长驻fd移出ROTATE/ROTATABLE，
+        # 只留水位报警不触发治理轮转（health copytruncate单轮转）
+        assert "collector-watch.log" not in dg.ROTATE
+        assert "collector-watch.log" not in dg.ROTATABLE_WATER
         (data / "collector-watch.log").write_bytes(
             b"y" * 1_100_000 + b"\n")
+        (data / "relay-alarms.jsonl").write_text(
+            "".join('{"i":%d,"pad":"%s"}\n' % (i, "x" * 2000)
+                    for i in range(1500)))  # >2MB水位, 归档占比不熔断
         r4 = dg.patrol(now=1_800_000_000 + 2700)
         assert not r4["applied"] and r4["cooldown_blocked"] and \
-            "collector-watch.log" in r4["rotatable_over"] and \
-            "collector-watch.log" in r4["alarms"], r4
-        with open(data / "relay-alarms.jsonl", "a") as f:
-            f.write("".join('{"i":%d}\n' % i for i in range(600)))
+            "relay-alarms.jsonl" in r4["rotatable_over"] and \
+            "collector-watch.log" in r4["alarms"] and \
+            "collector-watch.log" not in r4["rotatable_over"], r4
         r5 = dg.patrol(now=1_800_000_000 + 1800 + dg.APPLY_COOLDOWN)
-        assert r5["applied"] and "collector-watch.log" in \
+        assert r5["applied"] and "relay-alarms.jsonl" in \
             r5["rotatable_over"], r5
+        # 波9 P1 manifest：r5套封套complete（prune在封套后，人工
+        # now远未来时complete旧套可被prune删，断言封套结果本身）
+        assert r5["backup_manifest"]["complete"] and \
+            r5["backup_manifest"]["count"] >= 1, r5
+        assert state_manifest_ok(r5), r5
+        assert r5["next_due_at"] == r5["last_apply_at"] + \
+            dg.PATROL_APPLY_INTERVAL, r5
         # 状态文件供 alarm 源判停更；attempt/apply 分离
         state = json.loads((dg.ARCHIVE / ".governance-state.json")
                            .read_text())
@@ -95,10 +116,18 @@ def main():
                        if e.get("kind") == "backup"]
         assert bak_entries and all(e.get("sha256") and e.get("verified")
                                    for e in bak_entries), bak_entries
-        # backup 拒覆盖同套同文件
+        # backup 拒覆盖同套同文件（新套两次备份）
+        dg.backup(data / "relay-alarms.jsonl", True,
+                  backup_set="20990101T000000Z-testset1")
+        man = json.loads((dg.ARCHIVE
+                          / "backup-20990101T000000Z-testset1"
+                          / "manifest.json").read_text())
+        assert man["complete"] is False and len(man["files"]) == 1, man
+        fin = dg.finalize_backup_set("20990101T000000Z-testset1")
+        assert fin["complete"] and fin["count"] == 1, fin
         try:
             dg.backup(data / "relay-alarms.jsonl", True,
-                      backup_set=r5["backup_set"])
+                      backup_set="20990101T000000Z-testset1")
             raise AssertionError("backup overwrite not refused")
         except FileExistsError:
             pass
@@ -110,7 +139,14 @@ def main():
         for i in range(6):
             d = dg.ARCHIVE / f"backup-2026010{i}T000000Z"
             d.mkdir(parents=True, exist_ok=True)
-            (d / "x.gz").write_bytes(b"z")
+            (d / "x.gz").write_bytes(gzip.compress(b"z\n"))
+            (d / "manifest.json").write_text(json.dumps(
+                {"schema": "backup-manifest/v1", "complete": True,
+                 "count": 1, "files": [{"archive": "x.gz"}]}))
+        # 波9 P1：incomplete套prune不删明标
+        inc = dg.ARCHIVE / "backup-20251231T000000Z-deadbeef"
+        inc.mkdir(parents=True, exist_ok=True)
+        (inc / "x.gz").write_bytes(gzip.compress(b"z\n"))
         old_day = dg.ARCHIVE / "20251101"
         old_day.mkdir(exist_ok=True)
         (old_day / "relay-alarms.jsonl.20251101T000000Z.gz") \
@@ -119,7 +155,12 @@ def main():
         pr = dg.prune_archive(True, now=now)
         kept = sorted(d.name for d in dg.ARCHIVE.iterdir()
                       if d.name.startswith("backup-"))
-        assert len(kept) == 3, kept
+        # 最近3套(patrol真套)保留, 旧complete套全删, incomplete保留
+        old_kept = [k for k in kept if k.startswith("backup-2026010")]
+        assert len(old_kept) == 0, kept
+        assert len(kept) >= 4, kept  # 最近3+incomplete(+testset)
+        assert inc.name in kept, kept
+        assert inc.name in pr["backups_kept_incomplete"], pr
         assert not old_day.exists(), pr
         pack = dg.ARCHIVE / "monthly" / "202511.tar.gz"
         assert pack.is_file(), pr
@@ -137,7 +178,10 @@ def main():
         for i in range(5):
             yd = dg.ARCHIVE / f"backup-{young_ts}-{i:08d}"
             yd.mkdir(exist_ok=True)
-            (yd / "x.gz").write_bytes(b"z")
+            (yd / "x.gz").write_bytes(gzip.compress(b"z\n"))
+            (yd / "manifest.json").write_text(json.dumps(
+                {"schema": "backup-manifest/v1", "complete": True,
+                 "count": 1, "files": [{"archive": "x.gz"}]}))
         pr2 = dg.prune_archive(True, now=now)
         kept_young = [d.name for d in dg.ARCHIVE.iterdir()
                       if d.name.startswith(f"backup-{young_ts}")]
@@ -155,6 +199,56 @@ def main():
         tail = idx.read_text().splitlines()
         assert json.loads(tail[0])["n"] == 700, tail[0]
         assert json.loads(tail[-1])["kind"] == "prune-index"
+        # 波9 P1 finalize：崩溃窗gz无登记重建封套；登记缺文件incomplete
+        sd = dg.ARCHIVE / "backup-20260110T000000Z-cafebabe"
+        sd.mkdir(parents=True, exist_ok=True)
+        (sd / "a.jsonl.gz").write_bytes(gzip.compress(b"hello\n"))
+        fin = dg.finalize_backup_set("20260110T000000Z-cafebabe")
+        assert fin["complete"] and fin["rebuilt"] == ["a.jsonl.gz"], fin
+        (sd / "manifest.json").write_text(json.dumps(
+            {"schema": "backup-manifest/v1", "complete": False,
+             "files": [{"file": "gone", "archive":
+                        "backup-20260110T000000Z-cafebabe/gone.gz",
+                        "bytes": 1, "sha256": "0" * 64}]}))
+        fin2 = dg.finalize_backup_set("20260110T000000Z-cafebabe")
+        assert not fin2["complete"] and fin2["problems"], fin2
+        # 波9独审必改1：损坏manifest不重建洗白、不覆盖现场
+        (sd / "manifest.json").write_text("{broken")
+        fin3 = dg.finalize_backup_set("20260110T000000Z-cafebabe")
+        assert not fin3["complete"] and "损坏" in fin3["problems"][0], fin3
+        assert (sd / "manifest.json").read_text() == "{broken"
+        # 波9复审：_manifest_add 遇损坏拒写不洗白
+        try:
+            dg._manifest_add(sd, "20260110T000000Z-cafebabe",
+                             {"archive": "x.gz"})
+            raise AssertionError("corrupt manifest add not refused")
+        except IOError:
+            pass
+        # 波9复审：prune incomplete超cap明标不删
+        for i in range(6):
+            d = dg.ARCHIVE / f"backup-2025122{i}T000000Z-inc{i:04d}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "x.gz").write_bytes(gzip.compress(b"z\n"))
+        pr4 = dg.prune_archive(True, now=now)
+        assert pr4["incomplete_over_cap"], pr4
+        assert all((dg.ARCHIVE / n).exists()
+                   for n in pr4["backups_kept_incomplete"]), pr4
+        # 波9复审：patrol失败轮(残尾skipped)不推进last_apply+报警
+        state_before = json.loads((dg.ARCHIVE
+                                   / ".governance-state.json")
+                                  .read_text())
+        (data / "relay-alarms.jsonl").write_text(
+            "".join('{"i":%d}\n' % i for i in range(1500))
+            + '{"i":9999')  # 残缺尾行
+        rf = dg.patrol(force=True, now=now + 99999)
+        assert rf["applied"] and not rf["apply_ok"], rf
+        assert "rotate-skipped-incomplete-tail" in rf["alarms"], rf
+        assert "apply-not-advanced" in rf["alarms"], rf
+        state_after = json.loads((dg.ARCHIVE
+                                  / ".governance-state.json")
+                                 .read_text())
+        assert state_after["last_apply_at"] == \
+            state_before["last_apply_at"], (state_before, state_after)
     print("test_data_governance PASS")
     return 0
 

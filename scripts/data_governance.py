@@ -17,8 +17,17 @@
   其余轮次只 stat 水位更新状态文件；轮转后仍超水位 exit 1。
   水位报警面：alarm_schedule governance 源读状态文件+水位进告警卡。
 - 哨兵锁：轮转持 <文件>.gov-lock flock，写端（succession_probe /
-  ensure_loops 已接）append 前持同一哨兵锁且锁内开文件，根治轮转窗口
-  新 append 落旧 inode 丢失；未接写端靠残缺尾行拒轮转兜底。
+  ensure_loops / relay_loop / quota_history / completion_hooks /
+  patrol_tail_record / idle_refill_shadow 已接）append 前持同一
+  哨兵锁且锁内开文件，根治轮转窗口新 append 落旧 inode 丢失；
+  全局锁序 gov-lock→写端自有锁→open，禁反向。collector-watch.log
+  写端是 collector 子进程长驻 stdout fd（"ab"=O_APPEND，无法逐行持锁），不走本程序
+  原子替换轮转（换 inode 后写全落已删文件），归 health.py
+  copytruncate 单轮转，本程序只留水位报警。
+- backup manifest：每套 backup-<id>/manifest.json 增量记录
+  （complete=false→一轮成功末尾 finalize 扫描校验翻 true）；
+  prune 只删 complete=true 套，incomplete/无 manifest/损坏套保留
+  明标（超 INCOMPLETE_KEEP_MAX 套报警待统筹，不自动删唯一备份）。
 - 归档保留：backup-* 只留最近 3 套；按日归档目录满 30 天打包为
   archive/monthly/<YYYYMM>.tar.gz 后删原目录，index 记 prune 条目，
   防归档本身膨胀；archive 总量超 ARCHIVE_CAP 进水位报警。
@@ -45,7 +54,8 @@ ARCHIVE = DATA / "archive"
 ROTATE = {
     "succession-probe.jsonl": 40,      # 每行约55KB，探针只读尾行
     "relay-alarms.jsonl": 1000,
-    "collector-watch.log": 1000,
+    # collector-watch.log 不在此：长驻 fd 写端，health copytruncate
+    # 单轮转（见头注），本程序原子替换会让后续写落已删 inode。
     "quota-history.jsonl": 500,
     "ensure-loops.jsonl": 200,         # ensure_watch 核近两锚点，200行足够
     "learning/learning-triggers.jsonl": 500,
@@ -68,14 +78,15 @@ WATER = {
 }
 # 超水位能靠轮转自愈的文件（其余如账本/投影超限只报警不触发轮转空转）
 ROTATABLE_WATER = {"succession-probe.jsonl", "relay-alarms.jsonl",
-                   "collector-watch.log", "workers-live.json",
-                   "governance-patrol.jsonl"}
+                   "workers-live.json", "governance-patrol.jsonl"}
 ARCHIVE_CAP = 64_000_000        # archive 总量水位，超了报警
 PATROL_APPLY_INTERVAL = 24 * 3600   # 每日一轮真轮转
 APPLY_COOLDOWN = 6 * 3600       # 波8分片A P0-2: 真轮转最小冷却(超水位
                                 # 触发同受; 失败也记 attempt 防15分钟
                                 # 空转刷备份; force 只绕冷却不绕校验)
 BACKUP_KEEP = 3                 # backup-* 至少留最近3套
+INCOMPLETE_KEEP_MAX = 5         # incomplete套保留上限, 超报警待统筹
+APPLY_OVERDUE_GRACE = 3600      # due后宽限, 超+冷却仍未applied报警
 BACKUP_MIN_AGE = 48 * 3600      # 且48h内套一律不删(防短时挤掉历史)
 INDEX_MAX_LINES = 1000          # index 超此行数裁尾(裁前先归档头部)
 INDEX_KEEP_LINES = 500          # 裁后留尾行数(滞回防每轮小裁)
@@ -125,11 +136,160 @@ def new_backup_set() -> str:
     return f"{ts}-{uuid.uuid4().hex[:8]}"
 
 
+def _manifest_path(set_dir: Path) -> Path:
+    return set_dir / "manifest.json"
+
+
+def _read_manifest(set_dir: Path):
+    doc, _corrupt = _manifest_state(set_dir)
+    return doc
+
+
+def _manifest_state(set_dir: Path):
+    """(doc, corrupt)：缺失=(None,False)；损坏/非dict=(None,True)。
+    损坏与缺失必须区分：损坏套 finalize 不得重建洗白 complete。"""
+    mp = _manifest_path(set_dir)
+    if not mp.exists():
+        return None, False
+    try:
+        doc = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:
+        return None, True
+    return (doc, False) if isinstance(doc, dict) else (None, True)
+
+
+def _manifest_complete(set_dir: Path) -> bool:
+    """prune 删套门：schema+complete+count==len(files) 全核。"""
+    doc, corrupt = _manifest_state(set_dir)
+    return bool(not corrupt and doc
+                and doc.get("schema") == "backup-manifest/v1"
+                and doc.get("complete") is True
+                and isinstance(doc.get("files"), list)
+                and type(doc.get("count")) is int
+                and doc.get("count") == len(doc["files"]))
+
+
+def _write_manifest(set_dir: Path, doc: dict):
+    """manifest 原子写：tmp+fsync+replace+目录 fsync。"""
+    import uuid
+    dest = _manifest_path(set_dir)
+    tmp = dest.with_name(
+        f".manifest.json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dest)
+        _fsync_dir(set_dir)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _manifest_add(set_dir: Path, set_id: str, entry: dict):
+    """backup 每文件后增量登记 manifest（complete=false）。
+    持 manifest 哨兵锁串行读-改-写；锁序 文件gov-lock→manifest锁
+    →index锁，prune 只读 manifest 不反向持锁。"""
+    lock_f = sentinel_lock(_manifest_path(set_dir))
+    try:
+        doc, corrupt = _manifest_state(set_dir)
+        if corrupt or (doc is not None and (
+                doc.get("schema") != "backup-manifest/v1"
+                or not isinstance(doc.get("files"), list))):
+            raise IOError(f"manifest.json 损坏/非法拒写不洗白: {set_dir}")
+        doc = doc or {
+            "schema": "backup-manifest/v1", "set": set_id,
+            "complete": False, "files": [],
+            "created_at": datetime.now(timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%SZ")}
+        files = [f for f in doc.get("files") or []
+                 if isinstance(f, dict)
+                 and f.get("archive") != entry["archive"]]
+        files.append(entry)
+        doc["files"] = sorted(files, key=lambda f: f["archive"])
+        doc["complete"] = False
+        _write_manifest(set_dir, doc)
+    finally:
+        lock_f.close()
+
+
+def finalize_backup_set(backup_set: str) -> dict:
+    """一轮成功末尾封套：扫描目录 .gz 逐个解压校验 sha/bytes，
+    manifest 缺登记的 gz（崩溃窗）重建登记，登记缺文件/sha 不符/
+    残 tmp 则保持 incomplete 明标 problems，不抛错拖垮 patrol。
+    空套（本轮无文件需备份）不建目录，complete=true count=0。"""
+    set_dir = ARCHIVE / f"backup-{backup_set}"
+    if not set_dir.is_dir():
+        return {"set": backup_set, "complete": True, "count": 0,
+                "problems": [], "note": "empty-set-no-dir"}
+    lock_f = sentinel_lock(_manifest_path(set_dir))
+    try:
+        doc, corrupt = _manifest_state(set_dir)
+        if corrupt or (doc is not None and (
+                doc.get("schema") != "backup-manifest/v1"
+                or not isinstance(doc.get("files"), list))):
+            # 损坏/非法 manifest 不覆盖不重建洗白，保留现场待统筹
+            return {"set": backup_set, "complete": False,
+                    "count": len([f for f in set_dir.iterdir()
+                                  if f.name.endswith(".gz")]),
+                    "problems": ["manifest.json 损坏/非法，保持incomplete"],
+                    "rebuilt": []}
+        doc = doc or {
+            "schema": "backup-manifest/v1", "set": backup_set,
+            "complete": False, "files": []}
+        problems, rebuilt = [], []
+        entries = {f["archive"]: f for f in doc.get("files") or []
+                   if isinstance(f, dict) and f.get("archive")}
+        on_disk = sorted(f.name for f in set_dir.iterdir()
+                         if f.is_file() and f.name.endswith(".gz"))
+        for name in on_disk:
+            rel = f"backup-{backup_set}/{name}"
+            try:
+                with gzip.open(set_dir / name, "rb") as fh:
+                    raw = fh.read()
+            except Exception as exc:
+                problems.append(f"{name} 解压失败: {exc}")
+                continue
+            ent = entries.get(rel)
+            if ent is None:  # gz已落位manifest未登记的崩溃窗, 重建
+                entries[rel] = {"file": name[:-3], "archive": rel,
+                                "bytes": len(raw),
+                                "sha256": sha256(raw),
+                                "verified": True, "rebuilt": True}
+                rebuilt.append(name)
+            elif ent.get("sha256") != sha256(raw) or \
+                    ent.get("bytes") != len(raw):
+                problems.append(f"{name} sha/bytes 与 manifest 不符")
+        for rel in entries:
+            if rel.rsplit("/", 1)[-1] not in on_disk:
+                problems.append(f"{rel} manifest 登记但文件缺失")
+        tmps = [f.name for f in set_dir.iterdir()
+                if f.is_file() and f.name.endswith(".tmp")]
+        if tmps:
+            problems.append(f"残 tmp: {','.join(sorted(tmps))}")
+        doc["files"] = [entries[k] for k in sorted(entries)]
+        doc["complete"] = not problems
+        doc["count"] = len(on_disk)
+        if rebuilt:
+            doc["rebuilt"] = rebuilt
+        if doc["complete"]:
+            doc["finished_at"] = datetime.now(timezone.utc) \
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+        _write_manifest(set_dir, doc)
+        return {"set": backup_set, "complete": doc["complete"],
+                "count": len(on_disk), "problems": problems,
+                "rebuilt": rebuilt}
+    finally:
+        lock_f.close()
+
+
 def backup(path: Path, apply: bool, backup_set: str = None) -> str:
     """整文件 gzip 备份：tmp 写+读回 sha256 校验+os.replace 落位，
     index 记条目（sha256/字节/套 id）；同套同文件已存在拒覆盖
     （宁抛错不毁已有备份）。校验不过抛错，调用方不得清源。"""
-    rel = f"backup-{backup_set or new_backup_set()}/{path.name}.gz"
+    set_id = backup_set or new_backup_set()
+    rel = f"backup-{set_id}/{path.name}.gz"
     if apply and path.exists():
         dest = ARCHIVE / rel
         if dest.exists():
@@ -154,6 +314,10 @@ def backup(path: Path, apply: bool, backup_set: str = None) -> str:
         except Exception:
             tmp.unlink(missing_ok=True)
             raise
+        _manifest_add(dest.parent, set_id,
+                      {"file": path.name, "archive": rel,
+                       "bytes": len(raw), "sha256": sha256(raw),
+                       "verified": True})
         _index_append({"kind": "backup", "file": path.name,
                        "archive": rel, "bytes": len(raw),
                        "sha256": sha256(raw), "verified": True,
@@ -381,6 +545,14 @@ def _index_append(entry: dict, _locked: bool = False):
             lock_f.close()
 
 
+def _incomplete_backup_names() -> list:
+    if not ARCHIVE.exists():
+        return []
+    return sorted(d.name for d in ARCHIVE.iterdir()
+                  if d.is_dir() and d.name.startswith("backup-")
+                  and not _manifest_complete(d))
+
+
 def prune_archive(apply: bool, now=None) -> dict:
     """归档保留策略：backup 只留最近 BACKUP_KEEP 套；按日目录满
     MONTHLY_PACK_AGE_DAYS 天打包 monthly/<YYYYMM>.tar.gz 后删原目录；
@@ -410,7 +582,15 @@ def prune_archive(apply: bool, now=None) -> dict:
             return now - d.stat().st_mtime
         except Exception:
             return 0
+    incomplete = [d.name for d in backups
+                  if not _manifest_complete(d)]
+    if incomplete:
+        out["backups_kept_incomplete"] = incomplete
+        out["incomplete_over_cap"] = \
+            len(incomplete) > INCOMPLETE_KEEP_MAX
     for d in backups[BACKUP_KEEP:]:
+        if d.name in incomplete:
+            continue  # incomplete/无manifest/损坏套不删, 明标待统筹
         if _backup_age(d) < BACKUP_MIN_AGE:
             out.setdefault("backups_kept_young", []).append(d.name)
             continue
@@ -542,12 +722,17 @@ def patrol(dry_run: bool = False, force: bool = False, now=None) -> dict:
               .strftime("%Y-%m-%dT%H:%M:%SZ"),
               "due": due, "rotatable_over": rotatable_over,
               "applied": applied, "dry_run": dry_run,
+              "last_apply_at": last_apply or None,
+              "next_due_at": (last_apply + PATROL_APPLY_INTERVAL
+                              if last_apply else None),
               "cooldown_blocked": bool((due or rotatable_over)
                                        and not cooled and not force)}
     if applied:
         # attempt 先落盘：中途失败/被强杀也进冷却，不热循环重试；
         # last_apply_at 仅全程成功后推进（due 口径不被失败洗白）
         state["last_attempt_at"] = now
+        state["manifest_complete"] = None
+        state["backup_incomplete_count"] = None
         ARCHIVE.mkdir(parents=True, exist_ok=True)
         atomic_write(STATE(), json.dumps(state, ensure_ascii=False)
                      .encode())
@@ -558,8 +743,26 @@ def patrol(dry_run: bool = False, force: bool = False, now=None) -> dict:
                             for r, k in ROTATE.items()]
         result["workers"] = archive_workers(True,
                                             backup_set=backup_set)
+        # 波9独审必改1/2：先封套再prune（当轮套不误计incomplete）；
+        # manifest不complete/任一skipped熔断时不推进last_apply
+        # （失败轮不洗白，attempt冷却防刷，overdue报警兜底）
+        result["backup_manifest"] = finalize_backup_set(backup_set)
         result["prune"] = prune_archive(True, now=now)
-        state["last_apply_at"] = now
+        skipped = [r for r in result["rotate"] if r.get("skipped")]
+        apply_ok = bool(result["backup_manifest"].get("complete")
+                        and not skipped
+                        and not (result.get("workers") or {})
+                        .get("skipped"))
+        result["apply_ok"] = apply_ok
+        state["manifest_complete"] = \
+            result["backup_manifest"].get("complete")
+        state["backup_incomplete_count"] = len(
+            result["prune"].get("backups_kept_incomplete") or [])
+        if apply_ok:
+            state["last_apply_at"] = now
+            state["next_due_at"] = now + PATROL_APPLY_INTERVAL
+            result["last_apply_at"] = now
+            result["next_due_at"] = state["next_due_at"]
     inv_after = inventory() if applied else inv_before
     result["alarms"] = list(inv_after["alarms"])
     if applied and (result.get("workers") or {}).get("skipped"):
@@ -567,6 +770,17 @@ def patrol(dry_run: bool = False, force: bool = False, now=None) -> dict:
     if applied and any(r.get("skipped") == "circuit-breaker-large-archive"
                        for r in result.get("rotate", [])):
         result["alarms"].append("rotate-circuit-breaker")
+    if applied and not (result.get("backup_manifest") or {}) \
+            .get("complete", True):
+        result["alarms"].append("backup-manifest-incomplete")
+    if applied and any(r.get("skipped") == "incomplete-tail-line"
+                       for r in result.get("rotate", [])):
+        result["alarms"].append("rotate-skipped-incomplete-tail")
+    if applied and (result.get("prune") or {}) \
+            .get("incomplete_over_cap"):
+        result["alarms"].append("backup-incomplete-over-cap")
+    if applied and not result.get("apply_ok", True):
+        result["alarms"].append("apply-not-advanced")
     result["data_bytes_excl_archive"] = \
         inv_after["data_bytes_excl_archive"]
     result["archive_bytes"] = inv_after["archive_bytes"]
@@ -579,12 +793,16 @@ def patrol(dry_run: bool = False, force: bool = False, now=None) -> dict:
         atomic_write(STATE(), json.dumps(state, ensure_ascii=False)
                      .encode())
         if applied or result["alarms"]:
-            with open(PATROL_LOG(), "a", encoding="utf-8") as f:
-                f.write(json.dumps(
-                    {k: result[k] for k in
-                     ("schema", "at", "due", "applied", "alarms",
-                      "data_bytes_excl_archive", "archive_bytes")},
-                    ensure_ascii=False) + "\n")
+            lock_f = sentinel_lock(PATROL_LOG())
+            try:
+                with open(PATROL_LOG(), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(
+                        {k: result[k] for k in
+                         ("schema", "at", "due", "applied", "alarms",
+                          "data_bytes_excl_archive", "archive_bytes")},
+                        ensure_ascii=False) + "\n")
+            finally:
+                lock_f.close()
     return result
 
 
@@ -624,8 +842,24 @@ def main(argv=None):
         out["workers"] = archive_workers(
             args.apply, force_large=args.force_large_archive,
             backup_set=backup_set)
+    if args.apply and args.cmd in ("rotate", "all"):
+        out["backup_manifest"] = finalize_backup_set(backup_set)
     if args.cmd in ("prune", "all"):
         out["prune"] = prune_archive(args.apply)
+    if args.apply and args.cmd in ("rotate", "all"):
+        try:
+            _st = json.loads(STATE().read_text(encoding="utf-8"))
+            if not isinstance(_st, dict):
+                _st = {}
+        except Exception:
+            _st = {}
+        _st["manifest_complete"] = \
+            out["backup_manifest"].get("complete")
+        _st["backup_incomplete_count"] = \
+            len(_incomplete_backup_names())
+        ARCHIVE.mkdir(parents=True, exist_ok=True)
+        atomic_write(STATE(), json.dumps(_st, ensure_ascii=False)
+                     .encode())
     print(json.dumps(out, ensure_ascii=False, indent=1))
     if args.cmd == "inventory" and out["inventory"]["alarms"]:
         return 1

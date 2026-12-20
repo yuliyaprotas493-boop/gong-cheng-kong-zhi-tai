@@ -73,7 +73,10 @@ class AlarmScheduleTest(unittest.TestCase):
         (self.data / "archive").mkdir(exist_ok=True)
         (self.data / "archive" / ".governance-state.json").write_text(
             json.dumps({"last_patrol_at": datetime.fromisoformat(at)
-                        .timestamp(), "alarms": []}), encoding="utf-8")
+                        .timestamp(),
+                        "last_apply_at": datetime.fromisoformat(at)
+                        .timestamp(), "alarms": []}),
+            encoding="utf-8")
         # 波8分片A P0-3：ensure 尾行治理执行结果健康
         (self.data / "ensure-loops.jsonl").write_text(
             json.dumps({"mode": "ensure", "ok": True,
@@ -126,7 +129,9 @@ class AlarmScheduleTest(unittest.TestCase):
         code, out, err = self.run_cli("probe-tick")
         self.assertEqual(code, 0, err)
         probes = sorted(e["probe"] for e in out["probe"]["emitted"])
-        self.assertEqual(probes, ["governance-patrol-stale",
+        # 波9独审必改2: state缺失last_apply同报governance-error
+        self.assertEqual(probes, ["governance-error",
+                                  "governance-patrol-stale",
                                   "governance-water"], out)
         self.write_sources(at="2026-12-19T00:15:00+00:00")
         (self.data / "collector-watch.log").write_bytes(b"y" * 100)
@@ -137,6 +142,7 @@ class AlarmScheduleTest(unittest.TestCase):
                        if r["status"] == "open"]
         self.assertNotIn("governance-water", open_probes)
         self.assertNotIn("governance-patrol-stale", open_probes)
+        self.assertNotIn("governance-error", open_probes)
 
     def test_governance_error_and_stopped_probe(self):
         # 波8分片A P0-3：governanceError 直发告警，恢复自动关；
@@ -177,6 +183,93 @@ class AlarmScheduleTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             probes = [e["probe"] for e in out["probe"]["emitted"]]
             self.assertIn("governance-error", probes, (bad, out))
+
+    def test_governance_apply_overdue_probe(self):
+        # 波9 P1: patrol新鲜但last_apply超due+冷却+宽限未推进报警,
+        # last_apply推进恢复自动关; 未到due不报
+        from datetime import datetime
+        t0 = datetime.fromisoformat(T0).timestamp()
+        state_p = self.data / "archive" / ".governance-state.json"
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0, "last_apply_at": t0 - 20 * 3600,
+             "alarms": []}), encoding="utf-8")
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("governance-apply-overdue",
+                         [e["probe"] for e in out["probe"]["emitted"]], out)
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0,
+             "last_apply_at": t0 - 32 * 3600, "alarms": []}),
+            encoding="utf-8")
+        code, out, err = self.run_cli("probe-tick")
+        self.assertEqual(code, 0, err)
+        self.assertIn("governance-apply-overdue",
+                      [e["probe"] for e in out["probe"]["emitted"]], out)
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0, "last_apply_at": t0,
+             "alarms": []}), encoding="utf-8")
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T08:15:00+08:00")
+        self.assertEqual(code, 0, err)
+        open_probes = [r["probe"] for r in self.records()
+                       if r["status"] == "open"]
+        self.assertNotIn("governance-apply-overdue", open_probes)
+        # 波9独审必改2：last_apply 缺失/NaN 不静默，报 governance-error
+        for bad in (None, float("nan"), "脏串", 0):
+            state_p.write_text(json.dumps(
+                {"last_patrol_at": t0, "last_apply_at": bad,
+                 "alarms": []}), encoding="utf-8")
+            code, out, err = self.run_cli(
+                "probe-tick", now="2026-12-19T08:30:00+08:00")
+            self.assertEqual(code, 0, err)
+            self.assertIn("governance-error",
+                          [e["probe"] for e in out["probe"]["emitted"]],
+                          (bad, out))
+        # 波9独审必改1：backup incomplete 超cap 接告警面
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0, "last_apply_at": t0, "alarms": [],
+             "manifest_complete": False,
+             "backup_incomplete_count": 6}), encoding="utf-8")
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T08:45:00+08:00")
+        self.assertEqual(code, 0, err)
+        self.assertIn("governance-backup-incomplete",
+                      [e["probe"] for e in out["probe"]["emitted"]], out)
+        # 单条件：count=3旧套+manifest complete不报；count超cap单独报
+        for mc, cnt, expect in ((True, 3, False), (True, 6, True),
+                                (False, 3, True)):
+            state_p.write_text(json.dumps(
+                {"last_patrol_at": t0, "last_apply_at": t0,
+                 "alarms": [], "manifest_complete": mc,
+                 "backup_incomplete_count": cnt}), encoding="utf-8")
+            code, out, err = self.run_cli(
+                "probe-tick", now="2026-12-19T09:00:00+08:00")
+            self.assertEqual(code, 0, err)
+            got = "governance-backup-incomplete" in \
+                [e["probe"] for e in out["probe"]["emitted"]]
+            self.assertEqual(got, expect, (mc, cnt, out))
+        # bool时间戳不放行
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0, "last_apply_at": True,
+             "alarms": []}), encoding="utf-8")
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T09:15:00+08:00")
+        self.assertIn("governance-error",
+                      [e["probe"] for e in out["probe"]["emitted"]], out)
+        # 急停抑制 backup-incomplete/apply错误
+        (self.data / "ensure-loops.jsonl").write_text(
+            json.dumps({"mode": "ensure", "ok": True,
+                        "governanceSkipped": True}) + "\n",
+            encoding="utf-8")
+        state_p.write_text(json.dumps(
+            {"last_patrol_at": t0, "last_apply_at": None,
+             "alarms": [], "manifest_complete": False,
+             "backup_incomplete_count": 9}), encoding="utf-8")
+        code, out, err = self.run_cli(
+            "probe-tick", now="2026-12-19T09:30:00+08:00")
+        probes = [e["probe"] for e in out["probe"]["emitted"]]
+        self.assertNotIn("governance-backup-incomplete", probes, out)
+        self.assertNotIn("governance-apply-overdue", probes, out)
 
     def test_quota_critical_dedup_and_recovery_auto_resolve(self):
         self.write_sources(glm_pct=0)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""三常驻 loop 确定性自恢复探针 (零模型 token)。
+"""三常驻 loop + 事件唤醒 daemon 确定性自恢复探针 (零模型 token)。
 
 背景: VM 重启后 watchdog / snapshot_loop / live_producers_loop 不会自起,
 现有兜底是宿主 cron `console-watchdog-backup` 每 15 分钟以 agent 模式
@@ -10,9 +10,17 @@
   - 人工恢复时一条命令拉齐并留痕。
 
 顺序与现 cron 一致: watchdog --ensure -> snapshot_loop --start ->
-live_producers_loop --ensure。三者各自单实例幂等 (pidfile+cmdline 核对,
-snapshot 另有 flock), 已在跑报 already-running, 不是故障; pidfile 残留
-旧 pid (VM 重启后) 因 /proc cmdline 核对不过会被判不在跑并重新拉起。
+live_producers_loop --ensure -> event_wake_daemon --ensure (2026-12-20
+深夜分片B 纳管: 无 systemd user bus, 本命令即开机自启/兜底拉回路,
+cron 每 15 分钟跑本命令, 重启后 daemon 最坏空窗一个 cron 周期)。
+四者各自单实例幂等 (pidfile+cmdline 核对, snapshot/daemon 另有 flock),
+已在跑报 already-running, 不是故障; pidfile 残留旧 pid (VM 重启后)
+因 /proc cmdline 核对不过会被判不在跑并重新拉起。daemon 无心跳文件
+(事件驱动静默期不写日志), check-only 对其只判存活 (livenessOnly,
+heartbeatFresh=alive), 已知盲区: 进程活但 inotify 卡死判不出。
+daemon 触发本命令时带 --skip-wake-daemon --trigger event-wake:
+断递归边, 且事件行与 cron 行可分 (ensure_watch 只核非 event-wake 行
+恰+1, 事件行另计风暴上限)。ok/exit 含 daemon (拉起失败不静默)。
 
 用法:
   python3 scripts/ensure_loops.py            # ensure 三 loop, 留痕 jsonl
@@ -63,6 +71,9 @@ LOOPS = [
     ("live_producers", [str(REPO / "backend/orca/live_producers_loop.py"), "--ensure"],
      DATA / ".live-producers-loop.pid", ("live_producers_loop.py", "--watch"),
      DATA / "live-producers-loop.json", "at", 300),
+    ("event_wake_daemon", [str(REPO / "scripts/event_wake_daemon.py"), "--ensure"],
+     DATA / ".event-wake-daemon.pid", ("event_wake_daemon.py",),
+     None, None, None),  # 无心跳: liveness-only, 见 probe
 ]
 
 
@@ -99,6 +110,10 @@ def heartbeat_age(path, field):
 def probe(loop):
     name, _cmd, pidfile, needles, hb, field, limit = loop
     pid = daemon_pid(pidfile, needles)
+    if hb is None:  # liveness-only (event_wake_daemon): 不伪造心跳
+        return {"name": name, "pid": pid, "alive": pid is not None,
+                "heartbeatAgeSec": None, "heartbeatLimitSec": None,
+                "heartbeatFresh": pid is not None, "livenessOnly": True}
     age = heartbeat_age(hb, field)
     return {"name": name, "pid": pid, "alive": pid is not None,
             "heartbeatAgeSec": age, "heartbeatLimitSec": limit,
@@ -196,8 +211,13 @@ def selftest():
     check("pid_alive 不存在 pid 判死", not pid_alive(99999999, ("x",)))
     check("daemon_pid 缺文件判 None", daemon_pid("/nonexistent/x.pid", ("x",)) is None)
     check("heartbeat_age 缺文件判 None", heartbeat_age("/nonexistent/x.json", "at") is None)
-    check("三 loop 顺序与 cron 一致",
-          [l[0] for l in LOOPS] == ["watchdog", "snapshot_loop", "live_producers"])
+    check("三 loop 顺序与 cron 一致+daemon殿后",
+          [l[0] for l in LOOPS] == ["watchdog", "snapshot_loop",
+                                    "live_producers", "event_wake_daemon"])
+    _p = probe(LOOPS[-1])
+    check("daemon liveness-only 不伪造心跳",
+          _p["livenessOnly"] and _p["heartbeatAgeSec"] is None
+          and _p["heartbeatFresh"] == _p["alive"])
     check("治理脚本存在", (REPO / "scripts" / "data_governance.py").is_file())
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
@@ -209,20 +229,29 @@ def main():
     ap.add_argument("--check-only", action="store_true", help="只探活, 不拉起")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--no-log", action="store_true", help="不写 jsonl 留痕")
+    ap.add_argument("--skip-wake-daemon", action="store_true",
+                    help="跳过 event_wake_daemon 步 (daemon 自触发时断递归边)")
+    ap.add_argument("--trigger", choices=["manual", "cron", "event-wake"],
+                    default="manual", help="留痕 trigger 字段 (ensure_watch 分口径)")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     t0 = time.time()
+    loops = [l for l in LOOPS
+             if not (a.skip_wake_daemon and l[0] == "event_wake_daemon")]
+    skipped = (["event_wake_daemon"] if a.skip_wake_daemon else [])
     if a.check_only:
-        steps = [probe(l) for l in LOOPS]
+        steps = [probe(l) for l in loops]
         ok = all(s["alive"] and s["heartbeatFresh"] for s in steps)
         result = {"schema": "ensure-loops/v1", "mode": "check-only",
+                  "trigger": a.trigger, "skipped": skipped,
                   "at": now_iso(), "ok": ok, "steps": steps,
                   "durationSec": round(time.time() - t0, 2)}
     else:
-        steps = [run_ensure(l) for l in LOOPS]
+        steps = [run_ensure(l) for l in loops]
         ok = all(s["ok"] for s in steps)
         result = {"schema": "ensure-loops/v1", "mode": "ensure",
+                  "trigger": a.trigger, "skipped": skipped,
                   "at": now_iso(), "ok": ok, "steps": steps,
                   "recovered": [s["name"] for s in steps if s["recovered"]],
                   "durationSec": round(time.time() - t0, 2)}

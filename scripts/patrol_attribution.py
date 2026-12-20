@@ -292,7 +292,9 @@ def ensure_pair_verdict(hits):
 
 def classify_ensure(rows, bad, err, win):
     hits, verdict, detail = pick_window_rows(
-        rows, bad, err, win, lambda o: o.get("mode") == "ensure")
+        rows, bad, err, win,
+        lambda o: o.get("mode") == "ensure"
+        and o.get("trigger") != "event-wake")  # 与 ensure_watch 同口径
     if verdict:
         # 窗内坏行降 unknown 时仍回末行供 watchdog 子步佐证（alive 证据
         # 本身可读，降级理由已在 detail 点名，不连坐 watchdog 步）
@@ -470,7 +472,9 @@ def classify_ensure_watch(rows, bad, err, win):
     # 与 ensure 同源同判定（续批25 条件2）：单行 ok=true 好；双行
     # false→true 已解释复验好；双 false/首 true 后多行/>2 行 fail。
     hits, verdict, detail = pick_window_rows(
-        rows, bad, err, win, lambda o: o.get("mode") == "ensure")
+        rows, bad, err, win,
+        lambda o: o.get("mode") == "ensure"
+        and o.get("trigger") != "event-wake")  # 与 ensure_watch 同口径
     if verdict:
         return step(8, "ensure_watch", verdict, detail)
     obj, at = hits[-1][1], hits[-1][0]

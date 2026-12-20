@@ -3,6 +3,10 @@
 
 判定最近若干个 cron 定时轮（每 15 分钟，锚点 …:01:52/:16:52/:31:52/:46:52 CST）
 在 ensure-loops.jsonl 中是否恰好新增 1 行 mode=ensure、at 对齐锚点窗口。
+trigger=event-wake 的事件触发行不计入恰+1（2026-12-20 深夜分片B：
+daemon 秒级触发 ensure 是设计行为，不是 cron 重复；但事件行在窗口内
+>10 判风暴报警，防自触发失控被分口径掩盖）。无 trigger 的历史行与
+manual/cron 行照旧计数——cron 断行仍会被抓，不因事件行存在而漏报。
 断行/跳步/重复/未对齐时输出报警结论与处置路；不写任何文件、不改 cron。
 
 退出码：0=正常或尚在宽限窗内待判定；1=报警；2=入参/读文件错误。
@@ -66,7 +70,11 @@ def evaluate(lines, now, anchor_count=4, before_sec=60, after_sec=300):
     for anchor in anchors_before(now, anchor_count):
         lo, hi = anchor - timedelta(seconds=before_sec), anchor + timedelta(seconds=after_sec)
         hit = [(at, o) for at, o in rows
-               if lo <= at <= hi and o.get("mode") == "ensure"]
+               if lo <= at <= hi and o.get("mode") == "ensure"
+               and o.get("trigger") != "event-wake"]
+        wake_hit = [(at, o) for at, o in rows
+                    if lo <= at <= hi and o.get("mode") == "ensure"
+                    and o.get("trigger") == "event-wake"]
         deadline_passed = now > hi
         entry = {
             "anchor_cst": anchor.astimezone(CST).isoformat(),
@@ -74,7 +82,13 @@ def evaluate(lines, now, anchor_count=4, before_sec=60, after_sec=300):
             "ensure_lines_in_window": len(hit),
             "ats": [at.astimezone(CST).isoformat() for at, _ in hit],
             "offset_sec": [round((at - anchor).total_seconds(), 1) for at, _ in hit],
+            "event_wake_lines_in_window": len(wake_hit),
         }
+        if len(wake_hit) > 10:  # 冷却60s下窗口6min至多~6行,>10=风暴/自触发
+            entry["verdict"] = "alarm:event-wake行风暴(>10/窗口)"
+            alarms.append(entry)
+            checks.append(entry)
+            continue
         if len(hit) == 1 and hit[0][1].get("ok") is True:
             entry["verdict"] = "ok恰+1"
         elif len(hit) == 1:

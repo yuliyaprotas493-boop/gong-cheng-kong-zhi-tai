@@ -62,6 +62,7 @@ state 损坏、emit 被拒、summary/deliver 失败——保持未投递不假�
 """
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import datetime, time as dtime, timezone
@@ -450,7 +451,8 @@ def probe_governance(data_dir, at):
         raise SourceError(f"data_governance import 失败（{exc}）")
     alarms, notes = [], []
     owned = {"governance-water", "governance-patrol-stale",
-             "governance-error"}
+             "governance-error", "governance-apply-overdue",
+             "governance-backup-incomplete"}
     over = []
     for rel, cap in dg.WATER.items():
         p = data_dir / rel
@@ -474,11 +476,37 @@ def probe_governance(data_dir, at):
             auto_handled="探针读数：" + "; ".join(over)))
     state_path = archive / ".governance-state.json"
     last = None
+    last_apply = None
+    apply_state_err = None
+    _state = {}
     try:
-        last = float(json.loads(state_path.read_text(
-            encoding="utf-8")).get("last_patrol_at"))
+        _state = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(_state, dict):
+            _state = {}
+            apply_state_err = "governance state 非对象"
+    except Exception:
+        _state = {}
+    try:
+        if isinstance(_state.get("last_patrol_at"), bool):
+            raise ValueError("bool 时间戳")
+        last = float(_state.get("last_patrol_at"))
+        if not math.isfinite(last):
+            last = None
     except Exception:
         last = None
+    # 波9独审必改2：last_apply 缺失/0/NaN/脏串不得静默漏报
+    _raw_apply = _state.get("last_apply_at")
+    try:
+        if isinstance(_raw_apply, bool):
+            raise ValueError("bool 时间戳")
+        _v = float(_raw_apply)
+        if math.isfinite(_v) and _v > 0:
+            last_apply = _v
+        elif apply_state_err is None:
+            apply_state_err = f"last_apply_at 非法: {_raw_apply!r}"
+    except Exception:
+        if apply_state_err is None:
+            apply_state_err = f"last_apply_at 非法: {_raw_apply!r}"
     age = None if last is None else at.timestamp() - last
     # --- 波8分片A P0-3：ensure 尾行执行结果监控 ---
     # 复审封驳改法2: 先滤空行再取末3行; 逐行判 dict; exit 须
@@ -533,6 +561,8 @@ def probe_governance(data_dir, at):
                          "governance字段），patrol-stale 抑制")
         else:
             gov_err = "ensure尾行无 governance 执行结果"
+    if apply_state_err and not stopped:
+        gov_err = gov_err or apply_state_err
     if gov_err:
         alarms.append(alarm(
             "governance-error", gov_err[:120],
@@ -551,6 +581,42 @@ def probe_governance(data_dir, at):
             auto_handled="探针读数：last_patrol_at "
                          + ("缺失/损坏" if age is None
                             else f"年龄 {int(age)}s")))
+    # 波9独审必改1：manifest/incomplete 接告警面（非applied轮也可见；
+    # 存量无manifest旧套计入count，超cap或最近封套失败才报）
+    _inc_count = _state.get("backup_incomplete_count")
+    if not stopped and (_state.get("manifest_complete") is False
+                        or (type(_inc_count) is int
+                            and _inc_count > dg.INCOMPLETE_KEEP_MAX)):
+        alarms.append(alarm(
+            "governance-backup-incomplete",
+            f"incomplete_count={_inc_count} "
+            f"manifest_complete={_state.get('manifest_complete')}",
+            f"incomplete<={dg.INCOMPLETE_KEEP_MAX}且封套complete",
+            "other",
+            "尚书/统筹核 backup incomplete 套（损坏/残套/存量无"
+            "manifest旧套），不自动删唯一备份，裁定补manifest/"
+            "豁免/清理后下轮applied刷新state自动关",
+            auto_handled="探针读数：state manifest_complete="
+                         f"{_state.get('manifest_complete')} "
+                         f"incomplete_count={_inc_count}"))
+    # 波9 P1 首个自然 due 轮跟踪：state 驱动（last_apply_at 同事务
+    # 落盘），patrol 新鲜但 due+冷却+宽限后仍无 applied 成功轮
+    # -> apply-overdue，恢复（last_apply 推进）自动关；急停抑制。
+    if (not stopped and last_apply is not None
+            and age is not None and age <= GOVERNANCE_PATROL_STALE_SEC):
+        overdue_after = (last_apply + dg.PATROL_APPLY_INTERVAL
+                         + dg.APPLY_COOLDOWN + dg.APPLY_OVERDUE_GRACE)
+        if at.timestamp() > overdue_after:
+            alarms.append(alarm(
+                "governance-apply-overdue",
+                f"apply_overdue>{int(at.timestamp() - overdue_after)}s",
+                "last_apply_at 在 due+冷却+宽限内推进", "other",
+                "尚书核治理 patrol 为何 due 后未 applied（冷却/"
+                "锁/失败 attempt 见 governance-patrol.jsonl 与 "
+                "ensure 尾行 governance），成功轮后自动关",
+                auto_handled="探针读数：last_apply_at "
+                             f"{int(last_apply)} next_due "
+                             f"{int(last_apply + dg.PATROL_APPLY_INTERVAL)}"))
     if not alarms:
         notes.append("governance 水位内，patrol 年龄 "
                      + ("未知(急停抑制)" if age is None
