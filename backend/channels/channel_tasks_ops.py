@@ -10,7 +10,8 @@ if str(_Path(__file__).resolve().parent) not in _sys.path:
 from copy import deepcopy
 
 from channel_tasks_base import (
-    ACTIVE_STATES, TERMINAL_STATES, TRANSITIONS, UNDISMISSABLE_TYPES,
+    ACTIVE_STATES, MOBILE_EVENT_LIMIT_PER_GOAL, TERMINAL_STATES,
+    TRANSITIONS, UNDISMISSABLE_TYPES,
     BlockedError, InvalidTransitionError, RevisionConflictError,
     StoreCorruptError, ValidationError, _check_member_name_python, _now,
 )

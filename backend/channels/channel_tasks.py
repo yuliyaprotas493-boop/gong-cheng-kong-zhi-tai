@@ -257,5 +257,24 @@ def __dir__():
     return sorted(set(globals()) | {"LAST_RUST_ERROR"})
 
 
+# 拆分后猴补丁兼容：矩阵测试对本模块赋 _batch_check/subprocess，
+# 须同步到实际执行模块（judge/rust），否则补丁打空。
+import types as _types
+
+
+class _SyncModule(_types.ModuleType):
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "_batch_check":
+            sys.modules["channel_tasks_judge"]._batch_check = value
+        elif name == "subprocess":
+            for _m in ("channel_tasks_judge", "channel_tasks_rust"):
+                if _m in sys.modules:
+                    sys.modules[_m].subprocess = value
+
+
+sys.modules[__name__].__class__ = _SyncModule
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
