@@ -435,6 +435,12 @@ def archive_workers(apply: bool, now=None,
                     backup_set: str = None) -> dict:
     path = DATA / "workers-live.json"
     now = now or time.time()
+    if not path.exists():
+        # 新环境/空数据目录: 无 workers 文件按空处理, 不抛错 (邮箱8)
+        return {"file": "workers-live.json", "before": 0,
+                "active_unfinished": 0, "keep_finished": 0,
+                "archive_finished": 0, "expired_zombies": 0,
+                "bytes_before": 0, "missing": True}
     lock_f = None
     try:
         if apply:

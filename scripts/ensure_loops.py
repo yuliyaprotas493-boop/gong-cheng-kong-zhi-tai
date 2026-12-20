@@ -31,9 +31,10 @@ exit: 0=三 loop 均存活 (check-only 时另要求心跳未超阈); 1=有 loop 
 心跳过期; 2=用法错误。留痕: backend/data/ensure-loops.jsonl (运行态,
 .gitignore 已忽略 backend/data/*), 每行一轮结果含各步耗时与 pid 前后。
 
-边界: watchdog 本体仍在仓外 goals/second-chance/work/orca-trial/
-(可用 env CONSOLE_WATCHDOG_PY 覆盖); 本脚本只拉起不改其口径。
-不推云端、不部署、不动暂停项目。
+边界: watchdog 本体默认仓内 backend/orca/watchdog.py, pidfile/status
+在 backend/data (与仓内 watchdog 落盘口径一致); env CONSOLE_WATCHDOG_PY
+覆盖时 pidfile/status/数据目录随覆盖文件父目录 (旧仓外口径兼容)。
+本脚本只拉起不改其口径。
 
 波6分片D: ensure 模式末尾顺带跑 data_governance.py patrol (组织防
 膨胀治理每日轮转+水位, 脚本内部节流, 多数轮次只 stat)。治理结果记
@@ -55,16 +56,19 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DATA = REPO / "backend" / "data"
-WATCHDOG_PY = Path(os.environ.get(
-    "CONSOLE_WATCHDOG_PY",
-    Path.home() / "workspace/goals/second-chance/work/orca-trial/watchdog.py"))
+_WATCHDOG_OVERRIDE = os.environ.get("CONSOLE_WATCHDOG_PY")
+WATCHDOG_PY = Path(_WATCHDOG_OVERRIDE) if _WATCHDOG_OVERRIDE else \
+    REPO / "backend" / "orca" / "watchdog.py"
+# 仓内 watchdog 的 pidfile/status 落 backend/data; env 覆盖仓外本体时
+# 随覆盖文件父目录 (旧口径), 不把两套落盘混读。
+WATCHDOG_DATA = WATCHDOG_PY.parent if _WATCHDOG_OVERRIDE else DATA
 LOG = DATA / "ensure-loops.jsonl"
 
 # name, ensure 命令, pidfile, cmdline 须含, 心跳文件, 心跳时间字段, 心跳阈秒
 LOOPS = [
     ("watchdog", [str(WATCHDOG_PY), "--ensure"],
-     WATCHDOG_PY.parent / ".watchdog.pid", ("watchdog.py", "--watch"),
-     WATCHDOG_PY.parent / "watchdog-status.json", "at", 180),
+     WATCHDOG_DATA / ".watchdog.pid", ("watchdog.py", "--watch"),
+     WATCHDOG_DATA / "watchdog-status.json", "at", 180),
     ("snapshot_loop", [str(REPO / "backend/orca/snapshot_loop.py"), "--start"],
      DATA / ".snapshot-loop.pid", ("snapshot_loop.py", "--watch"),
      DATA / "snapshot-loop-live.json", "lastCycleAt", 120),
@@ -129,7 +133,7 @@ def run_ensure(loop, timeout=150):
         if name == "watchdog":
             # env 持久化 (2026-12-20 自主唤醒同步): 数据目录钉死生产目录,
             # 不靠调用方 shell; autorun config 在此注入绝对路径。
-            env["CONSOLE_DATA_DIR"] = str(WATCHDOG_PY.parent)
+            env["CONSOLE_DATA_DIR"] = str(WATCHDOG_DATA)
             env["CONSOLE_GOAL_AUTORUN_CONFIG"] = str(DATA / "goal-autorun.json")  # 2026-12-20 绽批准启用单目标灰度; 急停=删此注入+删config+重启watchdog
         r = subprocess.run([sys.executable] + cmd, capture_output=True,
                            text=True, timeout=timeout, env=env)
@@ -219,6 +223,11 @@ def selftest():
           _p["livenessOnly"] and _p["heartbeatAgeSec"] is None
           and _p["heartbeatFresh"] == _p["alive"])
     check("治理脚本存在", (REPO / "scripts" / "data_governance.py").is_file())
+    check("watchdog 默认仓内路径存在",
+          (WATCHDOG_PY.is_file() and WATCHDOG_DATA == WATCHDOG_PY.parent)
+          if _WATCHDOG_OVERRIDE else
+          (WATCHDOG_PY == REPO / "backend/orca/watchdog.py"
+           and WATCHDOG_PY.is_file() and WATCHDOG_DATA == DATA))
     ok = all(c["ok"] for c in checks)
     print(json.dumps({"ok": ok, "checks": checks}, ensure_ascii=False, indent=1))
     return 0 if ok else 1

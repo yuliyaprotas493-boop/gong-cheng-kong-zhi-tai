@@ -140,19 +140,24 @@ class Daemon:
             self._run_commands(reasons)  # 锁外执行，期间事件继续合并进 pending
 
     def run(self, duration_s: float | None = None) -> int:
-        existing = [p for p in self.watch if p.exists()]
+        # 缺失路径不跳过：父目录监听 + 周期补挂，后创建的回执目录/
+        # outbox 文件照样触发（旧版过滤 existing，后创建永远漏报）。
         missing = [str(p) for p in self.watch if not p.exists()]
-        if not existing:
-            self.log.write({"event": "fatal", "error": "no watch paths exist",
-                            "missing": missing})
-            return 2
-        wake = EventWake(existing, debounce_ms=int(self.debounce_s * 1000))
+        if missing:
+            self.log.write({"event": "alarm",
+                            "kind": "missing_watch_paths",
+                            "missing": missing,
+                            "action": "父目录监听+周期补挂,后创建自动接上"})
+            print(f"event-wake alarm: missing watch paths {missing}, "
+                  "parent-watch + rewatch armed", file=sys.stderr)
+        wake = EventWake(list(self.watch),
+                         debounce_ms=int(self.debounce_s * 1000))
         self.log.write({"event": "started", "pid": os.getpid(),
                         "backend": wake.backend.name, "dry_run": self.dry_run,
                         "debounce_s": self.debounce_s,
                         "cooldown_s": self.cooldown_s,
-                        "watch": [str(p) for p in existing],
-                        "missing_skipped": missing,
+                        "watch": [str(p) for p in self.watch],
+                        "missing_pending_rewatch": missing,
                         "commands": self.commands,
                         "boundary": "宿主spawn未直连:只触发本地命令,不唤醒子代理,cron兜底保留"})
         th = threading.Thread(target=self.worker, daemon=True)
@@ -341,6 +346,61 @@ def cmd_selftest() -> int:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        # 后创建路径补挂：启动时回执目录与 outbox 都不存在，
+        # 先启动 daemon 再创建，必须触发（旧版过滤缺失路径永远漏报）
+        receipts = td / "receipts"
+        outbox = td / "relay-outbox.jsonl"
+        count2 = td / "count2.txt"
+        mock2 = td / "mock2.py"
+        mock2.write_text(f"open({str(count2)!r}, 'a').write('x\\n')\n")
+        log2 = td / "event-wake2.jsonl"
+        cmd2 = [sys.executable, str(Path(__file__).resolve()),
+                "--watch", str(receipts), "--watch", str(outbox),
+                "--debounce-sec", "0.2", "--cooldown-sec", "0.5",
+                "--pidfile", str(td / ".daemon2.pid"),
+                "--log", str(log2),
+                "--trigger-cmd", f"{sys.executable} {mock2}"]
+        proc2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+        try:
+            time.sleep(1.0)
+            checks.append(("late_daemon_started_despite_missing",
+                           proc2.poll() is None))
+            receipts.mkdir()
+            time.sleep(1.0)  # 等周期补挂挂上目录本体
+            (receipts / "r1.json").write_text("{}")
+            deadline = time.time() + 5
+            while time.time() < deadline and not count2.exists():
+                time.sleep(0.1)
+            checks.append(("late_created_receipt_triggers",
+                           count2.exists()
+                           and len(count2.read_text().splitlines()) >= 1))
+            n_before = len(count2.read_text().splitlines()) \
+                if count2.exists() else 0
+            time.sleep(0.8)  # 过冷却
+            outbox.write_text("{}\n")
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if count2.exists() and \
+                        len(count2.read_text().splitlines()) > n_before:
+                    break
+                time.sleep(0.1)
+            checks.append(("late_created_outbox_triggers",
+                           count2.exists()
+                           and len(count2.read_text().splitlines())
+                           > n_before))
+            log2_lines = [json.loads(x) for x in
+                          log2.read_text().splitlines() if x.strip()]
+            checks.append(("missing_paths_alarmed",
+                           any(x["event"] == "alarm"
+                               and x.get("kind") == "missing_watch_paths"
+                               for x in log2_lines)))
+        finally:
+            proc2.terminate()
+            try:
+                proc2.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc2.kill()
         # --ensure 死后拉回：新 pid 存活，再 SIGTERM 收尾
         ens2 = subprocess.run(cmd + ["--ensure"], capture_output=True,
                               text=True, timeout=15)

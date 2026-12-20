@@ -53,7 +53,11 @@ _IN_CLOSE_WRITE = 0x00000008
 _IN_MOVED_TO = 0x00000080
 _IN_CREATE = 0x00000100
 _IN_DELETE = 0x00000200
-_IN_MASK = _IN_MODIFY | _IN_CLOSE_WRITE | _IN_MOVED_TO | _IN_CREATE | _IN_DELETE
+_IN_DELETE_SELF = 0x00000400
+_IN_MOVE_SELF = 0x00000800
+_IN_IGNORED = 0x00008000
+_IN_MASK = (_IN_MODIFY | _IN_CLOSE_WRITE | _IN_MOVED_TO | _IN_CREATE
+            | _IN_DELETE | _IN_DELETE_SELF | _IN_MOVE_SELF)
 
 
 class InotifyBackend:
@@ -68,14 +72,46 @@ class InotifyBackend:
             raise OSError(ctypes.get_errno(), "inotify_init1 failed")
         self.fd = fd
         self._wd_to_path: dict[int, Path] = {}
+        self._active_targets: set[str] = set()
+        self._paths = list(paths)
+        self._last_rewatch = 0.0
         for p in paths:
+            # 缺失路径也挂父目录：文件/目录后创建时父目录事件能报出；
+            # 目录本体后创建再由 maybe_rewatch 补挂（见下）。
             target = p if p.is_dir() else p.parent
-            wd = self._libc.inotify_add_watch(
-                fd, os.fsencode(str(target)), _IN_MASK)
-            if wd < 0:
-                raise OSError(ctypes.get_errno(), f"inotify_add_watch {target}")
-            self._wd_to_path[wd] = target
+            if not self._add_watch(target) and target.exists():
+                raise OSError(ctypes.get_errno(),
+                              f"inotify_add_watch {target}")
         self._watched = {str(p) for p in paths}
+
+    def _add_watch(self, target: Path) -> bool:
+        if str(target) in self._active_targets:
+            return True
+        if not target.is_dir():
+            return False  # 父目录尚不存在，等补挂周期再试
+        wd = self._libc.inotify_add_watch(
+            self.fd, os.fsencode(str(target)), _IN_MASK)
+        if wd < 0:
+            return False
+        self._wd_to_path[wd] = target
+        self._active_targets.add(str(target))
+        return True
+
+    def maybe_rewatch(self) -> list[str]:
+        """周期补挂：启动时不存在、后来创建的监听目录补挂本体，
+        否则目录内新文件永远漏报。返回本次新补挂的目录。"""
+        now = time.monotonic()
+        if now - self._last_rewatch < 0.5:
+            return []
+        self._last_rewatch = now
+        added = []
+        for p in self._paths:
+            for target in (p, p.parent):
+                if (target.is_dir()
+                        and str(target) not in self._active_targets
+                        and self._add_watch(target)):
+                    added.append(str(target))
+        return added
 
     def poll_events(self, timeout_s: float) -> list[str]:
         """等 timeout_s，返回变化的路径列表（可能为空）。"""
@@ -95,6 +131,10 @@ class InotifyBackend:
             name = data[i + 16:i + 16 + name_len].split(b"\0")[0].decode(
                 "utf-8", "replace")
             base = self._wd_to_path.get(wd)
+            if _mask & _IN_IGNORED and base is not None:
+                # 目录被删/移走，watch 已失效：摘除登记，待重建后补挂
+                del self._wd_to_path[wd]
+                self._active_targets.discard(str(base))
             if base is not None:
                 out.append(str(base / name) if name else str(base))
             i += 16 + name_len
@@ -184,6 +224,19 @@ class EventWake:
                 if pending:
                     wait = min(wait, max(0.0, self.debounce_s -
                                          (now - min(pending.values()))))
+                rewatch = getattr(self.backend, "maybe_rewatch", None)
+                if rewatch is not None:
+                    # 后创建的监听目录补挂本体；挂载时扫存量补发，
+                    # 堵目录创建到 watch 挂上之间写入文件的竞态窗口
+                    for added in rewatch():
+                        if added in {str(p) for p in self.paths}:
+                            pending.setdefault(added, time.monotonic())
+                            try:
+                                for child in Path(added).iterdir():
+                                    pending.setdefault(str(child),
+                                                       time.monotonic())
+                            except OSError:
+                                pass
                 for path in self.backend.poll_events(wait):
                     pending.setdefault(path, time.monotonic())
                 now = time.monotonic()

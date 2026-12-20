@@ -46,14 +46,17 @@
 ```bash
 git clone <仓库地址>
 cd <仓库目录>
-npm install
+npm ci
 npm run dev
 ```
 
 终端会给出本地地址，一般是 `http://localhost:5173`，浏览器打开即可。
 改代码保存后页面自动刷新。第一次打开要现场编译，慢几秒是正常的，
-页面会先显示加载提示；刷新第二次就快了。仓库只有 `bun.lock`、
-没有 `package-lock.json`，`npm install` 会按 `package.json` 现解析版本。
+页面会先显示加载提示；刷新第二次就快了。依赖双锁：`package-lock.json`
+供 npm（`npm ci` 按锁装，不现解析），`bun.lock` 供 bun/Pages 构建
+（`bun install --frozen-lockfile`）；改依赖时两把锁同批更新并核对
+直接依赖版本一致，不许只更新一把。传递依赖补丁版两锁可差
+（生成时实测 21 个），以各自锁文件为准，不混装。
 
 **打开后长什么样算正常**：底栏五项（总览/沟通/任务/动态/更多）在，
 总览顶部明说「还没接上数据」，人数和任务都是 0——这是开箱空状态，
