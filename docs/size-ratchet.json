@@ -1,0 +1,707 @@
+{
+  "schema": "size-ratchet/v1",
+  "new_file_max_lines": 400,
+  "new_file_max_bytes": 30720,
+  "legacy_ceilings": {
+    "backend/channels/goal_contract.py": {
+      "lines": 738,
+      "bytes": 36046
+    },
+    "backend/channels/test_channel_tasks.py": {
+      "lines": 481,
+      "bytes": 22445
+    },
+    "backend/collector/collector.py": {
+      "lines": 1069,
+      "bytes": 60393
+    },
+    "backend/collector/organization.py": {
+      "lines": 639,
+      "bytes": 28515
+    },
+    "backend/collector/score_ledger.py": {
+      "lines": 1536,
+      "bytes": 86632
+    },
+    "backend/collector/task_chain.py": {
+      "lines": 412,
+      "bytes": 19970
+    },
+    "backend/collector/test_score_behavior.py": {
+      "lines": 1484,
+      "bytes": 126186
+    },
+    "backend/collector/workers.py": {
+      "lines": 858,
+      "bytes": 42150
+    },
+    "backend/core-rust/src/artifact.rs": {
+      "lines": 418,
+      "bytes": 16254
+    },
+    "backend/core-rust/src/bot_continuity.rs": {
+      "lines": 465,
+      "bytes": 19364
+    },
+    "backend/core-rust/src/bot_quota.rs": {
+      "lines": 672,
+      "bytes": 24555
+    },
+    "backend/core-rust/src/channel_task.rs": {
+      "lines": 931,
+      "bytes": 35235
+    },
+    "backend/core-rust/src/claim.rs": {
+      "lines": 1196,
+      "bytes": 45147
+    },
+    "backend/core-rust/src/context_guard.rs": {
+      "lines": 1399,
+      "bytes": 45244
+    },
+    "backend/core-rust/src/cost_amount.rs": {
+      "lines": 865,
+      "bytes": 29457
+    },
+    "backend/core-rust/src/dashboard.rs": {
+      "lines": 434,
+      "bytes": 16558
+    },
+    "backend/core-rust/src/gate.rs": {
+      "lines": 1335,
+      "bytes": 67028
+    },
+    "backend/core-rust/src/goal_contract.rs": {
+      "lines": 1162,
+      "bytes": 40968
+    },
+    "backend/core-rust/src/goal_replan.rs": {
+      "lines": 496,
+      "bytes": 18656
+    },
+    "backend/core-rust/src/goal_schedule.rs": {
+      "lines": 436,
+      "bytes": 15163
+    },
+    "backend/core-rust/src/guard_evidence.rs": {
+      "lines": 762,
+      "bytes": 27310
+    },
+    "backend/core-rust/src/health.rs": {
+      "lines": 988,
+      "bytes": 37080
+    },
+    "backend/core-rust/src/index.rs": {
+      "lines": 844,
+      "bytes": 30424
+    },
+    "backend/core-rust/src/issue_event.rs": {
+      "lines": 1004,
+      "bytes": 59013
+    },
+    "backend/core-rust/src/ledger.rs": {
+      "lines": 401,
+      "bytes": 14282
+    },
+    "backend/core-rust/src/org.rs": {
+      "lines": 784,
+      "bytes": 28492
+    },
+    "backend/core-rust/src/prepare.rs": {
+      "lines": 1488,
+      "bytes": 62263
+    },
+    "backend/core-rust/src/resource_config.rs": {
+      "lines": 402,
+      "bytes": 16623
+    },
+    "backend/core-rust/src/route_attention.rs": {
+      "lines": 2304,
+      "bytes": 94596
+    },
+    "backend/core-rust/src/scan.rs": {
+      "lines": 507,
+      "bytes": 18982
+    },
+    "backend/core-rust/src/seat_selection.rs": {
+      "lines": 529,
+      "bytes": 21767
+    },
+    "backend/core-rust/src/seat_usage.rs": {
+      "lines": 440,
+      "bytes": 17076
+    },
+    "backend/core-rust/src/transition.rs": {
+      "lines": 634,
+      "bytes": 26687
+    },
+    "backend/dispatch/dispatch.py": {
+      "lines": 1009,
+      "bytes": 57458
+    },
+    "backend/dispatch/test_dispatch_safety.py": {
+      "lines": 625,
+      "bytes": 48816
+    },
+    "backend/hud/bot_quota.py": {
+      "lines": 746,
+      "bytes": 36834
+    },
+    "backend/hud/quota.py": {
+      "lines": 440,
+      "bytes": 18538
+    },
+    "backend/orca/acp_client.py": {
+      "lines": 640,
+      "bytes": 29230
+    },
+    "backend/orca/acp_console_client.py": {
+      "lines": 502,
+      "bytes": 23232
+    },
+    "backend/orca/bot_continuity.py": {
+      "lines": 508,
+      "bytes": 22288
+    },
+    "backend/orca/context_guard.py": {
+      "lines": 2620,
+      "bytes": 112955
+    },
+    "backend/orca/cost_amount.py": {
+      "lines": 1041,
+      "bytes": 42468
+    },
+    "backend/orca/cost_ledger.py": {
+      "lines": 511,
+      "bytes": 24179
+    },
+    "backend/orca/engineering_worktree.py": {
+      "lines": 756,
+      "bytes": 41977
+    },
+    "backend/orca/freshness_probe.py": {
+      "lines": 1167,
+      "bytes": 61190
+    },
+    "backend/orca/github_issue_queue.py": {
+      "lines": 1037,
+      "bytes": 50758
+    },
+    "backend/orca/goal_engineering.py": {
+      "lines": 416,
+      "bytes": 19275
+    },
+    "backend/orca/goal_intake.py": {
+      "lines": 516,
+      "bytes": 31448
+    },
+    "backend/orca/goal_replan_policy.py": {
+      "lines": 649,
+      "bytes": 29863
+    },
+    "backend/orca/goal_review.py": {
+      "lines": 549,
+      "bytes": 29190
+    },
+    "backend/orca/goal_schedule.py": {
+      "lines": 1077,
+      "bytes": 47957
+    },
+    "backend/orca/goal_wakeup.py": {
+      "lines": 430,
+      "bytes": 21253
+    },
+    "backend/orca/goal_web.py": {
+      "lines": 1220,
+      "bytes": 74243
+    },
+    "backend/orca/health.py": {
+      "lines": 663,
+      "bytes": 32679
+    },
+    "backend/orca/issue_event.py": {
+      "lines": 1036,
+      "bytes": 52383
+    },
+    "backend/orca/live_producers_loop.py": {
+      "lines": 481,
+      "bytes": 22536
+    },
+    "backend/orca/model_resources.py": {
+      "lines": 1197,
+      "bytes": 62845
+    },
+    "backend/orca/refresh.py": {
+      "lines": 2582,
+      "bytes": 137728
+    },
+    "backend/orca/repository_workspace.py": {
+      "lines": 863,
+      "bytes": 45417
+    },
+    "backend/orca/resource_config.py": {
+      "lines": 502,
+      "bytes": 23914
+    },
+    "backend/orca/rollover.py": {
+      "lines": 831,
+      "bytes": 38484
+    },
+    "backend/orca/seat_files.py": {
+      "lines": 452,
+      "bytes": 18933
+    },
+    "backend/orca/seat_selection.py": {
+      "lines": 569,
+      "bytes": 27471
+    },
+    "backend/orca/snapshot_loop.py": {
+      "lines": 2312,
+      "bytes": 133190
+    },
+    "backend/orca/sse_server.py": {
+      "lines": 959,
+      "bytes": 42623
+    },
+    "backend/orca/task_state_machine.py": {
+      "lines": 780,
+      "bytes": 35659
+    },
+    "backend/orca/test_github_issue_queue.py": {
+      "lines": 705,
+      "bytes": 42450
+    },
+    "backend/orca/test_goal_schedule.py": {
+      "lines": 554,
+      "bytes": 31948
+    },
+    "backend/orca/test_goal_web.py": {
+      "lines": 1483,
+      "bytes": 92107
+    },
+    "backend/orca/test_issue_event.py": {
+      "lines": 542,
+      "bytes": 34221
+    },
+    "backend/orca/test_mobile_goal.py": {
+      "lines": 414,
+      "bytes": 20956
+    },
+    "backend/orca/test_quota_refresh.py": {
+      "lines": 1079,
+      "bytes": 56420
+    },
+    "backend/orca/test_sse_outbox.py": {
+      "lines": 481,
+      "bytes": 20196
+    },
+    "backend/orca/watchdog.py": {
+      "lines": 965,
+      "bytes": 44316
+    },
+    "scripts/agent_roster.py": {
+      "lines": 698,
+      "bytes": 34729
+    },
+    "scripts/alarm_daily_verify.py": {
+      "lines": 720,
+      "bytes": 37043
+    },
+    "scripts/alarm_schedule.py": {
+      "lines": 1462,
+      "bytes": 76509
+    },
+    "scripts/auto_backlog.py": {
+      "lines": 879,
+      "bytes": 44965
+    },
+    "scripts/changelog_archive.py": {
+      "lines": 895,
+      "bytes": 41221
+    },
+    "scripts/compass_fingerprint.py": {
+      "lines": 460,
+      "bytes": 21768
+    },
+    "scripts/data_governance.py": {
+      "lines": 870,
+      "bytes": 39778
+    },
+    "scripts/error_category.py": {
+      "lines": 3233,
+      "bytes": 188293
+    },
+    "scripts/event_wake.py": {
+      "lines": 414,
+      "bytes": 17047
+    },
+    "scripts/event_wake_daemon.py": {
+      "lines": 422,
+      "bytes": 19182
+    },
+    "scripts/execution_loop.py": {
+      "lines": 797,
+      "bytes": 51084
+    },
+    "scripts/execution_loop_batch_gate.py": {
+      "lines": 551,
+      "bytes": 30710
+    },
+    "scripts/execution_loop_ledger_write.py": {
+      "lines": 2246,
+      "bytes": 126915
+    },
+    "scripts/execution_loop_quota.py": {
+      "lines": 541,
+      "bytes": 26771
+    },
+    "scripts/execution_loop_reserve_scan.py": {
+      "lines": 896,
+      "bytes": 52961
+    },
+    "scripts/execution_loop_selftest.py": {
+      "lines": 1118,
+      "bytes": 72242
+    },
+    "scripts/execution_loop_selftest_guide.py": {
+      "lines": 473,
+      "bytes": 24698
+    },
+    "scripts/execution_loop_selftest_guide8.py": {
+      "lines": 463,
+      "bytes": 24686
+    },
+    "scripts/execution_loop_selftest_recongate.py": {
+      "lines": 487,
+      "bytes": 26302
+    },
+    "scripts/execution_loop_selftest_rustdual.py": {
+      "lines": 478,
+      "bytes": 25947
+    },
+    "scripts/execution_loop_selftest_stable13.py": {
+      "lines": 474,
+      "bytes": 27794
+    },
+    "scripts/gate-band-scan.py": {
+      "lines": 895,
+      "bytes": 46234
+    },
+    "scripts/gate-dispatch.py": {
+      "lines": 2561,
+      "bytes": 147644
+    },
+    "scripts/gate-false-report.py": {
+      "lines": 627,
+      "bytes": 37271
+    },
+    "scripts/gate-push-scan.py": {
+      "lines": 1257,
+      "bytes": 66812
+    },
+    "scripts/guide_metrics.py": {
+      "lines": 2337,
+      "bytes": 130791
+    },
+    "scripts/heartbeat_projection.py": {
+      "lines": 2352,
+      "bytes": 123775
+    },
+    "scripts/idle_refill_replay.py": {
+      "lines": 424,
+      "bytes": 19772
+    },
+    "scripts/idle_refill_shadow.py": {
+      "lines": 535,
+      "bytes": 27173
+    },
+    "scripts/learning_alarms.py": {
+      "lines": 2147,
+      "bytes": 103303
+    },
+    "scripts/learning_loop.py": {
+      "lines": 2055,
+      "bytes": 97599
+    },
+    "scripts/matrix-after-child-terminal.py": {
+      "lines": 783,
+      "bytes": 34100
+    },
+    "scripts/matrix-batch-check.py": {
+      "lines": 910,
+      "bytes": 40213
+    },
+    "scripts/matrix-batch-goal-issue.py": {
+      "lines": 1097,
+      "bytes": 49840
+    },
+    "scripts/matrix-bot-quota.py": {
+      "lines": 562,
+      "bytes": 27612
+    },
+    "scripts/matrix-branch-attention.py": {
+      "lines": 1018,
+      "bytes": 46108
+    },
+    "scripts/matrix-channel-task.py": {
+      "lines": 723,
+      "bytes": 32090
+    },
+    "scripts/matrix-context-guard.py": {
+      "lines": 662,
+      "bytes": 28752
+    },
+    "scripts/matrix-cost-amount.py": {
+      "lines": 562,
+      "bytes": 24587
+    },
+    "scripts/matrix-engineering-record.py": {
+      "lines": 446,
+      "bytes": 19406
+    },
+    "scripts/matrix-goal-contract.py": {
+      "lines": 524,
+      "bytes": 24189
+    },
+    "scripts/matrix-goal-replan.py": {
+      "lines": 816,
+      "bytes": 40922
+    },
+    "scripts/matrix-goal-schedule-review.py": {
+      "lines": 692,
+      "bytes": 32936
+    },
+    "scripts/matrix-issue-event.py": {
+      "lines": 686,
+      "bytes": 34368
+    },
+    "scripts/matrix-issue-inbox-summary.py": {
+      "lines": 415,
+      "bytes": 17567
+    },
+    "scripts/matrix-model-resources.py": {
+      "lines": 469,
+      "bytes": 21444
+    },
+    "scripts/matrix-org.py": {
+      "lines": 491,
+      "bytes": 23946
+    },
+    "scripts/matrix-permission-selection.py": {
+      "lines": 465,
+      "bytes": 20964
+    },
+    "scripts/matrix-public-model-candidate.py": {
+      "lines": 508,
+      "bytes": 21985
+    },
+    "scripts/matrix-receipt-recovery.py": {
+      "lines": 446,
+      "bytes": 20291
+    },
+    "scripts/matrix-resource-config.py": {
+      "lines": 543,
+      "bytes": 25826
+    },
+    "scripts/matrix-route-attention.py": {
+      "lines": 711,
+      "bytes": 32475
+    },
+    "scripts/matrix-safe-path.py": {
+      "lines": 424,
+      "bytes": 17253
+    },
+    "scripts/matrix-seat-selection.py": {
+      "lines": 454,
+      "bytes": 22827
+    },
+    "scripts/matrix-wake-dedup.py": {
+      "lines": 811,
+      "bytes": 35582
+    },
+    "scripts/patrol_attribution.py": {
+      "lines": 594,
+      "bytes": 31153
+    },
+    "scripts/patrol_summary_verify.py": {
+      "lines": 648,
+      "bytes": 34040
+    },
+    "scripts/patrol_tail_record.py": {
+      "lines": 931,
+      "bytes": 49808
+    },
+    "scripts/quota_history.py": {
+      "lines": 433,
+      "bytes": 20320
+    },
+    "scripts/receipt_sanitize.py": {
+      "lines": 427,
+      "bytes": 18866
+    },
+    "scripts/receipt_standard.py": {
+      "lines": 2604,
+      "bytes": 132305
+    },
+    "scripts/relay_loop.py": {
+      "lines": 554,
+      "bytes": 27412
+    },
+    "scripts/seat_bindings.py": {
+      "lines": 1100,
+      "bytes": 60093
+    },
+    "scripts/skill_eval.py": {
+      "lines": 1275,
+      "bytes": 61430
+    },
+    "scripts/skill_lifecycle.py": {
+      "lines": 1648,
+      "bytes": 85182
+    },
+    "scripts/succession_probe.py": {
+      "lines": 1309,
+      "bytes": 75237
+    },
+    "scripts/supervisor_liveness.py": {
+      "lines": 884,
+      "bytes": 45735
+    },
+    "scripts/swarm_hardening.py": {
+      "lines": 650,
+      "bytes": 26118
+    },
+    "scripts/test-heartbeat-summary-ui.mjs": {
+      "lines": 1000,
+      "bytes": 46615
+    },
+    "scripts/test_alarm_daily_verify.py": {
+      "lines": 682,
+      "bytes": 33906
+    },
+    "scripts/test_alarm_schedule.py": {
+      "lines": 1003,
+      "bytes": 50696
+    },
+    "scripts/test_auto_backlog_advisory.py": {
+      "lines": 410,
+      "bytes": 19485
+    },
+    "scripts/test_heartbeat_projection.py": {
+      "lines": 1377,
+      "bytes": 66492
+    },
+    "scripts/test_learning_alarms.py": {
+      "lines": 1774,
+      "bytes": 88889
+    },
+    "scripts/test_learning_loop.py": {
+      "lines": 574,
+      "bytes": 30358
+    },
+    "scripts/test_non_glm_reserve.py": {
+      "lines": 1620,
+      "bytes": 94301
+    },
+    "scripts/test_patrol_attribution.py": {
+      "lines": 561,
+      "bytes": 28851
+    },
+    "scripts/test_queue_reserve.py": {
+      "lines": 487,
+      "bytes": 26662
+    },
+    "scripts/test_skill_eval.py": {
+      "lines": 486,
+      "bytes": 23083
+    },
+    "scripts/test_skill_lifecycle.py": {
+      "lines": 1349,
+      "bytes": 70396
+    },
+    "scripts/test_succession_probe.py": {
+      "lines": 1255,
+      "bytes": 65541
+    },
+    "scripts/test_supervisor_liveness_display.py": {
+      "lines": 634,
+      "bytes": 34166
+    },
+    "scripts/trial_records_check.py": {
+      "lines": 740,
+      "bytes": 42696
+    },
+    "src/GoalControls.tsx": {
+      "lines": 1098,
+      "bytes": 107165
+    },
+    "src/api.ts": {
+      "lines": 1232,
+      "bytes": 67735
+    },
+    "src/heartbeatSummary.ts": {
+      "lines": 1309,
+      "bytes": 80084
+    },
+    "src/platformLogos.ts": {
+      "lines": 14,
+      "bytes": 34613
+    },
+    "src/dsh/agentTree.ts": {
+      "lines": 628,
+      "bytes": 20639
+    },
+    "src/dsh/i18nZh.ts": {
+      "lines": 741,
+      "bytes": 36248
+    },
+    "src/dsh/components/commsPanel.tsx": {
+      "lines": 412,
+      "bytes": 17401
+    },
+    "src/dsh/components/memberBoard.tsx": {
+      "lines": 422,
+      "bytes": 18663
+    },
+    "src/dsh/components/taskBoard.tsx": {
+      "lines": 613,
+      "bytes": 24265
+    },
+    "src/pages/AccessPanels.tsx": {
+      "lines": 478,
+      "bytes": 37238
+    },
+    "src/pages/HonorsPanels.tsx": {
+      "lines": 816,
+      "bytes": 41701
+    },
+    "src/pages/MiscPanels.tsx": {
+      "lines": 618,
+      "bytes": 38562
+    },
+    "src/pages/MorePanels.tsx": {
+      "lines": 1364,
+      "bytes": 71608
+    },
+    "src/pages/OutputPanels.tsx": {
+      "lines": 450,
+      "bytes": 26987
+    },
+    "src/pages/ProfilePanels.tsx": {
+      "lines": 1245,
+      "bytes": 72251
+    },
+    "src/pages/ResourcePanels.tsx": {
+      "lines": 1673,
+      "bytes": 85844
+    },
+    "src/pages/RoomPanels.tsx": {
+      "lines": 1813,
+      "bytes": 89478
+    },
+    "src/ui/RecordSearch.tsx": {
+      "lines": 542,
+      "bytes": 26362
+    }
+  }
+}

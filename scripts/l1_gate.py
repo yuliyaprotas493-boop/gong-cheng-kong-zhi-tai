@@ -68,6 +68,16 @@ def run_l1():
     except Exception as e:
         checks.append({"check": "rules-archive-sha", "ok": False,
                        "err": str(e)})
+    # 四把永久机械锁 (单次遍历快路径, 仅扫本次变更文件, <5ms 零降速)
+    try:
+        from scripts import permanent_locks as _pl
+    except ImportError:
+        import permanent_locks as _pl  # type: ignore
+    _lock_res = _pl.run_single_pass_locks(ROOT, changed_only=True)
+    checks.append({"check": "locks:single-pass-fast", "ok": bool(_lock_res.get("ok")),
+                   "elapsed_ms": _lock_res.get("elapsed_ms"),
+                   "files_scanned": _lock_res.get("files_scanned"),
+                   "violations": _lock_res.get("violations", [])[:5]})
     cases = []
     if CASES.exists():
         cases = [json.loads(l) for l in
