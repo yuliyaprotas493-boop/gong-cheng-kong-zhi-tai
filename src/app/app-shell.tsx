@@ -9,6 +9,7 @@ import { AppView_more, AppView_more_group, AppView_settings, AppView_sites } fro
 import { AppView_panel, AppView_panel_fallback } from "./app-views-3";
 import { AppComposerBar } from "./app-composer";
 import { AppNoticeMenu, AppBottomNav } from "./app-tail";
+import { hasScrollableHorizontalAncestor } from "./mobile-swipe.mjs";
 
 export function AppShell({ s: __bag }: { s: any }) {
   return (
@@ -51,6 +52,7 @@ export function AppShell({ s: __bag }: { s: any }) {
             const target=e.target as HTMLElement;
             const innerScroll=target.closest(".thin-scroll");
             if(e.touches.length!==1||target.closest("input,textarea,button,a,[role=dialog],.wx-picker,.compact-room-tabs,svg")||(innerScroll&&innerScroll!==e.currentTarget)){__bag.touchRef.current=null;return;}
+            if(hasScrollableHorizontalAncestor(target,e.currentTarget,(element)=>window.getComputedStyle(element))){__bag.touchRef.current=null;return;}
             __bag.touchRef.current = { x: t.clientX, y: t.clientY };
           }}
           onTouchCancel={()=>{__bag.touchRef.current=null;}}
