@@ -38,6 +38,10 @@ export function MobileTasks({
   const [query, setQuery] = useState(()=>mobileTaskListState.query);
   const [caps, setCaps] = useState<Record<string, number>>(()=>mobileTaskListState.caps);
   const [ownerFilter, setOwnerFilter] = useState(()=>mobileTaskListState.owner);
+  useEffect(() => {
+    if (tasksUnwiredOf(snap)) return;
+    if (ownerFilter && !snap.tasks.some((t) => (t.owner || "__none__") === ownerFilter)) setOwnerFilter("");
+  }, [ownerFilter, snap.tasks, snap.dataStatus?.tasksNote]);
   // 性能（加速前端22）：依赖图/背景两折叠区闭合时不挂载——447 件时
   // 闭合 details 内仍有 1293 个按钮、整页 3109 按钮/19272 DOM 节点，
   // 每次重渲染（轮询/时钟）都要重算依赖分层与任务树，量测切页 2.4–3.3s、

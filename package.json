@@ -40,6 +40,7 @@
     "test:task-board-nested-controls-ui": "node --test scripts/test-task-board-nested-controls-ui.mjs",
     "test:task-empty-state-ui": "node --test scripts/test-task-empty-state-ui.mjs",
     "test:task-owner-filter-history-browser": "python3 scripts/test-task-owner-filter-history-browser.py",
+    "test:mobile-task-owner-refresh-browser": "python3 scripts/test-mobile-task-owner-refresh-browser.py",
     "test:member-board-selection-ui": "node --test scripts/test-member-board-selection-ui.mjs",
     "test:work-lens-history-ui": "node --test scripts/test-work-lens-history-ui.mjs",
     "test:queue-strip-read-state-ui": "node --test scripts/test-queue-strip-read-state-ui.mjs",
