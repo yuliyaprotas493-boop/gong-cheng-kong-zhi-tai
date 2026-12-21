@@ -1,0 +1,297 @@
+# ast-grep (sg) rule pack for anti-fake-green structural gate (Wave 2 / Step 3)
+# Run directly if ast-grep is installed: sg scan -r scripts/rules/anti_fake_green.yml <paths>
+# This pack mirrors scripts/structural_gate.py rule families AFG001-AFG004
+# (same ids, same known bypass forms). The Python scanner is authoritative;
+# AFG000 (unparseable) and AFG005 (missing/empty/symlinked scan target,
+# zero files scanned) are scanner-level fail-closed checks with no AST
+# pattern equivalent and are enforced by structural_gate.scan_paths.
+id: afg-py-silent-except
+language: python
+severity: error
+message: "AFG001: Silent exception swallow (except ...: pass/continue/...) hides real failures."
+rule:
+  any:
+    - pattern: |
+        try:
+          $$$BODY
+        except $$$EXC:
+          pass
+    - pattern: |
+        try:
+          $$$BODY
+        except $$$EXC:
+          continue
+    - pattern: |
+        try:
+          $$$BODY
+        except $$$EXC:
+          ...
+---
+id: afg-py-skipped-test
+language: python
+severity: error
+message: "AFG002: Skipped test is treated as FAIL under zero-fake-green policy."
+rule:
+  any:
+    - pattern: "@unittest.skip($$$)"
+    - pattern: "@unittest.skipIf($$$)"
+    - pattern: "@unittest.skipUnless($$$)"
+    - pattern: "@pytest.mark.skip($$$)"
+    - pattern: "@pytest.mark.skipif($$$)"
+    - pattern: "@mark.skip($$$)"
+    - pattern: "@mark.skipif($$$)"
+    - pattern: "@skip($$$)"
+    - pattern: "@skipIf($$$)"
+    - pattern: "@skipUnless($$$)"
+    - pattern: "@skipif($$$)"
+    - pattern: "pytestmark = pytest.mark.skip($$$)"
+    - pattern: "pytestmark = pytest.mark.skipif($$$)"
+    - pattern: "__unittest_skip__ = True"
+    - pattern: "$OBJ.skipTest($$$)"
+    - pattern: "pytest.skip($$$)"
+    - pattern: "raise unittest.SkipTest($$$)"
+    - pattern: "raise unittest.SkipTest"
+    - pattern: "raise SkipTest($$$)"
+    - pattern: "raise SkipTest"
+---
+id: afg-py-fail-open-env-flag
+language: python
+severity: error
+# Mirrors structural_gate.py AFG003 form-for-form: every env-read callee
+# (os.getenv / getenv / os.environ.get / environ.get) with a truthy
+# positional or default= keyword default, environ.setdefault (qualified
+# or bare), environ[...] = <truthy> (qualified or bare, plain or
+# annotated assignment), and <env read> or <truthy> fallbacks including
+# chained-or positions. Flag-name matching is case-insensitive substring,
+# truthy literals cover quoted 1/true/yes/on/y/t/enabled (any case,
+# padded, r/u-prefixed, triple-quoted), True, and nonzero numeric
+# literals (decimal/float/hex/oct/bin), matching the Python scanner.
+# Residuals a pattern cannot express (Python scanner authoritative):
+# escaped or implicitly-concatenated string literals for the flag name
+# or default, and or-chains where the truthy operand sits 3+ positions
+# after a leading env read with no operand before it.
+message: "AFG003: Fail-open unsafe env flag defaults to enabled."
+rule:
+  any:
+    - pattern: "os.getenv($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.getenv($NAME, default=$DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.getenv($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.getenv($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or os.getenv($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or os.getenv($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.getenv($NAME, $$$) or $MID1 or $MID2 or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "getenv($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "getenv($NAME, default=$DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "getenv($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "getenv($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or getenv($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or getenv($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "getenv($NAME, $$$) or $MID1 or $MID2 or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.get($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.get($NAME, default=$DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.get($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.get($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or os.environ.get($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or os.environ.get($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.get($NAME, $$$) or $MID1 or $MID2 or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.get($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.get($NAME, default=$DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.get($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.get($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or environ.get($NAME, $$$) or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "$PRE or environ.get($NAME, $$$) or $MID or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.get($NAME, $$$) or $MID1 or $MID2 or $FALLBACK"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        FALLBACK:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ.setdefault($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ.setdefault($NAME, $DEFAULT, $$$)"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        DEFAULT:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ[$NAME] = $VALUE"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        VALUE:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "os.environ[$NAME]: $TYPE = $VALUE"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        VALUE:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ[$NAME] = $VALUE"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        VALUE:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+    - pattern: "environ[$NAME]: $TYPE = $VALUE"
+      constraints:
+        NAME:
+          regex: "(?i)(ALLOW_UNSAFE|SKIP_VERIFY|SKIP_GATE|BYPASS_GATE|DISABLE_AUTH|FORCE_PASS|FAKE_GREEN|BYPASS_AUTH|DISABLE_VERIFY)"
+        VALUE:
+          regex: "^(?:[rRuU]?(?:'''|\"\"\"|'|\")\\s*(?i:1|true|yes|on|y|t|enabled)\\s*(?:'''|\"\"\"|'|\")|True|0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|(?:[0-9][0-9_]*[1-9]|[1-9])[0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|0[0-9_]*\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?|\\.[0-9_]*[1-9][0-9_]*(?:[eE][+-]?[0-9]+)?)$"
+---
+id: afg-py-not-implemented-stub
+language: python
+severity: error
+# Mirrors the Python scanner's test-file exemption. The abstractmethod
+# exemption cannot be expressed as a single pattern; the Python scanner
+# remains authoritative for that case.
+ignores:
+  - "**/test_*.py"
+  - "**/*_test.py"
+message: "AFG004: Production stub raising NotImplementedError."
+rule:
+  any:
+    - pattern: "raise NotImplementedError($$$)"
+    - pattern: "raise NotImplementedError"
+    - pattern: "raise builtins.NotImplementedError($$$)"
+    - pattern: "raise builtins.NotImplementedError"
+    - pattern: "raise NotImplemented"
