@@ -27,6 +27,7 @@ export function AppMainHeader({ s: __bag }: { s: any }) {
                 aria-label="返回上一页"
                 onClick={() => {
                   if (__bag.view.kind === "profile") __bag.openView(__bag.profileOrigin.current, true);
+                  else if (__bag.view.kind === "task") __bag.returnFromTask();
                   else {
                     const origin = __bag.detailOrigins.current.get(__bag.view.kind === "panel" ? `panel:${__bag.view.panel}` : __bag.view.kind);
                     __bag.openView(origin ?? (__bag.view.kind === "task" ? {kind:"tasks"} : __bag.view.kind === "bot" ? {kind:"chat"} : {kind:"more"}), true);

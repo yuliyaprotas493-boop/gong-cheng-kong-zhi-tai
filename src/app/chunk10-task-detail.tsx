@@ -61,11 +61,12 @@ export function TaskDetail({
     <div className="moment">
       <button
         type="button"
+        aria-label="返回上一页"
         onClick={onBack}
         className="max-md:hidden flex min-h-[44px] items-center gap-1 rounded-full px-2 text-[15px] text-[var(--dim)]"
       >
         <Icon d={ICON.back} size={18} />
-        任务
+        返回
       </button>
 
       {/* 帖子：谁、什么事、要你做什么 */}
