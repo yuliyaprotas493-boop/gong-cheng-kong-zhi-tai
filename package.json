@@ -57,6 +57,7 @@
     "test:composer-context-drafts-browser": "python3 scripts/test-composer-context-drafts-browser.py",
     "test:composer-popover-exclusion-browser": "python3 scripts/test-composer-popover-exclusion-browser.py",
     "test:mobile-swipe-ui": "node --test scripts/test-mobile-swipe-ui.mjs",
+    "test:settings-search-browser": "python3 scripts/test-settings-search-browser.py",
     "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
     "test:files-panel-return-focus-ui": "node --test scripts/test-files-panel-return-focus-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
