@@ -9,7 +9,6 @@
 .wl-history-graph button.wl-current{background:transparent}
 .wl-history-graph button.wl-current::before{background:var(--accent)}
 .wl-history-graph button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@container wl (min-width:580px){.wl-history-graph{overflow-x:hidden;gap:2px}.wl-history-graph button{flex:1 1 12px;width:auto;min-width:12px}}
 
 /* 2026-12-18 工部增补：模式切换反馈、触控≥48px、焦点可见、reduced-motion。原格局/色彩不变。 */
 .wl-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -37,6 +36,6 @@
 .wl-stacked button{min-width:44px}
 .wl-history-graph button{flex:0 0 44px;width:44px;min-width:44px}
 .wl-history-graph button::before{left:10px;right:10px}
-@container wl (min-width:580px){.wl-history-graph{overflow-x:auto}.wl-history-graph button{flex:0 0 44px;width:44px;min-width:44px}}
+@media (hover:hover) and (pointer:fine){@container wl (min-width:580px){.wl-history-graph{overflow-x:auto;gap:2px}.wl-history-graph button{flex:1 1 12px;width:auto;min-width:12px}.wl-history-graph button::before{left:0;right:0}}}
 .wl-msg,.wl-link>span,.wl-caption,.wl-node{overflow-wrap:anywhere;min-width:0}
 .wl-more{min-height:48px;min-width:44px}
