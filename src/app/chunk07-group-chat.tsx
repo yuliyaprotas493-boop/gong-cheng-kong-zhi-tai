@@ -188,6 +188,7 @@ export function useStickToBottom(
   ref: React.RefObject<HTMLDivElement | null>,
   count: number,
   viewKey: string,
+  suppressAutoStick = false,
 ) {
   const stick = useRef(true);
   const lastKey = useRef("");
@@ -204,6 +205,12 @@ export function useStickToBottom(
   useEffect(() => {
     const el = ref.current;
     if (!el || count === 0) return;
+    if (suppressAutoStick) {
+      lastKey.current = viewKey;
+      lastCount.current = count;
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+      return;
+    }
     const anchor = anchorStore.get(el);
     if (anchor !== undefined) {
       anchorStore.delete(el);
@@ -227,5 +234,5 @@ export function useStickToBottom(
       }
     }
     lastCount.current = count;
-  }, [ref, count, viewKey]);
+  }, [ref, count, viewKey, suppressAutoStick]);
 }

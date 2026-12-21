@@ -357,8 +357,18 @@ function RoomViewInner({
     refetchInterval: auto ? 5000 : false,
     refetchIntervalInBackground: false,
   });
-  const stored = roomQ.data?.room ?? null;
-  const messages = roomQ.data?.messages ?? [];
+  const recentMessages = roomQ.data?.messages ?? [];
+  const needsSearchJump = Boolean(highlightId && roomQ.data && !recentMessages.some((m) => m.id === highlightId));
+  const searchJumpQ = useQuery({
+    queryKey: ["room", roomRef.id, "search-jump", highlightId],
+    queryFn: () => api.getRoom({ roomId: roomRef.id, limit: 1000 }),
+    enabled: needsSearchJump,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+  });
+  const roomData = needsSearchJump ? searchJumpQ.data ?? roomQ.data : roomQ.data;
+  const stored = roomData?.room ?? null;
+  const messages = roomData?.messages ?? [];
   // Members: fresh roster snapshot wins for single/cluster; custom rooms
   // keep their stored member list (she may have edited it).
   const members: RoomMemberInput[] =
@@ -457,6 +467,7 @@ function RoomViewInner({
   const [todoWho, setTodoWho] = useState("");
   const [showEarlier, setShowEarlier] = useState(false);
   const jumpedRoomMessage = useRef("");
+  const scheduledRoomMessage = useRef("");
   const roomReadPos = useRef<number|null>(null);
   const queueQ = useQuery({
     queryKey: ["queue"],
@@ -469,7 +480,13 @@ function RoomViewInner({
       e.roomId === roomRef.id ||
       (!e.roomId && (e.to === title || e.from === title)),
   );
-  useStickToBottom(scrollRef, settingsOpen ? 0 : messages.length, `room-${roomRef.id}`);
+  // Adding a search hit outside the newest 200 changes the message count.
+  // Do not let the normal bottom-stick effect race the explicit history jump.
+  const pendingRoomSearchJump = Boolean(
+    highlightId && messages.some((m: RoomMsg) => m.id === highlightId) &&
+    jumpedRoomMessage.current !== highlightId,
+  );
+  useStickToBottom(scrollRef, settingsOpen ? 0 : messages.length, `room-${roomRef.id}`, pendingRoomSearchJump);
   const toggleRoomSettings = (next:boolean) => {
     if(next && !settingsOpen){roomReadPos.current=scrollRef.current?.scrollTop??0;setAtOpen(false);setModeOpen(false);}
     if(!next && settingsOpen){
@@ -492,10 +509,28 @@ function RoomViewInner({
   }, [pendingDraft?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   // Search jump: scroll the original message into view and ring it.
   useEffect(() => {
-    if (!highlightId || messages.length === 0 || jumpedRoomMessage.current===highlightId) return;
-    if (messages.slice(-30).every((m) => m.id !== highlightId)) setShowEarlier(true);
-    const el = document.getElementById(`room-msg-${highlightId}`);
-    if (el) {jumpedRoomMessage.current=highlightId;el.scrollIntoView({ behavior: "auto", block: "center" });}
+    if (!highlightId || messages.length === 0 || jumpedRoomMessage.current===highlightId || scheduledRoomMessage.current===highlightId) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    if (!showEarlier && messages.slice(-30).every((m) => m.id !== highlightId)) {
+      setShowEarlier(true);
+      return;
+    }
+    const targetId = `room-msg-${highlightId}`;
+    const el = Array.from(container.querySelectorAll<HTMLElement>('[id^="room-msg-"]')).find((node) => node.id === targetId);
+    if (el && container) {
+      scheduledRoomMessage.current = highlightId;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (scheduledRoomMessage.current !== highlightId) return;
+        const currentContainer = scrollRef.current;
+        const currentTarget = currentContainer && Array.from(currentContainer.querySelectorAll<HTMLElement>('[id^="room-msg-"]')).find((node) => node.id === targetId);
+        if (currentContainer && currentTarget) {
+          jumpedRoomMessage.current = highlightId;
+          currentTarget.scrollIntoView({ behavior: "auto", block: "center" });
+        }
+        scheduledRoomMessage.current = "";
+      }));
+    }
   }, [highlightId, messages.length, showEarlier]);
 
   const invalidate = () => {
@@ -1210,6 +1245,9 @@ function RoomViewInner({
 
       <div className={settingsOpen ? "hidden" : "mt-2"}>
         {roomQ.isError && roomQ.data && <p role="alert" className="mb-2 flex flex-wrap items-center justify-center gap-2 text-center text-[13px] text-[var(--red)]">聊天记录刷新失败，下面是上次读到的。<button type="button" onClick={()=>roomQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重新加载</button></p>}
+        {needsSearchJump && searchJumpQ.isFetching && <p role="status" className="mb-2 text-center text-[13px] text-[var(--dim)]">正在查找更早的消息…</p>}
+        {needsSearchJump && searchJumpQ.isError && <p role="alert" className="mb-2 flex flex-wrap items-center justify-center gap-2 text-center text-[13px] text-[var(--red)]">更早的聊天记录没读到，暂时无法定位这条搜索结果。<button type="button" onClick={()=>void searchJumpQ.refetch()} className="min-h-[44px] px-2 font-medium text-[var(--accent)]">重试查找</button></p>}
+        {needsSearchJump && searchJumpQ.isSuccess && !searchJumpQ.data?.messages.some((m) => m.id === highlightId) && <p role="status" className="mb-2 text-center text-[13px] text-[var(--dim)]">在可读取的聊天记录里没找到这条搜索结果。</p>}
         {roomQ.isPending ? (
           <p className="py-10 text-center text-[15px] text-[var(--dim)]">正在打开…</p>
         ) : roomQ.isError && !roomQ.data ? (
