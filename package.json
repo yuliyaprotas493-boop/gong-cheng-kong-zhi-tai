@@ -41,6 +41,8 @@
     "test:comms-channel-selection-ui": "node --test scripts/test-comms-channel-selection-ui.mjs",
     "test:task-board-status-filter-ui": "node --test scripts/test-task-board-status-filter-ui.mjs",
     "test:task-board-nested-controls-ui": "node --test scripts/test-task-board-nested-controls-ui.mjs",
+    "test:task-board-dependency-focus-ui": "node --test scripts/test-task-board-dependency-focus-ui.mjs",
+    "test:task-board-dependency-focus-browser": "python3 scripts/test-task-board-dependency-focus-browser.py",
     "test:task-empty-state-ui": "node --test scripts/test-task-empty-state-ui.mjs",
     "test:task-owner-filter-history-browser": "python3 scripts/test-task-owner-filter-history-browser.py",
     "test:mobile-task-owner-refresh-browser": "python3 scripts/test-mobile-task-owner-refresh-browser.py",
