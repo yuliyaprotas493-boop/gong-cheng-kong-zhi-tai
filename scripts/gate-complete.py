@@ -84,7 +84,7 @@ def _current_git_head(root: Path):
         return None
 
 
-def run_check(manifest_path: Path, root: Path, strict_machine: bool = True):
+def run_check(manifest_path: Path, root: Path, strict_machine: bool = True, require_verifier: bool = False):
     errors, notes = [], []
     try:
         m = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -180,6 +180,14 @@ def run_check(manifest_path: Path, root: Path, strict_machine: bool = True):
             if entry and entry not in body:
                 errors.append(f"入口验证记录正文找不到入口「{entry}」，不证明验的是本对象")
         notes.append("显式降级：当前使用旧式 Markdown 入口自证（--allow-text-entry），不算机签验收；正式放行须 entry_probe HMAC 回执")
+
+    vref = m.get("verifier_receipt")
+    if require_verifier or vref is not None:
+        try:
+            import verifier_gate_bridge as _vgb
+            errors.extend(_vgb.verify_trusted_receipt_file(root, vref, production=strict_machine))
+        except Exception as exc:
+            errors.append(f"独立验证器桥接失败（{type(exc).__name__}: {exc}），拒绝放行")
 
     print(f"交付单 {task}")
     for e in errors:
@@ -302,6 +310,8 @@ def main(argv=None):
     ap.add_argument("--strict-machine", action="store_true", help="强制机签回执（已是默认，保留兼容）")
     ap.add_argument("--allow-text-entry", action="store_true",
                     help="显式降级：允许旧式 Markdown 入口自证（明标，不算机签验收）")
+    ap.add_argument("--require-verifier", action="store_true",
+                    help="强制核验 trusted_verifier 独立回执（生产模式要求 HMAC 实签 PASS）")
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args(argv)
     if args.help:
@@ -320,7 +330,8 @@ def main(argv=None):
     strict = not downgrade
     if downgrade:
         print("⚠ 显式降级 --allow-text-entry：入口验证不要求机签回执（旧流程过渡）")
-    return run_check(p, Path(args.root).expanduser() if args.root else p.parent, strict_machine=strict)
+    req_v = args.require_verifier or os.environ.get("CONSOLE_GATE_REQUIRE_VERIFIER") == "1"
+    return run_check(p, Path(args.root).expanduser() if args.root else p.parent, strict_machine=strict, require_verifier=req_v)
 
 
 if __name__ == "__main__":
