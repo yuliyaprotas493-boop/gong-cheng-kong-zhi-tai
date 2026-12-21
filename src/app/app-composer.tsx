@@ -202,10 +202,12 @@ export function AppComposerBar({ s: __bag }: { s: any }) {
                       el.style.height = `${Math.min(132, el.scrollHeight)}px`;
                     }}
                     onKeyDown={(e) => {
+                      // IME 确认键可能在 compositionend 后到达，isComposing 已是 false；229 仍表示输入法接管。
                       if (
                         e.key === "Enter" &&
                         !e.shiftKey &&
-                        !e.nativeEvent.isComposing
+                        !e.nativeEvent.isComposing &&
+                        e.nativeEvent.keyCode !== 229
                       ) {
                         e.preventDefault();
                         const first = __bag.atMatches[0];
