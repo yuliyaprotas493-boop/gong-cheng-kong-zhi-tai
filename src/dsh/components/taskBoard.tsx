@@ -16,6 +16,7 @@ import { FleetFailureRetry, memberStyle, runMetaOf } from './memberBoard'
 import type { RichKit } from './richText'
 import type { ViewKit } from '../viewkit'
 import { IconChevronDown } from '../primitives'
+import { filtersToRevealTask } from '../taskBoardFocus.mjs'
 
 export interface TaskBoardProps {
   team: FleetTeam | null
@@ -261,7 +262,21 @@ export function TaskBoard(props: TaskBoardProps): ReactElement {
   }
 
   const flashTask = (id: string): void => {
-    props.onFocusTask(props.focusTaskId === id ? null : id)
+    const alreadyFocused = props.focusTaskId === id
+    const target = rows.find(row => row.key === id)
+    if (!alreadyFocused && target !== undefined) {
+      // A dependency button promises to focus its target; remove only filters
+      // that would otherwise hide that row. This keeps unrelated filters intact.
+      const reset = filtersToRevealTask(target, {
+        query,
+        status,
+        ownerFilter: props.ownerFilter,
+      })
+      if (reset.clearQuery) setQuery('')
+      if (reset.clearStatus) setStatus('all')
+      if (reset.clearOwner) props.onOwnerFilter(null)
+    }
+    props.onFocusTask(alreadyFocused ? null : id)
   }
 
   const ownerSessionId = (row: WorkRow): string | undefined =>
