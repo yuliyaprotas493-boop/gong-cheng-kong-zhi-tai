@@ -19,18 +19,13 @@ import tempfile
 from collections import deque
 
 HERE = pathlib.Path(__file__).parent
+try:
+    from .state_io import EXCLUDE, OWN_BUCKET, atomic_json, free_models, load_state, save_state
+except ImportError:
+    from state_io import EXCLUDE, OWN_BUCKET, atomic_json, free_models, load_state, save_state
 BIN = str(pathlib.Path.home() / ".opencode/bin/opencode")
 ZERO_RETENTION = {"deepseek-v4.1-flash-free", "hy4-flash-free", "mimo-v2.6-flash-free"}
-OWN_BUCKET = set(filter(None, _os.environ.get("DISPATCH_OWN_BUCKET", "").split(",")))
-EXCLUDE = set(filter(None, _os.environ.get("DISPATCH_EXCLUDE", "").split(",")))
 MAX_CONC, STAGGER = 3, 0.5
-
-
-def free_models():
-    p = subprocess.run(["curl", "-fsS", "-m", "20", "https://opencode.ai/zen/v1/models"],
-                       capture_output=True, text=True, check=True)
-    ids = [m["id"] for m in json.loads(p.stdout)["data"]]
-    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i.endswith("-free") and i not in EXCLUDE))
 
 
 def bucket(m):
@@ -846,26 +841,6 @@ def _fold_diacritics(s):
                            and s2[i - 1].isascii() and s2[i - 1].isalpha()))
 
 
-def load_state():
-    p = HERE / "state.json"
-    return json.loads(p.read_text()) if p.exists() else {"parked": {}, "usage": {}}
-
-
-def atomic_json(path, data):
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
-    try:
-        with _os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(data, out, ensure_ascii=False, indent=1)
-            out.flush()
-            _os.fsync(out.fileno())
-        _os.replace(tmp, path)
-    finally:
-        if _os.path.exists(tmp):
-            _os.unlink(tmp)
-
-
-def save_state(s):
-    atomic_json(HERE / "state.json", s)
 
 
 def pick(models, state, sensitive, excluded_pools=()):
@@ -993,12 +968,23 @@ def main():
                               "channels_file": "channels.json"}, ensure_ascii=False, indent=1))
             return
         tasks = json.loads(pathlib.Path(sys.argv[2]).read_text())
+        span_hook = None
+        if _os.environ.get("GENAI_SPANS_DISABLE", "").strip().lower() not in ("1", "true", "yes"):
+            try:
+                sys.path.insert(0, str(HERE.parent / "orca"))
+                import span_hook
+            except Exception as exc:
+                print(f"span hook off: {type(exc).__name__}: {exc}", file=sys.stderr)
         with open(HERE / "ledger.jsonl", "a", encoding="utf-8") as fh:
             def record(result):
                 fh.write(json.dumps({**result, "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}, ensure_ascii=False) + "\n")
                 fh.flush()
                 _os.fsync(fh.fileno())
+                if span_hook is not None:
+                    span_hook.record_dispatch_result(result)
             results = dispatch_batch(tasks, models, s, record=record)
+        if span_hook is not None and span_hook.degraded_counts():
+            print(f"span hook degraded: {span_hook.degraded_counts()}", file=sys.stderr)
         save_state(s)
         atomic_json(HERE / "status.json", {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "free_models": models, "results": results, "usage_today": s["usage"], "parked": s["parked"]})

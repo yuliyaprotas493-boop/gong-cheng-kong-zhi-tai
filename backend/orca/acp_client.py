@@ -61,21 +61,15 @@ def _degraded(site, exc):
             _DEGRADED_COUNTS[key + ":logfail"] = \
                 _DEGRADED_COUNTS.get(key + ":logfail", 0) + 1
 
-def _degraded_msg(exc):
-    """落日志前脱敏 (刑部条件2): home 路径缩写 + 疑似令牌参数值打码。"""
-    import re as _re
-    msg = str(exc)[:400].replace(str(Path.home()), "~")
-    msg = _re.sub(r"/home/[^/\s\"']+", "~", msg)
-    msg = _re.sub(r"(?i)(bearer)([\"':= ]+)[^\s\"',}]+", r"\1\2***", msg)
-    msg = _re.sub(r"(?i)(token|api[_-]?key|secret|password|passwd|"
-                  r"authorization)([\"':= ]+)(?:bearer[\"':= ]+)?[^\s\"',}]+",
-                  r"\1\2***", msg)
-    return msg[:200]
 def degraded_counts():
     return dict(_DEGRADED_COUNTS)
 
 
 HERE = Path(__file__).resolve().parent
+try:
+    from .acp_util import _degraded_msg, _which
+except ImportError:
+    from acp_util import _degraded_msg, _which
 HOME = Path.home()
 PROMPT_TEXT = "只回复 ok 两个字母, 不要调用任何工具。"
 CHEAP_HINTS = ("free", "flash", "mini", "lite", "haiku", "nano", "small")
@@ -85,17 +79,6 @@ MAX_ACP_QUEUED_MESSAGES = 16
 MAX_ACP_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ACP_UPDATES = 8192
 MAX_ACP_STDERR_LINE_CHARS = 8192
-
-
-def _which(*cands):
-    for c in cands:
-        p = Path(c).expanduser()
-        if p.is_absolute() and p.exists():
-            return str(p)
-        w = shutil.which(c)
-        if w:
-            return w
-    return None
 
 
 def _gemini_env():
@@ -577,6 +560,14 @@ def probe(provider, do_prompt=True, timeout=120, cwd=None):
         if acp.stderr_tail and not out.get("ok"):
             out["stderrTail"] = acp.stderr_tail[-4:]
         acp.close()
+        if do_prompt and os.environ.get("GENAI_SPANS_DISABLE", "").strip().lower() not in ("1", "true", "yes"):
+            try:
+                if str(HERE) not in sys.path:
+                    sys.path.insert(0, str(HERE))
+                import span_hook
+                span_hook.record_acp_probe(out)
+            except Exception as exc:
+                _degraded("span_hook", exc)
 
 
 def run_all(only=None, do_prompt=True, timeout=120):
