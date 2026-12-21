@@ -87,10 +87,13 @@ export function MobileTasks({
   ];
   const inBucket = (id: TaskBucket) =>
     byActivity(snap.tasks.filter((t) => bucketOf(t) === id && matches(t)));
-  const countOf = (id: TaskBucket | "all") =>
+  const totalOf = (id: TaskBucket | "all") =>
     id === "all"
       ? snap.tasks.length
       : snap.tasks.filter((t) => bucketOf(t) === id).length;
+  // Status chips mirror the visible list after owner and text filters; the page lede stays global.
+  const countOf = (id: TaskBucket | "all") =>
+    snap.tasks.filter((t) => matches(t) && (id === "all" || bucketOf(t) === id)).length;
   const visibleGroups = groups.filter(
     (g) => bucket === "all" || bucket === g.id,
   );
@@ -102,7 +105,7 @@ export function MobileTasks({
       <p className="page-lede pb-3">
         {tasksUnwiredOf(snap)
           ? "任务还没接通新数据，下面空着不等于没活干"
-          : `共 ${snap.tasks.length} 件 · 做完 ${countOf("done")} 件${waiting > 0 ? ` · ${waiting} 等你定` : ""}${countOf("doing") > 0 ? ` · ${countOf("doing")} 进行中` : ""}`}
+          : `共 ${snap.tasks.length} 件 · 做完 ${totalOf("done")} 件${waiting > 0 ? ` · ${waiting} 等你定` : ""}${totalOf("doing") > 0 ? ` · ${totalOf("doing")} 进行中` : ""}`}
       </p>
       {snap.dataStatus?.tasksNote && (
         <p role="status" className="mx-1 mb-2.5 break-words rounded-[16px] bg-[var(--surface)] px-4 py-2.5 text-[13px] leading-5 text-[var(--dim)] ring-1 ring-[var(--border)]">
