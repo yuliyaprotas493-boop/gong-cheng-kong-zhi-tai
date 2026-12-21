@@ -283,6 +283,7 @@ const useTemplate = (text: string) => {
       contextModel: contextBot?.model ?? "",
       contextEffort: contextBot?.effort ?? "",
       contextLatest: (contextBot?.thinking || contextBot?.latest || "").slice(0, 1000),
+      composerRouteKey: __bag.composerRouteKey,
     });
     if (contextBot) {
       __bag.setNotice(
