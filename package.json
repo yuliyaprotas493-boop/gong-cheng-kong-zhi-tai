@@ -46,6 +46,7 @@
     "test:app-view-history-ui": "node --test scripts/test-app-view-history-ui.mjs",
     "test:mobile-swipe-ui": "node --test scripts/test-mobile-swipe-ui.mjs",
     "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
+    "test:files-panel-return-focus-ui": "node --test scripts/test-files-panel-return-focus-ui.mjs",
     "test:record-search-date-buckets-ui": "node --test scripts/test-record-search-date-buckets-ui.mjs",
     "test:record-search-recipient-ui": "node --test scripts/test-record-search-recipient-ui.mjs",
     "test:orca-intake-inbox-ui": "node --test scripts/test-orca-intake-inbox-ui.mjs",

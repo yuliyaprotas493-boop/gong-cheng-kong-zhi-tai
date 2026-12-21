@@ -24,7 +24,17 @@ export function FilesPanel({ deps, bots, snap }: { deps: MiscDeps; bots: any[]; 
   const [fileKind, setFileKind] = useState<"all" | "dir" | "file">("all");
   const [pathCopied, setPathCopied] = useState<"" | "ok" | "fail">("");
   useEffect(() => { setFileQuery(""); setFileKind("all"); }, [dir]);
-  useEffect(() => { if (openPath) filePreviewRef.current?.scrollIntoView({block:"start"}); else if (lastFile) { const rows = fileListRef.current?.querySelectorAll<HTMLButtonElement>("button[data-file-path]"); Array.from(rows ?? []).find(b => b.dataset.filePath === lastFile)?.scrollIntoView({block:"nearest"}); } }, [openPath, lastFile]);
+  useEffect(() => {
+    if (openPath) {
+      filePreviewRef.current?.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (!lastFile) return;
+    const rows = fileListRef.current?.querySelectorAll<HTMLButtonElement>("button[data-file-path]");
+    const target = Array.from(rows ?? []).find((button) => button.dataset.filePath === lastFile);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  }, [openPath, lastFile]);
   const listQ = useQuery({
     queryKey: ["work-files", dir],
     queryFn: () => api.listWorkFiles({ dir }),
