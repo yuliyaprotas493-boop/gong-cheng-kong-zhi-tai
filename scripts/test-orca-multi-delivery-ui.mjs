@@ -21,7 +21,7 @@ test("只有全部配置交付均已登记才启用最终验收，并显示缺�
   assert.match(ui,/const allRecorded=deliveries\.length>0&&complete===deliveries\.length/)
   assert.match(ui,/交付登记完成 \{complete\}\/\{deliveries\.length\}/)
   assert.match(ui,/尚缺 \{deliveries\.length-complete\} 个交付登记，最终验收已禁用。/)
-  assert.match(ui,/disabled=\{!reason\.trim\(\)\|\|\(d\.engineering&&!allRecorded\)\}/)
+  assert.match(ui,/disabled=\{!acceptanceEvidence\.trim\(\)\|\|\(d\.engineering&&!allRecorded\)\}/)
   assert.match(ui,/d\.status\.phase==="waiting_user_acceptance"&&\(!d\.engineering\|\|allRecorded\)&&<>/)
   assert.match(ui,/d\.status\.phase==="waiting_user_acceptance"&&d\.engineering&&!allRecorded&&<button type="button" className="primary" disabled title="尚缺交付登记，补齐后才能验收">确认最终验收<\/button>/)
   assert.match(ui,/result\.deliveryId\?\[\{step:result\.results\[0\]/)
