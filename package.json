@@ -35,6 +35,7 @@
     "test:chat-list-pending-count-ui": "node --test scripts/test-chat-list-pending-count-ui.mjs",
     "test:chat-list-search-work-filter-ui": "node --test scripts/test-chat-list-search-work-filter-ui.mjs",
     "test:chat-list-search-work-filter-browser": "python3 scripts/test-chat-list-search-work-filter-browser.py",
+    "test:room-history-jump-browser": "python3 scripts/test-room-history-jump-browser.py",
     "test:agent-graph-open-ui": "node --test scripts/test-agent-graph-open-ui.mjs",
     "test:comms-event-controls-ui": "node --test scripts/test-comms-event-controls-ui.mjs",
     "test:comms-channel-selection-ui": "node --test scripts/test-comms-channel-selection-ui.mjs",
