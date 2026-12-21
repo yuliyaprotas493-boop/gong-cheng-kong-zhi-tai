@@ -29,11 +29,40 @@ export function HomeSubpage({ title, onClose, children, nested = false, dirty=fa
     if(!prefersReducedMotion())ref.current?.animate([{opacity:.7,transform:"translateX(12px)"},{opacity:1,transform:"translateX(0)"}],{duration:160,easing:"ease-out"});
     backRef.current?.focus({ preventScroll: true });
     const handle = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if(!isTop())return;
+      if (e.defaultPrevented || !isTop()) return;
       if (document.querySelector('[aria-modal="true"]:not([data-home-subpage])')) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        requestClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const container = ref.current;
+      if (!container) return;
+      const focusable = Array.from(container.querySelectorAll<HTMLElement>(
+        'a[href],area[href],button,input,select,textarea,iframe,object,embed,summary,[contenteditable="true"],[tabindex]',
+      )).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") &&
+        !el.closest('[inert],[aria-hidden="true"]') && el.getClientRects().length > 0 &&
+        getComputedStyle(el).visibility !== "hidden");
+      // Match browser order: positive tabindex first, then tabindex=0 in DOM order.
+      focusable.sort((a, b) => {
+        if (a.tabIndex > 0 && b.tabIndex > 0) return a.tabIndex - b.tabIndex;
+        if (a.tabIndex > 0) return -1;
+        if (b.tabIndex > 0) return 1;
+        return 0;
+      });
+      if (focusable.length === 0) {
+        e.preventDefault();
+        container.focus({ preventScroll: true });
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      const index = active ? focusable.indexOf(active) : -1;
+      const nextIndex = e.shiftKey
+        ? index <= 0 ? focusable.length - 1 : index - 1
+        : index < 0 || index >= focusable.length - 1 ? 0 : index + 1;
       e.preventDefault();
-      requestClose();
+      focusable[nextIndex].focus({ preventScroll: true });
     };
     document.addEventListener("keydown", handle);
     return () => {
@@ -44,7 +73,7 @@ export function HomeSubpage({ title, onClose, children, nested = false, dirty=fa
     };
   }, [nested,marker]);
   return createPortal(
-    <div ref={ref} data-home-subpage={nested ? "1" : "0"} role="dialog" aria-modal="true" aria-label={title} style={{position:"fixed", inset:0, height:"100dvh", maxHeight:"none", overflow:"hidden", zIndex:nested ? 46 : 45, background:"var(--bg)", color:"var(--text)", display:"flex", flexDirection:"column", overscrollBehavior:"contain", paddingTop:"env(safe-area-inset-top)"}}>
+    <div ref={ref} data-home-subpage={nested ? "1" : "0"} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} style={{position:"fixed", inset:0, height:"100dvh", maxHeight:"none", overflow:"hidden", zIndex:nested ? 46 : 45, background:"var(--bg)", color:"var(--text)", display:"flex", flexDirection:"column", overscrollBehavior:"contain", paddingTop:"env(safe-area-inset-top)"}}>
       <header style={{flexShrink:0, display:"grid", gridTemplateColumns:"48px minmax(0,1fr) 48px", alignItems:"center", minHeight:52, borderBottom:"1px solid var(--border)", background:"var(--surface)"}}>
         <button ref={backRef} type="button" aria-label={`返回${title}的上一级`} onClick={requestClose} style={{height:48, width:48, display:"grid", placeItems:"center"}}><span aria-hidden="true" style={{fontSize:30,lineHeight:1}}>‹</span></button>
         <h1 style={{textAlign:"center", fontSize:17, fontWeight:600, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>{title}</h1>
