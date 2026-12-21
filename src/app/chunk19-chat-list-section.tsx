@@ -2,6 +2,7 @@
 // 原 App.tsx 5661–5992 行。
 import { Avatar, type Bot, cleanRecordText, clusterGroups, clusterRoomRef, FIELDS, fnLabel, groupPreview, GroupRow, Icon, ICON, listTimeLabel, memberInput, newRoomMsgId, parseTime, type RoomListItem, type RoomMemberInput, type RoomRef, singleRoomRef, usePrefsCtx } from "./index";
 import { api, createPortal, returnFocusFromCollapse, returnFocusIfInside, useEffect, useMemo, useMutation, useQueryClient, useRef, useState, type WorkFilter, WorkTabs } from "./externals";
+import { countPendingVisibleRows } from "./chat-list-pending-count.mjs";
 
 export function ChatListSection({
   bots,
@@ -158,7 +159,7 @@ export function ChatListSection({
       <WorkTabs value={workFilter} onChange={setWorkFilter} counts={{
         all: clusters.length + customRooms.length + (chief ? 1 : 0),
         running: clusters.filter((c) => c.bots.some((b) => b.running)).length + (chief?.running ? 1 : 0),
-        pending: rooms.filter((r) => r.unreplied > 0).length + (chiefUnreplied > 0 ? 1 : 0),
+        pending: countPendingVisibleRows({ chiefUnreplied, customRooms, clusters, roomById }),
       }} />
       {searchOpen && (
         <input data-collapse-panel type="search" autoFocus aria-label="搜索会话或联系人" placeholder="搜索群聊、联系人、最近消息"
