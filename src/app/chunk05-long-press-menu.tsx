@@ -3,6 +3,18 @@
 import { chatTimeLabel, ExpandableText, extractFiles, FileCard, Icon, ICON, MsgActionsContext, msgHashKey, REACTION_BAR, REACTION_MORE } from "./index";
 import { createPortal, focusWithUnmountFallback, returnFocusFromCollapse, useContext, useEffect, useMemo, useRef, useState } from "./externals";
 
+const MENU_FOCUSABLE_SELECTOR = 'a[href], button, input:not([type="hidden"]), select, textarea, [contenteditable]:not([contenteditable="false"]), [tabindex]';
+
+function getMenuFocusableElements(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(MENU_FOCUSABLE_SELECTOR)).filter((element) =>
+    element.tabIndex >= 0
+    && !element.matches(":disabled")
+    && !element.closest("[hidden], [inert], [aria-hidden='true']")
+    && element.getClientRects().length > 0
+    && window.getComputedStyle(element).visibility !== "hidden",
+  );
+}
+
 export function LongPressMenu({
   text,
   who,
@@ -39,7 +51,36 @@ export function LongPressMenu({
         ? document.activeElement
         : null;
     const root = rootRef.current;
+    const focusFrame = requestAnimationFrame(() => {
+      const first = root ? getMenuFocusableElements(root)[0] : null;
+      (first ?? root)?.focus({ preventScroll: true });
+    });
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab" || !root) return;
+      const focusable = getMenuFocusableElements(root);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!first || !last) {
+        e.preventDefault();
+        root.focus({ preventScroll: true });
+      } else if (e.shiftKey && (active === first || active === root || !root.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || active === root || !root.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", key);
     return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", key);
       const prev = prevFocusRef.current;
       const ae = document.activeElement;
       if (
@@ -55,11 +96,6 @@ export function LongPressMenu({
         }
       }
     };
-  }, []);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); closeRef.current(); } };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
   }, []);
   const copy = async (value = text) => {
     setCopyError(false);
@@ -115,6 +151,7 @@ export function LongPressMenu({
       role="dialog"
       aria-modal="true"
       aria-label={`消息菜单：${who}的话`}
+      tabIndex={-1}
       onClick={onClose}
     >
       <div
