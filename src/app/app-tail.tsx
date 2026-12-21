@@ -44,7 +44,9 @@ export function AppNoticeMenu({ s: __bag }: { s: any }) {
           ref={__bag.menuRef}
           className="mist-strong absolute inset-0 z-40 flex flex-col md:hidden"
           role="dialog"
+          aria-modal="true"
           aria-label="菜单"
+          tabIndex={-1}
         >
           <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-7 pb-4 pt-14">
             <nav aria-label="大菜单" className="space-y-1">

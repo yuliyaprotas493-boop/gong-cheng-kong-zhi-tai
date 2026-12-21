@@ -512,6 +512,11 @@ html, body {
   color: var(--text);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
 }
+/* Unlayered button styling beats Tailwind utilities; explicitly preserve the
+   page header's mobile-only actions at the desktop breakpoint. */
+@media (min-width: 768px) {
+  .wx-page-header .float-btn.md\:hidden { display: none; }
+}
 @media (prefers-color-scheme: dark) {
   .float-btn { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); }
 }

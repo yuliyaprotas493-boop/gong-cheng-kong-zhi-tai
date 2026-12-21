@@ -46,6 +46,7 @@
     "test:app-view-history-ui": "node --test scripts/test-app-view-history-ui.mjs",
     "test:task-detail-return-ui": "node --test scripts/test-task-detail-return-ui.mjs",
     "test:task-detail-return-browser": "python3 scripts/test-task-detail-return-browser.py",
+    "test:mobile-navigation-menu-browser": "python3 scripts/test-mobile-navigation-menu-browser.py",
     "test:mobile-swipe-ui": "node --test scripts/test-mobile-swipe-ui.mjs",
     "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
     "test:files-panel-return-focus-ui": "node --test scripts/test-files-panel-return-focus-ui.mjs",

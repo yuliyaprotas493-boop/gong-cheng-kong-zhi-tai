@@ -267,6 +267,45 @@ const mdUp = useMdUp();
     returnFocusIfInside(menuBtnRef.current, menuRef.current);
     setMenuOpen(false);
   };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const focusable = () => Array.from(menu.querySelectorAll<HTMLElement>(
+      'a[href],button:not(:disabled),input:not([type="hidden"]),select,textarea,[tabindex]:not([tabindex="-1"])',
+    )).filter((el) => el.tabIndex >= 0
+      && !el.closest("[hidden], [inert], [aria-hidden='true']")
+      && el.getClientRects().length > 0
+      && window.getComputedStyle(el).visibility !== "hidden");
+    const frame = requestAnimationFrame(() => (focusable()[0] ?? menu).focus({ preventScroll: true }));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = focusable();
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!first || !last) {
+        e.preventDefault();
+        menu.focus();
+      } else if (e.shiftKey && (active === first || active === menu || !menu.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || active === menu || !menu.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
   const [composerError, setComposerError] = useState("");
   const [noticeAction, setNoticeAction] = useState<{
     label: string;
