@@ -136,6 +136,7 @@ export function AppSidebarList({ s: __bag }: { s: any }) {
                 <div className="mt-2 px-1"><ActivityEvidenceSection items={__bag.activityBots} /></div>
               )}
               {__bag.chief && (!__bag.searchQ || __bag.visibleBots.includes(__bag.chief)) &&
+                (!__bag.onlyRunning || __bag.chief.running) &&
                 (__bag.editMode ? __bag.botEditRow(__bag.chief, "chief", [__bag.chief], true) : __bag.botRow(__bag.chief, true))}
 
               {__bag.pinnedBots.length > 0 && !__bag.searchQ && !__bag.onlyRunning && (
