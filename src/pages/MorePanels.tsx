@@ -1077,6 +1077,7 @@ function SettingsPageInner({
 }) {
   const {Avatar,BottomSearch,ICON,Icon}=useDeps();
   const q = query.trim().toLowerCase();
+  const accountMatches = !q || "账户 我".includes(q);
   const match = (r: SettingsRow) =>
     !q || `${r.label} ${r.meta ?? ""} ${r.sub ?? ""}`.toLowerCase().includes(q);
   const shownGroups = groups
@@ -1113,7 +1114,7 @@ function SettingsPageInner({
   };
   return (
     <div className="wx3-settings space-y-3">
-      {(!q || "账户 我".includes(q)) && (
+      {accountMatches && (
         <div className="grp grp-divide">
           <div className="flex min-h-[62px] items-center gap-4 px-5 py-3">
             <Avatar name={chiefKey} chief size={34} />
@@ -1134,7 +1135,7 @@ function SettingsPageInner({
           {g.map(row)}
         </div>
       ))}
-      {shownGroups.length === 0 && q && (
+      {q && !accountMatches && shownGroups.length === 0 && (
         <p className="py-10 text-center text-[15px] text-[var(--dim)]">
           设置里没有这个，换个词试试。
         </p>
