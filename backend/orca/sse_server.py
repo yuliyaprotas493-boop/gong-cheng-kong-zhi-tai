@@ -65,7 +65,7 @@ import json
 import os
 import re
 import secrets
-import stat
+import stat, sys
 import threading
 import time
 from collections import deque
@@ -109,7 +109,6 @@ _FIELD_FILES = {
 FAST_MAX_BYTES = 2 * 1024 * 1024
 SLOW_MAX_BYTES = 4 * 1024 * 1024
 
-
 def _host_search_dirs(base: str) -> list[str]:
     dirs = []
     work = os.environ.get("CONSOLE_WORK_DIR") or os.path.expanduser(
@@ -123,7 +122,6 @@ def _host_search_dirs(base: str) -> list[str]:
         if d and d not in dirs:
             dirs.append(d)
     return dirs
-
 
 def resolve_host_files(base: str) -> dict[str, Optional[str]]:
     override = {}
@@ -393,7 +391,7 @@ class HostFiles:
                 if hit and hit[0] == fp:
                     return hit[1]
                 with open(path, "rb") as f:
-                    # 有界读：stat 后文件暴涨也不全量读入，超 cap 即明标。
+                    # 有界读：超 cap 即明标。
                     raw = f.read(cap + 1)
                 if len(raw) > cap:
                     return {"torn": True, "oversize": True,
@@ -453,8 +451,7 @@ class HostFiles:
 
     def meta(self) -> dict:
         self.hits["meta"] += 1
-        # 单字段按各自车道上限 stat 预检，超限不读内容（torn+oversize
-        # 明标、省略该字段），meta 本身保持 ≤2KB 量级不被大文件拖住。
+        # 单字段 stat 预检，超限省略该字段，meta 保持 ≤2KB。
         fast = self._bundle(FAST_FIELDS, FAST_MAX_BYTES)
         slow = self._bundle(SLOW_FIELDS, SLOW_MAX_BYTES)
         seq, digest = self._seq_hash(fast["got"])
@@ -685,8 +682,7 @@ class ChannelStore:
 
     def start(self):
         self._scan_once()  # 先灌初始状态，新连接快照才有货
-        # 初始灌入不该占 seq 增量语义之外的东西——set_state 首次发 SNAPSHOT
-        # 进缓冲是好事：断线续传也能补到。
+        # 初始灌入由 set_state 首次发 SNAPSHOT，断线续传可补。
         def loop():
             while not self._stop.wait(self.poll_interval):
                 try:
@@ -751,13 +747,17 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path in ("/events", "/meta", "/fast", "/slow"):
+        if parsed.path in ("/events", "/meta", "/fast", "/slow", "/shape"):
             if not self._data_auth_ok():
                 return self._json(403, {"error": "requires host token"})
         elif not self._host_ok():
             return self._json(403, {"error": "bad host"})
         if parsed.path == "/events":
             self._serve_sse(parsed)
+        elif parsed.path == "/shape":  # one-shot batch; resume via Last-Event-ID
+            _h = os.path.dirname(os.path.abspath(__file__))
+            sys.path.insert(0, _h) if _h not in sys.path else None
+            import shape_http; shape_http.serve_shape_on_handler(self, parsed)
         elif parsed.path == "/meta":
             self._json(200, self.app.host.meta())
         elif parsed.path in ("/fast", "/slow"):
@@ -796,11 +796,10 @@ class _Handler(BaseHTTPRequestHandler):
                                             for c, p in self.app.store.watch.items()}})
         else:
             self._json(404, {"error": "not found",
-                             "routes": ["/healthz", "/meta", "/fast", "/slow", "/events"]})
+                             "routes": ["/healthz", "/meta", "/fast", "/slow", "/events", "/shape"]})
 
     def do_POST(self):
-        # POST /publish 已删除（无真实调用方，源 IP 校验在回环主体
-        # 变化后失效）；一切 POST 一律 404，不留写入口。Host 先校验。
+        # POST /publish 已删除；POST 一律 404，Host 先校验。
         self.close_connection = True
         if not self._host_ok():
             return self._json(403, {"error": "bad host"})
@@ -886,8 +885,7 @@ class SSEServer:
             raise ValueError(f"host 只许 127.0.0.1，拒绝 {host!r}")
         base = base_dir or os.path.dirname(os.path.abspath(__file__))
         if watch is None:
-            # 通道对齐真文件：backend/data 优先、脚本目录兜底，
-            # 不再盯不存在的路径空转（health 只在本机 orca-trial 有）。
+            # 通道对齐真文件：backend/data 优先、脚本目录兜底。
             watch = {}
             for c, f in DEFAULT_CHANNELS.items():
                 cands = [os.path.normpath(os.path.join(base, "..", "data", f)),
