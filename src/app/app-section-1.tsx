@@ -101,9 +101,6 @@ const mdUp = useMdUp();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewKey]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => {
-    if (!composer && composerRef.current) composerRef.current.style.height = "auto";
-  }, [composer]);
 
   // 实时态：SSE 推送为主（服务端 waitLiveEvents 持宿主 sse_server.py
   // 的 EventSource，sessions/quota/health/context 一变就推，页面收到

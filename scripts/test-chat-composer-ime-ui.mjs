@@ -15,7 +15,8 @@ function renderComposer(sourceText, atQuery = null) {
   }}).outputText
   const module = { exports: {} }
   const index = { Avatar() {}, Icon() {}, fnLabel: (name) => name, ICON: {}, FIELDS: { sendMessage: { text: {} }, getMessages: { query: {} } } }
-  const fakeRequire = (id) => id === "./index" ? index : id === "./externals" ? {} : require(id)
+  // 浅执行组件仅提取键盘处理器；布局 effect 由独立的真实浏览器回归验证。
+  const fakeRequire = (id) => id === "./index" ? index : id === "./externals" ? {} : id === "react" ? { ...require("react"), useLayoutEffect() {} } : require(id)
   vm.runInNewContext(compiled, { module, exports: module.exports, require: fakeRequire })
   const calls = { send: 0, open: 0, clear: 0 }
   const bag = {

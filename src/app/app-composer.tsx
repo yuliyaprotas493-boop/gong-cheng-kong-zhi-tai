@@ -1,8 +1,36 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
+import { useLayoutEffect } from "react";
 import { Avatar, FIELDS, fnLabel, Icon, ICON } from "./index";
 import { returnFocusIfInside } from "./externals";
 
+function resizeComposer(el: HTMLTextAreaElement) {
+  if (!el.getClientRects().length) return;
+  el.style.height = "auto";
+  if (el.value) el.style.height = `${Math.min(132, el.scrollHeight)}px`;
+}
+
 export function AppComposerBar({ s: __bag }: { s: any }) {
+  // 草稿不只由输入事件改变：发送失败、快捷指令及切回说话都会恢复或替换文本。
+  // 每次草稿/显示状态变化后重新测量，且宽度变化时重算换行；隐藏时不测量。
+  useLayoutEffect(() => {
+    const el: HTMLTextAreaElement | null = __bag.composerRef.current;
+    if (el) resizeComposer(el);
+  }, [__bag.composer, __bag.composerMode, __bag.view.kind, __bag.mobileOpen, Boolean(__bag.snap)]);
+
+  useLayoutEffect(() => {
+    const el: HTMLTextAreaElement | null = __bag.composerRef.current;
+    if (!el) return;
+    const resize = () => resizeComposer(el);
+    let width = el.getBoundingClientRect().width;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      const nextWidth = el.getBoundingClientRect().width;
+      if (nextWidth !== width) { width = nextWidth; resize(); }
+    });
+    observer?.observe(el);
+    window.addEventListener("resize", resize);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", resize); };
+  }, [__bag.composerMode, __bag.view.kind, __bag.mobileOpen, Boolean(__bag.snap)]);
+
   return (
     <>
 {__bag.awayFromBottom && __bag.snap && (__bag.chiefChat || __bag.view.kind === "room" || __bag.view.kind === "bot" || __bag.view.kind === "group") && (
@@ -197,9 +225,6 @@ export function AppComposerBar({ s: __bag }: { s: any }) {
                     onChange={(e) => {
                       __bag.setComposer(e.target.value);
                       __bag.setComposerError("");
-                      const el = e.target;
-                      el.style.height = "auto";
-                      el.style.height = `${Math.min(132, el.scrollHeight)}px`;
                     }}
                     onKeyDown={(e) => {
                       // IME 确认键可能在 compositionend 后到达，isComposing 已是 false；229 仍表示输入法接管。
