@@ -266,7 +266,7 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
         <div className="mt-2 flex gap-2">
           <input type="url" inputMode="url" aria-label="浏览器地址栏" placeholder="填网址，比如 example.com"
             value={address} onChange={(e) => setAddress(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") go(); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) go(); }}
             className="bw-addr min-h-[52px] min-w-0 flex-1 rounded-full bg-[var(--surface-alt)] px-5 py-2.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
           <button type="button" aria-label="打开这个网址" onClick={go}
             className="bw-open flex min-h-[52px] shrink-0 items-center rounded-full bg-[var(--accent)] px-5 py-2.5 text-[15px] font-semibold text-[var(--on-accent)]">
