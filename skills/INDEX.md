@@ -1,20 +1,12 @@
-# 技能库索引（107 项正文）
+# 技能库索引（91 项正文）
 
-绽 2026-12-21 批准补传正文。拉取后将 `skills/` 下各目录放入你的技能目录即可装用；席位绑定为三省六部 14 席必须调用技能，其余按任务取用。第三方专家技能保留原出处与许可说明，见各 SKILL.md。未上传：cangjie-skill 的 books/fanren、books/guzhenren（蒸馏中间书稿）、website/、assets/ 图片与 .git（非运行必需/二进制）；books/naval-almanack-skill 19 项技能正文已含。
+绽 2026-12-21 批准补传正文。拉取后将 `skills/` 下各目录放入你的技能目录即可装用；席位绑定为三省六部 14 席必须调用技能，其余按任务取用。第三方专家技能保留原出处与许可说明，见各 SKILL.md。未上传：cangjie-skill 的 books/fanren、books/guzhenren（蒸馏中间书稿）、website/、assets/ 图片与 .git（非运行必需/二进制）；books/naval-almanack-skill 19 项为 naval 系列规范路径，naval-almanack 总入口只保留 dist/naval-almanack-single 一份；其余 benchmarks/ 与 dist/ 副本不入索引防重名路由；animation-vocabulary 只保留 emil-skills/ 规范路径（motion-vocab 为同文副本，不入索引）。
 
 | 名称 | 路径 | 何时用 | 席位绑定 |
 |---|---|---|---|
 | agent_dispatch_integrity | `agent_dispatch_integrity/SKILL.md` |  | — |
 | bingbu-research | `bingbu-research/SKILL.md` | 兵部前沿调研、架构方向、难活攻坚开工前必须调用。GitHub优先、排除水分，只含本组织增量：开工路由、主细分加顺序补读、证据引用落盘、授权与刑部边界；通用调研常识不写。细分按需读取，候选/线索/不采纳不进默认读取。 | bingbu-1, bingbu-2 |
 | cangjie-skill | `cangjie-skill/SKILL.md` | Distill a book, long-video transcript, podcast, course, or interview into a coherent set of executable skills. Use when the user asks to "拆书" / "蒸馏一本书" / "把 XX  | — |
-| decision-heuristics | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/decision-heuristics/SKILL.md` | / | — |
-| hourly-rate-time | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/hourly-rate-time/SKILL.md` | / | — |
-| naval-almanack | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/naval-almanack/SKILL.md` | / | — |
-| productize-yourself | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/productize-yourself/SKILL.md` | / | — |
-| reading-metaskill | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/reading-metaskill/SKILL.md` | / | — |
-| screen-detox | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/screen-detox/SKILL.md` | / | — |
-| wealth-structure | `cangjie-skill/benchmarks/naval/prototypes/compact-pack/wealth-structure/SKILL.md` | / | — |
-| naval-almanack | `cangjie-skill/benchmarks/naval/prototypes/single/naval-almanack/SKILL.md` | / | — |
 | acceptance | `cangjie-skill/books/naval-almanack-skill/acceptance/SKILL.md` | / | — |
 | decision-heuristics | `cangjie-skill/books/naval-almanack-skill/decision-heuristics/SKILL.md` | / | — |
 | game-selection | `cangjie-skill/books/naval-almanack-skill/game-selection/SKILL.md` | / | — |
@@ -34,13 +26,6 @@
 | screen-detox | `cangjie-skill/books/naval-almanack-skill/screen-detox/SKILL.md` | / | — |
 | self-liberation | `cangjie-skill/books/naval-almanack-skill/self-liberation/SKILL.md` | / | — |
 | wealth-structure | `cangjie-skill/books/naval-almanack-skill/wealth-structure/SKILL.md` | / | — |
-| decision-heuristics | `cangjie-skill/dist/naval-almanack-pack/decision-heuristics/SKILL.md` | / | — |
-| hourly-rate-time | `cangjie-skill/dist/naval-almanack-pack/hourly-rate-time/SKILL.md` | / | — |
-| naval-almanack | `cangjie-skill/dist/naval-almanack-pack/naval-almanack/SKILL.md` | / | — |
-| productize-yourself | `cangjie-skill/dist/naval-almanack-pack/productize-yourself/SKILL.md` | / | — |
-| reading-metaskill | `cangjie-skill/dist/naval-almanack-pack/reading-metaskill/SKILL.md` | / | — |
-| screen-detox | `cangjie-skill/dist/naval-almanack-pack/screen-detox/SKILL.md` | / | — |
-| wealth-structure | `cangjie-skill/dist/naval-almanack-pack/wealth-structure/SKILL.md` | / | — |
 | naval-almanack | `cangjie-skill/dist/naval-almanack-single/SKILL.md` | / | — |
 | daily-life-skills | `daily-life-skills/SKILL.md` |  | — |
 | email_forwarding_setup | `email_forwarding_setup/SKILL.md` |  | — |
@@ -91,7 +76,6 @@
 | live_change_verification | `live_change_verification/SKILL.md` |  | — |
 | menxia-review | `menxia-review/SKILL.md` | 门下独立审查、封驳判定开工前必须调用。只含去重后增量：Standards/Spec 双轴分离不合并排名、严重度标签与验证出口条件、变更大小纪律；审查制度与通用清单不复述。细分按需读，候选不进默认读取。状态：已审落席（2026-12-19 刑部审补位批准），待刑部上岗审，未上岗。 | menxia |
 | model_cost_routing_preflight | `model_cost_routing_preflight/SKILL.md` |  | — |
-| animation-vocabulary | `motion-vocab/SKILL.md` | Reverse-lookup glossary that turns a vague description of a web animation or motion effect into its exact term ("the bouncy thing when a popover opens" → Pop in | — |
 | muse-active-learning | `muse-active-learning/SKILL.md` | Muse 在任务卡住、结果不符，或准备降低标准、说做不到、请用户付费或补充信息时使用。先判断问题，技术问题先查记忆，缺少适用方法时按需搜索。新方案经用户确认后使用，验收满意后记录。 | — |
 | muse-context | `muse-context/SKILL.md` | 总指挥上下文治理，长会话整理、压缩、换会话/换模型、交接接续、记忆冲突开工前必须调用。只含去重后增量：整理信号判定、保留/丢弃清单、断点包字段、摘要回溯、重绑定核对；派活交接包归 muse-team-command、宣称证据归 muse-verification，不复述。状态：候选（2026-12-19 学习11扩写， | — |
 | muse-goal | `muse-goal/SKILL.md` | 总指挥长程目标版本绑定与中断接续对账，接续长任务、目标版本变更、暂停传播、未知状态处置开工前必须调用。只含去重后增量：接续读回清单、版本变更失效判定、暂停核实、未知对账出口；目标拆解归 zhongshu-planning、真派活补位归 shangshu-dispatch，不复述。状态：候选（2026-12-19 学习1 | — |

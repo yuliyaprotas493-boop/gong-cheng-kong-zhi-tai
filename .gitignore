@@ -82,3 +82,5 @@ quota-history.jsonl
 
 # tsc 增量缓存（邮箱意见P6：移出 node_modules 防重装丢缓存）
 *.tsbuildinfo
+*.write-lock
+.write-lock
