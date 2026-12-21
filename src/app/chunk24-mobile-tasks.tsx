@@ -62,10 +62,10 @@ export function MobileTasks({
       `${plainTaskTitle(t)} ${t.title} ${t.owner ? displayName(t.owner) : ""}`
         .toLowerCase()
         .includes(q));
-  // 新增：按人看分配——谁手上有几件、谁还没派，一点只看他的。
+  // 按负责人筛选全量任务；已完成历史也保留负责人入口，计数与任务列表一致。
   const ownerCounts = (() => {
     const m = new Map<string, number>();
-    for (const t of snap.tasks) if (bucketOf(t) !== "done") m.set(t.owner || "__none__", (m.get(t.owner || "__none__") ?? 0) + 1);
+    for (const t of snap.tasks) m.set(t.owner || "__none__", (m.get(t.owner || "__none__") ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   })();
   const byActivity = (list: Task[]) =>
