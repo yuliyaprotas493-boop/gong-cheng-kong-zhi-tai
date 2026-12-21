@@ -634,7 +634,11 @@ function VisionMapInner({
     const dx = e.clientX - prev.x;
     const dy = e.clientY - prev.y;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (Math.abs(dx) + Math.abs(dy) > 3) dragged.current = true;
+    const canPan = pointers.current.size === 1 && view.scale > 1;
+    const canPinch = pointers.current.size === 2 && gesture.current !== null;
+    // Only consume clicks for gestures that actually pan or zoom the map.
+    if ((canPan || canPinch) && Math.abs(dx) + Math.abs(dy) > 3)
+      dragged.current = true;
     if (pointers.current.size === 2 && gesture.current) {
       const [a, b] = [...pointers.current.values()];
       if (a && b && gesture.current.dist > 0) {
