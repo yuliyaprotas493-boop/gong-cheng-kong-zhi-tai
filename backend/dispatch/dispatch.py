@@ -20,9 +20,9 @@ from collections import deque
 
 HERE = pathlib.Path(__file__).parent
 try:
-    from .state_io import EXCLUDE, OWN_BUCKET, atomic_json, free_models, load_state, save_state
+    from .state_io import EXCLUDE, OWN_BUCKET, _prepare_prompt, atomic_json, free_models, load_state, next_reset, save_state
 except ImportError:
-    from state_io import EXCLUDE, OWN_BUCKET, atomic_json, free_models, load_state, save_state
+    from state_io import EXCLUDE, OWN_BUCKET, _prepare_prompt, atomic_json, free_models, load_state, next_reset, save_state
 BIN = str(pathlib.Path.home() / ".opencode/bin/opencode")
 ZERO_RETENTION = {"deepseek-v4.1-flash-free", "hy4-flash-free", "mimo-v2.6-flash-free"}
 MAX_CONC, STAGGER = 3, 0.5
@@ -855,7 +855,13 @@ def pick(models, state, sensitive, excluded_pools=()):
 def run_one(task, model):
     t0 = time.time()
     try:
-        p = subprocess.run([BIN, "run", "-m", f"opencode/{model}", task["prompt"]],
+        prompt_text = _prepare_prompt(task, model)
+    except Exception as e:
+        return {"id": task["id"], "model": model, "bucket": bucket(model), "ok": False,
+                "limited": False, "retryable": False, "error_type": type(e).__name__,
+                "secs": round(time.time() - t0, 1), "tail": str(e)[:300]}
+    try:
+        p = subprocess.run([BIN, "run", "-m", f"opencode/{model}", prompt_text],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
         # 空判在完整输出上做（刑部审条件2）：先 strip 判空再截断，
         # 真内容 + 长尾随空格不得被截断尾巴误判 empty；截断只管 tail。
@@ -877,13 +883,6 @@ def run_one(task, model):
     except Exception as e:
         return {"id": task["id"], "model": model, "bucket": bucket(model), "ok": False,
                 "limited": False, "secs": round(time.time() - t0, 1), "tail": str(e)[:300]}
-
-
-def next_reset():
-    # Conservative historical default for this adapter only. Actual reset time
-    # must be supplied by an authoritative provider adapter when available.
-    return (datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-            + datetime.timedelta(days=1)).timestamp()
 
 
 def dispatch_batch(tasks, models, state, runner=run_one, persist=save_state, stagger=STAGGER, record=lambda result: None):
