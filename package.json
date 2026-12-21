@@ -48,6 +48,7 @@
     "test:app-view-history-ui": "node --test scripts/test-app-view-history-ui.mjs",
     "test:task-detail-return-ui": "node --test scripts/test-task-detail-return-ui.mjs",
     "test:task-detail-return-browser": "python3 scripts/test-task-detail-return-browser.py",
+    "test:bot-chat-navigation-browser": "python3 scripts/test-bot-chat-navigation-browser.py",
     "test:vision-map-pointer-browser": "python3 scripts/test-vision-map-pointer-browser.py",
     "test:home-subpage-focus-browser": "python3 scripts/test-home-subpage-focus-browser.py",
     "test:mobile-navigation-menu-browser": "python3 scripts/test-mobile-navigation-menu-browser.py",
