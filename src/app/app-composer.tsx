@@ -31,6 +31,14 @@ export function AppComposerBar({ s: __bag }: { s: any }) {
     return () => { observer?.disconnect(); window.removeEventListener("resize", resize); };
   }, [__bag.composerMode, __bag.view.kind, __bag.mobileOpen, Boolean(__bag.snap)]);
 
+  // The quick-action and @-mention panels share the same anchor and vertical
+  // slot. Treat them as exclusive popovers in both send and search modes.
+  useLayoutEffect(() => {
+    if (__bag.quickOpen && __bag.atQuery !== null && __bag.atMatches.length > 0) {
+      __bag.setQuickOpen(false);
+    }
+  }, [__bag.quickOpen, __bag.atQuery, __bag.atMatches.length]);
+
   return (
     <>
 {__bag.awayFromBottom && __bag.snap && (__bag.chiefChat || __bag.view.kind === "room" || __bag.view.kind === "bot" || __bag.view.kind === "group") && (
