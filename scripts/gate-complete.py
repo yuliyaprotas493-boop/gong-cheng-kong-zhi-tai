@@ -14,7 +14,9 @@
      真机/截图/实测等），且不得残留 待验证/未测/示例/TODO 占位字样。
 
 退出码：0 放行 / 1 拦截 / 2 用法或格式错误。
-用法：scripts/gate-complete.py <交付单.json> [--root DIR] [--selftest]
+用法：scripts/gate-complete.py <交付单.json> [--root DIR] [--selftest] [--allow-text-entry]
+入口机签 strict 默认开：须 entry_probe HMAC 签名回执（密钥环境注入）且绑当前 git 提交；
+--allow-text-entry / CONSOLE_GATE_ALLOW_TEXT_ENTRY=1 为显式降级开关（明标，旧流程过渡用）。
 
 交付单最小格式：
   {"task_id": "...",
@@ -28,7 +30,9 @@
 """
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -71,7 +75,16 @@ def read_evidence(root: Path, rel, errors, label):
     return text
 
 
-def run_check(manifest_path: Path, root: Path):
+def _current_git_head(root: Path):
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(root), text=True,
+            stderr=subprocess.DEVNULL).strip() or None
+    except Exception:
+        return None
+
+
+def run_check(manifest_path: Path, root: Path, strict_machine: bool = True):
     errors, notes = [], []
     try:
         m = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -125,7 +138,7 @@ def run_check(manifest_path: Path, root: Path):
             elif not rv.get("conditions_resolved"):
                 errors.append("有条件通过且 conditions_resolved≠true，条件未闭环不许放行")
 
-    # 2. 入口验证记录
+    # 2. 入口验证记录（strict 默认开：机签 HMAC 回执 + 绑当前提交；显式降级才收纯文本）
     ec = m.get("entry_check") or {}
     entry = str(ec.get("entry", "")).strip()
     if not entry:
@@ -137,13 +150,36 @@ def run_check(manifest_path: Path, root: Path):
         errors.append(f"入口验证方式未写明真实手段（浏览器/真机/截图/实测…）：{method!r}")
     if not ec.get("at"):
         errors.append("入口验证记录缺日期 at")
-    body = read_evidence(root, ec.get("record"), errors, "入口验证")
-    if body is not None:
-        if PLACEHOLDER_RE.search(body):
-            bad = PLACEHOLDER_RE.findall(body)[:3]
-            errors.append(f"入口验证记录残留占位字样：{'、'.join(bad)}，视为未验证")
-        if entry and entry not in body:
-            errors.append(f"入口验证记录正文找不到入口「{entry}」，不证明验的是本对象")
+    rec_ref = ec.get("machine_receipt") or ec.get("record")
+    is_machine = bool(ec.get("machine_receipt")) or str(rec_ref or "").endswith(".json")
+    if strict_machine and not is_machine:
+        errors.append("严格模式要求机签入口回执（entry_probe.py 生成的 .json），拒绝纯文本自证")
+    elif is_machine:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import entry_probe as _ep
+        rp = (root / str(rec_ref)) if not Path(str(rec_ref)).is_absolute() else Path(str(rec_ref))
+        if strict_machine:
+            try:
+                rp.resolve().relative_to(root.resolve())
+            except ValueError:
+                errors.append(f"strict 拒绝仓库外机签回执路径：{rp}")
+        head = _current_git_head(root)
+        if strict_machine and not head:
+            notes.append("当前目录非 git 仓库，机签回执未绑 git 提交（明标降级，正式仓内须绑定）")
+        errors.extend(_ep.verify_entry_receipt(
+            rp, expected_entry=entry or None, expected_task_id=m.get("task_id") or None,
+            expected_git_head=head if strict_machine else None,
+            require_signature=strict_machine,
+        ))
+    else:
+        body = read_evidence(root, ec.get("record"), errors, "入口验证")
+        if body is not None:
+            if PLACEHOLDER_RE.search(body):
+                bad = PLACEHOLDER_RE.findall(body)[:3]
+                errors.append(f"入口验证记录残留占位字样：{'、'.join(bad)}，视为未验证")
+            if entry and entry not in body:
+                errors.append(f"入口验证记录正文找不到入口「{entry}」，不证明验的是本对象")
+        notes.append("显式降级：当前使用旧式 Markdown 入口自证（--allow-text-entry），不算机签验收；正式放行须 entry_probe HMAC 回执")
 
     print(f"交付单 {task}")
     for e in errors:
@@ -199,7 +235,7 @@ def _selftest():
             p = build(tdp)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = run_check(p, tdp)
+                rc = run_check(p, tdp, strict_machine=False)
             good = rc == want and all(s in buf.getvalue() for s in subs)
             print(f"[自测] {name}: 期望 {want} 实得 {rc} → {'PASS' if good else 'FAIL'}")
             ok = ok and good
@@ -230,7 +266,7 @@ def _selftest():
         p.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = run_check(p, Path(td))
+            rc = run_check(p, Path(td), strict_machine=False)
         good = rc == 1 and "未落盘" in buf.getvalue()
         print(f"[自测] 审查记录文件缺失 → 拦: 期望 1 实得 {rc} → {'PASS' if good else 'FAIL'}")
         ok = ok and good
@@ -241,9 +277,18 @@ def _selftest():
         p.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = run_check(p, Path(td))
+            rc = run_check(p, Path(td), strict_machine=False)
         good = rc == 1 and "不符" in buf.getvalue()
         print(f"[自测] 交付单谎报结论与落盘不符 → 拦: 期望 1 实得 {rc} → {'PASS' if good else 'FAIL'}")
+        ok = ok and good
+    # strict 默认开：纯文本入口自证默认被拒（显式降级才放，见上各 case）
+    with tempfile.TemporaryDirectory() as td:
+        p = _mk(Path(td))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = run_check(p, Path(td))
+        good = rc == 1 and "拒绝纯文本自证" in buf.getvalue()
+        print(f"[自测] strict默认开拒纯文本: 期望 1 实得 {rc} → {'PASS' if good else 'FAIL'}")
         ok = ok and good
     print("自测结果：", "全部通过" if ok else "有失败")
     return 0 if ok else 1
@@ -254,6 +299,9 @@ def main(argv=None):
     ap.add_argument("manifest", nargs="?")
     ap.add_argument("--root")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--strict-machine", action="store_true", help="强制机签回执（已是默认，保留兼容）")
+    ap.add_argument("--allow-text-entry", action="store_true",
+                    help="显式降级：允许旧式 Markdown 入口自证（明标，不算机签验收）")
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args(argv)
     if args.help:
@@ -268,7 +316,11 @@ def main(argv=None):
     if not p.is_file():
         print(f"交付单不存在: {p}", file=sys.stderr)
         return 2
-    return run_check(p, Path(args.root).expanduser() if args.root else p.parent)
+    downgrade = args.allow_text_entry or os.environ.get("CONSOLE_GATE_ALLOW_TEXT_ENTRY") == "1"
+    strict = not downgrade
+    if downgrade:
+        print("⚠ 显式降级 --allow-text-entry：入口验证不要求机签回执（旧流程过渡）")
+    return run_check(p, Path(args.root).expanduser() if args.root else p.parent, strict_machine=strict)
 
 
 if __name__ == "__main__":
