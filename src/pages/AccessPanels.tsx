@@ -286,10 +286,14 @@ export function BrowserPanel({ deps, snap, bots }: { deps: MiscDeps; snap: any; 
                 外部打开
               </a>
               <button type="button" aria-label="复制当前地址"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(active.url)
-                    .then(() => setNotice("地址复制好了。"))
-                    .catch(() => setNotice("复制没成，长按地址栏手动复制。"));
+                onClick={async () => {
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+                    await navigator.clipboard.writeText(active.url);
+                    setNotice("地址复制好了。");
+                  } catch {
+                    setNotice("复制没成，长按地址栏手动复制。");
+                  }
                 }}
                 className="bw-btn flex min-h-[48px] flex-1 items-center justify-center rounded-full bg-[var(--surface-alt)] px-4 py-2 text-[14px] font-semibold text-[var(--text)]">
                 复制地址

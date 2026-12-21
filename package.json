@@ -64,6 +64,7 @@
     "test:composer-context-drafts-browser": "python3 scripts/test-composer-context-drafts-browser.py",
     "test:composer-popover-exclusion-browser": "python3 scripts/test-composer-popover-exclusion-browser.py",
     "test:browser-address-ime-browser": "python3 scripts/test-browser-address-ime-browser.py",
+    "test:browser-address-copy-browser": "python3 scripts/test-browser-address-copy-browser.py",
     "test:mobile-swipe-ui": "node --test scripts/test-mobile-swipe-ui.mjs",
     "test:settings-search-browser": "python3 scripts/test-settings-search-browser.py",
     "test:files-panel-retry-ui": "node --test scripts/test-files-panel-retry-ui.mjs",
