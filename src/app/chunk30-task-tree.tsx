@@ -21,16 +21,75 @@ export function TaskTree({
   );
   const byId = new Map<string, Task>(snap.tasks.map((t) => [t.id, t]));
   const parentsOf = (t: Task) =>
-    t.dependsOn.filter((d) => byId.has(d) && d !== t.id);
+    [...new Set<string>(t.dependsOn)].filter((d) => byId.has(d) && d !== t.id);
   const childrenOf = new Map<string, Task[]>();
-  const roots: Task[] = [];
   for (const t of snap.tasks) {
     const parents = parentsOf(t);
-    if (parents.length === 0) roots.push(t);
-    else
-      for (const p of parents)
-        childrenOf.set(p, [...(childrenOf.get(p) ?? []), t]);
+    for (const p of parents) {
+      const kids = childrenOf.get(p);
+      if (kids) kids.push(t);
+      else childrenOf.set(p, [t]);
+    }
   }
+  // Kosaraju SCCs let us distinguish genuine cycles from ordinary descendants
+  // that merely sit downstream of a cycle. One representative of each source
+  // component becomes a top-level entry, so disconnected cycles are visible.
+  const visited = new Set<string>();
+  const finish: string[] = [];
+  for (const task of snap.tasks) {
+    if (visited.has(task.id)) continue;
+    visited.add(task.id);
+    const stack: { id: string; next: number; kids: Task[] }[] = [
+      { id: task.id, next: 0, kids: childrenOf.get(task.id) ?? [] },
+    ];
+    while (stack.length) {
+      const frame = stack[stack.length - 1];
+      if (frame.next >= frame.kids.length) {
+        finish.push(frame.id);
+        stack.pop();
+      } else {
+        const child = frame.kids[frame.next++];
+        if (!visited.has(child.id)) {
+          visited.add(child.id);
+          stack.push({ id: child.id, next: 0, kids: childrenOf.get(child.id) ?? [] });
+        }
+      }
+    }
+  }
+  const componentOf = new Map<string, number>();
+  const components: string[][] = [];
+  for (let i = finish.length - 1; i >= 0; i--) {
+    const id = finish[i];
+    if (componentOf.has(id)) continue;
+    const component = components.length;
+    const members: string[] = [];
+    const stack = [id];
+    componentOf.set(id, component);
+    while (stack.length) {
+      const current = stack.pop()!;
+      members.push(current);
+      for (const parent of parentsOf(byId.get(current)!))
+        if (!componentOf.has(parent)) { componentOf.set(parent, component); stack.push(parent); }
+    }
+    components.push(members);
+  }
+  const incoming = new Set<number>();
+  const cyclicIds = new Set<string>();
+  for (let c = 0; c < components.length; c++) {
+    const members = components[c];
+    if (members.length > 1) for (const id of members) cyclicIds.add(id);
+    for (const id of members)
+      if (byId.get(id)!.dependsOn.includes(id)) cyclicIds.add(id);
+    for (const id of members)
+      for (const child of childrenOf.get(id) ?? []) {
+        const target = componentOf.get(child.id)!;
+        if (target !== c) incoming.add(target);
+        else if (child.id === id) cyclicIds.add(id);
+      }
+  }
+  const roots = components.flatMap((members, c) =>
+    incoming.has(c) ? [] : [byId.get(members[0])!],
+  );
   const sortKids = (list: Task[]) =>
     [...list].sort((a, b) => {
       const da = a.status === "DONE" ? 1 : 0;
@@ -44,31 +103,35 @@ export function TaskTree({
         (parseTime(a.lastActivityAt) ?? 0)
       );
     });
-  // 下面一共挂了几件（去重、防环），给行尾的计数用。
-  // 性能（加速前端22）：原每行全子树遍历，447 件时 O(n²)；改记忆化
-  // 后代集合（每节点只算一次，环上节点以空集断环），计数口径不变。
+  // 无环图沿用记忆化基线路径；含环时改用显式 DFS 防止环导致递归。
   const belowSets = new Map<string, Set<string>>();
-  const belowSetOf = (id: string, path: Set<string>): { set: Set<string>; cyclic: boolean } => {
+  const hasCycles = cyclicIds.size > 0;
+  const belowSetOf = (id: string): Set<string> => {
     const hit = belowSets.get(id);
-    if (hit) return { set: hit, cyclic: false };
-    if (path.has(id)) return { set: new Set([id]), cyclic: true };
-    path.add(id);
-    const out = new Set<string>();
-    let cyclic = false;
-    for (const c of childrenOf.get(id) ?? []) {
-      out.add(c.id);
-      const sub = belowSetOf(c.id, path);
-      if (sub.cyclic) cyclic = true;
-      for (const x of sub.set) out.add(x);
+    if (hit) return hit;
+    if (!hasCycles) {
+      const out = new Set<string>();
+      for (const child of childrenOf.get(id) ?? []) {
+        out.add(child.id);
+        for (const descendant of belowSetOf(child.id)) out.add(descendant);
+      }
+      belowSets.set(id, out);
+      return out;
     }
-    path.delete(id);
-    // 环上算出的集合依赖入口，不缓存（下次从别的入口重算），口径与原全遍历一致。
-    if (!cyclic) belowSets.set(id, out);
-    return { set: out, cyclic };
+    const out = new Set<string>();
+    const stack = [...(childrenOf.get(id) ?? [])].map((t) => t.id);
+    while (stack.length) {
+      const current = stack.pop()!;
+      if (current === id || out.has(current)) continue;
+      out.add(current);
+      for (const child of childrenOf.get(current) ?? []) stack.push(child.id);
+    }
+    belowSets.set(id, out);
+    return out;
   };
-  const belowCount = (id: string): number => belowSetOf(id, new Set()).set.size;
+  const belowCount = (id: string): number => belowSetOf(id).size;
   const openTasks = snap.tasks.filter((t) => t.status !== "DONE").length;
-  const topLevel = sortKids(roots.length > 0 ? roots : snap.tasks);
+  const topLevel = sortKids(roots);
   // 性能（加速前端28）：顶层根节点原全量渲染（真数据 826 根），桌面
   // 任务页首屏被长树占满、搜索与看板沉到树后。照既有模式限量：
   // initial=20（桌面口径；手机端同组件在背景折叠层内），页脚 total
@@ -127,7 +190,7 @@ export function TaskTree({
           )}
           <button
             type="button"
-            aria-label={`打开任务：${plainTaskTitle(t)}，${t.owner ? displayName(t.owner) : "还没定负责人"}，${statusWord}`}
+            aria-label={`打开任务：${plainTaskTitle(t)}，${t.owner ? displayName(t.owner) : "还没定负责人"}，${statusWord}${cyclicIds.has(t.id) ? "，存在循环依赖，请检查任务前置关系" : ""}`}
             onClick={() => onOpenTask(t)}
             className="min-h-[48px] min-w-0 flex-1 rounded-[14px] px-2 py-1.5 text-left hover:bg-[var(--surface-alt)]"
           >
@@ -154,6 +217,11 @@ export function TaskTree({
               {t.status === "待拍板" && !decidedHidden.has(t.id) ? " · 等你点头" : " · 不用你管"}
               {parents > 1 ? ` · 等 ${parents} 件前置` : ""}
             </span>
+            {cyclicIds.has(t.id) && (
+              <span className="mt-0.5 block pl-[16px] text-[13px] font-semibold leading-5 text-[var(--danger,var(--accent))]">
+                存在循环依赖，请检查任务前置关系
+              </span>
+            )}
           </button>
         </div>
         {isOpen && kids.length > 0 && (
