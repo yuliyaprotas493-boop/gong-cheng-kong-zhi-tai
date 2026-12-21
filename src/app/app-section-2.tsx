@@ -99,6 +99,12 @@ const resendMessage = useMutation({
       null,
     [bots],
   );
+  const composerRouteKeyFor = (v: View) =>
+    v.kind === "bot" && v.name !== chief?.name ? routeViewKey(v) : "chief";
+  const composerRouteKey = composerRouteKeyFor(__bag.viewRef.current);
+  const composer = __bag.composerDrafts[composerRouteKey] ?? "";
+  const setComposer = (next: string | ((current: string) => string)) =>
+    __bag.setComposerForKey(composerRouteKeyFor(__bag.viewRef.current), next);
   // Chinese display names for everyone she can see: roster in seat
   // order first, then anyone else named in records/tasks. Her own
   // rename (prefs) always wins. Internal keys never render.
@@ -367,5 +373,5 @@ const resendMessage = useMutation({
   // 守卫到期自动再派，横条重试钮可立即手动派（绕守卫）。
   const autoRefreshMutate = __bag.autoRefresh.mutate;
   const pullPhase = __bag.pull.phase;
-  return { resendMessage, resendingId, editMode, setEditMode, prefs, setPrefs, prefsLoaded, setPrefsLoaded, saveState, setSaveState, confirmReset, setConfirmReset, prefsQ, savePrefs, saveTimer, updatePrefs, botPref, setBotPref, noteOf, consoleTitle, snap, source, botNow, allBots, bots, activityBots, chief, cnNames, displayName, prefsCtx, sameModel, openBot, openView, returnFromTask, openChiefInbox, refreshNow, openRoom, openSingle, openProfileByName, openProfile, heartbeatMs, heartbeatAge, fresh, sessionsMs, sessionsAge, dataMs, dataAge, dataStale, runningBots, formalSeats, runningXiaodi, peopleLabel, realtimeMeta, staleBots, stoppedBots, autoRefreshMutate, pullPhase };
+  return { resendMessage, resendingId, editMode, setEditMode, prefs, setPrefs, prefsLoaded, setPrefsLoaded, saveState, setSaveState, confirmReset, setConfirmReset, prefsQ, savePrefs, saveTimer, updatePrefs, botPref, setBotPref, noteOf, consoleTitle, snap, source, botNow, allBots, bots, activityBots, chief, composer, composerRouteKey, setComposer, cnNames, displayName, prefsCtx, sameModel, openBot, openView, returnFromTask, openChiefInbox, refreshNow, openRoom, openSingle, openProfileByName, openProfile, heartbeatMs, heartbeatAge, fresh, sessionsMs, sessionsAge, dataMs, dataAge, dataStale, runningBots, formalSeats, runningXiaodi, peopleLabel, realtimeMeta, staleBots, stoppedBots, autoRefreshMutate, pullPhase };
 }

@@ -45,7 +45,18 @@ const mdUp = useMdUp();
   // Sidebar clusters fold by default too: one row per cluster
   // （群名 + 人数）, member list only when tapped open (or editing).
   const [sideOpen, setSideOpen] = useState<Set<string>>(new Set());
-  const [composer, setComposer] = useState("");
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
+  const setComposerForKey = (key: string, next: string | ((current: string) => string)) => {
+    setComposerDrafts((drafts) => {
+      const previous = drafts[key] ?? "";
+      const value = typeof next === "function" ? next(previous) : next;
+      if (value === previous) return drafts;
+      const updated = { ...drafts };
+      if (value) updated[key] = value;
+      else delete updated[key];
+      return updated;
+    });
+  };
   const [templateRoom, setTemplateRoom] = useState<RoomRef | null>(null);
   const [pendingDraft, setPendingDraft] = useState<{
     roomId: string;
@@ -335,7 +346,10 @@ const mdUp = useMdUp();
   const [localDecided, setLocalDecided] = useState<Record<string, DecisionEntry>>({});
   const justDecidedTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const sendMessage = useMutation({
-    mutationFn: (args: Parameters<typeof api.sendMessage>[0]) => api.sendMessage(args),
+    mutationFn: (args: Parameters<typeof api.sendMessage>[0] & { composerRouteKey?: string }) => {
+      const { composerRouteKey: _composerRouteKey, ...messageArgs } = args;
+      return api.sendMessage(messageArgs);
+    },
     onMutate: async (args) => {
       await queryClient.cancelQueries({ queryKey: ["inbox"] });
       const nowIso = new Date().toISOString();
@@ -382,7 +396,10 @@ const mdUp = useMdUp();
           ? { ...old, messages: old.messages.filter((m) => m.id !== args.id) }
           : old,
       );
-      setComposer((cur) => (cur.trim() ? cur : args.text));
+      setComposerForKey(
+        args.composerRouteKey ?? routeViewKey(viewRef.current),
+        (cur) => (cur.trim() ? cur : args.text),
+      );
       setNotice(
         `没发出去：${e instanceof Error ? e.message : "网络或服务异常"}。原文已放回输入框。`,
       );
@@ -390,5 +407,5 @@ const mdUp = useMdUp();
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["inbox"] }),
   });
-  return { mdUp, routeOwner, queryClient, auto, setAuto, notice, setNotice, view, setView, viewRef, routeIdRef, nextRouteIdRef, routeViewsRef, routeStackRef, pendingRouteRef, profileOrigin, roomOrigins, detailOrigins, mobileOpen, setMobileOpen, menuOpen, setMenuOpen, settingsQuery, setSettingsQuery, sitesQuery, setSitesQuery, sitesTab, setSitesTab, sitesOpen, setSitesOpen, sideSearch, setSideSearch, onlyRunning, setOnlyRunning, sideOpen, setSideOpen, composer, setComposer, templateRoom, setTemplateRoom, pendingDraft, setPendingDraft, highlight, setHighlight, searchText, setSearchText, kindFilter, setKindFilter, groupMeta, setGroupMeta, now, searchRef, scrollRef, awayFromBottom, setAwayFromBottom, newBelow, setNewBelow, latestSeenRef, scrollPosRef, touchRef, onMainScroll, scrollToBottom, sideScrollRef, viewKey, viewKeyRef, composerRef, pushMode, setPushMode, pull, setPull, dataMsRef, live, routesQ, realtimeQ, realtime, sanshengQ, sansheng, dashboardQ, dashboard, pullOnMutate, pullOnSuccess, pullOnError, refresh, autoRefresh, lastAutoRefreshRef, composerMode, setComposerMode, quickOpen, setQuickOpen, quickBtnRef, quickPanelRef, menuBtnRef, menuRef, closeMenu, composerError, setComposerError, noticeAction, setNoticeAction, botTabRequest, setBotTabRequest, inboxQ, unreplied, roomsQ, justDecided, setJustDecided, localDecided, setLocalDecided, justDecidedTimers, sendMessage };
+  return { mdUp, routeOwner, queryClient, auto, setAuto, notice, setNotice, view, setView, viewRef, routeIdRef, nextRouteIdRef, routeViewsRef, routeStackRef, pendingRouteRef, profileOrigin, roomOrigins, detailOrigins, mobileOpen, setMobileOpen, menuOpen, setMenuOpen, settingsQuery, setSettingsQuery, sitesQuery, setSitesQuery, sitesTab, setSitesTab, sitesOpen, setSitesOpen, sideSearch, setSideSearch, onlyRunning, setOnlyRunning, sideOpen, setSideOpen, composerDrafts, setComposerForKey, templateRoom, setTemplateRoom, pendingDraft, setPendingDraft, highlight, setHighlight, searchText, setSearchText, kindFilter, setKindFilter, groupMeta, setGroupMeta, now, searchRef, scrollRef, awayFromBottom, setAwayFromBottom, newBelow, setNewBelow, latestSeenRef, scrollPosRef, touchRef, onMainScroll, scrollToBottom, sideScrollRef, viewKey, viewKeyRef, composerRef, pushMode, setPushMode, pull, setPull, dataMsRef, live, routesQ, realtimeQ, realtime, sanshengQ, sansheng, dashboardQ, dashboard, pullOnMutate, pullOnSuccess, pullOnError, refresh, autoRefresh, lastAutoRefreshRef, composerMode, setComposerMode, quickOpen, setQuickOpen, quickBtnRef, quickPanelRef, menuBtnRef, menuRef, closeMenu, composerError, setComposerError, noticeAction, setNoticeAction, botTabRequest, setBotTabRequest, inboxQ, unreplied, roomsQ, justDecided, setJustDecided, localDecided, setLocalDecided, justDecidedTimers, sendMessage };
 }
