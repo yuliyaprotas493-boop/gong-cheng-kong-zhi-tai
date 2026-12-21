@@ -6744,6 +6744,651 @@
       "original_file_bytes": 136557,
       "original_file_sha256": "342a8fd346e7597de3a570c5575f5ad1d441b86309d506a8aab9ed810ae464a0",
       "selection_rule": "eligible: rank_date >= as_of - keep_days; rank key: (rank_date desc, min(index, n-1-index) asc, index asc); keep top keep_entries, then trim lowest-ranked while file > max_keep_bytes"
+    },
+    {
+      "archive_file": "更新记录-20261220-20261220-f8a0e9af.md.gz",
+      "archive_file_bytes": 2011,
+      "archive_file_sha256": "eb0c6e85a30e7d60b0d58ba1a15d9926ade00a00e2d457a77a24484ca08c10b2",
+      "archive_plain_bytes": 3461,
+      "archive_plain_sha256": "f8a0e9afa9f9081e9e45236a67adeaf266709c0d10f74b971a6fb9f114c349e8",
+      "archived_entries": [
+        {
+          "bytes": 2016,
+          "content_sha256": "822377e1636346f266675eb1395f238f2bcd061a41e574ff0ef2bad0913cc5ae",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 30,
+          "rank_date": "2026-12-20",
+          "sha256": "81fc47937fd66e8c6f9ae70fbe2ca0b444a04dbad94dd46a6474449820a7bd6f",
+          "title": "2026-12-20 加速前端33：消息队列历史限量（刑部独立审pass，本地未推云端）"
+        },
+        {
+          "bytes": 1445,
+          "content_sha256": "21c1579088205cd55115f4c9f46a309d4ef6f99111730151a91d19d7973f14f4",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 31,
+          "rank_date": "2026-12-20",
+          "sha256": "1b9ea776e63051cbc04cb2e399ebf2798370c2236c8e5ed3dfb533092c25571a",
+          "title": "2026-12-20 免费池21返工：supervisor id 元素类型校验（刑部conditional返工，待刑部复核，本地未推云端）"
+        }
+      ],
+      "archived_entry_count": 2,
+      "as_of": "2026-12-21",
+      "base_preamble_bytes": 16,
+      "base_preamble_sha256": "34fccd8eb8a5af79df7ca5ae465ce8d565d20abf81ff8a39e9d27f8e7d61f1b6",
+      "batch_id": "更新记录-20261220-20261220-f8a0e9af",
+      "created_at": "2026-12-21T10:57:33+08:00",
+      "keep_days": 30,
+      "keep_entries": 60,
+      "kept_entries": [
+        {
+          "bytes": 807,
+          "content_sha256": "5e0bba3c44c096d17fb6e44670b7a80617c14745ecc3002a6b8df51ebd79e493",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 0,
+          "rank_date": "2026-12-21",
+          "sha256": "50a9c0e68909c226c715aa248eaaa6daa93d0b613eda0a2add7f7155b8c78cca",
+          "title": "2026-12-21 修复记录搜索 Unicode 大小写展开后的错误高亮"
+        },
+        {
+          "bytes": 1053,
+          "content_sha256": "b2fef6d611d440e5c73562795c781c6e5b4ef2f14ff7af494208c1114e72b352",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 1,
+          "rank_date": "2026-12-21",
+          "sha256": "f58e2b12b8c0fdb7134ca5a6ff1dca4f29d3c9bf51fafe139c613965d40105b4",
+          "title": "2026-12-21 聊天快捷功能与 @ 提及弹层互斥"
+        },
+        {
+          "bytes": 795,
+          "content_sha256": "5d8163c51c4b0b13488d8a5a05b76720743c59e7b420dec2f2d26bbd5ecbaeec",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 2,
+          "rank_date": "2026-12-21",
+          "sha256": "8842fcc3c6b7addd65b3dffefa631bf06db3f79b0bb0235d1d2680d628596648",
+          "title": "2026-12-21 修复总览嵌套子页的模态焦点逃逸"
+        },
+        {
+          "bytes": 715,
+          "content_sha256": "1bade4dae9cb2c8c33f8d59c8b94d7daeb30357c9dcd2ecc02bd34910894375f",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 3,
+          "rank_date": "2026-12-21",
+          "sha256": "27830af06427d1c849c7e3ca5e523ebbf915677b883e2993d3318959feb24d80",
+          "title": "2026-12-21 手机主导航菜单焦点闭环与桌面断点"
+        },
+        {
+          "bytes": 998,
+          "content_sha256": "ed76e0058e64b0cb3786d1664d20ec0c100b21e73764f773502e85ebbe9f04bc",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 4,
+          "rank_date": "2026-12-21",
+          "sha256": "ad6bbb2d8921c27f3bbf31942639e650d37a1c4639bd273e2a9eb6678c72b1ac",
+          "title": "2026-12-21 修复手机横向标签栏误切主页面"
+        },
+        {
+          "bytes": 629,
+          "content_sha256": "0a39d4ac9e49263764766f318cf41a43d37318f64f2cc19cde1dd4d617bfbeae",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 5,
+          "rank_date": "2026-12-21",
+          "sha256": "47b36fc7f8790e115628c7482967ef8571e5b5891c323cda921e0f71dfa1f7da",
+          "title": "2026-12-21 WorkLens 历史图表桌面宽度适配"
+        },
+        {
+          "bytes": 657,
+          "content_sha256": "5baf108c2250fbb07833c8e2fdb31e65a5c04a3d8e85593891f41df82a548641",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 6,
+          "rank_date": "2026-12-21",
+          "sha256": "33509d347fc5dc73e1774e3f90069f13531c76e4a7fffc83e14d5f0adcccac16",
+          "title": "2026-12-21 聊天消息菜单焦点与键盘操作"
+        },
+        {
+          "bytes": 3180,
+          "content_sha256": "64b4d8b791b304f1a0fd7d4296ea1b35c66007a5d83eba5fdb9d560fcae7d15f",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 7,
+          "rank_date": "2026-12-20",
+          "sha256": "d5804f67ad928142b32655c2c86b5d24036f14c8df0bf3db7c7aa183e8393383",
+          "title": "2026-12-20 账本清零波9：P1三项施工+guide24按A留队记异议（本地未推云端，独审结论见波9报告）"
+        },
+        {
+          "bytes": 1948,
+          "content_sha256": "80de9065d0a90f4e7d6446ee6c614b31851bb13e2f53474e84f3b898767e8936",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 8,
+          "rank_date": "2026-12-20",
+          "sha256": "94f391aac38b882d936a655f5ad2dce0fcb430ce7184ea04b8d9c64e5a67c3d0",
+          "title": "2026-12-20 账本清零波8分片B：guide5返工复核（C1/C2闭、C3未全闭保conditional留队，Gemini独立审，本地未推云端）"
+        },
+        {
+          "bytes": 1914,
+          "content_sha256": "8780625dcb12b4d5748e50bc139f07274bb5d1123b297ebdaa074ebd35ddbcd6",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 9,
+          "rank_date": "2026-12-20",
+          "sha256": "283c497817914ed4dbbbc89edd282b6af381545726470ba3fd58042c7743d565",
+          "title": "2026-12-20 加速Rust20：seat_selection 选源判定核迁 Rust 单判定（刑部独立审 pass，限本地判定等价/护栏口径，本地未推云端）"
+        },
+        {
+          "bytes": 2119,
+          "content_sha256": "6f9965e881f0c1c4a82f24ecb6e8d49493c0bd02b2913d336e31d6cfa273593b",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 10,
+          "rank_date": "2026-12-20",
+          "sha256": "59d05be909605d636e41e34825d8b6b80aa0038efd9b2b0a236138c0380ce183",
+          "title": "2026-12-20 加速Rust21：seat_usage usage 归一判定核迁 Rust 单判定（刑部独立审 pass，限本地判定等价/护栏口径，本地未推云端）"
+        },
+        {
+          "bytes": 2278,
+          "content_sha256": "0b0c71aa47bcde8cbf4cc28b3354ec28514455ff34613db5749a2a316b6f8cf0",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 11,
+          "rank_date": "2026-12-20",
+          "sha256": "eda489852c593c1cc814d5f3d86496d5ce41a1027947540ec4a7525209e84541",
+          "title": "2026-12-20 加速Rust22：bot_continuity 健康排序/末路保护判定核迁 Rust 单判定（刑部独立审 pass，限本地判定等价/护栏口径，本地未推云端）"
+        },
+        {
+          "bytes": 2263,
+          "content_sha256": "d95f5e2cfef6816fb2bd5335f1b25612857ae5c08ac1cbbdb5c973f8eac65c30",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 12,
+          "rank_date": "2026-12-20",
+          "sha256": "47bc26a4510aa512691d58a903ce6771dc2b47692a7b539b18f8307d4f56c998",
+          "title": "2026-12-20 加速Rust23：receipt_recovery 回执恢复判定核迁 Rust 单判定（刑部独立审 pass，限本地判定等价/护栏口径，本地未推云端）"
+        },
+        {
+          "bytes": 2197,
+          "content_sha256": "4be29e9b471f131b08ce6331bcad648da9b0d73f863cbb9e8517e0e7d28df26a",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 13,
+          "rank_date": "2026-12-20",
+          "sha256": "5c2242dd92ca8b1beabc77c96a06f043bb11a6d6d1647a79131363142923382e",
+          "title": "2026-12-20 加速Rust24：goal_projection 交付记账判定核迁 Rust 单判定（刑部独立审pass，限本地判定等价/护栏口径，本地未推云端）"
+        },
+        {
+          "bytes": 2323,
+          "content_sha256": "d3ad86e6ea28ab45754b7e757602bfdb3f87d8104b83825161269656859776df",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 14,
+          "rank_date": "2026-12-20",
+          "sha256": "7dc88e6faf1496c1383499265f07e8cd53f4e83dbebef88c248277da0b00628a",
+          "title": "2026-12-20 加速Rust25：github_issue_queue inbox 摘要有效性判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 1947,
+          "content_sha256": "a45107ae19273074cea27121a262dff9ae8a5d2a22b54970e464db1fd7312c56",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 15,
+          "rank_date": "2026-12-20",
+          "sha256": "0973524009135d65d9a14f025d78b72d861fbf7161600d53f267973f58afba8e",
+          "title": "2026-12-20 加速Rust26：public_model_data candidate/named_model 判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 2675,
+          "content_sha256": "8dc46294f08d3747418d93206eb1c1a3e0b34273068340cad1e29c7842750398",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 16,
+          "rank_date": "2026-12-20",
+          "sha256": "49d6cf9c4e4beb1d1dcaadc4ce40bff9d7b5f0774101e39c1ab254169003ec55",
+          "title": "2026-12-20 加速Rust27：goal_engineering _record_matches 交付记录匹配判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 2516,
+          "content_sha256": "a67cc552adafeb6cb8c57de2fbda7d4fd72e4889a29672c16d3271c146f52565",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 17,
+          "rank_date": "2026-12-20",
+          "sha256": "7139a42484f1673b41358a06a24ba9bb494159d6a17035ccb2223ba70f33a30f",
+          "title": "2026-12-20 加速Rust28：rollover validate_note 交接说明非空闸判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 2938,
+          "content_sha256": "cfd8824a7dde2d40f54755d4ced7b5ccc6241a5b340f7a9b4746fb454439f486",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 18,
+          "rank_date": "2026-12-20",
+          "sha256": "302ea2f40fc47e5af25edc45c48706d37bb32d4b08395b30d83325b9af1c3c08",
+          "title": "2026-12-20 加速Rust29：acp_console_client _permission_selection 权限选择安全闸判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 3048,
+          "content_sha256": "bf06ded178800290eb1897bb3d4883e4a6e043a64db1ad374f9e41c703975fb2",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 19,
+          "rank_date": "2026-12-20",
+          "sha256": "cd40d9f8c0a017f070115053c8631c34294754b13e9cd9d553ed3ebf9e3abb9a",
+          "title": "2026-12-20 加速Rust30：engineering_artifact safe_path 相对路径安全闸判定核迁 Rust 单判定（刑部独立审pass（限本地判定等价/护栏口径），本地未推云端）"
+        },
+        {
+          "bytes": 2366,
+          "content_sha256": "3b32c35b00d7a7f83559fbf5dfa8e1d2b40ccc9343d765e48eec2dc58177e229",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 20,
+          "rank_date": "2026-12-20",
+          "sha256": "b669426b8dd1c27eaef8dd840b08b85fbf7c0c2fe80dd12e652e5907b10b7d68",
+          "title": "2026-12-20 加速Rust33 刑部独立审pass，本地未推云端：acp_conversation_store _safe_session_id 会话标识校验判定核迁 Rust 单判定"
+        },
+        {
+          "bytes": 2743,
+          "content_sha256": "a79ecca093da52b1ab4739b12d0c49f79a340852391fa02d6f712dcca71609f8",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 21,
+          "rank_date": "2026-12-20",
+          "sha256": "2bcddd1da0555aed05a23cc6d0f11f376f94ab298d4beadd0abc2c1ec9dc9dfa",
+          "title": "2026-12-20 加速Rust32 刑部独立审pass（限本地判定等价/护栏口径），本地未推云端：terminal_context validate_text 上下文文本校验判定核迁 Rust 单判定"
+        },
+        {
+          "bytes": 2850,
+          "content_sha256": "9f72c320e2f6ca6ea83dace6239eb845ca1b6032230f591afc3391184ff55739",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 22,
+          "rank_date": "2026-12-20",
+          "sha256": "65db0d4799fd79f80f215abd56ea47486c4bdd50af36dedb318adc2ae4e5207f",
+          "title": "2026-12-20 加速Rust31 刑部独立审pass（限本地判定等价/护栏口径），本地未推云端：acp_images _dimensions 图片宽高范围判定核迁 Rust 单判定"
+        },
+        {
+          "bytes": 2984,
+          "content_sha256": "7756fb09b1606da4c1c568d9168cbc0bb4005184a8c335527ec5ca7ce4abc654",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 23,
+          "rank_date": "2026-12-20",
+          "sha256": "db21ad4062d25aa404cd7dd81aea209272623811f6a0eaafc1e78d3271f452f6",
+          "title": "2026-12-20 邮箱意见P9：dashboard/realtime周期发布+other桶细分+划线字形收口（刑部独立审pass，限本批三项本地口径，残余明标不阻断，本地未推云端）"
+        },
+        {
+          "bytes": 2962,
+          "content_sha256": "d658fd35ccf2ee100fadcc412c82340557aa1f8a093b1e558c54dba4e362e34f",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 24,
+          "rank_date": "2026-12-20",
+          "sha256": "0d44ff3a4f23e9a083e2bba2fad53b1648f38330f259e41a1cf6800d1daeef33",
+          "title": "2026-12-20 邮箱意见P8：全稀有区段误拦收窄+跨脚本exact0守卫+sansheng静态送达最小修（刑部首审conditional1条件返工闭环、另一实例复核pass，限本批三项本地口径，残余明标，本地未推云端）"
+        },
+        {
+          "bytes": 2419,
+          "content_sha256": "c4e88958f99e65d3649c6546932bbfbc32396355e31cd1b27d528172d5a19254",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 25,
+          "rank_date": "2026-12-20",
+          "sha256": "4f1bd24411136cd75ddf5ba98bdde733e1b3d6faacfe2077fa335dea13479d04",
+          "title": "2026-12-20 加速前端36：处置历史限量（刑部独立审pass，本地未推云端）"
+        },
+        {
+          "bytes": 1905,
+          "content_sha256": "bc27fa255b88cd893262881197f2c5859d6c6b311144c5fc7c9c272738b5eea4",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 26,
+          "rank_date": "2026-12-20",
+          "sha256": "efb20b53ba6f925f85a31a8ccc339431516afddae42104b5831fdc0900f4f461",
+          "title": "2026-12-20 加速前端35：消息队列异常限量（刑部独立审pass，本地未推云端）"
+        },
+        {
+          "bytes": 2328,
+          "content_sha256": "d2655be3b5891b22d9cd2eea0161e4a9a65f9e66cbba27ef53b2f09aaf837b8c",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 27,
+          "rank_date": "2026-12-20",
+          "sha256": "d31dd64ba45981a5816ad1a9b154f3a59ec4f1abeb6a61f698a960d22948df22",
+          "title": "2026-12-20 邮箱意见P7：带音标拉丁折叠+过半表外冒充收紧+sansheng-live送达只读实测（刑部首审conditional1条件返工闭环、另一实例复核pass，限本批三项本地口径，残余明标，本地未推云端）"
+        },
+        {
+          "bytes": 1936,
+          "content_sha256": "c9884ff42b88be0be130d39c60b5a7046456a5fc0ab6393604834f72c893c532",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 28,
+          "rank_date": "2026-12-20",
+          "sha256": "0d010654075bb36d67005058a1014c9f06d9d7129c292979a37b0d59a7de93e3",
+          "title": "2026-12-20 邮箱意见P6：表外同形字通用近似守卫+Cn漂移守卫+tsc缓存移位（刑部首审conditional两条件返工闭环、另一实例复核pass，限本批三项本地口径，本地未推云端）"
+        },
+        {
+          "bytes": 1969,
+          "content_sha256": "b2e33df9d3f1e8c671af56a86e38c6a0a6bf3af2297fd24c70a27a608602943a",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 29,
+          "rank_date": "2026-12-20",
+          "sha256": "c367c9c67f0773194b0f0dfc2fdbe66f3a9eeeb12833a5f1927a5a0937e9f112",
+          "title": "2026-12-20 加速前端34：消息队列进行中限量（刑部独立审pass，本地未推云端）"
+        },
+        {
+          "bytes": 6770,
+          "content_sha256": "ffc30dadbb5a0504bf97d9390d33f7bd8de1c88e19c89a9ce0a3402a9ca37609",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 32,
+          "rank_date": "2026-12-20",
+          "sha256": "b8d2b625e74ef31194056ab3ef9b38d2bea9e099a3357e7f1bce81ec726e5a6a",
+          "title": "2026-12-20 邮箱意见P19 P18残余1的18字+Ʝ/ʝ双义全关、合字/双义全读法登记（2026-12-20，刑部独立审pass，限本地口径：P18残余1的18字+Ʝ/ʝ主/组分/展开读法占枚举位全关、ᶞ/ᶲ/ᶴ NFKC双向合并死条真关、Ʝ/ʝ y位关j位不回归、真词łódź/paral·lel仍+5、反例不误拦、旧冒充仍关，表外残余19字登记下批不阻断，orca全量未跑未验证，本地未推云端）"
+        },
+        {
+          "bytes": 2597,
+          "content_sha256": "3abf64fa3f4c894847ecd92997e9c766433f1fc7811761909e13bcb58d6d4f2e",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 33,
+          "rank_date": "2026-12-20",
+          "sha256": "24221c8e56a0d5338f0e8ff08a8b60a3085f18bd0973e2a15a14d1c11ae472ed",
+          "title": "2026-12-20 Gemini界面真渲染15：ListCollapse未达面达面 + 候选占位修复（刑部审pass限本地CDP、CDP≠真机、未推云端）"
+        },
+        {
+          "bytes": 4135,
+          "content_sha256": "55d4e0c689be3e4147b27434c17f1953baf00260a05a4e57232207f825aa758c",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 34,
+          "rank_date": "2026-12-20",
+          "sha256": "9731d56ce761e38e5013cbfb3b8120b900f8da69767af8bb2c0876e8bd21ea75",
+          "title": "2026-12-20 邮箱意见P20 P19残余1的19字全关、ŉ预映射+删ʼ双走（2026-12-20，刑部独立审pass限本地、orca全量未跑未验证、本地未推云、残余登记下批）"
+        },
+        {
+          "bytes": 2687,
+          "content_sha256": "1b26c5885c36e48f5187b6953da0db5de5c51d702fd9752ec3b5ad100edd7da7",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 35,
+          "rank_date": "2026-12-20",
+          "sha256": "0ed79a7a20e56e026de9e9d1855d522fa4b11566b05000e63b5f53e0c975d444",
+          "title": "2026-12-20 外审修复35 巨型文件第二十八刀transition+prepare/refill主题簇（刑部独立审 pass（限定口径）、未推云端）"
+        },
+        {
+          "bytes": 2349,
+          "content_sha256": "4c77a75a9be590810e52acb3772c668ed2742e3bb4ae946c2a2df40fbdb9a7fa",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 36,
+          "rank_date": "2026-12-20",
+          "sha256": "f5d35445fc2de1a9cd1cb7cb8d6310945fec0b89613a813e8cd32e6428c0e235",
+          "title": "2026-12-20 Gemini界面真渲染16：assign/notice toggle 达面核验（工部施工刑部conditional唯一条件已闭（before/after口径更正：before无assignDoingUnmount、404数8/8/7 vs 11/7/7）、未推云端）"
+        },
+        {
+          "bytes": 2574,
+          "content_sha256": "8a8f20e38784b9ae7e2be3ae1f7a39ba217adafd2313656b9b7378a7740ac8c7",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 37,
+          "rank_date": "2026-12-20",
+          "sha256": "26e1b9227aa5faae3a6c5a869a119018ce0d15343899307ca60019820651b027",
+          "title": "2026-12-20 外审修复36 巨型文件第二十九刀对账+稳定收口+条件2/5/1主题簇（刑部独立审 pass（限定口径）、未推云端）"
+        },
+        {
+          "bytes": 1820,
+          "content_sha256": "654484d91e5996a7bc9f0fc3d97dd863549e44967450db5c42be40292510efd5",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 38,
+          "rank_date": "2026-12-20",
+          "sha256": "63dadf9c74c7b24ea91417e0cd3781cae26b76592bb369811648e99e0ef8cc44",
+          "title": "2026-12-20 Gemini界面真渲染17：任务树单节点/FoldRow 达面核验（刑部conditional限本地CDP、未推云端）"
+        },
+        {
+          "bytes": 3471,
+          "content_sha256": "6d6385c1e3934587960b1440accaf424dd8d6ab76495475fb77cfb997970e99b",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 39,
+          "rank_date": "2026-12-20",
+          "sha256": "427e5c72a58a27c485ad28b5d9d327a4395576a118504c8eea5f978a85868f70",
+          "title": "2026-12-20 邮箱意见P21 P20残余第二读法全关、表外23字入表18字明标（2026-12-20，刑部独立审pass限本地、orca全量未跑未验证、本地未推云、残余登记下批含刑部扩围49字）"
+        },
+        {
+          "bytes": 1422,
+          "content_sha256": "bf9846c26b1be2615cdb326d6bbcc811b8637f0fe512305a5f90126b84fdf936",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 40,
+          "rank_date": "2026-12-20",
+          "sha256": "909a16db88518fa65d4e76c2cdbb4794043186131a8c6b8f05ef160f0a507d43",
+          "title": "2026-12-20 外审修复37 巨型文件第三十刀补满+条件7/4/8主题簇（刑部独立审pass（限定口径，仅本刀补满+条件7/4/8簇183行逐字搬移语义等价，绑定现sha）、未推云端）"
+        },
+        {
+          "bytes": 790,
+          "content_sha256": "7d76bbb71b0647ffe013dad6094483931707073c77c6f7b3b12c79c2b7c6b2ed",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 41,
+          "rank_date": "2026-12-20",
+          "sha256": "0cf2085f467a64d19dd08744093288a9d48eb7e8ebe5f87b03d362be42ccf2b0",
+          "title": "指南落地51 类别输入卫生硬化再续（2026-12-20，刑部独立审 pass（限本地），未推云端）"
+        },
+        {
+          "bytes": 2359,
+          "content_sha256": "49a9cf5f5e1d107d70ceead62af60f0a8af9a7eebbe2c92980e5117e871028b8",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 42,
+          "rank_date": "2026-12-20",
+          "sha256": "6ef0385e5a5767ea8936f0bb5a60a38437accd8b701b53f791cc432e1e0bb0f8",
+          "title": "2026-12-20 Gemini界面真渲染18：TaskRow细节/工单history/desktop quick 达面核验（刑部独立审conditional（限本地CDP，CDP≠真机）、未推云端）"
+        },
+        {
+          "bytes": 3423,
+          "content_sha256": "9a3e771885338de13cc83239730e4fb4b3b131f6e4887aaa622db851650cb495",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 43,
+          "rank_date": "2026-12-20",
+          "sha256": "d3790281ac26a967c85b58eac6b5ca0a16a20fd911b250f3683d98d881cde339",
+          "title": "2026-12-20 邮箱意见P22 刑部扩围49字处置、入表32字明标17字（刑部独立审pass限本地、orca全量未跑未验证、本地未推云、残余登记下批含刑部扩围16字）"
+        },
+        {
+          "bytes": 2925,
+          "content_sha256": "17b0070fd0b2645046e3e18f6717a2fedadd301198c069496018b5de03954ddc",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 44,
+          "rank_date": "2026-12-20",
+          "sha256": "9ae6a57a75200722fe02432dd98eb0d97c5bfc4d86b3cd4abdc5d19efa790ce0",
+          "title": "2026-12-20 邮箱意见P23 刑部扩围16字处置、入表7字明标9字、封驳返工复审pass（刑部复审pass限本地、orca全量未跑未验证、本地未推云、残余登记下批）"
+        },
+        {
+          "bytes": 2666,
+          "content_sha256": "c74efc55991a19b8543d22e606ed55ec50fb581b9f2aad682f147291dc029b77",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 45,
+          "rank_date": "2026-12-20",
+          "sha256": "d825b355f4bae8c625dd15be4a0b45866d68f1d3cca15338b9b91ffb9402bb39",
+          "title": "2026-12-20 邮箱意见P24 latinlike表外foreign扩围40字入表、刑部审pass（刑部审pass限本地、orca全量未跑未验证、本地未推云、残余登记下批）"
+        },
+        {
+          "bytes": 1529,
+          "content_sha256": "4d39bc69f4115fceefa9718c97700765f61f152981f0ca6fa79c529670d7cf2f",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 46,
+          "rank_date": "2026-12-20",
+          "sha256": "53d9d996a1a4a2aca0976af0d9421327945feb5dfaa5a706fc54ea43e58f2c1d",
+          "title": "2026-12-20 外审修复38 巨型文件第三十一刀条件6/1/5/3入账迁移主题簇（刑部独立审pass（限定口径，仅本刀条件6/1/5/3前段88行逐字搬移语义等价，绑定现sha）、未推云端）"
+        },
+        {
+          "bytes": 1058,
+          "content_sha256": "2c95f8b93f998007f35d4192e70c6653636e34cff2ebf952ead4339de317b663",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 47,
+          "rank_date": "2026-12-20",
+          "sha256": "b904b693e31dd3f20adfd6151b508e2ce5144c3846172cb3e24c7d612bcd81fb",
+          "title": "指南落地52 类别输入卫生硬化再续（2026-12-20，刑部独立审 pass（限本地），未推云端）"
+        },
+        {
+          "bytes": 1548,
+          "content_sha256": "fb609b073c74633576e4c6ee39f84aa9cd2423a9dfc13a06b7dc04380fe30a75",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 48,
+          "rank_date": "2026-12-20",
+          "sha256": "ece63ce6a3c4574451ef098863053616fb512706b190b38caf47b59f5a02a5e4",
+          "title": "2026-12-20 外审修复39 巨型文件第三十二刀家族/额度预检+席位绑定真相源预检主题簇（刑部独立审pass（限定口径，仅本刀家族/额度预检+席位绑定真相源预检162行逐字搬移+stale_q单值回填语义等价，绑定现sha）、未推云端）"
+        },
+        {
+          "bytes": 1301,
+          "content_sha256": "4c2eab7dc27a8c7281a3c5f02f693884dfd93a54054308b14c37f07ad7fb935d",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 49,
+          "rank_date": "2026-12-20",
+          "sha256": "58056d39e7763349ea5b274168c4756bf824e780f8af87c8a56f14dd33bcc63a",
+          "title": "2026-12-20 Gemini界面真渲染19：键盘全路径+连续点击竞态，工单history展开丢焦修复（刑部conditional限本地CDP、未推云端）"
+        },
+        {
+          "bytes": 1484,
+          "content_sha256": "774525429fae77f1328fdb72c7a86d56042901a0a90176a958b1435f6bd885d8",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 50,
+          "rank_date": "2026-12-20",
+          "sha256": "9a6f5cb714ab85e01858569e9b070454b45ff33cfbc240ba0b0f1c8ee3adc631",
+          "title": "2026-12-20 外审修复40 巨型文件第三十三刀焊账本主题簇（刑部独立审pass限定口径仅本刀焊账本簇112行逐字搬移+pass_receipt单值回填语义等价绑定现sha、未推云端）"
+        },
+        {
+          "bytes": 1253,
+          "content_sha256": "4bd2b170137faa0e6082de168108f31c8bff2e2db03db40499a4f51380d59b71",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 51,
+          "rank_date": "2026-12-20",
+          "sha256": "a8c58da0cb7a9e15352bade79bb533348fae723a3ba3c986d2141b3c9d7164aa",
+          "title": "2026-12-20 Gemini界面真渲染20：工单history错误重试钮丢焦修复（刑部conditional限本地隔离CDP、未推云端）"
+        },
+        {
+          "bytes": 1348,
+          "content_sha256": "d07a87769f639292e513f47b4b260a5e647041d4b313146d5ae714e2c07ef6a5",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 52,
+          "rank_date": "2026-12-20",
+          "sha256": "42807a03a3313629a1bda50b3d6b7b1bae7633b5cee9fe455f98ee1c9380644b",
+          "title": "指南落地53 类别输入卫生硬化再续（2026-12-20，刑部独立审 pass（限本地），未推云端）"
+        },
+        {
+          "bytes": 2395,
+          "content_sha256": "118518f10e50f29da1d21b811f8b0526d744edfc0d7d539b5462df7f6a42eaa5",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 53,
+          "rank_date": "2026-12-20",
+          "sha256": "48e7f1b8bca7548f032597ed10704d4d58a41b1186984ec7d031c415f5f8b176",
+          "title": "加速学习38返工2（2026-12-20，刑部复审封驳返工完成待再复审，本地未推云端未部署）"
+        },
+        {
+          "bytes": 1473,
+          "content_sha256": "b76a200d72c3088cea5ecc444a40c668b2f87810ecb19077b381205d090476be",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 54,
+          "rank_date": "2026-12-20",
+          "sha256": "9fe104398d7f55389c3fe694e86c72bc38b380c73b52ab001a776b8633c447f7",
+          "title": "2026-12-20 外审修复41 巨型文件第三十四刀legacy主题簇（刑部独立审pass限定口径仅本刀legacy簇55行逐字搬移+4参注入+回填0值语义等价绑定现sha、未推云端）"
+        },
+        {
+          "bytes": 1458,
+          "content_sha256": "7916b6fc759e1890eec64de0fc44491d34250d56404fa3cc81e6d29dbcb24f69",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 55,
+          "rank_date": "2026-12-20",
+          "sha256": "8ea4866ecba1e12d29288aaba2c59b16d396c0edfd9358bdae9d1b90f11b3aac",
+          "title": "2026-12-20 外审修复42 巨型文件第三十五刀corrupt主题簇（刑部独立审pass限定口径仅本刀19行逐字搬移+3参注入+回填0值语义等价绑定现sha，未推云端）"
+        },
+        {
+          "bytes": 1432,
+          "content_sha256": "f4e6e78f8ecccb0339bea7affc209952fc7a1fafcbcdfaa1d286fe1359744e3d",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 56,
+          "rank_date": "2026-12-20",
+          "sha256": "d2f461f88e60f4e7e93af99691e9fef4baef37d3fd3a46634054257a060241a4",
+          "title": "2026-12-20 Gemini界面真渲染21：消息队列重试读取钮丢焦修复（刑部独立审pass限定口径：仅QueueStrip两钮、本地未提交版、隔离CDP，CDP≠真机，未推云端）"
+        },
+        {
+          "bytes": 2954,
+          "content_sha256": "0e4970acbfe2495115c16165ceb410c6c32339d5f7e3e7610c51a6db786db5cb",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 57,
+          "rank_date": "2026-12-20",
+          "sha256": "c8e8e38d166bd43d07c17eabf30ff3dd61f3dfb4bf28653c4f7a5d54f42aad9e",
+          "title": "2026-12-20 邮箱意见P25 希腊基本区逐字审计+封驳返工、刑部复核conditional（限本地、snapshot未闭、orca未跑、本地未推云、残余登记下批）"
+        },
+        {
+          "bytes": 1521,
+          "content_sha256": "ec7111a7512cc8ed8ec7533ee0bc4474d5406d076358c53c3a8a0f388ddffa57",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 58,
+          "rank_date": "2026-12-20",
+          "sha256": "1b5925d081d071b00dd320a4c8fdec6ec23cc3a8c4da941834b06093807b34d5",
+          "title": "指南落地54 类别输入卫生硬化再续（2026-12-20，刑部独立审 pass（限本地），未推云端）"
+        },
+        {
+          "bytes": 3001,
+          "content_sha256": "313be5cabf0ca80fdaebd6568cdbfbdcee557d48a84f017392d08a3b2c05d6db",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 59,
+          "rank_date": "2026-12-20",
+          "sha256": "bde62c33d9329b1890f9589dea450587d9d12d2c8d2069495ce514bdeafe7060",
+          "title": "加速学习38返工3选A扩修（2026-12-20，刑部再复审conditional唯一条件选A处置完成待刑部复核边界集，本地未推云端未部署）"
+        },
+        {
+          "bytes": 2538,
+          "content_sha256": "6c66b99b9ebf4890215184893c17102cb7a10f8565a7e7393b3863b585a3d91e",
+          "date": "2026-12-20",
+          "date_ambiguous": false,
+          "index": 60,
+          "rank_date": "2026-12-20",
+          "sha256": "9cbfc3e6bc78e24dba2d4612a0210a2a6897aca53b7ccf8a8c2d7f77e37fc4a9",
+          "title": "加速学习38收口选B明标残余（2026-12-20，刑部终复审conditional唯一条件选B处置完成待刑部复核，本地未推云端未部署）"
+        },
+        {
+          "bytes": 1686,
+          "content_sha256": "2371733d7fad5636e2a59b1a0a493c84d2ecb1cce8edf66f92bf9fc5dda0b67f",
+          "date": "2026-12-21",
+          "date_ambiguous": false,
+          "index": 61,
+          "rank_date": "2026-12-21",
+          "sha256": "555c6ac768a547e6556b53d835d69952b905c84541b2588380eba88917ea42a9",
+          "title": "2026-12-21 移动任务负责人筛选空状态与清除入口修复（仅本地工作树，未推送/未部署）"
+        }
+      ],
+      "kept_entry_count": 60,
+      "max_keep_bytes": 200000,
+      "original_entry_count": 62,
+      "original_file_bytes": 133669,
+      "original_file_sha256": "73d580f222547d68c478af4acdcbc6468c2de4fc2c53a6e1126c3d2829dc4b0e",
+      "selection_rule": "eligible: rank_date >= as_of - keep_days; rank key: (rank_date desc, min(index, n-1-index) asc, index asc); keep top keep_entries, then trim lowest-ranked while file > max_keep_bytes"
     }
   ],
   "changelog_file": "更新记录.md",

@@ -18,6 +18,7 @@
 //      本文件不重复定义。
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { bucketOf, dayDiff, msUntilNextLocalMidnight, parseTime } from "./recordDateBuckets.mjs";
+import { searchHighlightRanges } from "./searchHighlightRanges.mjs";
 
 export type RecordItem = {
   id: string;
@@ -108,22 +109,19 @@ function humanTime(value: string, now: Date): string {
 
 /** 搜索词高亮：命中片段套 <mark>，米黄底色用 inline style（tailwind 任意值写法在个别构建下不稳）。 */
 function highlight(text: string, query: string): ReactNode {
-  const needle = query.trim().toLowerCase();
-  if (!needle || !text) return text;
-  const hay = text.toLowerCase();
+  const ranges = searchHighlightRanges(text, query);
+  if (ranges.length === 0) return text;
   const out: ReactNode[] = [];
   let from = 0;
-  let idx = hay.indexOf(needle);
   let key = 0;
-  while (idx !== -1) {
-    if (idx > from) out.push(text.slice(from, idx));
+  for (const range of ranges) {
+    if (range.start > from) out.push(text.slice(from, range.start));
     out.push(
       <mark key={key++} className="rs-mark" style={{ background: "#f3e5c3", color: "#4a3f2a", borderRadius: 3, padding: "0 1px" }}>
-        {text.slice(idx, idx + needle.length)}
+        {text.slice(range.start, range.end)}
       </mark>,
     );
-    from = idx + needle.length;
-    idx = hay.indexOf(needle, from);
+    from = range.end;
   }
   if (from < text.length) out.push(text.slice(from));
   return out.length ? out : text;
