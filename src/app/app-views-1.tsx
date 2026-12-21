@@ -121,7 +121,7 @@ export function AppView_task({ s: __bag }: { s: any }) {
                     task={__bag.currentTask}
                     onBot={__bag.openBot}
                     onOpenTask={__bag.openTask}
-                    onBack={() => __bag.openView({ kind: "tasks" })}
+                    onBack={__bag.returnFromTask}
                     onDecide={__bag.decideTask}
                     onAnnotate={__bag.annotateTask}
                     onTalk={__bag.talkTask}

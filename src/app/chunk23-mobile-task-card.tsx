@@ -83,11 +83,13 @@ export function MobileTaskCard({
     : stale
       ? "可能卡住"
       : STATUS_LABEL[t.status];
-  const actions: { label: string; run: () => void; primary?: boolean }[] =
+  // 主路由会先退掉 HomeSubpage 的历史项并卸载抽屉，避免提前关闭造成双重返回。
+  const openFullPage = { label: "打开完整页", run: () => onOpen(t), preserveSubpage: true };
+  const actions: { label: string; run: () => void; primary?: boolean; preserveSubpage?: boolean }[] =
     bucket === "gate"
       ? [
           { label: "去拍板", run: onGoDecision, primary: true },
-          { label: "打开完整页", run: () => onOpen(t) },
+          openFullPage,
         ]
       : bucket === "doing"
         ? [
@@ -97,7 +99,7 @@ export function MobileTaskCard({
               primary: true,
             },
             { label: "问总指挥", run: () => onTalk(t) },
-            { label: "打开完整页", run: () => onOpen(t) },
+            openFullPage,
           ]
         : bucket === "verify"
           ? [
@@ -107,7 +109,7 @@ export function MobileTaskCard({
                   onComposeTask(t, "这件交上来了，验收一下：做到什么样算过、证据够不够？"),
                 primary: true,
               },
-              { label: "打开完整页", run: () => onOpen(t) },
+              openFullPage,
             ]
           : bucket === "blocked"
             ? [
@@ -116,7 +118,7 @@ export function MobileTaskCard({
                   run: () => onComposeTask(t, "这件卡住了、等前面的事，现在卡在哪、要等谁、谁来解？"),
                   primary: true,
                 },
-                { label: "打开完整页", run: () => onOpen(t) },
+                openFullPage,
               ]
             : bucket === "waiting"
             ? [
@@ -125,9 +127,9 @@ export function MobileTaskCard({
                   run: () => onComposeTask(t, "把这件派出去做，派给谁、什么时候交？"),
                   primary: true,
                 },
-                { label: "打开完整页", run: () => onOpen(t) },
+                openFullPage,
               ]
-            : [{ label: "打开完整页", run: () => onOpen(t) }];
+            : [openFullPage];
   return (
     <article className="task-card compact-task-row">
       <button
@@ -250,7 +252,7 @@ export function MobileTaskCard({
                 key={a.label}
                 type="button"
                 aria-label={`${a.label}：${plainTaskTitle(t)}`}
-                onClick={() => {setOpen(false); a.run();}}
+                onClick={() => { if (!a.preserveSubpage) setOpen(false); a.run(); }}
                 className={`compact-action ${
                   a.primary
                     ? "bg-[var(--accent)] text-[var(--on-accent)]"

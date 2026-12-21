@@ -1,6 +1,7 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 import { assignCnNames, type Bot, type BotPref, buildBots, DEFAULT_PREFS, EMPTY_BOT_PREF, fallbackCnName, listTimeLabel, modelText, parseTime, type Prefs, type PrefsCtx, type RoomRef, ROUTE_OWNER_STATE_KEY, ROUTE_VIEW_STATE_KEY, routeViewKey, singleRoomRef, type View } from "./index";
 import { api, useEffect, useMemo, useMutation, useQuery, useRef, useState } from "./externals";
+import { requestTaskReturn } from "./route-history.mjs";
 
 // App 本体第 2 段（原 11496–11844 行）：hook 顺序与原 App 一致，入参 s 为前面各段的产出袋。
 export function useAppSection2(__bag: any) {
@@ -134,6 +135,7 @@ const resendMessage = useMutation({
     return out;
   }, [bots]);
 
+  const taskReturnPending = useRef(false);
   const openBot = (name: string) => {
     openView({ kind: "bot", name });
   };
@@ -206,6 +208,13 @@ const resendMessage = useMutation({
     __bag.setKindFilter("");
     __bag.setMobileOpen(true);
   };
+  const returnFromTask = () => requestTaskReturn({
+    routeStack: __bag.routeStackRef.current,
+    currentRouteId: __bag.routeIdRef.current,
+    routeViews: __bag.routeViewsRef.current,
+    pending: taskReturnPending,
+    openView,
+  });
   useEffect(() => {
     const stateObject = (state: unknown): Record<string, unknown> =>
       state && typeof state === "object" ? state as Record<string, unknown> : {};
@@ -221,6 +230,7 @@ const resendMessage = useMutation({
       window.history.replaceState({ ...current, [ROUTE_OWNER_STATE_KEY]: __bag.routeOwner, [ROUTE_VIEW_STATE_KEY]: 0 }, "");
     }
     const onPop = (event: PopStateEvent) => {
+      taskReturnPending.current = false;
       const state = stateObject(event.state);
       if (state[ROUTE_OWNER_STATE_KEY] !== __bag.routeOwner || typeof state[ROUTE_VIEW_STATE_KEY] !== "number") return;
       if (state.consoleDetail !== undefined && document.querySelectorAll("[data-home-subpage]").length === 0) {
@@ -357,5 +367,5 @@ const resendMessage = useMutation({
   // 守卫到期自动再派，横条重试钮可立即手动派（绕守卫）。
   const autoRefreshMutate = __bag.autoRefresh.mutate;
   const pullPhase = __bag.pull.phase;
-  return { resendMessage, resendingId, editMode, setEditMode, prefs, setPrefs, prefsLoaded, setPrefsLoaded, saveState, setSaveState, confirmReset, setConfirmReset, prefsQ, savePrefs, saveTimer, updatePrefs, botPref, setBotPref, noteOf, consoleTitle, snap, source, botNow, allBots, bots, activityBots, chief, cnNames, displayName, prefsCtx, sameModel, openBot, openView, openChiefInbox, refreshNow, openRoom, openSingle, openProfileByName, openProfile, heartbeatMs, heartbeatAge, fresh, sessionsMs, sessionsAge, dataMs, dataAge, dataStale, runningBots, formalSeats, runningXiaodi, peopleLabel, realtimeMeta, staleBots, stoppedBots, autoRefreshMutate, pullPhase };
+  return { resendMessage, resendingId, editMode, setEditMode, prefs, setPrefs, prefsLoaded, setPrefsLoaded, saveState, setSaveState, confirmReset, setConfirmReset, prefsQ, savePrefs, saveTimer, updatePrefs, botPref, setBotPref, noteOf, consoleTitle, snap, source, botNow, allBots, bots, activityBots, chief, cnNames, displayName, prefsCtx, sameModel, openBot, openView, returnFromTask, openChiefInbox, refreshNow, openRoom, openSingle, openProfileByName, openProfile, heartbeatMs, heartbeatAge, fresh, sessionsMs, sessionsAge, dataMs, dataAge, dataStale, runningBots, formalSeats, runningXiaodi, peopleLabel, realtimeMeta, staleBots, stoppedBots, autoRefreshMutate, pullPhase };
 }
