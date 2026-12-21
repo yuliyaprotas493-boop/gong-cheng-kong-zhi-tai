@@ -35,7 +35,7 @@ test("计数与筛选共用同一批可见会话类型，其他筛选口径不�
   assert.match(component, /pending: countPendingVisibleRows\(/)
   assert.match(component, /customRooms\.map\(/)
   assert.match(component, /\.\.\.clusters\.map\(/)
-  assert.match(component, /\.filter\(\(x\) => workFilter === "all" \|\| \(workFilter === "running" \? x\.running : x\.pending\)\)/)
+  assert.match(component, /\.filter\(\(x\) => matchesWorkFilter\(workFilter, x\)\)/)
   assert.doesNotMatch(component, /pending: rooms\.filter\(\(r\) => r\.unreplied > 0\)\.length/)
   assert.match(component, /all: clusters\.length \+ customRooms\.length \+ \(chief \? 1 : 0\)/)
   assert.match(component, /running: clusters\.filter\(\(c\) => c\.bots\.some\(\(b\) => b\.running\)\)\.length \+ \(chief\?\.running \? 1 : 0\)/)

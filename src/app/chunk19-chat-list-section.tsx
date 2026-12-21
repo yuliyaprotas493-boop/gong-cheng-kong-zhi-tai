@@ -3,6 +3,7 @@
 import { Avatar, type Bot, cleanRecordText, clusterGroups, clusterRoomRef, FIELDS, fnLabel, groupPreview, GroupRow, Icon, ICON, listTimeLabel, memberInput, newRoomMsgId, parseTime, type RoomListItem, type RoomMemberInput, type RoomRef, singleRoomRef, usePrefsCtx } from "./index";
 import { api, createPortal, returnFocusFromCollapse, returnFocusIfInside, useEffect, useMemo, useMutation, useQueryClient, useRef, useState, type WorkFilter, WorkTabs } from "./externals";
 import { countPendingVisibleRows } from "./chat-list-pending-count.mjs";
+import { matchesWorkFilter } from "./work-filter.mjs";
 
 export function ChatListSection({
   bots,
@@ -44,14 +45,26 @@ export function ChatListSection({
   const clusters = useMemo(() => clusterGroups(bots, fnOrder), [bots, fnOrder]);
   const roomById = new Map(rooms.map((r) => [r.id, r]));
   const customRooms = rooms.filter((r) => r.kind === "custom");
+  const matchesBotFilter = (b: Bot) => matchesWorkFilter(workFilter, {
+    running: b.running,
+    pending: (b.name === chief?.name ? chiefUnreplied : roomById.get(`single:${b.name}`)?.unreplied ?? 0) > 0,
+  });
+  const matchesClusterFilter = (c: (typeof clusters)[number]) => {
+    const room = roomById.get(`cluster:${c.fn}`);
+    return matchesWorkFilter(workFilter, { running: c.bots.some((b) => b.running), pending: (room?.unreplied ?? 0) > 0 });
+  };
+  const matchesCustomRoomFilter = (r: RoomListItem) => matchesWorkFilter(workFilter, {
+    running: r.members.some((m) => bots.some((b) => b.name === m.key && b.running)),
+    pending: r.unreplied > 0,
+  });
   const q = query.trim().toLowerCase();
   const found = q
     ? bots.filter((b) =>
-        `${displayName(b.name)} ${b.fn} ${roomById.get(`single:${b.name}`)?.lastText ?? ""}`.toLowerCase().includes(q),
+        `${displayName(b.name)} ${b.fn} ${roomById.get(`single:${b.name}`)?.lastText ?? ""}`.toLowerCase().includes(q) && matchesBotFilter(b),
       )
     : [];
-  const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q)) : [];
-  const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q)) : [];
+  const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q) && matchesClusterFilter(c)) : [];
+  const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q) && matchesCustomRoomFilter(r)) : [];
   useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();closeCreating();}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
   const pickerMatch = (b: Bot) => `${displayName(b.name)} ${fnLabel(b.fn)}`.toLowerCase().includes(pickerQuery.trim().toLowerCase());
   const createGroup = useMutation({
@@ -237,7 +250,7 @@ export function ChatListSection({
         </div>
       ) : (
         <div className="wx-conversation-list">
-          {chief && (workFilter === "all" || (workFilter === "running" ? chief.running : chiefUnreplied > 0)) && (
+          {chief && matchesWorkFilter(workFilter, { running: chief.running, pending: chiefUnreplied > 0 }) && (
             <button
               type="button"
               aria-label={`跟${displayName(chief.name)}聊天`}
@@ -329,7 +342,7 @@ export function ChatListSection({
             }),
           ]
             .sort((a, b) => b.at - a.at)
-            .filter((x) => workFilter === "all" || (workFilter === "running" ? x.running : x.pending))
+            .filter((x) => matchesWorkFilter(workFilter, x))
             .map((x) => x.node)}
         </div>
       )}
