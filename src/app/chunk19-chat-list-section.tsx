@@ -65,7 +65,48 @@ export function ChatListSection({
     : [];
   const foundClusters = q ? clusters.filter(c => `${fnLabel(c.fn)}群 ${c.bots.map(b=>displayName(b.name)).join(" ")} ${roomById.get(`cluster:${c.fn}`)?.lastText ?? ""}`.toLowerCase().includes(q) && matchesClusterFilter(c)) : [];
   const foundRooms = q ? customRooms.filter(r => `${r.title} ${r.lastText ?? ""} ${r.members.map(m=>displayName(m.key)).join(" ")}`.toLowerCase().includes(q) && matchesCustomRoomFilter(r)) : [];
-  useEffect(()=>{if(!creating)return;const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();closeCreating();}};document.addEventListener("keydown",key);return()=>document.removeEventListener("keydown",key);},[creating]);
+  // 聚焦弹窗容器而非搜索框，避免手机端打开时意外弹出软键盘；Tab 保持在弹窗内。
+  useEffect(() => {
+    if (!creating) return;
+    const focusFrame = requestAnimationFrame(() => {
+      pickerRef.current?.focus({ preventScroll: true });
+    });
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeCreating();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const picker = pickerRef.current;
+      if (!picker) return;
+      const focusable = [...picker.querySelectorAll<HTMLElement>(
+        'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+      )].filter((el) => {
+        if (el.closest('[hidden],[inert],[aria-hidden="true"]') || el.getClientRects().length === 0) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden";
+      });
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!first || !last) {
+        e.preventDefault();
+        picker.focus({ preventScroll: true });
+      } else if (e.shiftKey && (active === first || active === picker || !picker.contains(active))) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!e.shiftKey && (active === last || active === picker || !picker.contains(active))) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", key);
+    };
+  }, [creating]);
   const pickerMatch = (b: Bot) => `${displayName(b.name)} ${fnLabel(b.fn)}`.toLowerCase().includes(pickerQuery.trim().toLowerCase());
   const createGroup = useMutation({
     mutationFn: (args: { title: string; members: RoomMemberInput[] }) =>
@@ -180,7 +221,7 @@ export function ChatListSection({
           className="min-h-[52px] w-full bg-[var(--surface)] px-5 py-2 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]" />
       )}
       {creating && createPortal(
-        <div ref={pickerRef} className="wx5-picker-overlay" role="dialog" aria-modal="true" aria-label="选择联系人">
+        <div ref={pickerRef} className="wx5-picker-overlay" role="dialog" aria-modal="true" aria-label="选择联系人" tabIndex={-1}>
         <div className="wx-picker wx5-picker-page space-y-3 bg-[var(--surface)] p-3">
           <div className="wx5-picker-head"><button type="button" disabled={createGroup.isPending} onClick={closeCreating}>取消</button><b>选择联系人</b><button type="button" disabled={createGroup.isPending || !picked.size} onClick={submitCreate}>{createGroup.isPending?"建群中…":`确定 (${picked.size})`}</button></div>
           <input type="search" aria-label="搜索待选成员" placeholder="搜索成员" value={pickerQuery} onChange={e=>setPickerQuery(e.target.value)} className="wx5-picker-search" />
