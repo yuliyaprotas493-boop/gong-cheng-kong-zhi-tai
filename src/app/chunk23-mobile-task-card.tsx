@@ -40,6 +40,12 @@ export function MobileTaskCard({
   const [choiceError, setChoiceError] = useState("");
   const [assignOpen, setAssignOpen] = useState(false);
   const [pendingAssignee, setPendingAssignee] = useState("");
+  const [assigneeQuery, setAssigneeQuery] = useState("");
+  const assigneeSearch = assigneeQuery.trim().toLocaleLowerCase();
+  const assigneeCandidates = bots.filter((b) =>
+    b.name !== t.owner &&
+    (!assigneeSearch || [displayName(b.name), b.name, b.fn].some((value) => value.toLocaleLowerCase().includes(assigneeSearch)))
+  );
   const stages: { id: TaskBucket; label: string }[] = [
     { id: "gate", label: "待我定" },
     { id: "waiting", label: "还没开始" },
@@ -173,19 +179,23 @@ export function MobileTaskCard({
               <span className="text-[var(--dim)]">负责</span>
               <b className="text-[var(--text)]">{t.owner ? displayName(t.owner) : "还没派人"}</b>
               {t.reviewer && <><span aria-hidden="true" className="text-[var(--faint)]">→</span><span className="text-[var(--dim)]">验收</span><b className="text-[var(--text)]">{displayName(t.reviewer)}</b></>}
-              <button type="button" aria-expanded={assignOpen} aria-label={`${t.owner ? "换人派" : "派给谁"}：${plainTaskTitle(t)}`} onClick={(e) => { if (assignOpen) returnFocusFromCollapse(e.currentTarget); setAssignOpen((v) => !v); setPendingAssignee(""); }} className="ml-auto flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[14px] font-medium text-[var(--text)]">
+              <button type="button" aria-expanded={assignOpen} aria-label={`${t.owner ? "换人派" : "派给谁"}：${plainTaskTitle(t)}`} onClick={(e) => { if (assignOpen) returnFocusFromCollapse(e.currentTarget); setAssignOpen((v) => !v); setPendingAssignee(""); setAssigneeQuery(""); }} className="ml-auto flex min-h-[48px] items-center rounded-full bg-[var(--surface)] px-4 py-2 text-[14px] font-medium text-[var(--text)]">
                 {assignOpen ? "收起" : t.owner ? "换人派" : "派给谁"}
               </button>
             </div>
             {assignOpen && (
               <div data-collapse-panel className="mt-1">
-                <div className="flex flex-wrap gap-2" role="group" aria-label="选派给谁">
-                  {bots.filter((b) => b.name !== t.owner).slice(0, 12).map((b) => (
-                    <button key={b.name} type="button" aria-pressed={pendingAssignee === b.name} aria-label={`拟派给${displayName(b.name)}${b.fn ? `，${b.fn}` : ""}${b.running ? "，正在干" : b.stale ? "，可能卡住" : ""}`} onClick={() => setPendingAssignee(b.name)} className={`flex min-h-[48px] items-center gap-1.5 rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === b.name ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>
-                      <span aria-hidden="true" style={{ color: b.running ? "var(--green, #2e9e5b)" : b.stale ? "var(--amber, #c98a1b)" : "var(--faint)" }}>●</span>
-                      {displayName(b.name)}{b.fn ? <span className="text-[12px] opacity-70">{b.fn}</span> : null}
-                    </button>
-                  ))}
+                <div role="group" aria-label="选派给谁">
+                  <input type="search" autoComplete="off" aria-label="搜索负责人" placeholder="按姓名或岗位搜索" value={assigneeQuery} onChange={(e) => setAssigneeQuery(e.target.value)} className="min-h-[48px] w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 text-[14px] text-[var(--text)]" />
+                  <div role="group" aria-label="匹配的负责人" className="mt-2 flex max-h-56 flex-wrap content-start gap-2 overflow-y-auto overscroll-contain pr-1">
+                    {assigneeCandidates.map((b) => (
+                      <button key={b.name} type="button" aria-pressed={pendingAssignee === b.name} aria-label={`拟派给${displayName(b.name)}${b.fn ? `，${b.fn}` : ""}${b.running ? "，正在干" : b.stale ? "，可能卡住" : ""}`} onClick={() => setPendingAssignee(b.name)} className={`flex min-h-[48px] items-center gap-1.5 rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === b.name ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>
+                        <span aria-hidden="true" style={{ color: b.running ? "var(--green, #2e9e5b)" : b.stale ? "var(--amber, #c98a1b)" : "var(--faint)" }}>●</span>
+                        {displayName(b.name)}{b.fn ? <span className="text-[12px] opacity-70">{b.fn}</span> : null}
+                      </button>
+                    ))}
+                    {assigneeCandidates.length === 0 && <p role="status" className="py-3 text-[14px] text-[var(--dim)]">没有匹配的负责人</p>}
+                  </div>
                   <button type="button" aria-pressed={pendingAssignee === "__chief__"} aria-label="交给负责人定派给谁" onClick={() => setPendingAssignee("__chief__")} className={`flex min-h-[48px] items-center rounded-full px-4 py-2 text-[14px] font-medium ${pendingAssignee === "__chief__" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface)] text-[var(--text)]"}`}>交给负责人定</button>
                 </div>
                 {pendingAssignee && (
