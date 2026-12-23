@@ -36,7 +36,13 @@ def exercise(browser, width, height):
     base = f"http://127.0.0.1:{server.server_port}/"
     page.set_default_timeout(10000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.on("dialog", lambda dialog: dialog.accept())
+    confirmations = []
+    def handle_dialog(dialog):
+        if dialog.type == "confirm" and dialog.message.startswith("原文意图不明。"):
+            confirmations.append(dialog.message)
+            return dialog.accept() if len(confirmations)==2 else dialog.dismiss()
+        dialog.accept()
+    page.on("dialog", handle_dialog)
     def inspect(route):
         request = route.request
         if not request.url.startswith(base):
@@ -44,6 +50,8 @@ def exercise(browser, width, height):
             return route.abort()
         if request.method == "POST":
             calls.append(request.post_data_json["action"])
+            if width == 390 and calls[-1] == "proposals" and calls.count("proposals") == 1:
+                return route.fulfill(status=503, json={"error":"unavailable"})
         return route.continue_()
     page.route("**/*", inspect)
     def click(name):
@@ -69,6 +77,10 @@ def exercise(browser, width, height):
         assert stats["js"] and not any(name.startswith("app-") for name,_ in stats["js"])
         print(width, "draft-ready", stats["ms"], "ms", sum(size for _,size in stats["js"]), "JS bytes", flush=True)
         capture(page, "start")
+        draft.fill("给我两个方案，周末前完成，预算50元，优先手机，不要发布")
+        for label in ("建议请求","时间","成本","优先顺序","禁止"):
+            expect(page.get_by_label("目标理解预览").get_by_text(label,exact=True)).to_be_visible()
+        capture(page,"intent")
         draft.fill("请先讨论排班，不要发布")
         click("记录当前版本")
         draft.fill("请先讨论排班，不要发布，优先周末")
@@ -94,9 +106,17 @@ def exercise(browser, width, height):
         if width != 390:
             click("新目标")
         original = page.get_by_label("目标原文", exact=True)
+        if width == 390:
+            page.locator(".gc-banner[role=alert]").wait_for()
+            expect(original).to_have_value(sample, timeout=1500)
+            expect(page.locator(".gc-banner[role=alert]")).to_contain_text("提案列表读取失败")
+            click("重试")
+            page.get_by_text("当前没有待启用提案。").wait_for()
+            expect(page.locator(".gc-banner[role=alert]")).to_have_count(0)
+            assert calls.count("proposals")==2
         expect(original).to_have_value(sample if width==390 else "")
         generate = page.get_by_role("button",name="生成计划提案")
-        for text in (sample, "请勿执行", "不要发布"):
+        for text in (sample, "请勿执行", "不要发布", "修改首页，未经确认不要真的执行", "修复登录页，先只做分析"):
             original.fill(text)
             expect(generate).to_be_disabled()
         for text in ("给我做一个产品推荐系统", "请帮我开发一个建议反馈页面", "修复登录页，如果预算不够先停下"):
@@ -113,8 +133,12 @@ def exercise(browser, width, height):
         assert not c.prompts()
         capture(page, "proposal")
         click("确认委托并开始规划")
+        assert len(confirmations)==1 and "activate" not in calls and not c.prompts()
+        expect(original).to_have_value(c.envelope["originalInput"])
+        expect(start).to_be_enabled()
+        click("确认委托并开始规划")
         page.get_by_label("我的方案").wait_for()
-        assert len(c.prompts())==1
+        assert len(confirmations)==2 and len(c.prompts())==1
         nav = page.get_by_role("navigation", name="主导航")
         labels = ["总览","沟通","任务","动态","更多"]
         assert nav.get_by_role("button").all_text_contents()==labels

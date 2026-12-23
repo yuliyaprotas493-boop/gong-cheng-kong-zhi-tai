@@ -1,5 +1,5 @@
 import {ConnectHost,DeskPanels} from "./ui/DeskPanels"
-import {blocksMandate} from "./intentDraft"
+import {analyzeIntent,blocksMandate} from "./intentDraft"
 import {IntentPreview} from "./ui/IntentPreview"
 import {Proposal} from "./ui/GoalProposal"
 import {useState,useEffect,useRef} from "react"
@@ -11,8 +11,7 @@ import {GoalBrief,GoalInbox,useGoalRefresh,usePending,type Brain,type GoalFocus}
 import {evidenceReady, GoalEvidence} from "./ui/GoalEvidence"
 import "./goalControls.css"
 import {GoalWorkspace,initialView,viewTitle,briefFocus,type View} from "./ui/GoalWorkspace"
-// 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
-// 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
+// 本机控制服务写操作超时(刑部审开箱条件4): 15 秒未回应只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
 function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
 
@@ -170,7 +169,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
       }
-      throw Error(response.status===409?"未确认，请刷新重试。":"未连接。")
+      throw Error(response.status===409?"未确认，请刷新重试。":action==="proposals"?"提案列表读取失败，请重试。":"未连接。")
     }
     const data=await response.json();if(action==="list"&&data.ownerSession)session.current=data.ownerSession;return data
   }
@@ -189,7 +188,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   async function refresh(tab=view,goal=id,inspect?:(d:Detail)=>void){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
     if(tab==="新目标"){
-      setProposalSource(undefined)
+      setProposalSource(undefined);setExisting(undefined);setDismissed(undefined)
       const proposals=await api("proposals")
       setExisting(proposals.items);setDismissed(proposals.dismissed||[])
       return
@@ -403,7 +402,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     const a=left||{},b=right||{}
     return Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([seat,scope])=>b[seat]===scope)
   }
-  async function load(tab=view){
+  async function load(tab=view,draft=""){
     const list:Index=await api("list")
     const goal=list.goals.find(g=>!g.disabled&&(id?g.id===id:!index))
     const sameMemoryScope=sameScope(index?.intake?.memoryScopes,list.intake?.memoryScopes)
@@ -422,7 +421,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
     if((goal?.id||"")!==id){clearGoalDrafts();clear()}
     if(id&&!goal)say("原目标已不可用，请重新选择。")
-    setIndex(list);select(goal?.id||"")
+    setIndex(list);select(goal?.id||"");if(draft){setView("新目标");setOriginal(draft)}
     await refresh(tab,goal?.id||"")
   }
   useEffect(()=>{
@@ -635,7 +634,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     {error&&<p role="alert" className="gc-banner"><span>{error}</span><button type="button" aria-label="关闭错误提示" onClick={()=>fail("")}>关闭</button></p>}
     {notice&&<p role="status" className="gc-banner"><span>{notice}</span><button type="button" aria-label="关闭提示" onClick={()=>say("")}>关闭</button></p>}
     {busy&&<p role="status" className="gc-busy">正在处理…</p>}
-    {!index?<ConnectHost local={localHost} busy={busy} primary={primary} connect={(value,draft)=>{key.current=value;run(async()=>{await load(draft?"新目标":view);if(draft){setView("新目标");setOriginal(draft)}})}}/>:<fieldset disabled={busy}>
+    {!index?<ConnectHost local={localHost} busy={busy} primary={primary} connect={(value,draft)=>{key.current=value;run(()=>load(draft?"新目标":view,draft))}}/>:<fieldset disabled={busy}>
       <GoalWorkspace primary={primary} index={index} id={id} view={view} pending={active.size} change={change}
         refresh={()=>run(()=>load())} disconnect={()=>disconnect()}/>
       {(((brief||view==="待办"||view==="成果")&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
@@ -813,7 +812,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
       {view==="新目标"&&<>
         <section className="cd-intake">
         <h3>交给 Muse 规划</h3>
-        {!intake?<p>未设置新目标入口。</p>:<>
+        {!intake?<><p>未设置新目标入口。</p>{original&&<label>带入的本地草稿，请在离开前复制保存<textarea readOnly value={original}/></label>}</>:<>
           <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
           <details><summary>席位记忆与 SOUL.md · MEMORY 已选 {Object.keys(memorySelection).length}，SOUL 已选 {Object.keys(soulSelection).length}</summary>
             <p>选中后用于本次目标。</p>
@@ -895,6 +894,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
           })}}>{intake.adviceOnly?"仅查看建议":"生成计划提案"}</button>
           {plan&&<Proposal plan={plan} apply={()=>{
             if(intake.adviceOnly||blocksMandate(original))return
+            if(plan.state==="mandate_ready"&&analyzeIntent(original).mode==="unknown"&&!window.confirm("原文意图不明。确认委托执行并允许规划后按上述授权自动推进吗？仅讨论或获取建议请取消。"))return
             if(imageIds.current.length&&!window.confirm("确认并启用？"))return
             run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clearGoalDrafts();clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);const tab=plan.state==="mandate_ready"?"总览":"进度";setView(tab);await refresh(tab,r.goalId)})}}/>}
         </>}</section>

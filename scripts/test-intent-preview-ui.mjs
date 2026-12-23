@@ -109,3 +109,17 @@ test("禁止操作、产品名称和有条件暂停分别处理",()=>{
     assert.equal(blocksMandate(text),true,text)
   }
 })
+
+test("时间、成本、优先顺序、建议和禁止按原文展示，撤回项不算现行要求",()=>{
+  const draft=analyzeIntent("给我两个方案，周末前完成，预算50元，优先手机，不要发布")
+  assert.deepEqual(draft.suggestions,["给我两个方案"])
+  assert.deepEqual(draft.timing,["周末前完成"])
+  assert.deepEqual(draft.cost,["预算50元"])
+  assert.deepEqual(draft.priority,["优先手机"])
+  assert.deepEqual(draft.prohibitions,["不要发布"])
+  assert.deepEqual(analyzeIntent("明天修改首页，算了，先聊聊").timing,[])
+  for(const text of ["修改首页，未经确认不要真的执行","修复登录页，先只做分析","请仅进行分析"]) {
+    assert.equal(blocksMandate(text),true,text)
+  }
+  assert.match(renderToStaticMarkup(createElement(IntentPreview,{text:"这个嘛"})),/待澄清/)
+})

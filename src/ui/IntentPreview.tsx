@@ -20,6 +20,7 @@ function DraftHistory({text}:{text:string}) {
   const [selected,select] = useState(0)
   const base = versions.find(v=>v.id===selected)
   const draft = useMemo(()=>analyzeIntent(text,base?.text),[text,base])
+  const prohibited = new Set(draft.prohibitions)
   function record() {
     const id = (versions[0]?.id ?? 0)+1
     setVersions([{id,text},...versions.slice(0,4)])
@@ -29,10 +30,16 @@ function DraftHistory({text}:{text:string}) {
     <strong>本地预览 · {modes[draft.mode]}</strong>
     <p>仅供核对。记录草稿不会执行任务或更改现有授权。</p>
     {draft.mandateBlocked && <p>当前原文包含讨论、建议或停止要求，不能直接登记执行。</p>}
+    {draft.mode==="unknown" && <p>待澄清，请明确要讨论、获取建议还是委托执行。</p>}
     <dl>
       <dt>目标</dt><dd>{draft.goal || "待明确"}</dd>
       <Row label="硬要求" items={draft.requirements}/>
-      <Row label="边界" items={draft.boundaries}/>
+      <Row label="建议请求" items={draft.suggestions}/>
+      <Row label="禁止" items={draft.prohibitions}/>
+      <Row label="时间" items={draft.timing}/>
+      <Row label="成本" items={draft.cost}/>
+      <Row label="优先顺序" items={draft.priority}/>
+      <Row label="边界" items={draft.boundaries.filter(item=>!prohibited.has(item))}/>
       <Row label="已撤回" items={draft.retracted}/>
       <Row label="涉及范围" items={draft.impact}/>
     </dl>
