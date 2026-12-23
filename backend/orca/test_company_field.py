@@ -32,6 +32,8 @@ class Field(unittest.TestCase):
         fixture.OwnerEvidence.begin(self)
         self.file = self.root / "cohort.json"
         args = ("freeze", self.path, self.file, "--minimum-answers", "20")
+        self.cli(*args, "--a", fails=True)
+        self.assertFalse(self.file.exists())
         info = self.cli(*args)
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         self.pin = ("--manifest", info["manifest"])

@@ -174,7 +174,7 @@ def _score(rows, issues, unit, cutoff, end, rollback):
     manifest = _hash([unit, cutoff, end, issues, [asdict(r) for r in rows]])
     selected = _BASE if rollback and errors is not None else _NEXT if gate["admit"] else None
     observed = None
-    if holdout and "missing-or-repeated-group" not in issues:
+    if holdout and not issues:
         observed = {k: sum(row.values[i] for row in holdout) for i, k in enumerate(_METRICS)}
     selected_error = errors[selected] if selected else None
     return dict(status="observation_only", active=False, selected=selected, versions=versions,

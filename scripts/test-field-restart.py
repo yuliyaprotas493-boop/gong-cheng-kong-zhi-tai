@@ -41,10 +41,17 @@ def host(folder, port=0):
 
 def check(browser, folder, width):
     page = browser.new_page(viewport={"width": width, "height": 844 if width == 390 else 900})
-    errors, responses = [], []
+    errors, tokens = [], []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.on("response", lambda response: responses.append(response.status)
-            if response.request.method == "POST" else None)
+    def listing(response):
+        return (response.url == url + "/api/goal-control" and response.request.method == "POST"
+                and response.request.post_data_json.get("action") == "list")
+
+    def private():
+        state = json.dumps([page.context.storage_state(indexed_db=True),
+                            page.evaluate("() => Object.entries(sessionStorage)")], ensure_ascii=False)
+        if any(value in state for value in [key.read_text(), draft, *tokens]):
+            raise AssertionError("unexpected persistent session data")
     page.set_default_timeout(10000)
     key = folder/".goal-web-key"
     secret = page.get_by_label("主机控制密钥")
@@ -52,9 +59,17 @@ def check(browser, folder, width):
     draft = "周末排班，只讨论，不执行"
     def connect():
         secret.fill(key.read_text())
-        page.get_by_role("button", name="连接主机").click()
+        with page.expect_response(listing) as reply:
+            page.get_by_role("button", name="连接主机").click()
+        assert reply.value.status == 200
+        token = reply.value.json()["ownerSession"]
+        if not token or token in tokens:
+            raise AssertionError("missing or reused owner session")
+        tokens.append(token)
         expect(nav).to_be_visible()
     with host(folder) as url:
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url+"/")
+                   else route.abort())
         page.goto(url)
         expect(page.get_by_label("本地草稿")).to_be_visible()
         assert key.stat().st_mode & 0o777 == 0o600
@@ -62,20 +77,22 @@ def check(browser, folder, width):
         page.get_by_label("带入新目标", exact=False).check()
         connect()
         expect(page.get_by_role("textbox").first).to_have_value(draft)
-        assert 200 in responses
+        private()
     with host(folder, urlsplit(url).port) as restarted:
         assert restarted == url
-        page.get_by_role("button", name="刷新", exact=True).click()
+        with page.expect_response(listing) as reply:
+            page.get_by_role("button", name="刷新", exact=True).click()
+        assert reply.value.status == 412
+        if reply.value.request.headers.get("x-owner-session") != tokens[0]:
+            raise AssertionError("refresh did not use the previous session")
         expect(secret).to_be_visible()
         expect(secret).to_have_value("")
         expect(page.get_by_label("本地草稿")).to_have_value("")
         expect(nav).to_have_count(0)
-        assert responses[-1] == 412
+        private()
         connect()
-        assert responses[-1] == 200
+        private()
         assert not errors
-        state = json.dumps(page.context.storage_state(), ensure_ascii=False)
-        assert key.read_text() not in state and draft not in state
         page.close()
     print(width, "restart 412, cleared, reconnected", flush=True)
 

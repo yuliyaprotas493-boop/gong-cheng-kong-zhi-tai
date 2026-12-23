@@ -55,7 +55,9 @@ class Scoring(unittest.TestCase):
 
     def test_incomplete_metering_hides_partial_rates_in_reasons(self):
         rows = tuple(replace(row, values=self.rows[2].values) if row.at >= 4 else row for row in self.rows)
-        gate = self.score(rows, issues=("incomplete-metering",))["gate"]
+        report = self.score(rows, issues=("incomplete-metering",))
+        self.assertIsNone(report["verifiedHoldoutTotals"])
+        gate = report["gate"]
         self.assertIn("holdout-regression", gate["reasons"])
         self.assertIsNone(gate["old_rate"])
         self.assertIsNone(gate["new_rate"])

@@ -38,6 +38,9 @@ def load(path):
 
 
 class PrivateParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message):
         self.exit(2, "参数无效，请用 --help 查看本机核验命令。\n")
 
