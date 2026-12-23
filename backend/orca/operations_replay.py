@@ -113,12 +113,20 @@ def _snapshot(db, scope, unit, cutoff, end):
     return tuple(observations), tuple(sorted(reasons))
 
 
+def _latest(metric_history: tuple[int, ...]) -> int:
+    return metric_history[-1]
+
+
+def _median(metric_history: tuple[int, ...]) -> int:
+    return median_low(metric_history)
+
+
+_ESTIMATORS = {_BASE: _latest, _NEXT: _median}
+
+
 def _forecast(policy, history):
-    if policy == _BASE:
-        return history[-1].values
-    if policy == _NEXT:
-        return tuple(median_low(values) for values in zip(*(r.values for r in history)))
-    raise ValueError("unsupported estimator")
+    estimate = _ESTIMATORS[policy]
+    return tuple(estimate(column) for column in zip(*(row.values for row in history)))
 
 
 def _score(rows, issues, unit, cutoff, end, rollback):
@@ -142,8 +150,10 @@ def _score(rows, issues, unit, cutoff, end, rollback):
                 errors[key][label] += abs(estimate - actual)
         if row.critical and _forecast(_NEXT, history) != row.values:
             reasons.append("critical-forecast-error")
+    # Budget the actual per-metric rule, not the public identifier.
+    rules = {k: inspect.getsource(fn) for k, fn in _ESTIMATORS.items()}
     def score(key):
-        return dict(text=key, holdout_pass=hits[key], holdout_total=n)
+        return dict(text=rules[key], holdout_pass=hits[key], holdout_total=n)
     gate = learning.subtraction_gate.judge(score(_BASE), score(_NEXT))
     if errors[_BASE] == errors[_NEXT]:
         reasons.append("no-improvement")
@@ -154,7 +164,8 @@ def _score(rows, issues, unit, cutoff, end, rollback):
     if issues or n != len(holdout) or not n:
         gate.update(old_rate=None, new_rate=None)
         errors = None
-    version = _hash([_METRICS, inspect.getsource(_forecast), inspect.getsource(_score),
+    version = _hash([_METRICS, rules, learning.subtraction_gate.MAX_GROWTH,
+                     learning.subtraction_gate.MIN_GAIN, inspect.getsource(_forecast), inspect.getsource(_score),
                      inspect.getsource(_snapshot), inspect.getsource(_measures),
                      inspect.getsource(learning.subtraction_gate.judge)])
     versions = {k: _hash([version, k]) for k in (_BASE, _NEXT)}

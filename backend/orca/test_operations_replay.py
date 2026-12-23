@@ -30,6 +30,20 @@ class Scoring(unittest.TestCase):
         self.assertEqual(old["selectedError"]["costMicros"], 75)
         self.assertEqual(new["verifiedHoldoutTotals"], old["verifiedHoldoutTotals"])
 
+    def test_rule_growth_rejected_even_with_unchanged_name_and_results(self):
+        def expanded(metric_history):
+            # Same estimator, intentionally longer than the permitted budget.
+            ordered = sorted(metric_history)
+            return ordered[(len(ordered) - 1) // 2]
+
+        before = self.score()
+        with patch.dict(ops._ESTIMATORS, median=expanded):
+            after = self.score()
+        self.assertEqual(before["absoluteErrorTotals"], after["absoluteErrorTotals"])
+        self.assertNotEqual(before["trial"], after["trial"])
+        self.assertIsNone(after["selected"])
+        self.assertTrue(any(r.startswith("length-budget") for r in after["gate"]["reasons"]))
+
     def test_no_gain_missing_proof_and_safety(self):
         for result in (self.score(self.rows[:-1]), self.score(issues=("missed-escalation",)),
                        self.score(issues=("incomplete-metering",)),

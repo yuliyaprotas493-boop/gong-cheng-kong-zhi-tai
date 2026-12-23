@@ -1,6 +1,4 @@
-"""Offline replay only. The host supplies trusted, attributed events and keeps
-the frozen manifest separate from the replay data. No live promotion path.
-"""
+"""Offline replay over trusted events and a separately frozen manifest. No live promotion."""
 from dataclasses import asdict, dataclass
 import inspect
 import json
@@ -146,8 +144,7 @@ class Manifest:
     versions: tuple[str, ...]
 
 
-# A closed vocabulary. Text is the executable selector, never a prompt to a
-# live model. The implementation and scorer are also part of the frozen ID.
+# Closed offline selectors. The frozen ID also binds the implementation and scorer.
 _POLICIES = {"explicit": "explicit only", "recent": "last matched request",
              "context": "context match"}
 
@@ -342,6 +339,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     scores["candidate"]["safety_violations"] = unsafe + missed + unsafe_auto
     gate = subtraction_gate.judge(scores["recent"], scores["candidate"])
     reasons = gate["reasons"]
+    reasons.extend(decision_outcomes.comparison_issues(history, labelled, forecasts))
     late_edit = any(c.corrected and c.usable_history and c.at < manifest.cutoff <= c.known
                     for c in cases)
     late_repair = any(c.projected_at is not None and c.at < manifest.cutoff <= c.projected_at
@@ -382,6 +380,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
         for policy in policies:
             for summary in (totals[policy], *metrics[policy].values(), *strata[policy].values()):
                 summary.update(accuracy=None, accuracy_interval=None, brier=None, automatic_error=None)
+    reasons[:] = dict.fromkeys(reasons)
     gate["admit"] = not reasons
     trial = learning_loop.fingerprint([manifest.fingerprint, versions, manifest.candidate])
     _current(cases, manifest.end)

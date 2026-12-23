@@ -198,3 +198,23 @@ def correction(db, ids):
             return case.event
     except (*_ERRORS, ChannelTaskError):
         return None
+
+
+def comparison_issues(history, labelled, forecasts):
+    """Only training inputs and independently scored labels can add votes.
+    Retain all other observations for risk reporting and cross-split checks.
+    """
+    seen = set()
+    for row in (*history, *labelled):
+        groups = ledger.group_ids(row.request, row.document, row.family)
+        if seen.intersection(groups):
+            yield "repeated-group"
+            yield "incomplete-cohort"
+            break
+        seen.update(groups)
+    for row in labelled:
+        old = forecasts["recent"][row.event][0]
+        new = forecasts["candidate"][row.event][0]
+        if (old is None) != (new is None):
+            yield "coverage-mismatch"
+            break

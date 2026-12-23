@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from decision_learning import Case, corrections, freeze, operational, replay, simulate
 from decision_record import feedback, seal
@@ -30,6 +31,40 @@ class Learning(TestCase):
         previous = simulate(self.rows, self.manifest, **self.texts, authorized=True, rollback=True)
         self.assertNotEqual(trial, previous)
         self.assertEqual(previous, result["forecasts"]["recent"])
+
+    def test_repeated_scored_group_rejects_without_erasing_history(self):
+        for field in ("request", "document", "family"):
+            for start, stop in ((0, 3), (3, 9)):
+                with self.subTest(field=field, start=start):
+                    rows = self.rows[:]
+                    rows[start:stop] = [replace(row, **{field: "same"}) for row in rows[start:stop]]
+                    frozen = freeze(rows, **self.params)
+                    report = replay(rows, frozen)
+                    self.assertFalse(report["gate"]["admit"])
+                    self.assertIn("repeated-group", report["gate"]["reasons"])
+                    self.assertIsNone(report["totals"]["candidate"]["accuracy"])
+                    self.assertEqual(report["totals"]["candidate"]["attributed"], 6)
+                    with self.assertRaisesRegex(ValueError, "trial rejected"):
+                        simulate(rows, frozen, authorized=True)
+                    self.assertEqual(simulate(rows, frozen, authorized=True, rollback=True),
+                                     report["forecasts"]["recent"])
+
+    def test_equal_coverage_on_different_cases_cannot_pass(self):
+        from decision_learning import _forecast
+        def mismatched(policy, history, query):
+            if (policy, query.event) in (("recent", "4"), ("context", "9")):
+                return None, None
+            return _forecast(policy, history, query)
+
+        with patch("decision_learning._forecast", mismatched):
+            frozen = freeze(self.rows, **self.params)
+            result = replay(self.rows, frozen)
+            self.assertEqual(result["totals"]["recent"]["covered"], 5)
+            self.assertEqual(result["totals"]["candidate"]["covered"], 5)
+            self.assertIn("coverage-mismatch", result["gate"]["reasons"])
+            self.assertFalse(result["gate"]["admit"])
+            with self.assertRaisesRegex(ValueError, "trial rejected"):
+                simulate(self.rows, frozen, authorized=True)
 
     def test_tamper_and_future_rejected(self):
         for change in (dict(project="other"), dict(known=201), dict(known=20),

@@ -56,12 +56,6 @@ def evaluate(path, goal, cutoff, end, *, rollback=False):
     batch = decision_samples.cases(db, scope, end - 1)
     frozen = decision_learning.freeze(batch, project=scope.project, cutoff=cutoff, end=end)
     report = decision_learning.replay(batch, frozen)
-    review = _retrospective(batch, report, cutoff, None)
-    abstentions = review["abstentions"]
-    if abstentions and (abstentions["baselineOnly"] or abstentions["candidateOnly"]):
-        report["gate"]["admit"] = False
-        if "coverage-mismatch" not in report["gate"]["reasons"]:
-            report["gate"]["reasons"].append("coverage-mismatch")
     selected = None
     if rollback or report["gate"]["admit"]:
         predictions = decision_learning.simulate(batch, frozen, authorized=True, rollback=rollback)
