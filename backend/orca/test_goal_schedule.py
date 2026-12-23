@@ -30,8 +30,7 @@ class ScheduleTests(unittest.TestCase):
                       authorization=authorization)
         policy_path = self.root / "schedule-policy.json"
         policy_path.write_text(json.dumps(policy))
-        if private:
-            policy_path.chmod(0o600)
+        policy_path.chmod(0o600 if private else 0o644)
         return config, policy_path, policy
 
     def create(self, path, policy, *, now=None, start=None, interval=60, count=2, prompt="Review the weekly report"):

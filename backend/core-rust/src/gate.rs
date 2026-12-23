@@ -10,7 +10,7 @@
 //      backend/hud/quota.json、backend/orca/quota.json、
 //      backend/hud/messages.jsonl、backend/platform-points/points-live.json、
 //      *-live.json (2026-12-19 稳定收口条件1; 样例 -live.example.json 除外)、
-//      *.db/*.db-wal/*.db-shm/*.sqlite/*.sqlite3、.env/.env.*
+//      *.db/*.sqlite/*.sqlite3、附属日志与隔离副本、.env/.env.*
 //      (.env.example 除外)。只认清单路径, 行内提及不拦
 //      (scan::is_live_snapshot_path 行内规则不变)。
 //   6. 密钥形状: 复用 scan::scan_line 的密钥类, 只报类别行号不回显原文。
@@ -747,45 +747,8 @@ fn is_backup_path(rel: &str) -> bool {
     low.ends_with(".bak") || low.ends_with(".orig") || low.ends_with('~') || low.ends_with(".swp")
 }
 
-/// 运行态路径硬规则 (刑部条件2): 命中返回规则说明。只看路径不看
-/// 内容——已跟踪/进上传集的运行态文件哪怕内容干净也一律拦截,
-/// .gitignore 排除对已跟踪/API 上传不生效, 必须靠本规则兜底。
-/// 与 scripts/gate-push-scan.py runtime_path_rule 同表同口径,
-/// 改一处必须同步另一处 (selftest 双路探针守)。
-pub fn runtime_path_rule(rel: &str) -> Option<&'static str> {
-    let norm = rel.replace('\\', "/");
-    let norm = norm.strip_prefix("./").unwrap_or(&norm);
-    if norm.starts_with("backend/data/") && norm != "backend/data/.gitkeep" {
-        return Some("backend/data/* 运行态数据目录");
-    }
-    if norm.starts_with("public/") && norm != "public/.gitkeep" {
-        return Some("public/* 同源发布位运行态拷贝");
-    }
-    match norm {
-        "backend/hud/quota.json" | "backend/orca/quota.json"
-        | "backend/hud/messages.jsonl"
-        | "backend/platform-points/points-live.json" => {
-            return Some("运行态快照文件（.gitignore 明列）");
-        }
-        _ => {}
-    }
-    let base = norm.rsplit('/').next().unwrap_or(norm);
-    if base.ends_with("-live.json") {
-        // 2026-12-19 稳定收口条件1: *-live.json 一律运行态快照
-        // (acp-live.json 曾靠内容扫描才拦); 样例口径
-        // <名>-live.example.json 不命中, live.json/live-*.js 不命中。
-        return Some("*-live.json 运行态快照（样例用 -live.example.json）");
-    }
-    if base == ".env" || (base.starts_with(".env.") && base != ".env.example") {
-        return Some(".env 凭据文件");
-    }
-    let low = base.to_ascii_lowercase();
-    if [".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3"]
-        .iter().any(|s| low.ends_with(s)) {
-        return Some("本机数据库文件");
-    }
-    None
-}
+mod runtime_path;
+pub use runtime_path::runtime_path_rule;
 
 /// 扫单文件内容 (四类 + 密钥形状), 返回 (errors, warnings)。
 pub fn scan_file_content(rel: &str, text: &str, conf: &Conf) -> (Vec<GateHit>, Vec<GateHit>) {

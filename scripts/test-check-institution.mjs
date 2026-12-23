@@ -16,8 +16,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(new URL("./check-institution.mjs", import.meta.url));
-const STUB_PYTHON = `#!/usr/bin/env node
-const fs = require("node:fs");
+const STUB_PYTHON = `const fs = require("node:fs");
 const path = require("node:path");
 const [target, ...args] = process.argv.slice(2);
 const scenarioPath = path.join(path.dirname(process.argv[1]), "scenario.json");
@@ -70,7 +69,12 @@ function fixture() {
   writeFileSync(join(dispatchDir, "member_health.py"), "# fixture\n");
   writeFileSync(join(reviewDir, "review_gate.py"), "# fixture\n");
   writeFileSync(join(reviewDir, "rules_registry.json"), JSON.stringify({ rules: [{ id: "fixture" }] }));
-  writeFileSync(join(bin, "python3"), STUB_PYTHON);
+  // The runner deliberately clears PATH. Use this test process's installed
+  // Node, including in an isolated toolchain or a path containing spaces.
+  const stub = join(bin, "fixture.cjs");
+  const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
+  writeFileSync(stub, STUB_PYTHON);
+  writeFileSync(join(bin, "python3"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(stub)} "$@"\n`);
   chmodSync(join(bin, "python3"), 0o755);
   const ledger = join(dispatchDir, "ledger.jsonl");
   const ledgerContent = "private-ledger-fixture-must-remain-untouched\n";

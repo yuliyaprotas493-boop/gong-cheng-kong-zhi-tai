@@ -1,0 +1,146 @@
+import {useEffect, useRef, useState} from "react"
+import {onSseStatus, sseAutoRefreshEnabled, onGoalInvalidation} from "../sse"
+import {formatMicros, GoalCosts, type GoalSpend} from "./GoalProgress"
+import {DecisionRooms, type Rooms} from "./DecisionRooms"
+import {seatName} from "./GoalRuntimePanel"
+
+export type GoalFocus = "总览" | "沟通" | "任务" | "动态" | "更多"
+type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]}
+export type Brain = {
+  original?:string
+  decisions?:string[]
+  waiting?:string
+  activity?:{seats:string[];workers:number;released:number;remoteStopped:boolean}
+  memories?:Memory[]
+  rooms?:Rooms
+  spend?:{unit:"CNY"|"USD"|"CREDIT";capMicros:number|string|null;actualMicros:number|string|null}
+}
+
+function amount(value:string|number|null, unit:NonNullable<Brain["spend"]>["unit"]){
+  if(typeof value==="number" && !Number.isSafeInteger(value))return "待核对"
+  return formatMicros(String(value),unit)??"待核对"
+}
+
+export function GoalBrief({focus,brain,title,budget,save}:{
+  focus:GoalFocus;brain?:Brain;title:string;budget?:GoalSpend
+  save:(action:string,args:Record<string,unknown>)=>void
+}){
+  const {activity,memories,spend}=brain??{}
+  if(focus==="动态")return <section><h3>当前执行情况</h3>
+    {activity?<><p>{activity.seats.length?"活动席位 · "+activity.seats.map(seatName).join("、"):"当前无活动席位"}</p>
+      <p>临时执行者 {activity.workers} 人 · 已释放 {activity.released} 人</p></>:<p>暂时无法核对活动席位和临时执行者。</p>}
+    <p>{activity?.remoteStopped===true?"已核实外部停止。":"外部是否停止尚未核实。"}</p>
+  </section>
+  if(focus==="更多")return <>
+    <section><h3>目标额度与支出</h3>
+      {spend?<p>上限 {amount(spend.capMicros,spend.unit)} · 实际支出 {amount(spend.actualMicros,spend.unit)}</p>
+        :budget?<GoalCosts budget={budget}/>:<p>额度和实际支出待核对。</p>}
+    </section>
+    <section><h3>本项目的个人记忆</h3>
+      {!memories?<p>尚未连接个人记忆。</p>:!memories.length?<p>暂无可用记忆。</p>:memories.map(m=>
+        <article key={JSON.stringify([m.id,m.version])}>
+          <strong>{m.source}</strong><p>适用范围 · {m.scope}</p>
+          <form onSubmit={e=>{
+            e.preventDefault()
+            const value=String(new FormData(e.currentTarget).get("text")??"")
+            const text=m.options?value:value.trim()
+            if(text&&text!==m.text&&confirm("确认更正此条记忆？"))save("memory-correct",{ref:m.id,version:m.version,text})
+          }}>
+            {m.options?<label>已记住的选择<select required name="text" defaultValue={m.text}>
+              {m.options.map(option=><option key={option}>{option}</option>)}
+            </select></label>:<label>记忆内容<textarea required name="text" maxLength={1024} defaultValue={m.text}/></label>}
+            <button type="submit">保存更正</button>
+            <button type="button" onClick={()=>{
+              if(confirm("停止使用此条记忆？"))save("memory-withdraw",{ref:m.id,version:m.version})
+            }}>撤回记忆</button>
+          </form>
+        </article>)}
+    </section>
+  </>
+  if(focus==="总览")return <><section><h3>{title}</h3>
+    <p>{brain?.waiting||"暂无已核实的等待原因。"}</p>
+    <strong>已决定事项</strong>
+    {brain?.decisions?.length?brain.decisions.map((text,i)=><p key={i}>{text}</p>):<p>暂无可显示的决定。</p>}
+  </section>
+    {brain?.rooms&&<DecisionRooms key={brain.rooms.version} rooms={brain.rooms} save={save}/>}
+  </>
+  return brain?.original?<details><summary>原始要求</summary><pre>{brain.original}</pre></details>:null
+}
+
+export type Inbox={token:string;items:{
+  id:string;type:string;title:string;body:string;items:string[]
+  recommendation?:string;reason?:string;consequence?:string;expiresAt?:number
+}[]}
+
+function Pending({item,token,act,say}:{
+  item:Inbox["items"][number];token:string;act:(command:string,question:string)=>void;say:(message:string)=>void
+}){
+  const expires=item.expiresAt
+  const expired=()=>expires!=null&&(!Number.isFinite(expires)||Date.now()>=expires*1000)
+  const [closed,setClosed]=useState(expired)
+  useEffect(()=>{
+    if(expires==null)return
+    let timer:ReturnType<typeof setTimeout>
+    function check(){
+      if(expired()){setClosed(true);return}
+      timer=setTimeout(check,Math.min(2147483647,expires!*1000-Date.now()))
+    }
+    check()
+    return ()=>clearTimeout(timer)
+  },[expires])
+  function submit(action:string,question:string,answer=""){
+    if(expired()){setClosed(true);return}
+    act(action+" "+token+" "+item.id+answer,question)
+  }
+  return <article><strong>{item.title}</strong><p>{item.body}</p>
+    {item.items.map((part,i)=><p key={i}>• {part}</p>)}
+    {item.recommendation&&<p>建议 · {item.recommendation}</p>}
+    {item.reason&&<p>依据 · {item.reason}</p>}
+    {item.consequence&&<p>影响 · {item.consequence}</p>}
+    {closed?<p role="status">已过期，请刷新核对。</p>:item.type==="approval"?<>
+      <button type="button" className="primary" onClick={()=>submit("approve","同意「"+item.title+"」列出的全部事项？")}>全部同意</button>
+      <button type="button" onClick={()=>submit("reject","拒绝本次申请的全部事项？")}>拒绝</button>
+      <button type="button" onClick={()=>say("已保留待办。")}>暂缓决定</button>
+    </>:<form onSubmit={e=>{
+      e.preventDefault()
+      const answer=String(new FormData(e.currentTarget).get("answer")).trim()
+      if(answer)submit("answer","提交这条回复？"," "+answer)
+    }}><textarea name="answer" required maxLength={2048} placeholder="填写回复"/>
+      <button type="submit" className="primary">提交回复</button></form>}
+  </article>
+}
+
+export function GoalInbox({inbox,act,say}:{inbox:Inbox;act:(command:string,question:string)=>void;say:(message:string)=>void}){
+  const items=inbox.items
+  return <section><h3>需要你处理 · {items.length}</h3>
+    {!items.length&&<p>当前目标没有待审批或待回复的事项。</p>}
+    {items.map(item=><Pending key={JSON.stringify([item.id,item.expiresAt])} item={item} token={inbox.token} act={act} say={say}/>)}
+  </section>
+}
+
+// No private data travels via SSE. Coalesce invalidations while a command
+// is pending and resume reads only when this authenticated view is visible.
+export function useGoalRefresh(id:string,busy:boolean,read:()=>void){
+  const latest=useRef({busy,read})
+  latest.current={busy,read}
+  useEffect(()=>{
+    if(!id)return
+    let timer:ReturnType<typeof setTimeout>|undefined
+    function refresh(){
+      if(timer||document.hidden||!sseAutoRefreshEnabled())return
+      timer=setTimeout(()=>{
+        timer=undefined
+        if(document.hidden||!sseAutoRefreshEnabled())return
+        if(latest.current.busy)refresh()
+        else latest.current.read()
+      },400)
+    }
+    const stop=onGoalInvalidation(refresh)
+    const status=onSseStatus(s=>{if(s==="live")refresh()})
+    document.addEventListener("visibilitychange",refresh)
+    return ()=>{
+      stop();status();clearTimeout(timer)
+      document.removeEventListener("visibilitychange",refresh)
+    }
+  },[id])
+}

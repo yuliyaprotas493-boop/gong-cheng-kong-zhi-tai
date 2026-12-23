@@ -22,7 +22,13 @@ test("GitHub 与 Linear 工单按需展开本机回执时间线",()=>{
   assert.match(ui,/\["linear_issue","linear_issue_update","linear_issue_status","linear_issue_comment"\]/)
   assert.match(ui,/history\?"收起记录":"查看记录"/)
   assert.match(ui,/aria-expanded=\{Boolean\(history\)\}/)
-  assert.match(ui,/disabled=\{ticketHistoryLoading\[item\.id\]\}/)
+  // 展开和重试在请求中都保留键盘焦点，点击必须在发请求前被拦下。
+  const actions = ui.split("\n").filter(line => line.includes("void loadTicketHistory(item)"))
+  assert.equal(actions.length, 2)
+  for (const action of actions) {
+    assert.match(action,/aria-busy=\{ticketHistoryLoading\[item\.id\]\|\|undefined\}/)
+    assert.match(action,/onClick=\{\(e\)=>\{if\(ticketHistoryLoading\[item\.id\]\)return;.*void loadTicketHistory\(item\)/)
+  }
   assert.match(ui,/aria-label="工单记录"/)
   assert.match(ui,/history\.events\.map\(/)
   assert.match(ui,/const eventProposalRequest=event\.proposalRequest\|\|event\.relatedProposalRequest/)

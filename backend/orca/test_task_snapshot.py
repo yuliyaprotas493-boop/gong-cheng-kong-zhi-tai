@@ -1,3 +1,4 @@
+import hashlib
 import json
 import multiprocessing
 import tempfile
@@ -73,6 +74,35 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(SnapshotConflict):
             self.store.commit(rev, {"state": "done"})
         self.assertFalse(self.path.exists())
+
+    def test_utf8_character_spans_digest_blocks(self):
+        value = "x"*131070 + "🚀"
+        revision = self.store.commit(None, value)
+        self.assertEqual(self.store.read(), (value, revision))
+        self.path.write_bytes(self.path.read_bytes()[:-4])
+        with self.assertRaises(SnapshotCorrupt):
+            self.store.read()
+
+    def test_streamed_snapshot_is_byte_identical(self):
+        data = [{"message": "消息🚀" * 300, "row": i, "nested": [None, False, 1.25]} for i in range(150)]
+        expected = (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode()
+        rev = self.store.commit(None, data)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual(rev, hashlib.sha256(expected).hexdigest())
+        self.assertEqual(JsonSnapshot(self.path).read(), (data, rev))
+
+    def test_failed_stream_preserves_previous_state(self):
+        rev = self.store.commit(None, ["original"])
+        with self.assertRaises(TypeError):
+            self.store.commit(rev, ["x"*100000, object()])
+        self.assertEqual(self.store.read(), (["original"], rev))
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_new_instance_rejects_corrupt_data_even_with_matching_digest(self):
+        self.path.write_bytes(b"bad")
+        with self.assertRaises(SnapshotCorrupt):
+            self.store.commit(hashlib.sha256(b"bad").hexdigest(), [])
+        self.assertEqual(self.path.read_bytes(), b"bad")
 
     def test_private_atomic_snapshot(self):
         rev = self.store.commit(None, {"title": "原始任务"})

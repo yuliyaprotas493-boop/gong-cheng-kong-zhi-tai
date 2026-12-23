@@ -1,7 +1,8 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 import { type DecisionEntry, type InboxData, prefersReducedMotion, PULL_DISPATCH_TIMEOUT_MS, PULL_IDLE, type PullState, type RealtimeData, type RoomRef, routeViewKey, type SanshengData, useMdUp, useNow, type View, withPullTimeout } from "./index";
 import { api, type DashboardData, returnFocusIfInside, useEffect, useId, useMutation, useQuery, useQueryClient, useRef, useState } from "./externals";
-import { setSseAutoRefresh } from "../sse";
+import { onSseStatus, setSseAutoRefresh, sseStatus } from "../sse";
+import { useSyncExternalStore } from "react";
 
 // App 本体第 1 段（原 11148–11495 行）：hook 顺序与原 App 一致，入参 s 为前面各段的产出袋。
 export function useAppSection1(__bag: any) {
@@ -113,39 +114,9 @@ const mdUp = useMdUp();
   }, [viewKey]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // 实时态：SSE 推送为主（服务端 waitLiveEvents 持宿主 sse_server.py
-  // 的 EventSource，sessions/quota/health/context 一变就推，页面收到
-  // 立即刷 live/队列）；SSE 没接上时明标 fallback、20 秒轮询兜底，
-  // 巡检（watchdog sse 线）负责拉起。切后台暂停，回前台立即刷。
-  const [pushMode, setPushMode] = useState<"live" | "fallback" | "off">("fallback");
-  useEffect(() => {
-    if (!auto) { setPushMode("off"); return; }
-    let cancelled = false;
-    let seq = 0;
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    void (async () => {
-      while (!cancelled) {
-        if (typeof document !== "undefined" && document.hidden) { await sleep(2000); continue; }
-        try {
-          const r = await api.waitLiveEvents({ sinceSeq: seq, waitMs: seq === 0 ? 0 : 20000 });
-          if (cancelled) return;
-          if (!r.ok) { setPushMode("fallback"); await sleep(5000); continue; }
-          setPushMode("live");
-          seq = Math.max(seq, r.latestSeq);
-          if (r.resync || r.events.length > 0) {
-            queryClient.invalidateQueries({ queryKey: ["live"] });
-            queryClient.invalidateQueries({ queryKey: ["queue"] });
-            queryClient.invalidateQueries({ queryKey: ["queue-board"] });
-          }
-        } catch {
-          if (cancelled) return;
-          setPushMode("fallback");
-          await sleep(5000);
-        }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [auto, queryClient]);
+  // 只订阅 main.tsx 已建立的连接。waitLiveEvents 是未接入占位接口。
+  const streamStatus = useSyncExternalStore(onSseStatus, sseStatus, sseStatus);
+  const pushMode = !auto ? "off" : streamStatus === "live" ? "live" : "fallback";
   const [pull, setPull] = useState<PullState>(PULL_IDLE);
   const dataMsRef = useRef<number | null>(null);
   const live = useQuery({
@@ -159,8 +130,8 @@ const mdUp = useMdUp();
         "读取超时：15 秒还没回来，可能是网络慢或服务忙。",
       ),
     retry: false,
-    // 推送通时只留 60 秒安全网；没通才 20 秒轮询兜底。
-    refetchInterval: auto ? (pushMode === "live" ? 60000 : 20000) : false,
+    // 默认 SSE 只监听部分数据，任务终态仍需原有的 20 秒轮询兜底。
+    refetchInterval: auto ? 20000 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
@@ -407,5 +378,5 @@ const mdUp = useMdUp();
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["inbox"] }),
   });
-  return { mdUp, routeOwner, queryClient, auto, setAuto, notice, setNotice, view, setView, viewRef, routeIdRef, nextRouteIdRef, routeViewsRef, routeStackRef, pendingRouteRef, profileOrigin, roomOrigins, detailOrigins, mobileOpen, setMobileOpen, menuOpen, setMenuOpen, settingsQuery, setSettingsQuery, sitesQuery, setSitesQuery, sitesTab, setSitesTab, sitesOpen, setSitesOpen, sideSearch, setSideSearch, onlyRunning, setOnlyRunning, sideOpen, setSideOpen, composerDrafts, setComposerForKey, templateRoom, setTemplateRoom, pendingDraft, setPendingDraft, highlight, setHighlight, searchText, setSearchText, kindFilter, setKindFilter, groupMeta, setGroupMeta, now, searchRef, scrollRef, awayFromBottom, setAwayFromBottom, newBelow, setNewBelow, latestSeenRef, scrollPosRef, touchRef, onMainScroll, scrollToBottom, sideScrollRef, viewKey, viewKeyRef, composerRef, pushMode, setPushMode, pull, setPull, dataMsRef, live, routesQ, realtimeQ, realtime, sanshengQ, sansheng, dashboardQ, dashboard, pullOnMutate, pullOnSuccess, pullOnError, refresh, autoRefresh, lastAutoRefreshRef, composerMode, setComposerMode, quickOpen, setQuickOpen, quickBtnRef, quickPanelRef, menuBtnRef, menuRef, closeMenu, composerError, setComposerError, noticeAction, setNoticeAction, botTabRequest, setBotTabRequest, inboxQ, unreplied, roomsQ, justDecided, setJustDecided, localDecided, setLocalDecided, justDecidedTimers, sendMessage };
+  return { mdUp, routeOwner, queryClient, auto, setAuto, notice, setNotice, view, setView, viewRef, routeIdRef, nextRouteIdRef, routeViewsRef, routeStackRef, pendingRouteRef, profileOrigin, roomOrigins, detailOrigins, mobileOpen, setMobileOpen, menuOpen, setMenuOpen, settingsQuery, setSettingsQuery, sitesQuery, setSitesQuery, sitesTab, setSitesTab, sitesOpen, setSitesOpen, sideSearch, setSideSearch, onlyRunning, setOnlyRunning, sideOpen, setSideOpen, composerDrafts, setComposerForKey, templateRoom, setTemplateRoom, pendingDraft, setPendingDraft, highlight, setHighlight, searchText, setSearchText, kindFilter, setKindFilter, groupMeta, setGroupMeta, now, searchRef, scrollRef, awayFromBottom, setAwayFromBottom, newBelow, setNewBelow, latestSeenRef, scrollPosRef, touchRef, onMainScroll, scrollToBottom, sideScrollRef, viewKey, viewKeyRef, composerRef, pushMode, pull, setPull, dataMsRef, live, routesQ, realtimeQ, realtime, sanshengQ, sansheng, dashboardQ, dashboard, pullOnMutate, pullOnSuccess, pullOnError, refresh, autoRefresh, lastAutoRefreshRef, composerMode, setComposerMode, quickOpen, setQuickOpen, quickBtnRef, quickPanelRef, menuBtnRef, menuRef, closeMenu, composerError, setComposerError, noticeAction, setNoticeAction, botTabRequest, setBotTabRequest, inboxQ, unreplied, roomsQ, justDecided, setJustDecided, localDecided, setLocalDecided, justDecidedTimers, sendMessage };
 }

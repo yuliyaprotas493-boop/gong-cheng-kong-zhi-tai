@@ -1,24 +1,18 @@
+import {Proposal} from "./ui/GoalProposal"
 import {useState,useEffect,useRef,type KeyboardEvent} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
 import {returnFocusFromCollapse} from "./focusCollapse"
+import {GoalBrief,GoalInbox,useGoalRefresh,type Inbox,type Brain,type GoalFocus} from "./ui/GoalBrief"
 import "./goalControls.css"
 // 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
 // 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
 function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
 
-type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
-type Attachment={name:string;sha256:string;step:string}
-type Result={step:string;output:string;sha256:string}
-type Delivery={step:string;taskId:string;deliveryId:string|null;state:"delivery_recorded"|"pending"|"awaiting_review"|"requires_recheck";patchSha256:string|null;baseCommit:string}
-type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
-type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
-type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
-type CheckRunQueueStatus=IssueQueueStatus
-type ReviewQueueStatus=IssueQueueStatus
-type LinearIssueQueueStatus=IssueQueueStatus
+import type { Plan, Attachment, Result, Delivery, ArtifactPreview, MemoryChoice, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
+import {GoalProgress, type GoalSpend} from "./ui/GoalProgress"
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type IntakeFilter="all"|"github"|"linear"|"other"
@@ -40,9 +34,9 @@ type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;imagesEnabled?:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
-type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
+type Detail={delegated?:boolean;repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number;budget?:GoalSpend};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
-  inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
+  brain?:Brain;inbox:Inbox;handoffSnapshot:string}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
 type Resources={supervisor?:{state:string;checkedAt?:number;done:number;total:number;missing:string[]}|null;duties?:{seat:string;configured:boolean;duties:{action:string;state:string;platform?:string;model?:string}[]}[];revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
   coverage:{department:string;configured:string[];recent:string[]}[]
@@ -56,14 +50,8 @@ const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待确认",unchecked:"待确认",quota_low:"额度偏低",read_failed:"读取失败"}
-function Proposal({plan,apply}:{plan:Plan;apply:()=>void}){
-  if(plan.state!=="proposal_ready")return <p role="status">{plan.state==="no_revision_proposal"?"当前没有待确认的修订。":plan.state==="resource_waiting"?"规划资源暂不可用。":"提案不可用，请核对授权与版本。"}</p>
-  return <section><h3>{plan.title}</h3>{plan.source&&<p>{plan.source}</p>}{plan.steps.map((s,i)=><p key={i}>{i+1}. {s.label} · {s.dependencies} 项依赖<br/>{s.text}</p>)}
-    <button type="button" className="primary" onClick={apply}>确认并启用此计划</button></section>
-}
-
-export default function GoalControls({resources=false}:{resources?:boolean}){
-  const [view,setView]=useState<View>(resources?"资源":"进度")
+export default function GoalControls({resources=false,focus="任务"}:{resources?:boolean;focus?:GoalFocus}){
+  const [view,setView]=useState<View>(resources?"资源":focus==="沟通"?"待办":"进度")
   const [index,setIndex]=useState<Index>()
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
@@ -78,7 +66,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   const [acceptanceEvidence,setAcceptanceEvidence]=useState("")
   const [plan,setPlan]=useState<Plan>()
   const [files,setFiles]=useState<Attachment[]>([])
-  const [result,setResult]=useState<{results:Result[];token:string;deliveryId?:string;deliveries?:Delivery[]}>()
+  const [result,setResult]=useState<{results:Result[];token:string;verified?:boolean;checks?:{line:number;step:string;criterion:string;verified:boolean}[];deliveryId?:string;deliveries?:Delivery[]}>()
   const [existing,setExisting]=useState<ReviewableProposal[]>()
   const [dismissed,setDismissed]=useState<ReviewableProposal[]>()
   const [proposalSource,setProposalSource]=useState<ProposalSource>()
@@ -164,13 +152,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
   // 输入框/文本域/下拉/可编辑区与输入法组字时豁免：那里的 Esc 是清输入/取消组字，只 stopPropagation
   // 挡住外层关页、不 preventDefault（默认清输入照常），不关预览、不抢焦点。
   useEffect(()=>{if(!preview)return;const onKey=(e:globalThis.KeyboardEvent)=>{if(e.key!=="Escape")return;if([...document.querySelectorAll('[aria-modal="true"]')].some(m=>!m.contains(rootRef.current)))return;const t=e.target as HTMLElement|null;if(e.isComposing||(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable))){e.stopPropagation();return}e.preventDefault();e.stopPropagation();closePreview()};document.addEventListener("keydown",onKey,true);return ()=>document.removeEventListener("keydown",onKey,true)},[preview])
+  function disconnect(){
+    clearGoalDrafts();clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""
+    setMemoryEditors({});setSoulEditors({});select("")
+  }
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
     let response:Response
     try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
     catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw e}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
-      if(response.status===403)throw Error("连接密钥不匹配，请重新连接。")
+      if(response.status===403||response.status===401){disconnect();throw Error("连接密钥不匹配，请重新连接。")}
       if(response.status===409&&action==="memory_save"){
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
@@ -199,10 +191,11 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       return
     }
     if(!goal)return
-    const d:Detail=await api("detail",{},goal)
-    show(d)
+    const d:Detail=await api("detail",{},goal).catch(e=>{show(undefined);throw e})
+    show({...d,inbox:{...d.inbox,items:[...new Map(d.inbox.items.map(item=>[item.id,item])).values()]}})
     setReviewArtifact(current=>current&&current.goalId===goal&&d.steps.some(step=>step.key===current.step&&step.reviewPending&&step.reviewRevision===current.revision&&step.reviewDigest===current.digest)?current:undefined)
     if(tab==="成果"){
+      setResult(undefined)
       const delivered=await command("results",goal)
       setResult(delivered)
       const rows:Delivery[]=Array.isArray(delivered.deliveries)?delivered.deliveries:delivered.deliveryId?[{step:delivered.results[0]?.step||"交付",taskId:"",deliveryId:delivered.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
@@ -412,7 +405,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     })
     setMemoryEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.memoryScopes?.[seat]===editor.scope)))
     setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
-    if((goal?.id||"")!==id)clearGoalDrafts()
+    if((goal?.id||"")!==id){clearGoalDrafts();show(undefined);setResult(undefined)}
     setIndex(list);select(goal?.id||"")
     await refresh(tab,goal?.id||"")
   }
@@ -612,7 +605,9 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
     const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:(current+(e.key==="ArrowRight"||e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length
     buttons[next]?.focus()
   }
+  useGoalRefresh(index&&["进度","待办"].includes(view)?id:"",busy,()=>run(()=>refresh()))
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
+  const proofMissing=result?.verified===false||Boolean(d?.delegated&&result?.verified!==true)
   const intake=index?.intake
   const visibleIntakeItems=filterIntakeItems(intakeInbox?.items||[],intakeFilter)
   return <div ref={rootRef} tabIndex={-1} className="goal-controls" aria-busy={busy}>
@@ -627,17 +622,17 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
       </form>:<p>未连接。</p>}
       
     </section>:<fieldset disabled={busy}>
-      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button type="button" onClick={()=>run(()=>load())}>刷新</button><button type="button" onClick={()=>{clearGoalDrafts();clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""}}>断开</button></div>
+      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button type="button" onClick={()=>run(()=>load())}>刷新</button><button type="button" onClick={disconnect}>断开</button></div>
       <nav aria-label="目标指挥台视图" onKeyDown={navKeys}>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} type="button" aria-current={view===t?"page":undefined} className={view===t?"primary":undefined} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
       {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
       {((["进度","待办","成果"].includes(view)&&id&&!d)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
         <p>{error?"这一页数据读取失败（不是没有数据），请重试。":busy?"正在读取…":"数据还没读到，请重试。"}</p>
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
       {view==="进度"&&d&&<>
+        <GoalBrief key={id} focus={focus} title={d.title} brain={d.brain} budget={d.status.budget}
+          save={(action,args)=>run(async()=>{await api(action,args);show(undefined);await refresh();say(action==="decision-reveal"?"已显示建议。":action==="decision-choice"?"已记录你的选择。":action==="decision-feedback"?"已记录你的反馈。":"个人记忆已更新。")})}/>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
-          <progress aria-label="已审步骤进度" aria-valuetext={`已审 ${accepted}/${d.steps.length} 步，${d.steps.length?Math.round(accepted/d.steps.length*100):0}%`} value={accepted} max={d.steps.length||1}/><p>已审 {accepted}/{d.steps.length} 步（{d.steps.length?Math.round(accepted/d.steps.length*100):0}%） · 派发 {d.status.dispatchCount}/{d.maxDispatches} 次</p>
-          <p>截止 {new Date(d.expiresAt*1000).toLocaleString("zh-CN",{hour12:false})} · 并发 {d.lanes}</p>
-          <details><summary>执行边界与验收要求</summary><p>{d.bounds}</p><p>{d.acceptance}</p><p>{d.autoReview?"自动独审":"人工独审"} · 最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription?"允许已授权订阅":"仅免费线路"}</p></details>
+          <GoalProgress detail={d} accepted={accepted}/>
           {["ready","waiting","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button type="button" className="primary" onClick={()=>{
             if(confirm("按当前授权推进一轮，包括就绪的派发、独审或交付。"+(d.subscription?"可能使用订阅额度。":"仅使用免费线路。")))run(async()=>{
               const r=await api("advance",{revision:d.status.revision,plan:d.planRevision})
@@ -702,24 +697,16 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
           <p></p>
           
         </details></section>
-        {!d.engineering&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={revisionReason} onChange={e=>setRevisionReason(e.target.value)}/>
+        {!d.delegated&&!d.engineering&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={revisionReason} onChange={e=>setRevisionReason(e.target.value)}/>
           <button type="button" onClick={()=>run(async()=>setPlan(await api("revision")))}>查看已有提案</button>
           <button type="button" disabled={!revisionReason.trim()} onClick={()=>run(async()=>setPlan(await api("revise",{reason:revisionReason})))}>请 Muse 重排</button>
           {plan&&<Proposal plan={plan} apply={()=>run(async()=>{await api("apply",{revision:plan.revision,digest:plan.digest});setPlan(undefined);await refresh()})}/>}</section>}
       </>}
-      {view==="待办"&&d&&<section><h3>需要你处理 · {d.inbox.items.length}</h3>
-        {!d.inbox.items.length&&<p>当前目标没有待审批或待回复的事项。</p>}
-        {d.inbox.items.map(item=><article key={item.id}><strong>{item.title}</strong><p>{item.body}</p>
-          {item.items.map(part=><p key={part}>• {part}</p>)}
-          {item.type==="approval"?<>
-            <button type="button" className="primary" onClick={()=>act("approve "+d.inbox.token+" "+item.id,"同意「"+item.title+"」列出的全部事项？")}>全部同意</button>
-            <button type="button" onClick={()=>act("reject "+d.inbox.token+" "+item.id,"拒绝本次申请的全部事项？")}>拒绝</button>
-            <button type="button" onClick={()=>say("已保留待办。")}>暂缓决定</button>
-          </>:<form onSubmit={e=>{e.preventDefault();const answer=String(new FormData(e.currentTarget).get("answer")).trim();if(answer)act("answer "+d.inbox.token+" "+item.id+" "+answer,"提交这条回复？")}}>
-            <textarea name="answer" required maxLength={2048} placeholder="填写回复"/><button type="submit" className="primary">提交回复</button></form>}
-        </article>)}</section>}
+      {view==="待办"&&d&&<GoalInbox inbox={d.inbox} act={act} say={say}/>}
       {view==="成果"&&d&&result&&<>
-        <section><h3>独审通过的成果 · {result.results.length}</h3>
+        <section><h3>{proofMissing?"待核实的成果":"独审通过的成果"} · {result.results.length}</h3>
+          {proofMissing&&<p role="alert">独审证据未通过核验，暂不能验收。请核对每项要求、产物与回执。</p>}
+          {result.checks?.map(check=><p key={check.line}>{check.verified?"已核实":"待核实"} · {check.criterion}（{d.steps.find(t=>t.key===check.step)?.label||"未匹配步骤"}）</p>)}
           {!result.results.length&&<p>还没有通过独审的步骤。</p>}
           {result.results.map((s,i)=><details key={s.step}><summary>{i+1}. {d.steps.find(t=>t.key===s.step)?.label||s.step} · 查看成果</summary>
             <pre>{s.output}</pre>
@@ -759,7 +746,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
                 })}
               </>}
               {!d.engineering&&result.deliveryId&&<p>旧版单交付 ID：<code>{result.deliveryId}</code></p>}
-              {d.status.phase==="waiting_user_acceptance"&&(!d.engineering||allRecorded)&&<>
+              {!proofMissing&&d.status.phase==="waiting_user_acceptance"&&(!d.engineering||allRecorded)&&<>
                 <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={acceptanceEvidence} onChange={e=>setAcceptanceEvidence(e.target.value)}/>
                 <button type="button" className="primary" disabled={!acceptanceEvidence.trim()||(d.engineering&&!allRecorded)} onClick={()=>act("accept "+result.token+" "+acceptanceEvidence.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
               </>}

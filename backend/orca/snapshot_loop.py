@@ -5,7 +5,9 @@
 只在手动跑 refresh.py 时重产, publish_web 也只在 refresh 收尾跑。没人手动刷,
 快照就停在旧时刻, 页面看到的「在干人数」随数据过期衰减归零。
 
-本循环每 interval 秒做一轮:
+本循环每 interval 秒做一轮。未变的技能、三省、仪表盘、实时搜查及
+advisory 副本可复用上次发布，仍逐轮复核内容、年龄和降级原因。
+内存受压时推迟可选 advisory 重产，心跳明标。
   0. context_guard.py --read-only   先刷 backend/data/context-live.json 真水位
      (2026-12-18 水位急修: 此前水位只靠手动 refresh, 快照每 30s 重产却
      一直打包旧水位; 只读模式不执行压缩处置, 处置仍归 refresh --once。
@@ -159,9 +161,10 @@
          / CONTEXT_GUARD_PY / SNAPSHOT_CONTEXT_REFRESH
          / TASKS_LIVE_PY / SNAPSHOT_TASKS_REFRESH
 """
-import argparse, fcntl, hashlib, json, os, signal, subprocess, sys, tempfile, time
+import argparse, fcntl, json, os, signal, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
+from snapshot_runtime import PublicationCache, defer_advisory, digest, expected_digest, run, watch_cycles
 
 # --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
 # 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
@@ -294,7 +297,7 @@ def atomic_write_json(path, doc):
 
 
 def sha256(p):
-    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    return digest(Path(p)).hex()
 
 
 def snapshot_generated_at(p):
@@ -344,27 +347,7 @@ def reasons_text(value):
     return str(value or "")[:200]
 
 
-_current = {"proc": None}
-def run(cmd, timeout, env=None):
-    t0 = time.time()
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env)
-        _current["proc"] = proc
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill(); out, err = proc.communicate()
-            return {"ok": False, "rc": None, "sec": round(time.time() - t0, 2),
-                    "err": f"超时 {timeout}s 已杀"}
-        return {"ok": proc.returncode == 0, "rc": proc.returncode,
-                "sec": round(time.time() - t0, 2),
-                "err": "" if proc.returncode == 0 else (err or out or "").strip()[-400:]}
-    except Exception as e:
-        return {"ok": False, "rc": None, "sec": round(time.time() - t0, 2), "err": str(e)[:400]}
-    finally:
-        _current["proc"] = None
-
+_publications = PublicationCache()
 
 
 SKILL_RESIDUAL_KEYS = ("legacy", "noncanonical", "homeResidual",
@@ -437,12 +420,7 @@ def publish_live_step(result, prefix, filename, schema, stale_sec,
         result[step_key] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
         result[err_key] = result[step_key]["err"]
     else:
-        cmd = [sys.executable, str(PUBLISH_WEB)]
-        for o in outs:
-            cmd += ["--out", str(o)]
-        cmd += ["--files", filename]
-        step = run(cmd, timeout=60,
-                   env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        step = _publications.publish(run, PUBLISH_WEB, DATA, outs, filename)
         result[step_key] = step
         if not step["ok"]:
             result[err_key] = (f"{prefix} 同源发布失败: "
@@ -457,7 +435,7 @@ def publish_live_step(result, prefix, filename, schema, stale_sec,
         try:
             gen = json.loads((o / filename).read_text(
                 encoding="utf-8")).get("generatedAt")
-            same = src.exists() and sha256(o / filename) == sha256(src)
+            same = digest(o / filename) == expected_digest(PUBLISH_WEB, src)
         except Exception as _degraded_exc:
             _degraded(f"snapshot_loop.cycle:{prefix}-outs", _degraded_exc)
         rows.append({"out": str(o), "generatedAt": gen,
@@ -632,12 +610,7 @@ def cycle(state):
         result["skillRegistryStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
         result["skillRegistryError"] = result["skillRegistryStep"]["err"]
     else:
-        sr_cmd = [sys.executable, str(PUBLISH_WEB)]
-        for o in sr_outs:
-            sr_cmd += ["--out", str(o)]
-        sr_cmd += ["--files", "skill-registry-live.json"]
-        sr_step = run(sr_cmd, timeout=60,
-                      env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        sr_step = _publications.publish(run, PUBLISH_WEB, DATA, sr_outs, "skill-registry-live.json")
         result["skillRegistryStep"] = sr_step
         if not sr_step["ok"]:
             result["skillRegistryError"] = ("skill-registry 同源发布失败: "
@@ -741,12 +714,7 @@ def cycle(state):
         result["sanshengStep"] = {"ok": False, "err": f"publish_web.py 不在: {PUBLISH_WEB}"}
         result["sanshengError"] = result["sanshengStep"]["err"]
     else:
-        ss_cmd = [sys.executable, str(PUBLISH_WEB)]
-        for o in ss_outs:
-            ss_cmd += ["--out", str(o)]
-        ss_cmd += ["--files", "sansheng-live.json"]
-        ss_step = run(ss_cmd, timeout=60,
-                      env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+        ss_step = _publications.publish(run, PUBLISH_WEB, DATA, ss_outs, "sansheng-live.json")
         result["sanshengStep"] = ss_step
         if not ss_step["ok"]:
             result["sanshengError"] = ("sansheng 同源发布失败: "
@@ -915,6 +883,9 @@ def cycle(state):
                 "ok": True, "skipped": True,
                 "err": f"节流: advisory 供给年龄 {adv_age0}s < "
                        f"{ADVISORY_MIN_INTERVAL_SEC}s, 本轮只双发不重产"}
+        elif ADVISORY_LIVE_PY.exists() and defer_advisory(ADVISORY_LIVE_PY):
+            adv_produce_err = "内存不足、受压或余量未知，本轮推迟 advisory 诊断"
+            result["advisoryProduceStep"] = {"ok": False, "skipped": True, "err": adv_produce_err}
         elif not ADVISORY_LIVE_PY.exists():
             result["advisoryProduceStep"] = {
                 "ok": False,
@@ -939,12 +910,7 @@ def cycle(state):
             result["advisoryError"] = ((adv_produce_err + "; ") if adv_produce_err else "") \
                 + result["advisoryStep"]["err"]
         else:
-            adv_cmd = [sys.executable, str(PUBLISH_WEB)]
-            for o in adv_outs:
-                adv_cmd += ["--out", str(o)]
-            adv_cmd += ["--files", "advisory-live.json"]
-            adv_step = run(adv_cmd, timeout=60,
-                           env={**os.environ, "CONSOLE_DATA_DIR": str(DATA)})
+            adv_step = _publications.publish(run, PUBLISH_WEB, DATA, adv_outs, "advisory-live.json")
             result["advisoryStep"] = adv_step
             if not adv_step["ok"]:
                 result["advisoryError"] = ("advisory 同源发布失败: "
@@ -1390,11 +1356,18 @@ def status():
         _degraded("snapshot_loop.status:908", _degraded_exc)
     if not isinstance(hb, dict):
         hb = None  # 心跳合法 JSON 非对象: 当读不到, 不崩 status
-    gen = snapshot_generated_at(PUBLISHED) if PUBLISHED.exists() else None
+    published = snapshot_generated_at(PUBLISHED)
+    published_age = age_sec(published)
+    try:
+        matches = sha256(PUBLISHED) == sha256(SNAPSHOT)
+    except OSError:
+        matches = False
     pid = daemon_pid()
     hb_age = age_sec((hb or {}).get("lastCycleAt"))
     interval = (hb or {}).get("intervalSec", DEFAULT_INTERVAL)
-    stale = bool(not pid or hb_age is None or hb_age > 2 * interval or (hb or {}).get("stale"))
+    stale = bool(not pid or hb_age is None or type(interval) not in (float, int)
+                 or not -5 <= hb_age <= 2 * interval or (hb or {}).get("stale") is not False
+                 or not matches or published_age is None or not -5 <= published_age <= FRESH_SEC)
     h_rows = []
     for o in health_outs():
         at = None
@@ -1434,9 +1407,8 @@ def status():
     return {"daemonPid": pid, "heartbeat": hb, "heartbeatAgeSec": hb_age, "stale": stale,
             "healthOuts": h_rows, "botQuotaOuts": bq_rows,
             "skillRegistryOuts": sr_rows, "tasksOuts": tk_rows,
-            "publishedGeneratedAt": gen, "publishedAgeSec": age_sec(gen),
-            "publishedMatchesData": bool(PUBLISHED.exists() and SNAPSHOT.exists()
-                                         and sha256(PUBLISHED) == sha256(SNAPSHOT))}
+            "publishedGeneratedAt": published, "publishedAgeSec": published_age,
+            "publishedMatchesData": matches}
 
 
 def watch(interval):
@@ -1447,26 +1419,10 @@ def watch(interval):
     PIDFILE.write_text(str(os.getpid()))
     state = {"cycles": 0, "failures": 0, "intervalSec": interval,
              "lastOkAt": None, "lastGeneratedAt": None, "lastError": None, "lastErrorAt": None}
-    stop_flag = {"stop": False}
-    def _on_signal(*_):
-        stop_flag["stop"] = True
-        proc = _current.get("proc")
-        if proc and proc.poll() is None:
-            proc.terminate()
-    signal.signal(signal.SIGTERM, _on_signal)
-    signal.signal(signal.SIGINT, _on_signal)
-    while not stop_flag["stop"]:
-        result = cycle(state)
-        if not result["ok"] or state["cycles"] % 120 == 0:  # 日志只记失败+每小时摘要, 防无限涨
-            print(json.dumps(result, ensure_ascii=False), flush=True)
-        if stop_flag["stop"]:
-            break
-        delay = interval if result["ok"] else min(interval * (2 ** min(state["failures"], 4)), MAX_BACKOFF)
-        # 分段睡, SIGTERM 能及时停
-        end = time.time() + delay
-        while not stop_flag["stop"] and time.time() < end:
-            time.sleep(min(1, end - time.time()))
-    PIDFILE.unlink(missing_ok=True)
+    try:
+        watch_cycles(cycle, state, interval, MAX_BACKOFF)
+    finally:
+        PIDFILE.unlink(missing_ok=True)
     return 0
 
 

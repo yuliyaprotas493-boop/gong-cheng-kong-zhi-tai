@@ -65,12 +65,14 @@ def _rust_disabled():
     return os.environ.get("CHANNEL_TASK_RUST_CHECK", "").strip() == "0"
 
 
+_DEFAULT_CORE = Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
 def _console_core_bin():
     env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
     if env:
         return Path(env).expanduser()
-    return (Path(__file__).resolve().parents[1] / "core-rust" / "target"
-            / "release" / "console-core")
+    return _DEFAULT_CORE
 
 
 def _int_repr(v):
@@ -78,8 +80,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""
@@ -162,7 +163,8 @@ def _capture(exc):
             fact["errorKey"] = _encode(exc.args[0])
             fact["hasErrorKey"] = True
         except (RecursionError, ValueError):
-            pass
+            # The error is still reportable even when its key cannot be encoded.
+            return fact
     return fact
 
 

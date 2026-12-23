@@ -7,7 +7,7 @@ CUSTOM / RUN_ERROR 等命名与语义；不引其 SDK。传输是标准 SSE
 Last-Event-ID 续传，零前端依赖。
 
 机制：
-  - 每事件带单调递增 seq，SSE `id:` 行即 seq。环形缓冲保留最近 N 条。
+  - 每事件带单调递增 seq，SSE `id:` 行即 seq。环形缓冲同时限制条数与编码后的字节数。
   - 断线重连带 Last-Event-ID：只补发 seq > 该值的事件，不重不漏。
   - 若 Last-Event-ID 已被环形缓冲淘汰（gap）：先发 CUSTOM
     {name:"resync_required"}，再逐通道发 STATE_SNAPSHOT 全量，
@@ -60,18 +60,31 @@ from __future__ import annotations
 
 import argparse
 import errno
+from functools import lru_cache
 import hashlib
+from itertools import islice
 import json
+import logging
 import os
 import re
 import secrets
 import stat, sys
 import threading
 import time
-from collections import deque
+if __package__:
+    from .sse_replay import EventBus, format_sse
+else:
+    from sse_replay import EventBus, format_sse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
+
+
+@lru_cache(maxsize=5)
+def _warn_once(message: str):
+    """仅传固定消息，每种故障只记首次，不带路径、令牌或载荷。"""
+    logging.getLogger(__name__).warning(message)
+
 
 # AG-UI 事件词表（用到的子集，命名照搬其语义）
 EV_SNAPSHOT = "STATE_SNAPSHOT"   # 通道全量状态
@@ -335,15 +348,16 @@ def load_or_create_token(path: str) -> str:
             try:
                 os.fsync(dir_fd)
             except OSError:
-                pass  # 目录 fsync 只为耐久性，失败不否定已落盘 token
+                _warn_once("令牌已替换，目录同步失败，无法确认断电后持久性")
         finally:
             if fd is not None:
                 os.close(fd)
             if tmp is not None:
                 try:
                     os.unlink(tmp, dir_fd=dir_fd)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        _warn_once("令牌临时文件清理失败")
         return tok
     finally:
         os.close(dir_fd)
@@ -507,30 +521,32 @@ def _esc(key: str) -> str:
     return str(key).replace("~", "~0").replace("/", "~1")
 
 
-def json_patch_diff(old: Any, new: Any, path: str = "") -> list[dict]:
+def _patch_ops(old, new, path):
     if old == new:
-        return []
+        return
     if isinstance(old, dict) and isinstance(new, dict):
-        ops = []
         for k in old:
             if k not in new:
-                ops.append({"op": "remove", "path": f"{path}/{_esc(k)}"})
+                yield {"op": "remove", "path": f"{path}/{_esc(k)}"}
         for k, v in new.items():
             if k not in old:
-                ops.append({"op": "add", "path": f"{path}/{_esc(k)}", "value": v})
+                yield {"op": "add", "path": f"{path}/{_esc(k)}", "value": v}
             else:
-                ops += json_patch_diff(old[k], v, f"{path}/{_esc(k)}")
-        return ops
+                yield from _patch_ops(old[k], v, f"{path}/{_esc(k)}")
+        return
     if isinstance(old, list) and isinstance(new, list):
-        ops = []
         for i in range(min(len(old), len(new))):
-            ops += json_patch_diff(old[i], new[i], f"{path}/{i}")
+            yield from _patch_ops(old[i], new[i], f"{path}/{i}")
         for i in range(len(old) - 1, len(new) - 1, -1):
-            ops.append({"op": "remove", "path": f"{path}/{i}"})
+            yield {"op": "remove", "path": f"{path}/{i}"}
         for i in range(len(old), len(new)):
-            ops.append({"op": "add", "path": f"{path}/{i}", "value": new[i]})
-        return ops
-    return [{"op": "replace", "path": path, "value": new}]
+            yield {"op": "add", "path": f"{path}/{i}", "value": new[i]}
+        return
+    yield {"op": "replace", "path": path, "value": new}
+
+
+def json_patch_diff(old: Any, new: Any, path: str = "") -> list[dict]:
+    return list(_patch_ops(old, new, path))
 
 
 def apply_json_patch(doc: Any, ops: list[dict]) -> Any:
@@ -567,43 +583,6 @@ def apply_json_patch(doc: Any, ops: list[dict]) -> Any:
 
 
 # ---------- 事件总线：seq + 环形缓冲 + 条件变量唤醒 ----------
-class EventBus:
-    def __init__(self, buffer_size: int = 1000, initial_seq: int = 0):
-        self._cond = threading.Condition()
-        self._buf: deque[dict] = deque(maxlen=buffer_size)
-        self._seq = initial_seq
-        self.last_publish_at: Optional[float] = None  # watchdog 假活判定用
-
-    @property
-    def latest_seq(self) -> int:
-        with self._cond:
-            return self._seq
-
-    def publish(self, event_type: str, channel: str, data: Any) -> dict:
-        with self._cond:
-            self._seq += 1
-            ev = {"seq": self._seq, "type": event_type, "channel": channel,
-                  "ts": time.time(), "data": data}
-            self.last_publish_at = ev["ts"]
-            self._buf.append(ev)
-            self._cond.notify_all()
-            return ev
-
-    def since(self, last_seq: int) -> tuple[list[dict], bool]:
-        """返回 (seq>last_seq 的事件, 是否有 gap=中间事件已被淘汰)。"""
-        with self._cond:
-            if not self._buf:
-                return [], last_seq != self._seq
-            oldest = self._buf[0]["seq"]
-            gap = last_seq < oldest - 1 or last_seq > self._seq
-            return [e for e in self._buf if e["seq"] > last_seq], gap
-
-    def wait_since(self, last_seq: int, timeout: float) -> list[dict]:
-        with self._cond:
-            self._cond.wait_for(lambda: self._seq > last_seq, timeout=timeout)
-            return [e for e in self._buf if e["seq"] > last_seq]
-
-
 # ---------- 通道状态 + 文件盯守 ----------
 class ChannelStore:
     """持有各通道最新状态；文件变化 -> STATE_DELTA（或降级快照）。"""
@@ -644,7 +623,7 @@ class ChannelStore:
                 return None
             if old is None:
                 return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
-            ops = json_patch_diff(old, new)
+            ops = list(islice(_patch_ops(old, new, ""), MAX_PATCH_OPS + 1))
             if len(ops) > MAX_PATCH_OPS:
                 return self.bus.publish(EV_SNAPSHOT, channel, {"snapshot": new})
             changed = sorted({op["path"].split("/")[1] for op in ops if op["path"]})
@@ -675,7 +654,8 @@ class ChannelStore:
                 try:
                     data = json.loads(raw)
                 except (ValueError, UnicodeDecodeError):
-                    continue  # retry partial writes
+                    _warn_once("通道 JSON 尚不可读，保留上次状态，下轮重试")
+                    continue
                 self.set_state(channel, data)
                 self._hash[channel] = h
             self._fingerprints[channel] = after
@@ -688,7 +668,7 @@ class ChannelStore:
                 try:
                     self._scan_once()
                 except Exception:
-                    pass  # 盯守线程永不死；单轮失败下轮重试
+                    _warn_once("通道扫描失败，下轮重试")
         self._thread = threading.Thread(target=loop, daemon=True,
                                         name="sse-file-watcher")
         self._thread.start()
@@ -698,13 +678,6 @@ class ChannelStore:
 
 
 # ---------- HTTP / SSE ----------
-def format_sse(ev: dict) -> bytes:
-    payload = json.dumps({"seq": ev["seq"], "type": ev["type"],
-                          "channel": ev["channel"], "ts": ev["ts"],
-                          "data": ev["data"]}, ensure_ascii=False)
-    return f"id: {ev['seq']}\nevent: {ev['type']}\ndata: {payload}\n\n".encode()
-
-
 class _Handler(BaseHTTPRequestHandler):
     server_version = "ConsoleSSE/1.0"
     protocol_version = "HTTP/1.1"
@@ -822,6 +795,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")  # 反代别攒包
         self.end_headers()
+        self.connection.settimeout(30)  # disconnect stalled writers, normal reconnect uses the cursor
         w = self.wfile
 
         def send(ev: dict):
@@ -844,32 +818,26 @@ class _Handler(BaseHTTPRequestHandler):
                               "ts": time.time(), "data": {"snapshot": snap}})
                 return cursor
 
-            if last_seq is None:
-                cursor = resync()
-            else:
-                events, gap = self.app.bus.since(last_seq)
-                if gap:
-                    cursor = resync(last_seq)
-                else:
-                    cursor = last_seq
-                    for ev in events:
-                        send(ev)
-                        cursor = ev["seq"]
+            cursor = resync() if last_seq is None else last_seq
             while not self.app.stopping.is_set():
-                self.app.bus.wait_since(cursor, timeout=self.app.heartbeat)
-                events, gap = self.app.bus.since(cursor)
+                frames, gap = self.app.bus.frames(cursor, self.app.heartbeat)
                 if gap:
                     cursor = resync(cursor)
                     continue
-                if not events:
+                if not frames:
                     w.write(f": heartbeat {int(time.time())}\n\n".encode())
                     w.flush()
                     continue
-                for ev in events:
-                    send(ev)
-                    cursor = ev["seq"]
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass  # 客户端断了是常态，等它带 Last-Event-ID 回来
+                for frame in frames:
+                    if not wanted or frame.channel in wanted or frame.kind == EV_CUSTOM:
+                        w.write(frame.wire)
+                    cursor = frame.seq
+                w.flush()
+                del frames, frame
+        except (ConnectionError, TimeoutError):
+            return  # 客户端断开或写超时，等它带 Last-Event-ID 回来
+        except OSError:
+            _warn_once("SSE 写入失败，结束当前事件流")
 
 
 class SSEServer:
@@ -878,7 +846,7 @@ class SSEServer:
                  heartbeat: float = 15.0, poll_interval: float = 0.5,
                  buffer_size: int = 1000, base_dir: Optional[str] = None,
                  host_files: Optional[dict] = None,
-                 token: Optional[str] = None):
+                 token: Optional[str] = None, buffer_bytes: int = 8 * 1024 * 1024):
         if host != "127.0.0.1":
             # 口径唯一：只绑 127.0.0.1，::1/localhost 也不许
             # （刑部条件 6；localhost 可能解析到 ::1 或被改 hosts）。
@@ -894,7 +862,7 @@ class SSEServer:
         self.host = HostFiles(host_files if host_files is not None
                               else resolve_host_files(base))
         self.token = token
-        self.bus = EventBus(buffer_size=buffer_size, initial_seq=time.time_ns() // 1000)
+        self.bus = EventBus(buffer_size=buffer_size, buffer_bytes=buffer_bytes, initial_seq=time.time_ns() // 1000)
         self.store = ChannelStore(self.bus, watch, poll_interval=poll_interval)
         self.heartbeat = heartbeat
         self.started_at = time.time()

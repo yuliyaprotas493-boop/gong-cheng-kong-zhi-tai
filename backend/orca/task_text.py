@@ -11,12 +11,17 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
+from contextlib import ExitStack
+import pool_capacity
+import spend_intent
+import dispatch_fence as fence
 import model_resources as mr
 import resource_config as cfg
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
-from receipt_recovery import recover_claim
+from receipt_recovery import recover_claim, retry_safe
 
 
 def scope_of(root):
@@ -37,117 +42,216 @@ def read_output(root, task):
         raise BlockedError("invalid receipt")
     output = receipt.get("output")
     if (receipt.get("invocation") != run["invocation"] or receipt.get("seat") != run["seat"]
+            or receipt.get("dispatchGeneration") != run.get("dispatchGeneration")
+            or ("receiptFingerprint" in run and receipt.get("fingerprint") != run["receiptFingerprint"])
             or receipt.get("state") != "completed" or not isinstance(output, str)
             or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")):
         raise BlockedError("receipt output changed or is unverified")
     return output
 
 
-def apply_receipt(db, task, receipt):
+def ledger_write(db):
+    # Each goal can have many workers. Serialize only the short read/CAS
+    # sections, never provider I/O. The underlying ledger still checks revisions.
+    path = Path(db).resolve()
+    return mr.lock(path.with_name(path.name + ".dispatch-write.lock"))
+
+
+def apply_receipt(db, task, receipt, *, root, authorization_guard=None):
+    with ledger_write(db):
+        if receipt.get("state") != "completed":
+            return _apply_receipt(db, task, receipt)
+        generation = task["textExecution"].get("dispatchGeneration")
+        with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
+            if not valid or generation != receipt.get("dispatchGeneration"):
+                # Retain the original receipt as evidence, never adopt a revoked result.
+                receipt = {**receipt, "state": "authority_changed"}
+            return _apply_receipt(db, task, receipt)
+
+
+def _apply_receipt(db, task, receipt):
     """Retry only the same CAS write after unrelated ledger changes."""
     run = task["textExecution"]
-    for _ in range(3):
+    for attempt in range(3):
         try:
             fresh = ChannelTasks(db)
             return fresh.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
         except RevisionConflictError:
             # Recheck exact claim, original input and ancestry on every retry.
-            continue
+            if attempt == 2:
+                break
         except ChannelTaskError:
             break
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
-def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None, manual_repair_dispatch=False):
+def authorized_images(root, contract):
+    image_refs = contract.get("images", [])
+    import mobile_images
+    try:
+        images, actual_image_refs = mobile_images.resolve(root, (contract or {}).get("imageScope"), [i["id"] for i in image_refs]) if image_refs else ((), [])
+        if actual_image_refs != image_refs:
+            raise ValueError("image metadata differs from authorized contract")
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise BlockedError("authorized image content unavailable") from exc
+    return images
+
+
+def claim_evidence(store, root, current, expected_revision, seat, action, effort, allow_subscription, images):
+    """Caller holds the child lock. This path can only inspect an existing invocation."""
+    store._check_text_revision(current, expected_revision)
+    store._text_guard(current, seat)
+    try:
+        receipt = recover_claim(root, current, store.text_input(current["id"]), seat=seat, action=action,
+            effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
+    except ValueError as exc:
+        raise BlockedError(str(exc)) from exc
+    if receipt.get("state") == "resource_waiting" and not retry_safe(
+            receipt, current["textExecution"]["invocation"], seat):
+        return {**receipt, "state": "needs_review"}
+    return receipt
+
+
+def check_goal_access(db, goal, guard):
+    if "intentMaterials" in goal:
+        from intent_materials import require_current
+        require_current(db, goal)
+    if "delegationBinding" in goal:
+        from delegated_goal import tick_allowed
+        if not tick_allowed(goal, guard):
+            raise BlockedError("live delegated enrollment required")
+
+
+def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None, manual_repair_dispatch=False, wave=None):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
     if type(manual_repair_dispatch) is not bool:
         raise BlockedError("explicit manual repair dispatch decision required")
     root = Path(root).resolve()
-    with mr.lock(task_lock(db, task_id)):
-        if authorization_guard is not None and authorization_guard() is not True:
-            raise BlockedError("automatic enrollment changed")
-        store = ChannelTasks(db)
-        current = store.get_task(task_id)
-        manual_pending = current.get("manualRepairAwaitingDispatch", False)
-        if type(manual_pending) is not bool:
-            raise BlockedError("invalid manual repair dispatch state")
-        if manual_pending and not manual_repair_dispatch:
-            raise BlockedError("manual repair awaits an explicit owner advance")
-        previous = current.get("textExecution")
-        _goal = store.get_task(current["root"]) if current.get("goalStep") else None
-        _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
-        image_refs = _contract.get("images", [])
-        import mobile_images
-        try:
-            images, actual_image_refs = mobile_images.resolve(root, (_contract or {}).get("imageScope"), [i["id"] for i in image_refs]) if image_refs else ((), [])
-            if actual_image_refs != image_refs:
-                raise ValueError("image metadata differs from authorized contract")
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise BlockedError("authorized image content unavailable") from exc
+    with mr.lock(task_lock(db, task_id)), ExitStack() as claims:
+        def inspect(store):
+            current = store.get_task(task_id)
+            manual_pending = current.get("manualRepairAwaitingDispatch", False)
+            if type(manual_pending) is not bool:
+                raise BlockedError("invalid manual repair dispatch state")
+            if manual_pending and not manual_repair_dispatch:
+                raise BlockedError("manual repair awaits an explicit owner advance")
+            previous = current.get("textExecution")
+            _goal = store.get_task(current["root"]) if current.get("goalStep") else None
+            if _goal:
+                check_goal_access(db, _goal["goalContract"], authorization_guard)
+            _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
+            ready = (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
+                    and (previous is None or previous.get("status") == "resource_waiting"))
+            if ready:
+                from channels import goal_contract as gc
+                # The non-dispatch path must still enforce the same role, revision,
+                # dependency, expiry and funding policy as a real claim.
+                store._check_text_revision(current, expected_revision)
+                store._text_guard(current, seat)
+                blocker = gc.launch_blocker(store, current)
+                if blocker:
+                    raise BlockedError(blocker)
+                step = current["goalStep"]
+                if (step["action"] != action or step["effort"] != effort or
+                        allow_subscription != gc.allows_subscription(_contract)):
+                    raise BlockedError("goal funding or step policy changed")
+            if wave and not ready:
+                raise BlockedError("planned task is no longer ready")
+            return current, previous, _contract, ready
+
+        if wave is not None:
+            if wave.db != Path(db).resolve() or wave.root != root or wave.guard is not authorization_guard:
+                raise BlockedError("worker wave changed")
+            store = None
+            inspected = wave.call("inspect", task_id, inspect)
+        else:
+            if authorization_guard is not None and authorization_guard() is not True:
+                raise BlockedError("automatic enrollment changed")
+            store = ChannelTasks(db)
+            inspected = inspect(store)
+        current, previous, _contract, ready = inspected
+        if wave is not None:
+            cancellation_requested = wave.cancellations.probe(task_id)
+        images = authorized_images(root, _contract)
         if previous and previous.get("status") == "claimed":
-            store._check_text_revision(current, expected_revision)
-            store._text_guard(current, seat)
-            try:
-                receipt = recover_claim(root, current, store.text_input(task_id), seat=seat, action=action,
-                    effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
-            except ValueError as exc:
-                raise BlockedError(str(exc)) from exc
-            return apply_receipt(db, current, receipt)
-        _, registry, index, config_revision = cfg.snapshot(root, mr)
+            receipt = claim_evidence(store, root, current, expected_revision, seat, action, effort,
+                                     allow_subscription, images)
+            return apply_receipt(db, current, receipt, root=root, authorization_guard=authorization_guard)
+        registry, index, config_revision, generation = (wave.resources if wave is not None
+            else fence.snapshot(root, mr, cfg, authorization_guard))
         bindings = registry["seats"][seat]["bindings"]
         if worker is not None:
             if not current.get("goalStep") or worker[1] != config_revision:
                 raise BlockedError("worker authorization changed")
             # The shared pool can only narrow the department's existing authority.
             bindings = [b for b in bindings if b in registry["agentPool"]["bindings"]]
+            if len(worker) >= 3 and worker[2] is not None:
+                # A planned worker may never spill into a sibling's reserved pool.
+                bindings = [b for b in bindings if b == worker[2]]
             if not mr.goal_bindings(bindings, index, allow_subscription):
                 return {**current, "dispatchPreflight": "no_department_pool_route"}
-        if (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
-                and (previous is None or previous.get("status") == "resource_waiting")):
-            from channels import goal_contract as gc
-            # The non-dispatch path must still enforce the same role, revision,
-            # dependency, expiry and funding policy as a real claim.
-            store._check_text_revision(current, expected_revision)
-            store._text_guard(current, seat)
-            blocker = gc.launch_blocker(store, current)
-            if blocker:
-                raise BlockedError(blocker)
-            step = current["goalStep"]
-            contract = store.get_task(current["root"])["goalContract"]["contract"]
-            if (step["action"] != action or step["effort"] != effort or
-                    allow_subscription != gc.allows_subscription(contract)):
-                raise BlockedError("goal funding or step policy changed")
-            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription)
+        spend_scope = (mr.spend_account.stages.task_allocation(mr.spend_account.scope(db, _contract), current)
+                       if _contract else None)
+        if ready:
+            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription, spend_scope)
             if reason is not None:
                 # No new claim, invocation or artificial receipt. Keep the
                 # authoritative task untouched; scheduler will revisit it.
                 return {**current, "dispatchPreflight": reason}
-        for attempt in range(3):
-            if authorization_guard is not None and authorization_guard() is not True:
-                raise BlockedError("automatic enrollment changed")
+        del store
+        admission = worker[3] if worker and len(worker) == 4 else None
+        if admission is not None:
+            pool_path = root / "resource-pools" / (admission.pool + ".json")
+            if len(bindings) != 1 or index[bindings[0]["sourceId"]]["quotaPool"] != admission.pool:
+                raise BlockedError("planned pool changed")
             try:
-                task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
-                    allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
-                    manual_repair_dispatch=manual_repair_dispatch)
-                break
-            except RevisionConflictError:
-                if attempt == 2:
-                    raise
-                # Only retry an uncommitted claim; the task revision must
-                # still match the original selection. Never resend a prompt.
+                admission = claims.enter_context(pool_capacity.preclaim(pool_path, admission, group=wave.admissions if wave else None))
+            except BlockingIOError:
+                return {**current, "dispatchPreflight": "pool_reserved"}
+
+        def claim(store, valid):
+            if not valid:
+                raise BlockedError("automatic enrollment changed")
+            if admission is not None:
+                if pool_capacity.cooling_until(pool_path) > time.time():
+                    return {**current, "dispatchPreflight": "pool_unavailable"}, None
+                if not spend_intent.current_policy(root, admission.revision):
+                    return {**current, "dispatchPreflight": "configuration_changed"}, None
+            return store.begin_text(task_id, seat=seat, action=action, effort=effort,
+                allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
+                manual_repair_dispatch=manual_repair_dispatch, dispatch_generation=generation)
+
+        if wave is not None:
+            task, prompt = wave.call("claim", task_id, claim, generation)
+        else:
+            with ledger_write(db):
                 store = ChannelTasks(db)
-                store._check_text_revision(store.get_task(task_id), expected_revision)
+                for attempt in range(3):
+                    try:
+                        task, prompt = claim(store, fence.granted(authorization_guard))
+                        break
+                    except RevisionConflictError:
+                        if attempt == 2:
+                            raise
+                        store = ChannelTasks(db)
+                        store._check_text_revision(store.get_task(task_id), expected_revision)
+            cancellation_requested = store.cancellation_check(task_id)
+            del store
+        if task.get("dispatchPreflight"):
+            return task
         run = task["textExecution"]
+
         def authorized():
-            current = ChannelTasks(db)
-            return ((authorization_guard is None or authorization_guard() is True)
-                    and current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
-                    and cfg.snapshot(root, mr)[3] == config_revision)
-        def cancellation_requested():
-            # Read the durable ledger on each ACP poll; the mobile SSH command
-            # runs in a separate process from this provider call.
-            return ChannelTasks(db).get_task(task_id)["state"] == "cancelled"
+            def matches(store):
+                return store.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
+
+            if wave is not None:
+                return wave.call("authorize", task_id, matches, generation)
+            return (fence.current(root, config_revision, generation, authorization_guard)
+                    and matches(ChannelTasks(db))
+                    and fence.matches(root, mr, cfg, generation, authorization_guard))
+
         receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
         if previous is not None and not receipt_path.exists():
             # Absence after a prior claim does not prove that no prompt was sent.
@@ -157,10 +261,13 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 bindings = mr.goal_bindings(bindings, index, allow_subscription)
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested,
-                worker_id=worker[0] if worker else None,
+                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
+                spend_scope=spend_scope,
+                worker_id=worker[0] if worker else None, admission=admission,
                 images=images, required=("text", "image") if images else ("text",))
-        return apply_receipt(db, task, receipt)
+        if wave is not None:
+            return wave.receive(task, receipt)
+        return apply_receipt(db, task, receipt, root=root, authorization_guard=authorization_guard)
 
 
 def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision,
@@ -170,6 +277,11 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
             raise BlockedError("goal enrollment changed")
         store = ChannelTasks(db)
         task = store.get_task(task_id)
+        if task.get("goalStep"):
+            goal = store.get_task(task["root"])["goalContract"]
+            if "delegationBinding" in goal:
+                raise BlockedError("delegated steps require model review")
+            check_goal_access(db, goal, authorization_guard)
         author = task.get("textExecution", {}).get("seat")
         if not mr.org.permits(reviewer, "review", author_seat=author):
             raise BlockedError("reviewer is not an independent review seat")
@@ -180,11 +292,36 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
             approved=approved, evidence=evidence, expected_revision=expected_revision)
 
 
-def finalize_task(db, root, task_id, *, expected_revision):
+def finalize_reviewed(store, root, task_id, expected_revision, generation):
+    """Verify both receipts at the point of local adoption under the grant."""
+    import goal_review
+    task = store.get_task(task_id)
+    run = task["textExecution"]
+    if ((run.get("review") or {}).get("method") != "model"
+            or not generation or run["autoReview"].get("dispatchGeneration") != generation
+            or goal_review.gc.launch_blocker(store, task, claiming=False)):
+        raise BlockedError("review authority changed or expired before delivery")
+    output = read_output(root, task)
+    goal_review.verify_model_review(store, Path(root), task, output)
+    return store.finalize_text(task_id, output, expected_revision=expected_revision)
+
+
+def finalize_task(db, root, task_id, *, expected_revision, authorization_guard=None):
     with mr.lock(task_lock(db, task_id)):
         store = ChannelTasks(db)
-        output = read_output(root, store.get_task(task_id))
-        return store.finalize_text(task_id, output, expected_revision=expected_revision)
+        task = store.get_task(task_id)
+        if task.get("goalStep"):
+            check_goal_access(db, store.get_task(task["root"])["goalContract"], authorization_guard)
+        run = task["textExecution"]
+        if (run.get("review") or {}).get("method") == "model":
+            generation = run["autoReview"].get("dispatchGeneration")
+            with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
+                if not valid:
+                    raise BlockedError("review authority changed or expired before delivery")
+                return finalize_reviewed(store, root, task_id, expected_revision, generation)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
+        return store.finalize_text(task_id, read_output(root, task), expected_revision=expected_revision)
 
 
 def main(argv=None):

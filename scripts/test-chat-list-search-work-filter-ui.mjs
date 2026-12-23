@@ -5,7 +5,7 @@ import { matchesWorkFilter } from "../src/app/work-filter.mjs"
 
 const source = await readFile(new URL("../src/app/chunk19-chat-list-section.tsx", import.meta.url), "utf8")
 const start = source.indexOf("const q = query.trim()")
-const end = source.indexOf("useEffect(()=>{if(!creating)", start)
+const end = source.indexOf("useEffect(", start)
 const searchSetup = source.slice(start, end)
 
 test("执行中和待处理筛选分别按会话状态判断，全部保留搜索结果", () => {

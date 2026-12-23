@@ -1,27 +1,26 @@
 """Opt-in wakeups from the existing watchdog; no second task authority."""
-import argparse
-import fcntl
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+import uuid
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 from task_snapshot import JsonSnapshot
+import elastic_schedule
+import goal_queue as queue
+from goal_queue import inspection_stamp, load_state, take_slot, worker_lock
 
 
 def read_config(path):
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism"} or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
-    if type(raw.get("maxConcurrent", 1)) is not int or not 1 <= raw.get("maxConcurrent", 1) <= 4:
-        raise ValueError("maxConcurrent must be 1–4")
-    if type(raw.get("stepParallelism", 1)) is not int or not 1 <= raw.get("stepParallelism", 1) <= 4 or raw.get("maxConcurrent", 1) * raw.get("stepParallelism", 1) > 4:
-        raise ValueError("stepParallelism must be 1–4; total configured lanes at most 4")
+    elastic_schedule.validate_wakeup_limits(raw)
     for key in ("db", "dataDir"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError("explicit absolute host paths required")
@@ -29,7 +28,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -37,6 +36,15 @@ def read_config(path):
                 or not 0 <= row["repairLimit"] <= 3
                 or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
+        if "delegation" in row or "approvedPlan" in row:
+            from delegated_goal import validate
+            validate(row.get("delegation"))
+            if not row.get("approvedPlan") or not row["autoReview"] or row.get("replanLimit") or "engineering" in row:
+                raise ValueError("invalid delegated enrollment")
+        if "enrollmentId" in row:
+            value = row["enrollmentId"]
+            if not isinstance(value, str) or len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
+                raise ValueError("invalid enrollment identity")
         if "engineering" in row:
             from goal_engineering import validate
             validate(row["engineering"])
@@ -44,6 +52,7 @@ def read_config(path):
             from seat_files import artifact_root, validate as validate_attachments
             validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
         seen.add(row["id"])
+    queue.projects_for(raw)
     return raw
 
 
@@ -74,9 +83,11 @@ def inspect_goal(config, row, *, store=None):
     from channel_tasks import ChannelTasks
     import goal_review
     if store is None:
-        store = ChannelTasks(config["db"])
+        store = (ChannelTasks(config["db"]) if row.get("replanLimit")
+                 else ChannelTasks.goal_view(config["db"], row["id"]))
     root, goal, children = gr.load_goal(store, row["id"])
-    if authorization_digest(config["db"], root) != row["authorizationDigest"]:
+    from delegated_goal import live
+    if not live(config, row, root) or authorization_digest(config["db"], root) != row["authorizationDigest"]:
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
@@ -104,26 +115,16 @@ def inspect_goal(config, row, *, store=None):
     return "waiting"
 
 
-def inspection_stamp(config, row):
-    """Cheap change hint; never used as authorization or receipt evidence."""
-    root = Path(config["dataDir"])
-    files = (Path(config["db"]), root / "organization.json", root / "model-sources.json",
-             root / "quota-live.json")
-    stamp = []
-    for path in files:
-        try:
-            st = path.stat()
-            stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
-        except OSError:
-            stamp.append(None)
-    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
-
-
-def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False):
+def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False, contenders=1):
     import goal_runner as gr
+    import dispatch_fence
+    if "delegation" in row and config_path is None:
+        raise ValueError("live enrollment required")
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
-        result = advance(config, row, config_path, read_config, authorization_digest)
+        def engineering_digest(db, root):
+            return None if "delegationBinding" in root["goalContract"] else authorization_digest(db, root)
+        result = advance(config, row, config_path, read_config, engineering_digest)
         if result is not None:
             return result
     if row.get("replanLimit", 0) and config_path is not None:
@@ -137,62 +138,38 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False)
         store = ChannelTasks(config["db"])
         loaded = gr.load_goal(store, row["id"])
         if guard(store, *loaded, False):
-            result = goal_planner.replan(config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
+            result = elastic_schedule.guarded_call(config.get("elastic"), config["dataDir"], "muse.1",
+                goal_planner.replan, config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
+            if result.get("state") == "resource_waiting" and result.get("claimIssued") is False:
+                return {"actions": [{"action": "replan_proposal", **result}]}
             return {"actions": [{"action": "replan_proposal", "state": result["state"] if result["state"] == "proposal_ready" else "requires_recheck"}]}
         if not enrollment_matches(read_config(config_path), config, row):
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
     lanes = config.get("stepParallelism", 1)
-    def enrolled():
+    def check(snapshot):
         from channel_tasks import ChannelTasks
         current = read_config(config_path)
         if not enrollment_matches(current, config, row):
             return False
-        root = ChannelTasks(config["db"]).get_task(row["id"])
-        return authorization_digest(config["db"], root) == row["authorizationDigest"]
+        store = snapshot if snapshot is not None else ChannelTasks.goal_view(config["db"], row["id"])
+        root = store.get_task(row["id"])
+        from delegated_goal import live
+        return live(config, row, root) and authorization_digest(config["db"], root) == row["authorizationDigest"]
+    def enrolled():
+        return check(None)
+    if config_path is not None:
+        enrolled.enrollment_lock = JsonSnapshot(config_path).lock_path
+        dispatch_fence.bind_store_check(enrolled, check)
+    enrolled.receipt_scope = [row, {k: v for k, v in config.items() if k != "goals"}]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
-                   auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes,
+                   organized=config.get("organization", False), auto_review=row["autoReview"], repair_limit=row["repairLimit"],
+                   **({"elastic": config["elastic"], "contenders": contenders} if "elastic" in config else {"parallelism": lanes}),
                    manual_repair_dispatch=manual_repair_dispatch,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
 
 
-@contextmanager
-def worker_lock(path, *, nonblocking=False):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        yield
-
-
-def load_state(store):
-    data, revision = store.read()
-    if revision is None:
-        data = {"version": 1, "last": {}}
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("last"), dict):
-        raise ValueError("invalid wakeup state")
-    return data, revision
-
-
-def take_slot(path, config, held):
-    # Count every active slot, including ones above a lowered limit.
-    available, busy = None, 0
-    for i in range(4):
-        probe = ExitStack()
-        try:
-            probe.enter_context(worker_lock(str(path) + ".slot-" + str(i) + ".lock", nonblocking=True))
-        except BlockingIOError:
-            probe.close()
-            busy += 1
-            continue
-        if available is None:
-            available = probe
-            held.callback(probe.close)
-        else:
-            probe.close()
-    return available is not None and busy < config.get("maxConcurrent", 1)
-
-
-def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
+def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, projects=None):
     """Claim one goal under a short scheduler lock, then execute independently."""
     path = Path(path).resolve()
     lock_path = str(path) + ".worker.lock"
@@ -207,18 +184,15 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                 before = json.dumps(data, sort_keys=True)
                 last = data["last"]
                 now = clock()
-                rows = sorted(config["goals"], key=lambda r: (last.get(r["id"], {}).get("at", 0), r["id"]))
+                rows = queue.ranked(config["goals"], last, projects if projects is not None else queue.projects_for(config))
                 chosen = None
                 scan_store = None
                 for row in rows:
                     tid = row["id"]
                     prior = last.get(tid, {})
                     stamp = inspection_stamp(config, row)
-                    if prior.get("retryAt", 0) > now:
-                        # A decision, resume or resource configuration change can
-                        # wake a waiting goal early. Never bypass failure backoff.
-                        if prior.get("state") not in ("waiting", "paused", "authorization_changed", "resource_waiting") or prior.get("stamp") == stamp:
-                            continue
+                    if not queue.due(prior, stamp, now, data):
+                        continue
                     goal_lock = str(path) + ".goal-" + hashlib.sha256(tid.encode()).hexdigest() + ".lock"
                     probe = ExitStack()
                     try:
@@ -227,22 +201,18 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                         probe.close()
                         continue
                     try:
-                        try:
-                            if inspect is inspect_goal:
-                                if scan_store is None:
-                                    from channel_tasks import ChannelTasks
-                                    scan_store = ChannelTasks(config["db"])
-                                state = inspect(config, row, store=scan_store)
-                            else:
-                                state = inspect(config, row)
-                        except Exception:
-                            state = "inspection_error"
+                        scan_store, state = queue.inspect_candidate(config, row, inspect, inspect_goal, scan_store, stamp)
+                        if state == "memory_pressure":
+                            return queue.defer_inspection(store, revision, data, config, tid, prior, now, stamp)
                         if state != "ready":
-                            last[tid] = {"at": now, "retryAt": now + 30, "state": state, "stamp": stamp}
+                            last[tid] = {"at": now, "retryAt": now + 30, "state": state,
+                                         "stamp": stamp, "turn": data.get("turn", 0)}
                             continue
                         if not enrollment_matches(read_config(path), config, row):
                             return {"state": "configuration_changed"}
-                        last[tid] = {"at": now, "retryAt": now + 60, "state": "dispatched"}
+                        contenders = queue.contenders(config, last, now)
+                        receipt = queue.start(data, tid, prior, now)
+                        data["last"] = {r["id"]: last[r["id"]] for r in rows if r["id"] in last}
                         store.commit(revision, data)
                         chosen = row
                         held.callback(probe.pop_all().close)
@@ -256,28 +226,34 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                     return {"state": "idle"}
         except BlockingIOError:
             return {"state": "busy"}
-        # Never hold the scheduler metadata lock during model calls.
+        scan_store = None  # release all scanned goals before running the selected one
+        actions, advancing = [], False
         try:
             if not enrollment_matches(read_config(path), config, chosen) or inspect(config, chosen) != "ready":
                 state = "recheck"
             else:
-                result = advance(config, chosen, config_path=path) if advance is advance_goal else advance(config, chosen)
+                advancing = True
+                result = advance(config, chosen, config_path=path, contenders=contenders) if advance is advance_goal else advance(config, chosen)
                 actions = result.get("actions") or []
                 if actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
                     state = "resource_waiting"
                 else:
                     state = "action_processed" if actions and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in actions) else "recheck"
+        except MemoryError:
+            state = "execution_error" if advancing else "resource_waiting"
+            if not advancing:
+                actions = [{"reason": "memory_pressure", "claimIssued": False}]
         except Exception:
             state = "execution_error"
         with worker_lock(lock_path):
             data, revision = load_state(store)
-            # Merge latest metadata, not the pre-execution snapshot.
-            entry = {"at": now, "retryAt": clock() + (0 if state == "action_processed" else 60), "state": state}
-            if state == "resource_waiting":
-                entry["stamp"] = stamp  # detect a refresh even if it occurred during preflight
+            entry = queue.finish(data, state, receipt, stamp, actions, clock())
             data["last"][chosen["id"]] = entry
             store.commit(revision, data)
-        return {"state": state, "goalId": chosen["id"]}
+        result = {"state": state, "goalId": chosen["id"]}
+        if state == "resource_waiting":
+            result.update(reason=entry["reason"], retryAt=entry["retryAt"])
+        return result
 
 
 def serve(path, *, parent=None, max_cycles=32, cycle_fn=cycle):
@@ -333,7 +309,7 @@ def wake_from_watchdog():
     return "worker_spawned" if previous_exit in (None, 0) else "worker_spawned_after_error"
 
 
-def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0, replan_limit=0):
+def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0, replan_limit=0, delegation=None, delegation_guard=None):
     """Apply an explicitly accepted proposal and enroll it in the existing wakeup config.
 
     Two durable commits, not a cross-file transaction. A failed enrollment leaves
@@ -354,7 +330,10 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
     config = read_config(path)
     # Validate the configuration before creating any task. Applying is a local
     # exact-digest operation; never generate a proposal or infer acceptance.
-    result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest)
+    if delegation is not None and (not auto_review or repair_limit or replan_limit or not delegation_guard()):
+        raise ValueError("invalid delegation")
+    result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest,
+                                **(dict(delegation=delegation, delegation_guard=delegation_guard, config_path=path) if delegation is not None else {}))
     goal_id = result["goalId"]
     with worker_lock(str(path) + ".worker.lock"):
         snapshot = JsonSnapshot(path)
@@ -374,15 +353,21 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             return {"state": "enrollment_pending", "goalId": goal_id, "reason": "goal_blocked"}
         row = {"id": goal_id, "authorizationDigest": authorization_digest(current["db"], root),
                "autoReview": auto_review, "repairLimit": repair_limit}
+        if delegation is not None:
+            from delegated_goal import live
+            row.update(delegation=delegation, approvedPlan=proposal_digest)
+            if not delegation_guard() or not live(current, row, root):
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "delegation_changed"}
         if replan_limit:
             row["replanLimit"] = replan_limit
         old = next((r for r in current["goals"] if r["id"] == goal_id), None)
         if old is not None:
-            if old != row:
+            if {k: v for k, v in old.items() if k != "enrollmentId"} != row:
                 return {"state": "enrollment_pending", "goalId": goal_id, "reason": "existing_policy_differs"}
         else:
             if len(current["goals"]) >= 100:
                 return {"state": "enrollment_pending", "goalId": goal_id, "reason": "enrollment_limit"}
+            row["enrollmentId"] = uuid.uuid4().hex
             current["goals"].append(row)
             try:
                 snapshot.commit(revision, current)
@@ -395,24 +380,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("cycle")
-    c.add_argument("config")
-    w = sub.add_parser("serve")
-    w.add_argument("config")
-    w.add_argument("--parent", type=int)
-    e = sub.add_parser("activate")
-    e.add_argument("config")
-    e.add_argument("request_id")
-    e.add_argument("--proposal-digest", required=True)
-    e.add_argument("--auto-review", action="store_true")
-    e.add_argument("--repair-limit", type=int, default=0)
-    e.add_argument("--replan-limit", type=int, default=0)
-    d = sub.add_parser("digest")
-    d.add_argument("db")
-    d.add_argument("goal_id")
-    a = parser.parse_args()
+    from goal_wakeup_cli import parse
+    a = parse(__doc__)
     if a.command == "digest":
         from channel_tasks import ChannelTasks
         print(authorization_digest(a.db, ChannelTasks(a.db).get_task(a.goal_id)))

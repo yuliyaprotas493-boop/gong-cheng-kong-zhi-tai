@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -136,6 +137,73 @@ class ReuseTests(unittest.TestCase):
                 self.assertIsNone(key(temporary={}))
                 source['funding'] = 'subscription'
                 self.assertIsNone(key())
+
+    def test_unused_transport_and_retirement_thread_quit_without_another_request(self):
+        self.pool = TransportPool(ttl=.08)
+        self.addCleanup(self.pool.close)
+        self.run_call()
+        with self.pool.lock:
+            worker = self.pool._retirer
+        if worker is not None:
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertTrue(self.clients[0].closed)
+        self.assertEqual(self.pool.idle, {})
+
+    def test_close_during_use_only_discards_on_return(self):
+        with self.pool.lease('seat', {}, self.factory) as (c, cwd):
+            c.call('initialize', {'version': 1}, 1)
+            c.call('session/new', {'cwd': cwd}, 1)
+            self.pool.close()
+            self.assertFalse(self.clients[0].closed)
+            c.mark_reusable()
+        self.assertTrue(self.clients[0].closed)
+        self.assertEqual(self.pool.idle, {})
+
+    def test_idle_client_drops_callbacks_and_previous_text(self):
+        with self.pool.lease('seat', {}, self.factory) as (c, cwd):
+            c.call('initialize', {'version': 1}, 1)
+            c.call('session/new', {'cwd': cwd}, 1)
+            c.cancel_check = lambda: False
+            c.config_guard = lambda _: True
+            c.text_parts.append('body')
+            c.updates.append('event')
+            c.stderr_tail = ['private']
+            c.mark_reusable()
+        peer = self.clients[0]
+        self.assertIsNone(peer.cancel_check)
+        self.assertIsNone(peer.config_guard)
+        self.assertEqual((peer.text_parts, peer.updates, peer.stderr_tail), ([], [], []))
+        self.assertEqual(peer.bound_session_id, '')
+
+    def test_reclaimed_lease_not_closed_when_old_deadline_passes(self):
+        self.run_call()
+        with self.pool.lease('seat-a', {}, self.factory) as (c, cwd):
+            self.now += 1000
+            with self.pool.lock:
+                worker = self.pool._retirer
+                self.pool.lock.notify_all()
+            if worker is not None:
+                worker.join(3)
+            self.assertFalse(self.clients[0].closed)
+            c.call('session/new', {'cwd': cwd}, 1)
+            c.mark_reusable()
+        self.assertEqual(len(self.clients), 1)
+        self.assertFalse(self.clients[0].closed)
+
+    def test_retirement_unavailable_and_unhealthy_clients_close_immediately(self):
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('out of threads')):
+            self.run_call()
+        self.assertTrue(self.clients[0].closed)
+        for field, value in (('cancel_requested', True), ('_reader_done', threading.Event())):
+            if field == '_reader_done':
+                value.set()
+            with self.pool.lease('seat', {}, self.factory) as (c, cwd):
+                c.call('initialize', {'version': 1}, 1)
+                c.call('session/new', {'cwd': cwd}, 1)
+                setattr(c, field, value)
+                c.mark_reusable()
+            self.assertTrue(self.clients[-1].closed)
 
     def test_failed_lease_disposes_client(self):
         with self.assertRaises(RuntimeError):

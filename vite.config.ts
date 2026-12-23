@@ -1,3 +1,4 @@
+import { webDistribution } from "./scripts/web-distribution.mjs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
@@ -39,6 +40,7 @@ export default defineConfig(({ command }) => ({
     ...(command === "serve" ? [react()] : []),
     tailwindcss(),
     asyncFirstScreenCss,
+    ...(command === "build" ? [webDistribution()] : []),
   ],
   // 相对路径：构建出的 dist 丢到任何静态目录都能打开。
   base: "./",
@@ -46,6 +48,7 @@ export default defineConfig(({ command }) => ({
   // 原 esbuild legalComments/drop 配置在 rolldown 下不生效且类型不认，
   // 已删：oxc 压缩默认同样丢 debugger 与 license 注释（实测产物无两者）。
   build: {
+    copyPublicDir: false, // 生产包只带构建图内资源，隔离本地供给和技能。
     // Tailwind v4 本就要求现代浏览器（color-mix/@property），JS 目标抬到
     // es2022 少做语法降级转译，主包更小、解析更快。es2022 ≈ Safari 15.4+/
     // Chrome 94+，与现有 CSS 浏览器门槛一致，不额外抬高门槛。

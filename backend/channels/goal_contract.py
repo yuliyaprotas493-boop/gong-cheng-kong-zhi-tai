@@ -4,22 +4,11 @@ Planning is supplied by the trusted host (Muse/operator); these checks are
 execution rules, not a template for how a model must think. Version one only.
 
 纯判定 validate/allows_subscription/accepted/repair_due/manual_repair_due
-为 Rust 单判定 console-core goal-contract-check（加速Rust4集成；GLM额度
-429耗尽后主体由工部补写、明标降级非GLM）：本模块只提取事实（permits
-允许对、保类型编码 enc），判定唯一来源 Rust。digest 与依赖 store 的
-函数（active_plan_children/plan_snapshot/frozen_step/*_blocker/
-step_context/launch_blocker）留 Python 不迁。二进制缺失/超时/畸形
-fail-closed：validate 抛 ValueError、其余返回 False，不回落造绿；
-Rust 返回的语义异常（KeyError/AttributeError/TypeError）按原类型抛出。
-回滚 GOAL_CONTRACT_RUST_CHECK=0 纯 Python 原判定降级非等价明标
-（_validate_python 等仅供回滚与矩阵 oracle），只许限时应急。
-批量入口 judge_batch（加速Rust12）：多条判定一次 spawn 走
-console-core batch-check（判定源与单条共用 Rust check_case，
-信封逻辑共用 backend/batch_check.py），结果按序处理与逐条
-单判定等价（validate 抛 ValueError、bool 件故障返回 False、
-语义异常原类型抛、首错后条不处理）；真实面 step_context
-多依赖 accepted 合批。回滚 BATCH_RUST_CHECK=0 逐条单 spawn
-性能降级明标（判定等价矩阵守）；子进程 env 仅 PATH。
+共用 Rust goal_contract::check_case。默认首调 CLI，后续可复用
+batch-stream。step_context 会合批多依赖 accepted。validate 故障抛
+ValueError，bool 件故障返回 False，语义异常按原类型抛出。
+BATCH_RUST_CHECK=0 回滚逐条 CLI。GOAL_CONTRACT_RUST_CHECK=0
+回滚 Python 旧判定，非等价，只作应急。子进程 env 仅 PATH。
 """
 import hashlib
 import json
@@ -222,6 +211,10 @@ def manual_repair_blocker(store, task, limit):
     return None
 
 
+class _ReadOnlyContracts:
+    """Compare only within one projected view. Never mixed into a writer."""
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:
@@ -229,7 +222,8 @@ def step_context(store, task):
     root = store._task_ref(task["root"])
     goal = root.get("goalContract") or {}
     contract = goal.get("contract") or {}
-    if (goal.get("version") != step.get("goalVersion") or goal.get("digest") != digest(contract)
+    contract_digest = store._snapshot_digest if isinstance(store, _ReadOnlyContracts) else digest
+    if (goal.get("version") != step.get("goalVersion") or goal.get("digest") != contract_digest(contract)
             or goal.get("channelBriefDigest") != digest(store._channel_ref(root["channel_id"])["instructions"])
             or root["id"] != task["parent"] or goal.get("stepIds", {}).get(step.get("key")) != task["id"]):
         raise ValueError("goal contract mismatch")
@@ -307,11 +301,14 @@ def _rust_disabled():
     return os.environ.get("GOAL_CONTRACT_RUST_CHECK", "").strip() == "0"
 
 
+_DEFAULT_CORE = Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
 def _console_core_bin():
     env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
     if env:
         return Path(env).expanduser()
-    return Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+    return _DEFAULT_CORE
 
 
 def _int_repr(v):
@@ -325,8 +322,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""
@@ -397,14 +393,18 @@ def _rust_subprocess_env():
 
 
 def _run_goal_contract_rust(case, malformed_as_result=False):
-    # malformed_as_result 仅 judge_batch 回滚路 opt-in：单条结构
-    # 畸形 exit 2 还原为与 batch-check 逐条 malformed 同形
-    # {status:malformed,error:<e>}（同 check_case Err，仅剥单条
-    # 信封前缀），交共用逐条处理收敛，check_case 层畸形两路
-    # 文案逐字一致；默认 False 单条调用方口径不变。
+    # 回滚逐条 CLI 保留 malformed 还原，批量处理首错后立即短路。
     binp = _console_core_bin()
     if not binp.is_file() or not os.access(binp, os.X_OK):
         raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    if not malformed_as_result and _batch_check is not None:
+        try:
+            result = _batch_check.stream_single(
+                binp, "goal-contract", case, _BATCH_ERROR_TYPES, _RUST_TIMEOUT_SEC)
+        except _batch_check.BatchUnavailable as exc:
+            raise _RustUnavailable(str(exc)) from exc
+        if result is not None:
+            return _validate_single(result)
     try:
         proc = subprocess.run(
             [str(binp), "goal-contract-check", "--stdin"],
@@ -431,13 +431,16 @@ def _run_goal_contract_rust(case, malformed_as_result=False):
     if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True \
             or not isinstance(doc.get("results"), list) or len(doc["results"]) != 1:
         raise _RustUnavailable(f"rc={proc.returncode}: {str(doc)[:200]}")
-    result = doc["results"][0]
+    return _validate_single(doc["results"][0])
+
+
+def _validate_single(result):
     if not isinstance(result, dict) or result.get("status") not in ("ok", "error"):
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     if result["status"] == "ok" and type(result.get("value")) is not bool:
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     if result["status"] == "error" and (
-            result.get("errorType") not in ("ValueError", "KeyError", "AttributeError", "TypeError", "OverflowError")
+            result.get("errorType") not in _BATCH_ERROR_TYPES
             or not isinstance(result.get("error"), str)):
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     return result
@@ -534,31 +537,14 @@ def manual_repair_due(task, limit):
         _manual_repair_due_python, task, limit)
 
 
-# ---- 批量判定入口（加速Rust12，工部施工；GLM 周额度 0% 明标
-# 降级零调用）----
-# judge_batch(calls)：calls=[(kind, *args)]，kind 为五件判定名
-# （validate(contract,permits)/allows_subscription(contract)/
-# accepted(task)/repair_due(task,limit)/manual_repair_due(task,
-# limit)），返回等长同序 value 列表（validate 的 value 恒 True，
-# 同 Rust ok 值）。一次 spawn 走 console-core batch-check，判定
-# 源与单条子命令共用 Rust goal_contract::check_case，信封/等长/
-# 逐条形状校验共用 backend/batch_check.py（与 channel_tasks/
-# issue_event 同一份，不复制三份）；信封篡改整批 fail-closed
-# 不部分采信，逐条按本面模式收敛：validate 故障/畸形/假 ok
-# （value 非 true）抛 ValueError unavailable，bool 四件故障/
-# 畸形/假 ok（value 非 bool）返回 False 继续后条，语义异常按
-# 原类型抛且首错后条不处理（validate 的非 ValueError 语义
-# 异常按单条口径收敛 ValueError unavailable）——与逐条单判定
-# 顺序等价。序差明标：全部 case 先建后 spawn（后条 encode 错
-# 先于前条判定被发现，但按序处理时才收敛/抛出，位置不提前；
-# permits 预查询同单条口径）。回滚：BATCH_RUST_CHECK=0 逐条
-# 单 spawn 交错处理（性能降级明标，判定等价矩阵守，首错后条
-# 不 spawn）；GOAL_CONTRACT_RUST_CHECK=0 纯 Python 逐条原判定
-# 非等价降级明标。空批/超 512/未知 kind/参数个数错为编程
-# 错误，spawn 前抛 ValueError 拒绝（空批不返回 []）。子进程
-# env 仅 PATH、stdin 无 secret。真实面：step_context 多依赖
-# accepted 合批（见该函数序差明标）；其余生产调用点多为单件
-# 或短路依赖（盘点见施工报告），不硬批。
+# judge_batch([(kind, *args), ...]) 与单条共用 Rust check_case 和
+# backend/batch_check.py 信封，返回等长同序结果。空批、超 512、未知
+# kind 或参数数量错误在启动前拒绝。多依赖 accepted 在 step_context 合批。
+# 先编码整批，按调用顺序处理编码错误和语义异常，首错即停。信封异常
+# 整批拒绝；validate 不为 True 或抛非 ValueError 语义异常按 unavailable
+# 拒绝，另四项故障或返回非布尔值按 False 继续。子进程只继承 PATH。
+# BATCH_RUST_CHECK=0 逐条启动；GOAL_CONTRACT_RUST_CHECK=0 为非等价
+# Python 应急降级。permits 预查询与单判相同。
 _BATCH_ERROR_TYPES = ("ValueError", "KeyError", "AttributeError",
                       "TypeError", "OverflowError")
 

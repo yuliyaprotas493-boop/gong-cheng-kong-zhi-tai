@@ -1,5 +1,6 @@
 """Loopback-only owner console. No public listener or anonymous control API."""
 import argparse
+from functools import cache
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_goal as mobile
 import goal_planner
+import goal_response
 import resource_config
 import goal_intake
 import goal_schedule
@@ -27,37 +29,13 @@ import github_issue_queue
 mr = mobile.runner.mr
 log = logging.getLogger(__name__)
 
+@cache
+def _warn_refresh():
+    log.warning("Public model refresh failed; ranking may be unavailable")
+
 
 def plan_view(result):
-    contract = result.get("contract", {})
-    reference = contract.get("authorizationRef", "")
-    if reference.startswith("github-issue-comment-"):
-        source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
-    elif reference.startswith("linear-issue-comment-"):
-        source = "Linear issue comment " + reference.removeprefix("linear-issue-comment-")
-    elif reference.startswith("github-issue-update-"):
-        source = "GitHub issue update #" + reference.removeprefix("github-issue-update-")
-    elif reference.startswith("github-issue-"):
-        source = "GitHub issue #" + reference.removeprefix("github-issue-")
-    elif reference.startswith("linear-issue-update-"):
-        source = "Linear issue update " + reference.removeprefix("linear-issue-update-")
-    elif reference.startswith("linear-issue-"):
-        source = "Linear issue " + reference.removeprefix("linear-issue-")
-    elif reference.startswith("github-check-run-"):
-        source = "GitHub check run #" + reference.removeprefix("github-check-run-")
-    elif reference.startswith("github-pr-review-"):
-        source = "GitHub PR review " + reference.removeprefix("github-pr-review-")
-    elif reference.startswith("github-pr-comment-"):
-        source = "GitHub PR line comment " + reference.removeprefix("github-pr-comment-")
-    elif reference.startswith("schedule-"):
-        source = "本机周期任务 " + reference.removeprefix("schedule-")[:16]
-    else:
-        source = None
-    return dict(state=result["state"], digest=result.get("proposalDigest"),
-                revision=result.get("planRevision"), title=contract.get("objective"),
-                source=source,
-                steps=[dict(label=mr.org.SEATS[s["seat"]][0], text=s["instruction"],
-                            dependencies=len(s["dependsOn"])) for s in contract.get("steps", [])])
+    return goal_response.plan_view(result, mr.org.SEATS)
 
 
 def review_receipt_view(execution):
@@ -521,7 +499,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 try:
                     public_model_data.refresh(data)
                 except Exception:
-                    pass  # ranking remains unknown when fresh data are unavailable
+                    _warn_refresh()
         proposal = seat_selection.recommend(data, body["seat"], body["minimum"])
         if action == "route_order":
             if proposal["revision"] != body["revision"]:
@@ -651,6 +629,14 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action in ("decision-choice", "decision-feedback", "decision-reveal"):
+        from decision_host import respond
+        return respond(path, cfg, row, body)
+    if action in ("memory-correct", "memory-withdraw"):
+        from owner_brief import change
+        return change(path, cfg, row, body)
+    if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair", "review_step", "review_artifact"):
+        raise ValueError("delegated plan requires new authorization")
     if action == "request_repair":
         required = {"action", "id", "step", "revision", "digest"}
         if (set(body) != required or not isinstance(body["step"], str)
@@ -772,29 +758,33 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return mobile.execute(path, gid, row["authorizationDigest"], command, owner=True)
     if action == "command":
         return invoke(body["command"])
-    sync = invoke("sync")
+    if action == "detail":
+        sync, store, loaded, report = mobile.owner_sync(path, gid, row["authorizationDigest"])
+    else:
+        sync = invoke("sync")
     if action == "advance":
         if sync["status"]["revision"] != body["revision"] or sync["planRevision"] != body["plan"]:
             raise ValueError("stale goal")
         report = mobile.wake.advance_goal(cfg,row,config_path=path,manual_repair_dispatch=True)
         return {"states":[a["state"] for a in report.get("actions",[])]}
     if action == "detail":
-        store = mobile.ChannelTasks(db)
-        root, goal, children = mobile.runner.load_goal(store, gid)
-        if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+        root, goal, children = loaded
+        if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
             raise ValueError
         contract = goal["contract"]
         plan_by_key = {step["key"]: step for step in contract["steps"]}
         channel = store.get_channel(root["channel_id"])
-        handoff_active = (root["state"] in ("queued", "waiting")
+        handoff_active = ("intentOwner" not in goal and root["state"] in ("queued", "waiting")
                           and contract["expiresAt"] > mobile.time.time()
                           and goal.get("digest") == goal_planner.gc.digest(contract)
                           and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
-        handoff_snapshot = goal_planner.gc.plan_snapshot(store, root)
+        handoff_snapshot = report["planSnapshot"]
+        states = {s["id"]: s["state"] for s in report["steps"]}
+        positions = {t["id"]: i for i, t in enumerate(children, 1)}
         steps = []
         for t in children:
             execution = t.get("textExecution") or {}
-            manual_repair_eligible = mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
+            manual_repair_eligible = t["state"] == "paused" and mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
             step_plan = plan_by_key.get(t["goalStep"]["key"])
             handoff_seats = []
             if (handoff_active and step_plan is not None and t["state"] == "queued"
@@ -804,20 +794,17 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                     for seat in mr.org.SEATS
                     if seat != t["owner"] and seat.split(".", 1)[0] == department
                     and seat in channel["members"] and mr.org.permits(seat, step_plan["action"])]
-            steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
-                              text=t["instruction"], state=mobile.runner.step_state(store,t),
-                              repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
-                              handoffEligible=bool(handoff_seats), handoffTaskRevision=t["revision"] if handoff_seats else None,
-                              handoffSeats=handoff_seats,
-                              manualRepairEligible=manual_repair_eligible,
-                              manualRepairRevision=t["revision"] if manual_repair_eligible else None,
-                              manualRepairPending=t.get("manualRepairAwaitingDispatch") is True,
-                              reviewPending=execution.get("status") == "review_required",
-                              reviewRevision=t["revision"] if execution.get("status") == "review_required" else None,
-                              reviewDigest=execution.get("outputDigest") if execution.get("status") == "review_required" else None,
-                              reviewReceipt=review_receipt_view(execution),
-                              delivery=bool(t.get("engineeringDelivery")), deps=[i+1 for i,other in enumerate(children) if other["id"] in t["goalStep"]["dependencyIds"]]))
-        return dict(**sync, steps=steps, handoffSnapshot=handoff_snapshot,
+            steps.append(goal_response.detail_step(
+                t, mr.org.SEATS[t["owner"]][0], states[t["id"]], handoff_seats,
+                manual_repair_eligible, review_receipt_view(execution), positions))
+        if "delegation" in row:
+            for item in steps:
+                item.update(reviewPending=False, handoffEligible=False, manualRepairEligible=False)
+        from owner_brief import project
+        brief = project(cfg, row, loaded, sync)
+        if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
+            raise ValueError("enrollment changed")
+        return dict(**sync, brain=brief, delegated="delegation" in row, steps=steps, handoffSnapshot=handoff_snapshot,
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
                     replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),

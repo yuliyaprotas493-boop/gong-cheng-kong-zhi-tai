@@ -158,10 +158,24 @@ fn receipt_case(case: &J) -> Result<String, String> {
     ])))
 }
 
+/// A waiting marker alone cannot prove that a previous request was unsent.
+/// No invocation, prompt, session identifier or provider text enters this check.
+fn retry_case(case: &J) -> Result<String, String> {
+    let mut safe = true;
+    for name in ["identityMatches", "noDelivery", "attemptsKnown", "preflightOnly"] {
+        match case.get(name) {
+            Some(J::Bool(value)) => safe &= *value,
+            _ => return Err(format!("expected boolean {name}")),
+        }
+    }
+    Ok(to_string(&obj(vec![("retrySafe", J::Bool(safe))])))
+}
+
 pub(crate) fn check_case(case: &J) -> Result<J, String> {
     let value = match str_field(case, "kind")? {
         "claim" => claim_case(case)?,
         "receipt" => receipt_case(case)?,
+        "retry" => retry_case(case)?,
         kind => return Err(format!("未知 kind: {kind}")),
     };
     Ok(obj(vec![("status", s("ok")), ("value", s(&value))]))
@@ -309,5 +323,26 @@ mod tests {
         // 字段不等却取了 state
         let bad3 = r#"{"kind":"receipt","isDict":true,"invocationMismatch":false,"seatMismatch":true,"fingerprintMismatch":null,"stateCompleted":false,"stateResourceWaiting":null}"#;
         assert!(check_case(&parse(bad3).unwrap()).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn retry_requires_all_four_facts_and_rejects_incomplete_input() {
+        for bits in 0..16 {
+            let case = obj(vec![
+                ("identityMatches", J::Bool(bits & 1 != 0)),
+                ("noDelivery", J::Bool(bits & 2 != 0)),
+                ("attemptsKnown", J::Bool(bits & 4 != 0)),
+                ("preflightOnly", J::Bool(bits & 8 != 0)),
+            ]);
+            let result = parse(&retry_case(&case).unwrap()).unwrap();
+            assert!(matches!(result.get("retrySafe"), Some(J::Bool(v)) if *v == (bits == 15)));
+        }
+        assert!(retry_case(&obj(vec![("identityMatches", J::Null)])).is_err());
     }
 }

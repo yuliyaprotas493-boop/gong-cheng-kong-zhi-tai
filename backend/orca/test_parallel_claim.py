@@ -38,17 +38,21 @@ class ClaimRetryTests(unittest.TestCase):
                 if outer.attempts == 1 or outer.fail_always:
                     if outer.change_task: outer.row['revision'] += 1
                     raise Conflict('snapshot conflict')
-                outer.row.update(revision=2,state='running',textExecution={'invocation':'task-a'})
+                outer.row.update(revision=2,state='running',textExecution={'invocation':'task-a','dispatchGeneration':kw['dispatch_generation']})
                 return copy.deepcopy(outer.row),'input'
+            def cancellation_check(self, task): return lambda: False
             def text_authorized(self,*a): return True
             def apply_text_receipt(self,key,receipt,**kw):
+                if receipt['state'] != 'completed': raise AssertionError('unexpected authority failure')
                 return {'id':key,'state':'waiting','textExecution':{'status':'review_required'}}
         def run_bound(*a,**kw):
             self.assertTrue(kw['before_prompt']())
             self.sent += 1
-            return {'state':'completed','invocation':'task-a'}
+            return {'state':'completed','invocation':'task-a','dispatchGeneration':kw['dispatch_generation']}
         mr=SimpleNamespace(org=SimpleNamespace(permits=lambda *_:True), lock=lambda *_:nullcontext(),open_client=lambda *_:None,run_bound=run_bound)
         cfg=SimpleNamespace(snapshot=lambda *_:(None,{'seats':{'bing.1':{'bindings':[]}}},{},'rev'))
+        cfg.read_locked=lambda *_:cfg.snapshot()[:3]
+        cfg.revision=lambda *_:'rev'
         modules={'model_resources':mr,'resource_config':cfg,'channel_tasks':SimpleNamespace(ChannelTasks=Store,ChannelTaskError=ChannelError,BlockedError=ChannelError,RevisionConflictError=Conflict)}
         spec=importlib.util.spec_from_file_location('isolated_task_text',Path(__file__).with_name('task_text.py'))
         self.tt=importlib.util.module_from_spec(spec)

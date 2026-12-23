@@ -67,15 +67,18 @@ def degraded_counts():
 
 HERE = Path(__file__).resolve().parent
 try:
+    from . import acp_pipes
     from .acp_util import _degraded_msg, _which
 except ImportError:
+    import acp_pipes
     from acp_util import _degraded_msg, _which
 HOME = Path.home()
 PROMPT_TEXT = "只回复 ok 两个字母, 不要调用任何工具。"
 CHEAP_HINTS = ("free", "flash", "mini", "lite", "haiku", "nano", "small")
 # Bound per-process buffering and per-prompt output; exceeding any limit aborts the transport.
 MAX_ACP_FRAME_CHARS = 256 * 1024
-MAX_ACP_QUEUED_MESSAGES = 16
+MAX_ACP_QUEUED_MESSAGES = 256
+MAX_ACP_QUEUE_BYTES = 4 * 1024 * 1024
 MAX_ACP_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ACP_UPDATES = 8192
 MAX_ACP_STDERR_LINE_CHARS = 8192
@@ -178,12 +181,7 @@ class AcpClient:
             [str(HOME / ".npm-global/bin"), str(HOME / ".opencode/bin"),
              str(HOME / ".local/bin"), full_env.get("PATH", "")])
         full_env.update(env or {})
-        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True,
-                                  bufsize=1, env=full_env,
-                                  cwd=cwd or str(HERE))
-        self.q = queue.Queue(maxsize=MAX_ACP_QUEUED_MESSAGES)
+        self.q = acp_pipes.FrameQueue(MAX_ACP_QUEUED_MESSAGES, MAX_ACP_QUEUE_BYTES)
         self.updates = []
         self.text_parts = []
         self.response_text_bytes = 0
@@ -201,47 +199,30 @@ class AcpClient:
         self.cancel_error = None
         self.config_violation = False
         self.stderr_tail = []
-        threading.Thread(target=self._reader, daemon=True).start()
-        threading.Thread(target=self._err_reader, daemon=True).start()
+        self._pipes = None
         self._id = 0
-
-    def _reader(self):
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  bufsize=1, env=full_env,
+                                  cwd=cwd or str(HERE))
         try:
-            while True:
-                ln = self.p.stdout.readline(MAX_ACP_FRAME_CHARS + 1)
-                if not ln:
-                    break
-                if len(ln) > MAX_ACP_FRAME_CHARS:
-                    self._reader_error = "ACP JSON-RPC frame exceeded limit"
-                    break
-                try:
-                    self.q.put_nowait(ln)
-                except queue.Full:
-                    self._reader_error = "ACP response queue exceeded limit"
-                    break
-        except Exception:
-            self._reader_error = "ACP stdout reader failed"
-        finally:
-            self._reader_done.set()
-            try:
-                self.q.put_nowait(None)  # EOF 哨兵; 不得阻塞 reader
-            except queue.Full as _degraded_exc:
-                _degraded("acp_client._reader:210", _degraded_exc)
+            if os.name == "posix" and os.environ.get("CONSOLE_ACP_SELECTOR") != "0":
+                self._pipes = acp_pipes.attach(self, MAX_ACP_FRAME_CHARS, MAX_ACP_STDERR_LINE_CHARS)
+            else:
+                acp_pipes.threaded(self, MAX_ACP_FRAME_CHARS, MAX_ACP_STDERR_LINE_CHARS, _degraded)
+        except BaseException:
+            self.p.kill()
+            self.close()
+            raise
 
-    def _err_reader(self):
-        try:
-            while True:
-                ln = self.p.stderr.readline(MAX_ACP_STDERR_LINE_CHARS + 1)
-                if not ln:
-                    break
-                self.stderr_tail = (self.stderr_tail +
-                                    [ln[:MAX_ACP_STDERR_LINE_CHARS].rstrip()])[-8:]
-        except Exception as _degraded_exc:
-            _degraded("acp_client._err_reader:221", _degraded_exc)
-
-    def send(self, obj):
-        self.p.stdin.write(json.dumps(obj) + "\n")
-        self.p.stdin.flush()
+    def send(self, obj, deadline=None):
+        line = json.dumps(obj) + "\n"
+        if self._pipes is None:
+            self.p.stdin.write(line)
+            self.p.stdin.flush()
+        else:
+            acp_pipes.send(self, line, deadline, obj.get("method") == "session/prompt")
 
     def _cancelled(self):
         if not callable(self.cancel_check):
@@ -299,15 +280,17 @@ class AcpClient:
             self.response_update_count = 0
         if self._reader_error:
             return self._stream_limit_failure(method, params)
+        if self._reader_done.is_set():
+            return None
         self._id += 1
         rid = self._id
+        deadline = time.monotonic() + timeout
         try:
             self.send({"jsonrpc": "2.0", "id": rid, "method": method,
-                       "params": params})
+                       "params": params}, deadline)
         except Exception:
             return None
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if method == "session/prompt" and self._cancelled():
                 self._request_session_cancel(params.get("sessionId"))
                 return {"error": {"code": -32800,
@@ -315,11 +298,11 @@ class AcpClient:
             if self._reader_error:
                 return self._stream_limit_failure(method, params)
             try:
-                ln = self.q.get(timeout=min(0.2, max(0.01, deadline - time.time())))
+                ln = self.q.get(timeout=min(0.2, max(0.01, deadline - time.monotonic())))
             except queue.Empty:
                 if self._reader_error:
                     return self._stream_limit_failure(method, params)
-                if self._reader_done.is_set():
+                if self._reader_done.is_set() and self.q.empty():
                     return None
                 continue
             if ln is None:  # 子进程 stdout 关闭
@@ -347,6 +330,9 @@ class AcpClient:
                 if not isinstance(upd, dict):
                     continue
                 kind = upd.get("sessionUpdate")
+                if not isinstance(kind, str) or len(kind) > 128:
+                    self._reader_error = "invalid ACP session update name"
+                    return self._stream_limit_failure(method, params)
                 self.response_update_count += 1
                 if self.response_update_count > MAX_ACP_UPDATES:
                     self._reader_error = "ACP session update count exceeded limit"
@@ -414,6 +400,9 @@ class AcpClient:
                 self.p.wait(timeout=5)
             except Exception as _degraded_exc:
                 _degraded("acp_client.close:396", _degraded_exc)
+        if self._pipes is not None:
+            acp_pipes.detach(self._pipes)
+            self._pipes = None
         for f in (self.p.stdout, self.p.stderr):
             try:
                 f.close()

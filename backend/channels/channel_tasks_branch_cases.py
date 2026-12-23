@@ -257,6 +257,17 @@ def _after_child_case(store, child):
                                     break
                 except Exception:
                     category = "error"
+    # Rust checks the parent before touching either collection. For a
+    # non-waiting parent neither collection can affect its verdict. For a
+    # waiting parent, project only unambiguous JSON relations. Keep all
+    # malformed or exotic shapes on the original error-preserving path.
+    if category == "noop":
+        item_values = []
+    elif (category == "ok" and type(parent_id) is str
+            and all(type(v) is dict and (v["parent"] is None or type(v["parent"]) is str)
+                    for v in task_values)):
+        task_values = [v for v in task_values if v is parent or v["parent"] == parent_id]
+        lookup["index"] = next((i for i, v in enumerate(task_values) if v is parent), -1)
     item_facts = []
     for value in item_values:
         fact = _item_fact(value)
@@ -274,7 +285,7 @@ def _after_child_case(store, child):
             "parentTruthy": parent_truthy,
             "lookup": lookup,
             "tasksError": tasks_error,
-            "tasks": [_child_fact(v) for v in task_values],
+            "tasks": [] if category == "noop" else [_child_fact(v) for v in task_values],
             "containerError": container_error,
             "items": item_facts}
     parent_index = lookup["index"] if lookup["status"] == "ok" else -1

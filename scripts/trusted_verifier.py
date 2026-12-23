@@ -7,11 +7,11 @@ Security & anti-fake-green invariants:
 2. Symlink refusal: rejects symlinked verdict paths, scan targets and test
    targets.
 3. Trusted structured test results: tests are executed by a runner owned by
-   this verifier (source embedded below, never taken from the test tree).
+   this verifier (source in trusted_test_runner.py, independent of the test tree).
    The runner reports discovered/run/failure/error/skip counts as JSON over
    an inherited pipe fd, HMAC-signed with a per-run nonce the verifier feeds
-   it on stdin before the test module is imported. Test stdout/stderr is
-   captured separately and never parsed for counts, so a test file printing
+   it on stdin before the test module is imported. The verifier discards
+   standard output and error without parsing them for counts, so a test file printing
    a forged ``Ran 999 tests`` line cannot manufacture a PASS. A missing,
    malformed or badly-signed result is a FAIL.
 4. Zero-skip & non-zero-test floor: any skipped test or zero tests actually
@@ -46,9 +46,7 @@ import hmac
 import json
 import os
 import secrets
-import subprocess
 import sys
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,88 +56,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import structural_gate  # noqa: E402
 
-# Runner executed in the child interpreter. It is part of this verifier, not
-# of the code under test. Protocol:
-#   argv: [runner, <test_file>, <result_fd>]
-#   stdin: one line, hex nonce (read and consumed before importing tests)
-#   result_fd: one JSON line {"payload": {...}, "signature": hex hmac}
-# Test stdout/stderr is redirected to buffers during import+run so printed
-# text can never be mistaken for runner output.
-_TRUSTED_RUNNER_SRC = r"""
-import hashlib
-import hmac
-import importlib.util
-import io
-import json
-import os
-import sys
-import unittest
-
-nonce_hex = sys.stdin.readline().strip()
-sys.stdin = io.StringIO("")
-test_path = sys.argv[1]
-result_fd = int(sys.argv[2])
-sys.argv = [test_path]
-
-# Capture trusted references before importing any test code.
-Loader = unittest.TestLoader
-Runner = unittest.TextTestRunner
-
-payload = {
-    "discovered_count": 0,
-    "tests_run": 0,
-    "failures": 0,
-    "errors": 0,
-    "skipped": 0,
-    "expected_failures": 0,
-    "unexpected_successes": 0,
-    "was_successful": False,
-    "runner_error": None,
-}
-real_stdout, real_stderr = sys.stdout, sys.stderr
-sys.stdout = io.StringIO()
-sys.stderr = io.StringIO()
-try:
-    parent = os.path.dirname(os.path.abspath(test_path))
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
-    spec = importlib.util.spec_from_file_location("_trusted_test_module", test_path)
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load test module: " + test_path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    suite = Loader().loadTestsFromModule(module)
-    payload["discovered_count"] = suite.countTestCases()
-    stream = io.StringIO()
-    result = Runner(stream=stream, verbosity=2).run(suite)
-    payload["tests_run"] = int(result.testsRun)
-    payload["failures"] = len(result.failures)
-    payload["errors"] = len(result.errors)
-    payload["skipped"] = len(result.skipped)
-    payload["expected_failures"] = len(result.expectedFailures)
-    payload["unexpected_successes"] = len(result.unexpectedSuccesses)
-    payload["was_successful"] = bool(result.wasSuccessful())
-except BaseException as exc:  # runner must always report, never die silently
-    payload["runner_error"] = type(exc).__name__ + ": " + str(exc)
-finally:
-    sys.stdout = real_stdout
-    sys.stderr = real_stderr
-
-canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-try:
-    key = bytes.fromhex(nonce_hex)
-except ValueError:
-    key = b""
-signature = hmac.new(key, canonical, hashlib.sha256).hexdigest()
-data = (json.dumps({"payload": payload, "signature": signature}) + "\n").encode("utf-8")
-view = memoryview(data)
-while view:
-    written = os.write(result_fd, view)
-    view = view[written:]
-os.close(result_fd)
-sys.exit(0 if payload["was_successful"] and payload["tests_run"] > 0 else 1)
-"""
+from trusted_test_runner import _run_one_test_file  # noqa: E402
 
 
 def _utc_now() -> str:
@@ -260,98 +177,6 @@ def _path_violation(target: str | Path, repo_root: Path | None) -> str | None:
     if resolved != root and root not in resolved.parents:
         return "path_outside_repo_root"
     return None
-
-
-def _run_one_test_file(tf_path: Path, timeout_s: float) -> dict[str, Any]:
-    """Run one test file via the trusted runner; return structured result.
-
-    Never parses test stdout/stderr for counts.
-    """
-    nonce = secrets.token_bytes(32)
-    read_fd, write_fd = os.pipe()
-    chunks: list[bytes] = []
-
-    def _drain() -> None:
-        while True:
-            try:
-                chunk = os.read(read_fd, 65536)
-            except OSError:
-                return
-            if not chunk:
-                return
-            chunks.append(chunk)
-
-    reader = threading.Thread(target=_drain, daemon=True)
-    reader.start()
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-I", "-c", _TRUSTED_RUNNER_SRC, str(tf_path), str(write_fd)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            pass_fds=(write_fd,),
-        )
-    except OSError as exc:
-        os.close(write_fd)
-        reader.join(timeout=2)
-        os.close(read_fd)
-        return {"ok": False, "reason": "trusted_runner_spawn_failed", "error": str(exc),
-                "ran_count": 0, "returncode": None}
-    os.close(write_fd)
-    try:
-        _stdout, _stderr = proc.communicate(input=nonce.hex() + "\n", timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        try:
-            proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:  # noqa: AFG001 - already killed; timeout verdict below stands
-            proc.kill()
-        reader.join(timeout=2)
-        os.close(read_fd)
-        return {"ok": False, "reason": "timeout", "ran_count": 0, "returncode": None}
-    reader.join(timeout=5)
-    os.close(read_fd)
-
-    raw = b"".join(chunks).strip()
-    try:
-        envelope = json.loads(raw.decode("utf-8"))
-        payload = envelope["payload"]
-        signature = envelope["signature"]
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        expected = hmac.new(nonce, canonical, hashlib.sha256).hexdigest()
-        if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
-            raise ValueError("bad runner signature")
-        ran_count = int(payload["tests_run"])
-        discovered = int(payload["discovered_count"])
-        failures = int(payload["failures"])
-        errors = int(payload["errors"])
-        skipped = int(payload["skipped"])
-    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
-        return {"ok": False, "reason": "trusted_runner_result_invalid",
-                "ran_count": 0, "returncode": proc.returncode}
-
-    base = {
-        "ran_count": ran_count,
-        "discovered_count": discovered,
-        "failures": failures,
-        "errors": errors,
-        "skipped": skipped,
-        "returncode": proc.returncode,
-    }
-    # Order matters: zero_tests_ran before unittest_failed (a file that
-    # discovers/runs nothing must not be reported as a mere test failure).
-    if ran_count <= 0:
-        return {**base, "ok": False, "reason": "zero_tests_ran"}
-    if payload.get("runner_error") or failures > 0 or errors > 0 or proc.returncode != 0:
-        return {**base, "ok": False, "reason": "unittest_failed"}
-    if skipped > 0:
-        return {**base, "ok": False, "reason": "skipped_tests_forbidden"}
-    if discovered != ran_count:
-        return {**base, "ok": False, "reason": "test_count_mismatch"}
-    if not payload.get("was_successful"):
-        return {**base, "ok": False, "reason": "unittest_failed"}
-    return {**base, "ok": True, "reason": "ok"}
 
 
 def run_trusted_verification(

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>目标控制入口离线验证</title></head>
+<body><div id="root"></div><script type="module">
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { GoalEntry } from "../../src/app/index.ts";
+import "../../src/theme.css";
+import "../../src/refine.css";
+import "../../src/interaction-fixes.css";
+import "../../src/page-design.css";
+import "../../src/polish.css";
+import "../../src/construction.css";
+import "../../src/compact-layout.css";
+const focus = new URLSearchParams(location.search).get("focus");
+createRoot(document.getElementById("root")).render(React.createElement(GoalEntry, { focus }));
+</script></body>
+</html>

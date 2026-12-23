@@ -21,6 +21,8 @@ pub(crate) fn dispatch_check(args: &[String]) -> Option<ExitCode> {
                 ExitCode::from(1)
             }
         }
+        Some("elastic-plan") if args.len() == 3 && args[2] == "--stdin" => crate::elastic::cli(),
+        Some("project-order") if args.len() == 3 && args[2] == "--stdin" => crate::project_order::cli(),
         Some("health") => health_cli(&args),
         Some("scan") => scan_cli(&args),
         Some("claim-check") => match args.get(2).map(|x| x.as_str()) {

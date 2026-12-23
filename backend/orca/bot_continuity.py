@@ -18,14 +18,26 @@ rust-unavailable 拒绝排序/配置变更，记 LAST_RUST_ERROR），
 coverage/councils/deliberate/checkout/duty_status、
 observe/record_duty 落盘留 Python 明标未迁。
 """
+from functools import lru_cache
 import hashlib
+import logging
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+if str(HERE.parent / "collector") not in sys.path:
+    sys.path.insert(0, str(HERE.parent / "collector"))
+import core_decisions
+
+
+@lru_cache(maxsize=8)
+def warn_evidence_once(operation):
+    """Only fixed operation names. Never include receipt contents or paths."""
+    logging.getLogger(__name__).warning("Seat evidence unavailable during %s", operation)
 
 
 def workspace(root, seat):
@@ -93,8 +105,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)  # Decimal conversion exceeded Python's digit limit. Encode in chunks.
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""
@@ -157,47 +168,17 @@ def _expected_for(case):
 
 
 def _judge(case):
-    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    """Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
     global LAST_RUST_ERROR
     try:
         expected = _expected_for(case)
     except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
         expected = None
-    binp = _console_core_bin()
-    if not binp.is_file() or not os.access(binp, os.X_OK):
-        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
-    env = {}
-    if os.environ.get("PATH"):
-        env["PATH"] = os.environ["PATH"]
-    try:
-        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
-    except (ValueError, RecursionError) as exc:
-        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
-    try:
-        proc = subprocess.run(
-            [str(binp), "bot-continuity-check", "--stdin"],
-            input=payload, capture_output=True, text=True, env=env,
-            timeout=_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
-    except (OSError, UnicodeEncodeError) as exc:
-        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
-    try:
-        doc = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        raise _RustUnavailable(
-            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
-    if (proc.returncode != 0 or not isinstance(doc, dict)
-            or doc.get("ok") is not True
-            or not isinstance(doc.get("results"), list)
-            or len(doc["results"]) != 1
-            or not isinstance(doc["results"][0], dict)
-            or doc["results"][0].get("status") != "ok"
-            or not isinstance(doc["results"][0].get("value"), str)):
-        raise _RustUnavailable(
-            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
-            f"{str(doc)[:200]}")
-    verdict = doc["results"][0]["value"]
+    result = core_decisions.judge(_console_core_bin(), "bot-continuity",
+                                  case, (), _RUST_TIMEOUT_SEC, _RustUnavailable)
+    if result.get("status") != "ok" or not isinstance(result.get("value"), str):
+        raise _RustUnavailable("malformed_result: expected a string verdict")
+    verdict = result["value"]
     if expected is None or verdict != expected:
         raise _RustUnavailable("malformed_result: verdict contradicts facts")
     LAST_RUST_ERROR = None
@@ -355,7 +336,9 @@ def coverage(root, runtime, registry, index, now=time.time):
                         continue
                     if runtime.goal_quota_wait(root, index, [b], True):
                         continue
-                except (OSError, ValueError, TypeError, KeyError):
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        warn_evidence_once("coverage check")
                     continue
                 recent.append(seat)
                 break
@@ -501,8 +484,9 @@ def duty_status(root, runtime, registry, index, now=time.time):
                                  "model":actual["model"],"at":item["at"]}
                     if latest is None or candidate["at"] > latest["at"]:
                         latest = candidate
-                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
-                    continue
+                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        warn_evidence_once("duty check")
             duties.append(latest or {"action":action,"state":"unverified"})
         result.append({"seat":seat,"configured":bool(routes),"duties":duties})
     return result

@@ -15,7 +15,7 @@ from channel_tasks_base import (
     BlockedError, InvalidTransitionError, RevisionConflictError,
     StoreCorruptError, ValidationError, _check_member_name_python, _now,
 )
-from channel_tasks_judge import _judge_or_unavailable, _judge_route_attention
+from channel_tasks_judge import _judge_or_unavailable, _judge_route_attention, _batch_disabled, _run_batch_rust
 from channel_tasks_route_cases import _require_member_case, _route_attention_disabled
 from channel_tasks_rust import (
     _RustUnavailable, _ancestry_case, _dispatch_case, _revision_case,
@@ -219,6 +219,18 @@ class _OpsMixin:
             # unavailable 收敛为 BlockedError（拒绝方向），语义异常
             # （Blocked/StoreCorrupt/KeyError 等）原样透传
             raise BlockedError(str(exc)) from exc
+
+    def snapshot_ancestry(self, tasks):
+        """Read-only snapshot hint. Never reuse this for a write or claim."""
+        if len(tasks) < 2 or _rust_disabled() or _batch_disabled():
+            return None
+        try:
+            entries = [("channel-task", _ancestry_case(self, t)) for t in tasks]
+            outcomes = _run_batch_rust(entries)
+        except (_RustUnavailable, RecursionError, ValueError):
+            return {t["id"]: False for t in tasks}
+        return {t["id"]: outcome["status"] == "ok" and outcome.get("value") == "ok"
+                for t, outcome in zip(tasks, outcomes, strict=True)}
 
     def dispatch_blocker_python(self, task_id, *, claimed=False):
         """原判定（回滚/oracle）：legacy queue eligibility。"""

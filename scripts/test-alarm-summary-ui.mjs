@@ -1,3 +1,4 @@
+import {checkHomeBanner} from "./check-home-banner-import.mjs"
 import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
@@ -6,8 +7,8 @@ import test from "node:test"
 // 第二波延后、schema 校验、读不到不回 count=0、三态明标、
 // 过期 36 小时不报无告警、总览横幅挂载、旧文案显示层换口径。
 const read = (p) => readFile(new URL(p, import.meta.url), "utf8")
-const [api, banner, app] = await Promise.all([
-  read("../src/api.ts"), read("../src/alarmSummary.tsx"), read("../src/App.tsx"),
+const [api, banner] = await Promise.all([
+  read("../src/api.ts"), read("../src/alarmSummary.tsx"),
 ])
 
 test("fetch alarm-summary 第二波延后，schema 校验，读不到不冒充无告警", () => {
@@ -45,8 +46,7 @@ test("有告警显未处置/逾期/直达数，详情纯文本，旧文案换现
 })
 
 test("总览挂载横幅，紧跟目标自动执行横幅", () => {
-  assert.match(app, /import \{ AlarmSummaryBanner \} from "\.\/alarmSummary";/)
-  assert.match(app, /<GoalAutorunBanner \/>\s*\n\s*<AlarmSummaryBanner \/>/)
+  checkHomeBanner("AlarmSummaryBanner", "alarmSummary", "GoalAutorunBanner")
 })
 
 test("计数整数/范围/末条一致/0条ok（刑部条件1返工）", () => {

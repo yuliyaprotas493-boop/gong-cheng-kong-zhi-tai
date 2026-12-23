@@ -1,3 +1,4 @@
+import {checkHomeBanner} from "./check-home-banner-import.mjs"
 import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
@@ -975,9 +976,9 @@ test("年龄计算：秒/分钟/小时/未来/非有限", () => {
 
 test("接线：第二波延后、schema 校验、失败抛错、总览挂载、44px、无 XSS 注入面", async () => {
   const read = (p) => readFile(new URL(p, import.meta.url), "utf8")
-  const [api, banner, app, pkg] = await Promise.all([
+  const [api, banner, pkg] = await Promise.all([
     read("../src/api.ts"), read("../src/heartbeatBanner.tsx"),
-    read("../src/App.tsx"), read("../package.json"),
+    read("../package.json"),
   ])
   const defer = api.slice(api.indexOf("const DEFER_FIRST_FETCH"),
                           api.indexOf("let firstScreenGate"))
@@ -988,8 +989,7 @@ test("接线：第二波延后、schema 校验、失败抛错、总览挂载、4
                         api.indexOf("getRoutes"))
   assert.match(seg, /throw new Error/)
   assert.doesNotMatch(seg, /wired: false/)
-  assert.match(app, /import \{ HeartbeatSummaryBanner \} from "\.\/heartbeatBanner";/)
-  assert.match(app, /<SupervisorLivenessBanner \/>\s*\n\s*<HeartbeatSummaryBanner \/>/)
+  checkHomeBanner("HeartbeatSummaryBanner", "heartbeatBanner", "SupervisorLivenessBanner")
   assert.match(banner, /aria-label="心跳投影"/)
   assert.match(banner, /心跳投影读取中（状态未知）/)
   assert.match(banner, /心跳投影读取失败（状态未知）/)

@@ -1,0 +1,11 @@
+.goal-controls .gc-rooms h3{margin:0 0 8px}
+.gc-rooms .gc-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.gc-comparison div{border-left:3px solid var(--border);padding-left:10px}
+.gc-comparison div:first-child{border-color:var(--accent)}
+.gc-comparison dt{font-size:13px;color:var(--dim)}
+.gc-comparison dd{font-size:16px;font-weight:600}
+.gc-rooms .gc-evidence{border-radius:10px;padding:10px 12px;background:var(--bg);margin:8px 0}
+.goal-controls .gc-evidence p{margin:4px 0;font-size:14px}
+.gc-rooms .gc-opinion-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.gc-opinion-actions span{flex:1 0 8em;font-size:14px}
+.goal-controls .gc-opinion-actions button{margin:0;border:1px solid var(--border);font-size:14px}

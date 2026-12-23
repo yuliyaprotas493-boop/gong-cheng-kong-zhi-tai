@@ -33,6 +33,72 @@ class WakeupTests(unittest.TestCase):
     def cycle(self, inspect=lambda *_:'ready', advance=None):
         return gw.cycle(self.path, inspect=inspect, advance=advance or self.advance, clock=lambda:self.now)
 
+    def test_inspection_memory_pressure_is_visible_and_retries_without_claim(self):
+        self.config["goals"] = self.config["goals"][:1]
+        self.write()
+        def unavailable(*_):
+            raise MemoryError
+        result = self.cycle(inspect=unavailable)
+        self.assertEqual(result, {"state": "resource_waiting", "goalId": "a",
+                                  "reason": "memory_pressure", "retryAt": self.now + 1})
+        self.assertEqual(self.cycle()["state"], "idle")
+        self.assertEqual(self.calls, [])
+        self.now += 2
+        self.assertEqual(self.cycle()["state"], "action_processed")
+        self.assertEqual(self.calls, ["a"])
+
+    def test_memory_failure_at_recheck_differs_from_uncertain_execution(self):
+        self.config["goals"] = self.config["goals"][:1]
+        self.write()
+        checks = iter(["ready", None])
+        def inspect(*_):
+            if next(checks) is None:
+                raise MemoryError
+            return "ready"
+        result = self.cycle(inspect=inspect)
+        self.assertEqual((result["state"], result["reason"]), ("resource_waiting", "memory_pressure"))
+        self.assertEqual(self.calls, [])
+        def interrupted(*_):
+            raise MemoryError
+        self.now += 2
+        self.assertEqual(self.cycle(advance=interrupted)["state"], "execution_error")
+
+    def test_delegation_cannot_be_relabelled_as_engineering_delivery(self):
+        import test_delegated_goal
+        host = test_delegated_goal.Mandate()
+        self.addCleanup(host.doCleanups)
+        host.setUp()
+        host.commission()
+        config = gw.read_config(host.path)
+        row = config["goals"][0]
+        row.pop("delegation")
+        row["engineering"] = dict(taskId="task", planDigest=row.pop("approvedPlan"), baseCommit="c"*40,
+                                  repo=str(host.root), destination=str(host.root / "out"), allowedPaths=["a.py"])
+        host.path.write_text(json.dumps(config))
+        with patch("goal_engineering.pending_tasks") as pending:
+            result = gw.advance_goal(config, row, config_path=host.path)
+            pending.assert_not_called()
+            self.assertEqual(result["actions"][0]["state"], "requires_recheck")
+
+    def test_project_rotation_from_host_config_in_normal_cycle(self):
+        self.config["organization"] = True
+        goals = self.config["goals"]
+        goals.append(dict(goals[0], id="c", projectId="other", acceptedCostMicros=50))
+        for row in goals[:2]:
+            row.update(projectId="shared")
+        self.write()
+        self.assertEqual([self.cycle()["goalId"] for _ in range(4)], ["a", "c", "b", "c"])
+
+    def test_malformed_organization_policy_refused(self):
+        for field, value in (("organization", 1), ("acceptedCostMicros", -1), ("projectId", "")):
+            obj = self.config if field == "organization" else self.config["goals"][0]
+            obj[field] = value
+            self.write()
+            with self.assertRaises(ValueError):
+                self.cycle()
+            del obj[field]
+        self.assertFalse(self.calls)
+
     def test_fairness_survives_new_cycles(self):
         self.assertEqual(self.cycle()['goalId'],'a')
         self.now += 30

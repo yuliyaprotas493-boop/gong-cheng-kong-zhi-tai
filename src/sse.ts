@@ -1,4 +1,6 @@
-// SSE 实时推送客户端：替掉 20 秒轮询。
+import type { QueryClient } from "@tanstack/react-query";
+
+// SSE 实时推送客户端。
 // 后端 sse_server.py 发 AG-UI 词表事件 STATE_SNAPSHOT/STATE_DELTA/CUSTOM。
 // 续传口径（手动）：onerror 时主动 close 并退避新建 EventSource，
 // 浏览器原生 Last-Event-ID 自动续传随之失效——故手动记录最后收到的
@@ -11,9 +13,14 @@
 // 注入令牌（或同源反代转发 /events 时注入），令牌永不进前端代码/
 // 构建变量（VITE_* 会打进产物，严禁放令牌）。
 // 地址：同源 /events，或构建时 VITE_SSE_URL 指定（须为反代地址，见上）。
-// 连不上不报错刷屏：轮询兜底（60 秒）仍在，SSE 恢复后自动接管。
+// 连不上不报错刷屏：轮询兜底仍在，SSE 恢复后自动接管。
 export type SseStatus = "connecting" | "live" | "down";
 let status: SseStatus = "down";
+const goalInvalidations = new Set<() => void>();
+export function onGoalInvalidation(fn: () => void) {
+  goalInvalidations.add(fn);
+  return () => goalInvalidations.delete(fn);
+}
 const listeners = new Set<(s: SseStatus) => void>();
 export const sseStatus = () => status;
 export function onSseStatus(fn: (s: SseStatus) => void) {
@@ -46,7 +53,11 @@ function buildUrl(base: string, lastEventId: string): string {
 // 自动更新开关（整改2路5）：关时 SSE 事件不触发任何刷新，与轮询
 // refetchInterval 同口径；App 侧 setAuto 同步此旗（统一刷新入口）。
 let sseAutoRefresh = true;
-export function setSseAutoRefresh(enabled: boolean) { sseAutoRefresh = enabled; }
+const resume = new Set<() => void>();
+export function setSseAutoRefresh(enabled: boolean) {
+  sseAutoRefresh = enabled;
+  if (enabled) resume.forEach((fn) => fn());
+}
 export const sseAutoRefreshEnabled = () => sseAutoRefresh;
 // channel -> 只失效相关查询（局部更新，不再全局 invalidateQueries）。
 // 未知 channel 只刷 live，不叠加全量。
@@ -59,9 +70,15 @@ export const SSE_CHANNEL_QUERIES: Record<string, string[]> = {
   channel: ["inbox"], dashboard: ["dashboard"],
 };
 export const sseQueriesForChannel = (channel: string): string[] =>
-  SSE_CHANNEL_QUERIES[channel] ?? ["live"];
+  Object.hasOwn(SSE_CHANNEL_QUERIES, channel) ? SSE_CHANNEL_QUERIES[channel] : ["live"];
 
 export function startSse(onEvent: (channel: string, type: string) => void) {
+  return connectSse((channel, type) => {
+    if (sseAutoRefresh) onEvent(channel, type);
+  });
+}
+
+function connectSse(onEvent: (channel: string, type: string) => void, recover?: () => void) {
   if (typeof EventSource === "undefined") return () => {};
   const url =
     (import.meta as any).env?.VITE_SSE_URL ||
@@ -70,32 +87,99 @@ export function startSse(onEvent: (channel: string, type: string) => void) {
   let closed = false;
   let retry = 0;
   let lastEventId = "";
+  let snapshotCursor = false;
+  let timer: ReturnType<typeof setTimeout>;
   const connect = () => {
     if (closed) return;
     setStatus("connecting");
-    es = new EventSource(buildUrl(url, lastEventId));
+    const source = new EventSource(buildUrl(url, lastEventId));
+    es = source;
     const handle = (type: string) => (e: MessageEvent) => {
+      if (source !== es) return;
       retry = 0;
       setStatus("live");
       if (e.lastEventId) lastEventId = e.lastEventId;
-      if (!sseAutoRefresh) return; // 关自动更新：只记 seq 不刷新
+      snapshotCursor = type === "STATE_SNAPSHOT" || type === "CUSTOM";
+      let channel = "";
       try {
         const msg = JSON.parse(e.data);
-        onEvent(msg.channel || "", type);
-      } catch {
-        onEvent("", type);
-      }
+        if (typeof msg?.channel === "string") channel = msg.channel;
+      } catch { /* 畸形通知仍走 live 真源刷新。 */ }
+      onEvent(channel, type);
+      if (type === "STATE_SNAPSHOT" || ["channel", "sansheng", "queue", "goal"].includes(channel))
+        goalInvalidations.forEach(refresh => refresh());
     };
-    es.addEventListener("STATE_SNAPSHOT", handle("STATE_SNAPSHOT"));
-    es.addEventListener("STATE_DELTA", handle("STATE_DELTA"));
-    es.addEventListener("CUSTOM", handle("CUSTOM"));
-    es.onopen = () => { retry = 0; setStatus("live"); };
-    es.onerror = () => {
+    for (const type of ["STATE_SNAPSHOT", "STATE_DELTA", "CUSTOM"]) {
+      source.addEventListener(type, handle(type));
+    }
+    source.onopen = () => {
+      if (source !== es) return;
+      retry = 0;
+      setStatus("live");
+      // 同一批快照共享 cursor。若中途断线，续传可能跳过同号的剩余通道。
+      if (snapshotCursor) recover?.();
+      snapshotCursor = false;
+    };
+    source.onerror = () => {
+      if (source !== es) return;
+      es = null;
+      source.close();
       setStatus("down");
-      es?.close();
-      if (!closed) setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
+      if (!closed) timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++));
     };
   };
   connect();
-  return () => { closed = true; es?.close(); setStatus("down"); };
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+    es?.close();
+    es = null;
+    setStatus("down");
+  };
+}
+
+// Only store query keys, never SSE bodies. Unlike a trailing debounce, the
+// deadline stays fixed during bursts. A notification during any fetch (even
+// first paint or a manual refresh) queues one follow-up after it settles.
+export function watchSseQueries(client: QueryClient, select: typeof sseQueriesForChannel) {
+  const pending = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const active = () => sseAutoRefresh && (typeof document === "undefined" || !document.hidden);
+  const flush = () => {
+    timer = undefined;
+    if (!active()) return;
+    for (const key of pending) {
+      const filters = { queryKey: [key] };
+      if (client.isFetching(filters)) continue;
+      pending.delete(key);
+      void client.invalidateQueries(filters, { cancelRefetch: false });
+    }
+  };
+  const schedule = () => {
+    if (pending.size && timer === undefined && active()) timer = setTimeout(flush, 32);
+  };
+  const unsubscribe = client.getQueryCache().subscribe(({ query }) => {
+    const key = query.queryKey[0];
+    if (typeof key === "string" && pending.has(key) && query.state.fetchStatus !== "fetching") {
+      schedule();
+    }
+  });
+  const enqueue = (keys: string[]) => {
+    const before = pending.size;
+    for (const key of keys) pending.add(key);
+    if (pending.size > before) schedule();
+  };
+  resume.add(schedule);
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedule);
+  const stop = connectSse(
+    (channel) => enqueue(select(channel)),
+    () => enqueue(Object.values(SSE_CHANNEL_QUERIES).flat()),
+  );
+  return () => {
+    stop();
+    clearTimeout(timer);
+    unsubscribe();
+    resume.delete(schedule);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedule);
+  };
 }

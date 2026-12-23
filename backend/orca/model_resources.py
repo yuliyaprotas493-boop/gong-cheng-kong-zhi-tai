@@ -41,9 +41,15 @@ import bot_continuity as continuity
 import acp_conversation_store as conversation_store
 import acp_images
 import ag_ui
+import spend_account
+import spend_intent
+import pool_capacity
+import worker_memory
 import argparse
 import contextlib
-import fcntl
+from durable_files import atomic_json, lock
+import capacity_slots
+import receipt_recovery
 import hashlib
 import json
 import os
@@ -53,7 +59,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from acp_reuse import connect, reuse_key
+from acp_reuse import close_discarded, connect, reuse_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "collector"))
@@ -215,43 +221,13 @@ def _rust_disabled():
 
 
 def _judge(case, guard):
-    """单 case spawn Rust 判定；故障/假 verdict 抛
+    """单 case Rust 判定；故障/假 verdict 抛
     _RustUnavailable（调用方按件收敛 fail-closed）。"""
-    binp = org._console_core_bin()
-    if not binp.is_file() or not os.access(binp, os.X_OK):
-        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
-    env = {}
-    if os.environ.get("PATH"):
-        env["PATH"] = os.environ["PATH"]
-    try:
-        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
-    except (ValueError, RecursionError) as exc:
-        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
-    try:
-        proc = subprocess.run(
-            [str(binp), "model-resources-check", "--stdin"],
-            input=payload, capture_output=True, text=True, env=env,
-            timeout=_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
-    except (OSError, UnicodeEncodeError) as exc:
-        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
-    try:
-        doc = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        raise _RustUnavailable(
-            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
-    if (proc.returncode != 0 or not isinstance(doc, dict)
-            or doc.get("ok") is not True
-            or not isinstance(doc.get("results"), list)
-            or len(doc["results"]) != 1
-            or not isinstance(doc["results"][0], dict)
-            or doc["results"][0].get("status") != "ok"
-            or not isinstance(doc["results"][0].get("value"), str)):
-        raise _RustUnavailable(
-            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
-            f"{str(doc)[:200]}")
-    verdict = doc["results"][0]["value"]
+    result = org.core_decisions.judge(org._console_core_bin(), "model-resources", case,
+                                      (), _RUST_TIMEOUT_SEC, _RustUnavailable)
+    if result.get("status") != "ok" or not isinstance(result.get("value"), str):
+        raise _RustUnavailable("invalid model-resources result")
+    verdict = result["value"]
     guard(verdict)
     return verdict
 
@@ -514,30 +490,6 @@ class BoundSession:
         return level
 
 
-def atomic_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".resource-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(value, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-@contextlib.contextmanager
-def lock(path, nonblocking=False):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        yield
-
-
 def open_client(source, cwd):
     # Existing host ACP adapters supply their own authenticated process.
     # No arbitrary command, URL, credentials, or auto-login in source config.
@@ -591,17 +543,14 @@ def discover(index, factory=open_client):
             row["status"] = "adapter_error"
         finally:
             if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+                close_discarded(client)
         rows.append(row)
     return {"schema": "console-model-resources/v1", "generatedAt": time.time(), "sources": rows,
             "billingVerified": False, "promptVerified": False}
 
 
 @contextlib.contextmanager
-def agent_capacity(root, agent, limit):
+def agent_capacity(root, agent, limit, *, group=None):
     """Local temporary text Agent capacity, shared by cooperating processes.
 
     Count every occupied slot, including slots above a newly lowered limit.
@@ -618,24 +567,7 @@ def agent_capacity(root, agent, limit):
         except BlockingIOError:
             yield False
             return
-        with lock(directory / ".allocate.lock"):
-            busy = 0
-            candidate = None
-            for i in range(50):
-                probe = contextlib.ExitStack()
-                try:
-                    probe.enter_context(lock(directory / ("slot-" + str(i) + ".lock"), nonblocking=True))
-                except BlockingIOError:
-                    busy += 1
-                    probe.close()
-                    continue
-                if candidate is None:
-                    candidate = probe
-                    held.callback(candidate.close)
-                else:
-                    probe.close()
-            allowed = candidate is not None and busy < limit
-        yield allowed
+        yield capacity_slots.acquire(directory, held, limit, group=group)
 
 
 def _goal_funding_allowed_python(source, allow_subscription):
@@ -709,14 +641,17 @@ def goal_bindings(bindings, index, allow_subscription):
     return [rows[int(i)] for i in picked.split(",")] if picked else []
 
 
-def goal_quota_wait(root, index, bindings, allow_subscription):
+def goal_quota_wait(root, index, bindings, allow_subscription, spend_scope=None):
     """Conclusive no-send preflight: don't claim a goal solely to wait on quota.
     This is a hint only; run_bound independently rechecks before sending.
     """
     eligible = goal_bindings(bindings, index, allow_subscription)
-    mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
     if not eligible:
         return "no_authorized_route"
+    eligible, wait = spend_account.candidates(root, eligible, index, scope=spend_scope)
+    if wait:
+        return wait
+    mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
     if any(not index[b["sourceId"]].get("quotaProvider") and index[b["sourceId"]]["funding"] == "free" for b in eligible):
         return None  # a free candidate can still be tried without a quota API
     if not mapped:
@@ -738,19 +673,21 @@ def transport_candidates(bindings, index, effort, native_only=False, review=Fals
                 order = source["models"][binding["model"]]["effortOrder"]
                 lo, hi = order.index(binding["minEffort"]), order.index(binding["maxEffort"])
                 level = order[lo] if effort == "min" else order[hi] if effort == "max" else effort
-                if level in order[lo:hi+1]:
+                eligible = level in order[lo:hi+1]
+                if eligible:
                     route = ag_ui.host_route(source, binding["model"], level)
-                    if not review or route.get("reportsModel") is True:
-                        yield binding, level
+                    eligible = not review or route.get("reportsModel") is True
             except (OSError, KeyError, ValueError, TypeError, RecursionError):
-                pass
+                eligible = False  # Bridge unavailable. Keep the authorized native route.
+            if eligible:
+                yield binding, level
         yield binding, None
 
 
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
-              images=()):
+              images=(), dispatch_generation=None, spend_scope=None, admission=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -802,6 +739,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 rec["recoveryReason"] = "previous_prompt_outcome_unknown"
                 atomic_json(receipt_path, rec)
             if rec.get("state") != "resource_waiting":
+                return rec
+            if not receipt_recovery.retry_safe(rec, invocation, seat):
+                rec.update(state="needs_review", recoveryReason="prior_send_unverified")
+                atomic_json(receipt_path, rec)
                 return rec
         else:
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
@@ -858,6 +799,14 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 atomic_json(receipt_path, rec)
                 return rec
             quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
+            bindings, wait = spend_account.candidates(root, bindings, index, invocation, spend_scope)
+            if wait:
+                if wait == "reservation_exists":
+                    rec.update(state="needs_review", recoveryReason="previous_prompt_outcome_unknown")
+                else:
+                    rec["waitingReason"] = wait
+                atomic_json(receipt_path, rec)
+                return rec
             if not probe and temporary is None and not worker_id and len(bindings) > 1:
                 bindings = continuity.prefer_healthy(root, seat, bindings, index, now)
             candidates = transport_candidates(bindings, index, effort, bool(images or conversation_id),
@@ -883,16 +832,14 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                     continue
                 pool = source["quotaPool"]
                 pool_path = root / "resource-pools" / (pool + ".json")
+                entered = False
                 try:
-                    with lock(pool_path.with_suffix(".lock"), nonblocking=True):
-                        try:
-                            cooling = json.loads(pool_path.read_text()) if pool_path.exists() else {}
-                            until = cooling.get("until", 0)
-                            if type(until) not in (int, float) or not 0 <= until < float("inf"):
-                                continue
-                        except (OSError, ValueError, AttributeError):
-                            continue
-                        if until > now():
+                    width = admission.width if admission is not None else 1
+                    if admission is not None and (not worker_id or admission.pool != pool or len(bindings) != 1):
+                        raise ValueError("worker pool changed")
+                    with pool_capacity.slot(pool_path, admission):
+                        entered = True
+                        if pool_capacity.cooling_until(pool_path) > now():
                             continue
                         # Opt-in only: an explicitly associated account must have
                         # fresh, sufficient observed quota before starting a prompt.
@@ -912,7 +859,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 try:
                                     continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=None if probe else action, invocation=invocation)
                                 except OSError:
-                                    pass  # Never replay a prompt after a health write fails.
+                                    continuity.warn_evidence_once("health write")
                         prompt_started = False
                         try:
                             session_context = (conversation_store.Conversation(
@@ -933,6 +880,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     return ag_ui.Client(current, binding["model"], bridge_level)
                                 with connect(source, bridge_factory if bridge_level is not None else factory, key=key, directory_root=directory_root,
                                              working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
+                                    if admission is not None and not external:
+                                        worker_memory.attach(admission, client)
                                     if external:
                                         if action in ("review", "reject", "verify", "compliance") and not client.reports_model:
                                             raise PreflightError("model_identity_required")
@@ -964,30 +913,47 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     if not external:
                                         client.config_guard = guard
                                     client.bound_session_id = session.sid
-                                    if before_prompt is not None:
+                                    def blocker():
                                         try:
-                                            authorized = before_prompt() is True
+                                            if before_prompt is not None and before_prompt() is not True:
+                                                return "authorization_changed"
+                                            if width > 1 and pool_capacity.cooling_until(pool_path) > now():
+                                                return "pool_cooling"
+                                            if source.get("quotaProvider") and qe.route_evidence(
+                                                    qe.read_json(root / "quota-live.json"), source["quotaProvider"],
+                                                    binding["model"])["status"] != "quota_ok":
+                                                return "quota_evidence_changed"
                                         except Exception:
-                                            authorized = False
-                                        if not authorized:
-                                            cancelled, state_check_failed = cancellation_status()
-                                            if cancelled:
-                                                return record_cancellation("before_prompt",
-                                                                           state_check_failed=state_check_failed)
-                                            attempt.update(state="preflight_failed", reason="authorization_changed")
-                                            rec["waitingReason"] = "authorization_changed"
-                                            atomic_json(receipt_path, rec)
-                                            return rec
-                                    if source.get("quotaProvider") and qe.route_evidence(
-                                            qe.read_json(root / "quota-live.json"), source["quotaProvider"],
-                                            binding["model"])["status"] != "quota_ok":
-                                        attempt.update(state="preflight_failed", reason="quota_evidence_changed")
-                                        rec["waitingReason"] = "quota_evidence_changed"
+                                            return "authorization_changed"
+                                    wait, hold = blocker(), None
+                                    if not wait:
+                                        hold, wait = spend_account.reserve(root, binding, source, invocation, fingerprint, spend_scope)
+                                    if hold:
+                                        # The shared SQLite writer or Rust may have had to wait.
+                                        wait = blocker()
+                                        if wait:
+                                            spend_account.withdraw_unsent(root, invocation, fingerprint)
+                                    if wait:
+                                        cancelled, failed = cancellation_status()
+                                        if cancelled:
+                                            return record_cancellation("before_prompt", state_check_failed=failed)
+                                        attempt.update(state="preflight_failed", reason=wait)
+                                        rec["waitingReason"] = wait
                                         atomic_json(receipt_path, rec)
+                                        if wait == "authorization_changed":
+                                            return rec
                                         continue
                                     attempt.update(sessionId=session.sid, effort=level, requestedEffort=level, observedEffort=None if external else level, state="prompt_started")
-                                    rec["state"] = "in_flight"
-                                    atomic_json(receipt_path, rec)  # crash fence before prompt transmission
+                                    if dispatch_generation is not None:
+                                        rec["dispatchGeneration"] = dispatch_generation
+                                    expected = admission.revision if admission is not None else None
+                                    if not spend_intent.publish(root, receipt_path, rec, hold, expected, atomic_json, scope=spend_scope):
+                                        if hold:
+                                            spend_account.withdraw_unsent(root, invocation, fingerprint)
+                                        attempt.update(state="preflight_failed", reason="budget_changed")
+                                        rec["waitingReason"] = "budget_changed"
+                                        atomic_json(receipt_path, rec)
+                                        return rec
                                     prompt_started = True
                                     prompt_blocks = [{"type": "text", "text": prompt}]
                                     prompt_blocks.extend(image.prompt_block() for image in images)
@@ -1001,6 +967,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         reply = client.call("session/prompt", {"sessionId": session.sid,
                                             "prompt": prompt_blocks}, 180)
                                     attempt["elapsedMs"] = int((time.monotonic() - started) * 1000)
+                                    error = reply.get("error") if isinstance(reply, dict) else None
+                                    delay = quota_delay(error)
+                                    if delay is not None:
+                                        pool_capacity.extend_cooldown(pool_path, now() + delay)
                                     cancelled, state_check_failed = cancellation_status()
                                     if getattr(client, "cancel_requested", False) or cancelled:
                                         phase = getattr(client, "cancel_phase", None) or "response_race"
@@ -1010,22 +980,18 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             protocol_cancel_error=getattr(client, "cancel_error", None),
                                             state_check_failed=(state_check_failed or
                                                 bool(getattr(client, "cancel_check_failed", False))))
-                                    if external and getattr(client, "failure", None):
-                                        delay = quota_delay(reply.get("error"))
-                                        if delay is not None:
-                                            atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                                    failure = getattr(client, "failure", None) if external else None
+                                    if not isinstance(reply, dict) or failure or getattr(client, "_reader_error", None) or getattr(client, "config_violation", False):
                                         attempt["state"] = "uncertain"
                                         rec["state"] = "needs_review"
-                                        rec["recoveryReason"] = client.failure
+                                        rec["recoveryReason"] = failure or "transport_response_unverified"
+                                        if isinstance(reply, dict) and not failure:
+                                            rec["output"] = ""
                                         atomic_json(receipt_path, rec)
                                         observe(False)
                                         return rec
                                     attempt["state"] = "response_received"
                                     text = "".join(client.text_parts)
-                                    error = reply.get("error") if isinstance(reply, dict) else None
-                                    delay = quota_delay(error)
-                                    if delay is not None:
-                                        atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                                     result = reply.get("result") if isinstance(reply, dict) else None
                                     rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
                                     if probe and rec["state"] == "completed" and text.strip() != "READY":
@@ -1062,7 +1028,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                             rec["waitingReason"] = exc.stage
                             delay = quota_delay(exc.error)
                             if delay is not None:
-                                atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                                pool_capacity.extend_cooldown(pool_path, now() + delay)
                             atomic_json(receipt_path, rec)
                         except Exception:
                             observe(False)
@@ -1078,7 +1044,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 rec["waitingReason"] = "adapter_error"
                             atomic_json(receipt_path, rec)
                 except BlockingIOError:
-                    continue
+                    if entered:  # A failed receipt write after sending is not pool contention.
+                        raise
         atomic_json(receipt_path, rec)
         return rec
 

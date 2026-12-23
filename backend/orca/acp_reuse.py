@@ -1,12 +1,27 @@
 """Bounded opt-in ACP transport reuse; never reuse a task session."""
 import atexit
 import contextlib
+from functools import cache
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
 import threading
 import time
+
+
+@cache
+def _warn_close():
+    logging.getLogger(__name__).warning("ACP cleanup failed; discarded connection")
+
+
+def close_discarded(t):
+    """Cleanup must never replace a prompt outcome or mask the original error."""
+    try:
+        t.close()
+    except Exception:
+        _warn_close()
 
 
 class Transport:
@@ -18,8 +33,22 @@ class Transport:
         self.idle_since = 0
 
     def alive(self):
-        return (self.client.p.poll() is None and
+        done = getattr(self.client, '_reader_done', None)
+        return (self.client.p.poll() is None and (done is None or not done.is_set()) and
+                not getattr(self.client, 'cancel_requested', False) and
                 not getattr(self.client, '_reader_error', None))
+
+    def park(self):
+        # No previous task body, ledger callback or session is needed to
+        # establish the next fresh session on an opted-in transport.
+        client = self.client
+        client.bound_session_id = ''
+        client.cancel_check = None
+        client.config_guard = None
+        client.text_parts.clear()
+        client.updates.clear()
+        if hasattr(client, 'stderr_tail'):
+            client.stderr_tail = []
 
     def close(self):
         try:
@@ -80,14 +109,54 @@ class TransportPool:
     def __init__(self, *, capacity=4, max_uses=4, ttl=60, clock=time.monotonic):
         self.capacity, self.max_uses, self.ttl, self.clock = capacity, max_uses, ttl, clock
         self.idle = {}
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
+        self._retirer = None
+        self._generation = 0
 
-    @staticmethod
-    def dispose(t):
+    def _retire(self):
+        # Only the idle dictionary is shared. Never close a leased transport
+        # or wait for a process exit while holding the pool lock.
         try:
-            t.close()
-        except Exception:
-            pass
+            while True:
+                with self.lock:
+                    if not self.idle:
+                        self._retirer = None
+                        return
+                    key = min(self.idle, key=lambda k: self.idle[k].idle_since)
+                    left = self.ttl - (self.clock() - self.idle[key].idle_since)
+                    if left > 0:
+                        self.lock.wait(left)
+                        continue
+                    expired = self.idle.pop(key)
+                self.dispose(expired)
+        finally:
+            with self.lock:
+                if self._retirer is threading.current_thread():
+                    self._retirer = None
+                    orphaned, self.idle = self.idle, {}
+                else:
+                    orphaned = {}
+            for t in orphaned.values():
+                self.dispose(t)
+
+    def _return(self, key, transport, generation):
+        with self.lock:
+            if generation != self._generation or self.capacity <= 0 or self.ttl <= 0:
+                return [transport]
+            if self._retirer is None:
+                thread = threading.Thread(target=self._retire, name="acp-idle", daemon=True)
+                try:
+                    thread.start()
+                except (RuntimeError, MemoryError):
+                    return [transport]
+                self._retirer = thread
+            old = self.idle.pop(key, None)
+            evicted = self.idle.pop(next(iter(self.idle))) if len(self.idle) >= self.capacity else None
+            self.idle[key] = transport
+            self.lock.notify_all()
+            return [item for item in (old, evicted) if item is not None]
+
+    dispose = staticmethod(close_discarded)
 
     @contextlib.contextmanager
     def lease(self, key, source, factory, directory_root=None):
@@ -97,6 +166,8 @@ class TransportPool:
                 if self.clock() - t.idle_since >= self.ttl or not t.alive():
                     discarded.append(self.idle.pop(k))
             t = self.idle.pop(key, None)
+            generation = self._generation
+            self.lock.notify_all()
         for old in discarded:
             self.dispose(old)
         if t is None:
@@ -119,18 +190,21 @@ class TransportPool:
             if not lease.clean or t.uses >= self.max_uses or not t.alive():
                 self.dispose(t)
                 return
-            t.idle_since = self.clock()
-            with self.lock:
-                old = self.idle.pop(key, None)
-                evicted = self.idle.pop(next(iter(self.idle))) if len(self.idle) >= self.capacity else None
-                self.idle[key] = t
-            for item in (old, evicted):
-                if item is not None:
-                    self.dispose(item)
+            try:
+                t.park()
+                t.idle_since = self.clock()
+                discarded = self._return(key, t, generation)
+            except Exception:
+                self.dispose(t)
+                return
+            for item in discarded:
+                self.dispose(item)
 
     def close(self):
         with self.lock:
+            self._generation += 1
             idle, self.idle = self.idle, {}
+            self.lock.notify_all()
         for t in idle.values():
             self.dispose(t)
 
@@ -162,10 +236,7 @@ def connect(source, factory, *, key=None, directory_root=None, working_directory
         try:
             yield client, str(cwd)
         finally:
-            try:
-                client.close()
-            except Exception:
-                pass
+            close_discarded(client)
         return
     if key is not None:
         with POOL.lease(key, source, factory, directory_root) as pair:
@@ -176,7 +247,4 @@ def connect(source, factory, *, key=None, directory_root=None, working_directory
             try:
                 yield client, cwd
             finally:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+                close_discarded(client)

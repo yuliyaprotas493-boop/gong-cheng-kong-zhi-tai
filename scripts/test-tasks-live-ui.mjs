@@ -6,9 +6,11 @@ import test from "node:test"
 // 首屏并行不延后、schema/state 四分校验、过期 300 秒明标、逐条归一、
 // history 接通走 kind=tasks 真件数、未接通维持 sessions 口径。
 const read = (p) => readFile(new URL(p, import.meta.url), "utf8")
-const [api, app, worklens, honors] = await Promise.all([
-  read("../src/api.ts"), read("../src/App.tsx"), read("../src/ui/WorkLens.tsx"),
-  read("../src/pages/HonorsPanels.tsx"),
+const [api, worklens, honors, labels, groups, buckets, card, tasks] = await Promise.all([
+  read("../src/api.ts"), read("../src/ui/WorkLens.tsx"), read("../src/pages/HonorsPanels.tsx"),
+  read("../src/app/chunk02-decided-row.tsx"), read("../src/app/chunk12-decision-page.tsx"),
+  read("../src/app/chunk22-mobile-decision.tsx"), read("../src/app/chunk23-mobile-task-card.tsx"),
+  read("../src/app/chunk24-mobile-tasks.tsx"),
 ])
 
 test("fetch tasks-live 与 snapshot 并行，不进第二波延后闸门", () => {
@@ -87,13 +89,13 @@ test("history 接通 kind=tasks 真件数，未接通维持 sessions", () => {
 
 test("条件1：BLOCKED 单列卡住了桶，waiting 只剩待派显还没开始", () => {
   // taskGroup/bucketOf/groups/stages 四处同口径
-  assert.match(app, /if \(t\.status === "BLOCKED"\) return "blocked";/)
-  assert.match(app, /type TaskBucket = "gate" \| "doing" \| "verify" \| "blocked" \| "waiting" \| "done";/)
-  assert.match(app, /if \(g === "blocked"\) return "blocked";/)
-  assert.match(app, /\{ id: "blocked", label: "卡住了 · 等前面的事", cap: 15 \}/)
-  assert.match(app, /\{ id: "blocked", label: "卡住了" \}/)
-  assert.match(app, /\{ id: "waiting", label: "还没开始", cap: 15 \}/)
+  assert.match(groups, /if \(t\.status === "BLOCKED"\) return "blocked";/)
+  assert.match(buckets, /type TaskBucket = "gate" \| "doing" \| "verify" \| "blocked" \| "waiting" \| "done";/)
+  assert.match(tasks, /if \(g === "blocked"\) return "blocked";/)
+  assert.match(tasks, /\{ id: "blocked", label: "卡住了 · 等前面的事", cap: 15 \}/)
+  assert.match(card, /\{ id: "blocked", label: "卡住了" \}/)
+  assert.match(tasks, /\{ id: "waiting", label: "还没开始", cap: 15 \}/)
   // 卡面状态词与桶名一致；桌面任务页按状态分片（待派/等前面的事分开计数）
-  assert.match(app, /BLOCKED: "等前面的事",/)
-  assert.match(app, /READY: "准备好待派",/)
+  assert.match(labels, /BLOCKED: "等前面的事",/)
+  assert.match(labels, /READY: "准备好待派",/)
 })
