@@ -92,6 +92,12 @@ python3 -B backend/orca/goal_web.py "$CONFIG" --intake "$POLICY"
 - C8。运行 `python3 -B scripts/check_company_scenarios.py` 查看各场景的实测与模拟字段。两个 Python 应用使用临时 Git 仓库和隔离工作树。重排和缺依赖用额外的两步账本。跨项目排队、费用预留、撤权、模型切换和消息重入使用隔离用例，各自的证据不可拼成一次长时间线上运行。离线用例不连接真实供应商。
 - 实际评估用 `backend/orca/company_metrics.py`。主机在执行前调用 `freeze(path, minimum_answers=n)` 冻结整个登记文件，私有保存返回的样本清单。使用 `evaluate(cohort, reviews)` 重核交付、签收、答复与收件箱。每个 `Review` 必须对应同一输入指纹，提供来源、打扰必要性、同输入基线与五类事故计数。只有可信主机确认真实样本时才指定 `live=True`。不得将模拟数据改标为真实数据。失败、移除和过期目标仍在分母中。
 
+### C7 调度策略试验
+
+运行 `python3 -B backend/orca/strategy_trials.py`。三个开发任务图比较 12 种分批、路由和并行度组合，确定候选后再与基线对照六个不同的留出图。Python 选择前置工作已复核的可执行任务，检查作者和审查人家族，Rust 求解当轮分配。产物由程序计算并单独核验。家族、报价、每条记录的用时及内存余量采用固定样例。结果只用于离线否决或提名，不写回配置。
+
+预算只能覆盖部分任务时，先确保单组施工与独审都付得起。候选若有任一图退步，即使合计有改善也拒绝。加 `--rollback` 独立重放本版本基线，候选计算失败也能核对基线轨迹。跨版本还原要保留原代码、求解器和样本版本。
+
 ### 反例复验
 
 ```sh
@@ -99,5 +105,5 @@ CHROMIUM_PATH=/usr/bin/chromium python3 -B scripts/test-company-desk-browser.py
 node --test scripts/test-intent-preview-ui.mjs
 python3 -B scripts/test_company_scenarios.py -v
 python3 -B scripts/test_verify_foundation.py
-(cd backend/orca && python3 -B -m unittest test_autonomy test_research_evidence test_decision_c decision_learning_test test_operations_replay test_company_metrics)
+(cd backend/orca && python3 -B -m unittest test_autonomy test_research_evidence test_decision_c decision_learning_test test_operations_replay test_company_metrics test_strategy_trials)
 ```
