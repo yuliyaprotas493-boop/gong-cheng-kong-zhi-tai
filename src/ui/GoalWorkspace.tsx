@@ -59,7 +59,10 @@ export function GoalWorkspace({primary,index,id,view,pending,change,refresh,disc
     {primary?<><nav className="cd-nav" aria-label="主导航" onKeyDown={navKeys}>
       {pages.map(([name,target],i)=><button key={name} aria-label={name} type="button"
         aria-current={(view===target||(task&&name==="任务")||(more&&name==="更多"))?"page":undefined}
-        onClick={()=>change(target)}>
+        onClick={event=>{
+          if(view===target)event.currentTarget.closest(".company-desk")?.scrollTo(0,0)
+          else change(target)
+        }}>
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
           <path d={["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z","M4 4h16v13h-9l-6 4v-4H4zM8 9h8M8 13h5","M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9","M2 12h5l3-8 4 16 3-8h5","M4 5h16M4 12h16M4 19h16M8 3v4M15 10v4M10 17v4"][i]}/>
         </svg>{name}{name==="沟通"&&pending>0&&<span className="gw-badge">{pending}</span>}</button>)}

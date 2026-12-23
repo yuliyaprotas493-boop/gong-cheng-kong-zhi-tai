@@ -140,6 +140,9 @@ def exercise(browser, width, height):
             page.locator(marker).first.wait_for()
             expect(page.get_by_label("选择目标")).to_have_value(goal)
             expect(nav).to_be_in_viewport()
+            if label == "总览":
+                expect(page.locator(".cd-action h2")).to_be_in_viewport()
+                assert page.locator("main").evaluate("node=>node.scrollTop") == 0
             capture(page, label)
         assert len(c.prompts())==1 and calls.count("activate")==1
         c.policy["channel"]="replaced"

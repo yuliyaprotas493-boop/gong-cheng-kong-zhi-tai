@@ -9,7 +9,7 @@ body:has(.company-desk){margin:0}
   line-height:1.55;isolation:isolate;scroll-padding-block:82px 110px
 }
 .cd-top,.cd-brand,.cd-draft>div,.cd-stats,.cd-edge{display:flex;align-items:center}
-.cd-top{height:70px;border-bottom:1px solid var(--border);background:#ffffffef;justify-content:space-between;
+.cd-top{height:70px;border-bottom:1px solid var(--border);background:#fff;justify-content:space-between;
   padding:0 max(5%,calc(50% - 600px));position:sticky;top:0;z-index:5;gap:12px}
 .cd-top>a{font-size:14px;color:var(--accent);font-weight:600;white-space:nowrap;padding:10px 0}
 .cd-brand{gap:10px;font-size:21px;letter-spacing:-.6px;font-weight:750;color:var(--cd-ink)}
