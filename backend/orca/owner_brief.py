@@ -89,6 +89,10 @@ def project(config, row, loaded, sync):
                            config_path=goal["delegationBinding"]["config"])
         if projection:
             result["rooms"] = projection
+            from c_decision import project as cognition
+            thought = cognition(config, row, rooms=projection, memories=result["memories"])
+            if thought:
+                result["thought"] = thought
         if status.get("verified") is False:
             result["waiting"] = "逐项交付证据未通过，等待重新核对。"
     if status["phase"] == "user_accepted" and status.get("verified") is False:
@@ -100,11 +104,14 @@ def project(config, row, loaded, sync):
     if "unit" in usage and "capMicros" in usage:
         result["spend"] = dict(unit=usage["unit"], capMicros=usage["capMicros"],
                                actualMicros=usage.get("spentMicros") if usage.get("pendingCount") == 0 else None)
+    from autonomy_view import project as direction
+    result["direction"] = direction(config, row, loaded=loaded, status=status)
     pending = sync["inbox"]["items"]
     now = time.time()
     blocker = goal_response.resume_blocker(root, children, contract["expiresAt"], now, pending)
     if blocker and status["phase"] not in ("cancelled", "user_accepted", "failed"):
         result["waiting"] = blocker
+        result["direction"].update(blocker=blocker, next="核对暂停原因", estimateSec=None)
     result["canResume"] = root["state"] == "paused" and not blocker
     result["canReplan"] = ("intentOwner" not in goal and "delegation" not in row and "engineering" not in row
                            and root["state"] in ("queued", "waiting") and now < contract["expiresAt"] and not blocker)
