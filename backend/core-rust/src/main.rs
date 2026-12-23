@@ -227,6 +227,7 @@ mod cli_claim;
 mod cli_transition_prepare;
 mod cli_refill;
 mod elastic;
+mod project_order;
 mod dispatch_check;
 mod dispatch_ops;
 mod dispatch_data;

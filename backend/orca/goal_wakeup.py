@@ -158,7 +158,7 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
 
 
-def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
+def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, projects=None):
     """Claim one goal under a short scheduler lock, then execute independently."""
     path = Path(path).resolve()
     lock_path = str(path) + ".worker.lock"
@@ -173,7 +173,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                 before = json.dumps(data, sort_keys=True)
                 last = data["last"]
                 now = clock()
-                rows = sorted(config["goals"], key=lambda r: queue.order(last, r["id"]))
+                rows = queue.ranked(config["goals"], last, projects)
                 chosen = None
                 scan_store = None
                 for row in rows:

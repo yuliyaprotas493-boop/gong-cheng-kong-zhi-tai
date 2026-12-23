@@ -16,6 +16,7 @@ import stat
 import time
 
 import spend_limits as limits
+import spend_stages as stages
 from spend_limits import BudgetError, MAX_AMOUNT, amount as _amount
 
 ACCOUNT = "spend-account"
@@ -121,7 +122,7 @@ def _connection(root, *, write=False, create=False):
             sync_directory(directory)
         # On exceptions close() rolls back all changes, including a failed COMMIT.
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3):
             raise BudgetError("unsupported budget schema")
         if not create and _balance(db)["identity"] != _identity(root):
             raise BudgetError("budget identity changed")
@@ -287,8 +288,11 @@ def reserve(root, binding, source, invocation, fingerprint, scope=None):
             transition = _transition(row, price)
             if transition is None:
                 return None, "budget_exhausted"
+            key, stage, step = stages.parts(scope)
             fields = dict(invocation=invocation, fingerprint=fingerprint, route=route, revision=row["revision"],
-                          reserved=price, created=int(time.time()), scope=scope)
+                          reserved=price, created=int(time.time()), scope=key)
+            if limits.detailed(db):
+                fields.update(stage=stage, step=step)
             if limits.enabled(db):
                 fields["published"] = 0
             db.execute(f"INSERT INTO charges({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
@@ -321,22 +325,30 @@ def withdraw_unsent(root, invocation, fingerprint):
 class PriceSnapshot:
     """A read-only scheduling hint. Only reserve() can authorize a hold."""
 
-    def __init__(self, db, scope):
+    def __init__(self, db, scope, allocations):
         row = _balance(db)
         self.revision = row["revision"]
-        self.available = max(0, limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"]))
+        left = row["cap"] - row["held"] - row["spent"]
+        self.available = max(0, limits.remaining(db, scope, left, aggregate=bool(allocations)))
+        self.per_step = {}
+        if allocations and limits.detailed(db):
+            for key, allocation in allocations.items():
+                try:
+                    self.per_step[key] = max(0, limits.remaining(db, allocation, left))
+                except BudgetError:
+                    self.per_step[key] = 0
         self._prices = dict(db.execute("SELECT route,amount FROM prices"))
 
     def quote(self, binding, source):
         return self._prices.get(_route(binding["sourceId"], binding["model"], source["funding"]))
 
 
-def routing_snapshot(root, scope=None):
+def routing_snapshot(root, scope=None, allocations=None):
     try:
         if not _active(root):
             return None, None
         with _connection(root) as db:
-            return PriceSnapshot(db, scope), None
+            return PriceSnapshot(db, scope, allocations), None
     except (ValueError, sqlite3.Error, OSError):
         return None, "budget_unavailable"
 

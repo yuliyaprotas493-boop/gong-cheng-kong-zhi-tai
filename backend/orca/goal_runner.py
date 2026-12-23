@@ -4,7 +4,7 @@
 This is a local host entry point, not a second task service. No automatic goal
 creation from chat, no tool writes, no paid model or implicit user acceptance.
 """
-import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -170,13 +170,15 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None):
+def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None, allowed=None):
     """One wave only. Even singleton work must obey the pool fence."""
     root, goal, children = loaded
     ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
     ready = {t["id"] for t in children if t["id"] in ready and
              (t.get("manualRepairAwaitingDispatch", False) is False or
               (manual and t.get("manualRepairAwaitingDispatch") is True))}
+    if allowed is not None:
+        ready.intersection_update(allowed)
     if not ready or root["state"] not in ("queued", "waiting"):
         return {**view, "actions": []}
     subscription = gc.allows_subscription(goal["contract"])
@@ -204,7 +206,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
 
 
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
-         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1):
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1, graph=None):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if elastic is not None:
         elastic_schedule.validate(elastic)
@@ -222,7 +224,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
     if type(limit) is not int or not 1 <= limit <= maximum:
         raise ValueError(f"tick limit must be 1–{maximum}")
     actions = []
-    with mr.lock(tt.task_lock(db, goal_id)):
+    with mr.lock(tt.task_lock(db, goal_id)), ExitStack() as leases:
         store = dispatch_fence.tick_store(ChannelTasks, db, goal_id, elastic, authorization_guard)
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
@@ -230,6 +232,10 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
+        allowed = None
+        if graph is not None:
+            from organization_leases import claim
+            allowed, authorization_guard = claim(leases, graph, data_dir, loaded, view, limit, authorization_guard)
         pool_revision = None
         if not formal_only and parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
             _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
@@ -238,6 +244,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
                                       auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision),
                                       manual_repair_dispatch=manual_repair_dispatch)
+        if allowed is not None:
+            batch = [t for t in batch if t["id"] in allowed]
         if batch:
             # Check the shared contract once before submitting any worker.
             # Task revision, dependencies, budget and authorization are rechecked per call.
@@ -279,6 +287,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 continue
             task = store.get_task(entry["id"])
             state = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
+            if state == "ready" and allowed is not None and entry["id"] not in allowed:
+                continue
             if state is None or (elastic is not None and state == "ready"):
                 continue
             store = None
@@ -318,7 +328,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
         if elastic is not None and not actions:
             return elastic_batch(db, data_dir, loaded, view, limit, elastic, factory,
-                                 authorization_guard, manual_repair_dispatch, contenders, store)
+                                 authorization_guard, manual_repair_dispatch, contenders, store, allowed)
         return {**status(db, goal_id), "actions": actions}
 
 
@@ -348,29 +358,8 @@ def watch(db, root, goal_id, *, interval=30, limit=4, auto_review=False, repair_
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--db", required=True)
-    p.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(mr.ROOT / "data")))
-    sub = p.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("create")
-    c.add_argument("--channel", required=True)
-    c.add_argument("--input", required=True)
-    for name in ("status", "tick", "watch", "accept"):
-        a = sub.add_parser(name)
-        a.add_argument("goal_id")
-        if name in ("tick", "watch"):
-            a.add_argument("--limit", type=int, default=4)
-            a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
-            a.add_argument("--elastic", type=lambda v: elastic_schedule.validate(json.loads(v)), help="JSON object with perSeat, reserveMiB, workerMiB and optional maxWorkers")
-            a.add_argument("--auto-review", action="store_true", help="explicitly authorize independent text review within the goal funding policy")
-            a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
-            a.add_argument("--manual-repair-dispatch", action="store_true", help="explicitly dispatch owner-requested repairs in this sweep")
-        if name == "watch":
-            a.add_argument("--interval", type=int, default=30)
-        if name == "accept":
-            a.add_argument("--expected-revision", type=int, required=True)
-            a.add_argument("--user-evidence", required=True)
-    args = p.parse_args(argv)
+    from goal_runner_cli import parse
+    args = parse(argv, __doc__)
     try:
         if args.command == "create":
             row = ChannelTasks(args.db).create_goal(args.channel, json.loads(Path(args.input).read_text()))

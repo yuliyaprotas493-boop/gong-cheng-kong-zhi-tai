@@ -187,7 +187,8 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
-                     spend_scope=mr.spend_account.scope(db, record["envelope"]), dispatch_generation=generation)
+                     spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "plan"),
+                     dispatch_generation=generation)
         if not current(ChannelTasks(db), record) or envelope["expiresAt"] <= time.time():
             return {"requestId": request_id, "state": "stale_proposal"}
         return {"requestId": request_id, **proposal(root, record)}
@@ -300,7 +301,8 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
-                     spend_scope=mr.spend_account.scope(db, record["envelope"]), dispatch_generation=generation)
+                     spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "replan"),
+                     dispatch_generation=generation)
         fresh = ChannelTasks(db)
         if gc.plan_snapshot(fresh, fresh.get_task(goal_id)) != snapshot or goal["contract"]["expiresAt"] <= time.time():
             return {"goalId": goal_id, "planRevision": version, "state": "stale_proposal"}

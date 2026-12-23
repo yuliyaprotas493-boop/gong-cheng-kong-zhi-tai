@@ -15,19 +15,21 @@ def amount(value):
 
 
 def parse(raw):
+    import spend_stages
     if (not isinstance(raw, dict) or not {"version", "requests"} <= raw.keys()
             or raw.keys() - {"version", "requests", "projects"}
             or type(raw["version"]) is not int or raw["version"] != 1):
         raise BudgetError("unsupported scope policy")
-    result = {}
+    result = {"rules": {}}
     for kind, key in (("projects", "projectId"), ("requests", "scope")):
+        optional = {"stages", "groups"} if kind == "requests" else set()
         entries = raw.get(kind, [])
         if not isinstance(entries, list) or len(entries) > 4096:
             raise BudgetError("invalid limits")
         result[kind] = {}
         for item in entries:
             if (not isinstance(item, dict) or not {key, "capMicros"} <= item.keys()
-                    or item.keys() - {key, "capMicros", "maxCalls", "projectId"}):
+                    or item.keys() - optional - {key, "capMicros", "maxCalls", "projectId"}):
                 raise BudgetError("invalid limit")
             name = item[key]
             pattern = r"[0-9a-f]{64}" if kind == "requests" else r"[a-zA-Z0-9_.-]{1,100}"
@@ -38,12 +40,20 @@ def parse(raw):
                     not isinstance(project, str) or project not in result["projects"]):
                 raise BudgetError("unknown project")
             calls = amount(item["maxCalls"]) if "maxCalls" in item else None
+            if kind == "requests":
+                rules = spend_stages.parse(item)
+                if rules:
+                    result["rules"][name] = rules
             result[kind][name] = (amount(item["capMicros"]), calls, project)
     return result
 
 
 def enabled(db):
-    return db.execute("PRAGMA user_version").fetchone()[0] == 2
+    return db.execute("PRAGMA user_version").fetchone()[0] >= 2
+
+
+def detailed(db):
+    return db.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def install(db, limits):
@@ -71,18 +81,33 @@ def install(db, limits):
             item = limits["requests"].get(row["scope"])
             if not item or item[2] != row["project"]:
                 raise BudgetError("project membership changed")
+        if detailed(db):
+            for row in db.execute("SELECT scope FROM requests WHERE rules IS NOT NULL"):
+                if row["scope"] not in limits["rules"]:
+                    raise BudgetError("nested policy required")
         db.execute("DELETE FROM requests")
         db.execute("DELETE FROM projects")
+    if limits["rules"] and not detailed(db):
+        db.execute("ALTER TABLE requests ADD COLUMN rules TEXT")
+        db.execute("ALTER TABLE charges ADD COLUMN stage TEXT")
+        db.execute("ALTER TABLE charges ADD COLUMN step TEXT")
+        db.execute("PRAGMA user_version=3")
     db.executemany("INSERT INTO projects VALUES(?,?,?)",
                    ((key, cap, calls) for key, (cap, calls, _) in limits["projects"].items()))
-    db.executemany("INSERT INTO requests VALUES(?,?,?,?)",
+    db.executemany("INSERT INTO requests(scope,cap,calls,project) VALUES(?,?,?,?)",
                    ((key, *item) for key, item in limits["requests"].items()))
 
+    if limits["rules"]:
+        db.executemany("UPDATE requests SET rules=? WHERE scope=?",
+                       ((rules, name) for name, rules in limits["rules"].items()))
 
-def remaining(db, key, available, *, publishing=False):
+
+def remaining(db, path, available, *, publishing=False, aggregate=False):
     """Return the minimum slack. At publication the current hold is already included."""
     if not enabled(db):
         return available
+    import spend_stages
+    key = spend_stages.parts(path)[0]
     request = db.execute("SELECT * FROM requests WHERE scope=?", (key,)).fetchone()
     if not request or db.execute("SELECT 1 FROM charges WHERE scope IS NULL LIMIT 1").fetchone():
         raise BudgetError("missing or unattributable scope")
@@ -102,6 +127,8 @@ def remaining(db, key, available, *, publishing=False):
             raise BudgetError("project missing")
         available = min(available, slack(project, "scope IN (SELECT scope FROM requests WHERE project=?)",
                                          request["project"]))
+    if not aggregate and detailed(db):
+        return spend_stages.remaining(db, request, path, available, publishing)
     return available
 
 

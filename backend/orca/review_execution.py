@@ -94,7 +94,8 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
     # its published copy when interpreting a reply or retrying a conflict.
     save_marker(store, task, marker)
     return Claim(dict(marker), previous, run["seat"], prompt, run["inputDigest"], subscription,
-                 mr.spend_account.scope(db, contract), bindings, cancel)
+                 mr.spend_account.stages.task_allocation(mr.spend_account.scope(db, contract), task, review=True),
+                 bindings, cancel)
 
 
 def still_current(store, root, task_id, claim):

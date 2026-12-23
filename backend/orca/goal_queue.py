@@ -160,3 +160,30 @@ def defer_inspection(store, revision, data, config, tid, prior, now, stamp):
     data["last"] = {r["id"]: last[r["id"]] for r in config["goals"] if r["id"] in last}
     store.commit(revision, data)
     return {**result, "retryAt": entry["retryAt"]}
+
+
+def ranked(rows, last, projects):
+    """Optional trusted scheduling hints. Never changes eligibility or enrollment."""
+    if projects is None:
+        return sorted(rows, key=lambda r: order(last, r["id"]))
+    import json
+    import subprocess
+    import model_resources as mr
+
+    dense, batch = {}, []
+    for row in rows:
+        tid = row["id"]
+        project, cost = projects[tid]
+        turn = last.get(tid, {}).get("turn", 0)
+        if (type(project) is not str or not project.strip()
+                or any(type(v) is not int or not 0 <= v < 2**64 for v in (cost, turn))):
+            raise ValueError("invalid project scheduling hints")
+        batch.append([dense.setdefault(project, len(dense)), str(turn), str(cost)])
+    result = subprocess.run([str(mr.org._console_core_bin()), "project-order", "--stdin"],
+                            input=json.dumps(batch), text=True, capture_output=True, check=True,
+                            timeout=2, env={"PATH": os.getenv("PATH", "")})
+    indices = json.loads(result.stdout)
+    if (type(indices) is not list or any(type(i) is not int for i in indices)
+            or sorted(indices) != list(range(len(rows)))):
+        raise ValueError("invalid project order")
+    return [rows[i] for i in indices]

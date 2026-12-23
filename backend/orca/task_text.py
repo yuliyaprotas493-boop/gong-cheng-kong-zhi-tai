@@ -178,8 +178,10 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 bindings = [b for b in bindings if b == worker[2]]
             if not mr.goal_bindings(bindings, index, allow_subscription):
                 return {**current, "dispatchPreflight": "no_department_pool_route"}
+        spend_scope = (mr.spend_account.stages.task_allocation(mr.spend_account.scope(db, _contract), current)
+                       if _contract else None)
         if ready:
-            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription, mr.spend_account.scope(db, _contract))
+            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription, spend_scope)
             if reason is not None:
                 # No new claim, invocation or artificial receipt. Keep the
                 # authoritative task untouched; scheduler will revisit it.
@@ -247,7 +249,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
                 factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
-                spend_scope=mr.spend_account.scope(db, _contract) if _contract else None,
+                spend_scope=spend_scope,
                 worker_id=worker[0] if worker else None, admission=admission,
                 images=images, required=("text", "image") if images else ("text",))
         if wave is not None:

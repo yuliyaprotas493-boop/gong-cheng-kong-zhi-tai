@@ -40,7 +40,10 @@ def publish(root, path, rec, hold, expected, persist, *, scope=None):
             (rec["invocation"], rec["fingerprint"], revision, hold["reservedMicros"])).fetchone()
         if not pending:
             raise account.BudgetError("reservation unavailable")
-        if (pending["scope"] != scope or hold["unit"] != row["unit"]
+        key, stage, step = account.stages.parts(scope)
+        if account.limits.detailed(db) and (pending["stage"], pending["step"]) != (stage, step):
+            return False
+        if (pending["scope"] != key or hold["unit"] != row["unit"]
                 or account.limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"],
                                             publishing=True) < 0):
             return False

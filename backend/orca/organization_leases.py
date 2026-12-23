@@ -1,0 +1,59 @@
+"""Nonblocking resource admission within the host's existing per-goal lock."""
+from contextlib import ExitStack
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import time
+
+
+def _acquire(stack, directory, group):
+    """Share reads, exclude writes. Roll back a partial claim on contention."""
+    resources = set(group.reads) | set(group.writes)
+    if not resources:
+        return True
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with ExitStack() as claim:
+        for name in sorted(resources):
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            fd = os.open(directory / digest, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            claim.callback(os.close, fd)
+            mode = fcntl.LOCK_EX if name in group.writes else fcntl.LOCK_SH
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        stack.enter_context(claim.pop_all())
+        return True
+
+
+def _guard(original, deadline):
+    def valid():
+        return time.time() < deadline and (original is None or original() is True)
+
+    def locked():
+        check = getattr(original, "locked_check", original)
+        return time.time() < deadline and (check is None or check() is True)
+
+    valid.locked_check = locked
+    valid.enrollment_lock = getattr(original, "enrollment_lock", None)
+    valid.receipt_scope = getattr(original, "receipt_scope", "guarded") if original else "manual"
+    return valid
+
+
+def claim(stack, graph, data_dir, loaded, view, limit, guard):
+    """One immutable wave under the goal lock; new dependencies wait for next sweep."""
+    _, goal, tasks = loaded
+    if graph.contract != goal["contract"]:
+        raise ValueError("stale organization graph")
+    states = {s["key"]: s["state"] for s in view["steps"]}
+    active = {t["goalStep"]["key"] for t in tasks if t["state"] == "running"}
+    paths = graph._paths()
+    allowed, deadlines = set(), []
+    directory = Path(data_dir) / "organization-leases"
+    for key in graph.ready(states, now=time.time(), active=active, limit=limit):
+        group = paths[key][0]
+        if _acquire(stack, directory, group):
+            allowed.add(goal["stepIds"][key])
+            deadlines.append(group.deadline)
+    return allowed, _guard(guard, min(deadlines)) if deadlines else guard

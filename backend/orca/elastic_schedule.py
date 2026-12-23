@@ -167,14 +167,16 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     required = {"text", "image"} if not reviewing and goal["contract"].get("images") else {"text"}
     ids = {t["id"]: i for i, t in enumerate(children)}
     seats, pools, routes, rows, usable = {}, {}, {}, [], {}
-    quote_book, error = spend_account.routing_snapshot(root, spend_scope)
+    allocations = {t["id"]: spend_account.stages.task_allocation(spend_scope, t, review=reviewing)
+                   for t in children if t["id"] in ready and spend_scope}
+    quote_book, error = spend_account.routing_snapshot(root, spend_scope, allocations)
     if error:
         return [], error
     prices = []
     quota = None
     blocked = None
 
-    def choices(owner, effort, author):
+    def choices(owner, effort, author, available):
         nonlocal quota, blocked
         bindings = [b for b in registry["seats"][owner]["bindings"] if b in pool["bindings"]]
         if reviewing:
@@ -216,7 +218,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
             price = 0
             if quote_book is not None:
                 price = quote_book.quote(b, src)
-                if price is None or price > quote_book.available:
+                if price is None or price > available:
                     blocked = "budget_unpriced" if price is None else "budget_exhausted"
                     continue
             p = pools.setdefault(name, len(pools))
@@ -230,6 +232,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         owner = "menxia.1" if reviewing else t["owner"]
         step = t["goalStep"]
         key = (owner, "max", review_authors.get(t["id"])) if reviewing else (owner, step["effort"], None)
+        key += (quote_book.per_step.get(t["id"], quote_book.available) if quote_book else None,)
         keys.append(key)
         if t["id"] in ready and key not in routes:
             routes[key] = choices(*key)
