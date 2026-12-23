@@ -39,6 +39,21 @@ def _digest(*values):
     return hashlib.sha256(_json(values).encode()).hexdigest()
 
 
+def group_ids(request, document=None, family=None):
+    fields = (("request", request), ("document", document), ("family", family))
+    return tuple(_digest(name, _text(value)) for name, value in fields if value is not None)
+
+
+def verified_groups(values, known):
+    # Advice-only decisions have no goal. Their sealed group hashes still
+    # constrain the split after an interruption or a withdrawn answer.
+    if (type(values) is not list or len(values) != 3
+            or any(type(v) is not str or len(v) != 64 for v in values)
+            or tuple(values[:len(known)]) != known):
+        raise ValueError("decision groups changed")
+    return tuple(values)
+
+
 def _partition(db, subject, project):
     ledger = Path(db).resolve()
     owner = _digest(str(ledger), _text(subject), _text(project))

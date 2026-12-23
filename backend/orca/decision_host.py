@@ -61,6 +61,7 @@ def _observe(db, rule, spec, now, version):
         db, **ids, now=now, input_version=rule["envelope"], policy_version=str(rule["generation"]),
         memory=memory, scope=scope, refs=refs, domain=spec["domain"], context=spec["context"],
         candidates=candidates, weights=spec["weights"], budget=budget, safety=spec.get("safety"),
+        groups=decision_samples.group_ids(rule["request"], spec["document"], spec["family"]),
         inquiry=inquiry, opinions=opinions, independent_of=spec.get("independentOf", []),
         authorized=consult, planned=0, changes_action=spec.get("changesAction") is True)
 

@@ -114,7 +114,7 @@ def import_choice(db, *, memory, scope, subject, project, request_id, version, e
 def observe(db, *, subject, project, request_id, version, input_version, policy_version,
             now, memory, scope, refs, domain, context, candidates, weights,
             inquiry, budget, authorized=False, changes_action=False, opinions=(),
-            independent_of=(), planned=0, as_of=None, safety=None):
+            independent_of=(), planned=0, as_of=None, safety=None, groups=None):
     """Record a simulation. For replay, use the original cutoff and current ACL."""
     _scope(memory, scope, subject, project, now)
     if as_of is None:
@@ -146,4 +146,5 @@ def observe(db, *, subject, project, request_id, version, input_version, policy_
                                          audience=_digest(asdict(scope)),
                                          personal=personal,
                                          professional=result, consultation=plan,
-                                         assessments=assessment))
+                                         assessments=assessment,
+                                         **({"groups": groups} if groups is not None else {})))

@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 
 from decision_observer import predict
-from decision_record import _text, _time, outcomes
+from decision_record import _text, _time, outcomes, group_ids
 import decision_outcomes
 
 _paths = sys.path[:]
@@ -181,9 +181,8 @@ def freeze(cases, *, project, cutoff, end, candidate="context"):
 
 
 def _freeze(cases, project, cutoff, end, candidate):
-    from decision_samples import group_ids
     missing = _current(cases, _time(end))
-    if candidate not in _POLICIES or not cases or not _time(cutoff) < _time(end):
+    if candidate not in _POLICIES or not (cases or missing) or not _time(cutoff) < _time(end):
         raise ValueError("empty evaluation window")
     seen = set()
     development, holdout = set(), set()
@@ -196,8 +195,9 @@ def _freeze(cases, project, cutoff, end, candidate):
             raise ValueError("future feedback")
         groups = development if case.at < cutoff else holdout
         groups.update(group_ids(case.request, case.document, case.family))
-    # Missing labels still constrain the split, but cannot supply training answers.
-    complete = bool(development) and (bool(holdout) or any(c.at >= cutoff and c.passed for c in missing))
+    # Verified delivery remains measurable without any personal labels.
+    signed = any(c.at >= cutoff and c.passed and c.delivery_ref for c in (*cases, *missing))
+    complete = bool(development and holdout) or signed
     for case in missing:
         groups = development if case.at < cutoff else holdout
         groups.update(case.groups)
@@ -349,7 +349,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     mismatch = type(cases) is CurrentChoices and not CurrentChoices._matches_seal(
         cases, holdout, manifest.cutoff, history)
     ungrouped = any(len(c.groups) < 3 for c in missing)
-    if not labelled or revised or late_edit or late_repair or mismatch or ungrouped or any(c.state == "unavailable" and (
+    if not history or not labelled or revised or late_edit or late_repair or mismatch or ungrouped or any(c.state == "unavailable" and (
             c.at >= manifest.cutoff or c.withdrawn_at is None or c.withdrawn_at >= manifest.cutoff)
             for c in missing):
         reasons.append("incomplete-cohort")

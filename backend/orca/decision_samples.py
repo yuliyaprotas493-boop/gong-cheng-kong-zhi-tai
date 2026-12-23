@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 import json
 
 import decision_record as ledger
+from decision_record import group_ids
 import owner_memory as notes
 from scoped_memory import Fact, ScopedMemory
 
@@ -224,6 +225,8 @@ def _case(conn, row, scope):
             or row["projected"] is None or not result[1] < result[3] <= row["projected"] <= row["known"]
             or (row["version"] == 1 and event["choice"] != row["text"])):
         raise PermissionError("owner observation changed")
+    if "groups" in prediction:
+        ledger.verified_groups(prediction["groups"], group_ids(row["request"], row["document"], row["family"]))
     safety = ledger._safety(decision["safety"]) if "safety" in decision else {}
     influenced = bool(row["influenced"])
     if not influenced and event.get("exposure_checked") is not True:
@@ -277,11 +280,6 @@ class Unlabelled:
         return self.safety_ref is not None
 
 
-def group_ids(request, document=None, family=None):
-    fields = (("request", request), ("document", document), ("family", family))
-    return tuple(ledger._digest(name, ledger._text(value)) for name, value in fields if value is not None)
-
-
 def _groups(meta, scope, ref, request, version, now):
     # Registered rooms retain group metadata even without a reusable answer.
     # Older adapters may have only the projection or just the sealed request.
@@ -308,11 +306,11 @@ def _unlabelled(conn, meta, scope, now, active, withdrawn, bindings):
     # Never fetch an event payload for an unlabelled observation.
     rows = conn.execute("""SELECT key,sealed,json_extract(body,'$.prediction.domain'),
             json_extract(body,'$.safety'), json_extract(body,'$.request_id'),
-            json_extract(body,'$.version') FROM decisions
+            json_extract(body,'$.version'),json_extract(body,'$.prediction.groups') FROM decisions
         WHERE sealed<=? AND json_extract(body,'$.prediction.audience')=?
             AND json_extract(body,'$.subject')=? AND json_extract(body,'$.project')=?
         ORDER BY sealed,key""", (now, ledger._digest(asdict(scope)), scope.owner, scope.project))
-    for key, at, domain, raw, request, version in rows:
+    for key, at, domain, raw, request, version, sealed_groups in rows:
         ref = ledger._digest("choice", key)
         if ref in active:
             active.remove(ref)
@@ -324,6 +322,8 @@ def _unlabelled(conn, meta, scope, now, active, withdrawn, bindings):
         state = "unanswered" if not event else "once" if event[0] == "once" else "unavailable"
         safety = ledger._safety(json.loads(raw)) if raw is not None else {}
         groups = _groups(meta, scope, ref, request, version, now)
+        if sealed_groups is not None:
+            groups = ledger.verified_groups(json.loads(sealed_groups), groups)
         yield Unlabelled(ref, at, ledger._text(domain), state, groups, withdrawn.get(ref), safety.get("critical"),
                          safety.get("mustEscalate"), safety.get("escalated"),
                          ledger._digest(safety) if safety else None)

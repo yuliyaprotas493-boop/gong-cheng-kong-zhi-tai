@@ -69,6 +69,27 @@ class Evaluation(unittest.TestCase):
     def window(self, end=35):
         return cli.evaluate(self.path, self.goal, self.start+18, self.start+end)
 
+    def test_advice_without_goal_keeps_group_isolation_and_later_scores(self):
+        self.spec["safety"] = dict(source="私有风险记录", version=1, critical=False,
+                                   mustEscalate=False, escalated=False)
+        self.envelope["requestId"] = self.policy["authorization"]["requestId"] = "early-advice"
+        self.rule.update(request="early-advice", envelope=intent_entry.digest(self.envelope))
+        self.spec.update(document="d0", family="f0", mode="suggest")
+        with patch.object(time, "time", return_value=int(time.time())-50):
+            self.assertEqual(self.intake()["state"], "advice_only")
+        self.spec["mode"] = "execute"
+        self.collect()
+        report = cli.evaluate(self.path, self.goal, self.start+11, self.start+31)
+        self.assertEqual(report["selected"], "candidate")
+        self.assertEqual(report["metrics"]["candidate"]["accuracy"], 5/6)
+        self.envelope["requestId"] = self.policy["authorization"]["requestId"] = "related-advice"
+        self.rule.update(request="related-advice", envelope=intent_entry.digest(self.envelope))
+        self.spec.update(document="other", family="f0", mode="discuss")
+        with patch.object(time, "time", return_value=self.start+29):
+            self.assertEqual(self.intake()["state"], "advice_only")
+        with self.assertRaisesRegex(ValueError, "shared train and holdout group"):
+            cli.evaluate(self.path, self.goal, self.start+11, self.start+31)
+
     def test_training_corrections_before_cutoff_match_sealed_critical_prediction(self):
         self.collect(critical=6, answers="AABAAAAAAAB", revise_before="memory-correct")
         self.assertEqual((self.first["choice"], self.first["examples"]), ("复用缓存", 5))
