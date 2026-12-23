@@ -167,6 +167,7 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
             or goal["contract"] != contract or goal["digest"] != digest(contract)
             or not goal_planner.goal_origin.known_plan(record) or not goal["delegationBinding"]
             or record["delegationBinding"] != goal["delegationBinding"]
+            or record.get("deliveryConstraints", {}).get("criteria") != goal.get("deliveryCriteria")
             or record["scope"] != task_text.scope_of(root)
             or receipt["fingerprint"] != goal_planner.receipt_fingerprint(record)
             or goal_planner.parse_plan(receipt["output"], record) != contract):

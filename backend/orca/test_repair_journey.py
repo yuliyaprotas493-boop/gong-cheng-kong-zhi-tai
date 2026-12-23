@@ -51,8 +51,22 @@ class Journey(unittest.TestCase):
     def run_steps(self, cycles, *, reject=False):
         tick = gr.tick
 
+        def factory(source, cwd):
+            client = review.GoalReviewTests.factory(self, source, cwd)
+            send = client.call
+
+            def call(method, params, timeout):
+                result = send(method, params, timeout)
+                if method == "session/prompt" and source["id"] == "oc":
+                    prompt = json.loads(params["prompt"][0]["text"])
+                    if "repair" in prompt:
+                        client.text_parts = ["已补充客户验收编号ABC123"]
+                return result
+            client.call = call
+            return client
+
         def simulated(*args, **kwargs):
-            return tick(*args, **kwargs, factory=lambda *a: review.GoalReviewTests.factory(self, *a))
+            return tick(*args, **kwargs, factory=factory)
 
         with patch.object(gr, "tick", side_effect=simulated):
             for i in range(cycles):
@@ -102,6 +116,57 @@ class Journey(unittest.TestCase):
         self.assertIn("incomplete-cohort", after["gate"]["reasons"])
         self.assertEqual(len(self.cases(int(time.time())+3)), 1)
 
+    def test_missing_required_text_blocks_dependency_even_after_approval(self):
+        self.prepare()
+        self.rule["repairLimit"] = 1
+        self.rule["criteria"][0]["contains"] = "客户要求的验收编号ABC123"
+        self.enroll(2)
+        self.run_steps(3)
+        construction, review_prompt = self.prompts()[-2:]
+        self.assertEqual(construction["goal"]["requiredOutputText"], ["客户要求的验收编号ABC123"])
+        self.assertEqual(review_prompt["originalTask"]["goal"]["requiredOutputText"],
+                         construction["goal"]["requiredOutputText"])
+        store = ChannelTasks(self.db)
+        steps = store.get_task(self.goal)["goalContract"]["stepIds"]
+        self.assertTrue(store.get_task(steps["a"])["textExecution"]["review"]["approved"])
+        before = len(self.prompts())
+        self.assertEqual(wake.cycle(self.path)["state"], "idle")
+        self.assertEqual(len(self.prompts()), before)
+        self.assertNotIn("textExecution", ChannelTasks(self.db).get_task(steps["b"]))
+        self.assertEqual(self.command("status")["phase"], "blocked")
+        self.assertFalse(self.command("results")["canAccept"])
+
+    def test_all_answers_withdrawn_keep_only_verified_delivery(self):
+        self.prepare()
+        training = self.goal
+        note = next(n for n in self.api("memory-list")["memories"] if n.get("options"))
+        self.rule["repairLimit"] = 1
+        self.rule["criteria"][0]["contains"] = "客户验收编号ABC123"
+        self.enroll(2)
+        active, ref = self.goal, self.choice()
+        self.run_steps(9, reject=True)
+        self.sign(1)
+        self.goal = training
+        self.api("memory-withdraw", ref=note["id"], version=1)
+        self.goal = active
+        report = self.report()
+        self.assertIsNone(report["selected"])
+        self.assertFalse(report["gate"]["admit"])
+        for metrics in report["metrics"].values():
+            self.assertEqual((metrics["passed"], metrics["attributed"]), (1, 1))
+            self.assertIsNone(metrics["accuracy"])
+        self.api("memory-correct", ref=ref, version=1, text="复用缓存")
+        self.assertEqual(self.report()["metrics"]["candidate"]["corrected"], 1)
+        self.api("memory-withdraw", ref=ref, version=2)
+        self.assertFalse(self.cases(int(time.time())+3))
+        report = self.report()
+        self.assertIsNone(report["selected"])
+        self.assertFalse(report["gate"]["admit"])
+        for metrics in report["metrics"].values():
+            self.assertEqual((metrics["passed"], metrics["interruptions_per_pass"], metrics["rework_rate"]), (1, 1, 1))
+            self.assertEqual((metrics["attributed"], metrics["unavailable"]), (0, 1))
+            self.assertIsNone(metrics["accuracy"])
+
     def test_no_delegated_repair_by_default(self):
         self.prepare()
         self.enroll(2)
@@ -115,6 +180,7 @@ class Journey(unittest.TestCase):
     def test_authorized_repair_to_signoff_cost_and_holdout(self):
         self.prepare()
         self.rule["repairLimit"] = 1
+        self.rule["criteria"][0]["contains"] = "客户验收编号ABC123"
         self.enroll(2)
         self.assertEqual(self.row["repairLimit"], 1)
         self.choice()
@@ -126,6 +192,10 @@ class Journey(unittest.TestCase):
         self.assertIs(old["execution"]["review"]["approved"], False)
         self.assertIs(task["textExecution"]["review"]["approved"], True)
         self.assertNotEqual(old["execution"]["invocation"], task["textExecution"]["invocation"])
+        self.assertNotEqual(old["execution"]["outputDigest"], task["textExecution"]["outputDigest"])
+        self.assertNotIn("ABC123", old["output"])
+        self.assertIn("客户验收编号ABC123", task["result"])
+        self.assertEqual(self.prompts()[-3]["artifact"]["output"], task["result"])
         costs.settle(self.root)
         self.sign(1)
         cost = costs.cost.report(self.path, "CNY")

@@ -6,6 +6,22 @@ from channels.goal_contract import digest
 import task_text
 
 
+def read_record(store, request_id):
+    records = store._data.get("goalPlanning", {})
+    if not isinstance(records, dict) or request_id not in records:
+        raise BlockedError("planning request not found")
+    return records[request_id]
+
+
+def current(store, record):
+    channel = store.get_channel(record["channelId"])
+    return channel["revision"] == record["channelRevision"] and channel["instructions"] == record["channelBrief"]
+
+
+def existing_goal(store, request_id):
+    return next((store.get_task(k) for k, t in store._data["tasks"].items() if (t.get("goalContract") or {}).get("contract", {}).get("requestId") == request_id), None)
+
+
 def _digest(record, receipt):
     # An unchanged proposal text doesn't prove the generation, source, session,
     # or approved consultation limits. Pin the complete original response.

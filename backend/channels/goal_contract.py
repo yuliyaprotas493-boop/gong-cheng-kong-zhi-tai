@@ -253,9 +253,14 @@ def step_context(store, task):
             step["dependencyIds"], dep_tasks, accepted_values):
         if dep["root"] != root["id"] or not dep_accepted:
             raise ValueError("dependency not accepted: " + tid)
+        if any(c["step"] == dep["goalStep"]["key"] and c["contains"] not in dep["result"]
+               for c in goal.get("deliveryCriteria", ())):
+            raise ValueError("dependency missing required output text")
         dependencies.append({"taskId": tid, "instruction": dep["instruction"], "output": dep["result"]})
     files = scoped_files(contract.get("contextFiles", {}), task["owner"])
+    checks = [c for c in goal.get("deliveryCriteria", ()) if c["step"] == step["key"]]
     return root, goal, {**({"contextFiles": files} if files else {}),
+                         **({"requiredOutputText": [c["contains"] for c in checks]} if checks else {}),
                          "version": goal["version"], "originalInput": contract["originalInput"],
                          "objective": contract["objective"], "boundaries": contract["boundaries"],
                          "acceptance": contract["acceptance"], "dependencies": dependencies,

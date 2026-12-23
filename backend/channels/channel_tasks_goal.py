@@ -88,6 +88,8 @@ class _GoalMixin:
             if delegation_binding is not None:
                 root["goalContract"]["delegationBinding"] = deepcopy(delegation_binding)
                 root["goalContract"]["planningReceiptDigest"] = planning["planningReceiptDigest"]
+                if "deliveryConstraints" in planning:
+                    root["goalContract"]["deliveryCriteria"] = deepcopy(planning["deliveryConstraints"]["criteria"])
             if intent_owner is not None:
                 root["goalContract"]["intentOwner"] = intent_owner
             if intent_generation is not None:

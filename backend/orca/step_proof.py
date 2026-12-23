@@ -106,6 +106,11 @@ def delegated(config, row, root, required, *, handoff=False):
             raise BlockedError("correlated dependency opinions")
     if not receipts_match(db, directory, goal["contract"], calls, unit=rule["unit"], keys=keys, goal_id=root["id"]):
         raise BlockedError("dependent or planning charge unverified")
+    # require() has already checked the immutable output against task.result.
+    # Keep intermediate dispatch subject to the same literal checks as signing.
+    outputs = {dep["goalStep"]["key"]: dep["result"] for dep in required.values()}
+    if any(c["step"] in outputs and c["contains"] not in outputs[c["step"]] for c in rule["criteria"]):
+        raise BlockedError("dependency missing required output text")
     if handoff and keys:
         proof = verify(db, config["dataDir"], root["id"], plan_digest=row["approvedPlan"],
                        families=families, criteria=rule["criteria"])

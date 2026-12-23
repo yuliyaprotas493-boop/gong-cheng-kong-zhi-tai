@@ -26,7 +26,7 @@ class OwnerEvidence(unittest.TestCase):
 
     def finish(self, *, mismatch=False):
         if mismatch:
-            self.rule["criteria"][0]["contains"] = "not in the simulated output"
+            self.rule["criteria"][1]["contains"] = "not in the simulated output"
         sources, _, _, rev = cfg.snapshot(self.root, gr.mr)
         sources["sources"].append(models.policy("cx", "codex", "review", "cx-model"))
         rev = cfg.change(self.root, gr.mr, rev, sources=sources)
@@ -71,7 +71,7 @@ class OwnerEvidence(unittest.TestCase):
     def test_mismatch(self):
         self.finish(mismatch=True)
         view = self.check_views("blocked", False)
-        self.assertFalse(view["checks"][0]["verified"])
+        self.assertFalse(view["checks"][1]["verified"])
         with self.assertRaises(ValueError):
             self.command("accept " + view["token"] + " bypass")
 

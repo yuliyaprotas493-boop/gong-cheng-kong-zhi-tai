@@ -42,6 +42,7 @@ def permitted(config, rule, channel, envelope, *, readonly=False):
     validate(rule)
     if (envelope.get("images") or "imageScope" in envelope
             or not mapped(envelope["acceptance"], rule.get("criteria"))
+            or any(not goal_planner.gc.KEY.fullmatch(c["step"]) for c in rule["criteria"])
             or rule["mode"] != "execute" or rule["channel"] != channel
             or rule["request"] != envelope["requestId"] or digest(envelope) != rule["envelope"]
             or str(Path(config["db"]).resolve()) != rule["ledger"]
@@ -105,6 +106,7 @@ def live(config, row, root, *, readonly=False):
             and row.get("repairLimit", 0) == rule.get("repairLimit", 0)
             and row["authorizationDigest"] == goal_wakeup.authorization_digest(config["db"], root)
             and goal["digest"] == row["approvedPlan"] == goal_planner.gc.digest(contract)
+            and ("deliveryCriteria" not in goal or goal["deliveryCriteria"] == rule["criteria"])
             and matches_plan(rule, contract)
             and permitted(config, rule, root["channel_id"],
                           {k: v for k, v in contract.items() if k != "steps"}, readonly=readonly))
@@ -158,7 +160,8 @@ def commission(path, channel, envelope, *, current, factory, consultation=None):
     else:
         proposal = goal_planner.plan(db, data, channel, envelope, factory=factory,
                                      delegation_guard=allowed, binding=identity, consultation=consultation,
-                                     families=rule["families"])
+                                     families=rule["families"],
+                                     delivery_constraints=dict(actions=rule["actions"], criteria=rule["criteria"]))
     if proposal["state"] != "proposal_ready" or not allowed():
         return blocked
     contract = proposal["contract"]

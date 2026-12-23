@@ -34,6 +34,45 @@ class Mandate(unittest.TestCase):
         return host.commission(self.path, "work", self.envelope, current=lambda: self.rule,
                                factory=self.factory)
 
+    def test_planner_can_use_mandated_keys_without_guessing(self):
+        first, second = self.rule["criteria"]
+        first.update(step="customer_index", contains="编号ABC123")
+        second.update(step="customer_report", contains="报告XYZ456")
+        original = self.factory
+
+        def factory(*args):
+            client = original(*args)
+            send = client.call
+
+            def call(method, params, timeout):
+                if method == "session/prompt":
+                    prompt = json.loads(params["prompt"][0]["text"])
+                    constraints = prompt["deliveryConstraints"]
+                    self.assertEqual(set(constraints), {"criteria", "actions"})
+                    self.assertEqual(constraints["actions"], self.rule["actions"])
+                    left, right = [c["step"] for c in constraints["criteria"]]
+                    self.output = json.dumps(dict(steps=[
+                        dict(self.steps[0], key=left),
+                        dict(self.steps[1], key=right, dependsOn=[left])]))
+                return send(method, params, timeout)
+            client.call = call
+            return client
+
+        self.factory = factory
+        result = self.commission()
+        self.assertEqual(result["state"], "enrolled")
+        self.assertEqual(self.commission(), result)
+        self.assertEqual(len(self.prompts()), 1)
+        store = ChannelTasks(self.db)
+        goal = store.get_task(result["goalId"])["goalContract"]
+        prompt = json.loads(store.text_input(goal["stepIds"]["customer_index"]))
+        self.assertEqual(prompt["goal"]["requiredOutputText"], ["编号ABC123"])
+        self.assertNotIn("报告XYZ456", str(prompt))
+        record = host.goal_planner.read_record(store, self.rule["request"])
+        record["deliveryConstraints"]["criteria"][0]["contains"] = "替换"
+        with self.assertRaises(BlockedError):
+            host.goal_planner.proposal(self.root, record)
+
     def test_replay_and_recovery(self):
         first = self.commission()
         self.assertEqual(first["state"], "enrolled")
@@ -99,7 +138,7 @@ class Mandate(unittest.TestCase):
 
     def test_coverage_must_match_every_original_requirement(self):
         first, second = self.rule["criteria"]
-        for invalid in ([], [first], [second, first], [first, first],
+        for invalid in ([], [first], [second, first], [first, first], [first, dict(second, step="bad key")],
                         [first, dict(second, criterion="B")], [first, dict(second, contains=" ")]):
             self.rule["criteria"] = invalid
             self.assertEqual(self.commission()["state"], "needs_decision")
