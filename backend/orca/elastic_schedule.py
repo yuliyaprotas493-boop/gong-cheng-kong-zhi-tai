@@ -134,13 +134,18 @@ def pool_open(root, pool):
         return False
 
 
-def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1):
+def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1, *, review_authors=None):
     stamp = resource_stamp(root)
     goal_root, goal, children = loaded
     group = hashlib.sha256(json.dumps([goal_root["id"], goal["digest"]]).encode()).hexdigest()
     _, registry, index, revision = config.snapshot(root, runtime)
     pool = registry["agentPool"]
-    cap = max(0, min(limit, pool["maxConcurrent"], goal["contract"]["maxDispatches"] - goal["dispatchCount"]))
+    # A review consumes a separately priced model call, never an additional
+    # construction dispatch. The host must still check independent identity.
+    reviewing = review_authors is not None
+    cap = min(limit, pool["maxConcurrent"])
+    if not reviewing:
+        cap = max(0, min(cap, goal["contract"]["maxDispatches"] - goal["dispatchCount"]))
     directory = Path(root) / "elastic-capacity"
     with runtime.lock(directory / "allocate.lock"):
         live = _active(directory, runtime)
@@ -159,7 +164,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         return [], "memory_pressure"
     if resource_stamp(root) != stamp:
         return [], "configuration_changed"
-    required = {"text", "image"} if goal["contract"].get("images") else {"text"}
+    required = {"text", "image"} if not reviewing and goal["contract"].get("images") else {"text"}
     ids = {t["id"]: i for i, t in enumerate(children)}
     seats, pools, routes, rows, usable = {}, {}, {}, [], {}
     quote_book, error = spend_account.routing_snapshot(root)
@@ -169,9 +174,15 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     quota = None
     blocked = None
 
-    def choices(owner, effort):
+    def choices(owner, effort, author):
         nonlocal quota, blocked
         bindings = [b for b in registry["seats"][owner]["bindings"] if b in pool["bindings"]]
+        if reviewing:
+            import goal_review
+            permitted = goal_review.routes(registry, index, owner, author, allow_subscription=allow_subscription)
+            slots = policy.get("poolSlots", {})
+            bindings = [b for b in bindings if b in permitted
+                        and slots.get(index[b["sourceId"]]["quotaPool"], 1) > 1]
         candidates = {}
         if not _seat_remaining(live, policy, owner):
             blocked = "seat_capacity"
@@ -214,10 +225,12 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
                 candidates[p] = (tier, b, price)
         return candidates
 
+    keys = []
     for t in children:
-        owner = t["owner"]
+        owner = "menxia.1" if reviewing else t["owner"]
         step = t["goalStep"]
-        key = (owner, step["effort"])
+        key = (owner, "max", review_authors.get(t["id"])) if reviewing else (owner, step["effort"], None)
+        keys.append(key)
         if t["id"] in ready and key not in routes:
             routes[key] = choices(*key)
         edges = [[p, v[0]] for p, v in routes[key].items()] if t["id"] in ready else []
@@ -235,7 +248,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     selected = []
     for i, p in pairs:
         t = children[i]
-        binding = routes[t["owner"], t["goalStep"]["effort"]][p][1]
+        binding = routes[keys[i]][p][1]
         name = index[binding["sourceId"]]["quotaPool"]
         route = Admission(name, ceiling, stamp, policy.get("poolSlots", {}).get(name, 1),
                           group, uuid.uuid4().hex, quote_book.revision if quote_book else 0)

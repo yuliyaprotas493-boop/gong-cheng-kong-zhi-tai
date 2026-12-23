@@ -251,10 +251,11 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         # before each selected action and invalidate after every attempt.
         entries = view["steps"]
         if elastic is not None:
-            # Only local recovery, review and repair can use this serial path.
-            priority = {"ready_recover": 0, "ready_finalize": 1, "review_required": 2, "paused": 3}
-            entries = sorted((s for s in entries if s["state"] in priority),
-                             key=lambda s: priority[s["state"]])
+            import elastic_followups
+            entries, actions = elastic_followups.schedule(db, data_dir, store, loaded, entries, limit,
+                auto_review, elastic, factory, authorization_guard, contenders)
+            if actions:
+                store = None
         for entry in entries:
             if len(actions) >= limit:
                 break

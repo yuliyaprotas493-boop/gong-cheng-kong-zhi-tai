@@ -38,9 +38,9 @@ class _Request:
 
 
 class _Draft(ChannelTasks):
-    """Private copy-on-write workspace for begin_text and apply_text_receipt.
+    """Private copy-on-write workspace for isolated goal step operations.
 
-    Those two operations mutate only the child and its goal root. Use the
+    Supported operations mutate only the child and its goal root. Use the
     original ChannelTasks methods for all checks and transitions. Mobile
     events are derived once by the canonical save, including each changed task.
     """
@@ -147,7 +147,7 @@ class DispatchWave:
         return request.result
 
     def _perform(self, group, phase, generation):
-        writing = phase in ("claim", "receipt")
+        writing = phase in ("claim", "receipt", "finalize")
         with tt.ledger_write(self.db) if writing else nullcontext():
             for attempt in range(3):
                 guard = (fence.commit(self.root, mr, cfg, generation, self.guard, refresh=self._fresh)
@@ -181,6 +181,11 @@ class DispatchWave:
                             continue
                     if not writing or not draft.changed:
                         return
+                    if valid and generation and not fence.valid_locked(self.root, mr, cfg, generation, self.guard, store):
+                        del draft
+                        if phase == "receipt" and attempt < 2:
+                            continue
+                        raise BlockedError("authority changed before publication")
                     store._data["tasks"] = draft._data["tasks"]
                     del draft  # a CAS retry may reload an entire new ledger
                     try:
@@ -192,6 +197,13 @@ class DispatchWave:
                         # original request and revision; no provider I/O here.
                         if attempt == 2:
                             raise
+
+    def finalize(self, operations):
+        """The supervisor already holds each child lock. No worker I/O."""
+        generation = self.resources[3]
+        group = [_Request("finalize", generation, key, callback) for key, callback in operations]
+        self._perform(group, "finalize", generation)
+        return [item.result if item.error is None else None for item in group]
 
     def receive(self, task, receipt):
         run = task["textExecution"]

@@ -29,7 +29,7 @@ AVAILABLE = 7168
 TIMEOUT = 300
 
 
-def setup(root, history):
+def setup(root, history, parallel):
     import model_resources as mr
     import resource_config as cfg
     from benchmark_history_wave import seed
@@ -39,21 +39,28 @@ def setup(root, history):
     sources, _, _, revision = cfg.snapshot(root, mr)
     sources["sources"].append(policy("review", "codex", "review-pool", "review-model"))
     revision = cfg.change(root, mr, revision, sources=sources)
-    cfg.change(root, mr, revision, seat="menxia.1",
-               bindings=[binding("review", "codex", "review-model")])
+    route = binding("review", "codex", "review-model")
+    cfg.change(root, mr, revision, seat="menxia.1", bindings=[route])
     config = json.loads(path.read_text())
     config["goals"][0]["autoReview"] = True
+    if parallel:
+        _, registry, _, revision = cfg.snapshot(root, mr)
+        pool = registry["agentPool"]
+        pool["bindings"].append(route)
+        cfg.change(root, mr, revision, agent_pool=pool)
+        config["elastic"]["poolSlots"]["review-pool"] = config["stepParallelism"]
     path.write_text(json.dumps(config))
     return path
 
 
 class Prompts:
-    def __init__(self, lanes):
+    def __init__(self, lanes, parallel):
         self.lock = threading.Lock()
         self.clients = []
         self.calls = Counter()
         self.arrivals = threading.Barrier(lanes, timeout=60)
-        self.peak = self.active = 0
+        self.reviewers = threading.Barrier(lanes, timeout=60) if parallel else None
+        self.peak = self.active = self.review_peak = 0
 
     def factory(self, source, cwd):
         from benchmark_organization_runtime import check
@@ -76,11 +83,15 @@ class Prompts:
                 self.calls[("review" if reviewer else "construction", instruction)] += 1
                 self.active += 1
                 self.peak = max(self.peak, self.active)
+                if reviewer:
+                    self.review_peak = max(self.review_peak, self.active)
             try:
                 if reviewer:
                     check(source["quotaPool"] == "review-pool" and client.model == "review-model",
                           "incorrect reviewer route")
                     check(payload["artifact"]["output"] == output, "wrong artifact for review")
+                    if self.reviewers:
+                        self.reviewers.wait()
                     client.text_parts = [json.dumps(dict(decision="approve", conditions=[],
                                                          evidence="checked:" + instruction))]
                 else:
@@ -123,6 +134,7 @@ def verify(root, db, goal_id, prompts, result):
     check(parent["state"] in ("queued", "waiting") and goal["dispatchCount"] == LANES,
           "root acceptance or dispatch count incorrect")
     check(len(tasks) == LANES and prompts.peak == LANES, "construction wave incomplete")
+    check(prompts.review_peak == (LANES if prompts.reviewers else 1), "wrong review concurrency")
     check(len(prompts.clients) == 2 * LANES and all(c.closed for c in prompts.clients), "client leak or retry")
     receipts = root / "resource-receipts"
     ids = set()
@@ -166,12 +178,12 @@ def run(root, history, meter, result):
     from benchmark_history_wave import LANES, ms
     from benchmark_organization_runtime import check
 
-    path = setup(root, history)
+    path = setup(root, history, result["parallelReviews"])
     config = wake.read_config(path)
     row, = config["goals"]
     db = Path(config["db"])
     result.update(elastic=config["elastic"], ledgerBytesBefore=db.stat().st_size)
-    prompts = Prompts(LANES)
+    prompts = Prompts(LANES, result["parallelReviews"])
     phases = [
         ("construction", "ready", "review_required"),
         ("review", "auto_review", "ready_finalize"),
@@ -203,7 +215,7 @@ def run(root, history, meter, result):
             result["rounds"].append(dict(stage=name, elapsedMs=elapsed, sampledSumRssPeakKiB=peak,
                                          phase=report["phase"], actions=counts, stepStates=states,
                                          promptCounts=delta))
-            result.update(promptCounts=prompts.counts(), promptPeak=prompts.peak)
+            result.update(promptCounts=prompts.counts(), promptPeak=prompts.peak, reviewPeak=prompts.review_peak)
             expected = {action: LANES} if action else {}
             check(counts == expected and states == {state: LANES} and report["dispatchCount"] == LANES,
                   (name, "unexpected transition", actions[:2]))
@@ -217,7 +229,7 @@ def run(root, history, meter, result):
     verify(root, db, row["id"], prompts, result)
 
 
-def worker(root, history):
+def worker(root, history, parallel):
     from benchmark_muse_lanes import Meter
     from benchmark_organization_runtime import Monitor
 
@@ -234,7 +246,7 @@ def worker(root, history):
     meter = RoundMeter()
     sys.addaudithook(partial(Monitor.audit, meter))
     result = dict(affinity=cores, history=history, availableMiB=AVAILABLE, limitMiB=1536,
-                  simulatedACP=True, rounds=[], passed=False)
+                  simulatedACP=True, parallelReviews=parallel, rounds=[], passed=False)
     meter.thread.start()
     try:
         with meter.observe():
@@ -253,7 +265,8 @@ def worker(root, history):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, default=SCRIPT.parents[1])
-    parser.add_argument("--history", type=int, choices=(0, 512, 2048), default=0)
+    parser.add_argument("--history", type=int, choices=(0, 512, 2048, 8192), default=0)
+    parser.add_argument("--parallel-reviews", action="store_true")
     args = parser.parse_args()
     checkout = args.checkout.resolve()
     for relative in ("scripts/benchmark_history_wave.py", "scripts/benchmark_organization_runtime.py",
@@ -264,11 +277,13 @@ def main():
     if sys.flags.isolated and os.environ.get("LIFECYCLE_WORKER") == "1":
         sys.path.insert(0, str(checkout / "scripts"))
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as root:
-            worker(Path(root), args.history)
+            worker(Path(root), args.history, args.parallel_reviews)
         return
     with tempfile.TemporaryDirectory(prefix="elastic-lifecycle-") as directory:
         env = dict(HOME=directory, TMPDIR=directory, PATH=os.defpath, MALLOC_ARENA_MAX="2", LIFECYCLE_WORKER="1")
         command = [sys.executable, "-IB", str(SCRIPT), "--checkout", str(checkout), "--history", str(args.history)]
+        if args.parallel_reviews:
+            command.append("--parallel-reviews")
         with subprocess.Popen(command, cwd=directory, env=env, start_new_session=True) as job:
             try:
                 sys.exit(job.wait(timeout=TIMEOUT))

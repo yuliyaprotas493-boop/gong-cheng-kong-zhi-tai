@@ -256,23 +256,34 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
             approved=approved, evidence=evidence, expected_revision=expected_revision)
 
 
+def finalize_reviewed(store, root, task_id, expected_revision, generation):
+    """Verify both receipts at the point of local adoption under the grant."""
+    import goal_review
+    task = store.get_task(task_id)
+    run = task["textExecution"]
+    if ((run.get("review") or {}).get("method") != "model"
+            or not generation or run["autoReview"].get("dispatchGeneration") != generation
+            or goal_review.gc.launch_blocker(store, task, claiming=False)):
+        raise BlockedError("review authority changed or expired before delivery")
+    output = read_output(root, task)
+    goal_review.verify_model_review(store, Path(root), task, output)
+    return store.finalize_text(task_id, output, expected_revision=expected_revision)
+
+
 def finalize_task(db, root, task_id, *, expected_revision, authorization_guard=None):
     with mr.lock(task_lock(db, task_id)):
         store = ChannelTasks(db)
         task = store.get_task(task_id)
-        output = read_output(root, task)
         run = task["textExecution"]
         if (run.get("review") or {}).get("method") == "model":
-            import goal_review
-            goal_review.verify_model_review(store, Path(root), task, output)
             generation = run["autoReview"].get("dispatchGeneration")
             with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
-                if not valid or goal_review.gc.launch_blocker(store, task, claiming=False):
+                if not valid:
                     raise BlockedError("review authority changed or expired before delivery")
-                return store.finalize_text(task_id, output, expected_revision=expected_revision)
+                return finalize_reviewed(store, root, task_id, expected_revision, generation)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
-        return store.finalize_text(task_id, output, expected_revision=expected_revision)
+        return store.finalize_text(task_id, read_output(root, task), expected_revision=expected_revision)
 
 
 def main(argv=None):
