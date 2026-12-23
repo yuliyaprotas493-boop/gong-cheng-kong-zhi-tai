@@ -37,5 +37,12 @@ test("进入新目标或断开连接时重置选择，刷新保留有效选择",
   assert.match(change,/if\(startsNewGoal\)\{setMemorySelection\(\{\}\);setSoulSelection\(\{\}\)\}/)
   assert.match(load,/setMemorySelection\(current=>/)
   assert.match(load,/setSoulSelection\(current=>/)
-  assert.match(ui,/clear\(\);setMemorySelection\(\{\}\);setSoulSelection\(\{\}\);key\.current=""/)
+  // The whole private subtree, including both selections, is recreated on disconnect.
+  assert.match(ui,/<OwnerConsole key=\{connection\.epoch\}/)
+  assert.match(ui,/reset\(\{epoch:connection\.epoch\+1,message\}\)/)
+  assert.match(ui,/function disconnect\(message=""\)\{key\.current="";session\.current="";reset\(message\)\}/)
+  for(const selection of ["memorySelection","soulSelection"]){
+    assert.ok(ui.indexOf("const ["+selection+",")>ui.indexOf("function OwnerConsole("))
+  }
+
 })

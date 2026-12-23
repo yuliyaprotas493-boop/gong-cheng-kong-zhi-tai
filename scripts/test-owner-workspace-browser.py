@@ -211,6 +211,18 @@ def exercise(browser, dist, width, height):
                 chooser.select_option("goal-a")
                 dialog.get_by_text("先做周末班次", exact=True).wait_for()
                 print(width, "同一连接切换与项目失效", "passed", flush=True)
+            if focus == "沟通":
+                # Let a visible, actionable approval expire with the page still open.
+                pending_item = detail["inbox"]["items"][0]
+                pending_item.update(title="限时发布", expiresAt=page.evaluate("Date.now()/1000 + 2"))
+                activate(dialog.get_by_role("button", name="刷新", exact=True))
+                card = dialog.locator("article").filter(has_text="限时发布")
+                card.get_by_role("button", name="全部同意", exact=True).wait_for()
+                card.get_by_text("已过期，请刷新核对。", exact=True).wait_for()
+                dialog.get_by_text("需要你处理 · 0", exact=True).wait_for()
+                assert not card.get_by_role("button").count()
+                assert not dialog.locator(".gw-badge").count()
+                capture(page, "decision-expired")
             if focus == "更多":
                 activate(dialog.get_by_role("button", name="断开", exact=True))
                 key.wait_for()
