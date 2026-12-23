@@ -75,7 +75,8 @@ def project(config, row, loaded, sync):
                   memories=owner_memory.list_items(config["db"], root["id"]))
     if "delegation" in row and live(config, row, root):
         from decision_host import project as rooms
-        projection = rooms(config["db"], row, result, contract["steps"])
+        projection = rooms(config["db"], row, result, contract["steps"],
+                           config_path=goal["delegationBinding"]["config"])
         if projection:
             result["rooms"] = projection
         if status.get("verified") is False:

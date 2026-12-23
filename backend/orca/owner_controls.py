@@ -58,12 +58,17 @@ def manage(path, config, row, body):
             return dict(memoryOnly=True, memories=_items(path, config, row))
         record = _access(path, config, row)
         if record and correct:
-            from decision_culture import views
+            from decision_culture import _registered, views
             from decision_host import _advice
             import json
             if body["ref"] in {v["ref"] for v in json.loads(record["materials"])}:
+                # Data ownership survives expiry. Reusing a cultural source
+                # for a new interpretation still needs live consultation access.
+                if not _registered(path, config, row):
+                    raise ValueError("cultural source not visible")
                 _, _, _, visible = _advice(config["db"], row, record)
-                if not visible or body["ref"] not in {v["ref"] for v in views(config["db"], row, record)}:
+                materials = views(config["db"], row, record, config_path=str(Path(path).resolve()))
+                if not visible or body["ref"] not in {v["ref"] for v in materials}:
                     raise ValueError("cultural source not visible")
         owner_memory.change(config["db"], row["id"], body["ref"], body["version"], body.get("text"))
     return {"updated": True}

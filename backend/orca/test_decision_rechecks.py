@@ -68,6 +68,46 @@ class SuggestionAccess(unittest.TestCase):
         for mode in ("suggest", "discuss"):
             self.assertIsNone(self.advice(mode))
 
+    def test_retargeted_policy_allows_only_cultural_withdrawal(self):
+        c = self.chain
+        copy = c.root / "other-config.json"
+        copy.write_bytes(c.path.read_bytes())
+        original = c.policy_path.read_bytes()
+        c.policy["config"] = str(copy)
+        redirected = json.dumps(c.policy)
+        feedback = dict(track="culture", source="传统资料", sourceVersion=3, outcome="helpful")
+        for goals in (json.loads(copy.read_text())["goals"], []):
+            with self.subTest(enrolled=bool(goals)):
+                copy.write_text(json.dumps(dict(json.loads(c.path.read_text()), goals=goals)))
+                c.policy_path.write_text(redirected)
+                brain = c.api("detail")["brain"]
+                self.assertNotIn("culture", brain["rooms"])
+                self.assertNotIn("私有更正", str(brain))
+                self.assertTrue(brain["memories"][0]["withdrawOnly"])
+                self.assertTrue(c.api("memory-list")["memories"][0]["withdrawOnly"])
+                with self.assertRaisesRegex(ValueError, "cultural source not visible"):
+                    c.api("memory-correct", ref=self.note["id"], version=2, text="越权更正")
+                with self.assertRaisesRegex(ValueError, "feedback source changed"):
+                    c.api("decision-feedback", **feedback)
+        c.policy_path.write_bytes(original)
+        view, = c.api("detail")["brain"]["rooms"]["culture"]["views"]
+        self.assertEqual((view["interpretation"], view["version"]), ("私有更正", 3))
+        self.assertTrue(c.api("decision-feedback", **feedback)["updated"])
+        c.api("memory-correct", ref=self.note["id"], version=2, text="再次更正")
+        c.policy_path.write_text(redirected)
+        c.api("memory-withdraw", ref=self.note["id"], version=3)
+        c.policy_path.write_bytes(original)
+        self.assertNotIn("culture", c.api("detail")["brain"]["rooms"])
+        self.assertEqual(c.api("memory-list")["memories"], [])
+
+    def test_expired_consultation_allows_withdrawal_but_no_new_revision(self):
+        c = self.chain
+        with patch("time.time", return_value=c.rule["expires"] + 1):
+            with self.assertRaisesRegex(ValueError, "cultural source not visible"):
+                c.api("memory-correct", ref=self.note["id"], version=2, text="过期更正")
+            c.api("memory-withdraw", ref=self.note["id"], version=2)
+            self.assertEqual(c.api("memory-list")["memories"], [])
+
     def test_invalid_authority_or_plan_cannot_release_correction(self):
         c = self.chain
         original = c.path.read_text()

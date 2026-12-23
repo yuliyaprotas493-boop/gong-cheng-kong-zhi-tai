@@ -230,7 +230,7 @@ def _advice(db, row, record):
     return decision, state, responded, visible
 
 
-def project(db, row, brief, steps=()):
+def project(db, row, brief, steps=(), *, config_path):
     from decision_culture import views, filter_notes
     record = _binding(db, row)
     if not record:
@@ -239,7 +239,7 @@ def project(db, row, brief, steps=()):
     decision, state, responded, visible = _advice(db, row, record)
     result = dict(options=decision["options"], version=record["response_token"],
                   responseState=state, responded=responded)
-    materials = list(views(db, row, record)) if visible else []
+    materials = list(views(db, row, record, config_path=config_path)) if visible else []
     brief["memories"] = filter_notes(brief["memories"], record, materials, allow_withdraw=True)
     if not visible:
         return dict(result, blind=True)
@@ -306,7 +306,8 @@ def respond(path, config, row, body):
             decision, _, _, visible = _advice(db, row, record)
             if not visible:
                 raise ValueError("advice not viewed")
-            refs = {("culture", v["source"], v["version"]) for v in views(db, row, record)}
+            materials = views(db, row, record, config_path=str(Path(path).resolve()))
+            refs = {("culture", v["source"], v["version"]) for v in materials}
             if decision["prediction"]["professional"]["recommendation"]:
                 refs.add(("professional", "professional", 1))
             key = (body["track"], body["source"], ledger._time(body["sourceVersion"]))
