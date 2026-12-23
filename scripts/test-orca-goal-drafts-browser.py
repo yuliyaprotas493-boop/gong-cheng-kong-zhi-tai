@@ -161,6 +161,13 @@ def run_viewport(browser, base_url, width, height, mobile):
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="确认最终验收").click()
     expect(page.get_by_role("alert").filter(has_text="未连接。")).to_be_visible()
+    # An unconfirmed write invalidates the proof. Only a fresh read can restore the draft.
+    expect(accept_button).to_have_count(0)
+    before = len(CALLS)
+    page.get_by_role("button", name="重试", exact=True).click()
+    expect(evidence).to_be_visible()
+    assert any(c.get("command") == "results" for c in CALLS[before:])
+    assert not any(c.get("command", "").startswith("accept ") for c in CALLS[before:])
     expect(evidence).to_have_value("目标 A 验收：核对记录与现场相符")
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="确认最终验收").click()
@@ -190,7 +197,9 @@ def run_viewport(browser, base_url, width, height, mobile):
     expect(page.get_by_label("主机控制密钥")).to_be_visible()
     page.get_by_label("主机控制密钥").fill("fixture-key")
     page.get_by_role("button", name="连接主机").click()
-    expect(page.get_by_label("选择目标")).to_have_value("goal-b")
+    # A new connection starts at the first available goal and carries no prior selection.
+    expect(chooser).to_have_value("goal-a")
+    chooser.select_option("goal-b")
     page.get_by_role("button", name="进度", exact=True).click()
     expect(page.get_by_placeholder("说明为什么需要重排")).to_have_value("")
     page.get_by_role("button", name="成果", exact=True).click()
@@ -207,7 +216,7 @@ def main():
     log = tempfile.NamedTemporaryFile(prefix="orca-goal-vite-", suffix=".log", delete=False)
     log_path = log.name
     try:
-        process = subprocess.Popen(["npx", "vite", "--host", "127.0.0.1", "--port", str(port), "--strictPort"], cwd=ROOT,
+        process = subprocess.Popen([ROOT / "node_modules/.bin/vite", "--host", "127.0.0.1", "--port", str(port), "--strictPort"], cwd=ROOT,
                                    stdout=log, stderr=subprocess.STDOUT, text=True)
         wait_server(url, process)
         with sync_playwright() as p:

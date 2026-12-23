@@ -53,7 +53,8 @@ def read_config(path):
             validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
         seen.add(row["id"])
     queue.projects_for(raw)
-    return raw
+    from owner_session import checked
+    return checked(raw)
 
 
 def authorization_digest(db, root):

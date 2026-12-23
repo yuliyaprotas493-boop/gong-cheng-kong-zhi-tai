@@ -323,10 +323,11 @@ def execute(path, goal_id, digest, command, *, owner=False):
             store.pause(goal_id, expected_revision=root["revision"])
         elif action == "resume" and root["state"] == "paused":
             # Ledger resume traverses the branch. Never revive a blocked child.
-            if time.time() >= goal["contract"]["expiresAt"] or any(
-                    t["id"] != goal_id and t["state"] not in ("completed", "queued", "cancelled")
-                    for t in store.branch_of(goal_id)):
-                raise ValueError
+            blocker = runner.goal_response.resume_blocker(
+                root, store.branch_of(goal_id)[1:], goal["contract"]["expiresAt"], time.time(),
+                _inbox(store, loaded, digest)["items"])
+            if blocker:
+                raise ValueError(blocker)
             store.resume(goal_id, expected_revision=root["revision"])
         elif action == "cancel":
             store.cancel(goal_id, expected_revision=root["revision"])

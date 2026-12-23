@@ -26,6 +26,8 @@ def check_diff(page, url, server, no_overflow):
             fixture.case.tick()
         fixture.command("accept " + fixture.command("results")["token"] + " local test")
         server.config, server.policy = fixture.path, None
+        import goal_web
+        server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(server.config))
         page.set_viewport_size({"width": 390, "height": 844})
         connect(page, url, "任务")
 
@@ -81,6 +83,8 @@ def check_restricted_queue(page, url, server, no_overflow):
     try:
         queue.setUp()
         server.config, server.policy = queue.path, None
+        import goal_web
+        server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(server.config))
         page.set_viewport_size({"width": 390, "height": 844})
         connect(page, url, "总览")
         page.get_by_text("请核对资料范围", exact=False).wait_for()

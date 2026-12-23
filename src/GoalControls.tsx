@@ -42,7 +42,12 @@ const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待确认",unchecked:"待确认",quota_low:"额度偏低",read_failed:"读取失败"}
-export default function GoalControls({resources=false,focus="任务",onTitle}:{resources?:boolean;focus?:GoalFocus;onTitle?:(title:string)=>void}){
+type ControlProps={resources?:boolean;focus?:GoalFocus;onTitle?:(title:string)=>void}
+export default function GoalControls(props:ControlProps){
+  const [connection,reset]=useState({epoch:0,message:""})
+  return <OwnerConsole key={connection.epoch} {...props} initialError={connection.message} reset={message=>reset({epoch:connection.epoch+1,message})}/>
+}
+function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset}:ControlProps&{initialError:string;reset:(message:string)=>void}){
   const [view,setView]=useState<View>(initialView(focus,resources))
   const [index,setIndex]=useState<Index>()
   useEffect(()=>onTitle?.(index?viewTitle[view]:""),[view,index,onTitle])
@@ -53,7 +58,7 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
   const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;evidenceRevision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;recent:boolean;quality:number|null;price:{inputUSD:string;outputUSD:string}|null;provenance:{benchmark:string;release:string;category:string;fetchedAt:number;priceSource:string|null}|null}[]}>()
   const [routeMinimum,setRouteMinimum]=useState("70")
   const [capacity,setCapacity]=useState("0")
-  const [error,fail]=useState("")
+  const [error,fail]=useState(initialError)
   const [notice,say]=useState("")
   const [busy,setBusy]=useState(false)
   const [revisionReason,setRevisionReason]=useState("")
@@ -146,24 +151,23 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
   // 输入框/文本域/下拉/可编辑区与输入法组字时豁免：那里的 Esc 是清输入/取消组字，只 stopPropagation
   // 挡住外层关页、不 preventDefault（默认清输入照常），不关预览、不抢焦点。
   useEffect(()=>{if(!preview)return;const onKey=(e:globalThis.KeyboardEvent)=>{if(e.key!=="Escape")return;if([...document.querySelectorAll('[aria-modal="true"]')].some(m=>!m.contains(rootRef.current)))return;const t=e.target as HTMLElement|null;if(e.isComposing||(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable))){e.stopPropagation();return}e.preventDefault();e.stopPropagation();closePreview()};document.addEventListener("keydown",onKey,true);return ()=>document.removeEventListener("keydown",onKey,true)},[preview])
-  function disconnect(){
-    clearGoalDrafts();clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""
-    setMemoryEditors({});setSoulEditors({});select("");setView(initialView(focus,resources))
-  }
+  const session=useRef("")
+  function ownerHeaders():Record<string,string>{return session.current?{"X-Owner-Session":session.current}:{}}
+  function disconnect(message=""){key.current="";session.current="";reset(message)}
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
     let response:Response
-    try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
+    try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
     catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw e}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
-      if(response.status===403||response.status===401){disconnect();throw Error("连接密钥不匹配，请重新连接。")}
+      if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}
       if(response.status===409&&action==="memory_save"){
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
       }
       throw Error(response.status===409?"未确认，请刷新重试。":"未连接。")
     }
-    return response.json()
+    const data=await response.json();if(action==="list"&&data.ownerSession)session.current=data.ownerSession;return data
   }
   const command=(command:string,goal=id)=>api("command",{command},goal)
   const run:Action=async job=>{
@@ -561,8 +565,9 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
     const jpeg=signature.length>=3&&signature[0]===0xff&&signature[1]===0xd8&&signature[2]===0xff
     if((file.type==="image/png"&&!png)||(file.type==="image/jpeg"&&!jpeg))throw Error("图片内容与 PNG/JPEG 类型不匹配；未发送计划请求。")
     let response:Response
-    try{response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})}
+    try{response=await fetch("/api/goal-image",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),Authorization:"Bearer "+key.current,"Content-Type":file.type},body:file})}
     catch(e){if(isAbort(e))throw Error("图片上传 15 秒没回应，未确认是否已收到；未发送计划请求，请重试。");throw e}
+    if(response.status===412)disconnect("项目或授权已变更，请重新连接。")
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json"))throw Error("图片上传失败；未发送计划请求，请重试。")
     const data=await response.json(),attachment=data?.attachment
     if(!attachment||!/^[0-9a-f]{32}$/.test(attachment.id)||attachment.mimeType!==file.type||attachment.bytes!==file.size)throw Error("图片上传失败，请重试。")
@@ -634,7 +639,7 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
       
     </section>:<fieldset disabled={busy}>
       <GoalWorkspace index={index} id={id} view={view} pending={active.size} change={change}
-        refresh={()=>run(()=>load())} disconnect={disconnect}/>
+        refresh={()=>run(()=>load())} disconnect={()=>disconnect()}/>
       {(((brief||view==="待办"||view==="成果")&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
         <p>{error?"这一页数据读取失败（不是没有数据），请重试。":busy?"正在读取…":"数据还没读到，请重试。"}</p>
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
@@ -649,7 +654,7 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
               say(!r.states.length?"当前没有可推进的步骤。":r.states.includes("requires_recheck")?"部分步骤需要核对。":r.states.includes("resource_waiting")?"正在等待可用线路。":"已处理 "+r.states.length+" 项动作，请核对最新进度。")
             })
           }}>推进一轮</button>}
-          {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button type="button" onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
+          {["ready","waiting","paused","blocked","waiting_user_acceptance"].includes(d.status.phase)&&(d.status.phase!=="paused"||d.brain?.canResume!==false)&&<button type="button" onClick={()=>act((d.status.phase==="paused"?"resume ":"pause ")+d.status.revision,d.status.phase==="paused"?"恢复目标执行？":"暂停后将停止新派发并关闭共享程序。已发送的调用无法撤回。")}>{d.status.phase==="paused"?"恢复执行":"暂停目标"}</button>}
         </section>
         <section><div className="gc-row"><h3>部门分工</h3><button type="button" onClick={()=>setOpenSteps(Object.fromEntries(d.steps.map(step=>[step.key,true])))}>全部展开</button><button type="button" onClick={()=>setOpenSteps({})}>全部收起</button></div>
           <div className="gc-filter" role="group" aria-label="按状态筛选步骤">
@@ -706,7 +711,7 @@ export default function GoalControls({resources=false,focus="任务",onTitle}:{r
           <p></p>
           
         </details></section>
-        {!d.delegated&&!d.engineering&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={revisionReason} onChange={e=>setRevisionReason(e.target.value)}/>
+        {!d.delegated&&!d.engineering&&d.brain?.canReplan!==false&&<section><h3>调整计划</h3><textarea placeholder="说明为什么需要重排" value={revisionReason} onChange={e=>setRevisionReason(e.target.value)}/>
           <button type="button" onClick={()=>run(async()=>setPlan(await api("revision")))}>查看已有提案</button>
           <button type="button" disabled={!revisionReason.trim()} onClick={()=>run(async()=>setPlan(await api("revise",{reason:revisionReason})))}>请 Muse 重排</button>
           {plan&&<Proposal plan={plan} apply={()=>run(async()=>{await api("apply",{revision:plan.revision,digest:plan.digest});setPlan(undefined);await refresh()})}/>}</section>}

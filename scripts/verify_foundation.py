@@ -176,6 +176,8 @@ def verify(name, log):
         return {"viewports": 2, "paths": len(expected)}
     if name == "goal-brief":
         require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
+                "Rejected approval remains paused without a resume or replan action",
+                "Workspace change disconnected the old page",
                 "Hidden source withdrawn, stale recovery rejected",
                 "Mobile engineering cache cleared and independent step advanced with restricted review",
                 "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked",

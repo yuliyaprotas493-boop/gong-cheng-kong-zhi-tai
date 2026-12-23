@@ -224,6 +224,7 @@ def exercise_owner(browser, url):
     server = goal_web.ThreadingHTTPServer(("127.0.0.1", 0), goal_web.Handler)
     server.config, server.auth = case.file, b"Bearer fixture-key"
     server.policy = server.repository = None
+    server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(case.file))
     origin = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = browser.new_page()
@@ -238,7 +239,8 @@ def exercise_owner(browser, url):
             assert req.headers["origin"] == url.split("/scripts/")[0]
             conn.request(req.method, "/api/goal-control", req.post_data_buffer, {
                 "Origin": origin, "Authorization": req.headers["authorization"],
-                "Content-Type": req.headers["content-type"]})
+                "Content-Type": req.headers["content-type"],
+                **({"X-Owner-Session": req.headers["x-owner-session"]} if "x-owner-session" in req.headers else {})})
             response = conn.getresponse()
             route.fulfill(status=response.status, body=response.read(), content_type="application/json")
         finally:
@@ -259,6 +261,33 @@ def exercise_owner(browser, url):
         page.get_by_text("暂无可用记忆。").wait_for()
         assert owner_memory.list_items(case.db, case.id) == []
         print("Authenticated loopback owner changes persisted")
+        store = goal_web.mobile.ChannelTasks(case.db)
+        store.add_attention("approval", "发布排班表", task_id=case.ids["a"], items=["公告栏"])
+        page.get_by_role("button", name="待办", exact=True).click()
+        page.get_by_text("建议 · 先逐项核对授权范围，有疑问请暂缓决定。").wait_for()
+        page.get_by_text("依据 · 目标授权范围：" + case.contract["boundaries"]).wait_for()
+        page.get_by_text("影响 · 同意将批准全部事项。拒绝会关闭申请并暂停相关任务，继续执行需重新授权。").wait_for()
+        page.get_by_role("button", name="拒绝", exact=True).click()
+        page.get_by_text("当前目标没有待审批或待回复的事项。").wait_for()
+        page.get_by_role("button", name="进度", exact=True).click()
+        page.get_by_text("审批已拒绝，相关任务已暂停。", exact=False).wait_for()
+        page.get_by_role("button", name="暂停目标").click()
+        page.get_by_role("heading", name="已暂停", exact=True).wait_for()
+        assert not page.get_by_role("button", name="恢复执行").count()
+        assert not page.get_by_role("button", name="请 Muse 重排").count()
+        print("Rejected approval remains paused without a resume or replan action")
+        other = MobileTests()
+        try:
+            other.setUp()
+            assert case.id == other.id
+            case.file.write_text(other.file.read_text())
+            page.get_by_role("button", name="刷新", exact=True).first.click()
+            page.get_by_text("项目或授权已变更，请重新连接。").wait_for()
+            assert page.get_by_label("主机控制密钥").input_value() == ""
+            assert not page.get_by_label("选择目标").count()
+            print("Workspace change disconnected the old page")
+        finally:
+            other.doCleanups()
         from test_decision_host import Chain
         from decision_host import _ids
         from decision_record import room_outcomes
@@ -272,6 +301,7 @@ def exercise_owner(browser, url):
             chain.rule["repairLimit"] = 1
             chain.policy_path.write_text(json.dumps(chain.policy))
             server.config, server.policy = chain.path, chain.policy_path
+            server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(chain.path))
             original = goal_web.goal_intake.process
             chain.enterContext(patch.object(goal_web.goal_intake, "process", partial(original, factory=chain.factory)))
             page.goto(url + "?focus=总览", wait_until="networkidle")

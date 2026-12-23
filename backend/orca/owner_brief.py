@@ -1,8 +1,10 @@
 """Private projection for the authenticated goal owner. Never sent on SSE."""
 import fcntl
 import json
+import time
 from pathlib import Path
 
+import goal_response
 import model_resources as mr
 import owner_memory
 
@@ -98,8 +100,21 @@ def project(config, row, loaded, sync):
     if "unit" in usage and "capMicros" in usage:
         result["spend"] = dict(unit=usage["unit"], capMicros=usage["capMicros"],
                                actualMicros=usage.get("spentMicros") if usage.get("pendingCount") == 0 else None)
-    for item in sync["inbox"]["items"]:
+    pending = sync["inbox"]["items"]
+    now = time.time()
+    blocker = goal_response.resume_blocker(root, children, contract["expiresAt"], now, pending)
+    if blocker and status["phase"] not in ("cancelled", "user_accepted", "failed"):
+        result["waiting"] = blocker
+    result["canResume"] = root["state"] == "paused" and not blocker
+    result["canReplan"] = ("intentOwner" not in goal and "delegation" not in row and "engineering" not in row
+                           and root["state"] in ("queued", "waiting") and now < contract["expiresAt"] and not blocker)
+    for item in pending:
         item["expiresAt"] = contract["expiresAt"]
-        item["consequence"] = ("批准后可继续处理，拒绝将退回该事项。" if item["type"] == "approval"
-                               else "答复会写入该任务的记录。")
+        item["reason"] = "目标授权范围：" + contract["boundaries"]
+        if item["type"] == "approval":
+            item["recommendation"] = "先逐项核对授权范围，有疑问请暂缓决定。"
+            item["consequence"] = "同意将批准全部事项。拒绝会关闭申请并暂停相关任务，继续执行需重新授权。"
+        else:
+            item["recommendation"] = "请按原始要求答复，避免扩大授权范围。"
+            item["consequence"] = "答复会写入该任务的记录。"
     return result

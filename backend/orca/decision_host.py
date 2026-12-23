@@ -1,5 +1,6 @@
 """Host-only decision intake, private enrollment and authenticated owner responses."""
 import json
+import owner_session
 from pathlib import Path
 import time
 import sqlite3
@@ -172,7 +173,7 @@ def intake(path, policy, config, command, envelope, factory):
     prepared = _materials(decision, culture)
     fingerprint = intent_entry.digest(spec)
     def current():
-        live = path if isinstance(path, dict) else json.loads(Path(path).read_text())
+        live = path if isinstance(path, dict) else owner_session.read_policy(path)
         if (intent_entry.digest(live.get("decision")) != fingerprint
                 or any(live.get(k) != policy.get(k) for k in ("config", "channel", "source", "authorization"))):
             raise ValueError("decision policy changed")

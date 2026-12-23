@@ -270,7 +270,7 @@ class _AttentionMixin:
                 self._close_attention(item, "resolved", "rejected")
                 task = self._data["tasks"].get(item["task_id"] or "")
                 if task is not None and task["state"] in (
-                        "waiting", "running", "queued"):
+                        "waiting", "running", "queued", "paused"):
                     task["state"] = "paused"
                     task["error"] = "approval rejected"
                     self._touch(task)
@@ -296,7 +296,7 @@ class _AttentionMixin:
                 self._close_attention(item, "resolved", "rejected")
                 task = self._data["tasks"].get(item["task_id"] or "")
                 if task is not None and task["state"] in (
-                        "waiting", "running", "queued"):
+                        "waiting", "running", "queued", "paused"):
                     task["state"] = "paused"
                     task["error"] = "approval rejected"
                     self._touch(task)

@@ -80,6 +80,7 @@ class SignedViews(unittest.TestCase):
         case = self.setup_case(fixed.FixedAcceptance)
         gid, _, run = case._ready()
         self.enroll(case, gid)
+        self.assertFalse(self.detail()["brain"]["canReplan"])
         self.signed(case, run, 1)
 
     def test_ordinary_partial_then_signed(self):

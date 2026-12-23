@@ -1,7 +1,6 @@
 """Bounded local schedules that create review-only goal proposals.
 
-Schedules reuse the configured mobile intake's authorization envelope. They never
-activate or dispatch the proposals they create.
+Schedules use mobile intake grants. They never activate or dispatch proposals.
 
 注册表校验判定单源为 Rust ``console-core goal-schedule-check
 --stdin`` (backend/core-rust/src/goal_schedule.rs, 加速Rust16-A):
@@ -756,7 +755,7 @@ def load_policy(policy_source, config_path, *, now=None):
         raise ScheduleError("intake config changed")
     config = goal_intake.wake.read_config(config_path)
     goal_intake.ChannelTasks(config["db"]).get_channel(policy["channel"])
-    return policy
+    return goal_intake.owner_session.checked_policy(policy)
 
 
 def policy_available(policy_source, config_path, *, now=None):

@@ -88,6 +88,8 @@ def stale_recovery(page, url, server):
         case.setUp()
         case.begin()
         server.config, server.policy = case.path, case.policy_path
+        import goal_web
+        server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(server.config))
         connect(page, url, "总览")
         interrupt_choice(page, case, stale=True)
     finally:
@@ -122,6 +124,8 @@ def check_evidence(page, url, server):
         case.setUp()
         case.finish()
         server.config, server.policy = case.path, case.policy_path
+        import goal_web
+        server.owner_session = goal_web.owner_session.Session(goal_web.mobile.wake.read_config(server.config))
         connect(page, url, "任务")
         page.get_by_role("button", name="成果", exact=True).click()
         sign = page.get_by_role("button", name="确认最终验收", exact=True)

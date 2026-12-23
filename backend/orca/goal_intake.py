@@ -1,6 +1,7 @@
 """Trusted host policy + bounded original text -> existing Muse plan and enrollment."""
 import hashlib
 import json
+import owner_session
 from pathlib import Path
 import re
 import sys
@@ -79,7 +80,7 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
     else:
         if not Path(path).is_absolute():
             raise ValueError
-        policy = json.loads(Path(path).read_text())
+        policy = owner_session.read_policy(path)
     config_path = policy["config"]
     if not Path(config_path).is_absolute():
         raise ValueError

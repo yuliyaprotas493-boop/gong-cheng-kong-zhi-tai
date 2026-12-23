@@ -8,6 +8,8 @@ export type GoalFocus = "总览" | "沟通" | "任务" | "动态" | "更多"
 type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]; withdrawOnly?:boolean}
 export type Brain = {
   memoryOnly?:boolean
+  canReplan?:boolean
+  canResume?:boolean
   original?:string
   decisions?:string[]
   waiting?:string
@@ -111,7 +113,7 @@ function Pending({item,token,closed,act,say}:{
     {item.consequence&&<p>影响 · {item.consequence}</p>}
     {closed?<p role="status">已过期，请刷新核对。</p>:item.type==="approval"?<>
       <button type="button" className="primary" onClick={()=>submit("approve","同意「"+item.title+"」列出的全部事项？")}>全部同意</button>
-      <button type="button" onClick={()=>submit("reject","拒绝本次申请的全部事项？")}>拒绝</button>
+      <button type="button" onClick={()=>submit("reject","拒绝全部事项并暂停相关任务？继续执行需重新授权。")}>拒绝</button>
       <button type="button" onClick={()=>say("已保留待办。")}>暂缓决定</button>
     </>:<form onSubmit={e=>{
       e.preventDefault()

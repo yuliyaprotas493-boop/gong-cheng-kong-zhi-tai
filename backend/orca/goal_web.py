@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_goal as mobile
 import goal_planner
 import goal_response
+import owner_session
 import resource_config
 import goal_intake
 import goal_schedule
@@ -240,7 +241,7 @@ def load_mobile_intake_policy(path, policy):
     if isinstance(policy, dict):
         p = policy
     else:
-        p = json.loads(Path(policy).read_text())
+        p = owner_session.read_policy(policy)
     if (not isinstance(p, dict) or p.get("config") != str(Path(path).resolve())
             or p.get("source") != "mobile" or not isinstance(p.get("channel"), str)
             or not p["channel"] or not isinstance(p.get("authorization"), dict)):
@@ -622,7 +623,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             seat["workspace"] = (data / "bot-workspaces" / seat["id"]).is_dir()
         return status
     if action in ("plan", "activate") and policy:
-        p = json.loads(policy.read_text())
+        p = owner_session.read_policy(policy)
         if p["config"] != str(path) or p["source"] != "mobile":
             raise ValueError
         command = "plan" if action == "plan" else "activate " + body["digest"]
@@ -1014,6 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, b'{"error":"proposal_failed"}')
         self.reply(200, b'{"accepted":true}')
 
+    @owner_session.bound
     def do_POST(self):
         if self.path == "/hooks/github/issues":
             return self.github_event("issue")
@@ -1047,6 +1049,8 @@ class Handler(BaseHTTPRequestHandler):
                                             self.headers.get_content_type(),
                                             expires_at=p["authorization"]["expiresAt"])
                 return self.reply(200, json.dumps({"attachment":meta},separators=(",",":")).encode())
+            except owner_session.Changed:
+                return self.reply(412, b'{"error":"workspace_changed"}')
             except Exception:
                 return self.reply(409, b'{"error":"image_rejected"}')
         host = self.headers.get("Host","")
@@ -1076,7 +1080,7 @@ class Handler(BaseHTTPRequestHandler):
             linear_queue_path = (getattr(self.server, "linear_issue_queue", None)
                                  if getattr(self.server, "linear_issue_policy", None) is not None else None)
             schedule_path = getattr(self.server, "schedule_registry", None)
-            result = dispatch(self.server.config, self.server.policy, request,
+            result = owner_session.invoke(self, dispatch, self.server.config, self.server.policy, request,
                               self.server.repository, github_issue_queue_path=github_queue_path,
                               github_check_run_queue_path=check_run_queue_path,
                               github_review_queue_path=review_queue_path,
@@ -1084,6 +1088,8 @@ class Handler(BaseHTTPRequestHandler):
                               linear_issue_policy=getattr(self.server, "linear_issue_policy", None),
                               schedule_registry_path=schedule_path,
                               repository_workspace_source=getattr(self.server, "repository_workspace_source", None))
+        except owner_session.Changed:
+            return self.reply(412, b'{"error":"workspace_changed"}')
         except Exception as exc:
             import seat_files
             if isinstance(exc, seat_files.MemoryConflict):
@@ -1165,6 +1171,7 @@ def main():
         server.repository = args.repository
         server.repository_workspace_source = workspace_source
         server.config = args.config.resolve()
+        server.owner_session = owner_session.Session(cfg)
         server.policy = args.intake.resolve() if args.intake else None
         server.github_issue_policy = github_policy
         server.github_check_run_policy = check_policy
@@ -1183,23 +1190,23 @@ def main():
         threading.Thread(target=mobile_images.serve_cleanup,
                          args=(cfg["dataDir"], worker_stop), daemon=True).start()
         if server.policy is not None:
-            threading.Thread(target=goal_schedule.serve,
+            threading.Thread(target=server.owner_session.worker(goal_schedule.serve),
                 args=(server.schedule_registry, server.policy, server.config, worker_stop), daemon=True).start()
         if github_policy is not None:
             server.github_issue_queue = github_issue_queue.initialize(server.github_issue_queue)
-            threading.Thread(target=github_issue_queue.serve,
+            threading.Thread(target=server.owner_session.worker(github_issue_queue.serve),
                 args=(server.github_issue_queue, github_policy, event_secret, worker_stop), daemon=True).start()
         if check_policy is not None:
             server.github_check_run_queue = github_issue_queue.initialize(server.github_check_run_queue)
-            threading.Thread(target=github_issue_queue.serve,
+            threading.Thread(target=server.owner_session.worker(github_issue_queue.serve),
                 args=(server.github_check_run_queue, check_policy, event_secret, worker_stop), daemon=True).start()
         if review_policy is not None:
             server.github_review_queue = github_issue_queue.initialize(server.github_review_queue)
-            threading.Thread(target=github_issue_queue.serve,
+            threading.Thread(target=server.owner_session.worker(github_issue_queue.serve),
                 args=(server.github_review_queue, review_policy, event_secret, worker_stop), daemon=True).start()
         if linear_policy is not None:
             server.linear_issue_queue = github_issue_queue.initialize(server.linear_issue_queue)
-            threading.Thread(target=github_issue_queue.serve,
+            threading.Thread(target=server.owner_session.worker(github_issue_queue.serve),
                 args=(server.linear_issue_queue, linear_policy, linear_event_secret, worker_stop), daemon=True).start()
         print(f"http://127.0.0.1:{server.server_port}  控制密钥文件 {key}",flush=True)
         try:

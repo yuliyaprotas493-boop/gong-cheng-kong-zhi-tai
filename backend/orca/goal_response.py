@@ -22,6 +22,20 @@ def status(root, goal, goal_id, steps, plan_snapshot, now):
             "steps": steps, "remoteStopVerified": False, "billingVerified": False}
 
 
+def resume_blocker(root, children, expires, now, pending):
+    if any(t["state"] == "paused" and t.get("error") == "approval rejected" for t in (root, *children)):
+        return "审批已拒绝，相关任务已暂停。若仍需执行，请核对范围并重新授权新目标。"
+    if root["state"] != "paused":
+        return None
+    if now >= expires:
+        return "授权已到期，请重新授权新目标。"
+    if pending:
+        return "已暂停，请先到待办处理未决事项。"
+    if any(t["state"] not in ("completed", "queued", "cancelled") for t in children):
+        return "已暂停，请先核对受阻的步骤，当前不能恢复执行。"
+    return None
+
+
 def detail_step(task, label, state, handoff, repair, receipt, positions):
     execution = task.get("textExecution") or {}
     pending = execution.get("status") == "review_required"
