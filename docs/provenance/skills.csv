@@ -1,0 +1,112 @@
+路径,身份组,来源证据,复用状态,分发边界,SHA256
+skills/agent_dispatch_integrity/SKILL.md,独立操作规程,4e498a8，正文无可核上游,全文在仓，来源待查,授权未核，排除,2337440a3649402b9990d57be894be73d3eac7bac40bb6eebae5783ddc9e9bf0
+skills/bingbu-research/SKILL.md,组织席位方法,mattpocock/skills@6634aff3416b addyosmani/agent-skills@702dac3bb228,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,2063212eba28aa3cf09eef7a41cdd6fc25f8b4c0187fa756507b7b0075fd48c9
+skills/cangjie-skill/SKILL.md,仓颉工具,kangarooking/cangjie-skill@9ebc23b8733e,上游同文,MIT 已附，分离并复核输入与输出后再打包,cd9e3e844cf405773a30b2640a56e07a77d66caf909055a1ebe0808a561d3c45
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/decision-heuristics/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,fe7fd497e890f68030078a2065f3223cacb79609072a320a63c51a1906d8a603
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/hourly-rate-time/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,ceb7dc671eace93d9bedb4fe6b5093e291db3b24c2f94352f85569cc92a0fe54
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/naval-almanack/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,3d5793b8f412b0a4325924f0ce0f3f04c569ebbbf660936257bb7c12404d9825
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/productize-yourself/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,507851329335f848fc6f905aa8666af545d7ddd39faf4dba1ee03cc3fb3af0ec
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/reading-metaskill/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,00bb3092ea7a69e6c50572362469886960866df431a2742a5c7343f2cdc33f91
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/screen-detox/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,9868194be4aec57df20a3f632c3c2e569b8038ca7d155d8783d6d5c044440e64
+skills/cangjie-skill/benchmarks/naval/prototypes/compact-pack/wealth-structure/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,7cab431b16b143271670d3efe35fe779474fa47b4680fa8fa362466b20f7ad29
+skills/cangjie-skill/benchmarks/naval/prototypes/single/naval-almanack/SKILL.md,仓颉 Naval 评测原型,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,a4f98db712586288d659e924ca8ea2aa8627c617393f73f1b05474a6c684c102
+skills/cangjie-skill/books/naval-almanack-skill/acceptance/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,9c9d32387e0b0df1a978741df8145d7fbb637c06449c87e74729460156220d20
+skills/cangjie-skill/books/naval-almanack-skill/decision-heuristics/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,fe7fd497e890f68030078a2065f3223cacb79609072a320a63c51a1906d8a603
+skills/cangjie-skill/books/naval-almanack-skill/game-selection/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,929bae136ce3a9fe70416ad2c541c8ae42c96886fc94cf98166d069f91f20f67
+skills/cangjie-skill/books/naval-almanack-skill/happiness-skill/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,93d926353ba7d7c0ba0577b24655cbac421a6c3b35f1b613d960719d6c24a785
+skills/cangjie-skill/books/naval-almanack-skill/honesty-communication/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,38eb679a1b113c362fdd7f8fa109858183b2d9783e09c5be75c55951e753f672
+skills/cangjie-skill/books/naval-almanack-skill/hourly-rate-time/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,ceb7dc671eace93d9bedb4fe6b5093e291db3b24c2f94352f85569cc92a0fe54
+skills/cangjie-skill/books/naval-almanack-skill/identity-work/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,8e82b7391b90c4176697852118289b1738a49448130db5c3a67abe79721b0ece
+skills/cangjie-skill/books/naval-almanack-skill/judgment-training/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,75e66dd728fc115c24747515d664999d4ab13a8c036727a115cd03ba644e6a4f
+skills/cangjie-skill/books/naval-almanack-skill/life-meaning/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,17e3d0df776ae477027d795c7dadf61ed5c882fd8d7feb0fb57b45bf9729ef56
+skills/cangjie-skill/books/naval-almanack-skill/long-term-compounding/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,cfae5df1c8c78d1baff3c9dfe9f60234cdece032e69d7b350317cdcf61fcaa0d
+skills/cangjie-skill/books/naval-almanack-skill/monkey-mind-meditation/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,bd6aadac5a1d0c43379be1de6b3011db914651f2464dfa1e15a2bda1f5e3b148
+skills/cangjie-skill/books/naval-almanack-skill/peer-selection/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,dcbbdc8a059a3f265b853874a23905be17d271ed970040412893026209827687
+skills/cangjie-skill/books/naval-almanack-skill/principal-agent/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,463b7e667668703d2ae092776064532861c70ba8c538cd0cdf0442b4a1b14713
+skills/cangjie-skill/books/naval-almanack-skill/productize-yourself/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,507851329335f848fc6f905aa8666af545d7ddd39faf4dba1ee03cc3fb3af0ec
+skills/cangjie-skill/books/naval-almanack-skill/rational-buddhism/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,4be72c3847eb94102f2c2a528985b485a869d2be59678653fb1df4c4637cac99
+skills/cangjie-skill/books/naval-almanack-skill/reading-metaskill/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,00bb3092ea7a69e6c50572362469886960866df431a2742a5c7343f2cdc33f91
+skills/cangjie-skill/books/naval-almanack-skill/screen-detox/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,9868194be4aec57df20a3f632c3c2e569b8038ca7d155d8783d6d5c044440e64
+skills/cangjie-skill/books/naval-almanack-skill/self-liberation/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,a9990170ff4dd2c68192033b67dfbdac51f6e9b64f65228774ca10be5e7ec078
+skills/cangjie-skill/books/naval-almanack-skill/wealth-structure/SKILL.md,仓颉 Naval 书籍能力,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,7cab431b16b143271670d3efe35fe779474fa47b4680fa8fa362466b20f7ad29
+skills/cangjie-skill/dist/naval-almanack-pack/decision-heuristics/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,d0eb95b1d04aa2d9fdeae43a628e19ffb2b70b4d94431c9ecf1e4432b00569ec
+skills/cangjie-skill/dist/naval-almanack-pack/hourly-rate-time/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,4d96033b168589d7288f902d20b194bad2b40028fdfc17c32086588d25b01100
+skills/cangjie-skill/dist/naval-almanack-pack/naval-almanack/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,862bc9c47a6d026f6ac621063b5e78b9e3204d46bb7735fbf90246fbab327ca0
+skills/cangjie-skill/dist/naval-almanack-pack/productize-yourself/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,485f3336016123b617d5894143ccc2313f422b99492f905e2ad4f459bd58bc33
+skills/cangjie-skill/dist/naval-almanack-pack/reading-metaskill/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,968cab09b408a2cc2dceb55ac4fd93f9e5a4344de3e73dfe588a76492ddcacfa
+skills/cangjie-skill/dist/naval-almanack-pack/screen-detox/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,5a24eea87e3c4bf1d4e6bbff1f1f2d8dd8700742140661f306889aec4f08ee3f
+skills/cangjie-skill/dist/naval-almanack-pack/wealth-structure/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引排除,书籍与生成材料待核，排除,02a97de2248da213ec7146e9e5f8302dd5a1598dc30e3ac99ddf0dd003190b67
+skills/cangjie-skill/dist/naval-almanack-single/SKILL.md,仓颉 Naval 生成包,kangarooking/cangjie-skill@9ebc23b8733e,上游同文，索引入口,书籍与生成材料待核，排除,2b7f9dc498d813bc2f89076a284e9441ce1daab6007f7e01d377f64c367de076
+skills/daily-life-skills/SKILL.md,私人选编,jasonbitsmith/muse-skills@e81177bc6fc2,正文自述选编,缺明确许可，排除,f78625fc6e6acec8c9bbc0f07eb11ff04039c20c298a71341ba94a926f9dcc61
+skills/email_forwarding_setup/SKILL.md,独立操作规程,4e498a8，正文无可核上游,全文在仓，来源待查,授权未核，排除,4424362f96e868b913e36994836bbc9364321c168db77995b357c16bbd6f6a0c
+skills/emil-skills/animate/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/animate/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,4ce49ea635ec175b45552bae070ea07b2d6aa5367047994250c1c095b71c8585
+skills/emil-skills/animation-performance/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/animation-performance/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,6481e7a611b54c0d1d229ac3ac516c05648e63aa79de88c0a1bdc5ae2666ab80
+skills/emil-skills/animation-vocabulary/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/animation-vocabulary/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,42df33f1583483cc441fcd76693b3399148602705d2e9b8a26665d6b1951cd0b
+skills/emil-skills/apple-design/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/apple-design/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,7fbacf928637e136da6d475358d0639667a3637ba772f03f8e815bb4c0b86946
+skills/emil-skills/break-ui/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/break-ui/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,fb126d176f3b6bf7dfe71f2ae6620ab3dd81e6282c672a1801720055addfce18
+skills/emil-skills/choreograph/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/choreograph/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,0a6802bb2fd5a3993842d48332b8ab56ae5bab369ffa8700f85f6fcff56b8478
+skills/emil-skills/emil-design-eng/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/emil-design-eng/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,cdbfe467e6c9a4940c3a19e795cecf1ba659378d7412e06c245c6ae49da47da6
+skills/emil-skills/find-animation-opportunities/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/find-animation-opportunities/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,331479e0d867f90d637ef3ef1bdbbd38498d144ab493442afdfbc138abc751b4
+skills/emil-skills/gestures/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/gestures/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,a5eed4d371a44e9e1f530dd266d8ba047dafb6f1a5a4b17b1e4bd842a6c5ed9f
+skills/emil-skills/improve-animations/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/improve-animations/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,632be90e04261192112571b05abd5708fbb846808a4a7780717ee206daa6c6f6
+skills/emil-skills/mobile-native/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/mobile-native/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,705e267bc47ea61e4c6f94d121efeebdb994055f482673b8a72f4a0dd62f1968
+skills/emil-skills/performance-cheatsheet.md,Emil 动效速查表,emilkowalski/skills@c81f8e8a9c7b performance-cheatsheet.md,上游同文,本地缺 MIT 声明，补齐前排除,814de0807d55bb2f21944eb5be33fafbc776817e4c1bed5503ab5243f0bc6cc0
+skills/emil-skills/remove-animations/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/remove-animations/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,228d98a3d05637f2ff8fc2d1c2bd88c14783c8c901105cac39a7ae24a4d3e408
+skills/emil-skills/review-animations/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/review-animations/SKILL.md,上游同文,本地缺 MIT 声明，补齐前排除,9ceb5072ce5d5e51b07efa60817c66d06fc6492b7900b44dff5ff0f8f7bcf188
+skills/emil-skills/ui-cheatsheet.md,Emil 动效速查表,emilkowalski/skills@c81f8e8a9c7b ui-cheatsheet.md,上游同文,本地缺 MIT 声明，补齐前排除,d5a23c3fa6e5f8b0ab5a44df406780112b8bd494b45c47e82ad72855a4d6b004
+skills/engineering-console/SKILL.md,控制台操作规程,cbd7c78，正文指向运行制度,仓内制度入口,内部，核项目发布范围,6740b20385eb4798845cfdc6e5d17d9b533a7515081f553f048edd6682eaeb4c
+skills/expert-skills/addy-osmani/SKILL.md,专家指针与摘要,addyosmani/web-quality-skills@afa8da942115 addyosmani/agent-skills@702dac3bb228,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,235cbb44fa8a961853e0c0e3b626416457b761a89ca9f6ce641206a2b789d12b
+skills/expert-skills/agent-device/SKILL.md,专家指针与摘要,callstack/agent-device@230b30f49807,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,051b16b23b0a03c3cdaacc6e9f5c4df9db606c9bf4f9a1a8c7b898029c2d6ea8
+skills/expert-skills/anthony-fu/SKILL.md,专家指针与摘要,antfu/skills@33347c73b122,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,43fc99ad9ea24f580cd9761ee55ebfdd0bbd7b4c80790b36b19556639da2e40b
+skills/expert-skills/anthropic/SKILL.md,专家指针与摘要,anthropics/skills@719bc4d77075,目录标记线索，未证实加载,限内部参考，外发逐项核文稿与来源,aac10db2fac538cfc18077661f65c09d7289ec646bcc57b5f83fe3454e026712
+skills/expert-skills/appium/SKILL.md,专家指针与摘要,appium/skills@8e5b3ffbc026,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,863502e748d1b3b2b8f4bb14df47d76515eb744ec098367d57a9d4a316a22b4d
+skills/expert-skills/astral/SKILL.md,专家指针与摘要,astral-sh/agent-plugins@5909ea5a409c,目录标记休眠，未证实加载,限内部参考，外发逐项核文稿与来源,94cab42c8b288a648aac6b6b32f1c7df1ec13cbad435e31151707ebdef71db4b
+skills/expert-skills/callstack/SKILL.md,专家指针与摘要,callstackincubator/agent-skills@59e9d17446a2,目录标记休眠，未证实加载,限内部参考，外发逐项核文稿与来源,23eca86551eacdcd092feb0c81355f826c7312331e5fc07d78abd54c569f301c
+skills/expert-skills/cloudflare/SKILL.md,专家指针与摘要,cloudflare/skills@632f781b4a1f,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,67dd9427564f4afe50617badb58961f210cb9b7e7776c862b8deee83f2f7a87f
+skills/expert-skills/docker/SKILL.md,专家指针与摘要,docker/skills@80c327c9d230,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,0262516a408f068817cbf511461fbc224962211993c7dbdd3f8b7fd4b4851f29
+skills/expert-skills/emil-kowalski/SKILL.md,专家指针与摘要,emilkowalski/skills@c81f8e8a9c7b,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,1923445b41ee57e2a8bce5ddeabc70a2fa12e82cdd4ee3f8c73f060c5ae4ff62
+skills/expert-skills/expo/SKILL.md,专家指针与摘要,expo/skills@759923e0f388,目录标记休眠，未证实加载,限内部参考，外发逐项核文稿与来源,46d895fbc30cc97bdbd75cd82989d48a3bf5a7524327692233268feb3807bd00
+skills/expert-skills/fastapi/SKILL.md,专家指针与摘要,fastapi/fastapi@7cc661ea2f63,目录标记候选，未证实加载,限内部参考，外发逐项核文稿与来源,087794a212c373cfd6f969d68879e6a24546d15e505462cc14ca00c8581349e8
+skills/expert-skills/flutter-dart/SKILL.md,专家指针与摘要,flutter/agent-plugins@4525385100af dart-lang/skills@f8b0bb938461,目录标记休眠，未证实加载,限内部参考，外发逐项核文稿与来源,0c15b7e6561cbbd39e1b781e1b9d0e05d30436f8762fe2b20b678ed9e0fa9575
+skills/expert-skills/google-skills/SKILL.md,专家指针与摘要,google/skills@1e081a7ac3b3,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,bc2052879e8498e1d8dd223d3a38c8f9c9206d16b1c357295c21d38a6a9f10ac
+skills/expert-skills/maestro/SKILL.md,专家指针与摘要,mobile-dev-inc/maestro@0d4114241c43,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,ed8b90098c8caede63396a785ccee3286e286cbd34e65acd01f725b57e1060f5
+skills/expert-skills/matt-pocock/SKILL.md,专家指针与摘要,mattpocock/skills@6634aff3416b,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,b893000c4ac4890e8522d06c1bdcb309c4cdc7c67ec96a6fb3ea4e44873697e2
+skills/expert-skills/modern-web-guidance/SKILL.md,专家指针与摘要,googlechrome/modern-web-guidance@f86bda736bdb,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,dedb9d0493ebd24ca926bb6ecb6efb999d01cb9a37948ac593e1dcf6f8561932
+skills/expert-skills/openai-gh-fix-ci/SKILL.md,专家指针与摘要,openai/skills@49f948faa925,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,3771dc650109b6955a7551b3ee9c7447e33424c51ccf9397482378caafdd2386
+skills/expert-skills/playwright/SKILL.md,专家指针与摘要,microsoft/playwright-cli@e21cc1fbaaff,目录标记启用，未证实加载,限内部参考，外发逐项核文稿与来源,fb30d3a8f542c7f3946955a45b9aa9f2bde2364368c72f23bdd76ddb2c1e8dcd
+skills/expert-skills/pydantic/SKILL.md,专家指针与摘要,pydantic/skills@24090dd7fa10,目录标记候选，未证实加载,限内部参考，外发逐项核文稿与来源,0f48e77cacb75c1e68d96cf6f8a84c7297a6829faa73a8f6a6e023c456f4576e
+skills/expert-skills/rust-official/SKILL.md,专家指针与摘要,rust-lang/api-guidelines@97a0969cb07f,目录标记候选，未证实加载,限内部参考，外发逐项核文稿与来源,f19e7011f49f2a55b6e8b953c9cbd8869055d1ab80837c8a8622311523fc93e0
+skills/expert-skills/software-mansion/SKILL.md,专家指针与摘要,software-mansion-labs/skills@c957b4e0874e,目录标记候选，未证实加载,限内部参考，外发逐项核文稿与来源,f5a7590bba4404d6deb219c9a805b7f799f1f4e12766ded2afc32b08c9e9c5cb
+skills/expert-skills/tauri/SKILL.md,专家指针与摘要,tauri-apps/tauri-docs@b1b6dcbabd9b,目录标记线索，未证实加载,限内部参考，外发逐项核文稿与来源,b5d4370dafc02d2a2cc24df6c8090a1da8904472f3e5530d95e28a85700a365e
+skills/expert-skills/vercel/SKILL.md,专家指针与摘要,vercel-labs/agent-skills@18e8440f8e9e,目录标记候选，未证实加载,限内部参考，外发逐项核文稿与来源,10882e33ab30fc21bd765c05c3a4956d64050a8c605f202dbb91c385f335d14f
+skills/find-skills/SKILL.md,Vercel 技能发现,vercel-labs/skills@e173b8c88f25,上游同文,本地缺 MIT 声明，补齐前排除,c00eeea0e13e74fe4a9d84ba0a8542205a1b736d65f13134fe1a6647eb14976f
+skills/gongbu-build-deploy/SKILL.md,组织席位方法,openai/skills@49f948faa925 docker/skills@80c327c9d230 cloudflare/skills@632f781b4a1f,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,c993717d4538c61713a43d44c7f1f8bf8c5499500803d76b11cd963c4f8c9c2a
+skills/gongbu-interface-visual/SKILL.md,组织席位方法,emilkowalski/skills@c81f8e8a9c7b googlechrome/modern-web-guidance@f86bda736bdb,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,53cf9e6f561e40679593db4ba80eed1df3fdf4fb17743cc32bc28ca3eb7305c3
+skills/gongbu-real-device/SKILL.md,组织席位方法,appium/skills@8e5b3ffbc026 microsoft/playwright-cli@e21cc1fbaaff callstack/agent-device@230b30f49807 mobile-dev-inc/maestro@0d4114241c43,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,08ae66df15752baa490642db5c5d157d03847303c27b693ffc66deca57c6227c
+skills/hubu-ledger/SKILL.md,组织席位方法,anthropics/knowledge-work-plugins@cda82fc85302,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,a2ed8b960413f9a1042325928babb6e5123caf51eb0843285ff9ce4f24024c4e
+skills/libu-li-skill-eval/SKILL.md,组织席位方法,anthropics/skills@719bc4d77075 anthropics/knowledge-work-plugins@cda82fc85302,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,5d736b7322ec6eeccc4d0ad27a44d409abb9b3a2948e98fcb293d8f262cd5b6b
+skills/libu-li2-writing/SKILL.md,组织席位方法,anthropics/skills@719bc4d77075 mattpocock/skills@6634aff3416b,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,fada7f22a86ca104093d441da384e5ed80c760939c6b280f1f7492d459131dee
+skills/live_change_verification/SKILL.md,独立操作规程,4e498a8，正文无可核上游,全文在仓，来源待查,授权未核，排除,fc4a2865ce196b043e226e5754f7f326cbf9db2ff68181329eb60146773a4c94
+skills/menxia-review/SKILL.md,组织席位方法,mattpocock/skills@6634aff3416b addyosmani/agent-skills@702dac3bb228,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,bd10dc7445a28fa63ca78a3e00c484ecf4ffbc2701acc7b354aad16686946647
+skills/model_cost_routing_preflight/SKILL.md,独立操作规程,4e498a8，正文无可核上游,全文在仓，来源待查,授权未核，排除,476dfeb674f6336baed94ba98436292c6143d62dfbda535bba6c26c150072be4
+skills/motion-vocab/SKILL.md,Emil 动效正文,emilkowalski/skills@c81f8e8a9c7b skills/animation-vocabulary/SKILL.md,上游同文，本地重复，未入索引,本地缺 MIT 声明，补齐前排除,42df33f1583483cc441fcd76693b3399148602705d2e9b8a26665d6b1951cd0b
+skills/muse-active-learning/SKILL.md,Muse 组织工作稿,4e498a8 模板,本地流程，落席状态分项查,内部，来源与授权复核后再议,7a17148350cb5a2145955aaa790a149499b808f85991dd9a931a016d1e3db447
+skills/muse-context/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,dd31c0718cc23e5014c40f485b0003762f192e47cc8d06c1e93c248b648d79aa
+skills/muse-goal/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,5f7669b159c111dd46a7a5efabc5314cd93e57aaa1396f00e8288f69c44e5895
+skills/muse-intent/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,6e62a8002661efd1be0500475ec0712dfa94ba91a02a45d92189f915a4850734
+skills/muse-recovery/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,bc16885b88eba3275d2a19fbf7337cb2f9b5075cb50b1a294d8b9ee6fb8205bb
+skills/muse-resources/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,071299e30be1cba7143b29cef178e97bf05f01f17423b78b869d04fb17a230a5
+skills/muse-strategy/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,798a87c0d3d76ec18091dbcdc95d987d6e1026ec65158d10e573fc16655c9d4c
+skills/muse-team-command/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,1723693627c94cfcd6734d7f1e0501ef18133fe925a49c6c7c1b12645f45235f
+skills/muse-team-growth/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,200770b5d761118b13458fb90ccda161399e421571365f3972ba523769d744f8
+skills/muse-verification/SKILL.md,Muse 组织工作稿,4e498a8 正文自述自研,本地流程，落席状态分项查,内部，来源与授权复核后再议,1cd7d50f367ac0760c599e5bf774e5424ba1808d649390af133caa44e76d8684
+skills/product-review/SKILL.md,独立产品评审,4e498a8，second_chance/SKILL.md 第 95 行,正文在仓，私人项目提及评审，控制台调用未证,无明确作者或许可，排除,a91d56de558905365fb48cdbf7f8524ff3473be95d00c9fb6b016766bba2191e
+skills/second_chance/SKILL.md,私人项目,4e498a8 项目操作记录,私人实例与任务记录,排除，未访问私人原仓,ac80df2b5e23d8c8ba9cde55edb8a672abc056d726e3db704b74277ad607e355
+skills/serial-novel-1m-v4/SKILL.md,独立写作插件,4e498a8，plugin.json 6.2.0 及本地 LICENSE,插件在仓，原仓待查,MIT 已附，来源与样文待核，排除,8ffb72fe242c3119986e14c1d065fb6c3e402249ea22a78efaf88f3016f4ef28
+skills/shadcn-layouts/SKILL.md,第三方布局技能,jwynia/agent-skills@e02ec7e226a6,上游同文，非官方 shadcn 技能,头部 MIT，补适用许可与声明前排除,d26c269ba82d8b11c0d08b14f69eaf0c0f65b29b9b88b8b424c5c84570eb097a
+skills/shangshu-dispatch/SKILL.md,组织席位方法,obra/superpowers@522986dabe61 addyosmani/agent-skills@702dac3bb228 mattpocock/skills@6634aff3416b,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,36310e8521568db15859621c78372ca0c00010029f617b9474ff43d83676bbc7
+skills/space-channel/SKILL.md,控制台操作规程,e3c3d71，docs/空间通道部署.md,仓内私网操作入口,内部，核项目发布范围,55c1504b76b73cc2b22792e34abd78aabd9dfe274f703014f26274bcc99e81ef
+skills/taizi-communication/SKILL.md,组织席位方法,anthropics/knowledge-work-plugins@cda82fc85302 mattpocock/skills@6634aff3416b,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,4d9085c5c45cfdcd98c2b87d46940e12db48cf5c3f4634c8f889a745ae11cdd4
+skills/two_factor_authenticator_setup/SKILL.md,独立操作规程,4e498a8，正文无可核上游,全文在仓，来源待查,授权未核，排除,732b405bcde83dbde6e3c19fbb548ad60c34209c7fb73b9c085c378973f95119
+skills/xingbu-audit/SKILL.md,组织席位方法,cloudflare/security-audit-skill@ff8913ca9000，GitGuardian 技能待查,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,66643ef7ca40d35bbd1b592875fa5f3f1d11a05b6538ad89fb3b8d29a527a0a8
+skills/zhongshu-planning/SKILL.md,组织席位方法,mattpocock/skills@6634aff3416b,本地归纳或适配，见正文与细分,内部，审核适配范围、署名和私人引用后再议,574c897983fe01fbbf80edcdc31a144b03ad6c21b2c8d5c8621499f77a600c3a
