@@ -51,13 +51,22 @@ def require_scope(files, recipient, *payload):
             raise RestrictedQuote("restricted context quoted outside recipient scope")
 
 
-def dispatch_state(store, task, goal, state, directory):
+def snapshot_dispatch(store, goal, directory):
+    import step_history
+    verify = step_history.snapshot_check(store, goal, directory)
+    return lambda task, state: dispatch_state(store, task, goal, state, directory, verify=verify)
+
+
+def dispatch_state(store, task, goal, state, directory, *, verify=None):
     """Exclude known refusals from scheduling. Never authorize a send here."""
     if (state in ("ready", "review_required", "ready_finalize") and task.get("goalStep")
             and getattr(store, "path", None)):
         import step_history
         try:
-            step_history.verify_store(store, directory, task)
+            if verify is None:
+                step_history.verify_store(store, directory, task)
+            else:
+                verify(task)
         except BlockedError:
             return "reconciliation_required"
     files = goal["contract"].get("contextFiles")

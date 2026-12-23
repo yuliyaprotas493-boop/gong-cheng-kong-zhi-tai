@@ -61,13 +61,14 @@ def _known(store, goal):
                     yield run["autoReview"]["invocation"]
 
 
-def require_plan(store, goal, root=None, *, task=None):
+def _inspect_plan(store, goal, root):
     """An older plan must not silently forget a newer invocation."""
     try:
         db = Path(store.path).resolve()
         directory = _directory(db, goal["contract"])
         known = set(_known(store, goal))
-        dispatch_receipts.require(store, goal, Path(root) if root else db.parent, directory.name[:24], known, task)
+        legacy = dispatch_receipts.inspect_plan(store, goal, Path(root) if root else db.parent,
+                                                directory.name[:24], known)
         if _private(directory):
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -76,8 +77,38 @@ def require_plan(store, goal, root=None, *, task=None):
                     if (not entry.name.endswith(".json") or entry.name[:-5] not in known
                             or not entry.is_file(follow_symlinks=False)):
                         _reject()
+        return legacy
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         _reject()
+
+
+def _check_inputs(legacy, task):
+    try:
+        legacy(task)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        _reject()
+
+
+def require_plan(store, goal, root=None, *, task=None):
+    _check_inputs(_inspect_plan(store, goal, root), task)
+
+
+def snapshot_check(store, goal, root):
+    """Read-only projection of one goal. Never use for claims or evidence."""
+    legacy = None
+    failed = False
+
+    def verify(task):
+        nonlocal legacy, failed
+        if failed:
+            _reject()
+        if legacy is None:
+            failed = True
+            legacy = _inspect_plan(store, goal, root)
+            failed = False
+        _check_inputs(legacy, task)
+        check(store.path, root, goal["contract"], task)
+    return verify
 
 
 def require_replan(store, row, root):

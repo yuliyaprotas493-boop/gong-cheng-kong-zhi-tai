@@ -1,4 +1,4 @@
-"""Opt-in wakeups from the existing watchdog; no second task authority."""
+"""Opt-in watchdog wakeups."""
 import hashlib
 import json
 import os
@@ -80,13 +80,15 @@ def inspect_goal(config, row, *, store=None):
         from goal_engineering import pending_tasks
         if pending_tasks(store, root, goal, children, row["engineering"], gr.step_state):
             return "ready"
+    from result_scope import snapshot_dispatch
+    dispatch = snapshot_dispatch(store, goal, config.get("dataDir"))
     for task in children:
-        manual_pending = task.get("manualRepairAwaitingDispatch", False)
-        if type(manual_pending) is not bool:
+        manual = task.get("manualRepairAwaitingDispatch", False)
+        if type(manual) is not bool:
             return "inspection_error"
-        if manual_pending:
+        if manual:
             continue
-        state = gr.dispatch_state(store, task, goal, gr.step_state(store, task), config.get("dataDir"))
+        state = dispatch(task, gr.step_state(store, task))
         if state in ("ready", "ready_finalize", "ready_recover"):
             return "ready"
         if row["autoReview"] and state == "review_required" and time.time() < goal["contract"]["expiresAt"] and goal_review.due(task):
@@ -159,7 +161,7 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
 
 
 def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, projects=None):
-    """Claim one goal under a short scheduler lock, then execute independently."""
+    """Claim one goal under a short lock, then execute independently."""
     path = Path(path).resolve()
     lock_path = str(path) + ".worker.lock"
     store = JsonSnapshot(str(path) + ".state.json")

@@ -29,6 +29,7 @@ def _charged(store, goal, root, known):
 
 
 _UNSCOPED = re.compile(r"(?:task|review)-(?:[a-f0-9]{32}|v2-[a-f0-9]{64})[.]json")
+_FIELD = re.compile(rb'"fingerprint"\s*:\s*"')
 _FINGERPRINT = re.compile(rb'"fingerprint"\s*:\s*"([a-f0-9]{64})"')
 
 
@@ -75,36 +76,73 @@ def _inputs(store, goal, task, root):
             yield review_execution.fingerprint(marker, run["seat"], scoped, funding)
 
 
-def _unlinked(store, goal, root, task, paths):
-    # Do not recall other projects' outputs. The resource writer puts the
-    # invocation and input fingerprint first. Only compare the local digests.
-    tasks = [task] if task else [store._task_ref(tid) for tid in goal["stepIds"].values()]
-    relevant = {fp for row in tasks for fp in _inputs(store, goal, row, root)}
-    if not relevant:
-        return
-    linked = None
-    for path in paths:
-        with path.open("rb") as stream:
-            match = _FINGERPRINT.search(stream.read(384))
-        if not match:
-            _reject()
-        if match[1].decode("ascii") not in relevant:
+def _siblings(store, root_id):
+    linked = set()
+    for row in ChannelTasks._load(store.path)["tasks"].values():
+        if row.get("root") == root_id:
             continue
-        if linked is None:
-            # Two independent goals may legitimately use the same input.
-            # Do not treat a referenced sibling receipt as an orphan.
-            linked = set()
-            for row in ChannelTasks._load(store.path)["tasks"].values():
-                if row.get("root") == tasks[0]["root"]:
-                    continue
-                runs = [h["execution"] for h in row.get("textAttemptHistory", ())]
-                for run in [*runs, row.get("textExecution") or {}]:
-                    linked.update((run.get("invocation"), (run.get("autoReview") or {}).get("invocation")))
-        if path.stem not in linked:
+        runs = [h["execution"] for h in row.get("textAttemptHistory", ())]
+        for run in [*runs, row.get("textExecution") or {}]:
+            linked.update((run.get("invocation"), (run.get("autoReview") or {}).get("invocation")))
+    return linked
+
+
+def _header(stream):
+    # A 64-byte chunk cannot cross the end of a newly found 64-digit digest.
+    # Read only through its closing quote, even for compact legacy JSON.
+    header = b""
+    while not (field := _FIELD.search(header)):
+        chunk = stream.read(min(64, 384 - len(header)))
+        if not chunk:
             _reject()
+        header += chunk
+    end = field.end() + 65
+    if end > 384:
+        _reject()
+    match = _FINGERPRINT.search(header + stream.read(end - len(header)))
+    if not match:
+        _reject()
+    return match[1].decode("ascii")
 
 
-def require(store, goal, root, group, known, task):
+def _legacy_index(paths):
+    index = {}
+    for path in paths:
+        with path.open("rb", buffering=0) as stream:
+            index.setdefault(_header(stream), []).append(path.stem)
+    return index
+
+
+def _legacy_check(store, goal, root, paths):
+    index = linked = None
+    failed = False
+
+    def check(task):
+        nonlocal index, linked, failed
+        if not paths and index is None:
+            return
+        tasks = [task] if task else [store._task_ref(tid) for tid in goal["stepIds"].values()]
+        relevant = {fp for row in tasks for fp in _inputs(store, goal, row, root)}
+        if not relevant:
+            return
+        if failed:
+            _reject()
+        if index is None:
+            failed = True
+            index = _legacy_index(paths)
+            paths.clear()
+            failed = False
+        for fp in relevant:
+            for invocation in index.get(fp, ()):
+                if linked is None:
+                    # Another goal may legitimately use the same input.
+                    linked = _siblings(store, tasks[0]["root"])
+                if invocation not in linked:
+                    _reject()
+    return check
+
+
+def inspect_plan(store, goal, root, group, known):
     """The on-disk receipt survives rollback of both task and dispatch data."""
     directory = root / "resource-receipts"
     prefixes = ("task-v3-" + group + "-", "review-v3-" + group + "-")
@@ -122,5 +160,4 @@ def require(store, goal, root, group, known, task):
                         _reject()
                     unscoped.append(directory / entry.name)
     _charged(store, goal, root, known)
-    if unscoped:
-        _unlinked(store, goal, root, task, unscoped)
+    return _legacy_check(store, goal, root, unscoped)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a bounded, explicitly authorized text DAG in the existing channel ledger.
+"""Run an authorized text DAG in the channel ledger.
 
 Local text only. No automatic chat enrollment, tool writes, paid models or implicit acceptance.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 import model_resources as mr
 import task_text as tt
 import goal_review
-from result_scope import dispatch_state
+from result_scope import snapshot_dispatch
 from delegated_repair import schedulable
 import elastic_schedule
 import goal_response
@@ -91,10 +91,10 @@ def status(db, goal_id, *, data_dir=None):
 
 def snapshot_status(store, goal_id, loaded, *, db=None, data_dir=None, check_proof=True):
     root, goal, children = loaded
-    states = snapshot_states(store, children)
     data_dir = data_dir or (Path(db).resolve().parent if db else None)
+    states, dispatch = snapshot_states(store, children), snapshot_dispatch(store, goal, data_dir)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
-              "state": dispatch_state(store, t, goal, states[t["id"]], data_dir), "revision": t["revision"],
+              "state": dispatch(t, states[t["id"]]), "revision": t["revision"],
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
               "repairCount": len(t.get("textAttemptHistory", [])),
               "repairEligible": t["state"] == "paused" and schedulable(store, goal, t)} for t in children]
