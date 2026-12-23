@@ -179,8 +179,9 @@ def intake(path, policy, config, command, envelope, factory):
                 or any(live.get(k) != policy.get(k) for k in ("config", "channel", "source", "authorization"))):
             raise ValueError("decision policy changed")
         return rule
+    consultation = decision_rooms.bind_question(prediction["consultation"], spec["context"])
     result = delegated_goal.commission(policy["config"], channel, envelope, current=current,
-                                       factory=factory, consultation=prediction["consultation"])
+                                       factory=factory, consultation=consultation)
     if result.get("state") == "enrolled":
         # Enrollment and the private projection are separate durable stores.
         # A retry repairs a missing projection without reissuing the plan.

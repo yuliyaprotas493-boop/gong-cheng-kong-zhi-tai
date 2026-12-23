@@ -28,6 +28,8 @@ class Councils(unittest.TestCase):
 
     def configure(self, *, peer=True, fallback=None, family="independent", slots=2, groups=None,
                   limits=None, stages_override=None, project=None, review_price=2, third_price=2, fourth=False):
+        self.steps[0]["instruction"] = self.spec["context"]
+        self.output = json.dumps(dict(steps=self.steps))
         self.spec["candidates"][0]["long"] = 1
         self.spec.update(consult=True, changesAction=True,
                          budget=dict(total=8, used=1, decision_limit=slots, decision_used=0,
@@ -167,6 +169,64 @@ class Councils(unittest.TestCase):
         self.configure(groups=[dict(key="first", capMicros=100, steps=["a", "b", "opinion_0_a"]),
                                dict(key="denied", capMicros=0, steps=["opinion_0_b"])])
         self.verify("no_peer")
+
+    def test_unrelated_max_step_cannot_absorb_consultation(self):
+        self.configure()
+        self.steps[0]["instruction"] = "整理各地门店地址"
+        self.output = json.dumps(dict(steps=self.steps))
+        self.verify("no_peer", proposed=True)
+        self.assertNotIn(self.spec["context"], str(self.prompts()))
+        self.wake_to_delivery()
+
+    def test_only_matching_later_step_gets_the_pair(self):
+        self.configure()
+        self.output = json.dumps(dict(steps=[dict(self.steps[0], key="b", instruction="整理门店地址"),
+                                             self.steps[0]]))
+        steps = self.verify("pending", 2)
+        self.assertEqual(rooms.opinion_pairs(steps), [("opinion_1_a", "opinion_1_b")])
+        for step in steps[1:3]:
+            self.assertIn(self.spec["context"], step["instruction"])
+
+    def test_elastic_peer_outside_pool_does_not_block_base_delivery(self):
+        from test_elastic_schedule import LIMITS
+        self.configure()
+        _, registry, _, rev = cfg.snapshot(self.root, mr)
+        bindings = [registry["seats"][s]["bindings"][0] for s in ("bing.1", "menxia.1")]
+        cfg.change(self.root, mr, rev, agent_pool=dict(maxConcurrent=2, bindings=bindings))
+        self.path.write_text(json.dumps(dict(goal_wakeup.read_config(self.path), elastic=LIMITS, stepParallelism=2)))
+        self.verify("no_peer")
+        self.wake_to_delivery()
+
+    def test_elastic_pool_includes_authors_with_serial_formal_review(self):
+        from test_elastic_schedule import LIMITS
+        self.configure()
+        _, registry, _, rev = cfg.snapshot(self.root, mr)
+        bindings = [registry["seats"][s]["bindings"][0] for s in ("bing.1", "bing.2")]
+        cfg.change(self.root, mr, rev, agent_pool=dict(maxConcurrent=2, bindings=bindings))
+        self.path.write_text(json.dumps(dict(goal_wakeup.read_config(self.path), elastic=LIMITS, stepParallelism=2)))
+        self.verify("pending", 2)
+        self.wake_to_delivery()
+
+    def check_reviewable_author(self, elastic):
+        self.configure(family="sim-b")
+        _, registry, _, rev = cfg.snapshot(self.root, mr)
+        bindings = [registry["seats"][s]["bindings"][0] for s in ("bing.2", "bing.1")]
+        rev = cfg.change(self.root, mr, rev, seat="bing.1", bindings=bindings)
+        if elastic:
+            from test_elastic_schedule import LIMITS
+            pool = dict(maxConcurrent=2, bindings=bindings + registry["seats"]["menxia.1"]["bindings"])
+            cfg.change(self.root, mr, rev, agent_pool=pool)
+            self.path.write_text(json.dumps(dict(goal_wakeup.read_config(self.path), elastic=LIMITS, stepParallelism=2)))
+        self.verify("no_peer")
+        self.wake_to_delivery()
+        with account._connection(self.root) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM charges WHERE stage='review'").fetchone()[0], 2)
+
+    def test_fixed_selects_author_with_independent_reviewer(self):
+        self.check_reviewable_author(False)
+
+    def test_elastic_selects_author_with_independent_reviewer(self):
+        self.check_reviewable_author(True)
 
     def test_no_peer(self):
         self.configure(peer=False)

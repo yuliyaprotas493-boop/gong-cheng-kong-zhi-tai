@@ -7,13 +7,30 @@ import spend_account as account
 from spend_stages import Allocation, step_phase
 
 
+def construction_registry(registry, record):
+    """Elastic construction must be possible in the host's actual agent pool.
+    Planning and serial review retain their formal seat bindings.
+    """
+    from goal_wakeup import read_config
+    config = read_config(record["delegationBinding"]["config"])
+    if "elastic" not in config:
+        return registry
+    pool = registry["agentPool"]
+    routes = pool["bindings"] if pool["maxConcurrent"] else []
+    seats = dict(registry["seats"])
+    for seat in record["eligible"]:
+        if seat in seats:
+            seats[seat] = dict(seats[seat], bindings=[b for b in seats[seat]["bindings"] if b in routes])
+    return dict(registry, seats=seats)
+
+
 class _Trial:
     """Overlay hypothetical holds on one read-only SQLite snapshot.
 
     Keep scope, project, retained stages and compiled ancestor rules in the
     same remaining() path used at reservation. Never issue a real hold here.
     """
-    def __init__(self, db, scope, registry, index, subscription, families):
+    def __init__(self, db, scope, registry, index, subscription, families, *, construction=None):
         import model_resources as mr
         import goal_review
         from review_families import independent
@@ -45,7 +62,8 @@ class _Trial:
 
         @lru_cache(None)
         def quote(seat, planning=False):
-            bindings = mr.goal_bindings(registry["seats"][seat]["bindings"], index, subscription)
+            routes = registry if planning or construction is None else construction
+            bindings = mr.goal_bindings(routes["seats"][seat]["bindings"], index, subscription)
             authors = list(priced(bindings))
             ceiling = max(cost for _, cost in authors)
             if planning:
@@ -90,11 +108,11 @@ class _Trial:
             return False
 
 
-def positions(root, scope, registry, index, subscription, families, pairs, candidates):
+def positions(root, scope, registry, index, subscription, families, pairs, candidates, *, construction=None):
     """Before the lead position is known, check each possible pair as a unit."""
     try:
         with account._connection(root) as db:
-            trial = _Trial(db, scope, registry, index, subscription, families)
+            trial = _Trial(db, scope, registry, index, subscription, families, construction=construction)
             # Only group membership can distinguish two otherwise identical
             # slots. With no groups, a single trial covers every position.
             grouped = False
@@ -131,12 +149,14 @@ def after_plan(db, root, record, receipt, families):
             return {}
         scope = account.scope(db, contract)
         _, registry, index, _ = planner.cfg.snapshot(root, planner.mr)
+        construction = construction_registry(registry, record)
         with account._connection(root) as conn:
             # Planning has already consumed its hold. Never subtract it twice.
             if not conn.execute("SELECT 1 FROM main.charges WHERE invocation=? AND scope=?",
                                 (record["invocation"], scope)).fetchone():
                 return denied
-            trial = _Trial(conn, scope, registry, index, planner.gc.allows_subscription(contract), families)
+            trial = _Trial(conn, scope, registry, index, planner.gc.allows_subscription(contract), families,
+                           construction=construction)
             if trial.fits((step["key"], step["seat"]) for step in steps):
                 return {}
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RecursionError):

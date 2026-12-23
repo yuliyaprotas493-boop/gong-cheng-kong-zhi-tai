@@ -377,7 +377,7 @@ def councils(root, runtime, registry, index, allowed, subscription):
     return pairs
 
 
-def deliberate(steps, record):
+def deliberate(steps, record, *, position=None):
     # Keep downstream references to the lead's original key and reserve a retry.
     pairs = record.get("councils", {})
     if not pairs or "replanContext" in record:
@@ -389,7 +389,7 @@ def deliberate(steps, record):
     for i, step in enumerate(steps):
         peer = pairs.get(step["seat"])
         names = [f"opinion_{i}_a", f"opinion_{i}_b"]
-        if (spare >= 2 and step["effort"] == "max" and peer
+        if ((position is None or position == i) and spare >= 2 and step["effort"] == "max" and peer
                 and step["action"] in record["eligible"].get(peer, [])
                 and not keys.intersection(names)):
             for name, seat, focus in zip(names, [step["seat"], peer],

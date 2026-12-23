@@ -196,10 +196,13 @@ def _ineligible(db, directory, root, tasks, states, elastic):
                 receipt = Path(directory) / "resource-receipts" / (name + ".json")
                 author = review_families.route_key(families, runner.goal_review.actual_attempt(json.loads(receipt.read_text())))
             route_key = owner, review, author, task["goalStep"]["effort"]
+            if not review and "delegationBinding" in root["goalContract"]:
+                route_key += (key,)
             if route_key not in cache:
                 bindings = (runner.goal_review.routes(registry, index, owner, author,
                             allow_subscription=subscription) if review and author is not None else
-                            registry["seats"][owner]["bindings"])
+                            registry["seats"][owner]["bindings"] if review else
+                            review_families.authors(root["goalContract"], registry, index, owner, subscription, task))
                 effort = "max" if review else task["goalStep"]["effort"]
                 candidates = runner.mr.goal_bindings(bindings, index, subscription)
                 cache[route_key] = _ready_routes(runner, directory, index, candidates, effort, contract, review)

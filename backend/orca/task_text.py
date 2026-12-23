@@ -24,6 +24,7 @@ from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, Revision
 from receipt_recovery import recover_claim, retry_safe
 from channels import goal_contract
 import step_history
+import review_families
 
 
 def scope_of(root):
@@ -202,7 +203,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         step_history.check(db, root, _contract, current)
         registry, index, config_revision, generation = (wave.resources if wave is not None
             else fence.snapshot(root, mr, cfg, authorization_guard))
-        bindings = registry["seats"][seat]["bindings"]
+        bindings = review_families.authors(goal, registry, index, seat, allow_subscription, current)
         if worker is not None:
             if not current.get("goalStep") or worker[1] != config_revision:
                 raise BlockedError("worker authorization changed")

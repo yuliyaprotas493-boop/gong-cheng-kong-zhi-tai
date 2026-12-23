@@ -48,6 +48,12 @@ def culture(*, enabled=False, materials=()):
     return dict(views=list(views.values()), advisory_only=True) if views else None
 
 
+def bind_question(plan, question):
+    """Bind the sealed question without exporting personal choices to the planner."""
+    from intent_entry import digest
+    return dict(plan, questionDigest=digest(question.strip())) if _candidate(plan) else plan
+
+
 def deliberate(steps, record):
     """Apply the host's single consultation plan to planner output.
     Only continuity can introduce reserved keys. Replans may keep an original
@@ -79,7 +85,17 @@ def deliberate(steps, record):
     # consultation. Tighten only its local copy, never the signed envelope.
     envelope = record["envelope"]
     limited = dict(envelope, maxDispatches=min(envelope["maxDispatches"], len(steps) + 3))
-    expanded = expand(steps, dict(record, envelope=limited))
+    position = None
+    if "questionDigest" in plan:
+        from intent_entry import digest
+        # Only a question already present verbatim in the authorized work can
+        # be shared. Ambiguous matches do not authorize choosing a recipient.
+        matches = [i for i, step in enumerate(steps)
+                   if digest(step["instruction"].strip()) == plan["questionDigest"]]
+        if len(matches) != 1:
+            return steps
+        position = matches[0]
+    expanded = expand(steps, dict(record, envelope=limited), position=position)
     if "councilSlots" in record:
         for a, _ in opinion_pairs(expanded):
             slot = int(a.split("_")[1])
@@ -102,8 +118,12 @@ def peer_config(root, runtime, registry, index, subscription, record, families, 
     if "delegationBinding" not in record and "consultation" not in record:
         pairs = bot_continuity.councils(root, runtime, registry, index, allowed, subscription)
         return {"councils": pairs} if pairs else {}
-    if "delegationBinding" not in record or not _candidate(record.get("consultation")) or not families:
+    if ("delegationBinding" not in record or not _candidate(record.get("consultation"))
+            or "questionDigest" not in record["consultation"] or not families):
         return {}
+    import council_budget
+    formal = registry
+    registry = council_budget.construction_registry(formal, record)
     from delivery_evidence import _family
     from spend_stages import Allocation
     # Before planning the exact lead position is unknown. Keep only positions
@@ -154,8 +174,8 @@ def peer_config(root, runtime, registry, index, subscription, record, families, 
         if valid:
             eligible[a] = valid
     if eligible:
-        import council_budget
-        eligible = council_budget.positions(root, scope, registry, index, subscription, families, pairs, eligible)
+        eligible = council_budget.positions(root, scope, formal, index, subscription, families, pairs, eligible,
+                                            construction=registry)
     if not eligible:
         return {}
     return dict(councils={a: pairs[a] for a in eligible}, councilSlots=eligible)

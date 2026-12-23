@@ -162,3 +162,39 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.prompts(), ["oc", "first"])
         self.assertEqual(self.run_for()["autoReview"]["status"], "invalid_review")
         self.assertNotIn("review", self.run_for())
+
+
+class ReviewBudget(unittest.TestCase):
+    def check_author(self, *, elastic=False, grouped=False):
+        from test_real_councils import Councils
+        c = Councils()
+        c.setUp()
+        self.addCleanup(c.doCleanups)
+        groups = [dict(key="tight", steps=["a"], capMicros=8),
+                  dict(key="second", steps=["b"], capMicros=10)] if grouped else None
+        c.configure(family="sim-b", fallback="sim-a", third_price=3 if grouped else 200, groups=groups)
+        _, registry, _, revision = cfg.snapshot(c.root, mr)
+        authors = [registry["seats"][s]["bindings"][0] for s in ("bing.2", "bing.1")]
+        reviewers = [binding("cx", "codex", "cx-model"), binding("third", "codex", "third-model")]
+        revision = cfg.change(c.root, mr, revision, seat="bing.1", bindings=authors)
+        revision = cfg.change(c.root, mr, revision, seat="menxia.1", bindings=reviewers)
+        if elastic:
+            cfg.change(c.root, mr, revision, agent_pool=dict(maxConcurrent=2, bindings=authors))
+            c.path.write_text(json.dumps(dict(wake.read_config(c.path), elastic=LIMITS, stepParallelism=2)))
+        c.begin()
+        c.wake_to_delivery()
+        with account._connection(c.root) as db:
+            calls = [tuple(row) for row in db.execute(
+                "SELECT stage,reserved FROM charges WHERE step='a' ORDER BY rowid")]
+        # Two initial route proofs cost four. Exact group headroom then admits
+        # the second author's 2+2 pair only, even though the first author fits.
+        self.assertEqual(calls, [("construction", 2)]*3 + [("review", 2)])
+
+    def test_unaffordable_first_review(self):
+        self.check_author()
+
+    def test_group_only_fits_second_author_and_review(self):
+        self.check_author(grouped=True)
+
+    def test_elastic_first_review_over_budget(self):
+        self.check_author(elastic=True)

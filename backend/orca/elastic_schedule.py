@@ -176,9 +176,12 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     quota = None
     blocked = None
 
-    def choices(owner, effort, author, available):
+    def choices(owner, effort, author, available, task):
         nonlocal quota, blocked
-        bindings = [b for b in registry["seats"][owner]["bindings"] if b in pool["bindings"]]
+        import review_families
+        routes = (registry["seats"][owner]["bindings"] if reviewing else
+                  review_families.authors(goal, registry, index, owner, allow_subscription, task))
+        bindings = [b for b in routes if b in pool["bindings"]]
         if reviewing:
             import goal_review
             permitted = goal_review.routes(registry, index, owner, author, allow_subscription=allow_subscription)
@@ -233,9 +236,12 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         step = t["goalStep"]
         key = (owner, "max", review_authors.get(t["id"])) if reviewing else (owner, step["effort"], None)
         key += (quote_book.per_step.get(t["id"], quote_book.available) if quote_book else None,)
-        keys.append(key)
-        if t["id"] in ready and key not in routes:
-            routes[key] = choices(*key)
+        # Equal construction headroom does not imply equal review headroom.
+        cache_key = key + (step["key"],) if not reviewing and "delegationBinding" in goal else key
+        keys.append(cache_key)
+        if t["id"] in ready and cache_key not in routes:
+            routes[cache_key] = choices(*key, t)
+        key = cache_key
         edges = [[p, v[0]] for p, v in routes[key].items()] if t["id"] in ready else []
         if quote_book is not None:
             prices.append([routes[key][p][2] for p, _ in edges])
