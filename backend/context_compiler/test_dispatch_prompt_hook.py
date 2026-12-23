@@ -104,8 +104,19 @@ class TestDispatchPromptHookCutover2(unittest.TestCase):
 
 class BoundaryCases(unittest.TestCase):
     def test_bad_types_and_bool_strings(self):
-        base = {"id": "T", "prompt": "x", "repo_root": "/tmp",
-                "cache_db": "/tmp/c2-cache.sqlite3", "pin_db": "/tmp/c2-pin.sqlite3"}
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        repo = root / "repo"
+        repo.mkdir()
+        (repo / "sample.py").write_text("def sample(): pass\n", encoding="utf-8")
+        base = {
+            "id": "T",
+            "prompt": "x",
+            "repo_root": str(repo),
+            "cache_db": str(root / "c2-cache.sqlite3"),
+            "pin_db": str(root / "c2-pin.sqlite3"),
+        }
         for bad in (None, "abc", True, 0, -1, 1.5):
             with self.assertRaises(ValueError):
                 compile_dispatch_prompt({**base, "token_budget": bad}, "m")

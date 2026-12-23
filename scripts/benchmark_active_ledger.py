@@ -275,6 +275,13 @@ def main():
     if sys.flags.isolated and os.environ.get("LEDGER_BENCH") in modes:
         child(opts, os.environ["LEDGER_BENCH"])
         return
+    # Deliberate abrupt exit leaves the short-lived Rust child without a
+    # parent. Clean up here even in containers whose PID 1 never waits.
+    if __package__:
+        from .offline_processes import adopt_orphans, collect_orphans
+    else:
+        from offline_processes import adopt_orphans, collect_orphans
+    adopt_orphans()
     with tempfile.TemporaryDirectory(prefix="active-goal-") as directory:
         cmd = [sys.executable, "-IB", str(SCRIPT), "--checkout", str(opts.checkout),
                "--history", str(opts.history), "--as-mib", str(opts.as_mib)]
@@ -291,7 +298,10 @@ def main():
                     code = job.wait(timeout=360)
                 except subprocess.TimeoutExpired:
                     os.killpg(job.pid, signal.SIGKILL)
+                    job.wait()
+                    collect_orphans()
                     sys.exit(124)
+                collect_orphans()
                 if mode == "interrupt" and code == _CRASH_EXIT:
                     continue
                 if code or mode == "interrupt":

@@ -309,12 +309,8 @@ def list_scanned_files(root: Path):
 
 
 def runtime_path_rule(rel):
-    """运行态路径硬规则（刑部条件2）：命中返回规则说明，只看路径
-    不看内容。与 backend/core-rust/src/gate.rs runtime_path_rule
-    同表同口径，改一处必须同步另一处（selftest 双路探针守）。"""
-    norm = rel.replace("\\", "/")
-    if norm.startswith("./"):
-        norm = norm[2:]
+    """仅按路径判定。与 gate/runtime_path.rs 同步，双路自测。"""
+    norm = rel.replace("\\", "/").removeprefix("./")
     if norm.startswith("backend/data/") and norm != "backend/data/.gitkeep":
         return "backend/data/* 运行态数据目录"
     if norm.startswith("public/") and norm != "public/.gitkeep":
@@ -325,14 +321,10 @@ def runtime_path_rule(rel):
         return "运行态快照文件（.gitignore 明列）"
     base = norm.rsplit("/", 1)[-1]
     if base.endswith("-live.json"):
-        # 2026-12-19 稳定收口条件1：*-live.json 一律运行态快照
-        # （acp-live.json 曾靠内容扫描才拦）；样例口径
-        # <名>-live.example.json 不命中，live.json/live-*.js 不命中。
         return "*-live.json 运行态快照（样例用 -live.example.json）"
     if base == ".env" or (base.startswith(".env.") and base != ".env.example"):
         return ".env 凭据文件"
-    if base.lower().endswith((".db", ".db-wal", ".db-shm",
-                               ".sqlite", ".sqlite3")):
+    if re.search(r"\.(?:db|sqlite3?)(?:\.corrupt[0-9]*|\.open-lock)?(?:-wal|-shm|-journal)?\Z", base.lower()):
         return "本机数据库文件"
     return None
 
@@ -1081,19 +1073,14 @@ def _selftest():
     rc, out = run_spec(clean_snap, env={"GATE_RUST_SCAN": "0"})
     case("条件2：干净快照仍被运行态路径规则拦（回滚同表）",
          rc == 1 and "backend/data/clean.json:0" in out and "[运行态路径]" in out)
-    rc, out = run_spec({"public/feed.json": "{}\n",
-                        "backend/hud/quota.json": "{}\n",
-                        "backend/platform-points/points-live.json": "{}\n",
-                        "sub/app.db": "x", "sub/.env.local": "x=1\n",
-                        ".env.example": "x=\n"})
-    case("条件2：public/quota/points-live/db/.env 运行态全拦，.env.example 放行",
-         rc == 1 and all(s in out for s in ("public/feed.json:0",
-                                            "backend/hud/quota.json:0",
-                                            "points-live.json:0",
-                                            "sub/app.db:0", "sub/.env.local:0"))
-         and ".env.example:0" not in out)
-    # 稳定收口条件1（2026-12-19）：*-live.json 路径硬规则双路同表，
-    # 干净内容也拦；样例 -live.example.json / live.json 不误伤
+    private = ["public/feed.json", "backend/hud/quota.json", "backend/platform-points/points-live.json",
+               "sub/app.db", "sub/.env.local", "x.sqlite-wal", "x.SQLITE3-shm", "x.db-journal",
+               "c.sqlite3.open-lock", "c.db.corrupt", "db.sqlite3.corrupt2-wal"]
+    safe = [".env.example", "schema.sqlite.sql", "c.db.corruption", "c.db.corrupt1.json"]
+    for mode in ("1", "0"):
+        rc, out = run_spec(dict.fromkeys(private + safe, "x=1\n"), env={"GATE_RUST_SCAN": mode})
+        case(f"运行态、SQLite 附属文件与隔离副本拦截，样例放行（Rust={mode}）",
+             rc == 1 and all(f"{p}:0" in out for p in private) and not any(f"{p}:0" in out for p in safe))
     live_snap = {"backend/orca/acp-live.json": "{}\n",
                  "backend/examples/quota-live.example.json": "{}\n",
                  "src/live.json": "{}\n"}

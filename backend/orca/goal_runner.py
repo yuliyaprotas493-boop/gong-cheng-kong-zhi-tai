@@ -199,7 +199,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
         actions = [execute(batch[0])]
     else:
         with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-            actions = dispatch_wave.construct(executor, execute, batch, wave, goal["dispatchCount"] == 0)
+            actions = dispatch_wave.construct(executor, execute, batch, wave, goal["dispatchCount"] == 0, policy["workerMiB"])
     return {**status(db, root["id"]), "actions": actions}
 
 

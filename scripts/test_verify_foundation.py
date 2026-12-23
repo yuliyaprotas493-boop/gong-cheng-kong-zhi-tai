@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,8 @@ class Acceptance(unittest.TestCase):
         stress = dict(verify.commands(True))
         self.assertEqual(len(stress), len(list(verify.commands(True))))
         self.assertTrue(default.keys() < stress.keys())
+        self.assertEqual({p.stem for p in (verify.ROOT/"scripts").glob("matrix-*.py")},
+                         {name for name in stress if name.startswith("matrix-")})
         self.assertNotIn("acp-50-64", default)
         self.assertNotIn("history-32768-reviews", default)
         self.assertIn("--interrupt-after-reviews", stress["history-32768-reviews"])
@@ -27,6 +30,10 @@ class Acceptance(unittest.TestCase):
                 self.assertIn("--bounded-8g", args)
                 self.assertIn("--shared-pool", args)
 
+    def test_module_entry_point_works_from_project_root(self):
+        subprocess.run([sys.executable, "-B", "-m", "scripts.verify_foundation", "--help"],
+                       cwd=verify.ROOT, stdout=subprocess.DEVNULL, check=True, timeout=15)
+
     def test_runner_isolates_data_and_parses_unittest_stderr(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "OPENAI_API_KEY": "offline", "CONSOLE_DATA_DIR": "/not-used",
@@ -36,19 +43,59 @@ class Acceptance(unittest.TestCase):
             for name in ("OPENAI_API_KEY", "CONSOLE_GOAL_AUTORUN_CONFIG", "CONSOLE_CORE_BIN"):
                 self.assertNotIn(name, env)
             self.assertEqual(Path(env["CONSOLE_DATA_DIR"]), root / "data")
-            stub = 'import sys; print("Ran 2 tests in 0s\\n"*3, file=sys.stderr)'
+            stub = 'import sys; print("Ran 2 tests in 0s\\nOK\\n"*3, file=sys.stderr)'
             report = verify.run("goal-chain", [sys.executable, "-c", stub], env, root)
             self.assertEqual(report["result"]["pythonTests"], 6)
             with self.assertRaisesRegex(ValueError, "exited 1"):
                 verify.run("failed", [sys.executable, "-c", "raise SystemExit(1)"], env, root)
 
+    def test_dedicated_supervisor_reaps_children_after_abrupt_exit(self):
+        source = """
+import os
+from offline_processes import adopt_orphans, collect_orphans
+adopt_orphans()
+pid = os.fork()
+if pid == 0:
+    os.fork()
+    os._exit(71)
+assert os.waitpid(pid, 0)[1] == 71 << 8
+assert collect_orphans() == 1
+assert collect_orphans() == 0
+"""
+        subprocess.run([sys.executable, "-c", source], cwd=verify.ROOT/"scripts", check=True, timeout=15)
+
     def test_suite_omissions_fail(self):
         for name in ("ui", "goal-chain", "rust-test"):
             with self.assertRaises(ValueError):
                 verify.verify(name, "0 skipped")
+        with self.assertRaises(ValueError):
+            verify.verify("context", "Ran 4 tests in 0.1s\nOK (skipped=1)\n")
         self.assertEqual(verify.verify("ui", "# pass 15"), {"passed": 15})
         self.assertEqual(verify.verify("ui", "ℹ pass 14"), {"passed": 14})
         self.assertEqual(verify.verify("rust-test", "test result: ok. 4 passed"), {"rustTests": 4})
+
+    def test_partial_results_never_pass_because_a_process_exited_zero(self):
+        for name, output in (
+                ("ui", "# pass 1\n# skipped 2"),
+                ("test-institution-check", "ℹ pass 7\nℹ todo 1"),
+                ("rust-test", "test result: ok. 1 passed; 4 ignored"),
+                ("context", "Ran 2 tests in 1s\n"),
+                ("matrix-org", "SKIP: binary missing\npool=42 mismatches=0"),
+                ("matrix-org", "pool=0 mismatches=0"),
+                ("matrix-org", "pool=42 mismatches=1\nthin-shell: 0 mismatches"),
+                ("matrix-org", "312 cases, 10 mismatches")):
+            with self.subTest(name=name, log=output), self.assertRaises(ValueError):
+                verify.verify(name, output)
+        self.assertEqual(verify.verify("matrix-org", "pool=42 mismatches=0"), dict(cases=42))
+        self.assertEqual(verify.verify("matrix-goal-contract", "40 cases, 0 mismatches"), dict(cases=40))
+        self.assertEqual(verify.verify("matrix-artifact-policy", "sum= 40 mismatches= 0"), dict(cases=40))
+
+    def test_memory_gate_rejects_same_counts_with_modified_outputs(self):
+        data = dict(asLimitMiB=96, context=dict(files=4096, selected=2, mapSha256="changed"),
+                    accounting=dict(statistics=dict(imported=1000), rowsSha256="changed"),
+                    verifier=dict(outputPayloadMiB=128, tests=1))
+        with self.assertRaisesRegex(ValueError, "output changed"):
+            verify.verify("support-memory", json.dumps(data))
 
     def test_recovery_verifies_interruption_and_no_replay(self):
         data = dict(history=8192, processLimitMiB=128, parallelReviews=True, simulatedACP=True,
@@ -67,6 +114,7 @@ class Acceptance(unittest.TestCase):
 
     def test_lanes_require_payload_and_no_overcommit(self):
         bounds = dict(checkedHostAndPeers=17, processTreeAddressCeilingMiB=6144,
+                      registeredStarts=16, maxConcurrentIncludingStarts=17, processCap=20,
                       peerAnonymousRssKiB=16*8*1024)
         data = dict(lanes=16, simultaneousPrompts=16, receipts=16, waitingReview=16, statusReads=5,
                     touchedMiBPerPeer=8, sharedPool=True, memoryMode="injected", logicalAvailableMiB=7168,
@@ -76,7 +124,7 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.verify(name, json.dumps(data))
         for field in ({"peerAnonymousRssKiB": 1}, {"processTreeAddressCeilingMiB": 6145},
-                      {"checkedHostAndPeers": 16}):
+                      {"checkedHostAndPeers": 16}, {"registeredStarts": 17}, {"maxConcurrentIncludingStarts": 21}):
             with self.assertRaises(ValueError):
                 verify.verify("acp-16-8", json.dumps(dict(data, envelope={**bounds, **field})))
 

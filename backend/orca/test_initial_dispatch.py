@@ -14,8 +14,8 @@ class OpeningTests(unittest.TestCase):
         self.wave = SimpleNamespace(store=object(), first_grant=None)
         self.pool = self.enterContext(ThreadPoolExecutor(8))
 
-    def run_wave(self, execute, n=8, initial=True):
-        return waves.construct(self.pool, execute, list(range(n)), self.wave, initial)
+    def run_wave(self, execute, n=8, initial=True, worker_mib=192):
+        return waves.construct(self.pool, execute, list(range(n)), self.wave, initial, worker_mib)
 
     def test_release_at_grant_keeps_planner_order_and_full_concurrency(self):
         first = threading.Event()
@@ -28,6 +28,23 @@ class OpeningTests(unittest.TestCase):
             group.wait()
             return key
         self.assertEqual(self.run_wave(launch), list(range(8)))
+
+    def test_large_reservations_overlap_only_a_bounded_first_group(self):
+        with patch.object(os, "sched_getaffinity", return_value=set(range(24))):
+            self.assertEqual(waves._starters(255), 1)
+            self.assertEqual(waves._starters(256), 4)
+            all_started = threading.Barrier(8, timeout=4)
+            starters = threading.Barrier(4, action=lambda: self.wave.first_grant.set(), timeout=4)
+            def launch(key):
+                if key < 4:
+                    starters.wait()
+                all_started.wait()
+                return key
+            self.assertEqual(self.run_wave(launch, worker_mib=304), list(range(8)))
+        with patch.object(os, "sched_getaffinity", return_value={1, 3}):
+            self.assertEqual(waves._starters(304), 2)
+        with patch.object(os, "sched_getaffinity", side_effect=OSError):
+            self.assertEqual(waves._starters(304), 1)
 
     def test_blocked_setup_cannot_starve_peers(self):
         others = threading.Event()

@@ -17,11 +17,21 @@ import sys
 import tempfile
 from time import monotonic
 
+if __package__:
+    from .offline_processes import adopt_orphans, collect_orphans
+else:
+    from offline_processes import adopt_orphans, collect_orphans
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "backend/core-rust/Cargo.toml"
 MATRICES = ("org", "resource-config", "model-resources", "goal-schedule-review",
             "goal-contract", "batch-check", "batch-goal-issue", "branch-attention",
             "route-attention", "receipt-recovery")
+EXTRA_MATRICES = ("artifact-policy", "guard-evidence", "bot-quota", "issue-event", "channel-task",
+                  "wake-dedup", "after-child-terminal", "goal-replan", "cost-amount", "context-guard",
+                  "seat-selection", "seat-usage", "bot-continuity", "goal-projection", "issue-inbox-summary",
+                  "public-model-candidate", "engineering-record", "rollover-note", "permission-selection",
+                  "safe-path", "image-dimensions", "context-text", "session-id")
 
 
 def isolated(root):
@@ -49,7 +59,13 @@ def commands(stress):
     for op in ("build", "test"):
         yield "rust-" + op, ["cargo", op, "--release", "--offline", "--locked", "--manifest-path", MANIFEST]
     yield "rules", [py, "scripts/context_compiler.py", "check"]
+    yield "push-scan-selftest", [py, "scripts/gate-push-scan.py", "--selftest"]
     yield "goal-chain", ["bash", "scripts/verify-goal-chain.sh"]
+    yield "context", [py, "-m", "unittest", "backend.context_compiler.test_context_compiler",
+                      "backend.context_compiler.test_dispatch_prompt_hook", "backend.evolution.test_evolution_wave3"]
+    yield "dispatch", [py, "-m", "unittest", "discover", "-s", "backend/dispatch", "-p", "test_*.py"]
+    for suite in ("trusted_verifier", "cutover3_gate_verifier", "cutover4_runners"):
+        yield suite, [py, f"scripts/test_{suite}.py"]
     tests = sorted(str(p.relative_to(ROOT)) for p in (ROOT/"scripts").glob("test-*-ui.mjs"))
     tests.extend("scripts/test-" + part + ".mjs" for part in (
         "sse-refresh", "goal-spend", "web-distribution", "tasks-live-behavior"))
@@ -57,12 +73,15 @@ def commands(stress):
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
     for script in ("mobile-sse-refresh", "console-boot-browser"):
         yield script, [py, "scripts/test-" + script + ".py", "dist"]
-    for suite in MATRICES:
+    for task in ("test:institution-check", "check:evolution"):
+        yield task.replace(":", "-"), ["npm", "run", task]
+    for suite in (MATRICES + EXTRA_MATRICES if stress else MATRICES):
         name = "matrix-" + suite
         yield name, [py, "scripts/" + name + ".py", "--quick"]
     yield "acceptance-tests", [py, "scripts/test_verify_foundation.py"]
     yield "elastic-limits", [py, "scripts/check_elastic_limits.py"]
     yield "envelope", [py, "scripts/test_muse_memory_envelope.py"]
+    yield "support-memory", [py, "scripts/benchmark_support_memory.py", "--as-mib", "96"]
     yield "idle", [py, "scripts/benchmark_organization_runtime.py", "--as-mib", "256", "--verify-idle"]
     for name, script in (("goal-status", "goal_status"), ("sse-replay", "replay"), ("short-goal", "goal_stream")):
         yield name, ["prlimit", "--as=268435456", py, f"scripts/benchmark_{script}.py",
@@ -88,20 +107,39 @@ def require(condition, error):
         raise ValueError(error)
 
 
+_UNITTEST = {"goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
+             "cutover4_runners", "envelope", "acceptance-tests"}
+
+
 def verify(name, log):
-    if name == "goal-chain":
+    if name in _UNITTEST:
         counts = re.findall(r"^Ran (\d+) tests? in ", log, re.MULTILINE)
-        require(len(counts) == 3 and all(int(n) for n in counts), "missing Python test suite")
+        require(len(counts) == (3 if name == "goal-chain" else 1) and all(int(n) for n in counts),
+                "missing Python test suite")
+        require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
+                "missing clean Python result or skipped tests")
         return dict(pythonTests=sum(map(int, counts)))
     if name == "rust-test":
-        matches = re.findall(r"test result: ok\. (\d+) passed", log)
+        matches = re.findall(r"^test result: ok\. (\d+) passed", log, re.MULTILINE)
         require(matches and sum(map(int, matches)), "missing Rust tests")
+        require(not re.search(r"\b[1-9]\d* (?:ignored|filtered out|failed)\b", log),
+                "incomplete Rust tests")
         return dict(rustTests=sum(map(int, matches)))
-    if name == "ui":
-        tests = re.search(r"(?:ℹ|#) pass (\d+)", log)
-        require(tests and int(tests[1]), "missing UI tests")
+    if name in ("ui", "test-institution-check"):
+        tests = re.search(r"^(?:ℹ|#) pass (\d+)$", log, re.MULTILINE)
+        require(tests and int(tests[1]), "missing Node tests")
+        require(not re.search(r"^(?:ℹ|#) (?:fail|cancelled|skipped|todo) [1-9]", log, re.MULTILINE),
+                "incomplete Node tests")
         return dict(passed=int(tests[1]))
-    if not (name.startswith(("history-", "acp-")) or name in ("idle", "short-goal", "goal-status", "sse-replay")):
+    if name.startswith("matrix-"):
+        cases = re.search(r"\b(?:pool|sum)=\s*(\d+)|\b(\d+) cases\b", log)
+        count = int(cases[1] or cases[2]) if cases else 0
+        results = re.findall(r"\b(?:mismatches|fails)[=:]\s*(\d+)\b|\b(\d+) mismatches\b(?![=:])", log)
+        require(count and results and all(int(left or right) == 0 for left, right in results)
+                and not re.search(r"\bSKIP\b", log),
+                "missing matrix comparison or skipped tests")
+        return dict(cases=count)
+    if not (name.startswith(("history-", "acp-")) or name in ("idle", "short-goal", "goal-status", "sse-replay", "support-memory")):
         return {}
     data = json.loads(log)
     if name.startswith("history-"):
@@ -128,7 +166,19 @@ def verify(name, log):
                 and data["memoryMode"] == "injected" and data["cooldownProbe"]["sent"] == 0
                 and data["cooldownProbe"]["claimIssued"] is False and data["spawns"]["localACP"] == n
                 and bounds["checkedHostAndPeers"] == n + 1 and bounds["processTreeAddressCeilingMiB"] <= 6144
+                and bounds["registeredStarts"] == sum(data["spawns"].values())
+                and bounds["maxConcurrentIncludingStarts"] <= bounds["processCap"]
                 and bounds["peerAnonymousRssKiB"] >= n * data["touchedMiBPerPeer"] * 1024, "ACP verification failed")
+    if name == "support-memory":
+        require(data["asLimitMiB"] == 96 and data["context"]["files"] == 4096
+                and data["context"]["selected"] > 0 and data["accounting"]["statistics"]["imported"] == 1000
+                and data["verifier"]["outputPayloadMiB"] == 128 and data["verifier"]["tests"] == 1,
+                "incomplete support-memory test")
+        # Fixed generated fixtures and accounting clock. Check full output
+        # against the pre-refactor results, not just the number of records.
+        require(data["context"]["mapSha256"] == "033cf79466992eaa1ae4467d328313f9ad286148e88257082d35fd034c5ea988"
+                and data["accounting"]["rowsSha256"] == "c70de198fad05952402ff919a395d84f6d01c2baab0ae99915707e913eb5ab5d",
+                "support-memory output changed")
     if name == "idle":
         require(data.get("idleRetirementMs", 0) > 0 and data["asLimitMiB"] == 256
                 and data["cancelledDuringPreflight"] == data["resumed"] == data["interruptedReviewRecovered"] == 1,
@@ -164,7 +214,7 @@ def run(name, argv, env, logs):
                 raise
     require(code == 0, f"{name} exited {code}. See {log} and {error_log}")
     output = log.read_text()
-    if name == "goal-chain":
+    if name in _UNITTEST:
         # unittest uses stderr. JSON benchmarks must only parse stdout.
         output += "\n" + error_log.read_text()
     return dict(seconds=round(monotonic()-start, 2), result=verify(name, output))
@@ -178,9 +228,10 @@ def main():
         parser.error("Linux with /proc and cgroup v2 readings is required")
     if not (ROOT/"node_modules").is_dir():
         parser.error("install project dependencies first")
-    for tool in ("cargo", "node", "npm", "bash", "prlimit", "python3"):
+    for tool in ("cargo", "node", "npm", "git", "bash", "prlimit", "python3"):
         if not shutil.which(tool):
             parser.error(f"missing command {tool}")
+    adopt_orphans()
     logs = Path(tempfile.mkdtemp(prefix="console-foundation-"))
     print(f"Local test results in {logs}", flush=True)
     report = dict(passed=False, stress=opts.stress, offline=True, tests={})
@@ -190,7 +241,11 @@ def main():
         try:
             for name, argv in commands(opts.stress):
                 report["lastStep"] = name
-                report["tests"][name] = run(name, argv, env, logs)
+                try:
+                    result = run(name, argv, env, logs)
+                finally:
+                    reaped = collect_orphans()
+                report["tests"][name] = dict(result, adoptedDescendants=reaped)
             report["passed"] = True
         finally:
             report["seconds"] = round(monotonic()-start, 2)

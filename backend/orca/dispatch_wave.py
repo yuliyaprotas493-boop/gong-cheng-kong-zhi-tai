@@ -293,8 +293,20 @@ def for_batch(db, root, store, guard, ids, *, recovery=False):
     return DispatchWave(db, root, store, guard, ids, recovery=recovery)
 
 
-def construct(executor, execute, batch, wave, initial):
-    """Give the first independent step a bounded head start on a cold launch.
+def _starters(worker_mib):
+    # The reservation is a size hint only. Single-lane launches minimize
+    # latency on small clients. For heavier clients overlap a few independent
+    # handshakes so one slow first allocation does not stall all startup work.
+    if worker_mib < 256:
+        return 1
+    try:
+        return max(1, min(4, len(os.sched_getaffinity(0))))
+    except (AttributeError, OSError):
+        return 1
+
+
+def construct(executor, execute, batch, wave, initial, worker_mib):
+    """Give the first independent steps a bounded head start on a cold launch.
 
     Do not serialize model calls. A slow or stuck setup must not block other
     steps. Keep ordinary and long-ledger waves fully concurrent so that their
@@ -304,8 +316,10 @@ def construct(executor, execute, batch, wave, initial):
             or os.environ.get("CONSOLE_FIRST_DISPATCH") == "0"):
         return list(executor.map(execute, batch))
     signal = wave.first_grant = threading.Event()
-    first = executor.submit(execute, batch[0])
-    first.add_done_callback(lambda _: signal.set())
+    count = _starters(worker_mib)
+    workers = [executor.submit(execute, item) for item in batch[:count]]
+    for worker in workers:
+        worker.add_done_callback(lambda _: signal.set())
     signal.wait(.080)
-    remaining = [executor.submit(execute, item) for item in batch[1:]]
-    return [job.result() for job in [first, *remaining]]
+    workers.extend(executor.submit(execute, item) for item in batch[count:])
+    return [job.result() for job in workers]
