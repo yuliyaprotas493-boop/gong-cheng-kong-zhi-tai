@@ -37,24 +37,48 @@ def current(root, revision, generation, guard=None):
         return False
 
 
+_STORE_CHECK = object()
+
+
+def bind_store_check(guard, check):
+    guard._store_guard = _STORE_CHECK
+    guard.with_store = check
+
+
+def shares_store(guard):
+    return guard is None or getattr(guard, "_store_guard", None) is _STORE_CHECK
+
+
+def granted(guard, snapshot=None):
+    if guard is None:
+        return True
+    check = guard.with_store if shares_store(guard) else None
+    return (check(snapshot) if snapshot is not None and check is not None else guard()) is True
+
+
+def valid_locked(root, runtime, config, generation, guard=None, snapshot=None):
+    """Caller holds both resource and enrollment locks."""
+    try:
+        sources, registry, _ = config.read_locked(Path(root), runtime)
+        revision = config.revision(sources, registry)
+        check = getattr(guard, "locked_check", guard)
+        return (granted(check, snapshot)
+                and generation == _generation(root, revision, guard))
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        return False
+
+
 @contextlib.contextmanager
-def commit(root, runtime, config, generation, guard=None):
+def commit(root, runtime, config, generation, guard=None, *, refresh=None):
     """Fence resource writers, check the latest grant, then release after CAS."""
     with contextlib.ExitStack() as locks:
         locks.enter_context(runtime.lock(Path(root) / ".organization.lock"))
         path = getattr(guard, "enrollment_lock", None)
         if path is not None:
             locks.enter_context(runtime.lock(path))
-        try:
-            sources, registry, _ = config.read_locked(Path(root), runtime)
-            revision = config.revision(sources, registry)
-            # Guards that normally read the same resource lock provide an
-            # equivalent local-only check. The lease already fences that read.
-            check = getattr(guard, "locked_check", guard)
-            valid = (generation == _generation(root, revision, guard)
-                     and (check is None or check() is True))
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
-            valid = False
+        # Read after potentially slow waits for configuration and enrollment.
+        snapshot = refresh() if refresh is not None else None
+        valid = valid_locked(root, runtime, config, generation, guard, snapshot)
         # Never catch exceptions thrown by the caller's commit.
         yield valid
 

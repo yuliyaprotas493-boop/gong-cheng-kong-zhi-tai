@@ -18,6 +18,7 @@ import task_text as tt
 import goal_review
 import elastic_schedule
 import goal_response
+import dispatch_fence
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
 from channels import goal_contract as gc
 
@@ -133,11 +134,11 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
     return chosen if len(chosen) > 1 else []
 
 
-def department_worker(revision, db, data_dir, task, factory, guard, subscription, manual_repair_dispatch=False, binding=None, admission=None):
+def department_worker(revision, db, data_dir, task, factory, guard, subscription, manual_repair_dispatch=False, binding=None, admission=None, wave=None):
     if revision is None:
         return run_construction(db, data_dir, task, factory, guard, subscription,
                                 manual_repair_dispatch=manual_repair_dispatch)
-    _, registry, _, current = tt.cfg.snapshot(data_dir, mr)
+    registry, _, current = wave.resources[:3] if wave else tt.cfg.snapshot(data_dir, mr)[1:]
     waiting = {"taskId": task["id"], "state": "resource_waiting", "action": "ready", "claimIssued": False}
     if revision != current:
         return {**waiting, "reason": "configuration_changed"}
@@ -148,17 +149,17 @@ def department_worker(revision, db, data_dir, task, factory, guard, subscription
         if not acquired:
             return {**waiting, "reason": "agent_capacity"}
         return run_construction(db, data_dir, task, factory, guard, subscription,
-                                worker=(worker, revision, binding, admission), manual_repair_dispatch=manual_repair_dispatch)
+                                worker=(worker, revision, binding, admission), manual_repair_dispatch=manual_repair_dispatch, wave=wave)
 
 
 def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False, worker=None,
-                     manual_repair_dispatch=False):
+                     manual_repair_dispatch=False, wave=None):
     try:
         step = task["goalStep"]
         row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
                           effort=step["effort"], allow_subscription=allow_subscription, expected_revision=task["revision"], factory=factory,
                           manual_repair_dispatch=manual_repair_dispatch,
-                          **({"worker": worker} if worker else {}),
+                          **({"worker": worker} if worker else {}), **({"wave": wave} if wave else {}),
                           **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
         if row.get("dispatchPreflight"):
             return {"taskId":task["id"], "action":"ready", "state":"resource_waiting",
@@ -169,7 +170,7 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1):
+def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None):
     """One wave only. Even singleton work must obey the pool fence."""
     root, goal, children = loaded
     ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
@@ -184,13 +185,15 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
         return {**view, "actions": [{"action": "elastic_plan", "state": "resource_waiting",
                                     "reason": reason, "claimIssued": False}]}
 
+    import dispatch_wave
+    wave = dispatch_wave.for_batch(db, data_dir, store, guard, [item[0]["id"] for item in batch])
     def execute(item):
         task, revision, binding, pool = item
         with elastic_schedule.reserve(data_dir, mr, task["owner"], pool, policy) as reason:
             if reason:
                 return {"taskId": task["id"], "action": "ready", "state": "resource_waiting",
                         "reason": reason, "claimIssued": False}
-            return department_worker(revision, db, data_dir, task, factory, guard, subscription, manual, binding, pool)
+            return department_worker(revision, db, data_dir, task, factory, guard, subscription, manual, binding, pool, wave)
 
     if len(batch) == 1:
         actions = [execute(batch[0])]
@@ -223,7 +226,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         store = ChannelTasks(db)
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
-        if authorization_guard is not None and authorization_guard() is not True:
+        if not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
@@ -314,7 +317,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
         if elastic is not None and not actions:
             return elastic_batch(db, data_dir, loaded, view, limit, elastic, factory,
-                                 authorization_guard, manual_repair_dispatch, contenders)
+                                 authorization_guard, manual_repair_dispatch, contenders, store)
         return {**status(db, goal_id), "actions": actions}
 
 

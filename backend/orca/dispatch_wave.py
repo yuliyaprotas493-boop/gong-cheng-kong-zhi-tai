@@ -1,0 +1,221 @@
+"""Group short operations on one goal's active ledger. No provider calls here.
+
+The oldest waiter drains queued peers in its own phase and generation.
+It never waits for a quorum, a timer, or a model. All workers keep their own
+task, capacity and pool locks. Model calls only begin after durable publication.
+"""
+from contextlib import nullcontext
+from copy import copy, deepcopy
+from dataclasses import dataclass
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import threading
+
+import dispatch_fence as fence
+import model_resources as mr
+import resource_config as cfg
+import task_text as tt
+from channel_tasks_projection import _stable, _version
+from channel_tasks import BlockedError, ChannelTaskError, ChannelTasks, RevisionConflictError
+
+
+@dataclass(eq=False)
+class _Request:
+    phase: str
+    generation: str | None
+    task_id: str
+    callback: object
+    done: bool = False
+    result: object = None
+    error: BaseException | None = None
+
+    def take_error(self):
+        # Do not create an error -> frame -> pending request -> error cycle.
+        error, self.error = self.error, None
+        return error
+
+
+class _Draft(ChannelTasks):
+    """Private copy-on-write workspace for begin_text and apply_text_receipt.
+
+    Those two operations mutate only the child and its goal root. Use the
+    original ChannelTasks methods for all checks and transitions. Mobile
+    events are derived once by the canonical save, including each changed task.
+    """
+    def __init__(self, source):
+        super().__init__()
+        self._data = dict(source._data, tasks=source._data["tasks"].copy())
+        self.changed = False
+        self.saved = False
+
+    def save(self):
+        self.saved = True
+
+    def update(self, request, valid):
+        rows = self._data["tasks"]
+        task = self._task_ref(request.task_id)
+        if not task.get("goalStep") or task.get("parent") != task["root"]:
+            raise BlockedError("not an active goal worker")
+        originals = {key: rows[key] for key in (request.task_id, task["root"])}
+        self.saved = False
+        try:
+            rows.update({key: deepcopy(row) for key, row in originals.items()})
+            result = request.callback(self, valid)
+        except BaseException:
+            rows.update(originals)
+            raise
+        if self.saved:
+            self.changed = True
+        else:
+            rows.update(originals)
+        return result
+
+
+class DispatchWave:
+    """One bounded queue per elastic tick. No cross-wave mutable cache."""
+    def __init__(self, db, root, store, guard, ids):
+        self.db = Path(db).resolve()
+        self.root = Path(root).resolve()
+        self.guard = guard
+        self.store = store
+        # The plan is immutable during preflight. Its generation and current
+        # authority are checked under the resource lock before *every* claim,
+        # transmission and adoption. No slot is acquired by this lookup.
+        self.resources = fence.snapshot(self.root, mr, cfg, guard)
+        self.cancellations = store.cancellation_group(ids)
+        self.pending = []
+        self.cv = threading.Condition()
+
+    def _fresh(self):
+        # Reuse the already validated data only for an identical whole file.
+        # A concurrent publisher can invalidate the reader's generation even
+        # when file length and mtime are unchanged. The final CAS still runs.
+        if self.store is None:
+            self.store = ChannelTasks(self.db)
+        store = self.store
+        if store._store.path != self.db:
+            raise BlockedError("ledger changed")
+        fd = os.open(store._store.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            with self.db.open("rb") as source:
+                before = _version(os.fstat(source.fileno()))
+                current = hashlib.file_digest(source, "sha256").hexdigest()
+                _stable(source, self.db, before)
+            if current != store._storage_revision:
+                store.reload()
+                self.cancellations.published(store)
+        return store
+
+    def call(self, phase, task_id, operation, generation=None):
+        request = _Request(phase, generation, task_id, operation)
+        with self.cv:
+            self.pending.append(request)
+            self.cv.wait_for(lambda: request.done or self.pending[0] is request)
+            if not request.done:
+                # Each worker can have only one outstanding operation.
+                # Group independent siblings, never future arrivals. The
+                # oldest skipped waiter becomes leader immediately after us.
+                group = [item for item in self.pending
+                         if (item.phase, item.generation) == (phase, generation)]
+            else:
+                group = []
+        if group:
+            try:
+                self._perform(group, phase, generation)
+            except BaseException as exc:
+                # Never hand out an uncommitted result after an interrupted
+                # write. An ambiguous receipt stays on disk for recovery.
+                self.store = None
+                for item in group:
+                    # A traceback per waiter must not retain other workers'
+                    # current ledger or mutate their traceback as they unwind.
+                    try:
+                        item.error = copy(exc)
+                    except Exception:
+                        item.error = BlockedError("wave interrupted")
+            finally:
+                with self.cv:
+                    for item in group:
+                        item.done = True
+                    self.pending[:] = [item for item in self.pending if not item.done]
+                    self.cv.notify_all()
+        if request.error is not None:
+            raise request.take_error()
+        return request.result
+
+    def _perform(self, group, phase, generation):
+        writing = phase in ("claim", "receipt")
+        with tt.ledger_write(self.db) if writing else nullcontext():
+            for attempt in range(3):
+                guard = (fence.commit(self.root, mr, cfg, generation, self.guard, refresh=self._fresh)
+                         if generation else nullcontext(fence.granted(self.guard, self._fresh())))
+                with guard as valid:
+                    store = self.store
+                    if not valid and phase != "receipt":
+                        raise BlockedError("worker authority changed")
+                    draft = _Draft(store) if writing else None
+                    for item in group:
+                        item.result = item.error = None
+                        try:
+                            if writing:
+                                item.result = draft.update(item, valid)
+                            else:
+                                item.result = item.callback(store)
+                        except (ChannelTaskError, ValueError, KeyError, OSError) as exc:
+                            # An unrelated stale sibling cannot publish its
+                            # own mutations or discard a valid receipt.
+                            item.error = exc.with_traceback(None)
+                    if phase == "authorize":
+                        # Enrollment and task checks may have raced an owner
+                        # change. No write CAS follows a read-only grant, so
+                        # explicitly close that gap before releasing results.
+                        if not fence.valid_locked(self.root, mr, cfg, generation, self.guard, store):
+                            raise BlockedError("resource grant changed during authorization")
+                        checked = store._storage_revision
+                        if checked != self._fresh()._storage_revision:
+                            if attempt == 2:
+                                raise BlockedError("task changed during authorization")
+                            continue
+                    if not writing or not draft.changed:
+                        return
+                    store._data["tasks"] = draft._data["tasks"]
+                    del draft  # a CAS retry may reload an entire new ledger
+                    try:
+                        store.save()
+                        self.cancellations.published(store)
+                        return
+                    except RevisionConflictError:
+                        # save() reloaded the winning writer. Re-evaluate each
+                        # original request and revision; no provider I/O here.
+                        if attempt == 2:
+                            raise
+
+    def receive(self, task, receipt):
+        run = task["textExecution"]
+        generation = run["dispatchGeneration"]
+
+        def record(store, valid):
+            evidence = receipt
+            if receipt.get("state") == "completed" and (
+                    not valid or receipt.get("dispatchGeneration") != generation):
+                evidence = {**receipt, "state": "authority_changed"}
+            return store.apply_text_receipt(task["id"], evidence, expected_revision=task["revision"])
+
+        try:
+            return self.call("receipt", task["id"], record, generation)
+        except ChannelTaskError:
+            return {"id": task["id"], "state": "stale_receipt",
+                    "invocation": run["invocation"], "receiptState": receipt.get("state")}
+
+
+def for_batch(db, root, store, guard, ids):
+    # Unexpected/custom guard callbacks may depend on their original thread.
+    # Preserve their serial re-checks instead of grouping them.
+    if (len(ids) <= 1 or len(set(ids)) != len(ids) or store is None or not isinstance(store, ChannelTasks)
+            or not fence.shares_store(guard)
+            or os.environ.get("CONSOLE_WAVE_LEDGER") == "0"):
+        return None
+    return DispatchWave(db, root, store, guard, ids)

@@ -4,6 +4,7 @@ import hashlib
 import os
 import stat
 import time
+import threading
 from pathlib import Path
 
 from channel_tasks_base import JsonSnapshot, StoreCorruptError, TASK_STATES, goal_contract
@@ -38,6 +39,8 @@ def _project(cls, path, stream, task_id, *, index=None):
         if table == "tasks":
             if goal and "parent" not in value:
                 raise ValueError("invalid branch")
+            if isinstance(task_id, frozenset):
+                return key in task_id
             return key == task_id or (goal and value.get("parent") == task_id)
         if table == "mobile_events":
             # Validate every stream while retaining only the requested goal's
@@ -79,49 +82,89 @@ def _retry_under_writer_lock(path, poll):
         os.close(fd)
 
 
-def _cancel_probe(cls, path, task_id):
-    # Keep only one validated digest and one boolean. Never retain the store
-    # or trust a mutable task object, task revision, file size or timestamp.
-    cached = None
+class _CancellationGroup:
+    """One detached, content-validated cancellation view per active worker group.
 
-    def poll():
-        nonlocal cached
-        with path.open("rb") as stream:
+    Readers never queue behind dispatch/configuration locks. A poll can serve
+    only callers already waiting when that poll starts. A later caller might
+    have arrived after an owner cancellation and must see a fresh file.
+    """
+    def __init__(self, cls, path, ids):
+        self.cls, self.path = cls, path
+        self.ids = frozenset(ids)
+        self.cached = None
+        self.cv = threading.Condition()
+        self.pending = []
+
+    def _states(self, rows):
+        states = {}
+        for key in self.ids:
+            row = rows.get(key)
+            if row and row.get("id") == key and row.get("state") in TASK_STATES:
+                states[key] = row["state"] == "cancelled"
+        return states
+
+    def published(self, store):
+        # The committed baseline contains detached rows, so later in-memory
+        # edits cannot change the digest's meaning. Never keep the baseline.
+        if store._storage_revision and store.path.absolute() == self.path:
+            states = self._states(store._committed_data["tasks"])
+            self.cached = bytes.fromhex(store._storage_revision), states
+
+    def _poll(self):
+        with self.path.open("rb") as stream:
             before = _version(os.fstat(stream.fileno()))
-            previous = cached
+            previous = self.cached
             if previous is not None:
                 revision = hashlib.file_digest(stream, "sha256").digest()
                 if revision == previous[0]:
-                    _stable(stream, path, before)
+                    _stable(stream, self.path, before)
                     return previous[1]
                 stream.seek(0)
-            data, digest = _project(cls, path, stream, task_id)
-            _stable(stream, path, before)
+            data, digest = _project(self.cls, self.path, stream, self.ids)
+            _stable(stream, self.path, before)
             if previous is not None and digest != revision:
                 raise ValueError("ledger changed during revalidation")
-            task = data["tasks"][task_id]
-            if task.get("id") != task_id or task.get("state") not in TASK_STATES:
-                raise ValueError("invalid task identity or state")
-            cancelled = task["state"] == "cancelled"
-            cached = digest, cancelled
-            return cancelled
+            states = self._states(data["tasks"])
+            self.cached = digest, states
+            return states
 
-    def check():
-        nonlocal cached
+    def _read(self):
         try:
-            try:
-                return poll()
-            except _Replaced:
-                # Serialize just this retry against cooperating publishers.
-                # The same digest, schema and replacement checks still apply.
-                return _retry_under_writer_lock(path, poll)
-        except (OSError, KeyError, ValueError, RecursionError, StoreCorruptError) as exc:
-            cached = None
-            # ACP catches errors and marks the cancellation as a failed
-            # state check. A True return would imply an explicit owner stop.
-            raise ValueError("task cancellation check unavailable") from exc
+            return self._poll()
+        except _Replaced:
+            return _retry_under_writer_lock(self.path, self._poll)
 
-    return check
+    def _check(self, key):
+        # Store neither exceptions (they could retain a whole ledger in a
+        # traceback) nor tasks in the queue. A missing key is an unknown stop.
+        ticket = []
+        with self.cv:
+            self.pending.append(ticket)
+            self.cv.wait_for(lambda: bool(ticket) or self.pending[0] is ticket)
+            group = [] if ticket else self.pending[:]
+        if group:
+            states = {}
+            try:
+                states = self._read()
+            except (OSError, KeyError, TypeError, ValueError, RecursionError, StoreCorruptError):
+                self.cached = None
+            finally:
+                with self.cv:
+                    for waiter in group:
+                        waiter.append(states)
+                    del self.pending[:len(group)]
+                    self.cv.notify_all()
+        if key not in ticket[0]:
+            raise ValueError("task cancellation check unavailable")
+        return ticket[0][key]
+
+    def probe(self, task_id):
+        return lambda: self._check(task_id)
+
+
+def _cancel_probe(cls, path, task_id):
+    return _CancellationGroup(cls, path, [task_id]).probe(task_id)
 
 
 def _check_tree(data, goal_id):
@@ -210,6 +253,13 @@ class _ProjectionMixin:
     @classmethod
     def goal_view(cls, path, goal_id):
         return _GoalView(cls, _goal_data(cls, Path(path).absolute(), goal_id))
+
+    def cancellation_group(self, task_ids):
+        if self.path is None:
+            raise ValueError("durable ledger required")
+        group = _CancellationGroup(type(self), self.path.absolute(), task_ids)
+        group.published(self)
+        return group
 
     def cancellation_check(self, task_id):
         if self.path is None:

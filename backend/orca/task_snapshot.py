@@ -11,9 +11,11 @@ from pathlib import Path
 
 
 if __package__:
+    from .durable_files import sync_directory
     from .snapshot_reader import read_json
     from .snapshot_writer import write_json
 else:
+    from durable_files import sync_directory
     from snapshot_reader import read_json
     from snapshot_writer import write_json
 
@@ -87,14 +89,10 @@ class JsonSnapshot:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(tmp, self.path)
-                try:
-                    dfd = os.open(self.path.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(dfd)
-                    finally:
-                        os.close(dfd)
-                except OSError:
-                    pass
+                # A rename can be visible yet not durable. A failed directory
+                # sync leaves an ambiguous claim; never signal permission to
+                # send until it succeeds. ChannelTasks reloads on OSError.
+                sync_directory(self.path.parent)
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)

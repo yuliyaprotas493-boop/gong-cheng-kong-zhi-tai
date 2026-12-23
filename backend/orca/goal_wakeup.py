@@ -110,6 +110,7 @@ def inspect_goal(config, row, *, store=None):
 
 def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False, contenders=1):
     import goal_runner as gr
+    import dispatch_fence
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
         result = advance(config, row, config_path, read_config, authorization_digest)
@@ -135,15 +136,19 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
     lanes = config.get("stepParallelism", 1)
-    def enrolled():
+    def check(snapshot):
         from channel_tasks import ChannelTasks
         current = read_config(config_path)
         if not enrollment_matches(current, config, row):
             return False
-        root = ChannelTasks(config["db"]).get_task(row["id"])
+        store = snapshot if snapshot is not None else ChannelTasks(config["db"])
+        root = store.get_task(row["id"])
         return authorization_digest(config["db"], root) == row["authorizationDigest"]
+    def enrolled():
+        return check(None)
     if config_path is not None:
         enrolled.enrollment_lock = JsonSnapshot(config_path).lock_path
+        dispatch_fence.bind_store_check(enrolled, check)
     enrolled.receipt_scope = [row, {k: v for k, v in config.items() if k != "goals"}]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
                    auto_review=row["autoReview"], repair_limit=row["repairLimit"],
