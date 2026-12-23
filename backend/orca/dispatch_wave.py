@@ -17,6 +17,7 @@ import dispatch_fence as fence
 import model_resources as mr
 import resource_config as cfg
 import task_text as tt
+from channels import goal_contract as gc
 from channel_tasks_projection import _stable, _version
 from channel_tasks import BlockedError, ChannelTaskError, ChannelTasks, RevisionConflictError
 
@@ -75,7 +76,7 @@ class _Draft(ChannelTasks):
 
 class DispatchWave:
     """One bounded queue per elastic tick. No cross-wave mutable cache."""
-    def __init__(self, db, root, store, guard, ids):
+    def __init__(self, db, root, store, guard, ids, *, recovery=False):
         self.db = Path(db).resolve()
         self.root = Path(root).resolve()
         self.guard = guard
@@ -84,7 +85,7 @@ class DispatchWave:
         # The plan is immutable during preflight. Its generation and current
         # authority are checked under the resource lock before *every* claim,
         # transmission and adoption. No slot is acquired by this lookup.
-        self.resources = fence.snapshot(self.root, mr, cfg, guard)
+        self.resources = None if recovery else fence.snapshot(self.root, mr, cfg, guard)
         self.cancellations = store.cancellation_group(ids)
         self.pending = []
         self.cv = threading.Condition()
@@ -210,16 +211,58 @@ class DispatchWave:
         self._perform(group, "finalize", generation)
         return [item.result if item.error is None else None for item in group]
 
+    @staticmethod
+    def _record(task, receipt, valid, store):
+        generation = task["textExecution"].get("dispatchGeneration")
+        if receipt.get("state") == "completed" and (
+                not valid or not generation or receipt.get("dispatchGeneration") != generation):
+            receipt = {**receipt, "state": "authority_changed"}
+        return store.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
+
+    def recover(self, evidence, contract_digest):
+        """Supervisor holds child locks. Fence each original generation separately."""
+        def operation(task, receipt):
+            identity = gc.digest(task)
+
+            def record(store, valid):
+                # Check again after waiting or a CAS retry. apply_text_receipt
+                # verifies ancestry, original input, contract digest and expiry.
+                if (gc.digest(store._task_ref(task["id"])) != identity or
+                        store._task_ref(task["root"])["goalContract"]["digest"] != contract_digest):
+                    raise BlockedError("claim changed")
+                return self._record(task, receipt, valid, store)
+
+            return record
+
+        groups = {}
+        results = {}
+        for task, receipt in evidence:
+            generation = task["textExecution"].get("dispatchGeneration")
+            # A missing generation must still go through the resource fence.
+            if not isinstance(generation, str) or not generation:
+                generation = "unverified"
+            request = _Request("receipt", generation, task["id"], operation(task, receipt))
+            groups.setdefault(generation, []).append(request)
+        for generation, group in groups.items():
+            try:
+                self._perform(group, "receipt", generation)
+            except (ChannelTaskError, ValueError, OSError, KeyError, TypeError):
+                # Do not reuse an ambiguous publication or lose earlier results.
+                self.store = None
+                break
+            for item in group:
+                if isinstance(item.error, ChannelTaskError):
+                    results[item.task_id] = {"state": "stale_receipt"}
+                elif item.error is None:
+                    results[item.task_id] = item.result
+        return results
+
     def receive(self, task, receipt):
         run = task["textExecution"]
         generation = run["dispatchGeneration"]
 
         def record(store, valid):
-            evidence = receipt
-            if receipt.get("state") == "completed" and (
-                    not valid or receipt.get("dispatchGeneration") != generation):
-                evidence = {**receipt, "state": "authority_changed"}
-            return store.apply_text_receipt(task["id"], evidence, expected_revision=task["revision"])
+            return self._record(task, receipt, valid, store)
 
         try:
             return self.call("receipt", task["id"], record, generation)
@@ -232,7 +275,7 @@ def active_window(store):
     return getattr(getattr(store, "_store", None), "baseline", None) is not None
 
 
-def for_batch(db, root, store, guard, ids):
+def for_batch(db, root, store, guard, ids, *, recovery=False):
     # Unexpected/custom guard callbacks may depend on their original thread.
     # Preserve their serial re-checks instead of grouping them.
     if (not ids or (len(ids) == 1 and not active_window(store)) or len(set(ids)) != len(ids)
@@ -240,4 +283,4 @@ def for_batch(db, root, store, guard, ids):
             or not fence.shares_store(guard)
             or os.environ.get("CONSOLE_WAVE_LEDGER") == "0"):
         return None
-    return DispatchWave(db, root, store, guard, ids)
+    return DispatchWave(db, root, store, guard, ids, recovery=recovery)

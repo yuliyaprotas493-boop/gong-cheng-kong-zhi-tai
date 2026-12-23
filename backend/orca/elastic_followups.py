@@ -11,6 +11,7 @@ import dispatch_wave
 import elastic_schedule as scheduler
 import goal_review as review
 import model_resources as mr
+from receipt_recovery import evidence_groups
 import task_text as tt
 
 
@@ -40,6 +41,47 @@ def _finalize(wave, tasks):
     return [({"taskId": t["id"], "action": "ready_finalize", "state": row["state"],
               "receiptStatus": row["textExecution"]["status"]} if row else _recheck(t, "ready_finalize"))
             for t, row in zip(tasks, results)]
+
+
+def _recover(wave, tasks, contract):
+    """Check receipts outside the ledger and organization locks. Never dispatch."""
+    def inspect(store):
+        if store._task_ref(wave.window_goal)["goalContract"]["digest"] != contract_digest:
+            raise tt.BlockedError("goal changed")
+        images = tt.authorized_images(wave.root, contract)
+        subscription = gc.allows_subscription(contract)
+        evidence = []
+        for task in tasks:
+            try:
+                step = task["goalStep"]
+                if (not mr.org.permits(task["owner"], step["action"]) or
+                        gc.digest(store._task_ref(task["id"])) != gc.digest(task)):
+                    continue
+                receipt = tt.claim_evidence(store, wave.root, task, task["revision"], task["owner"],
+                                            step["action"], step["effort"], subscription, images)
+                evidence.append((task, receipt))
+            except _RECHECK:
+                continue
+        return evidence
+
+    try:
+        contract_digest = gc.digest(contract)
+        with ExitStack() as locks:
+            for key in sorted(t["id"] for t in tasks):
+                locks.enter_context(mr.lock(tt.task_lock(wave.db, key)))
+            evidence = wave.call("inspect", tasks[0]["id"], inspect)
+            results = wave.recover(evidence, contract_digest)
+    except _RECHECK:
+        results = {}
+    actions = []
+    for task in tasks:
+        row = results.get(task["id"])
+        if row is None:
+            actions.append(_recheck(task, "ready_recover"))
+        else:
+            actions.append({"taskId": task["id"], "action": "ready_recover", "state": row["state"],
+                            "receiptStatus": row.get("textExecution", {}).get("status")})
+    return actions
 
 
 def _review(wave, task, factory, allocation=None):
@@ -161,12 +203,20 @@ def schedule(db, root, store, loaded, steps, limit, auto_review, policy, factory
 
 def _batch(db, root, store, loaded, entries, limit, auto_review, policy, factory, guard, contenders):
     state = entries[0]["state"]
-    if state != "ready_finalize" and (state != "review_required" or not auto_review):
+    recovery = state == "ready_recover" and dispatch_wave.active_window(store)
+    if not recovery and state != "ready_finalize" and (state != "review_required" or not auto_review):
         return None
     children = {t["id"]: t for t in loaded[2]}
     tasks = [children[e["id"]] for e in entries]
     if any(t.get("manualRepairAwaitingDispatch", False) is not False for t in tasks):
         return None
+    if recovery:
+        tasks = tasks[:limit]
+        wave = dispatch_wave.for_batch(db, root, store, guard, [t["id"] for t in tasks], recovery=True)
+        if wave is None:
+            return None
+        return [action for group in evidence_groups(wave.root, tasks, mr)
+                for action in _recover(wave, group, loaded[1]["contract"])]
     if state == "ready_finalize":
         tasks = tasks[:limit]
         if any((t["textExecution"].get("review") or {}).get("method") != "model" for t in tasks):
@@ -180,6 +230,12 @@ def _batch(db, root, store, loaded, entries, limit, auto_review, policy, factory
         return None
     if state == "ready_finalize":
         return _finalize(wave, tasks)
+    if all((t["textExecution"].get("autoReview") or {}).get("status") == "claimed"
+           for t in tasks[:limit]):
+        # No adapter or capacity should be needed to settle completed reviews.
+        from review_recovery import recover
+        return [action for group in evidence_groups(wave.root, tasks[:limit], mr, review=True)
+                for action in recover(wave, group)]
     try:
         plan = _plan_reviews(wave, loaded, tasks, limit, policy, contenders)
     except _RECHECK:

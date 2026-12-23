@@ -49,6 +49,7 @@ import argparse
 import contextlib
 from durable_files import atomic_json, lock
 import capacity_slots
+import receipt_recovery
 import hashlib
 import json
 import os
@@ -741,6 +742,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 rec["recoveryReason"] = "previous_prompt_outcome_unknown"
                 atomic_json(receipt_path, rec)
             if rec.get("state") != "resource_waiting":
+                return rec
+            if not receipt_recovery.retry_safe(rec, invocation, seat):
+                rec.update(state="needs_review", recoveryReason="prior_send_unverified")
+                atomic_json(receipt_path, rec)
                 return rec
         else:
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,

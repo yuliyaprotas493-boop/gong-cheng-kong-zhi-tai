@@ -37,7 +37,7 @@ def save_marker(store, task, marker):
     return task["revision"]
 
 
-def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation):
+def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation, recovering=False):
     if not valid:
         raise BlockedError("automatic enrollment changed")
     registry, index, _, generation = plan
@@ -50,6 +50,8 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
         return {"state": run["autoReview"]["status"], "attempted": False}
     marker = run.get("autoReview")
     previous = marker is not None
+    if recovering and (not previous or marker.get("status") != "claimed" or allocation is not None):
+        raise BlockedError("no original review claim")
     identity = dict(outputDigest=run["outputDigest"], promptDigest=hashlib.sha256(prompt.encode()).hexdigest(),
                     authorInvocation=run["invocation"], authorModel=author, scope=tt.scope_of(root))
     if previous:
@@ -80,6 +82,11 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
         bindings = [chosen]
         if not tt.spend_intent.current_policy(root, admission.revision):
             return {"state": "resource_waiting", "reason": "configuration_changed", "attempted": False}
+    if recovering:
+        # This existing claim is solely for local verification. Do not touch
+        # revisions, allocate a second budget hold or issue a fresh call.
+        return Claim(dict(marker), True, run["seat"], prompt, run["inputDigest"],
+                     subscription, None, bindings, None)
     marker.update(status="claimed", rootRevision=goal["revision"], dispatchGeneration=generation)
     marker.pop("retryAfter", None)
     cancel = wave.cancellations.probe(task_id) if wave else store.cancellation_check(task_id)

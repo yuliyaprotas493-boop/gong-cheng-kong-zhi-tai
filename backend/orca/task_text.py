@@ -21,7 +21,7 @@ import dispatch_fence as fence
 import model_resources as mr
 import resource_config as cfg
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
-from receipt_recovery import recover_claim
+from receipt_recovery import recover_claim, retry_safe
 
 
 def scope_of(root):
@@ -83,6 +83,33 @@ def _apply_receipt(db, task, receipt):
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
+def authorized_images(root, contract):
+    image_refs = contract.get("images", [])
+    import mobile_images
+    try:
+        images, actual_image_refs = mobile_images.resolve(root, (contract or {}).get("imageScope"), [i["id"] for i in image_refs]) if image_refs else ((), [])
+        if actual_image_refs != image_refs:
+            raise ValueError("image metadata differs from authorized contract")
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise BlockedError("authorized image content unavailable") from exc
+    return images
+
+
+def claim_evidence(store, root, current, expected_revision, seat, action, effort, allow_subscription, images):
+    """Caller holds the child lock. This path can only inspect an existing invocation."""
+    store._check_text_revision(current, expected_revision)
+    store._text_guard(current, seat)
+    try:
+        receipt = recover_claim(root, current, store.text_input(current["id"]), seat=seat, action=action,
+            effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
+    except ValueError as exc:
+        raise BlockedError(str(exc)) from exc
+    if receipt.get("state") == "resource_waiting" and not retry_safe(
+            receipt, current["textExecution"]["invocation"], seat):
+        return {**receipt, "state": "needs_review"}
+    return receipt
+
+
 def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min", allow_subscription=False, factory=mr.open_client, authorization_guard=None, worker=None, manual_repair_dispatch=False, wave=None):
     if not mr.org.permits(seat, action) or type(allow_subscription) is not bool:
         raise BlockedError("seat action not authorized")
@@ -132,22 +159,10 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         current, previous, _contract, ready = inspected
         if wave is not None:
             cancellation_requested = wave.cancellations.probe(task_id)
-        image_refs = _contract.get("images", [])
-        import mobile_images
-        try:
-            images, actual_image_refs = mobile_images.resolve(root, (_contract or {}).get("imageScope"), [i["id"] for i in image_refs]) if image_refs else ((), [])
-            if actual_image_refs != image_refs:
-                raise ValueError("image metadata differs from authorized contract")
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise BlockedError("authorized image content unavailable") from exc
+        images = authorized_images(root, _contract)
         if previous and previous.get("status") == "claimed":
-            store._check_text_revision(current, expected_revision)
-            store._text_guard(current, seat)
-            try:
-                receipt = recover_claim(root, current, store.text_input(task_id), seat=seat, action=action,
-                    effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
-            except ValueError as exc:
-                raise BlockedError(str(exc)) from exc
+            receipt = claim_evidence(store, root, current, expected_revision, seat, action, effort,
+                                     allow_subscription, images)
             return apply_receipt(db, current, receipt, root=root, authorization_guard=authorization_guard)
         registry, index, config_revision, generation = (wave.resources if wave is not None
             else fence.snapshot(root, mr, cfg, authorization_guard))

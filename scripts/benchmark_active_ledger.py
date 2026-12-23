@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from time import monotonic
+from time import monotonic, time
 from unittest.mock import patch
 
 
@@ -60,6 +60,93 @@ def seed(root, opts):
         "config": str(path), "foreign": unrelated(Path(config["db"]), goal)}))
 
 
+_CRASH_EXIT = 71
+
+
+def interrupt(root, opts, monitor):
+    """Exit after all durable receipts, before the first ledger adoption.
+
+    The barrier runs inside the actual child, worker and pool locks. No
+    exception unwinding or simulated unlock. Only local fake clients are used.
+    """
+    from benchmark_elastic_lifecycle import Prompts
+    from benchmark_history_wave import LANES, ms
+    from benchmark_organization_runtime import check
+    from channel_tasks import ChannelTasks
+    import dispatch_wave
+    import goal_runner as runner
+    import goal_wakeup as wake
+
+    path = Path(json.loads((root/"fixture.json").read_text())["config"])
+    config = wake.read_config(path)
+    db, goal = Path(config["db"]), config["goals"][0]["id"]
+    prompts = Prompts(LANES, opts.parallel_reviews)
+    size = opts.as_mib << 20
+    resource.setrlimit(resource.RLIMIT_AS, (size, size))
+    start = monotonic()
+
+    reviews = opts.interrupt_after_reviews
+    expected = (2 if reviews else 1) * LANES
+
+    def cut():
+        receipts = {p.name: file_hash(p) for p in (root/"resource-receipts").glob("*.json")}
+        check(len(receipts) == expected and prompts.peak == LANES, "missing dispatch evidence")
+        view = ChannelTasks.goal_view(db, goal)
+        _, details, steps = runner.load_goal(view, goal)
+        check(details["dispatchCount"] == LANES and len(steps) == LANES, "claim count changed")
+        for task in steps:
+            run = task["textExecution"]
+            if reviews:
+                check(run["status"] == "review_required", "premature review")
+                run = run["autoReview"]
+            key = run["invocation"] + ".json"
+            check(run["status"] == "claimed" and key in receipts, "adopted too early")
+            check(json.loads((root/"resource-receipts"/key).read_text())["state"] == "completed",
+                  "incomplete receipt before interruption")
+        done = [client.closed for client in prompts.clients]
+        check(len(done) == expected and all(done), "offline client still open")
+        evidence = dict(receipts=receipts, peak=prompts.peak, reviewPeak=prompts.review_peak,
+                        closed=done, elapsedMs=ms(start),
+                        calls=[[role, text, n] for (role, text), n in prompts.calls.items()],
+                        hostMaxRssKiB=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        (root/"interrupted.json").write_text(json.dumps(evidence))
+        batch = sys.modules.get("console_batch_check")
+        if batch:
+            batch._stream.close()
+        os._exit(_CRASH_EXIT)
+
+    barrier = threading.Barrier(LANES, action=cut, timeout=60)
+
+    original = dispatch_wave.DispatchWave.call
+
+    def wait_before_adoption(wave, phase, *args, **kwargs):
+        if phase == "receipt":
+            barrier.wait()
+            raise AssertionError("interruption point missed")
+        return original(wave, phase, *args, **kwargs)
+
+    with monitor.observe(), patch.object(runner, "tick", partial(runner.tick, factory=prompts.factory)), \
+            patch.object(runner.elastic_schedule, "available_mib", return_value=7168):
+        if reviews:
+            check(wake.cycle(path)["state"] == "action_processed", "failed before reviews")
+        with patch.object(dispatch_wave.DispatchWave, "call", wait_before_adoption):
+            outcome = wake.cycle(path)
+            raise AssertionError(("receipt barrier not reached", outcome))
+
+
+def restored_observations(root, prompts, result):
+    """Load only measured counters from the previous process for final audit."""
+    from types import SimpleNamespace
+    data = json.loads((root/"interrupted.json").read_text())
+    prompts.peak = data["peak"]
+    prompts.review_peak = data["reviewPeak"]
+    prompts.clients.extend(SimpleNamespace(closed=closed) for closed in data["closed"])
+    prompts.calls.update({(role, text): count for role, text, count in data["calls"]})
+    result["priorProcess"] = dict(elapsedMs=data["elapsedMs"], completedReceipts=len(data["receipts"]),
+                                  hostMaxRssKiB=data["hostMaxRssKiB"], exitCode=_CRASH_EXIT)
+    return data["receipts"]
+
+
 def measure(root, opts, monitor):
     from benchmark_elastic_lifecycle import Prompts, verify
     from benchmark_history_wave import LANES, ms
@@ -78,6 +165,15 @@ def measure(root, opts, monitor):
                   injectedAvailableMiB=7168, processLimitMiB=opts.as_mib,
                   parallelReviews=opts.parallel_reviews, simulatedACP=True, cycles=[],
                   affinity=sorted(os.sched_getaffinity(0)))
+    reviews = opts.interrupt_after_reviews
+    previous = restored_observations(root, prompts, result) if (opts.interrupt_after_receipts or reviews) else None
+    opened = []
+    def factory(source, cwd):
+        if previous and (reviews or source["id"] != "review"):
+            opened.append(True)
+            raise AssertionError("unexpected provider access on recovery")
+        return prompts.factory(source, cwd)
+
     original = ChannelTasks.reload
 
     def observed_reload(store):
@@ -93,20 +189,30 @@ def measure(root, opts, monitor):
     try:
         try:
             with monitor.observe(), patch.object(ChannelTasks, "reload", observed_reload), \
-                    patch.object(runner, "tick", partial(runner.tick, factory=prompts.factory)), \
+                    patch.object(runner, "tick", partial(runner.tick, factory=factory)), \
                     patch.object(runner.elastic_schedule, "available_mib", return_value=7168):
-                for name in ("construction", "review", "finalize", "reentry"):
+                # Advance the queue retry clock only. Contract expiry and
+                # all permission checks still see the actual wall clock.
+                clock = (lambda: time() + 61) if previous else time
+                stages = (["recover_reviews"] if reviews else ["recover" if previous else "construction", "review"])
+                for name in stages + ["finalize", "reentry"]:
                     if name == "reentry":
                         before = file_hash(db)
                         receipts = {p.name: file_hash(p) for p in (root/"resource-receipts").glob("*.json")}
                     start = monotonic()
-                    out = wake.cycle(path)
+                    out = wake.cycle(path, clock=clock)
                     elapsed = ms(start)
+                    if name in ("recover", "recover_reviews"):
+                        check(len(prompts.clients) == len(previous) and not opened, "provider opened during recovery")
+                        actual = {p.name: file_hash(p) for p in (root/"resource-receipts").glob("*.json")}
+                        check(previous == actual, "recovery rewrote receipt evidence")
+                        result["recoveryProviderOpens"] = 0
                     result["cycles"].append(dict(stage=name, elapsedMs=elapsed, outcome=out["state"]))
                     check(out["state"] == ("idle" if name == "reentry" else "action_processed"), (name, out))
+                check(not opened, "unexpected construction replay")
                 check(file_hash(db) == before and receipts == {
                     p.name: file_hash(p) for p in (root/"resource-receipts").glob("*.json")}, "reentry wrote evidence")
-                result["totalMs"] = round(sum(r["elapsedMs"] for r in result["cycles"][:3]), 3)
+                result["totalMs"] = round(sum(r["elapsedMs"] for r in result["cycles"][:-1]), 3)
                 result.update(reviewPeak=prompts.review_peak, promptCounts=prompts.counts(), noReplay=True)
                 check(runner.status(db, goal)["phase"] == "waiting_user_acceptance", "incorrect acceptance boundary")
         finally:
@@ -138,6 +244,8 @@ def child(opts, mode):
     sys.addaudithook(partial(Monitor.audit, meter))
     if mode == "seed":
         seed(Path.cwd(), opts)
+    elif mode == "interrupt":
+        interrupt(Path.cwd(), opts, meter)
     else:
         measure(Path.cwd(), opts, meter)
 
@@ -148,6 +256,11 @@ def main():
     parser.add_argument("--history", type=int, choices=(512, 2048, 8192, 32768), default=8192)
     parser.add_argument("--as-mib", type=int, default=128)
     parser.add_argument("--parallel-reviews", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--interrupt-after-reviews", action="store_true",
+                       help="Exit before adopting any of the 16 durable independent reviews")
+    group.add_argument("--interrupt-after-receipts", action="store_true",
+                        help="Exit the first process with 16 durable receipts and 16 unadopted claims")
     opts = parser.parse_args()
     opts.checkout = opts.checkout.resolve()
     if not 64 <= opts.as_mib <= 2048:
@@ -155,7 +268,11 @@ def main():
     for name in ("scripts/benchmark_elastic_lifecycle.py", "backend/core-rust/target/release/console-core"):
         if not (opts.checkout / name).is_file():
             parser.error(f"missing checkout component {name}")
-    if sys.flags.isolated and os.environ.get("LEDGER_BENCH") in ("seed", "measure"):
+    if opts.interrupt_after_reviews and not opts.parallel_reviews:
+        parser.error("all reviews must run in parallel to reach the interruption barrier")
+    cut = opts.interrupt_after_receipts or opts.interrupt_after_reviews
+    modes = ("seed", "interrupt", "measure") if cut else ("seed", "measure")
+    if sys.flags.isolated and os.environ.get("LEDGER_BENCH") in modes:
         child(opts, os.environ["LEDGER_BENCH"])
         return
     with tempfile.TemporaryDirectory(prefix="active-goal-") as directory:
@@ -163,7 +280,11 @@ def main():
                "--history", str(opts.history), "--as-mib", str(opts.as_mib)]
         if opts.parallel_reviews:
             cmd.append("--parallel-reviews")
-        for mode in ("seed", "measure"):
+        if opts.interrupt_after_receipts:
+            cmd.append("--interrupt-after-receipts")
+        if opts.interrupt_after_reviews:
+            cmd.append("--interrupt-after-reviews")
+        for mode in modes:
             env = dict(HOME=directory, TMPDIR=directory, PATH=os.defpath, MALLOC_ARENA_MAX="1", LEDGER_BENCH=mode)
             with subprocess.Popen(cmd, cwd=directory, env=env, start_new_session=True) as job:
                 try:
@@ -171,8 +292,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     os.killpg(job.pid, signal.SIGKILL)
                     sys.exit(124)
-                if code:
-                    sys.exit(code)
+                if mode == "interrupt" and code == _CRASH_EXIT:
+                    continue
+                if code or mode == "interrupt":
+                    sys.exit(code or 1)
 
 
 if __name__ == "__main__":

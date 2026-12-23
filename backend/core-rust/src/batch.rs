@@ -48,6 +48,7 @@ fn judge_entry(entry: &J) -> J {
         _ => return malformed_result("条目 case 须为对象".into()),
     };
     let judged = match check {
+        "receipt-recovery" => crate::receipt_recovery::check_case(case),
         "ledger-layout" => crate::ledger_layout::check_case(case),
         "spend" => crate::spend::check_case(case),
         "bot-continuity" => crate::bot_continuity::check_case(case),
@@ -139,6 +140,24 @@ mod tests {
             Some(J::Arr(r)) => r.clone(),
             _ => panic!("results 须为数组"),
         }
+    }
+
+    #[test]
+    fn recovery_facts_share_the_exact_standalone_kernel() {
+        let facts = parse(r#"{"kind":"receipt","isDict":true,"invocationMismatch":false,"seatMismatch":false,"fingerprintMismatch":false,"stateCompleted":true,"stateResourceWaiting":null}"#).unwrap();
+        let valid = crate::receipt_recovery::check_case(&facts).unwrap();
+        let doc = obj(vec![(
+            "cases",
+            J::Arr(vec![
+                entry("receipt-recovery", facts.clone()),
+                entry("receipt-recovery", obj(vec![("kind", s("receipt"))])),
+                entry("receipt-recovery", facts),
+            ]),
+        )]);
+        let results = results_of(&doc);
+        assert_eq!(to_string(&results[0]), to_string(&valid));
+        assert_eq!(to_string(&results[2]), to_string(&valid));
+        assert!(matches!(results[1].get("status"), Some(J::Str(v)) if v == "malformed"));
     }
 
     #[test]

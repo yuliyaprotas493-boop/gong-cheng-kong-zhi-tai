@@ -2,7 +2,7 @@
 
 判定单源 Rust（加速Rust23，工部施工待刑部独立审）：
 recover_claim 身份门短路链与回执裁决判定唯一来源
-console-core receipt-recovery-check --stdin
+console-core receipt-recovery-check --stdin 或同一内核的 batch-stream
 （backend/core-rust/src/receipt_recovery.rs）。本模块只
 提取布尔事实并保 oracle 访问/短路顺序（短路后字段标
 None）：task/run/receipt 原文、seat/action/scope/prompt/
@@ -22,9 +22,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
+if str(HERE.parent / "collector") not in sys.path:
+    sys.path.insert(0, str(HERE.parent / "collector"))
+import core_decisions
 
 
 def recover_claim_python(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=()):
@@ -96,6 +99,9 @@ def _canon(obj):
 
 def _expected_for(case):
     """全事实 expected（护栏只拒不放行）；与 Rust 同语义独立复算。"""
+    if case["kind"] == "retry":
+        return _canon({"retrySafe": all(case[key] is True for key in (
+            "identityMatches", "noDelivery", "attemptsKnown", "preflightOnly"))})
     if case["kind"] == "claim":
         failed = None
         for name in _CLAIM_CHECKS:
@@ -114,47 +120,17 @@ def _expected_for(case):
 
 
 def _judge(case):
-    """spawn Rust 判定一例；故障/假 verdict 抛 _RustUnavailable。"""
+    """复用本地 Rust 判定进程，故障或矛盾结果均拒绝。"""
     global LAST_RUST_ERROR
     try:
         expected = _expected_for(case)
     except Exception:  # noqa: BLE001 - expected 算不出恒拒收敛 fail-closed
         expected = None
-    binp = _console_core_bin()
-    if not binp.is_file() or not os.access(binp, os.X_OK):
-        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
-    env = {}
-    if os.environ.get("PATH"):
-        env["PATH"] = os.environ["PATH"]
-    try:
-        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
-    except (ValueError, RecursionError) as exc:
-        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
-    try:
-        proc = subprocess.run(
-            [str(binp), "receipt-recovery-check", "--stdin"],
-            input=payload, capture_output=True, text=True, env=env,
-            timeout=_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
-    except (OSError, UnicodeEncodeError) as exc:
-        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
-    try:
-        doc = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        raise _RustUnavailable(
-            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
-    if (proc.returncode != 0 or not isinstance(doc, dict)
-            or doc.get("ok") is not True
-            or not isinstance(doc.get("results"), list)
-            or len(doc["results"]) != 1
-            or not isinstance(doc["results"][0], dict)
-            or doc["results"][0].get("status") != "ok"
-            or not isinstance(doc["results"][0].get("value"), str)):
-        raise _RustUnavailable(
-            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
-            f"{str(doc)[:200]}")
-    verdict = doc["results"][0]["value"]
+    result = core_decisions.judge(_console_core_bin(), "receipt-recovery", case,
+                                  (), _RUST_TIMEOUT_SEC, _RustUnavailable)
+    if result.get("status") != "ok" or not isinstance(result.get("value"), str):
+        raise _RustUnavailable("malformed_result: invalid receipt recovery verdict")
+    verdict = result["value"]
     if expected is None or verdict != expected:
         raise _RustUnavailable("malformed_result: verdict contradicts facts")
     LAST_RUST_ERROR = None
@@ -263,3 +239,64 @@ def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscriptio
         if verdict["outcome"] == "return_receipt":
             return receipt
         return fallback
+
+
+_RECOVERY_GROUP_BYTES = 4 << 20
+
+
+def evidence_groups(root, tasks, resources, *, review=False):
+    """Keep simultaneous receipt bodies small, preserving supplied task order.
+
+    The sizes are allocation hints only. A larger single file gets its own
+    group. Every operation still reads under its receipt lock and rechecks
+    both the original claim and the current grant before publication.
+    """
+    group, total = [], 0
+    for task in tasks:
+        run = task["textExecution"]
+        marker = run["autoReview"] if review else run
+        key = marker.get("invocation")
+        size = 0
+        if resources.identifier(key):
+            try:
+                size = (Path(root) / "resource-receipts" / (key + ".json")).stat().st_size
+            except OSError:
+                pass
+        if group and size + total > _RECOVERY_GROUP_BYTES:
+            yield group
+            group, total = [], 0
+        group.append(task)
+        total += size
+    if group:
+        yield group
+
+
+def _unsent_attempt(row):
+    if not isinstance(row, dict) or any(k in row for k in ("stopReason", "elapsedMs", "cancellation")):
+        return False
+    if row.get("state") == "preflight_failed":
+        return True
+    # Exact preflight shape persisted before opening an adapter. No more
+    # fields can appear until after the preflight or the durable intent.
+    return (set(row) == {"protocol", "sourceId", "platform", "model", "quotaPool"}
+            and row["protocol"] in ("acp", "ag-ui"))
+
+
+def retry_safe(receipt, invocation, seat):
+    """Caller has already checked the input fingerprint under the receipt lock."""
+    global LAST_RUST_ERROR
+    attempts = receipt.get("attempts")
+    known = isinstance(attempts, list)
+    facts = dict(kind="retry",
+                 identityMatches=(receipt.get("state") == "resource_waiting" and
+                                  receipt.get("invocation") == invocation and receipt.get("seat") == seat),
+                 noDelivery=not any(k in receipt for k in ("output", "cancellation", "recoveryReason")),
+                 attemptsKnown=known,
+                 preflightOnly=known and all(_unsent_attempt(row) for row in attempts))
+    if _rust_disabled():
+        return json.loads(_expected_for(facts))["retrySafe"]
+    try:
+        return _judge(facts)["retrySafe"]
+    except _RustUnavailable as exc:
+        LAST_RUST_ERROR = str(exc)
+        return False
