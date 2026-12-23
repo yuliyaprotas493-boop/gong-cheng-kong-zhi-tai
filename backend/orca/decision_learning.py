@@ -206,7 +206,7 @@ def _forecast(policy, history, query):
         return query.explicit, None
     comparable = [c for c in history if c.domain == query.domain and set(c.options) == set(query.options)]
     if policy == "recent":
-        last = max(comparable, key=lambda c: c.known, default=None)
+        last = max(comparable, key=lambda c: c.effective_at, default=None)
         return (last.choice if last else None), None
     if policy != "context":
         raise ValueError("unknown offline policy")
@@ -375,6 +375,8 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     if "incomplete-cohort" in reasons:
         # A smaller set of remaining labels is not a comparable score.
         gate.update(old_rate=None, new_rate=None)
+        # The subtraction gate also formats comparison rates in its reason.
+        reasons[:] = [reason.partition(":")[0] for reason in reasons]
         for policy in policies:
             for summary in (totals[policy], *metrics[policy].values(), *strata[policy].values()):
                 summary.update(accuracy=None, accuracy_interval=None, brier=None, automatic_error=None)
