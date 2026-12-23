@@ -104,7 +104,9 @@ test("处理后的工单只链接到当前可审查的提案",()=>{
 })
 
 test("本机目标阶段只关联当前频道中仍登记且授权摘要匹配的目标",()=>{
-  assert.match(backend,/def active_goal_status\(store, db, registrations, channel, request_id\)/)
+  assert.match(backend,/def active_goal_status\(store, db, registrations, channel, request_id, data_dir=None\)/)
+  assert.match(backend,/load_goal\(store, goal\["id"\]\), db=db, data_dir=data_dir\)/)
+  assert.match(backend,/item\.get\("relatedProposalRequest"\), cfg\["dataDir"\]\)/)
   assert.match(backend,/goal\.get\("channel_id"\) != channel/)
   assert.match(backend,/authorization_digest\(db, goal\) != row\.get\("authorizationDigest"\)/)
   assert.match(backend,/status = mobile\.runner\.snapshot_status\(store, goal\["id"\]/)
