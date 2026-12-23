@@ -166,6 +166,8 @@ def replay(root, record, scope=None, *, task=None, store=None, review=False, pro
                 raise account.BudgetError("unverified budget history")
             if adopting:
                 from accepted_cost import _receipt, digest
+                from step_history import verify_store
+                verify_store(store, root, task)
                 if digest(_receipt(Path(root), record["invocation"])) != digest(record):
                     raise account.BudgetError("receipt changed before adoption")
             return record

@@ -53,6 +53,13 @@ def require_scope(files, recipient, *payload):
 
 def dispatch_state(store, task, goal, state, directory):
     """Exclude known refusals from scheduling. Never authorize a send here."""
+    if (state in ("ready", "review_required", "ready_finalize") and task.get("goalStep")
+            and getattr(store, "path", None)):
+        import step_history
+        try:
+            step_history.check(store.path, directory, goal["contract"], task)
+        except BlockedError:
+            return "reconciliation_required"
     files = goal["contract"].get("contextFiles")
     if not files or state not in ("ready", "review_required"):
         return state

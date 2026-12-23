@@ -234,10 +234,10 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         from delegated_goal import tick_allowed
         if not tick_allowed(db, loaded[1], authorization_guard, channel=loaded[0].get("channel_id", "")) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
-        excluded = {s["id"] for s in view["steps"] if s["state"] == "requires_recheck"}
+        excluded = {s["id"] for s in view["steps"] if s["state"] in ("requires_recheck", "reconciliation_required")}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             report = leases_api.inactive(view, loaded[1], graph, groups)
-            if excluded and view["phase"] == "blocked" and not report["actions"]:
+            if any(s["state"] == "requires_recheck" for s in view["steps"]) and view["phase"] == "blocked" and not report["actions"]:
                 report["actions"].append(dict(action="context_check", state="requires_recheck"))
             return report
         allowed = allocate = None

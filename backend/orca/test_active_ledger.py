@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-import uuid
 from unittest.mock import patch
 
 from channel_tasks import (BlockedError, ChannelTasks, RevisionConflictError,
@@ -56,12 +55,25 @@ class ActiveLedger(unittest.TestCase):
         self.assertEqual(run["status"], "reconciliation_required")
         self.assertNotIn("outputDigest", run)
 
+    def test_step_invocation_is_stable_per_ledger_even_in_an_active_window(self):
+        from channel_tasks_goal import step_invocation
+        reference = self.db.with_name("full.json")
+        reference.write_bytes(self.db.read_bytes())
+        original = ChannelTasks(self.db)
+        contract = original.get_task(self.goal)["goalContract"]["contract"]
+        task = original.get_task(self.task)
+        expected = step_invocation(self.db, contract, task)
+        self.assertEqual(self.begin(self.active())["textExecution"]["invocation"], expected)
+        self.assertNotEqual(self.begin(ChannelTasks(reference))["textExecution"]["invocation"], expected)
+        self.assertNotEqual(step_invocation(self.db, contract, task, review=True), expected)
+
     def test_same_bytes_as_full_commit_and_persisted_offsets(self):
+        # Hold the time and invocation fixed while comparing the two serializers.
         reference = self.db.with_name("full.json")
         reference.write_bytes(self.db.read_bytes())
         full, active = ChannelTasks(reference), self.active()
         with patch("channel_tasks_ops._now", return_value="2026-12-23T00:01:00+00:00"), \
-                patch.object(uuid, "uuid4", return_value=uuid.UUID(int=777)):
+                patch("channel_tasks_goal.step_invocation", return_value="task-" + "7"*32):
             claimed = self.begin(full)
             self.assertEqual(claimed, self.begin(active))
             self.assertEqual(self.db.read_bytes(), reference.read_bytes())

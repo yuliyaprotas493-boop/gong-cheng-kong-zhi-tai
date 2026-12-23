@@ -5,6 +5,7 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from durable_files import atomic_json
 from unittest.mock import patch
 
 
@@ -48,7 +49,9 @@ class ClaimRetryTests(unittest.TestCase):
         def run_bound(*a,**kw):
             self.assertTrue(kw['before_prompt']())
             self.sent += 1
-            return {'state':'completed','invocation':'task-a','dispatchGeneration':kw['dispatch_generation']}
+            record = {'state':'completed','invocation':'task-a','dispatchGeneration':kw['dispatch_generation']}
+            atomic_json(self.root / "resource-receipts" / "task-a.json", record)
+            return record
         mr=SimpleNamespace(org=SimpleNamespace(permits=lambda *_:True), lock=lambda *_:nullcontext(),open_client=lambda *_:None,run_bound=run_bound)
         cfg=SimpleNamespace(snapshot=lambda *_:(None,{'seats':{'bing.1':{'bindings':[]}}},{},'rev'))
         cfg.read_locked=lambda *_:cfg.snapshot()[:3]

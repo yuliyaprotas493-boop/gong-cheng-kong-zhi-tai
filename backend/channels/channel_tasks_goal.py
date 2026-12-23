@@ -22,6 +22,13 @@ from channel_tasks_base import (
 )
 
 
+def step_invocation(db, contract, task, *, review=False):
+    # Rollback of the task JSON must not mint a second call for the same step.
+    key = goal_contract.digest(["step-v1", str(_Path(db).resolve()), contract["requestId"],
+                                task["goalStep"]["key"], len(task.get("textAttemptHistory", [])), review])
+    return ("review-v2-" if review else "task-v2-") + key
+
+
 def fixed_binding(db, channel, signature, owner, generation, materials):
     return goal_contract.digest([str(_Path(db).resolve()), channel, signature, owner, generation, materials])
 
@@ -370,7 +377,8 @@ class _GoalMixin:
             else:
                 if task["state"] not in ("queued", "waiting"):
                     raise BlockedError("only an unclaimed queued/waiting task can start text execution")
-                existing = {**identity, "invocation": "task-" + uuid.uuid4().hex}
+                invocation = step_invocation(self.path, contract, task) if step else "task-" + uuid.uuid4().hex
+                existing = {**identity, "invocation": invocation}
                 task["textExecution"] = existing
             if manual_pending:
                 task["manualRepairAwaitingDispatch"] = False

@@ -23,6 +23,7 @@ import resource_config as cfg
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
 from receipt_recovery import recover_claim, retry_safe
 from channels import goal_contract
+import step_history
 
 
 def scope_of(root):
@@ -35,6 +36,7 @@ def task_lock(db, task_id):
 
 
 def read_output(root, task, store=None, proof=None):
+    step_history.verify_store(store, root, task)
     run = task.get("textExecution", {})
     if run.get("scope") != scope_of(root) or not mr.identifier(run.get("invocation")):
         raise BlockedError("resource receipt directory changed or invocation missing")
@@ -64,8 +66,7 @@ def read_output(root, task, store=None, proof=None):
 
 
 def ledger_write(db):
-    # Each goal can have many workers. Serialize only the short read/CAS
-    # sections, never provider I/O. The underlying ledger still checks revisions.
+    # Serialize short ledger writes, never provider I/O.
     path = Path(db).resolve()
     return mr.lock(path.with_name(path.name + ".dispatch-write.lock"))
 
@@ -165,8 +166,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                     and (previous is None or previous.get("status") == "resource_waiting"))
             if ready:
                 from channels import goal_contract as gc
-                # The non-dispatch path must still enforce the same role, revision,
-                # dependency, expiry and funding policy as a real claim.
+                # Preflight applies the same checks as a real claim.
                 store._check_text_revision(current, expected_revision)
                 store._text_guard(current, seat)
                 blocker = gc.launch_blocker(store, current)
@@ -200,6 +200,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             receipt = claim_evidence(store, root, current, expected_revision, seat, action, effort,
                                      allow_subscription, images)
             return apply_receipt(db, current, receipt, root=root, authorization_guard=authorization_guard)
+        step_history.check(db, root, _contract, current)
         registry, index, config_revision, generation = (wave.resources if wave is not None
             else fence.snapshot(root, mr, cfg, authorization_guard))
         bindings = registry["seats"][seat]["bindings"]
@@ -268,6 +269,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         if task.get("dispatchPreflight"):
             return task
         run = task["textExecution"]
+        step_history.publish(db, _contract, task)
 
         def authorized():
             def matches(store):

@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import time
-import uuid
+import step_history
 
 from channel_tasks import BlockedError, ChannelTaskError, ChannelTasks
 from channels import goal_contract as gc
@@ -28,6 +28,7 @@ class Claim:
     spend_scope: object
     bindings: list
     cancel: object
+    slot: object = None
 
 
 def prompt_for(prompt_input, output, run, *, contract_files=None):
@@ -102,7 +103,7 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
             save_marker(store, task, marker)
             return {"state": marker["status"], "attempted": False}
     else:
-        marker = dict(identity, contextVersion=1, reviewer="menxia.1", action="review", invocation="review-" + uuid.uuid4().hex)
+        marker = dict(identity, contextVersion=1, reviewer="menxia.1", action="review", invocation=step_history.slot(db, contract, task, review=True).invocation)
     reviewer, action = marker["reviewer"], marker["action"]
     key = families.route_key(families.current(db, goal), author)
     bindings = review.routes(registry, index, reviewer, key, allow_subscription=subscription)
@@ -136,7 +137,7 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
     save_marker(store, task, marker)
     return Claim(dict(marker), previous, run["seat"], prompt, run["inputDigest"], subscription,
                  mr.spend_account.stages.task_allocation(mr.spend_account.scope(db, contract), task, review=True),
-                 bindings, cancel)
+                 bindings, cancel, step_history.slot(db, contract, task, review=True, marker=marker))
 
 
 def still_current(store, root, task_id, claim):
@@ -254,6 +255,8 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
         if not isinstance(claim, Claim):
             return claim
         marker = claim.marker
+        if claim.slot and claim.slot.binding:
+            claim.slot.publish()
         receipt_path = root / "resource-receipts" / (marker["invocation"] + ".json")
 
         def authorized():

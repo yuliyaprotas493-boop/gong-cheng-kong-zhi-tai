@@ -13,6 +13,8 @@ def _check(store, directory, task, proof):
     review = run["review"]
     if (not gc.accepted(task) or run["seat"] != task["owner"] or review["reviewer"] == run["seat"]
             or run["action"] != task["goalStep"]["action"]
+            or not isinstance(review.get("evidence"), str) or not review["evidence"].strip()
+            or not task_text.mr.org.permits(review["reviewer"], "review", author_seat=run["seat"])
             or hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest() != run["inputDigest"]):
         raise ValueError("current accepted step required")
     output = task_text.read_output(directory, task, store, proof)
