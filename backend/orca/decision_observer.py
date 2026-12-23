@@ -6,7 +6,7 @@ import json
 
 from decision_record import _digest, _identity, _open, _strings, _text, _time, seal
 from scoped_memory import Fact
-from decision_tradeoff import compare, consult
+from decision_rooms import research
 
 
 def predict(bundle, *, options, domain, context, as_of, request_id):
@@ -98,7 +98,7 @@ def import_choice(db, *, memory, scope, subject, project, request_id, version, e
         raise ValueError("missing choice")
     decision, event = json.loads(row[0]), json.loads(row[1])
     prediction = decision.get("prediction") or {}
-    if (event["source"] != "user" or event["scope"] != "project" or event["shown"]
+    if (event.get("owner_binding") or event["source"] != "user" or event["scope"] != "project" or event["shown"]
             or "domain" not in prediction or "context" not in prediction):
         return None
     event.update(domain=prediction["domain"], context=prediction["context"],
@@ -122,14 +122,15 @@ def observe(db, *, subject, project, request_id, version, input_version, policy_
     bundle = memory.compile(scope, required=(), optional=refs, now=now, as_of=cutoff,
                             max_bytes=32768)
     # No personal data or first-round opinions are passed into compare().
-    result = compare(candidates, weights)
-    plan = consult(result, inquiry=inquiry, budget=budget, authorized=authorized,
+    room = research(candidates=candidates, weights=weights, inquiry=inquiry,
+                   budget=budget, authorized=authorized,
                    changes_action=changes_action, opinions=opinions,
                    independent_of=independent_of, planned=planned)
+    result, plan = room["professional"], room["consultation"]
     names = [c.name for c in candidates]
     personal = predict(bundle, options=names, domain=domain, context=context,
                        as_of=cutoff, request_id=request_id)
-    assessment = [asdict(c) for c in candidates]
+    assessment = result["assessments"]
     fingerprint = _digest(_text(input_version), asdict(scope), domain, context, cutoff,
                           assessment, weights, asdict(inquiry), asdict(budget),
                           [asdict(o) for o in opinions], independent_of, planned,
@@ -140,6 +141,7 @@ def observe(db, *, subject, project, request_id, version, input_version, policy_
                 recommendation=result["recommendation"], action_allowed=False,
                 stop_reason=plan["reason"], reopen="changed evidence, constraints or weights",
                 now=now, prediction=dict(as_of=cutoff, domain=domain, context=context,
+                                         audience=_digest(asdict(scope)),
                                          personal=personal,
                                          professional=result, consultation=plan,
                                          assessments=assessment))

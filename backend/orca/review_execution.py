@@ -101,6 +101,9 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
 def still_current(store, root, task_id, claim):
     task = store.get_task(task_id)
     goal, run, author, prompt = review.check_task(store, root, task)
+    if "intentMaterials" in goal["goalContract"]:
+        from intent_materials import require_current
+        require_current(store.path, goal["goalContract"])
     marker = claim.marker
     return (task["revision"] == marker["claimRevision"] and goal["revision"] == marker["rootRevision"]
             and run["seat"] == claim.author and run.get("autoReview") == marker
@@ -191,6 +194,8 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
         registry, index, config_revision, generation = plan
 
         def claim_current(store, valid):
+            task = store.get_task(task_id)
+            tt.check_goal_access(db, store.get_task(task["root"])["goalContract"], guard)
             return prepare(store, valid, db=db, root=root, task_id=task_id, expected=expected,
                            plan=plan, wave=wave, allocation=allocation)
 

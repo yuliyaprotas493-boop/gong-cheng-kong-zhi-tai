@@ -82,9 +82,9 @@ def install(db, limits):
             if not item or item[2] != row["project"]:
                 raise BudgetError("project membership changed")
         if detailed(db):
-            for row in db.execute("SELECT scope FROM requests WHERE rules IS NOT NULL"):
-                if row["scope"] not in limits["rules"]:
-                    raise BudgetError("nested policy required")
+            import spend_stages
+            for row in db.execute("SELECT scope,rules FROM requests WHERE rules IS NOT NULL"):
+                spend_stages.preserve(row["rules"], limits["rules"].get(row["scope"]))
         db.execute("DELETE FROM requests")
         db.execute("DELETE FROM projects")
     if limits["rules"] and not detailed(db):

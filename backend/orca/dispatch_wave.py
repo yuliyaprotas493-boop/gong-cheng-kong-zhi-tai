@@ -48,6 +48,7 @@ class _Draft(ChannelTasks):
     """
     def __init__(self, source):
         super().__init__()
+        self.path = source.path
         self._data = dict(source._data, tasks=source._data["tasks"].copy())
         self.changed = False
         self.saved = False

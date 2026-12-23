@@ -16,7 +16,7 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
+    return [stamp, config.get("organization"), row.get("projectId"), row.get("acceptedCostMicros"), row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
 @contextmanager
@@ -160,6 +160,23 @@ def defer_inspection(store, revision, data, config, tid, prior, now, stamp):
     data["last"] = {r["id"]: last[r["id"]] for r in config["goals"] if r["id"] in last}
     store.commit(revision, data)
     return {**result, "retryAt": entry["retryAt"]}
+
+
+def projects_for(config):
+    """Only trusted enrollment metadata can provide project and accepted cost hints."""
+    enabled = config.get("organization", False)
+    if type(enabled) is not bool:
+        raise ValueError("explicit organization flag required")
+    hints = {}
+    for row in config["goals"]:
+        delegated = row.get("delegation", {}).get("project")
+        project = row.get("projectId", delegated or row["id"])
+        cost = row.get("acceptedCostMicros", 0)
+        if (type(project) is not str or not project.strip() or delegated and project != delegated
+                or type(cost) is not int or not 0 <= cost < 2**64):
+            raise ValueError("invalid project hints")
+        hints[row["id"]] = (project, cost)
+    return hints if enabled and len(hints) > 1 else None
 
 
 def ranked(rows, last, projects):

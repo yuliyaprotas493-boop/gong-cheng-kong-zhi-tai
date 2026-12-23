@@ -37,3 +37,37 @@ def detail_step(task, label, state, handoff, repair, receipt, positions):
                 reviewDigest=execution.get("outputDigest") if pending else None,
                 reviewReceipt=receipt, delivery=bool(task.get("engineeringDelivery")),
                 deps=sorted({positions[key] for key in step["dependencyIds"] if key in positions}))
+
+
+def plan_view(result, seats):
+    if result.get("state") in ("mandate_ready", "advice_only"):
+        return {k: result[k] for k in ("state", "digest", "mandate", "advice") if k in result}
+    contract = result.get("contract", {})
+    reference = contract.get("authorizationRef", "")
+    if reference.startswith("github-issue-comment-"):
+        source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
+    elif reference.startswith("linear-issue-comment-"):
+        source = "Linear issue comment " + reference.removeprefix("linear-issue-comment-")
+    elif reference.startswith("github-issue-update-"):
+        source = "GitHub issue update #" + reference.removeprefix("github-issue-update-")
+    elif reference.startswith("github-issue-"):
+        source = "GitHub issue #" + reference.removeprefix("github-issue-")
+    elif reference.startswith("linear-issue-update-"):
+        source = "Linear issue update " + reference.removeprefix("linear-issue-update-")
+    elif reference.startswith("linear-issue-"):
+        source = "Linear issue " + reference.removeprefix("linear-issue-")
+    elif reference.startswith("github-check-run-"):
+        source = "GitHub check run #" + reference.removeprefix("github-check-run-")
+    elif reference.startswith("github-pr-review-"):
+        source = "GitHub PR review " + reference.removeprefix("github-pr-review-")
+    elif reference.startswith("github-pr-comment-"):
+        source = "GitHub PR line comment " + reference.removeprefix("github-pr-comment-")
+    elif reference.startswith("schedule-"):
+        source = "本机周期任务 " + reference.removeprefix("schedule-")[:16]
+    else:
+        source = None
+    return dict(state=result["state"], digest=result.get("proposalDigest"),
+                revision=result.get("planRevision"), title=contract.get("objective"),
+                source=source,
+                steps=[dict(label=seats[s["seat"]][0], text=s["instruction"],
+                            dependencies=len(s["dependsOn"])) for s in contract.get("steps", [])])

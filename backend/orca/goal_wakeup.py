@@ -18,7 +18,7 @@ from goal_queue import inspection_stamp, load_state, take_slot, worker_lock
 
 def read_config(path):
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic"} or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
     elastic_schedule.validate_wakeup_limits(raw)
     for key in ("db", "dataDir"):
@@ -28,7 +28,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -52,6 +52,7 @@ def read_config(path):
             from seat_files import artifact_root, validate as validate_attachments
             validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
         seen.add(row["id"])
+    queue.projects_for(raw)
     return raw
 
 
@@ -121,7 +122,9 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
         raise ValueError("live enrollment required")
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
-        result = advance(config, row, config_path, read_config, authorization_digest)
+        def engineering_digest(db, root):
+            return None if "delegationBinding" in root["goalContract"] else authorization_digest(db, root)
+        result = advance(config, row, config_path, read_config, engineering_digest)
         if result is not None:
             return result
     if row.get("replanLimit", 0) and config_path is not None:
@@ -160,7 +163,7 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
         dispatch_fence.bind_store_check(enrolled, check)
     enrolled.receipt_scope = [row, {k: v for k, v in config.items() if k != "goals"}]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
-                   auto_review=row["autoReview"], repair_limit=row["repairLimit"],
+                   organized=config.get("organization", False), auto_review=row["autoReview"], repair_limit=row["repairLimit"],
                    **({"elastic": config["elastic"], "contenders": contenders} if "elastic" in config else {"parallelism": lanes}),
                    manual_repair_dispatch=manual_repair_dispatch,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
@@ -181,7 +184,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                 before = json.dumps(data, sort_keys=True)
                 last = data["last"]
                 now = clock()
-                rows = queue.ranked(config["goals"], last, projects)
+                rows = queue.ranked(config["goals"], last, projects if projects is not None else queue.projects_for(config))
                 chosen = None
                 scan_store = None
                 for row in rows:
@@ -329,7 +332,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
     # exact-digest operation; never generate a proposal or infer acceptance.
     if delegation is not None and (not auto_review or repair_limit or replan_limit or not delegation_guard()):
         raise ValueError("invalid delegation")
-    result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest)
+    result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest,
+                                **(dict(delegation=delegation, delegation_guard=delegation_guard, config_path=path) if delegation is not None else {}))
     goal_id = result["goalId"]
     with worker_lock(str(path) + ".worker.lock"):
         snapshot = JsonSnapshot(path)

@@ -110,15 +110,18 @@ def seal(db, *, subject, project, request_id, version, input_version, policy_ver
 
 
 def feedback(db, *, subject, project, request_id, version, event_id, source, choice,
-             scope, now, shown=()):
+             scope, now, shown=(), owner_binding=None):
     """Return True only on the first attributable choice, never on a retry."""
     if source != 'user' or choice is None:
         return False
     if scope not in ('once', 'project'):
         raise ValueError("invalid feedback scope")
     path, key = _identity(db, subject, project, request_id, version)
-    body = _json(dict(source=source, event_id=_text(event_id), choice=_text(choice),
-                      scope=scope, shown=_strings(shown)))
+    event = dict(source=source, event_id=_text(event_id), choice=_text(choice),
+                 scope=scope, shown=_strings(shown))
+    if owner_binding is not None:
+        event["owner_binding"] = _text(owner_binding)
+    body = _json(event)
     try:
         with _open(path, write=True) as conn:
             row = conn.execute("SELECT body,sealed FROM decisions WHERE key=?", (key,)).fetchone()
@@ -147,5 +150,63 @@ def outcomes(db, *, subject, project, request_id, version, learnable=False):
     except FileNotFoundError:
         return []
     if learnable:
-        return [e for e in events if e['scope'] == 'project' and not e['shown']]
+        return [e for e in events if e['scope'] == 'project' and not e['shown']
+                and not e.get('owner_binding')]
     return events
+
+
+_ROOM_OUTCOMES = {
+    "professional": ("confirmed", "refuted"),
+    "culture": ("helpful", "unhelpful"),
+}
+
+
+def room_feedback(db, *, subject, project, request_id, version, event_id, track, outcome,
+                  source, source_version, now):
+    """The host verifies source access at submission. Store no interpretation,
+    profile or free-form verdict. Never add these signals to choice events.
+    """
+    path, key = _identity(db, subject, project, request_id, version)
+    if (outcome not in _ROOM_OUTCOMES.get(_text(track), ())
+            or not _time(source_version)):
+        raise ValueError("invalid room feedback")
+    event = _digest(key, track, _text(event_id))
+    ref = _digest(key, track, _text(source), source_version)
+    try:
+        with _open(path, write=True) as conn:
+            row = conn.execute("SELECT sealed FROM decisions WHERE key=?", (key,)).fetchone()
+            if not row or _time(now) < row[0]:
+                raise ValueError("feedback requires prior seal")
+            conn.execute("CREATE TABLE IF NOT EXISTS room_events("
+                         "event TEXT PRIMARY KEY, key TEXT NOT NULL, track TEXT NOT NULL,"
+                         "ref TEXT NOT NULL, outcome TEXT NOT NULL, known INTEGER NOT NULL)")
+            old = conn.execute("SELECT ref,outcome FROM room_events WHERE event=?", (event,)).fetchone()
+            if old:
+                if old != (ref, outcome):
+                    raise ValueError("room feedback replay conflict")
+                return False
+            conn.execute("INSERT INTO room_events VALUES(?,?,?,?,?,?)",
+                         (event, key, track, ref, outcome, now))
+            return True
+    except FileNotFoundError:
+        raise ValueError("feedback requires prior seal") from None
+
+
+def room_outcomes(db, *, subject, project, request_id, version, track, source, source_version, now):
+    """Scoped audit for a single currently authorized source version."""
+    if _text(track) not in _ROOM_OUTCOMES or not _time(source_version):
+        raise ValueError("invalid room source")
+    path, key = _identity(db, subject, project, request_id, version)
+    ref = _digest(key, track, _text(source), source_version)
+    try:
+        with _open(path) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                "AND name='room_events'").fetchone():
+                return []
+            rows = conn.execute("SELECT event,outcome,known FROM room_events "
+                                "WHERE key=? AND track=? AND ref=? AND known<=? ORDER BY known,rowid",
+                                (key, track, ref, _time(now)))
+            return [dict(event=event, track=track, outcome=outcome, known_at=known)
+                    for event, outcome, known in rows]
+    except FileNotFoundError:
+        return []

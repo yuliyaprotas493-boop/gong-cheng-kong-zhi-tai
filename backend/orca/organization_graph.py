@@ -1,4 +1,4 @@
-"""Offline, trusted host grouping for the existing text goal contract.
+"""Trusted host grouping for the existing text goal contract.
 
 Groups narrow a fixed proposal. They confer no execution or file access.
 A wave is a scheduling hint only: dispatch still owns leases and live limits.
@@ -175,10 +175,29 @@ def compile_graph(contract, groups=None, *, now, previous=None, locked=()):
     return graph
 
 
+def automatic(contract, width):
+    """One lane pool per distinct phase and capability, no invented steps or edges."""
+    from spend_stages import step_phase
+    partitions = {}
+    for step in contract["steps"]:
+        partitions.setdefault((step_phase(step["key"]), step["action"]), []).append(step["key"])
+    deadline = contract["expiresAt"]
+    width = min(width, len(contract["steps"]))
+    parent = "root" if len(partitions) > 1 else None
+    groups = [Group(f"group_{i}", tuple(keys), (action,), deadline, min(width, len(keys)),
+                    parent, phase=phase)
+              for i, ((phase, action), keys) in enumerate(partitions.items())]
+    if parent:
+        groups.insert(0, Group(parent, (), tuple(sorted({a for _, a in partitions})), deadline, width))
+    # The contract may already have expired during receipt recovery. ready()
+    # checks live deadlines and suppresses new work without blocking recovery.
+    return compile_graph(contract, groups, now=0)
+
+
 def tick(db, data_dir, goal_id, *, groups=None, factory, **options):
     """Single offline host entry. Compile against the actual active plan."""
-    import time
     store = runner.ChannelTasks.goal_view(db, goal_id)
     _, goal, _ = runner.load_goal(store, goal_id)
-    graph = compile_graph(goal["contract"], groups, now=time.time())
+    # Re-open a partially expired tree. ready() checks every live deadline.
+    graph = compile_graph(goal["contract"], groups, now=0)
     return runner.tick(db, data_dir, goal_id, graph=graph, factory=factory, **options)

@@ -2,7 +2,7 @@
 never personal history. All weights in basis points, both scores on one scale.
 No budget reservation, council creation, dispatch or authority here.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 
 from decision_record import _text, _strings
@@ -55,6 +55,8 @@ def compare(candidates, weights):
         raise ValueError("invalid interval")
     allowed = [c for c in candidates if c.eligible and c.veto is None]
     result = dict(recommendation=None, long_term=None, weights=[low, high],
+                  alternative=None, boundaries=[], feasible=[c.name for c in allowed],
+                  assessments=[asdict(c) for c in candidates],
                   excluded=[c.name for c in candidates if c not in allowed])
     if not allowed:
         return dict(result, reason="blocked")
@@ -82,10 +84,29 @@ def compare(candidates, weights):
 
     left, right = winner(low), winner(high)
     result.update(endpoints=[left, right], long_term=winner(10000))
+    # Only report intersections on the upper envelope. A third option
+    # can dominate at the crossing of the two endpoint winners.
+    points = set()
+    for a in frontier:
+        lower, upper = Fraction(0), Fraction(1)
+        for b in frontier:
+            delta = a.short - b.short
+            divisor = delta + b.long - a.long
+            if divisor > 0:
+                upper = min(upper, Fraction(delta, divisor))
+            elif divisor < 0:
+                lower = max(lower, Fraction(delta, divisor))
+        if lower <= upper:
+            points.update(p for p in (lower, upper) if 0 < p < 1)
+    ordered = [0, *sorted(points), 1]
+    for start, point, end in zip(ordered, ordered[1:], ordered[2:]):
+        before, after = winner((start+point)*5000), winner((point+end)*5000)
+        if before != after:
+            result["boundaries"].append(dict(weight=str(point), before=before, after=after))
     if left is None or left != right:
-        if left and right:
-            a, b = rank(low)[0], rank(high)[0]
-            result['crossover'] = str(Fraction(a.short-b.short, a.short-b.short+b.long-a.long))
+        inside = [p for p in points if low <= p*10000 <= high]
+        if len(inside) == 1:
+            result["crossover"] = str(inside[0])
         return dict(result, reason="sensitive")
     ranked = rank(Fraction(low+high, 2))
     return dict(result, recommendation=left, reason="stable",
@@ -149,18 +170,23 @@ def consult(result, *, inquiry, budget, authorized=False, changes_action=False,
     """
     if type(inquiry) is not Inquiry or type(budget) is not CallBudget:
         raise ValueError("invalid inquiry or budget")
-    if any(type(o) is not Opinion for o in opinions):
+    if (type(opinions) not in (list, tuple) or len(opinions) > 256
+            or any(type(o) is not Opinion for o in opinions)):
         raise ValueError("invalid opinion")
     eligible = set(result.get("frontier", ()))
-    families = {o.family for o in opinions if o.inquiry == inquiry
+    families = {o.family.strip().casefold() for o in opinions if o.inquiry == inquiry
                 and o.recommendation in eligible and o.alternative in eligible}
-    reusable = families.difference(_strings(independent_of))
+    reusable = families.difference(f.strip().casefold() for f in _strings(independent_of))
+    reusable.difference_update(("unknown", "unverified"))
     available = budget.available() - _integer(planned)
-    reason = ("stable" if result["reason"] != "sensitive" else
+    if result["reason"] not in ("stable", "sensitive", "unknown", "blocked"):
+        raise ValueError("invalid comparison")
+    reason = (result["reason"] if result["reason"] != "sensitive" else
               "covered" if reusable else
-              "pending" if planned else
               "no_change" if changes_action is not True else
               "unauthorized" if authorized is not True else
+              "limit" if available < 0 else
+              "pending" if planned else
               "limit" if available < 1 else "check")
     return dict(extra=int(reason == "check"), reason=reason,
                 independent_families=len(reusable), planned=planned)
@@ -169,7 +195,11 @@ def consult(result, *, inquiry, budget, authorized=False, changes_action=False,
 def council_count(steps, record, step_key):
     """Count the existing planner's proposed additions, without activating them."""
     from bot_continuity import deliberate
-    expanded = deliberate(steps, record)
+    from spend_stages import step_phase
     before = next(s for s in steps if s["key"] == step_key)
+    existing = sum(step_phase(k) == "consult" for k in before["dependsOn"])
+    if existing:
+        return existing
+    expanded = deliberate(steps, record)
     after = next(s for s in expanded if s["key"] == step_key)
     return len(set(after["dependsOn"]).difference(before["dependsOn"]))

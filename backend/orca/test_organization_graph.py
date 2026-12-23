@@ -22,6 +22,87 @@ class GraphTests(unittest.TestCase):
     factory = goals.GoalRunnerTests.factory
     prompts = goals.GoalRunnerTests.prompts
 
+    def test_normal_wakeup_compiles_live_contract_with_no_extra_workers(self):
+        import goal_wakeup as wake
+        import json
+        from unittest.mock import patch
+        root = self.create()
+        row = dict(id=self.id, authorizationDigest=wake.authorization_digest(self.db, root),
+                   autoReview=False, repairLimit=0)
+        path = self.root / "wakeup.json"
+        path.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.root),
+                                        organization=True, goals=[row], stepParallelism=2)))
+        tick = org.runner.tick
+        def local(*args, **kwargs):
+            return tick(*args, factory=self.factory, **kwargs)
+        with patch.object(org.runner, "tick", side_effect=local), patch.object(
+                org, "automatic", wraps=org.automatic) as compiled:
+            self.assertEqual(wake.cycle(path)["state"], "action_processed")
+            compiled.assert_called_once_with(self.contract, 2)
+        self.assertEqual(len(self.prompts()), 1)
+
+    def test_expired_or_extended_group_cannot_adopt_interrupted_receipt(self):
+        from unittest.mock import patch
+        self.create()
+        now = time.time()
+        group = Group("root", ("a", "b"), ("research", "document"), now+15, 1)
+        def advance(policy):
+            return org.tick(self.db, self.root, self.id, groups=(policy,), factory=self.factory)
+        with patch.object(ChannelTasks, "apply_text_receipt", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                advance(group)
+        with patch("time.time", return_value=now+20):
+            self.assertEqual(advance(group)["actions"], [])
+            advance(replace(group, deadline=now+90))
+        self.assertEqual(len(self.prompts()), 1)
+        first = ChannelTasks(self.db).get_task(self.ids["a"])
+        self.assertEqual(first["textExecution"]["status"], "reconciliation_required")
+
+    def test_reopen_tree_after_only_one_deadline_passed(self):
+        self.contract["steps"][1]["dependsOn"] = []
+        self.create()
+        root, a, b = self.groups()
+        report = org.tick(self.db, self.root, self.id, groups=(root, replace(a, deadline=time.time()-1), b),
+                          factory=self.factory)
+        self.assertEqual([item["taskId"] for item in report["actions"]], [self.ids["b"]])
+        self.assertEqual(len(self.prompts()), 1)
+
+    def test_distinct_deadlines_checked_individually_during_one_tick(self):
+        from unittest.mock import patch
+        self.contract["steps"][1]["dependsOn"] = []
+        self.create()
+        root, a, b = self.groups()
+        now = time.time()
+        graph = compile_graph(self.contract, [root, replace(a, deadline=now+10), b], now=now)
+        with patch("time.time", return_value=now) as clock:
+            def expire(method, params):
+                if method == "session/prompt":
+                    clock.return_value = now+20
+            self.hook = expire
+            report = org.runner.tick(self.db, self.root, self.id, graph=graph, factory=self.factory)
+        self.assertEqual(len(self.prompts()), 2)
+        self.assertEqual(report["actions"][-1]["taskId"], self.ids["b"])
+        self.assertNotEqual(report["actions"][-1]["state"], "requires_recheck")
+
+    def test_deliberation_uses_consult_allowance_and_group_in_real_tick(self):
+        import bot_continuity
+        import spend_account as account
+        from test_spend_stages import book
+        step = dict(self.contract["steps"][0], effort="max")
+        self.contract["steps"] = bot_continuity.deliberate([step], dict(
+            councils={"bing.1": "bing.2"}, eligible={"bing.2": ["research"]}, envelope=self.contract))
+        store = ChannelTasks(self.db)
+        store.create_channel("consult", "muse.1", members=["bing.1", "bing.2"], channel_id="peers")
+        self.id = store.create_goal("peers", self.contract)["id"]
+        scope = account.scope(self.db, self.contract)
+        raw = book(scope, stages=dict(consult=dict(capMicros=10), construction=dict(capMicros=0)),
+                   groups=[dict(key="peers", steps=["opinion_0_a", "opinion_0_b"], capMicros=10)])
+        account.configure(self.root, raw, expected_revision=0)
+        org.runner.tick(self.db, self.root, self.id, organized=True, factory=self.factory)
+        with account._connection(self.root) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT step,stage FROM charges")],
+                             [("opinion_0_a", "consult")])
+
     def test_elastic_graph_single_parent_slot(self):
         from unittest.mock import patch
         self.enterContext(patch.object(elastic.es, "available_mib", return_value=8192))

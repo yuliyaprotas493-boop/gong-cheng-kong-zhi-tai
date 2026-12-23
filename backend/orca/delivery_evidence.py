@@ -5,6 +5,7 @@ bind the snapshot to the user decision and use the original acceptance API.
 from pathlib import Path
 import hashlib
 import time
+from collections import defaultdict
 
 from channel_tasks import ChannelTasks, ChannelTaskError
 from channels import goal_contract as gc
@@ -21,7 +22,15 @@ def _family(families, model):
     return value.strip().casefold()
 
 
-def _check(store, root, task, families, specification, engineering):
+def mapped(acceptance, criteria):
+    """Host maps each nonblank source line, in order, to an exact artifact check."""
+    return (type(criteria) is list and bool(criteria)
+            and all(type(item) is dict and set(item) == {"criterion", "contains", "step"}
+                    and all(type(s) is str and s.strip() for s in item.values()) for item in criteria)
+            and [item["criterion"] for item in criteria] == [s for s in acceptance.splitlines() if s.strip()])
+
+
+def _check(store, root, task, families, specification, engineering, required):
     run = task["textExecution"]
     review = run["review"]
     evidence = review["modelEvidence"]
@@ -41,7 +50,12 @@ def _check(store, root, task, families, specification, engineering):
             raise ValueError("engineering delivery missing or changed")
     elif "engineeringDelivery" in task:
         raise ValueError("missing engineering policy")
-    return dict(verified=True, taskId=task["id"], taskRevision=task["revision"],
+    checks = []
+    for line, item in required:
+        offset = output.find(item["contains"])
+        checks.append(dict(item, line=line, verified=offset >= 0, offset=offset if offset >= 0 else None))
+    return dict(verified=all(check["verified"] for check in checks), checks=checks,
+                taskId=task["id"], taskRevision=task["revision"],
                 inputDigest=run["inputDigest"], outputDigest=run["outputDigest"],
                 invocation=run["invocation"], reviewInvocation=evidence["invocation"],
                 reportDigest=evidence["reportDigest"], reviewer=review["reviewer"],
@@ -51,10 +65,7 @@ def _check(store, root, task, families, specification, engineering):
 
 
 def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=None):
-    """Map each step to its exact instruction or the entire acceptance text.
-    Both are in the original review prompt. No inference of semantic coverage.
-    Invalid or incomplete inputs never become implicit user acceptance.
-    """
+    """All artifacts require independent review, including intermediate steps."""
     store = ChannelTasks(db)
     goal = store.get_task(goal_id)
     current = goal["goalContract"]
@@ -62,12 +73,17 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
     ids = current["stepIds"]
     items = {}
     result = dict(ready=False, phase="incomplete", items=items, snapshot=None,
-                  revision=goal["revision"])
+                  revision=goal["revision"], checks=[])
     if (plan_digest != current["digest"] or plan_digest != gc.digest(contract)
             or goal["state"] not in ("queued", "waiting") or time.time() >= contract["expiresAt"]
-            or type(criteria) is not dict or not ids or not set(criteria).issubset(ids)
+            or not ids or not mapped(contract["acceptance"], criteria)
+            or any(item["step"] not in ids for item in criteria)
             or type(families) is not dict):
         return result
+    required = defaultdict(list)
+    lines = [i for i, s in enumerate(contract["acceptance"].splitlines(), 1) if s.strip()]
+    for line, item in zip(lines, criteria):
+        required[item["step"]].append((line, item))
     gc.active_plan_children(store, goal)
     store._require_unblocked_ancestry(store._task_ref(goal_id))
     specs = {}
@@ -78,15 +94,11 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
             return result
     for step in contract["steps"]:
         key = step["key"]
-        criterion = criteria.get(key)
-        if criterion not in (contract["acceptance"], step["instruction"]):
-            items[key] = dict(verified=False, reason="missing_criterion")
-            continue
         task = store.get_task(ids[key])
         try:
             store._require_unblocked_ancestry(store._task_ref(task["id"]))
-            checked = _check(store, Path(root), task, families, specs.get(task["id"]), engineering)
-            items[key] = dict(checked, criterion=criterion)
+            items[key] = _check(store, Path(root), task, families, specs.get(task["id"]),
+                                engineering, required[key])
         except (ValueError, TypeError, KeyError, OSError, ChannelTaskError, RecursionError):
             items[key] = dict(verified=False, reason="evidence_unverified")
     # Only descendants lose support when a receipt or its attestation changes.
@@ -94,12 +106,15 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
         changed = False
         for step in contract["steps"]:
             key = step["key"]
-            if items[key]["verified"] and not all(items[k]["verified"] for k in step["dependsOn"]):
+            if "checks" in items[key] and not all(items[k]["verified"] for k in step["dependsOn"]):
                 items[key] = dict(verified=False, reason="dependency_unverified")
                 changed = True
         if not changed:
             break
-    if all(item["verified"] for item in items.values()):
+    verified = {check["line"] for item in items.values() for check in item.get("checks", []) if check["verified"]}
+    result["checks"] = [dict(line=line, step=item["step"], criterion=item["criterion"], verified=line in verified)
+                        for line, item in zip(lines, criteria)]
+    if len(verified) == len(criteria) and all(item["verified"] for item in items.values()):
         snapshot = gc.digest([gc.plan_snapshot(store, goal), plan_digest, items])
         result.update(ready=True, phase="waiting_user_acceptance", snapshot=snapshot)
     return result

@@ -60,7 +60,8 @@ def actual_attempt(receipt):
     if receipt.get("state") != "completed" or not isinstance(attempts, list):
         raise BlockedError("completed invocation receipt required")
     candidates = [a for a in attempts if isinstance(a, dict) and a.get("state") == "response_received" and a.get("stopReason") == "end_turn"]
-    if len(candidates) != 1:
+    if (len(candidates) != 1 or
+            (candidates[0].get("protocol") == "ag-ui" and candidates[0].get("modelVerified") is not True)):
         raise BlockedError("actual model identity not verified")
     keys = ("sourceId", "platform", "model", "sessionId", "effort")
     if any(not mr.string(candidates[0].get(k)) for k in keys):

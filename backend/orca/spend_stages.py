@@ -6,7 +6,7 @@ import re
 from spend_limits import amount, BudgetError
 
 PHASES = {"consult", "plan", "replan", "construction", "review", "repair", "learning"}
-STEP_PHASES = {"construction", "review", "repair"}
+STEP_PHASES = {"consult", "construction", "review", "repair"}
 KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -22,8 +22,13 @@ class Allocation:
             raise BudgetError("missing or invalid budget allocation")
 
 
+def step_phase(key):
+    # Reserved opinion keys from bot_continuity.deliberate retain their group.
+    return "consult" if re.fullmatch(r"opinion_[0-9]{1,2}_[ab]", key) else "construction"
+
+
 def task_allocation(scope, task, *, review=False):
-    stage = "review" if review else "repair" if task.get("textAttemptHistory") else "construction"
+    stage = "review" if review else "repair" if task.get("textAttemptHistory") else step_phase(task["goalStep"]["key"])
     return Allocation(scope, stage, task["goalStep"]["key"])
 
 
@@ -80,6 +85,21 @@ def parse(item):
         for ancestor in seen:
             compiled[ancestor]["steps"].extend(step for step, owner in owners.items() if owner == key)
     return json.dumps({"stages": stages, "groups": compiled}, sort_keys=True, separators=(",", ":"))
+
+
+def preserve(previous, replacement):
+    """A new policy may add steps or change prices, never drop prior attribution."""
+    if replacement is None:
+        raise BudgetError("nested policy required")
+    old, new = json.loads(previous), json.loads(replacement)
+    if old["stages"] and not new["stages"]:
+        raise BudgetError("stage policy required")
+    # Compiled sets include descendants, so reparenting cannot reset an
+    # ancestor's aggregate. Compare sets to permit harmless reordering.
+    for key, group in old["groups"].items():
+        current = new["groups"].get(key)
+        if current is None or not set(group["steps"]) <= set(current["steps"]):
+            raise BudgetError("group membership changed")
 
 
 def remaining(db, request, allocation, available, publishing):

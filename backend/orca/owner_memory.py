@@ -79,9 +79,21 @@ _CURRENT = """SELECT id,source,scope,version,text,known FROM notes n
       WHERE goal=n.goal AND id=n.id) AND text IS NOT NULL"""
 
 
+def _choice_options(conn, goal_id):
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='choice_samples'").fetchone():
+        return {}
+    return {row["id"]: json.loads(row["options"]) for row in
+            conn.execute("SELECT id,options FROM choice_samples WHERE goal=?", (goal_id,))}
+
+
 def _list(conn, goal_id):
     fields = ("id", "source", "scope", "version", "text")
-    return [{k: row[k] for k in fields} for row in conn.execute(_CURRENT+" ORDER BY id", (goal_id,))]
+    options = _choice_options(conn, goal_id)
+    items = [{k: row[k] for k in fields} for row in conn.execute(_CURRENT+" ORDER BY id", (goal_id,))]
+    for item in items:
+        if item["id"] in options:
+            item["options"] = options[item["id"]]
+    return items
 
 
 def list_items(db, goal_id):
@@ -126,6 +138,9 @@ def change(db, goal_id, ref, version, text=None):
                            (goal_id, ref)).fetchone()
         if not row or row["text"] is None or version != row["version"]:
             raise ValueError("memory not current")
+        choices = _choice_options(conn, goal_id).get(ref)
+        if text is not None and choices is not None and text not in choices:
+            raise ValueError("unknown choice option")
         conn.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?)",
                      (goal_id, ref, version+1, row["source"], row["scope"], row["audience"],
                       text, max(row["known"], int(time.time()))))

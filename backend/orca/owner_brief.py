@@ -86,6 +86,15 @@ def project(config, row, loaded, sync):
             decisions.append("已按委托登记当前文本方案。")
     result = dict(original=contract["originalInput"], decisions=decisions, waiting=waiting,
                   memories=owner_memory.list_items(config["db"], root["id"]))
+    if "delegation" in row and live(config, row, root):
+        from decision_host import project as rooms
+        from delegated_goal import evidence
+        projection = rooms(config["db"], row, result)
+        if projection:
+            result["rooms"] = projection
+        if status["phase"] == "waiting_user_acceptance" and not evidence(config, row, root)["ready"]:
+            status["phase"] = "blocked"
+            result["waiting"] = "逐项交付证据未通过，等待重新核对。"
     current = activity(Path(config["dataDir"]), children)
     if current is not None:
         result["activity"] = current

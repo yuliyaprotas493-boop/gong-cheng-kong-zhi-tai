@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
-"""Generate a bounded plan with Muse, then apply the exact verified proposal.
-
-Trusted local host only. Planning requests live in the existing channel ledger;
-model output lives in the existing resource receipt store. No tool writes or
-additional spending authority are granted by a generated plan.
-"""
-import argparse
+"""Trusted host planning. A proposal never grants execution or spend authority."""
 import hashlib
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -92,9 +85,9 @@ def parse_plan(output, record):
         raise ValueError("model may propose steps only")
     contract = {**record["envelope"], "steps": value["steps"]}
     gc.validate(contract, mr.org.permits)
-    if record.get("councils"):
-        contract["steps"] = continuity.deliberate(contract["steps"], record)
-        gc.validate(contract, mr.org.permits)
+    from decision_rooms import deliberate
+    contract["steps"] = deliberate(contract["steps"], record)
+    gc.validate(contract, mr.org.permits)
     context = record.get("replanContext", {})
     locked = context.get("lockedSteps", {})
     by_key = {s["key"]: s for s in contract["steps"]}
@@ -144,14 +137,20 @@ def proposal(root, record):
     return {"state": "proposal_ready", "contract": contract, "proposalDigest": gc.digest(contract)}
 
 
-def plan(db, root, channel_id, envelope, *, factory=mr.open_client, delegation_guard=None):
+def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
+         delegation_guard=None, binding=None, consultation=None):
     validate_request(envelope)
+    if binding is not None and (delegation_guard is None or delegation_guard() is not True):
+        raise BlockedError("planning delegation missing or changed")
     root = Path(root).resolve()
     request_id = envelope["requestId"]
     with mr.lock(tt.task_lock(db, "planning:" + request_id)):
         store = ChannelTasks(db)
         previous = store._data.get("goalPlanning", {}).get(request_id)
-        if previous and (previous["envelope"] != envelope or previous["channelId"] != channel_id or previous["scope"] != tt.scope_of(root)):
+        if previous and (previous.get("delegationBinding") != binding
+                         or gc.digest(previous.get("consultation")) != gc.digest(consultation)
+                         or previous["envelope"] != envelope or previous["channelId"] != channel_id
+                         or previous["scope"] != tt.scope_of(root)):
             raise BlockedError("planning request identity changed")
         if existing_goal(store, request_id):
             raise BlockedError("request already belongs to an existing goal")
@@ -166,6 +165,10 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client, delegation_g
             record = {"envelope": envelope, "channelId": channel_id, "channelRevision": channel["revision"],
                       "channelBrief": channel["instructions"], "eligible": allowed, "scope": tt.scope_of(root),
                       "invocation": "plan-" + hashlib.sha256((str(Path(db).resolve()) + "\0" + request_id).encode()).hexdigest()}
+            if consultation is not None:
+                record["consultation"] = dict(consultation)
+            if binding is not None:
+                record["delegationBinding"] = binding
             pairs = continuity.councils(root, mr, registry, index, allowed, gc.allows_subscription(envelope))
             if pairs:
                 record["councils"] = pairs
@@ -189,12 +192,12 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client, delegation_g
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
                      spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "plan"),
                      dispatch_generation=generation)
-        if not current(ChannelTasks(db), record) or envelope["expiresAt"] <= time.time():
+        if not authorized():
             return {"requestId": request_id, "state": "stale_proposal"}
         return {"requestId": request_id, **proposal(root, record)}
 
 
-def apply(db, root, request_id, expected_digest):
+def apply(db, root, request_id, expected_digest, *, delegation=None, delegation_guard=None, config_path=None):
     """Trusted host accepts the exact candidate; no extra user permission is inferred."""
     with mr.lock(tt.task_lock(db, "planning:" + request_id)):
         store = ChannelTasks(db)
@@ -207,9 +210,13 @@ def apply(db, root, request_id, expected_digest):
         if result["state"] != "proposal_ready" or result["proposalDigest"] != expected_digest:
             raise BlockedError("exact verified proposal required")
         contract = result["contract"]
+        from delegated_goal import authorize_apply
+        binding = authorize_apply(record, delegation, delegation_guard, config_path, contract)
         old = existing_goal(store, request_id)
         if old is not None:
-            if expected_digest not in (old["goalContract"]["digest"], old["goalContract"].get("initialDigest")) or old["channel_id"] != record["channelId"]:
+            if (old["goalContract"].get("delegationBinding") != binding
+                    or expected_digest not in (old["goalContract"]["digest"], old["goalContract"].get("initialDigest"))
+                    or old["channel_id"] != record["channelId"]):
                 raise BlockedError("request already applied with another contract")
             return gr.status(db, old["id"])
         _, registry, index, _ = cfg.snapshot(Path(root), mr)
@@ -218,7 +225,8 @@ def apply(db, root, request_id, expected_digest):
         if any(s["action"] not in allowed.get(s["seat"], []) for s in contract["steps"]):
             raise BlockedError("planned capability no longer configured")
         with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), contract):
-            row = store.create_goal(record["channelId"], contract)
+            authorize_apply(record, delegation, delegation_guard, config_path, contract)
+            row = store.create_goal(record["channelId"], contract, delegation_binding=binding)
         return gr.status(db, row["id"])
 
 
@@ -234,6 +242,8 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
     with mr.lock(tt.task_lock(db, goal_id)):
         store = ChannelTasks(db)
         row, goal, children = gr.load_goal(store, goal_id)
+        if "delegationBinding" in goal or "intentOwner" in goal:
+            raise BlockedError("authorization applies only to the approved plan")
         version = goal.get("planRevision", 1)
         key = revision_key(goal_id, version)
         snapshot = gc.plan_snapshot(store, row)
@@ -353,26 +363,8 @@ def apply_replan(db, root, goal_id, plan_revision, expected_digest):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--db", required=True)
-    p.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(mr.ROOT / "data")))
-    sub = p.add_subparsers(dest="command", required=True)
-    a = sub.add_parser("plan")
-    a.add_argument("--channel", required=True)
-    a.add_argument("--input", required=True)
-    a = sub.add_parser("apply")
-    a.add_argument("request_id")
-    a.add_argument("--proposal-digest", required=True)
-    a = sub.add_parser("replan")
-    a.add_argument("goal_id")
-    a.add_argument("--reason", required=True)
-    a = sub.add_parser("replan-status")
-    a.add_argument("goal_id")
-    a = sub.add_parser("apply-replan")
-    a.add_argument("goal_id")
-    a.add_argument("--plan-revision", required=True, type=int)
-    a.add_argument("--proposal-digest", required=True)
-    args = p.parse_args(argv)
+    from goal_planner_cli import parse
+    args = parse(argv, __doc__)
     try:
         if args.command == "plan":
             result = plan(args.db, args.data_dir, args.channel, json.loads(Path(args.input).read_text()))

@@ -80,4 +80,8 @@ def submit(db, channel, contract, **context):
     if not decision["action_allowed"]:
         return decision, None
     owner = digest([decision["subject"], decision["project"]])
-    return decision, ChannelTasks(db).create_goal(channel, fixed, intent_owner=owner)
+    link = None
+    if context.get("materials") is not None:
+        import intent_materials
+        link = intent_materials.bind(db, channel, fixed, decision, context["materials"])
+    return decision, ChannelTasks(db).create_goal(channel, fixed, intent_owner=owner, intent_materials=link)

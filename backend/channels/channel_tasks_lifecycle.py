@@ -23,6 +23,19 @@ from channel_tasks_validators import _validate_after_child_plan
 
 
 class _LifecycleMixin:
+    def _current_step_goal(self, task):
+        if task.get("goalStep") is None:
+            return {}
+        root = self._task_ref(task["root"])
+        goal = root["goalContract"]
+        if "intentMaterials" in goal:
+            from intent_materials import require_current
+            require_current(self.path, goal)
+        if "delegationBinding" in goal:
+            from delegated_goal import require_enrollment
+            require_enrollment(self.path, root)
+        return goal
+
     def text_authorized(self, task_id, seat, invocation, expected_revision, prompt):
         """Recheck immediately before transmission; not remote cancellation or atomic network send."""
         with self._lock:
@@ -31,7 +44,10 @@ class _LifecycleMixin:
             self._text_guard(task, seat)
             run = task.get("textExecution", {})
             if task.get("goalStep") is not None:
-                contract = self._task_ref(task["root"])["goalContract"]["contract"]
+                try:
+                    contract = self._current_step_goal(task)["contract"]
+                except (ValueError, BlockedError, OSError):
+                    return False
                 if run.get("allowSubscription") != goal_contract.allows_subscription(contract):
                     return False
             return (not goal_contract.launch_blocker(self, task, claiming=False)
@@ -50,6 +66,11 @@ class _LifecycleMixin:
             if run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest():
                 raise RevisionConflictError("task input changed while model was running")
             state = receipt.get("state")
+            if state == "completed" and task.get("goalStep"):
+                try:
+                    self._current_step_goal(task)
+                except (ValueError, BlockedError, OSError):
+                    state = "authority_changed"
             if state == "completed" and goal_contract.launch_blocker(self, task, claiming=False):
                 state = "authority_changed"
             if state == "completed" and isinstance(receipt.get("output"), str) and receipt["output"].strip():
@@ -81,6 +102,8 @@ class _LifecycleMixin:
                     or type(approved) is not bool or not isinstance(evidence, str) or not evidence.strip()
                     or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
                 raise BlockedError("review must match the current output and independent reviewer")
+            if "delegationBinding" in self._current_step_goal(task) and model_evidence is None:
+                raise BlockedError("delegated steps require model review")
             if model_evidence is not None:
                 marker = run.get("autoReview") or {}
                 if (marker.get("reviewer") != reviewer or marker.get("status") != "claimed"
@@ -112,6 +135,8 @@ class _LifecycleMixin:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_text_revision(task, expected_revision)
+            if "delegationBinding" in self._current_step_goal(task):
+                raise BlockedError("delegated plan has no repair authority")
             blocker = goal_contract.repair_blocker(self, task, limit)
             if blocker:
                 raise BlockedError(blocker)
@@ -133,6 +158,8 @@ class _LifecycleMixin:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_text_revision(task, expected_revision)
+            if "delegationBinding" in self._current_step_goal(task):
+                raise BlockedError("delegated plan has no repair authority")
             blocker = goal_contract.manual_repair_blocker(self, task, limit)
             if blocker:
                 raise BlockedError(blocker)
@@ -163,6 +190,7 @@ class _LifecycleMixin:
                     or run.get("review", {}).get("outputDigest") != run.get("outputDigest")
                     or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
                 raise BlockedError("finalization requires current reviewed text receipt")
+            self._current_step_goal(task)
             run["status"] = "accepted"
             task["result"] = output
             task["error"] = None

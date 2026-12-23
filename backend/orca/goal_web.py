@@ -35,35 +35,7 @@ def _warn_refresh():
 
 
 def plan_view(result):
-    contract = result.get("contract", {})
-    reference = contract.get("authorizationRef", "")
-    if reference.startswith("github-issue-comment-"):
-        source = "GitHub issue comment " + reference.removeprefix("github-issue-comment-")
-    elif reference.startswith("linear-issue-comment-"):
-        source = "Linear issue comment " + reference.removeprefix("linear-issue-comment-")
-    elif reference.startswith("github-issue-update-"):
-        source = "GitHub issue update #" + reference.removeprefix("github-issue-update-")
-    elif reference.startswith("github-issue-"):
-        source = "GitHub issue #" + reference.removeprefix("github-issue-")
-    elif reference.startswith("linear-issue-update-"):
-        source = "Linear issue update " + reference.removeprefix("linear-issue-update-")
-    elif reference.startswith("linear-issue-"):
-        source = "Linear issue " + reference.removeprefix("linear-issue-")
-    elif reference.startswith("github-check-run-"):
-        source = "GitHub check run #" + reference.removeprefix("github-check-run-")
-    elif reference.startswith("github-pr-review-"):
-        source = "GitHub PR review " + reference.removeprefix("github-pr-review-")
-    elif reference.startswith("github-pr-comment-"):
-        source = "GitHub PR line comment " + reference.removeprefix("github-pr-comment-")
-    elif reference.startswith("schedule-"):
-        source = "本机周期任务 " + reference.removeprefix("schedule-")[:16]
-    else:
-        source = None
-    return dict(state=result["state"], digest=result.get("proposalDigest"),
-                revision=result.get("planRevision"), title=contract.get("objective"),
-                source=source,
-                steps=[dict(label=mr.org.SEATS[s["seat"]][0], text=s["instruction"],
-                            dependencies=len(s["dependsOn"])) for s in contract.get("steps", [])])
+    return goal_response.plan_view(result, mr.org.SEATS)
 
 
 def review_receipt_view(execution):
@@ -657,10 +629,13 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action in ("decision-choice", "decision-feedback", "decision-reveal"):
+        from decision_host import respond
+        return respond(path, cfg, row, body)
     if action in ("memory-correct", "memory-withdraw"):
         from owner_brief import change
         return change(path, cfg, row, body)
-    if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair"):
+    if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair", "review_step", "review_artifact"):
         raise ValueError("delegated plan requires new authorization")
     if action == "request_repair":
         required = {"action", "id", "step", "revision", "digest"}
@@ -799,7 +774,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         contract = goal["contract"]
         plan_by_key = {step["key"]: step for step in contract["steps"]}
         channel = store.get_channel(root["channel_id"])
-        handoff_active = (root["state"] in ("queued", "waiting")
+        handoff_active = ("intentOwner" not in goal and root["state"] in ("queued", "waiting")
                           and contract["expiresAt"] > mobile.time.time()
                           and goal.get("digest") == goal_planner.gc.digest(contract)
                           and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
@@ -822,11 +797,14 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             steps.append(goal_response.detail_step(
                 t, mr.org.SEATS[t["owner"]][0], states[t["id"]], handoff_seats,
                 manual_repair_eligible, review_receipt_view(execution), positions))
+        if "delegation" in row:
+            for item in steps:
+                item.update(reviewPending=False, handoffEligible=False, manualRepairEligible=False)
         from owner_brief import project
         brief = project(cfg, row, loaded, sync)
         if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
             raise ValueError("enrollment changed")
-        return dict(**sync, brain=brief, steps=steps, handoffSnapshot=handoff_snapshot,
+        return dict(**sync, brain=brief, delegated="delegation" in row, steps=steps, handoffSnapshot=handoff_snapshot,
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
                     replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),

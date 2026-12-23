@@ -95,6 +95,32 @@ class FixedContract(unittest.TestCase):
     factory = review.GoalReviewTests.factory
     prompts = review.GoalReviewTests.prompts
 
+    def test_revocation_blocks_existing_goal(self):
+        from intent_entry import submit, Grant, digest
+        from scoped_memory import Scope, ScopedMemory, Fact
+        now = int(time.time())
+        scope = Scope("甲", "研究", "zhongshu.1", "decision", 1)
+        memory = ScopedMemory()
+        memory.grant(scope, expires_at=now+600)
+        memory.put(scope, Fact("task", 1, "私有材料", "request"))
+        self.contract.update(expiresAt=now+600, contextFiles={"shared/a.txt": "私有材料"})
+        args = dict(subject="甲", project="研究", mode="execute", generation=1,
+                    grant=Grant("甲", "研究", str(self.db.resolve()), "work", digest(self.contract), 1, now+600),
+                    materials=(memory, scope, ("task",)))
+        _, row = submit(self.db, "work", self.contract, **args)
+        memory.revoke(scope)
+        with self.assertRaises(PermissionError):
+            submit(self.db, "work", self.contract, **args)
+        for auto in (True, False):
+            runner.tick(self.db, self.root, row["id"], factory=self.factory, auto_review=auto)
+        self.assertFalse(self.clients)
+        self.assertEqual(runner.status(self.db, row["id"])["dispatchCount"], 0)
+        other = ScopedMemory()
+        other.grant(scope, expires_at=now+600)
+        other.put(scope, Fact("task", 1, "私有材料", "request"))
+        with self.assertRaisesRegex(ValueError, "retired"):
+            submit(self.db, "work", self.contract, **dict(args, materials=(other, scope, ("task",))))
+
     def test_f06(self):
         from intent_entry import submit, Grant, digest
         from scoped_memory import Scope, ScopedMemory, Fact
@@ -128,9 +154,6 @@ class FixedContract(unittest.TestCase):
         account.configure(self.root, budget, expected_revision=0)
         decision, row = submit(self.db, "work", self.contract, **args)
         self.assertTrue(decision["action_allowed"])
-        memory.revoke(scope)
-        with self.assertRaises(PermissionError):
-            submit(self.db, "work", self.contract, **args)
         for i in range(12):
             state = runner.tick(self.db, self.root, row["id"], factory=self.factory,
                                 auto_review=True, parallelism=2)

@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from copy import deepcopy
+from contextlib import ExitStack
 
 from channel_tasks_base import (
     BlockedError, RevisionConflictError, ValidationError, _now,
@@ -21,18 +22,23 @@ from channel_tasks_base import (
 
 
 class _GoalMixin:
-    def create_goal(self, channel_id, contract, *, intent_owner=None):
+    def create_goal(self, channel_id, contract, *, intent_owner=None, intent_materials=None, delegation_binding=None):
         """Create an explicitly authorized text DAG atomically; request replay is idempotent."""
         with self._lock:
             goal_contract.validate(contract, text_organization.permits)
             contract = deepcopy(contract)
             if intent_owner is not None and (type(intent_owner) is not str or not re.fullmatch("[0-9a-f]{64}", intent_owner)):
                 raise ValidationError("invalid intent owner")
+            planning = self._data.get("goalPlanning", {}).get(contract["requestId"], {})
+            if planning.get("delegationBinding") != delegation_binding:
+                raise BlockedError("planning delegation missing or changed")
             signature = goal_contract.digest(contract)
             for row in self._data["tasks"].values():
                 existing = row.get("goalContract")
                 if existing and existing["contract"]["requestId"] == contract["requestId"]:
-                    if existing.get("intentOwner") != intent_owner:
+                    if (existing.get("intentOwner") != intent_owner
+                            or existing.get("intentMaterials") != intent_materials
+                            or existing.get("delegationBinding") != delegation_binding):
                         raise RevisionConflictError("goal request ID already used for different authorization")
                     if signature not in (existing["digest"], existing.get("initialDigest")) or row["channel_id"] != channel_id:
                         raise RevisionConflictError("goal request ID already used for different authorization")
@@ -51,6 +57,10 @@ class _GoalMixin:
             root["goalContract"] = {"version": 1, "contract": contract, "digest": signature,
                                     "dispatchCount": 0, "stepIds": ids,
                                     "channelBriefDigest": goal_contract.digest(self._channel_ref(channel_id)["instructions"])}
+            if intent_materials is not None:
+                root["goalContract"]["intentMaterials"] = deepcopy(intent_materials)
+            if delegation_binding is not None:
+                root["goalContract"]["delegationBinding"] = deepcopy(delegation_binding)
             if intent_owner is not None:
                 root["goalContract"]["intentOwner"] = intent_owner
             for step in contract["steps"]:
@@ -131,6 +141,8 @@ class _GoalMixin:
                     or goal.get("digest") != goal_contract.digest(goal.get("contract"))
                     or not isinstance(evidence, str) or not evidence.strip()):
                 raise BlockedError("active authorized goal and revision evidence required")
+            if "delegationBinding" in goal or "intentOwner" in goal:
+                raise BlockedError("authorization applies only to the approved plan")
             if goal_contract.plan_snapshot(self, root) != expected_snapshot:
                 raise RevisionConflictError("plan snapshot changed; re-evaluate")
             self._require_unblocked_ancestry(root)
@@ -203,9 +215,9 @@ class _GoalMixin:
             self.save()
             return deepcopy(root)
 
-    def accept_goal(self, goal_id, *, expected_revision, evidence):
+    def accept_goal(self, goal_id, *, expected_revision, evidence, delegation_snapshot=None):
         """Trusted operator records explicit user acceptance; does not authenticate a remote user."""
-        with self._lock:
+        with self._lock, ExitStack() as locks:
             root = self._task_ref(goal_id)
             self._check_text_revision(root, expected_revision)
             goal = root.get("goalContract")
@@ -219,6 +231,16 @@ class _GoalMixin:
                 self._require_unblocked_ancestry(task)
                 if not goal_contract.accepted(task) or task["textExecution"]["inputDigest"] != hashlib.sha256(self.text_input(tid).encode()).hexdigest():
                     raise BlockedError("goal step lacks current reviewed output: " + tid)
+            if "intentMaterials" in goal:
+                from intent_materials import require_current
+                require_current(self.path, goal)
+            if "delegationBinding" in goal:
+                from delegated_goal import acceptance
+                locks.enter_context(acceptance(self.path, root, delegation_snapshot))
+            if time.time() >= goal["contract"]["expiresAt"]:
+                raise BlockedError("goal authorization expired")
+            if "delegationBinding" in goal:
+                goal["acceptanceSnapshot"] = delegation_snapshot
             goal["acceptanceEvidence"] = evidence
             self._transition(root, "running")
             self._transition(root, "completed")
@@ -287,7 +309,10 @@ class _GoalMixin:
                 raise BlockedError(blocker)
             step = task.get("goalStep")
             if step is not None:
-                contract = self._task_ref(task["root"])["goalContract"]["contract"]
+                goal = self._current_step_goal(task)
+                if "delegationBinding" in goal and not dispatch_generation:
+                    raise BlockedError("delegated claim requires a dispatch generation")
+                contract = goal["contract"]
                 if (step["action"] != action or step["effort"] != effort
                         or allow_subscription != goal_contract.allows_subscription(contract)):
                     raise BlockedError("goal permits only the authorized text step and funding policy")

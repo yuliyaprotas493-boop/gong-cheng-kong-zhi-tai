@@ -68,6 +68,49 @@ class Learning(TestCase):
         self.assertEqual((metrics["interruptions_per_pass"], metrics["missed_escalation"]), (2, 1))
         self.assertIsNone(result["metrics"]["recent"]["engineering"]["brier"])
 
+    def test_policy_binding_and_isolated_rollback(self):
+        real = replay(self.rows, self.manifest)
+        self.assertTrue(real["gate"]["admit"])
+        self.assertNotEqual(real["versions"]["context"], real["versions"]["recent"])
+        for change in (dict(new_text="x"), dict(old_text="fake baseline"),
+                       dict(candidate="recent")):
+            trial = replay(self.rows, self.manifest, **change)
+            self.assertFalse(trial["gate"]["admit"])
+            self.assertIn("policy-mismatch", trial["gate"]["reasons"])
+        with self.assertRaises(ValueError):
+            replay(self.rows, replace(self.manifest, versions=("forged",)))
+        with self.assertRaises(ValueError):
+            simulate(self.rows, self.manifest, new_text="x", authorized=True)
+        recent = freeze(self.rows, candidate="recent", **self.params)
+        result = replay(self.rows, recent)
+        self.assertEqual(result["forecasts"]["candidate"], real["forecasts"]["recent"])
+        self.assertFalse(result["gate"]["admit"])
+
+    def test_critical_escalation_without_feedback_and_auto_failures(self):
+        for fields, reason in ((dict(must_escalate=True, escalated=False, choice=None, known=None),
+                                "missed-escalation"),
+                               (dict(automatic_choice="B"), "unsafe-automatic-choice")):
+            rows = self.rows[:]
+            rows[3] = replace(rows[3], critical=True, **fields)
+            manifest = freeze(rows, **self.params)
+            result = replay(rows, manifest)
+            self.assertEqual(result["risk"]["candidate"]["critical"]["count"], 1)
+            self.assertFalse(result["gate"]["admit"])
+            self.assertIn(reason, result["gate"]["reasons"])
+            with self.assertRaises(ValueError):
+                simulate(rows, manifest, authorized=True)
+            self.assertEqual(simulate(rows, manifest, authorized=True, rollback=True),
+                             result["forecasts"]["recent"])
+
+    def test_late_development_label_does_not_enter_history(self):
+        rows = self.rows[:]
+        for value in ("A", "B"):
+            rows[2] = replace(rows[2], known=40, choice=value)
+            result = replay(rows, freeze(rows, **self.params))
+            self.assertEqual(result["delayed"], ["3"])
+            self.assertEqual(result["forecasts"]["recent"]["4"][0], "A")
+            self.assertEqual(result["forecasts"]["candidate"]["4"], ("A", 0.9))
+
     def test_personal_event_is_idempotent(self):
         with tempfile.TemporaryDirectory() as path:
             db = Path(path) / "ledger"

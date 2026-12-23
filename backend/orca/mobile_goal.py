@@ -57,6 +57,11 @@ def _access(path, goal_id, digest, *, readonly):
     loaded = runner.load_goal(store, goal_id)
     if wake.authorization_digest(config["db"], loaded[0]) != digest:
         raise ValueError
+    if "delegationBinding" in loaded[1] or "delegation" in row:
+        from delegated_goal import live
+        if (loaded[1].get("delegationBinding", {}).get("config") != str(Path(path).resolve())
+                or not live(config, row, loaded[0])):
+            raise ValueError("delegation changed")
     return config, row, store, loaded
 
 
@@ -166,6 +171,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 from delegated_goal import evidence
                 proof = evidence(config, row, root)
                 view["verified"] = proof["ready"]
+                view["evidenceSnapshot"] = proof["snapshot"]
+                view["checks"] = proof["checks"]
                 snapshot = [snapshot, row["delegation"]["generation"], proof["snapshot"]]
             return {"token": token([snapshot, view]), **view}
         if action in ("answer", "approve", "reject", "accept"):
@@ -186,7 +193,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                                    for item in actual)
                             or len({item["deliveryId"] for item in actual}) != len(required)):
                         raise ValueError("engineering deliveries pending")
-                store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload)
+                store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload,
+                                  delegation_snapshot=results.get("evidenceSnapshot"))
             else:
                 if proof != snapshot or time.time() >= goal["contract"]["expiresAt"]:
                     raise ValueError

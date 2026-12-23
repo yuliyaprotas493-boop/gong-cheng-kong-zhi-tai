@@ -95,6 +95,23 @@ class ScopedMemory:
         self._sources = {}
         self._cache = None
         self._lock = Lock()
+        self._bindings = {}
+
+    def watch(self, scope, token, required, invalidate):
+        with self._lock:
+            self._authorized(scope, 0)
+            self._bindings[token] = (scope, tuple(required), invalidate)
+
+    def check_binding(self, token, now):
+        with self._lock:
+            scope, required, _ = self._bindings[token]
+        return self.compile(scope, required=required, now=now)
+
+    def _invalidate(self, partition, ref=None):
+        for token, (scope, required, invalidate) in tuple(self._bindings.items()):
+            if scope.partition == partition and (ref is None or ref in required):
+                invalidate()
+                del self._bindings[token]
 
     def grant(self, scope, *, expires_at):
         _number(expires_at, 1)
@@ -105,6 +122,7 @@ class ScopedMemory:
                 return
             if prior and prior[0] >= scope.generation:
                 raise PermissionError("stale memory grant")
+            self._invalidate(key)
             self._grants[key] = scope.generation, expires_at
             self._facts[key] = {}
             self._withdrawn.setdefault(key, set())
@@ -120,6 +138,7 @@ class ScopedMemory:
     def revoke(self, scope):
         with self._lock:
             self._authorized(scope, 0)
+            self._invalidate(scope.partition)
             self._grants[scope.partition] = scope.generation, 0
             self._facts.pop(scope.partition)
             self._cache = None
@@ -137,6 +156,7 @@ class ScopedMemory:
                 raise ValueError("conflicting memory version")
             if history and fact.known_at < history[-1].known_at:
                 raise ValueError("out of order memory")
+            self._invalidate(scope.partition, fact.ref)
             history.append(fact)
             self._cache = None
 
@@ -144,7 +164,9 @@ class ScopedMemory:
         """Keep a tombstone across replay, including for not-yet-indexed refs."""
         _identifier(ref)
         with self._lock:
-            self._authorized(scope, 0).pop(ref, None)
+            records = self._authorized(scope, 0)
+            self._invalidate(scope.partition, ref)
+            records.pop(ref, None)
             self._withdrawn[scope.partition].add(ref)
             self._cache = None
 
@@ -156,6 +178,7 @@ class ScopedMemory:
             self._sources[scope.partition].add(source)
             for ref, history in tuple(records.items()):
                 if any(f.source == source for f in history):
+                    self._invalidate(scope.partition, ref)
                     self._withdrawn[scope.partition].add(ref)
                     del records[ref]
             self._cache = None

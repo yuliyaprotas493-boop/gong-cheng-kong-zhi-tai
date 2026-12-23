@@ -1,7 +1,6 @@
 """Trusted host policy + bounded original text -> existing Muse plan and enrollment."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -481,6 +480,11 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
             raise ValueError("duplicate memory source")
         files.update(memory)
         planner.validate_request(envelope)
+    if "decision" in policy:
+        if envelope.get("contextFiles") == {}:
+            envelope.pop("contextFiles")
+        import decision_host
+        return decision_host.intake(path, policy, config, command, envelope, factory)
     if command == "plan":
         result = planner.plan(config["db"], config["dataDir"], policy["channel"], envelope, factory=factory)
         if "contract" in result:
@@ -500,17 +504,5 @@ def process(path, command, text, *, factory=runner.mr.open_client, now=None, mem
 
 
 if __name__ == "__main__":
-    try:
-        path, = sys.argv[1:]
-        source = json.loads(Path(path).read_text())["source"]
-        command = os.environ.get("SSH_ORIGINAL_COMMAND","plan")
-        if "SSH_ORIGINAL_COMMAND" in os.environ and source != "mobile":
-            raise ValueError
-        text = "" if source == "schedule" else sys.stdin.buffer.read(262145 if source == "mobile" else 65537).decode()
-        if len(text.encode()) > 262144:
-            raise ValueError("packet too large")
-        result = process(path,command,text)
-        print(json.dumps(result,ensure_ascii=False))
-    except Exception:
-        print('{"error":"intake_unconfirmed"}')
-        sys.exit(1)
+    from goal_intake_cli import main
+    sys.exit(main(process))

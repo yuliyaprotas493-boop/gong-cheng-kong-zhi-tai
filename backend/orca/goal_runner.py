@@ -19,6 +19,7 @@ import goal_review
 import elastic_schedule
 import goal_response
 import dispatch_fence
+import organization_leases as leases_api
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
 from channels import goal_contract as gc
 
@@ -188,14 +189,16 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
                                     "reason": reason, "claimIssued": False}]}
 
     import dispatch_wave
-    wave = dispatch_wave.for_batch(db, data_dir, store, guard, [item[0]["id"] for item in batch])
+    common = leases_api.shared_guard(guard, allowed)
+    wave = dispatch_wave.for_batch(db, data_dir, store, common, [item[0]["id"] for item in batch]) if not allowed or common else None
     def execute(item):
         task, revision, binding, pool = item
         with elastic_schedule.reserve(data_dir, mr, task["owner"], pool, policy, group=wave.admissions if wave else None) as reason:
             if reason:
                 return {"taskId": task["id"], "action": "ready", "state": "resource_waiting",
                         "reason": reason, "claimIssued": False}
-            return department_worker(revision, db, data_dir, task, factory, guard, subscription, manual, binding, pool, wave)
+            worker_guard = wave.guard if wave else leases_api.task_guard(guard, allowed, task)
+            return department_worker(revision, db, data_dir, task, factory, worker_guard, subscription, manual, binding, pool, wave)
 
     if len(batch) == 1:
         actions = [execute(batch[0])]
@@ -206,7 +209,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
 
 
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
-         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1, graph=None):
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1, graph=None, organized=False):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if elastic is not None:
         elastic_schedule.validate(elastic)
@@ -228,15 +231,18 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         store = dispatch_fence.tick_store(ChannelTasks, db, goal_id, elastic, authorization_guard)
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
-        if not dispatch_fence.granted(authorization_guard, store):
+        from delegated_goal import tick_allowed
+        if not tick_allowed(loaded[1], authorization_guard) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}
         allowed = None
+        if organized and graph is None:
+            from organization_graph import automatic
+            graph = automatic(loaded[1]["contract"], limit)
         if graph is not None:
-            from organization_leases import claim
-            allowed, authorization_guard = claim(leases, graph, data_dir, loaded, view, limit, authorization_guard,
-                                                 auto_review=auto_review, repair_limit=repair_limit)
+            allowed = leases_api.claim(leases, graph, data_dir, loaded, view, limit, manual=manual_repair_dispatch,
+                                       auto_review=auto_review, repair_limit=repair_limit)
         pool_revision = None
         if not formal_only and parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
             _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
@@ -252,7 +258,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             # Task revision, dependencies, budget and authorization are rechecked per call.
             allow_subscription = gc.allows_subscription(loaded[1]["contract"])
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-                futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, authorization_guard,
+                futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, leases_api.task_guard(authorization_guard, allowed, task),
                                            allow_subscription, manual_repair_dispatch) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id), "actions": actions}
@@ -260,11 +266,12 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         # before each selected action and invalidate after every attempt.
         entries = view["steps"]
         if allowed is not None:
-            entries = [s for s in entries if s["id"] in allowed or s["state"] in ("ready_recover", "ready_finalize")]
-        if elastic is not None:
+            entries = [s for s in entries if s["id"] in allowed]
+        common = leases_api.shared_guard(authorization_guard, allowed)
+        if elastic is not None and (not allowed or common is not None):
             import elastic_followups
             entries, actions = elastic_followups.schedule(db, data_dir, store, loaded, entries, limit,
-                auto_review, elastic, factory, authorization_guard, contenders)
+                auto_review, elastic, factory, common, contenders)
             if actions:
                 store = None
         for entry in entries:
@@ -295,11 +302,12 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             if state is None or (elastic is not None and state == "ready"):
                 continue
             store = None
+            guard = leases_api.task_guard(authorization_guard, allowed, task)
             try:
-                if authorization_guard is not None and authorization_guard() is not True:
+                if guard is not None and guard() is not True:
                     raise BlockedError("automatic enrollment changed")
                 if state == "prepare_repair":
-                    row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit, authorization_guard=authorization_guard)
+                    row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit, authorization_guard=guard)
                     actions.append({"taskId": task["id"], "action": "prepare_repair", "state": row["state"]})
                     continue
                 if state == "auto_review":
@@ -307,19 +315,19 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                     outcome = elastic_schedule.guarded_call(
                         elastic, data_dir, marker.get("reviewer", "menxia.1"), goal_review.review_step,
                         db, data_dir, task["id"], expected_revision=task["revision"], factory=factory,
-                        **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
+                        **({"authorization_guard": guard} if guard is not None else {}))
                     # An unconfigured reviewer consumes no action slot or model quota.
                     if outcome["attempted"] or outcome["state"] != "review_unconfigured":
                         actions.append({"taskId": task["id"], "action": "auto_review", **outcome})
                     continue
                 if state == "ready_finalize":
-                    row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"], authorization_guard=authorization_guard)
+                    row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"], authorization_guard=guard)
                 else:
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
                         effort=step["effort"], allow_subscription=gc.allows_subscription(goal["contract"]), expected_revision=task["revision"], factory=factory,
                         manual_repair_dispatch=manual_repair_dispatch,
-                        **({"authorization_guard": authorization_guard} if authorization_guard is not None else {}))
+                        **({"authorization_guard": guard} if guard is not None else {}))
                 if row.get("dispatchPreflight"):
                     actions.append({"taskId":task["id"], "action":state, "state":"resource_waiting",
                                     "reason":row["dispatchPreflight"], "claimIssued":False})

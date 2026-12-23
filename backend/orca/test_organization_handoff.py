@@ -46,6 +46,21 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertFalse(self.clients)
 
+    def test_fixed_contract_rejects_relabelled_project(self):
+        import intent_entry
+        contract = dict(self.contract, requestId="fixed")
+        authorization = intent_entry.Grant(self.source.owner, self.source.project, self.source.ledger,
+                                           "work", intent_entry.digest(contract), 1, int(contract["expiresAt"])+1)
+        _, root = intent_entry.submit(self.db, "work", contract, subject=self.source.owner,
+                                     project=self.source.project, generation=1, mode="execute", grant=authorization)
+        self.id = root["id"]
+        self.grant = replace(self.grant, goal_id=self.id, snapshot=self.snapshot())
+        self.assertEqual(self.session()["instruction"], contract["steps"][0]["instruction"])
+        self.source = replace(self.source, project="foreign")
+        self.grant = replace(self.grant, source=self.source)
+        with self.assertRaises(PermissionError):
+            self.session()
+
     def test_restore_partition_and_clock(self):
         for field in ("owner", "project", "ledger", "environment", "model"):
             other = replace(self.target, **{field: getattr(self.target, field) + "2"})
@@ -77,6 +92,21 @@ class Handoff(unittest.TestCase):
             self.assertEqual(result["state"], "stale_receipt")
         self.assertEqual(self.db.read_bytes(), before)
         self.assertEqual(len(self.clients), 1)
+
+    def test_pending_review_blocks_otherwise_ready_sibling(self):
+        import review_execution
+        contract = dict(self.contract, requestId="parallel", steps=[
+            dict(step, dependsOn=[]) for step in self.contract["steps"]])
+        store = runner.ChannelTasks(self.db)
+        root = store.create_goal("work", contract)
+        self.id, self.ids = root["id"], root["goalContract"]["stepIds"]
+        self.tick(limit=1)
+        for state in ("claimed", "reconciliation_required"):
+            store = runner.ChannelTasks(self.db)
+            review_execution.save_marker(store, self.task("a"), {"status": state})
+            self.grant = replace(self.grant, goal_id=self.id, snapshot=self.snapshot(), step="b")
+            with self.assertRaisesRegex(ValueError, "recover existing review"):
+                self.session()
 
     def test_copied_ledger_is_not_the_authority(self):
         from pathlib import Path
@@ -110,6 +140,75 @@ class Handoff(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.session()
         self.assertEqual(len(self.clients), 2)
+
+
+class DelegatedHandoff(unittest.TestCase):
+    session = Handoff.session
+    snapshot = Handoff.snapshot
+
+    def setUp(self):
+        import test_delegated_goal
+        self.host = test_delegated_goal.Mandate()
+        self.addCleanup(self.host.doCleanups)
+        self.host.setUp()
+        self.id = self.host.commission()["goalId"]
+        self.db = self.host.db
+        self.path = self.host.path
+        self.config = json.loads(self.path.read_text())
+        self.row = self.config["goals"][0]
+        rule = self.row["delegation"]
+        self.source = Endpoint(rule["subject"], rule["project"], rule["ledger"], "machine", "old")
+        self.target = Endpoint("乙", "独立项目", str(self.host.root / "other.json"), "new", "new")
+        self.now = int(time.time())
+        self.grant = Grant(self.source, self.target, self.id, "a", self.snapshot(), rule["generation"],
+                           self.now + 90, enrollment_id=self.row["enrollmentId"])
+
+    def test_source_scope_and_read_only_session(self):
+        before = self.db.read_bytes()
+        result = self.session()
+        self.assertEqual(result["instruction"], "A")
+        self.assertFalse({"project", "ledger", "subject", "cap", "families", "originalInput"} & result.keys())
+        for spoof in (replace(self.source, project="other"), replace(self.source, owner="乙")):
+            self.source = spoof
+            self.grant = replace(self.grant, source=spoof)
+            with self.assertRaises(PermissionError):
+                self.session()
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(len(self.host.prompts()), 1)
+
+    def test_delegation_clock_and_stale_enrollment(self):
+        for changed in (dict(expires=self.host.rule["expires"] + 1), dict(generation=2),
+                        dict(enrollment_id=None), dict(enrollment_id="f"*32)):
+            other = replace(self.grant, **changed)
+            with self.assertRaises(PermissionError):
+                self.session(grant=other, current=lambda: other)
+        with patch("time.time", return_value=self.host.rule["expires"]), self.assertRaises(PermissionError):
+            self.session(peer_time=self.host.rule["expires"])
+        self.row["enrollmentId"] = "a"*32
+        self.path.write_text(json.dumps(self.config))
+        with self.assertRaises(PermissionError):
+            self.session()
+
+    def test_interrupted_or_revoked_during_read(self):
+        def disconnected():
+            raise ConnectionError("untrusted endpoint")
+        with self.assertRaisesRegex(PermissionError, "authorization unavailable"):
+            self.session(current=disconnected)
+        self.assertEqual(self.session()["instruction"], "A")
+        calls = []
+        def revoke():
+            calls.append(1)
+            if len(calls) == 2:
+                self.config["goals"] = []
+                self.path.write_text(json.dumps(self.config))
+            return self.grant
+        with self.assertRaisesRegex(PermissionError, "delegation unavailable"):
+            self.session(current=revoke)
+        self.assertEqual(len(calls), 2)
+        self.host.commission()
+        with self.assertRaises(PermissionError):
+            self.session()
+        self.assertEqual(len(self.host.prompts()), 1)
 
 
 if __name__ == "__main__":

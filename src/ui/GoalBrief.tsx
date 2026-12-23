@@ -1,16 +1,18 @@
 import {useEffect, useRef, useState} from "react"
 import {onSseStatus, sseAutoRefreshEnabled, onGoalInvalidation} from "../sse"
 import {formatMicros, GoalCosts, type GoalSpend} from "./GoalProgress"
+import {DecisionRooms, type Rooms} from "./DecisionRooms"
 import {seatName} from "./GoalRuntimePanel"
 
 export type GoalFocus = "总览" | "沟通" | "任务" | "动态" | "更多"
-type Memory = {id:string; source:string; scope:string; version:number; text:string}
+type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]}
 export type Brain = {
   original?:string
   decisions?:string[]
   waiting?:string
   activity?:{seats:string[];workers:number;released:number;remoteStopped:boolean}
   memories?:Memory[]
+  rooms?:Rooms
   spend?:{unit:"CNY"|"USD"|"CREDIT";capMicros:number|string|null;actualMicros:number|string|null}
 }
 
@@ -40,10 +42,13 @@ export function GoalBrief({focus,brain,title,budget,save}:{
           <strong>{m.source}</strong><p>适用范围 · {m.scope}</p>
           <form onSubmit={e=>{
             e.preventDefault()
-            const text=String(new FormData(e.currentTarget).get("text")??"").trim()
+            const value=String(new FormData(e.currentTarget).get("text")??"")
+            const text=m.options?value:value.trim()
             if(text&&text!==m.text&&confirm("确认更正此条记忆？"))save("memory-correct",{ref:m.id,version:m.version,text})
           }}>
-            <label>记忆内容<textarea required name="text" maxLength={1024} defaultValue={m.text}/></label>
+            {m.options?<label>已记住的选择<select required name="text" defaultValue={m.text}>
+              {m.options.map(option=><option key={option}>{option}</option>)}
+            </select></label>:<label>记忆内容<textarea required name="text" maxLength={1024} defaultValue={m.text}/></label>}
             <button type="submit">保存更正</button>
             <button type="button" onClick={()=>{
               if(confirm("停止使用此条记忆？"))save("memory-withdraw",{ref:m.id,version:m.version})
@@ -52,11 +57,13 @@ export function GoalBrief({focus,brain,title,budget,save}:{
         </article>)}
     </section>
   </>
-  if(focus==="总览")return <section><h3>{title}</h3>
+  if(focus==="总览")return <><section><h3>{title}</h3>
     <p>{brain?.waiting||"暂无已核实的等待原因。"}</p>
     <strong>已决定事项</strong>
     {brain?.decisions?.length?brain.decisions.map((text,i)=><p key={i}>{text}</p>):<p>暂无可显示的决定。</p>}
   </section>
+    {brain?.rooms&&<DecisionRooms key={brain.rooms.version} rooms={brain.rooms} save={save}/>}
+  </>
   return brain?.original?<details><summary>原始要求</summary><pre>{brain.original}</pre></details>:null
 }
 

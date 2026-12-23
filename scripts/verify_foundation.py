@@ -71,6 +71,7 @@ def commands(stress):
         "sse-refresh", "goal-spend", "web-distribution", "tasks-live-behavior"))
     yield "ui", ["node", "--test", *tests]
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
+    yield "goal-brief", [py, "scripts/test-goal-brief-browser.py"]
     for script in ("mobile-sse-refresh", "console-boot-browser"):
         yield script, [py, "scripts/test-" + script + ".py", "dist"]
     for task in ("test:institution-check", "check:evolution"):
@@ -119,6 +120,12 @@ def verify(name, log):
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
         return dict(pythonTests=sum(map(int, counts)))
+    if name == "goal-brief":
+        require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
+                "Authenticated loopback decision and cultural feedback persisted",
+                "390×844: all five goal views", "1440×900: all five goal views")),
+                "missing authenticated owner or five-entry browser coverage")
+        return {"viewports": 2}
     if name == "rust-test":
         matches = re.findall(r"^test result: ok\. (\d+) passed", log, re.MULTILINE)
         require(matches and sum(map(int, matches)), "missing Rust tests")

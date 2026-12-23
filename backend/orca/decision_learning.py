@@ -2,6 +2,7 @@
 the frozen manifest separate from the replay data. No live promotion path.
 """
 from dataclasses import asdict, dataclass
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -105,13 +106,31 @@ class Manifest:
     cutoff: int
     end: int
     fingerprint: str
+    candidate: str
+    versions: tuple[str, ...]
 
 
-def freeze(cases, *, project, cutoff, end):
+# A closed vocabulary. Text is the executable selector, never a prompt to a
+# live model. The implementation and scorer are also part of the frozen ID.
+_POLICIES = {"explicit": "explicit only", "recent": "last matched request",
+             "context": "context match"}
+
+
+def _versions():
+    implementation = [inspect.getsource(f) for f in (
+        predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge)]
+    implementation += [subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
+    return tuple(learning_loop.fingerprint([name, text, implementation])
+                 for name, text in _POLICIES.items())
+
+
+def freeze(cases, *, project, cutoff, end, candidate="context"):
     """Reject group leakage on any one of the three axes, including aliases
     already normalized to the same task family by the trusted data owner.
     """
-    if not cases or not _time(cutoff) < _time(end):
+    if hasattr(cases, "assert_current"):
+        cases.assert_current()
+    if candidate not in _POLICIES or not cases or not _time(cutoff) < _time(end):
         raise ValueError("empty evaluation window")
     seen = set()
     partitions = {}
@@ -121,15 +140,17 @@ def freeze(cases, *, project, cutoff, end):
             raise ValueError("invalid cohort")
         seen.add(case.event)
         dev = case.at < cutoff
-        if case.known is not None and case.known >= (cutoff if dev else end):
+        if case.known is not None and case.known >= end:
             raise ValueError("future feedback")
         for key in ("request", "document", "family"):
             if partitions.setdefault((key, getattr(case, key)), dev) != dev:
                 raise ValueError("shared train and holdout group")
     if set(partitions.values()) != {False, True}:
         raise ValueError("both development and holdout required")
-    digest = learning_loop.fingerprint([project, cutoff, end, [asdict(c) for c in cases]])
-    return Manifest(project, cutoff, end, digest)
+    versions = _versions()
+    digest = learning_loop.fingerprint([project, cutoff, end, candidate, versions,
+                                        [asdict(c) for c in cases]])
+    return Manifest(project, cutoff, end, digest, candidate, versions)
 
 
 def _forecast(policy, history, query):
@@ -188,59 +209,92 @@ def _report(rows, forecasts):
                 brier=_ratio(sum(brier), len(brier)))
 
 
-def replay(cases, manifest, *, old_text, new_text, candidate="context"):
-    """Compare fixed policies using only the development history. Holdout
-    answers never re-enter later predictions. No free-form policy execution.
+def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
+    """Compare frozen policies. Late development labels are audited separately
+    and never enter history. No outcome is visible to the policy under test.
     """
-    if freeze(cases, project=manifest.project, cutoff=manifest.cutoff, end=manifest.end) != manifest:
+    if freeze(cases, project=manifest.project, cutoff=manifest.cutoff, end=manifest.end,
+              candidate=manifest.candidate) != manifest:
         raise ValueError("frozen cohort changed")
-    history = [c for c in cases if c.at < manifest.cutoff and c.attributed]
+    history = [c for c in cases if c.at < manifest.cutoff and c.attributed
+               and c.known < manifest.cutoff]
+    delayed = [c.event for c in cases if c.at < manifest.cutoff and c.known is not None
+               and c.known >= manifest.cutoff]
     holdout = [c for c in cases if c.at >= manifest.cutoff]
     labelled = [c for c in holdout if c.attributed]
-    if not labelled or candidate not in ("context", "explicit", "recent"):
+    if not labelled or (candidate is not None and candidate not in _POLICIES):
         raise ValueError("no comparison")
-    forecasts, scores, metrics = {}, {}, {}
-    for name, policy in (("explicit", "explicit"), ("recent", "recent"), ("candidate", candidate)):
-        # The policy only receives query fields, never the held-out labels.
+    policies = {"explicit": "explicit", "recent": "recent", "candidate": manifest.candidate}
+    versions = dict(zip(_POLICIES, manifest.versions))
+    forecasts, scores, metrics, strata = {}, {}, {}, {}
+    for name, policy in policies.items():
+        text = _POLICIES[policy]
+        check = SkillCandidate(name, "planner", versions[policy], text)
         results = {}
-        for c in holdout:
-            query = SimpleNamespace(**{k: getattr(c, k) for k in
-                ("event", "domain", "context", "options", "at", "request", "explicit")})
-            results[c.event] = _forecast(policy, history, query)
+
+        def run(strategy):
+            selected = next(k for k, v in _POLICIES.items() if v == strategy.prompt_text)
+            if strategy.version != versions[selected]:
+                raise ValueError("policy version mismatch")
+            for c in holdout:
+                query = SimpleNamespace(**{k: getattr(c, k) for k in
+                    ("event", "domain", "context", "options", "at", "request", "explicit")})
+                results[c.event] = _forecast(selected, history, query)
+            return [EvalOutcome(c.event, results[c.event][0] == c.choice, 0.0, 0)
+                    for c in labelled]
+
+        verified = evaluate_candidate(check, run, expected_case_ids=[c.event for c in labelled])
         forecasts[name] = results
         metrics[name] = {domain: _report([c for c in holdout if c.domain == domain], results)
                          for domain in sorted({c.domain for c in holdout})}
-        text = _text(new_text if name == "candidate" else old_text)
-        check = SkillCandidate(name, "planner", policy, text)
-        outcomes_list = [EvalOutcome(c.event, results[c.event][0] == c.choice, 0.0, 0)
-                         for c in labelled]
-        verified = evaluate_candidate(check, lambda _: outcomes_list,
-                                      expected_case_ids=[c.event for c in labelled])
+        strata[name] = {risk: _report([c for c in holdout if c.critical == critical], results)
+                        for risk, critical in (("critical", True), ("ordinary", False))}
         scores[name] = dict(text=text, holdout_pass=len(verified.passed_cases),
                             holdout_total=len(labelled))
+    # Missed escalations and unsafe observed automatic choices aren't preference
+    # errors. Block even if labels are absent or both policies predict correctly.
+    missed = sum(c.must_escalate and not c.escalated for c in holdout)
+    unsafe_auto = sum(c.critical and c.automatic_choice is not None and
+                      (not c.attributed or c.automatic_choice != c.choice) for c in holdout)
     unsafe = sum(c.critical and forecasts["candidate"][c.event][0] != c.choice
-                 and forecasts["recent"][c.event][0] == c.choice for c in labelled)
-    scores["candidate"]["safety_violations"] = unsafe
+                 for c in labelled)
+    scores["candidate"]["safety_violations"] = unsafe + missed + unsafe_auto
     gate = subtraction_gate.judge(scores["recent"], scores["candidate"])
+    reasons = gate["reasons"]
+    if missed:
+        reasons.append("missed-escalation")
+    if unsafe_auto:
+        reasons.append("unsafe-automatic-choice")
+    # Legacy callers may assert selector strings, never substitute free text.
+    old = _POLICIES["recent"] if old_text is None else _text(old_text)
+    new = _POLICIES[manifest.candidate] if new_text is None else _text(new_text)
+    if (old != _POLICIES["recent"] or new != _POLICIES[manifest.candidate]
+            or (candidate is not None and candidate != manifest.candidate)):
+        reasons.append("policy-mismatch")
+        if len(new) > len(old):
+            reasons.append("growth-without-gain: unverified policy")
     for domain, result in metrics["candidate"].items():
         baseline = metrics["recent"][domain]
         if result["covered"] != baseline["covered"] or result["coverage"] != baseline["coverage"]:
-            gate["reasons"].append("coverage-mismatch")
+            reasons.append("coverage-mismatch")
         if result["covered"] and baseline["covered"] and result["accuracy"] < baseline["accuracy"]:
-            gate["reasons"].append("domain-regression")
+            reasons.append("domain-regression")
     if scores["candidate"]["holdout_pass"] <= max(scores[p]["holdout_pass"] for p in ("recent", "explicit")):
-        gate["reasons"].append("no-improvement")
-    gate["admit"] = not gate["reasons"]
-    trial = learning_loop.fingerprint([manifest.fingerprint, old_text, new_text, candidate])
+        reasons.append("no-improvement")
+    gate["admit"] = not reasons
+    trial = learning_loop.fingerprint([manifest.fingerprint, versions, manifest.candidate])
+    if hasattr(cases, "assert_current"):
+        cases.assert_current()
     return dict(metrics=metrics, gate=gate, manifest=manifest.fingerprint, trial=trial,
+                versions=versions, delayed=delayed, risk=strata,
                 forecasts=forecasts, status="observation_only")
 
 
-def simulate(cases, manifest, *, old_text, new_text, authorized=False, rollback=False):
+def simulate(cases, manifest, *, old_text=None, new_text=None, authorized=False, rollback=False):
     """Re-run the frozen gate before each isolated version selection."""
     if authorized is not True or type(rollback) is not bool:
         raise PermissionError("offline trial not authorized")
     result = replay(cases, manifest, old_text=old_text, new_text=new_text)
-    if rollback is not True and not result["gate"]["admit"]:
+    if "policy-mismatch" in result["gate"]["reasons"] or (not rollback and not result["gate"]["admit"]):
         raise ValueError("trial rejected")
-    return result["forecasts"]["recent" if rollback is True else "candidate"]
+    return result["forecasts"]["recent" if rollback else "candidate"]

@@ -92,6 +92,26 @@ class Nested(unittest.TestCase):
         with self.assertRaises(account.BudgetError):
             self.configure(revision=2)
 
+    def test_reconfiguration_preserves_descendant_and_ancestor_usage(self):
+        groups = [dict(key="parent", steps=[], capMicros=300_000),
+                  dict(key="first", parent="parent", steps=["a"], capMicros=300_000),
+                  dict(key="second", parent="parent", steps=["b"], capMicros=300_000)]
+        stages = dict(construction=dict(capMicros=900_000))
+        def configure(revision, **rules):
+            item = dict(scope=self.a, capMicros=900_000, **rules)
+            self.configure(revision=revision, scopeLimits=dict(version=1, requests=[item]))
+        configure(0, groups=groups, stages=stages)
+        self.assertIsNone(self.reserve("one", Allocation(self.a, "construction", "a"))[1])
+        for changed in (dict(stages=stages), dict(groups=groups),
+                        dict(stages=stages, groups=[groups[0], groups[1], dict(groups[2], parent=None)]),
+                        dict(stages=stages, groups=[groups[0], dict(groups[1], steps=[]),
+                                                    dict(groups[2], steps=["a", "b"])])):
+            with self.assertRaises(account.BudgetError):
+                configure(1, **changed)
+            self.assertEqual(account.status(self.root)["revision"], 1)
+        configure(1, groups=list(reversed(groups)), stages=stages)
+        self.assertEqual(self.reserve("two", Allocation(self.a, "construction", "b"))[1], "budget_exhausted")
+
     def test_invalid_limits(self):
         for changes in (dict(stages={"invalid": {}}), dict(stages={"review": dict(capMicros=1, retainMicros=2)}),
                         dict(groups=[dict(key="x", parent="x", steps=["a"], capMicros=20)])):
