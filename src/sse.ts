@@ -16,6 +16,11 @@ import type { QueryClient } from "@tanstack/react-query";
 // 连不上不报错刷屏：轮询兜底仍在，SSE 恢复后自动接管。
 export type SseStatus = "connecting" | "live" | "down";
 let status: SseStatus = "down";
+const goalInvalidations = new Set<() => void>();
+export function onGoalInvalidation(fn: () => void) {
+  goalInvalidations.add(fn);
+  return () => goalInvalidations.delete(fn);
+}
 const listeners = new Set<(s: SseStatus) => void>();
 export const sseStatus = () => status;
 export function onSseStatus(fn: (s: SseStatus) => void) {
@@ -101,6 +106,8 @@ function connectSse(onEvent: (channel: string, type: string) => void, recover?: 
         if (typeof msg?.channel === "string") channel = msg.channel;
       } catch { /* 畸形通知仍走 live 真源刷新。 */ }
       onEvent(channel, type);
+      if (type === "STATE_SNAPSHOT" || ["channel", "sansheng", "queue", "goal"].includes(channel))
+        goalInvalidations.forEach(refresh => refresh());
     };
     for (const type of ["STATE_SNAPSHOT", "STATE_DELTA", "CUSTOM"]) {
       source.addEventListener(type, handle(type));

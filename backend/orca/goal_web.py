@@ -657,6 +657,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if action in ("memory-correct", "memory-withdraw"):
+        from owner_brief import change
+        return change(path, cfg, row, body)
     if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair"):
         raise ValueError("delegated plan requires new authorization")
     if action == "request_repair":
@@ -819,7 +822,11 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             steps.append(goal_response.detail_step(
                 t, mr.org.SEATS[t["owner"]][0], states[t["id"]], handoff_seats,
                 manual_repair_eligible, review_receipt_view(execution), positions))
-        return dict(**sync, steps=steps, handoffSnapshot=handoff_snapshot,
+        from owner_brief import project
+        brief = project(cfg, row, loaded, sync)
+        if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
+            raise ValueError("enrollment changed")
+        return dict(**sync, brain=brief, steps=steps, handoffSnapshot=handoff_snapshot,
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
                     replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),

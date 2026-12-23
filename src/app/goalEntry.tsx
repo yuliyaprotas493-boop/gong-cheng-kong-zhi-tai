@@ -1,3 +1,4 @@
+import type { GoalFocus } from "../ui/GoalBrief";
 import { ageText, ChunkBoundary, ChunkFallback, GoalControls, GoalRuntimePanel, HomePageRow, HomeSubpage, listTimeLabel, parseTime } from "./index";
 import { Suspense, useState } from "./externals";
 
@@ -79,13 +80,19 @@ export const rtChecked = (iso: string, now: number) => {
 };
 
 
-export function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:SanshengData|null}){
+export function GoalEntry({resources=false,snapshot,focus="任务"}:{resources?:boolean;focus?:GoalFocus;snapshot?:SanshengData|null}){
   const [open,setOpen]=useState(false);
-  const title=resources?"职能保底与资源":"目标指挥台";
+  const [title,value]=resources?["职能保底与资源","席位 · 线路 · 并发"]:{
+    总览:["目标与决定","当前目标 · 等待原因"],
+    沟通:["目标待办","需要你拍板的事项"],
+    任务:["目标指挥台","计划 · 待办 · 成果 · 终端"],
+    动态:["目标执行情况","活动席位 · 释放情况"],
+    更多:["个人记忆与费用","适用范围 · 额度 · 支出"]
+  }[focus];
   return <div className="grp mb-3 overflow-hidden">
-    <HomePageRow title={title} value={resources?"席位 · 线路 · 并发":"计划 · 待办 · 成果 · 终端"} onClick={()=>setOpen(true)}/>
+    <HomePageRow title={title} value={value} onClick={()=>setOpen(true)}/>
     {open&&<HomeSubpage title={title} onClose={()=>setOpen(false)}>
-      <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalControls resources={resources}/></Suspense></ChunkBoundary>
+      <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalControls resources={resources} focus={focus}/></Suspense></ChunkBoundary>
       {snapshot&&<div className="grp p-4"><ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalRuntimePanel value={snapshot.goalRuntime} generatedAt={snapshot.generatedAt}/></Suspense></ChunkBoundary></div>}
     </HomeSubpage>}
   </div>
