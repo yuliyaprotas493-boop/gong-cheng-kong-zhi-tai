@@ -51,6 +51,35 @@ class SuggestionAccess(unittest.TestCase):
         c.spec["culture"]["enabled"] = True
         self.assertIsNone(self.advice("suggest"))
 
+    def test_removed_enrollment_hides_correction_in_both_modes(self):
+        c = self.chain
+        config = json.loads(c.path.read_text())
+        c.path.write_text(json.dumps(dict(config, goals=[])))
+        for mode in ("suggest", "discuss"):
+            self.assertIsNone(self.advice(mode))
+
+    def test_old_config_copy_cannot_restore_a_removed_enrollment(self):
+        c = self.chain
+        backup = c.root / "old-config.json"
+        backup.write_bytes(c.path.read_bytes())
+        config = json.loads(c.path.read_text())
+        c.path.write_text(json.dumps(dict(config, goals=[])))
+        c.policy["config"] = str(backup)
+        for mode in ("suggest", "discuss"):
+            self.assertIsNone(self.advice(mode))
+
+    def test_invalid_authority_or_plan_cannot_release_correction(self):
+        c = self.chain
+        original = c.path.read_text()
+        for field in ("authorizationDigest", "approvedPlan"):
+            with self.subTest(field=field):
+                config = json.loads(original)
+                config["goals"][0][field] = "a" * 64
+                c.path.write_text(json.dumps(config))
+                self.assertIsNone(self.advice("suggest"))
+                c.path.write_text(original)
+                self.assertEqual(self.advice("discuss")["views"][0]["interpretation"], "私有更正")
+
 
 class Replay(unittest.TestCase):
     setUp = projection.Projection.setUp

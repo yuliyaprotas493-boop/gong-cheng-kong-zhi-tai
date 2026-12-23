@@ -164,7 +164,7 @@ def intake(path, policy, config, command, envelope, factory):
     if mode != "execute":
         ledger.advice_seen(db, **_ids(rule, version), mark=True)
         from decision_culture import current_suggestions
-        culture = current_suggestions(config, rule, culture, path=path, mode=mode)
+        culture = current_suggestions(config, rule, culture, path=path, mode=mode, config_path=policy["config"])
         return dict(state="advice_only", advice=dict(
             professional=prediction["professional"], culture=culture,
             consultation=prediction["consultation"], personal=None))
