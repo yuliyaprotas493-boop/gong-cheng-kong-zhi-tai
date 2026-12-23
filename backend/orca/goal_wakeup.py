@@ -12,16 +12,14 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 from task_snapshot import JsonSnapshot
+import elastic_schedule
 
 
 def read_config(path):
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism"} or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
-    if type(raw.get("maxConcurrent", 1)) is not int or not 1 <= raw.get("maxConcurrent", 1) <= 4:
-        raise ValueError("maxConcurrent must be 1–4")
-    if type(raw.get("stepParallelism", 1)) is not int or not 1 <= raw.get("stepParallelism", 1) <= 4 or raw.get("maxConcurrent", 1) * raw.get("stepParallelism", 1) > 4:
-        raise ValueError("stepParallelism must be 1–4; total configured lanes at most 4")
+    elastic_schedule.validate_wakeup_limits(raw)
     for key in ("db", "dataDir"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError("explicit absolute host paths required")
@@ -116,7 +114,7 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
+    return [stamp, config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
 def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False):
@@ -137,7 +135,8 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False)
         store = ChannelTasks(config["db"])
         loaded = gr.load_goal(store, row["id"])
         if guard(store, *loaded, False):
-            result = goal_planner.replan(config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
+            result = elastic_schedule.guarded_call(config.get("elastic"), config["dataDir"], "muse.1",
+                goal_planner.replan, config["db"], config["dataDir"], row["id"], REASON, automatic_guard=guard)
             return {"actions": [{"action": "replan_proposal", "state": result["state"] if result["state"] == "proposal_ready" else "requires_recheck"}]}
         if not enrollment_matches(read_config(config_path), config, row):
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
@@ -151,7 +150,8 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False)
         root = ChannelTasks(config["db"]).get_task(row["id"])
         return authorization_digest(config["db"], root) == row["authorizationDigest"]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
-                   auto_review=row["autoReview"], repair_limit=row["repairLimit"], parallelism=lanes,
+                   auto_review=row["autoReview"], repair_limit=row["repairLimit"],
+                   **({"elastic": config["elastic"]} if "elastic" in config else {"parallelism": lanes}),
                    manual_repair_dispatch=manual_repair_dispatch,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
 

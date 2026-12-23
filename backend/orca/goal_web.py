@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_goal as mobile
 import goal_planner
+import goal_response
 import resource_config
 import goal_intake
 import goal_schedule
@@ -791,10 +792,12 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                           and goal.get("digest") == goal_planner.gc.digest(contract)
                           and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
         handoff_snapshot = goal_planner.gc.plan_snapshot(store, root)
+        states = mobile.runner.snapshot_states(store, children)
+        positions = {t["id"]: i for i, t in enumerate(children, 1)}
         steps = []
         for t in children:
             execution = t.get("textExecution") or {}
-            manual_repair_eligible = mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
+            manual_repair_eligible = t["state"] == "paused" and mobile.runner.gc.manual_repair_blocker(store, t, row["repairLimit"]) is None
             step_plan = plan_by_key.get(t["goalStep"]["key"])
             handoff_seats = []
             if (handoff_active and step_plan is not None and t["state"] == "queued"
@@ -804,19 +807,9 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                     for seat in mr.org.SEATS
                     if seat != t["owner"] and seat.split(".", 1)[0] == department
                     and seat in channel["members"] and mr.org.permits(seat, step_plan["action"])]
-            steps.append(dict(key=t["goalStep"]["key"], label=mr.org.SEATS[t["owner"]][0],
-                              text=t["instruction"], state=mobile.runner.step_state(store,t),
-                              repairs=len(t.get("textAttemptHistory", [])), review=(execution.get("autoReview") or {}).get("status"),
-                              handoffEligible=bool(handoff_seats), handoffTaskRevision=t["revision"] if handoff_seats else None,
-                              handoffSeats=handoff_seats,
-                              manualRepairEligible=manual_repair_eligible,
-                              manualRepairRevision=t["revision"] if manual_repair_eligible else None,
-                              manualRepairPending=t.get("manualRepairAwaitingDispatch") is True,
-                              reviewPending=execution.get("status") == "review_required",
-                              reviewRevision=t["revision"] if execution.get("status") == "review_required" else None,
-                              reviewDigest=execution.get("outputDigest") if execution.get("status") == "review_required" else None,
-                              reviewReceipt=review_receipt_view(execution),
-                              delivery=bool(t.get("engineeringDelivery")), deps=[i+1 for i,other in enumerate(children) if other["id"] in t["goalStep"]["dependencyIds"]]))
+            steps.append(goal_response.detail_step(
+                t, mr.org.SEATS[t["owner"]][0], states[t["id"]], handoff_seats,
+                manual_repair_eligible, review_receipt_view(execution), positions))
         return dict(**sync, steps=steps, handoffSnapshot=handoff_snapshot,
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],

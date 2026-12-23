@@ -43,7 +43,19 @@ def read_output(root, task):
     return output
 
 
+def ledger_write(db):
+    # Each goal can have many workers. Serialize only the short read/CAS
+    # sections, never provider I/O. The underlying ledger still checks revisions.
+    path = Path(db).resolve()
+    return mr.lock(path.with_name(path.name + ".dispatch-write.lock"))
+
+
 def apply_receipt(db, task, receipt):
+    with ledger_write(db):
+        return _apply_receipt(db, task, receipt)
+
+
+def _apply_receipt(db, task, receipt):
     """Retry only the same CAS write after unrelated ledger changes."""
     run = task["textExecution"]
     for _ in range(3):
@@ -101,6 +113,9 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError("worker authorization changed")
             # The shared pool can only narrow the department's existing authority.
             bindings = [b for b in bindings if b in registry["agentPool"]["bindings"]]
+            if len(worker) == 3 and worker[2] is not None:
+                # A planned worker may never spill into a sibling's reserved pool.
+                bindings = [b for b in bindings if b == worker[2]]
             if not mr.goal_bindings(bindings, index, allow_subscription):
                 return {**current, "dispatchPreflight": "no_department_pool_route"}
         if (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
@@ -123,21 +138,23 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 # No new claim, invocation or artificial receipt. Keep the
                 # authoritative task untouched; scheduler will revisit it.
                 return {**current, "dispatchPreflight": reason}
-        for attempt in range(3):
-            if authorization_guard is not None and authorization_guard() is not True:
-                raise BlockedError("automatic enrollment changed")
-            try:
-                task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
-                    allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
-                    manual_repair_dispatch=manual_repair_dispatch)
-                break
-            except RevisionConflictError:
-                if attempt == 2:
-                    raise
-                # Only retry an uncommitted claim; the task revision must
-                # still match the original selection. Never resend a prompt.
-                store = ChannelTasks(db)
-                store._check_text_revision(store.get_task(task_id), expected_revision)
+        with ledger_write(db):
+            store = ChannelTasks(db)
+            for attempt in range(3):
+                if authorization_guard is not None and authorization_guard() is not True:
+                    raise BlockedError("automatic enrollment changed")
+                try:
+                    task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
+                        allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
+                        manual_repair_dispatch=manual_repair_dispatch)
+                    break
+                except RevisionConflictError:
+                    if attempt == 2:
+                        raise
+                    # Only retry an uncommitted claim; the task revision must
+                    # still match the original selection. Never resend a prompt.
+                    store = ChannelTasks(db)
+                    store._check_text_revision(store.get_task(task_id), expected_revision)
         run = task["textExecution"]
         def authorized():
             current = ChannelTasks(db)
