@@ -15,6 +15,17 @@ import resource_config
 import spend_account as account
 
 
+def _unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("ambiguous handoff data")
+    return value
+
+
+def _invalid_number(value):
+    raise ValueError("nonfinite value in handoff data")
+
+
 def private(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
@@ -22,7 +33,7 @@ def private(path):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or info.st_mode & 0o077 or info.st_size > 1024 * 1024):
             raise PermissionError("private handoff file required")
-        return json.load(handle)
+        return json.load(handle, object_pairs_hook=_unique, parse_constant=_invalid_number)
 
 
 def directory(endpoint):

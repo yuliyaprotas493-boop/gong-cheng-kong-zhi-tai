@@ -1,4 +1,4 @@
-"""Trusted local host only. No SSH endpoint, source write or automatic acceptance.
+"""Trusted local host only. No SSH endpoint, task write or automatic acceptance.
 
 The host keeps one private control directory separate from both data roots.
 grant.json there is the current serialized organization_handoff.Grant. Both
@@ -6,9 +6,11 @@ Endpoint.environment values are absolute data roots containing their ledgers.
 Use 'scope' for the target account request (maxCalls=1), then 'describe' to
 inspect the proposed permission. The target operator independently installs
 the exact permit in <target>/handoff-permit.json (0600). 'run' consumes both.
-Keep the control directory across restarts and grant changes.
+Keep the control directory across restarts and grant changes. Organizational
+exchanges use separate approvals and a durable source claim via handoff_exchange.
 """
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -32,38 +34,76 @@ def read_grant(control):
     return handoff.Grant(**raw)
 
 
-def run(control, channel, seat):
+def run(control, channel, seat, *, exchange_action=None):
+    """Only a new request may issue a call. All review operations are local reads."""
+    exchange = exchange_action is not None
+    if exchange and exchange_action not in ("offer", "permit", "request", "status", "target-review",
+                                              "release", "source-review", "accept"):
+        raise ValueError("unknown exchange action")
     control = Path(control).resolve(strict=True)
     if control.stat().st_uid != os.getuid() or control.stat().st_mode & 0o077:
         raise PermissionError("private control directory required")
     grant = read_grant(control)
     for endpoint in (grant.source, grant.target):
-        if control.is_relative_to(target.directory(endpoint)):
+        directory = target.directory(endpoint)
+        if control.is_relative_to(directory) or directory.is_relative_to(control):
             raise PermissionError("separate host control directory required")
     invocation, scope = target.scope(grant)
     checkpoint = control / (invocation + ".json")
     root = target.directory(grant.target)
     receipt = root / "resource-receipts" / (invocation + ".json")
     permit_path = root / "handoff-permit.json"
+    origin = target.directory(grant.source)
+    owner_claim = origin / (invocation + ".claim.json")
+    if exchange and (origin.stat().st_uid != os.getuid() or origin.stat().st_mode & 0o077):
+        raise PermissionError("private source environment required")
+
+    def local_permit(permit):
+        # An organizational exchange cannot be read through the single-owner
+        # advisory command. Its approval and checkpoint identities are distinct.
+        marks = (owner_claim, origin / (invocation + ".offer.json"), root / (invocation + ".permit.json"),
+                 origin / "handoff-identity.json", root / "handoff-identity.json")
+        if any(map(os.path.lexists, marks)) or digest(target.private(permit_path)) != digest(permit):
+            raise PermissionError("target authorization changed")
 
     def packet():
         return handoff.open_session(grant.source.ledger, source=grant.source, target=grant.target,
                                     grant=grant, current=lambda: read_grant(control), peer_time=int(time.time()))
 
-    with mr.lock(checkpoint.with_suffix(".lock")):
+    owner_lock = mr.lock(owner_claim.with_suffix(".lock")) if exchange else nullcontext()
+    with owner_lock, mr.lock(checkpoint.with_suffix(".lock")):
         permit, source, binding = target.describe(grant, channel, seat)
-        if digest(target.private(permit_path)) != digest(permit):
-            raise PermissionError("target authorization changed")
+        if not exchange:
+            local_permit(permit)
         job = packet()
         if job["action"] not in ("research", "document", "strategy") or not mr.org.permits(seat, job["action"]):
             raise PermissionError("text advice outside role")
-        identity = digest([permit, {k: v for k, v in job.items() if k != "session"}])
+        if exchange:
+            from handoff_approval import Exchange
+            approval = Exchange(control, grant, permit, job)
+            if exchange_action in ("offer", "permit"):
+                approval.preview(exchange_action)
+                refreshed = packet()
+                refreshed["session"] = job["session"]
+                if refreshed != job or target.describe(grant, channel, seat)[0] != permit:
+                    raise PermissionError("exchange preview changed")
+                return approval.preview(exchange_action)
+            approval.require()
+            identity = approval.identity
+        else:
+            identity = digest([permit, {k: v for k, v in job.items() if k != "session"}])
 
         def authorized():
             current, _, _ = target.describe(grant, channel, seat)
             latest = packet()
             latest["session"] = job["session"]
-            return latest == job and current == permit and digest(target.private(permit_path)) == digest(permit)
+            if exchange:
+                approval.require()
+                if target.private(owner_claim) != {"identity": identity}:
+                    raise PermissionError("source claim changed")
+            else:
+                local_permit(permit)
+            return latest == job and current == permit
 
         def connect(selected, cwd):
             # run_bound rechecks before_prompt after the durable publication,
@@ -71,7 +111,9 @@ def run(control, channel, seat):
             return target.client(permit, selected, cwd)
 
         record = None
-        if checkpoint.exists():
+        if os.path.lexists(checkpoint):
+            if exchange and target.private(owner_claim) != {"identity": identity}:
+                raise PermissionError("source claim changed")
             previous = target.private(checkpoint)
             if previous["identity"] != identity:
                 raise PermissionError("handoff authority changed")
@@ -84,11 +126,21 @@ def run(control, channel, seat):
                 record = saved
             elif (previous.get("waiting") == digest(saved)
                   and target.unsent(root, permit, saved, invocation, job["action"])):
+                if exchange and exchange_action != "request":
+                    return {"state": "resource_waiting"}
                 job["session"] = previous["session"]
             else:
                 return {"state": "reconciliation_required"}
-        elif receipt.exists():
+        elif os.path.lexists(receipt) or exchange and os.path.lexists(owner_claim):
             return {"state": "reconciliation_required"}
+        elif exchange:
+            if exchange_action == "status":
+                return {"state": "not_requested"}
+            if exchange_action != "request":
+                raise PermissionError("no previous exchange")
+            # This independent source record also fences a changed target or
+            # a replacement control directory, even after loss of a checkpoint.
+            mr.atomic_json(owner_claim, {"identity": identity})
         if record is None:
             # Durable before the first possible send. A crash, loss of the target
             # receipt or a changed target never causes an automatic resend.
@@ -120,6 +172,16 @@ def run(control, channel, seat):
             raise PermissionError("invalid advisory receipt")
         if not target.funded(root, permit, record):
             return {"state": "reconciliation_required"}
+        if exchange:
+            result = approval.finish(exchange_action, record)
+            if (not authorized() or digest(target.private(receipt)) != digest(record)
+                    or target.private(checkpoint) != {"identity": identity, "receipt": digest(record)}
+                    or not target.funded(root, permit, record)):
+                raise PermissionError("exchange changed during review")
+            check = exchange_action if exchange_action in ("source-review", "target-review") else "status"
+            if approval.finish(check, record) != result:
+                raise PermissionError("approval changed during review")
+            return result
         return {"state": "review_required", "advice": record["output"], "receipt": digest(record)}
 
 

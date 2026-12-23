@@ -47,6 +47,27 @@ class Acceptance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incomplete owner"):
                 verify.verify("owner-journey", json.dumps(data))
 
+    def test_exchange_requires_every_check_and_only_redacted_states(self):
+        transfer = dict(httpRequests=1, replayRequests=0, deniedChanges=2, directWriteback=False,
+                        transferredDependencies=1, targetSettledMicros=1, independentApprovals=True,
+                        withheldBeforeRelease=True, separateRecords=True, blockedStalePermit=True,
+                        explicitAcceptance=True, states=["target_review_required", "source_review_required",
+                                                        "advice_accepted"])
+        proof = dict(ok=True, simulated=True, mobileConfirmation=True, privacyChecks=True, tasks=4,
+                     reviews=4, organizationGroups=4, reviewPromptsChecked=4, acceptanceChecks=2,
+                     restrictedWorkerPrompts=2, verifiedSignoffs=1, blindSamples=1, corrections=1,
+                     withdrawals=2, sourcePerAcceptedMicros="11", sourceSettledMicros="11",
+                     sourceStageCalls=dict(plan=1, consult=2, construction=4, review=4),
+                     includedRouteWarmups=2, tokens=None, handoff=transfer)
+        self.assertEqual(verify.verify("owner-journey", json.dumps(proof)), proof)
+        failures = [{k: v for k, v in transfer.items() if k != missing} for missing in transfer]
+        failures.extend(dict(transfer, **change) for change in (
+            dict(advice="private"), dict(httpRequests=True), dict(httpRequests=2), dict(replayRequests=1),
+            dict(states=transfer["states"][::-1]), dict(blockedStalePermit=False), dict(explicitAcceptance=1)))
+        for bad in failures:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "incomplete owner"):
+                verify.verify("owner-journey", json.dumps(dict(proof, handoff=bad)))
+
     def test_only_heavy_profile_includes_large_payloads_and_long_recovery(self):
         default = dict(verify.commands(False))
         stress = dict(verify.commands(True))

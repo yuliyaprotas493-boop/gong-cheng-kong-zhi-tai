@@ -39,6 +39,7 @@ class Advisor(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        self.server.attempts += 1
         size = int(self.headers["Content-Length"])
         if self.path != "/advice" or not 0 < size <= 65536 or "Authorization" in self.headers:
             self.send_error(400)
@@ -72,6 +73,7 @@ def handoff(case, home, status):
     import resource_config as cfg
     import spend_account as account
     import organization_handoff as bridge
+    from owner_exchange_checks import check_exchange
     import test_model_resources as models
     from channel_tasks import ChannelTasks
 
@@ -95,18 +97,19 @@ def handoff(case, home, status):
     routes = target / "routes.json"
 
     def invoke(action, *, denied=False):
-        command = [sys.executable, "-B", str(ORCA / "handoff_session.py"), action, str(control),
+        command = [sys.executable, "-B", str(ORCA / "handoff_exchange.py"), action, str(control),
                    "--channel", "other", "--seat", seat]
         proc = subprocess.run(command, cwd=ORCA, timeout=20, capture_output=True)
         if denied:
-            require(proc.returncode == 1 and not proc.stdout
+            require(proc.returncode == 1 and not proc.stdout and len(proc.stderr.splitlines()) == 1
                     and json.loads(proc.stderr) == {"error": "handoff_not_confirmed"}, "handoff_fail_closed")
             return
-        require(proc.returncode == 0, "handoff_" + action)
+        require(proc.returncode == 0 and not proc.stderr and len(proc.stdout.splitlines()) == 1, "handoff_" + action)
         return json.loads(proc.stdout)
 
     with HTTPServer(("127.0.0.1", 0), Advisor) as server:
         server.calls = []
+        server.attempts = 0
         url = f"http://127.0.0.1:{server.server_port}/advice"
         mr.atomic_json(routes, dict(agent=dict(url=url, model="writer", funding="free", reportsModel=True)))
         with patch.dict(os.environ, CONSOLE_AG_UI_ROUTES_FILE=str(routes)):
@@ -118,30 +121,17 @@ def handoff(case, home, status):
                 dict(sourceId="agent", model="writer", funding="free", reserveMicros=10)],
                 scopeLimits=dict(version=1, requests=[dict(**invoke("scope"), capMicros=10, maxCalls=1)]))
             account.configure(target, book, expected_revision=0)
-            mr.atomic_json(target / "handoff-permit.json", invoke("describe"))
             before = case.db.read_bytes(), db.read_bytes(), account.status(case.root)
             thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                # A completed task row alone cannot authorize release to a new environment.
-                run = dep["textExecution"]
-                for marker in (run, run["autoReview"]):
-                    path = case.root / "resource-receipts" / (marker["invocation"] + ".json")
-                    saved = path.read_bytes()
-                    try:
-                        mr.atomic_json(path, dict(json.loads(saved), output="changed"))
-                        invoke("run", denied=True)
-                        require(not server.calls and not account.status(target)["heldMicros"], "unverified_release")
-                    finally:
-                        path.write_bytes(saved)
-                first = invoke("run")
-                require(first["state"] == "review_required" and first["advice"] == ADVICE, "target_result")
-                require(invoke("run") == first and len(server.calls) == 1, "replay_sent")
+                checks = check_exchange(grant, dep["textExecution"], invoke, server.calls, ADVICE, require)
             finally:
                 server.shutdown()
                 thread.join(2)
             require(not thread.is_alive(), "http_thread")
             require(before == (case.db.read_bytes(), db.read_bytes(), account.status(case.root)), "target_writeback")
+            require(server.attempts == len(server.calls) == 1, "http_attempts")
             data = server.calls[0]
             require((data["tools"], data["context"], data["state"], data["forwardedProps"]) == ([], [], {}, {}),
                     "target_privileges")
@@ -159,7 +149,7 @@ def handoff(case, home, status):
             clean([job, data], (*PRIVATE, TARGET, BING_CONTEXT_MARKER, str(home), case.envelope["originalInput"]), "target_privacy")
             require(account.status(target)["heldMicros"] == 10 and settle(target) == 1, "target_hold")
             require(account.status(target)["spentMicros"] == 1, "target_cost")
-            return dict(httpRequests=len(server.calls), replayRequests=len(server.calls)-1, deniedChanges=2,
+            return dict(httpRequests=len(server.calls), replayRequests=len(server.calls)-1, **checks,
                         directWriteback=False, transferredDependencies=len(job["evidence"]),
                         targetSettledMicros=account.status(target)["spentMicros"])
 
@@ -315,6 +305,7 @@ def run(case, home):
 
 def main():
     sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.path.insert(0, str(ORCA))
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "HOME": tmp, "TMPDIR": tmp, "PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}, clear=True):

@@ -151,18 +151,21 @@ def verify(name, log):
         return record
     if name == "owner-journey":
         record = json.loads(log)
-        transfer = record.get("handoff", {})
+        transfer = dict(httpRequests=1, replayRequests=0, deniedChanges=2, directWriteback=False,
+                        transferredDependencies=1, targetSettledMicros=1, independentApprovals=True,
+                        withheldBeforeRelease=True, separateRecords=True, blockedStalePermit=True,
+                        explicitAcceptance=True, states=["target_review_required", "source_review_required",
+                                                        "advice_accepted"])
         require(all(record.get(key) is True for key in ("ok", "simulated", "mobileConfirmation", "privacyChecks"))
                 and record.get("tasks") == record.get("reviews") == record.get("organizationGroups") == 4
-                and record.get("reviewPromptsChecked") == 4 and transfer.get("deniedChanges") == 2
+                and record.get("reviewPromptsChecked") == 4 and record.get("sourceSettledMicros") == "11"
                 and record.get("acceptanceChecks") == record.get("restrictedWorkerPrompts") == 2
                 and record.get("verifiedSignoffs") == record.get("blindSamples") == record.get("corrections") == 1
                 and record.get("withdrawals") == 2 and record.get("sourcePerAcceptedMicros") == "11"
                 and record.get("sourceStageCalls") == dict(plan=1, consult=2, construction=4, review=4)
                 and record.get("includedRouteWarmups") == 2 and record.get("tokens", 0) is None
-                and transfer.get("httpRequests") == transfer.get("transferredDependencies") == 1
-                and transfer.get("targetSettledMicros") == 1 and transfer.get("replayRequests") == 0
-                and transfer.get("directWriteback") is False, "incomplete owner journey")
+                and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
+                "incomplete owner journey")
         return record
     if name == "goal-brief":
         require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
