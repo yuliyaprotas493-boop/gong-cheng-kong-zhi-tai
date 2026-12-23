@@ -199,3 +199,20 @@ class Approvals(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.finish("release")
         self.assertEqual(json.loads(path.read_text()), dict(conflict=True))
+
+    def test_commit_interruption_is_visible_and_requires_explicit_retry(self):
+        self.authorize()
+        self.install("release", self.finish("target-review"))
+        with patch.object(Path, "rename", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            self.finish("release")
+        self.assertEqual(self.exchange().finish("status", self.record)["state"], "release_pending")
+        with self.assertRaises(PermissionError):
+            self.finish("source-review")
+        self.assertEqual(self.finish("release")["state"], "source_review_required")
+        self.install("accept", self.finish("source-review"))
+        self.assertEqual(self.finish("accept")["state"], "advice_accepted")
+        seal = self.path("released").with_suffix(".confirmed.json")
+        seal.rename(seal.with_suffix(".held"))
+        for action in ("status", "release", "accept", "source-review"):
+            with self.assertRaises(PermissionError):
+                self.finish(action)

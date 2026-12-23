@@ -112,10 +112,15 @@ def run(control, channel, seat, *, exchange_action=None):
 
         record = None
         if os.path.lexists(checkpoint):
-            if exchange and target.private(owner_claim) != {"identity": identity}:
-                raise PermissionError("source claim changed")
             previous = target.private(checkpoint)
-            if previous["identity"] != identity:
+            preflight = "waiting" in previous and "receipt" not in previous
+            if exchange:
+                claim = {"identity": previous["identity"]}
+                if preflight:
+                    claim["preflight"] = digest(previous)
+                if target.private(owner_claim) != claim:
+                    raise PermissionError("source claim changed")
+            if previous["identity"] != identity and not (exchange and preflight and approval.renewed(previous)):
                 raise PermissionError("handoff authority changed")
             if not receipt.is_file():
                 return {"state": "reconciliation_required"}
@@ -126,14 +131,19 @@ def run(control, channel, seat, *, exchange_action=None):
                 record = saved
             elif (previous.get("waiting") == digest(saved)
                   and target.unsent(root, permit, saved, invocation, job["action"])):
-                if exchange and exchange_action != "request":
-                    return {"state": "resource_waiting"}
+                if exchange:
+                    approval.require_unpublished()
+                    if exchange_action != "request":
+                        return {"state": "resource_waiting"}
+                    approval.require()
+                    mr.atomic_json(owner_claim, {"identity": identity})
                 job["session"] = previous["session"]
             else:
                 return {"state": "reconciliation_required"}
         elif os.path.lexists(receipt) or exchange and os.path.lexists(owner_claim):
             return {"state": "reconciliation_required"}
         elif exchange:
+            approval.require_unpublished()
             if exchange_action == "status":
                 return {"state": "not_requested"}
             if exchange_action != "request":
@@ -157,7 +167,14 @@ def run(control, channel, seat, *, exchange_action=None):
             if digest(target.private(receipt)) != digest(record):
                 raise PermissionError("handoff receipt changed")
             if record["state"] == "resource_waiting" and target.unsent(root, permit, record, invocation, job["action"]):
-                mr.atomic_json(checkpoint, dict(identity=identity, session=job["session"], waiting=digest(record)))
+                waiting = dict(identity=identity, session=job["session"], waiting=digest(record))
+                if exchange:
+                    budget = target.account.status(root)
+                    if budget["revision"] != permit["revision"] or budget.get("reconciliationRequired"):
+                        raise PermissionError("handoff budget changed")
+                    waiting.update(accountCap=budget["capMicros"], revision=budget["revision"])
+                    mr.atomic_json(owner_claim, dict(identity=identity, preflight=digest(waiting)))
+                mr.atomic_json(checkpoint, waiting)
                 return {"state": "resource_waiting"}
             if record["state"] != "completed":
                 return {"state": "reconciliation_required"}
@@ -173,15 +190,13 @@ def run(control, channel, seat, *, exchange_action=None):
         if not target.funded(root, permit, record):
             return {"state": "reconciliation_required"}
         if exchange:
-            result = approval.finish(exchange_action, record)
-            if (not authorized() or digest(target.private(receipt)) != digest(record)
-                    or target.private(checkpoint) != {"identity": identity, "receipt": digest(record)}
-                    or not target.funded(root, permit, record)):
-                raise PermissionError("exchange changed during review")
-            check = exchange_action if exchange_action in ("source-review", "target-review") else "status"
-            if approval.finish(check, record) != result:
-                raise PermissionError("approval changed during review")
-            return result
+            def validate():
+                if (not authorized() or digest(target.private(receipt)) != digest(record)
+                        or target.private(checkpoint) != {"identity": identity, "receipt": digest(record)}
+                        or not target.funded(root, permit, record)):
+                    raise PermissionError("exchange changed during review")
+
+            return approval.finish(exchange_action, record, validate)
         return {"state": "review_required", "advice": record["output"], "receipt": digest(record)}
 
 

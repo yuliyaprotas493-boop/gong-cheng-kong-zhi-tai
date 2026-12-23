@@ -75,3 +75,96 @@ class Preflight(unittest.TestCase):
             self.invoke()
         self.assertEqual(self.invoke(), {"state": "reconciliation_required"})
         self.assertFalse(self.calls)
+
+
+class Renewal(unittest.TestCase):
+    def setUp(self):
+        from test_handoff_exchange import Exchange
+        x = self.exchange = Exchange()
+        self.addCleanup(x.doCleanups)
+        configure = account.configure
+
+        def extra(root, policy, **kwargs):
+            self.policy = policy
+            policy["scopeLimits"]["requests"].append(dict(scope="a"*64, capMicros=20))
+            return configure(root, policy, **kwargs)
+
+        with patch.object(account, "configure", side_effect=extra):
+            x.setup_exchange()
+        self.invoke = x.invoke
+        x.enroll()
+        for i in range(2):
+            hold, reason = account.reserve(x.target, dict(sourceId="agent", model="writer"), dict(funding="free"),
+                                           "prior"+str(i), "b"*64, "a"*64)
+            self.assertIsNone(reason)
+            self.assertEqual(hold["reservedMicros"], 10)
+        self.assertEqual(self.invoke("request"), dict(state="resource_waiting"))
+        self.assertFalse(x.session.calls)
+        self.receipt = x.target / "resource-receipts" / (x.key + ".json")
+        self.original = handoff_target.private(self.receipt)
+
+    def renew(self, cap=30):
+        x = self.exchange
+        account.configure(x.target, dict(self.policy, capMicros=cap), expected_revision=1)
+        for action in ("offer", "permit"):
+            with self.assertRaises(PermissionError):
+                self.invoke("request")
+            mr.atomic_json(x.path(action), self.invoke(action)["approval"])
+        self.assertFalse(x.session.calls)
+
+    def test_raise_total_and_reapprove_resumes_same_unsent_prompt_once(self):
+        self.renew()
+        x = self.exchange
+        self.assertEqual(self.invoke("status"), dict(state="resource_waiting"))
+        self.assertFalse(x.session.calls)
+        for _ in range(2):
+            self.assertEqual(self.invoke("request")["state"], "target_review_required")
+        saved = handoff_target.private(self.receipt)
+        self.assertEqual(saved["fingerprint"], self.original["fingerprint"])
+        self.assertEqual(saved["budget"]["revision"], 2)
+        self.assertEqual(len(x.session.calls), 1)
+        self.assertEqual(account.status(x.target)["heldMicros"], 30)
+
+    def test_revision_without_increase_does_not_renew(self):
+        self.renew(20)
+        account.settle(self.exchange.target, "prior0", 0, "c"*64)
+        with self.assertRaises(PermissionError):
+            self.invoke("request")
+        self.assertFalse(self.exchange.session.calls)
+
+    def test_change_of_route_and_topup_cannot_replace_original_request(self):
+        c = self.exchange.session
+        mr.atomic_json(c.routes, dict(agent=dict(c.route, url="http://127.0.0.1:9999/new")))
+        self.renew()
+        with self.assertRaises(PermissionError):
+            self.invoke("request")
+        self.assertFalse(c.calls)
+
+    def test_changed_preflight_or_existing_hold_cannot_be_renewed(self):
+        x = self.exchange
+        self.renew()
+        with patch.object(mr, "run_bound", side_effect=AssertionError("invoked")):
+            for change in (dict(fingerprint="other"), dict(state="in_flight")):
+                mr.atomic_json(self.receipt, dict(self.original, **change))
+                self.assertEqual(self.invoke("request"), dict(state="reconciliation_required"))
+            mr.atomic_json(self.receipt, self.original)
+            invocation, scope = handoff_target.scope(x.session.grant)
+            _, reason = account.reserve(x.target, dict(sourceId="agent", model="writer"), dict(funding="free"),
+                                        invocation, self.original["fingerprint"], scope)
+            self.assertIsNone(reason)
+            self.assertEqual(self.invoke("request"), dict(state="reconciliation_required"))
+        self.assertFalse(x.session.calls)
+
+    def test_topup_cannot_replace_source_claim_or_published_exchange(self):
+        x = self.exchange
+        self.renew()
+        checkpoint = x.session.control / (x.key + ".json")
+        original = handoff_target.private(checkpoint)
+        mr.atomic_json(checkpoint, dict(original, session="another"))
+        with self.assertRaisesRegex(PermissionError, "source claim changed"):
+            self.invoke("request")
+        mr.atomic_json(checkpoint, original)
+        mr.atomic_json(x.path("released"), dict(receipt="unresolved"))
+        with self.assertRaisesRegex(PermissionError, "requires reconciliation"):
+            self.invoke("request")
+        self.assertFalse(x.session.calls)

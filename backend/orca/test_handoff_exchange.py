@@ -165,3 +165,36 @@ class Exchange(unittest.TestCase):
         with self.assertRaises((ValueError, PermissionError)):
             self.invoke("request")
         self.assertFalse(self.session.calls)
+
+    def test_interrupted_release_and_accept_require_explicit_retry(self):
+        self.setup_exchange()
+        self.enroll()
+        self.invoke("request")
+        permit = self.path("permit")
+        held = permit.with_suffix(".held")
+        write = mr.atomic_json
+        for action, side, marker, expected in (
+            ("release", "target", "released", "source_review_required"),
+            ("accept", "source", "accepted", "advice_accepted"),
+        ):
+            self.approve(side + "-review", action)
+            original = self.path(action).read_bytes()
+
+            def revoke(path, *args, **kwargs):
+                if path == self.path(marker):
+                    permit.rename(held)
+                return write(path, *args, **kwargs)
+
+            with patch.object(mr, "atomic_json", side_effect=revoke), self.assertRaises(PermissionError):
+                self.invoke(action)
+            held.rename(permit)
+            self.assertFalse(self.path(marker).with_suffix(".confirmed.json").exists())
+            for op in ("status", "request"):
+                self.assertEqual(self.invoke(op)["state"], action + "_pending")
+            if action == "release":
+                with self.assertRaises(PermissionError):
+                    self.invoke("source-review")
+            self.assertEqual(self.invoke(action)["state"], expected)
+            self.assertEqual(self.invoke("status")["state"], expected)
+            self.assertEqual(self.path(action).read_bytes(), original)
+        self.assertEqual(len(self.session.calls), 1)
