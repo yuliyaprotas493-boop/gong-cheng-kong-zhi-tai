@@ -116,6 +116,8 @@ class Limits(unittest.TestCase):
         self.configure()
         script = """
 import sys, os
+# os._exit deliberately skips atexit. Use one-shot Rust children here.
+os.environ["CONSOLE_CORE_STREAM"] = "0"
 from pathlib import Path
 import test_model_resources as models, model_resources as mr
 case = models.ResourceTests()
