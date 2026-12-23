@@ -57,7 +57,7 @@ def dispatch_state(store, task, goal, state, directory):
             and getattr(store, "path", None)):
         import step_history
         try:
-            step_history.check(store.path, directory, goal["contract"], task)
+            step_history.verify_store(store, directory, task)
         except BlockedError:
             return "reconciliation_required"
     files = goal["contract"].get("contextFiles")

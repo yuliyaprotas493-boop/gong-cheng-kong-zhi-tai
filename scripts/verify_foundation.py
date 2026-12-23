@@ -138,8 +138,8 @@ def verify(name, log):
             require(int(counts[0]) >= 4 and all("test_" + case + " (" in log for case in (
                 "unbound_graph", "manual", "finalize", "changed")), "missing organization upgrade coverage")
         if name == "origin-upgrade":
-            require(int(counts[0]) >= 9 and all("test_" + case + " (" in log for case in (
-                "inventory", "unbound", "accept", "bound", "signed", "manual", "materials", "replan", "revise")),
+            require(int(counts[0]) >= 10 and all("test_" + case + " (" in log for case in (
+                "review_claim", "inventory", "unbound", "accept", "bound", "signed", "manual", "materials", "replan", "revise")),
                 "missing legacy upgrade coverage")
         return dict(pythonTests=sum(map(int, counts)))
     if name == "spend-upgrade":

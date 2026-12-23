@@ -3,7 +3,9 @@
 The task JSON can be restored separately from both the model receipts and
 the budget ledger. A fresh invocation is not a safe recovery for an older
 copy of the same request. One slot per step, repair number and action lives
-beside the original task ledger. It holds digests only.
+under a request-specific directory beside the original task ledger. It
+holds digests only. Listing the entire request also catches rolls back to
+an earlier step key, or to a previous revision of a repaired step.
 """
 from dataclasses import dataclass
 import json
@@ -14,11 +16,71 @@ import stat
 from channel_tasks import BlockedError
 from channel_tasks_goal import step_invocation
 from channels.goal_contract import digest
-from durable_files import atomic_json, lock
+from durable_files import atomic_json, lock, sync_directory
 
 
 def _reject():
     raise BlockedError("task and dispatch history disagree; reconcile the original invocation")
+
+
+def _directory(path, contract):
+    key = digest(["request-v1", str(path), contract["requestId"]])
+    return path.with_name(path.name + ".step-history") / key
+
+
+def _private(directory, *, create=False):
+    for path in (directory.parent, directory):
+        if create:
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            else:
+                sync_directory(path.parent)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            _reject()
+    return True
+
+
+def _known(store, goal):
+    # Replanning can only retire unattempted tasks. Repairs keep all runs.
+    for tid in goal["stepIds"].values():
+        task = store._task_ref(tid)
+        runs = [h["execution"] for h in task.get("textAttemptHistory", ())]
+        runs.append(task.get("textExecution") or {})
+        for run in runs:
+            if run:
+                yield run["invocation"]
+                if run.get("autoReview"):
+                    yield run["autoReview"]["invocation"]
+
+
+def require_plan(store, goal):
+    """An older plan must not silently forget a newer invocation."""
+    try:
+        directory = _directory(Path(store.path).resolve(), goal["contract"])
+        if _private(directory):
+            known = set(_known(store, goal))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    if (not entry.name.endswith(".json") or entry.name[:-5] not in known
+                            or not entry.is_file(follow_symlinks=False)):
+                        _reject()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        _reject()
+
+
+def require_replan(store, row):
+    from channels import goal_origin
+    goal = row["goalContract"]
+    goal_origin.require(store.path, goal, channel=row["channel_id"])
+    require_plan(store, goal)
 
 
 @dataclass(frozen=True)
@@ -28,9 +90,12 @@ class Slot:
     binding: str | None
 
     def check(self, root, *, issuing=False):
-        if self.path.parent.is_symlink():
-            _reject()
-        if not os.path.lexists(self.path):
+        directory = self.path.parent
+        path = self.path
+        if not _private(directory) or not os.path.lexists(path):
+            # Early v2 claims lived directly under the step-history folder.
+            path = directory.parent / (self.invocation.rsplit("-", 1)[1] + ".json")
+        if not os.path.lexists(path):
             # Retain a second lookup when the task file and its local index
             # were restored together, but the original receipt directory was not.
             if self.binding is None and root and os.path.lexists(
@@ -39,17 +104,16 @@ class Slot:
             if self.binding is not None and not issuing:
                 _reject()
             return False
-        info = self.path.lstat()
+        info = path.lstat()
         if (not self.binding or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 256
                 or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or json.loads(self.path.read_bytes()) != {"claim": self.binding}):
+                or json.loads(path.read_bytes()) != {"claim": self.binding}):
             _reject()
         return True
 
     def publish(self):
         directory = self.path.parent
-        directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink() or not self.binding:
+        if not self.binding or not _private(directory, create=True):
             _reject()
         with lock(directory / ".write.lock"):
             if not self.check(None, issuing=True):
@@ -59,7 +123,6 @@ class Slot:
 def slot(db, contract, task, *, review=False, marker=None):
     path = Path(db).resolve()
     invocation = step_invocation(path, contract, task, review=review)
-    key = invocation.rsplit("-", 1)[1]
     run = task.get("textExecution") or {}
     item = marker or ((run.get("autoReview") or {}) if review else run)
     if item and item.get("invocation") != invocation:
@@ -70,7 +133,7 @@ def slot(db, contract, task, *, review=False, marker=None):
         item = {}
     proof = digest([invocation, task["id"], task["root"], run["invocation"], run["inputDigest"],
                     run["scope"], item.get("reviewer"), item.get("promptDigest")]) if item else None
-    return Slot(path.with_name(path.name + ".step-history") / (key + ".json"), invocation, proof)
+    return Slot(_directory(path, contract) / (invocation + ".json"), invocation, proof)
 
 
 def check(db, root, contract, task):
@@ -86,8 +149,9 @@ def check(db, root, contract, task):
 def verify_store(store, root, task):
     if not store or not task.get("goalStep"):
         return
-    contract = store._task_ref(task["root"])["goalContract"]["contract"]
-    check(store.path, root, contract, task)
+    goal = store._task_ref(task["root"])["goalContract"]
+    require_plan(store, goal)
+    check(store.path, root, goal["contract"], task)
 
 
 def publish(db, contract, task):

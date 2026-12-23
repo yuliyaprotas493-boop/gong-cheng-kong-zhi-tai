@@ -188,6 +188,8 @@ class _GoalMixin:
                 raise BlockedError("goal authorization or channel brief is stale")
             candidate = {**old, "steps": deepcopy(steps)}
             goal_contract.validate(candidate, text_organization.permits)
+            from step_history import require_plan
+            require_plan(self, goal)
             active = goal_contract.active_plan_children(self, root)
             old_ids = goal["stepIds"]
             by_key = {s["key"]: s for s in old["steps"]}

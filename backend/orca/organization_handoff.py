@@ -133,11 +133,12 @@ def open_session(db, *, source, target, grant, current, peer_time):
                in ("claimed", "reconciliation_required") for task in tasks):
             raise ValueError("recover existing review evidence before handoff")
         import step_history
-        for child in tasks:
-            try:
+        try:
+            step_history.require_plan(store, goal)
+            for child in tasks:
                 step_history.check(db, source.environment, contract, child)
-            except runner.BlockedError:
-                raise PermissionError("handoff requires original dispatch history") from None
+        except runner.BlockedError:
+            raise PermissionError("handoff requires original dispatch history") from None
         states = runner.snapshot_states(store, tasks)
         if any(s in ("ready_recover", "reconciliation_required", "ready_finalize", "review_required")
                for s in states.values()):

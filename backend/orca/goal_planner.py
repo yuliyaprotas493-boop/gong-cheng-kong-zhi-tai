@@ -252,7 +252,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
     with mr.lock(tt.task_lock(db, goal_id)):
         store = ChannelTasks(db)
         row, goal, children = gr.load_goal(store, goal_id)
-        goal_origin.require(db, goal)
+        tt.step_history.require_replan(store, row)
         if "delegationBinding" in goal or "intentOwner" in goal:
             raise BlockedError("authorization applies only to the approved plan")
         version = goal.get("planRevision", 1)

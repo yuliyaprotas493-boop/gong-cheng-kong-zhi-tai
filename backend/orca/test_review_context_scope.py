@@ -66,7 +66,7 @@ class Context(unittest.TestCase):
         with self.assertRaises(BlockedError):
             execution.prompt_for(author, "output", dict(autoReview=dict(marker, reviewer="xing.2")))
 
-    def test_legacy_claim_local_only(self):
+    def test_modern_claim_cannot_be_rewritten_as_legacy(self):
         self.tick()
         with patch.object(ChannelTasks, "record_text_review", side_effect=RuntimeError("crash")):
             with self.assertRaisesRegex(RuntimeError, "crash"):
@@ -86,13 +86,10 @@ class Context(unittest.TestCase):
         receipt.write_text(json.dumps(rec))
         execution.save_marker(store, task, marker)
         with patch.object(execution.mr, "run_bound", side_effect=AssertionError("legacy resend")):
-            self.assertEqual(self.auto()["state"], "review_recorded")
-            review.verify_model_review(ChannelTasks(self.db), self.root, self.task(), "reply")
+            with self.assertRaisesRegex(BlockedError, "dispatch history"):
+                self.auto()
+        self.assertNotIn("review", self.task()["textExecution"])
         self.assertEqual(len(self.clients), 2)
-        rec["fingerprint"] = "0"*64
-        receipt.write_text(json.dumps(rec))
-        with self.assertRaises(BlockedError):
-            review.verify_model_review(ChannelTasks(self.db), self.root, self.task(), "reply")
 
     def test_reviewer_replacement_cannot_reuse_evidence(self):
         self.tick()

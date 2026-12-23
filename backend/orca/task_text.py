@@ -161,6 +161,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             _goal = store.get_task(current["root"]) if current.get("goalStep") else None
             if _goal:
                 check_goal_access(db, _goal["goalContract"], authorization_guard, store, root)
+                step_history.require_plan(store, _goal["goalContract"])
             _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
             ready = (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
                     and (previous is None or previous.get("status") == "resource_waiting"))
