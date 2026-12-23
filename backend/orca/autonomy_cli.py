@@ -43,6 +43,8 @@ def main():
     live = sub.add_parser("run", help="advance enrolled goals using configured providers")
     live.add_argument("config")
     live.add_argument("--limit", type=int, default=128)
+    live.add_argument("--seconds", type=int, default=3600,
+                      help="stop scheduling new cycles after this many seconds, drain active work")
     args = parser.parse_args()
     if args.action == "demo":
         report = demo()
@@ -53,7 +55,7 @@ def main():
         stop = Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
-        report = run(args.config, limit=args.limit, stop=stop)
+        report = run(args.config, limit=args.limit, stop=stop, seconds=args.seconds)
     print(json.dumps(report, ensure_ascii=False))
 
 

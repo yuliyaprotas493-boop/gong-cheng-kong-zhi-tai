@@ -39,6 +39,20 @@ class Sequential(unittest.TestCase):
         self.doc = config(self, [ChannelTasks(self.db).get_task(self.id)])
         self.row = self.doc["goals"][0]
 
+    def test_deadline_drains_one_action_and_resumes_without_duplication(self):
+        for value in (0, -1, True, 86401):
+            with self.assertRaises(ValueError):
+                autonomy.run(self.path, seconds=value)
+        with patch.object(autonomy, "monotonic", return_value=10) as clock:
+            def expire(source, method):
+                if method == "session/prompt":
+                    clock.return_value = 11
+            self.hook = expire
+            report = autonomy.run(self.path, seconds=1)
+        self.assertEqual((report["state"], len(self.prompts())), ("deadline", 1))
+        self.assertEqual(autonomy.run(self.path)["progress"], 5)
+        self.assertEqual(len(self.prompts()), 4)
+
     def test_pause_interrupt_and_reentry(self):
         ChannelTasks(self.db).pause(self.id)
         self.assertEqual(autonomy.run(self.path)["progress"], 0)
@@ -134,8 +148,17 @@ class Sequential(unittest.TestCase):
     def test_predecessor_paused_after_successor_preflight(self):
         self._invalidate_before_send(lambda: ChannelTasks(self.db).pause(self.id))
 
+    def _first_step_receipt(self):
+        # A successor can already have its own receipt at initialize.
+        store = ChannelTasks.goal_view(self.db, self.row["id"])
+        _, _, steps = runner.load_goal(store, self.row["id"])
+        execution = steps[0]["textExecution"]
+        path = self.root / "resource-receipts" / (execution["invocation"] + ".json")
+        self.assertEqual(runner.gc.digest(json.loads(path.read_bytes())), execution["receiptDigest"])
+        return path
+
     def test_predecessor_receipt_changed_after_successor_preflight(self):
-        self._invalidate_before_send(lambda: next((self.root / "resource-receipts").glob("*.json")).write_text("{}"))
+        self._invalidate_before_send(lambda: self._first_step_receipt().write_text("{}"))
 
     def test_changed_stage_receipt_blocks_successor(self):
         next_root = ChannelTasks(self.db).create_goal("work", dict(self.contract, requestId="later"))
@@ -146,7 +169,7 @@ class Sequential(unittest.TestCase):
         self.assertFalse(autonomy.released(self.doc, successor))
         self.assertEqual(autonomy.run(self.path, limit=6)["progress"], 6)
         self.assertTrue(autonomy.released(self.doc, successor))
-        next((self.root / "resource-receipts").glob("*.json")).write_text("{}")
+        self._first_step_receipt().write_text("{}")
         self.assertFalse(autonomy.released(self.doc, successor))
         self.assertEqual(autonomy.run(self.path)["progress"], 0)
         self.assertEqual(len(self.prompts()), 4)
@@ -184,7 +207,7 @@ class Sequential(unittest.TestCase):
         view = project(self.doc, self.row)
         self.assertEqual((view["completed"], view["samples"]), (2, 2))
         self.assertGreater(view["estimateSec"], 0)
-        receipt = next((self.root / "resource-receipts").glob("*.json"))
+        receipt = self._first_step_receipt()
         receipt.write_text("{}")
         self.assertIsNone(project(self.doc, self.row)["estimateSec"])
 

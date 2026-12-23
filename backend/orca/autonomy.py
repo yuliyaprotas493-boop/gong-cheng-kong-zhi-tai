@@ -2,6 +2,7 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Event, Lock
 from pathlib import Path
+from time import monotonic
 
 import goal_wakeup as wake
 import goal_runner as runner
@@ -80,15 +81,19 @@ def checkpoint(config, row):
 
 
 class Burst:
-    def __init__(self, stop):
+    def __init__(self, stop, seconds):
+        self.deadline = monotonic() + seconds
         self.stop = stop
         self.lock = Lock()
         self.held = set()
         self.progress = 0
 
+    def stopping(self):
+        return self.stop.is_set() or monotonic() >= self.deadline
+
     def skip(self, key):
         with self.lock:
-            return self.stop.is_set() or key in self.held
+            return self.stopping() or key in self.held
 
     def advance(self, config, row, path, contenders):
         # Called while the per-goal lock is still held. A sibling cannot
@@ -115,18 +120,20 @@ class Burst:
         return result
 
 
-def run(path, *, limit=128, stop=None):
+def run(path, *, limit=128, stop=None, seconds=3600):
     """One finite burst. Re-enter with the same file to continue from the ledger."""
     if type(limit) is not int or not 1 <= limit <= 10000:
         raise ValueError("invalid cycle limit")
+    if type(seconds) is not int or not 1 <= seconds <= 86400:
+        raise ValueError("invalid scheduling duration")
     path = Path(path).resolve()
-    burst = Burst(stop or Event())
+    burst = Burst(stop or Event(), seconds)
     pending, count, results = set(), 0, {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         while True:
             config = wake.read_config(path)
             capacity = min(len(config["goals"]), config.get("maxConcurrent", 1))
-            while not burst.stop.is_set() and len(pending) < capacity and count < limit:
+            while not burst.stopping() and len(pending) < capacity and count < limit:
                 pending.add(pool.submit(wake.cycle, path, burst=burst))
                 count += 1
             if not pending:
@@ -143,6 +150,7 @@ def run(path, *, limit=128, stop=None):
                         results[result["goalId"]] = result
             if not selected:
                 break
-    state = ("interrupted" if burst.stop.is_set() else "limit" if count == limit
+    state = ("interrupted" if burst.stop.is_set() else "deadline" if burst.stopping()
+             else "limit" if count == limit
              else "quiescent")
     return dict(state=state, cycles=count, progress=burst.progress, last=results)
