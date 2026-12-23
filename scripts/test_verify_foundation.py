@@ -23,6 +23,17 @@ class Acceptance(unittest.TestCase):
                           "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
+    def test_company_gate_requires_both_viewports_and_evidence(self):
+        checks = dict(verify.commands(False))
+        self.assertTrue({"company-desk","company-tests","company-scenarios"} <= checks.keys())
+        marks = [f"{w} 目标工作台及五入口 passed" for w in (390,1440)]
+        self.assertEqual(verify.verify("company-desk", "\n".join(marks))["viewports"], 2)
+        for rows in (marks[:1], marks + marks[:1]):
+            with self.assertRaises(ValueError):
+                verify.verify("company-desk", "\n".join(rows))
+        with self.assertRaises(ValueError):
+            verify.verify("company-scenarios", json.dumps(dict(ok=True, offline=True, scenarios={})))
+
     def test_root_workspace_checks_all_paths_without_duplicate_markers(self):
         name = "owner-workspace"
         self.assertIn(name, dict(verify.commands(False)))

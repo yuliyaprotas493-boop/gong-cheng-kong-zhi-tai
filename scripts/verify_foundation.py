@@ -65,6 +65,8 @@ def commands(stress, upgrade=False):
         yield "spend-upgrade", [py, "-IB", "scripts/check_spend_upgrade.py"]
     yield "rules", [py, "scripts/context_compiler.py", "check"]
     yield "push-scan-selftest", [py, "scripts/gate-push-scan.py", "--selftest"]
+    yield "company-tests", [py, "scripts/test_company_scenarios.py", "-v"]
+    yield "company-scenarios", [py, "scripts/check_company_scenarios.py"]
     yield "owner-journey", [py, "-IB", "scripts/check_owner_journey.py"]
     yield "decision-evidence", [py, "-m", "unittest", "discover", "-s", "backend/orca", "-p", "*_test.py", "-v"]
     yield "goal-chain", ["bash", "scripts/verify-goal-chain.sh"]
@@ -79,6 +81,7 @@ def commands(stress, upgrade=False):
     yield "ui", ["node", "--test", *tests]
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
     yield "goal-brief", [py, "scripts/test-goal-brief-browser.py"]
+    yield "company-desk", [py, "scripts/test-company-desk-browser.py"]
     yield "owner-workspace", [py, "scripts/test-owner-workspace-browser.py"]
     for script in ("mobile-sse-refresh", "console-boot-browser"):
         yield script, [py, "scripts/test-" + script + ".py", "dist"]
@@ -116,7 +119,7 @@ def require(condition, error):
         raise ValueError(error)
 
 
-_UNITTEST = {"decision-evidence", "decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
+_UNITTEST = {"company-tests", "decision-evidence", "decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
              "cutover4_runners", "envelope", "acceptance-tests"}
 
 
@@ -127,6 +130,8 @@ def verify(name, log):
                 "missing Python test suite")
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
+        if name == "company-tests":
+            require(int(counts[0]) >= 4 and "test_end_to_end (" in log, "incomplete company suite")
         if name == "decision-evidence":
             modules = {"decision_learning_test", "decision_observer_test", "decision_record_test", "delivery_evidence_test"}
             seen = re.findall(r"^test_\w+ \((\w+)\.[^)]+\) \.\.\. ok$", log, re.MULTILINE)
@@ -168,6 +173,27 @@ def verify(name, log):
                 and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
                 "incomplete owner journey")
         return record
+    if name == "company-desk":
+        marks = [f"{width} 目标工作台及五入口 passed" for width in (390, 1440)]
+        require(all(log.splitlines().count(m) == 1 for m in marks), "incomplete company desk")
+        return {"viewports": 2}
+    if name == "company-scenarios":
+        data = json.loads(log)
+        cases = data.get("scenarios", {})
+        require(data.get("schema") == "company-scenarios/v1" and data.get("offline") is True
+                and data.get("ok") is True and set(cases) == {"create_app","refactor","business","isolation","recovery"}
+                and all(c.get("ok") is True and c.get("measured") and c.get("simulated") for c in cases.values()),
+                "incomplete company evidence")
+        for case, count in (("create_app",0), ("refactor",4)):
+            row = cases[case]
+            require(row.get("phase") == "waiting_user_acceptance" and row.get("published") is False
+                    and row.get("baseCases") == count and row.get("candidateCases") == 4
+                    and row.get("deliveryId") and row.get("patchSha256"), "missing engineering proof")
+        require(cases["business"].get("crossover") == "1/2" and cases["business"].get("excluded") == ["超预算投放"]
+                and cases["isolation"].get("deniedCrossReads") == 2 and cases["isolation"].get("revocationIsolated") is True
+                and cases["recovery"].get("replayed") is False and cases["recovery"].get("uncertain") == "dead"
+                and cases["recovery"].get("delivered") == "delivered", "company counterexample failed")
+        return data
     if name == "owner-workspace":
         expected = [f"{width} {mode} passed" for width in (390, 1440)
                     for mode in ("总览", "沟通", "任务", "动态", "更多", "同一连接切换与项目失效")]
