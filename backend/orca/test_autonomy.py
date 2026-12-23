@@ -53,6 +53,21 @@ class Sequential(unittest.TestCase):
         self.assertEqual(autonomy.run(self.path)["progress"], 5)
         self.assertEqual(len(self.prompts()), 4)
 
+    def test_stop_after_selection_does_not_defer_unstarted_work(self):
+        stop = threading.Event()
+        inspect = wake.queue.inspect_candidate
+        def interrupt(*args):
+            result = inspect(*args)
+            stop.set()
+            return result
+        with patch.object(wake.queue, "inspect_candidate", interrupt):
+            report = autonomy.run(self.path, stop=stop)
+        self.assertEqual(report["state"], "interrupted")
+        self.assertEqual(report["last"][self.id]["state"], "not_started")
+        self.assertFalse(self.clients)
+        self.assertEqual(autonomy.run(self.path, limit=1)["progress"], 1)
+        self.assertEqual(len(self.prompts()), 1)
+
     def test_pause_interrupt_and_reentry(self):
         ChannelTasks(self.db).pause(self.id)
         self.assertEqual(autonomy.run(self.path)["progress"], 0)
@@ -107,6 +122,29 @@ class Sequential(unittest.TestCase):
         self.assertEqual(autonomy.run(self.path, limit=6)["progress"], 6)
         self.assertTrue(autonomy.released(self.doc, successor))
         return successor
+
+    def test_restored_predecessor_enrollment_wakes_waiting_successor(self):
+        successor = self._stage_pair()
+        original = self.path.read_text()
+        self.row["authorizationDigest"] = "0" * 64
+        self.path.write_text(json.dumps(self.doc))
+        self.assertEqual(autonomy.run(self.path)["progress"], 0)
+        self.path.write_text(original)
+        report = autonomy.run(self.path, limit=1)
+        self.assertEqual(report["progress"], 1)
+        self.assertIn(successor["id"], report["last"])
+        self.assertEqual(len(self.prompts()), 5)
+
+    def test_removing_dependency_wakes_waiting_successor(self):
+        root = ChannelTasks(self.db).create_goal("work", dict(self.contract, requestId="blocked"))
+        self.doc["goals"].append(dict(self.row, id=root["id"], authorizationDigest="0" * 64))
+        self.row["afterGoal"] = root["id"]
+        self.path.write_text(json.dumps(self.doc))
+        self.assertEqual(autonomy.run(self.path)["progress"], 0)
+        del self.row["afterGoal"]
+        self.path.write_text(json.dumps(self.doc))
+        self.assertEqual(autonomy.run(self.path, limit=1)["progress"], 1)
+        self.assertEqual(len(self.prompts()), 1)
 
     def test_predecessor_pause_during_proof(self):
         successor = self._stage_pair()

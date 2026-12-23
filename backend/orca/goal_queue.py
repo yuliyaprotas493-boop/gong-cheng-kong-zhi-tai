@@ -63,7 +63,19 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, config.get("organization"), row.get("projectId"), row.get("organizationGroups"), row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
+    result = [stamp, config.get("organization"), row.get("projectId"), row.get("organizationGroups"), row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
+    if "afterGoal" in row:
+        # A change anywhere in the validated chain can release a waiting goal.
+        # Persist only a digest, never predecessor policy or attachments.
+        import hashlib
+        import json
+        rows = {r["id"]: r for r in config["goals"]}
+        chain = []
+        while "afterGoal" in row:
+            row = rows[row["afterGoal"]]
+            chain.append(authority_row(row))
+        result.append(hashlib.sha256(json.dumps(chain, sort_keys=True).encode()).hexdigest())
+    return result
 
 
 @contextmanager
@@ -152,6 +164,8 @@ def start(data, tid, prior, now):
 def finish(data, state, receipt, stamp, actions, now):
     turn, prior, at, epoch = receipt
     entry = dict(at=at, retryAt=now + 60, state=state, turn=turn)
+    if state == "not_started":
+        entry["retryAt"] = now
     if state == "action_processed":
         # A goal that waited during this call keeps its place ahead of the
         # just-served goal. Even indefinitely blocked waiters rotate on misses.

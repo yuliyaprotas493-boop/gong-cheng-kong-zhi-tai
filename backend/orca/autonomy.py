@@ -100,7 +100,7 @@ class Burst:
         # pick up the same goal in between a failed action and suppression.
         key = row["id"]
         if self.skip(key):
-            return {}
+            return None  # No work started. Do not apply an uncertain-action backoff.
         with self.lock:
             self.held.add(key)
         before = checkpoint(config, row)

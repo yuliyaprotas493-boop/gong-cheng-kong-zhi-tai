@@ -208,8 +208,10 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                     result = burst.advance(config, chosen, path, contenders)
                 else:
                     result = advance(config, chosen, config_path=path, contenders=contenders) if advance is advance_goal else advance(config, chosen)
-                actions = result.get("actions") or []
-                if actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
+                actions = (result or {}).get("actions") or []
+                if burst is not None and result is None:
+                    state = "not_started"
+                elif actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
                     state = "resource_waiting"
                 else:
                     state = "action_processed" if actions and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in actions) else "recheck"
