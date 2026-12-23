@@ -81,6 +81,7 @@ def commands(stress, upgrade=False):
     yield "ui", ["node", "--test", *tests]
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
     yield "goal-brief", [py, "scripts/test-goal-brief-browser.py"]
+    yield "field-restart", [py, "scripts/test-field-restart.py"]
     yield "company-desk", [py, "scripts/test-company-desk-browser.py"]
     yield "owner-workspace", [py, "scripts/test-owner-workspace-browser.py"]
     for script in ("mobile-sse-refresh", "console-boot-browser"):
@@ -176,6 +177,10 @@ def verify(name, log):
                 and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
                 "incomplete owner journey")
         return record
+    if name == "field-restart":
+        expected = [f"{width} restart 412, cleared, reconnected" for width in (390, 1440)]
+        require(log.splitlines() == expected, "missing real host restart")
+        return dict(viewports=2, restarts=2)
     if name == "company-desk":
         marks = [f"{width} 目标工作台及五入口 passed" for width in (390, 1440)]
         require(all(log.splitlines().count(m) == 1 for m in marks), "incomplete company desk")

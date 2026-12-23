@@ -23,6 +23,15 @@ class Acceptance(unittest.TestCase):
                           "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
+    def test_real_restart_needs_both_sessions(self):
+        name = "field-restart"
+        self.assertIn(name, dict(verify.commands(False)))
+        lines = [f"{width} restart 412, cleared, reconnected" for width in (390, 1440)]
+        self.assertEqual(verify.verify(name, "\n".join(lines))["restarts"], 2)
+        for rows in (lines[:1], lines[1:] * 2, [line.replace("412","200") for line in lines]):
+            with self.assertRaises(ValueError):
+                verify.verify(name, "\n".join(rows))
+
     def test_company_gate_requires_both_viewports_and_evidence(self):
         checks = dict(verify.commands(False))
         self.assertTrue({"company-desk","company-tests","company-scenarios"} <= checks.keys())

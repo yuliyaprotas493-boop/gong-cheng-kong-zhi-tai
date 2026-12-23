@@ -80,6 +80,9 @@ def exercise(browser, width, height):
         draft.fill("给我两个方案，周末前完成，预算50元，优先手机，不要发布")
         for label in ("建议请求","时间","成本","优先顺序","禁止"):
             expect(page.get_by_label("目标理解预览").get_by_text(label,exact=True)).to_be_visible()
+        carry = page.locator(".cd-login .cd-carry")
+        expect(carry).to_be_visible()
+        assert carry.evaluate("el=>getComputedStyle(el).color===getComputedStyle(el.closest('section').querySelector('p')).color")
         capture(page,"intent")
         draft.fill("请先讨论排班，不要发布")
         click("记录当前版本")

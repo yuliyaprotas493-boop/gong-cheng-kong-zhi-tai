@@ -28,7 +28,7 @@ body:has(.company-desk){margin:0}
 .company-desk .cd-draft button{font-size:14px;padding:6px 15px;min-height:42px}
 .company-desk section.cd-login{margin:0;padding:30px;background:var(--cd-ink);border-color:transparent;color:#fff}
 .company-desk .cd-login h3{color:white;font-size:23px}
-.company-desk .cd-login p,.company-desk .cd-login label{color:#d9e9e2;margin:12px 0 24px;font-size:14px}
+.company-desk .cd-login p,.company-desk .cd-login label,.company-desk .cd-login label.cd-carry{color:#d9e9e2;margin:12px 0 24px;font-size:14px}
 .company-desk .cd-login input{color:white;background:#ffffff0e;border:1px solid #74948d;padding:12px;margin-top:10px}
 .company-desk .cd-login input::placeholder{color:#c1d5cf}
 .company-desk .cd-login button.primary{width:100%;background:#d8f2dd;color:#143f36;font-weight:650;margin:0}
