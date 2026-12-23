@@ -16,17 +16,11 @@ from copy import deepcopy
 from contextlib import ExitStack
 
 from channels import goal_origin
+from channels.goal_origin import step_invocation
 from channel_tasks_base import (
     BlockedError, RevisionConflictError, ValidationError, _now,
     goal_contract, text_organization,
 )
-
-
-def step_invocation(db, contract, task, *, review=False):
-    # Rollback of the task JSON must not mint a second call for the same step.
-    key = goal_contract.digest(["step-v1", str(_Path(db).resolve()), contract["requestId"],
-                                task["goalStep"]["key"], len(task.get("textAttemptHistory", [])), review])
-    return ("review-v2-" if review else "task-v2-") + key
 
 
 def fixed_binding(db, channel, signature, owner, generation, materials):
@@ -168,7 +162,7 @@ class _GoalMixin:
             return self.revise_goal_plan(goal_id, steps=steps,
                                          expected_snapshot=expected_snapshot, evidence=audit)
 
-    def revise_goal_plan(self, goal_id, *, steps, expected_snapshot, evidence):
+    def revise_goal_plan(self, goal_id, *, steps, expected_snapshot, evidence, data_dir=None):
         """Change an authorized plan, never the user authorization or an attempted step."""
         with self._lock:
             root = self._task_ref(goal_id)
@@ -189,7 +183,7 @@ class _GoalMixin:
             candidate = {**old, "steps": deepcopy(steps)}
             goal_contract.validate(candidate, text_organization.permits)
             from step_history import require_plan
-            require_plan(self, goal)
+            require_plan(self, goal, data_dir)
             active = goal_contract.active_plan_children(self, root)
             old_ids = goal["stepIds"]
             by_key = {s["key"]: s for s in old["steps"]}

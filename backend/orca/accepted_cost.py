@@ -172,6 +172,7 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
             or goal_planner.parse_plan(receipt["output"], record) != contract):
         raise ValueError("delegated planning proof changed")
     calls = {plan: ("plan", None, "muse.1", "strategy", digest(receipt))}
+    current = set()
     selected = set(goal["stepIds"]) if keys is None else keys
     if not selected <= set(goal["stepIds"]):
         raise ValueError("unknown funded steps")
@@ -180,18 +181,20 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
         if key not in selected:
             continue
         child = store.get_task(goal["stepIds"][key])
-        run = child["textExecution"]
-        marker = run["autoReview"]
-        if (marker["status"] != "recorded" or marker["authorInvocation"] != run["invocation"]
-                or marker["invocation"] != run["review"]["modelEvidence"]["invocation"]):
-            raise ValueError("incomplete review proof")
-        stage = "repair" if child.get("textAttemptHistory") else spend.stages.step_phase(key)
-        calls[run["invocation"]] = stage, key, step["seat"], step["action"], run["receiptDigest"]
-        calls[marker["invocation"]] = ("review", key, marker["reviewer"], marker["action"],
-                                       run["review"]["modelEvidence"]["receiptDigest"])
-    if len(calls) != 1 + 2 * len(selected):
-        raise ValueError("reused invocation")
-    return calls, plan
+        runs = [item["execution"] for item in child.get("textAttemptHistory", [])] + [child["textExecution"]]
+        for i, run in enumerate(runs):
+            marker = run["autoReview"]
+            if (marker["status"] != "recorded" or marker["authorInvocation"] != run["invocation"]
+                    or marker["invocation"] != run["review"]["modelEvidence"]["invocation"]
+                    or run["invocation"] == marker["invocation"]
+                    or run["invocation"] in calls or marker["invocation"] in calls):
+                raise ValueError("incomplete or reused review proof")
+            stage = "repair" if i else spend.stages.step_phase(key)
+            calls[run["invocation"]] = stage, key, step["seat"], step["action"], run["receiptDigest"]
+            calls[marker["invocation"]] = ("review", key, marker["reviewer"], marker["action"],
+                                           run["review"]["modelEvidence"]["receiptDigest"])
+        current.update((run["invocation"], marker["invocation"]))
+    return calls, plan, current
 
 
 def _detailed_scopes(db, scopes):
@@ -237,8 +240,8 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goa
             return False
         if len(set(invocations)) != len(invocations):
             return False
-        calls, plan = _active_calls(db, Path(root), contract, keys, goal_id)
-        if set(invocations) | {plan} != set(calls):
+        calls, plan, current = _active_calls(db, Path(root), contract, keys, goal_id)
+        if set(invocations) - {plan} != current:
             return False
         scope = spend.scope(db, contract)
         with spend._connection(root) as connection:

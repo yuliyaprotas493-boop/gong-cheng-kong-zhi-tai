@@ -4,7 +4,7 @@ The task JSON can be restored separately from both the model receipts and
 the budget ledger. A fresh invocation is not a safe recovery for an older
 copy of the same request. One slot per step, repair number and action lives
 under a request-specific directory beside the original task ledger. It
-holds digests only. Listing the entire request also catches rolls back to
+holds digests only. Listing the entire request also detects rollbacks to
 an earlier step key, or to a previous revision of a repaired step.
 """
 from dataclasses import dataclass
@@ -16,6 +16,8 @@ import stat
 from channel_tasks import BlockedError
 from channel_tasks_goal import step_invocation
 from channels.goal_contract import digest
+from channels.goal_origin import receipt_group
+import dispatch_receipts
 from durable_files import atomic_json, lock, sync_directory
 
 
@@ -24,7 +26,7 @@ def _reject():
 
 
 def _directory(path, contract):
-    key = digest(["request-v1", str(path), contract["requestId"]])
+    key = receipt_group(path, contract)
     return path.with_name(path.name + ".step-history") / key
 
 
@@ -59,12 +61,14 @@ def _known(store, goal):
                     yield run["autoReview"]["invocation"]
 
 
-def require_plan(store, goal):
+def require_plan(store, goal, root=None, *, task=None):
     """An older plan must not silently forget a newer invocation."""
     try:
-        directory = _directory(Path(store.path).resolve(), goal["contract"])
+        db = Path(store.path).resolve()
+        directory = _directory(db, goal["contract"])
+        known = set(_known(store, goal))
+        dispatch_receipts.require(store, goal, Path(root) if root else db.parent, directory.name[:24], known, task)
         if _private(directory):
-            known = set(_known(store, goal))
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if entry.name.startswith("."):
@@ -76,11 +80,11 @@ def require_plan(store, goal):
         _reject()
 
 
-def require_replan(store, row):
+def require_replan(store, row, root):
     from channels import goal_origin
     goal = row["goalContract"]
     goal_origin.require(store.path, goal, channel=row["channel_id"])
-    require_plan(store, goal)
+    require_plan(store, goal, root)
 
 
 @dataclass(frozen=True)
@@ -125,10 +129,12 @@ def slot(db, contract, task, *, review=False, marker=None):
     invocation = step_invocation(path, contract, task, review=review)
     run = task.get("textExecution") or {}
     item = marker or ((run.get("autoReview") or {}) if review else run)
+    if str(item.get("invocation")).startswith(("task-v2-", "review-v2-")):
+        invocation = step_invocation(path, contract, task, review=review, legacy=True)
     if item and item.get("invocation") != invocation:
         # Claims from earlier releases are verified by their original
         # invocation and receipt, never renamed and never issued again here.
-        if str(item.get("invocation")).startswith(("task-v2-", "review-v2-")):
+        if str(item.get("invocation")).startswith(("task-v2-", "review-v2-", "task-v3-", "review-v3-")):
             _reject()
         item = {}
     proof = digest([invocation, task["id"], task["root"], run["invocation"], run["inputDigest"],
@@ -150,7 +156,7 @@ def verify_store(store, root, task):
     if not store or not task.get("goalStep"):
         return
     goal = store._task_ref(task["root"])["goalContract"]
-    require_plan(store, goal)
+    require_plan(store, goal, root, task=task)
     check(store.path, root, goal["contract"], task)
 
 

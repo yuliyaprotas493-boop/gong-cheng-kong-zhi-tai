@@ -50,7 +50,25 @@ def _guard(original, deadline):
     return valid
 
 
-def claim(stack, graph, data_dir, loaded, view, limit, *, db, elastic, auto_review=False, repair_limit=0, manual=False):
+def excluded_steps(loaded, view, auto_review):
+    """Let affordable siblings proceed if a prepared repair lost its review budget."""
+    excluded = {s["id"] for s in view["steps"] if s["state"] in ("requires_recheck", "reconciliation_required")}
+    _, goal, tasks = loaded
+    if "delegationBinding" not in goal or not any(s["state"] == "ready" and s["repairCount"] for s in view["steps"]):
+        return excluded
+    ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
+    from delegated_repair import dispatch_fundable
+    blocked = {t["id"] for t in tasks if t["id"] in ready and t.get("textAttemptHistory")
+               and not dispatch_fundable(goal, t)}
+    # Keep the normal preflight and its wait reason if no other work can run.
+    if ready - blocked or any(s["state"] in ("ready_finalize", "ready_recover")
+                              or auto_review and (s["state"] == "review_required" or s["repairEligible"])
+                              for s in view["steps"]):
+        excluded.update(blocked)
+    return excluded
+
+
+def claim(stack, graph, data_dir, loaded, view, limit, *, db, elastic, auto_review=False, repair_limit=0, manual=False, excluded=()):
     """One immutable wave under the goal lock; new dependencies wait for next sweep."""
     _, goal, tasks = loaded
     if graph.contract != goal["contract"]:
@@ -68,7 +86,9 @@ def claim(stack, graph, data_dir, loaded, view, limit, *, db, elastic, auto_revi
             if entry["repairEligible"] and entry["repairCount"] < repair_limit:
                 states[entry["key"]] = "ready"
     for task in tasks:
-        if task.get("manualRepairAwaitingDispatch") and not manual:
+        if task["id"] in excluded:
+            states[task["goalStep"]["key"]] = "excluded"
+        elif task.get("manualRepairAwaitingDispatch") and not manual:
             states[task["goalStep"]["key"]] = "manual_wait"
     active = {t["goalStep"]["key"] for t in tasks if t["state"] == "running"}
     paths = graph._paths()

@@ -91,7 +91,7 @@ def inspect_goal(config, row, *, store=None):
             return "ready"
         if row["autoReview"] and state == "review_required" and time.time() < goal["contract"]["expiresAt"] and goal_review.due(task):
             return "ready"
-        if row["autoReview"] and row["repairLimit"] and state == "paused" and gr.gc.repair_blocker(store, task, row["repairLimit"]) is None:
+        if state == "paused" and gr.next_action(store, task, goal, row["autoReview"], row["repairLimit"]) == "prepare_repair":
             return "ready"
     if row.get("replanLimit", 0):
         from goal_replan_policy import due
@@ -320,9 +320,9 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
         raise ValueError("explicit proposal and valid review policy required")
     path = Path(path).resolve()
     config = read_config(path)
-    # Validate the configuration before creating any task. Applying is a local
-    # exact-digest operation; never generate a proposal or infer acceptance.
-    if delegation is not None and (not auto_review or repair_limit or replan_limit or not delegation_guard()):
+    # Check the exact approval before creating tasks. Never plan here.
+    if delegation is not None and (not auto_review or replan_limit
+                                   or repair_limit != delegation.get("repairLimit", 0) or not delegation_guard()):
         raise ValueError("invalid delegation")
     result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest,
                                 **(dict(delegation=delegation, delegation_guard=delegation_guard, config_path=path) if delegation is not None else {}))

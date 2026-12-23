@@ -252,7 +252,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
     with mr.lock(tt.task_lock(db, goal_id)):
         store = ChannelTasks(db)
         row, goal, children = gr.load_goal(store, goal_id)
-        tt.step_history.require_replan(store, row)
+        tt.step_history.require_replan(store, row, root)
         if "delegationBinding" in goal or "intentOwner" in goal:
             raise BlockedError("authorization applies only to the approved plan")
         version = goal.get("planRevision", 1)
@@ -370,7 +370,7 @@ def apply_replan(db, root, goal_id, plan_revision, expected_digest):
         if any(s["key"] not in locked and s["action"] not in allowed.get(s["seat"], []) for s in result["contract"]["steps"]):
             raise BlockedError("revised capability no longer configured")
         with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), result["contract"]):
-            store.revise_goal_plan(goal_id, steps=result["contract"]["steps"], expected_snapshot=record["planSnapshot"],
+            store.revise_goal_plan(goal_id, data_dir=root, steps=result["contract"]["steps"], expected_snapshot=record["planSnapshot"],
                                    evidence="Muse proposal " + expected_digest + ": " + record["replanContext"]["reason"])
         return gr.status(db, goal_id, data_dir=root)
 

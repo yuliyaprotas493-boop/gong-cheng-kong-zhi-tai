@@ -134,7 +134,7 @@ def open_session(db, *, source, target, grant, current, peer_time):
             raise ValueError("recover existing review evidence before handoff")
         import step_history
         try:
-            step_history.require_plan(store, goal)
+            step_history.require_plan(store, goal, source.environment)
             for child in tasks:
                 step_history.check(db, source.environment, contract, child)
         except runner.BlockedError:

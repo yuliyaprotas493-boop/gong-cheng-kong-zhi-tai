@@ -47,11 +47,9 @@ def current(store, directory, tasks):
         return False
 
 
-def dependencies(db, directory, store, task, *, handoff=False):
+def prerequisites(store, task):
     """Verify transitive prerequisites without forwarding their private inputs."""
     refs = list((task.get("goalStep") or {}).get("dependencyIds", []))
-    if not refs and not handoff:
-        return
     root = store.get_task(task["root"])
     goal = root["goalContract"]
     required = {}
@@ -65,14 +63,29 @@ def dependencies(db, directory, store, task, *, handoff=False):
             raise BlockedError("inconsistent dependency")
         required[tid] = dependency
         refs.extend(dependency["goalStep"]["dependencyIds"])
+    return required
+
+
+def dependencies(db, directory, store, task, *, handoff=False):
+    if not (task.get("goalStep") or {}).get("dependencyIds") and not handoff:
+        return
+    root = store.get_task(task["root"])
+    goal = root["goalContract"]
+    required = prerequisites(store, task)
     require(store, directory, required.values())
     if "delegationBinding" not in goal:
         return
-    from accepted_cost import receipts_match
     from delegated_goal import require_enrollment
+    config, row = require_enrollment(db, root)
+    delegated(config, row, root, required, handoff=handoff)
+
+
+def delegated(config, row, root, required, *, handoff=False):
+    from accepted_cost import receipts_match
     from decision_rooms import opinion_pairs
     from delivery_evidence import verify, _family
-    config, row = require_enrollment(db, root)
+    db, directory = config["db"], config["dataDir"]
+    goal = root["goalContract"]
     rule = row["delegation"]
     calls = []
     families = {tuple(v[:3]): v[3] for v in rule["families"]}

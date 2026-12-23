@@ -1,8 +1,7 @@
 """Optional independent text review, using existing task and resource receipts.
 
-The trusted host must explicitly enable this path. One possible prompt per
-artifact, a different configured model ID and a separate review seat. Model
-family, billing and real external tool independence are not inferred.
+The host explicitly enables one prompt per artifact, a different model ID and a
+separate reviewer. Family, billing and real tool independence are not inferred.
 
 校验判定单源为 Rust ``console-core goal-review-check --stdin``
 (backend/core-rust/src/goal_review.rs, 加速Rust16-A): decision()
@@ -370,7 +369,8 @@ def prepare_repair(db, root, task_id, *, expected_revision, limit, authorization
         verify_model_review(store, root, task, output)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
-        return store.prepare_text_repair(task_id, output=output, limit=limit, expected_revision=expected_revision)
+        return store.prepare_text_repair(task_id, output=output, limit=limit, expected_revision=expected_revision,
+                                         authorization_guard=authorization_guard)
 
 
 def request_manual_repair(db, root, task_id, *, expected_revision, output_digest, limit,

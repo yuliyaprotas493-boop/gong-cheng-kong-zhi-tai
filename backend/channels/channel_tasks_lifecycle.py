@@ -143,7 +143,7 @@ class _LifecycleMixin:
             self.save()
             return deepcopy(task)
 
-    def prepare_text_repair(self, task_id, *, output, limit, expected_revision):
+    def prepare_text_repair(self, task_id, *, output, limit, expected_revision, authorization_guard=None):
         """Archive a confirmed rejection and authorize one new bounded attempt.
 
         Only the trusted host's verified model-review receipt path calls this.
@@ -152,8 +152,11 @@ class _LifecycleMixin:
         with self._lock:
             task = self._task_ref(task_id)
             self._check_text_revision(task, expected_revision)
+            from contextlib import nullcontext
+            fence = nullcontext()
             if "delegationBinding" in self._current_step_goal(task):
-                raise BlockedError("delegated plan has no repair authority")
+                from delegated_repair import authorize
+                fence = authorize(self, task, limit, authorization_guard)
             blocker = goal_contract.repair_blocker(self, task, limit)
             if blocker:
                 raise BlockedError(blocker)
@@ -162,13 +165,14 @@ class _LifecycleMixin:
             if (not isinstance(output, str) or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")
                     or run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest()):
                 raise BlockedError("repair input or rejected output changed")
-            task.setdefault("textAttemptHistory", []).append({"execution": deepcopy(run), "output": output})
-            del task["textExecution"]
-            task["result"] = None
-            task["error"] = None
-            self._transition(task, "queued")
-            self.save()
-            return deepcopy(task)
+            with fence:
+                task.setdefault("textAttemptHistory", []).append({"execution": deepcopy(run), "output": output})
+                del task["textExecution"]
+                task["result"] = None
+                task["error"] = None
+                self._transition(task, "queued")
+                self.save()
+                return deepcopy(task)
 
     def prepare_manual_text_repair(self, task_id, *, output, limit, expected_revision):
         """Queue one owner-requested repair after a current operator rejection."""

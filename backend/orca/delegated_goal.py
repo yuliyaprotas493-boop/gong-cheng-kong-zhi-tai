@@ -15,9 +15,10 @@ from intent_entry import digest
 
 
 def validate(rule):
-    if (type(rule) is not dict or set(rule) - {"criteria", "materialLease"} != {
+    if (type(rule) is not dict or set(rule) - {"criteria", "materialLease", "repairLimit"} != {
             "subject", "project", "ledger", "root", "channel", "request", "generation",
             "envelope", "actions", "expires", "unit", "cap", "risk", "families", "mode"}
+            or type(rule.get("repairLimit", 0)) is not int or not 0 <= rule.get("repairLimit", 0) <= 3
             or rule["risk"] != "text-only" or rule["mode"] not in ("suggest", "execute", "pause")
             or any(type(rule[k]) is not int or rule[k] <= 0 for k in ("generation", "cap", "expires"))
             or any(type(rule[k]) is not str or not rule[k].strip() for k in
@@ -101,6 +102,7 @@ def live(config, row, root, *, readonly=False):
     goal = root["goalContract"]
     contract = goal["contract"]
     return (binding(rule, bound["config"]) == bound and row["id"] == root["id"]
+            and row.get("repairLimit", 0) == rule.get("repairLimit", 0)
             and row["authorizationDigest"] == goal_wakeup.authorization_digest(config["db"], root)
             and goal["digest"] == row["approvedPlan"] == goal_planner.gc.digest(contract)
             and matches_plan(rule, contract)
@@ -120,6 +122,9 @@ def dispatchable(config, row, root):
             except ValueError:
                 return False
         return True
+    from repair_evidence import verify as verified
+    if not verified(config, row, root):
+        return False
     from accepted_cost import receipts_match
     goal = root["goalContract"]
     return bool(goal.get("planningReceiptDigest") and receipts_match(
@@ -162,6 +167,7 @@ def commission(path, channel, envelope, *, current, factory, consultation=None):
             or goal_wakeup.read_config(path) != config):
         return blocked
     return goal_wakeup.activate_plan(path, request, proposal["proposalDigest"], auto_review=True,
+                                     repair_limit=rule.get("repairLimit", 0),
                                      delegation=rule, delegation_guard=allowed)
 
 
@@ -172,6 +178,10 @@ def evidence(config, row, root, *, readonly=False):
                   families={tuple(v[:3]): v[3] for v in row["delegation"]["families"]},
                   criteria=row["delegation"]["criteria"])
     if proof["snapshot"] is not None:
+        from repair_evidence import verify as verified
+        if not verified(config, row, root):
+            return dict(proof, ready=False, phase="unverified_repair", snapshot=None,
+                        checks=[dict(check, verified=False) for check in proof["checks"]])
         from accepted_cost import receipts_match
         from goal_queue import authority_row
         calls = [entry[field] for entry in proof["items"].values()

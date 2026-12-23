@@ -158,30 +158,27 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             if manual_pending and not manual_repair_dispatch:
                 raise BlockedError("manual repair awaits an explicit owner advance")
             previous = current.get("textExecution")
-            _goal = store.get_task(current["root"]) if current.get("goalStep") else None
-            if _goal:
-                check_goal_access(db, _goal["goalContract"], authorization_guard, store, root)
-                step_history.require_plan(store, _goal["goalContract"])
-            _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
+            goal = store.get_task(current["root"])["goalContract"] if current.get("goalStep") else {}
+            if goal:
+                check_goal_access(db, goal, authorization_guard, store, root)
+                step_history.require_plan(store, goal, root, task=current)
             ready = (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
                     and (previous is None or previous.get("status") == "resource_waiting"))
             if ready:
-                from channels import goal_contract as gc
-                # Preflight applies the same checks as a real claim.
                 store._check_text_revision(current, expected_revision)
                 store._text_guard(current, seat)
-                blocker = gc.launch_blocker(store, current)
+                blocker = goal_contract.launch_blocker(store, current)
                 if blocker:
                     raise BlockedError(blocker)
                 from step_proof import dependencies
                 dependencies(db, root, store, current)
                 step = current["goalStep"]
                 if (step["action"] != action or step["effort"] != effort or
-                        allow_subscription != gc.allows_subscription(_contract)):
+                        allow_subscription != goal_contract.allows_subscription(goal["contract"])):
                     raise BlockedError("goal funding or step policy changed")
             if wave and not ready:
                 raise BlockedError("planned task is no longer ready")
-            return current, previous, _contract, ready
+            return current, previous, goal, ready
 
         if wave is not None:
             if wave.db != Path(db).resolve() or wave.root != root or wave.guard is not authorization_guard:
@@ -193,7 +190,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError("automatic enrollment changed")
             store = ChannelTasks(db)
             inspected = inspect(store)
-        current, previous, _contract, ready = inspected
+        current, previous, goal, ready = inspected
+        _contract = goal.get("contract", {})
         if wave is not None:
             cancellation_requested = wave.cancellations.probe(task_id)
         images = authorized_images(root, _contract)
@@ -208,7 +206,6 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         if worker is not None:
             if not current.get("goalStep") or worker[1] != config_revision:
                 raise BlockedError("worker authorization changed")
-            # The shared pool can only narrow the department's existing authority.
             bindings = [b for b in bindings if b in registry["agentPool"]["bindings"]]
             if len(worker) >= 3 and worker[2] is not None:
                 # A planned worker may never spill into a sibling's reserved pool.
@@ -218,10 +215,12 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         spend_scope = (mr.spend_account.stages.task_allocation(mr.spend_account.scope(db, _contract), current)
                        if _contract else None)
         if ready:
+            if current.get("textAttemptHistory") and "delegationBinding" in goal:
+                from delegated_repair import dispatch_fundable
+                if not dispatch_fundable(goal, current, registry, index):
+                    return {**current, "dispatchPreflight": "budget_exhausted"}
             reason = mr.goal_quota_wait(root, index, bindings, allow_subscription, spend_scope)
             if reason is not None:
-                # No new claim, invocation or artificial receipt. Keep the
-                # authoritative task untouched; scheduler will revisit it.
                 return {**current, "dispatchPreflight": reason}
         del store
         admission = worker[3] if worker and len(worker) == 4 else None

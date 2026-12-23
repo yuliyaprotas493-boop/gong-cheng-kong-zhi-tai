@@ -18,6 +18,9 @@ LEGACY = "7ecd519ba7fc4747370500e1e85153d22ecfcb9e"
 BOUND = "d6f91200f4897cb62ab26c6bf5440c09dbbc21b6"
 
 
+RESTORED = ("author_unknown", "author_completed", "review_unknown", "review_completed")
+
+
 def archive(revision, dest):
     result = subprocess.run(["git", "archive", revision, "backend"], cwd=ROOT,
                             capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
@@ -46,6 +49,27 @@ def fixed(db, contract):
     return memory, scope
 
 
+def restore_before_call(case, name):
+    """旧程序真实发送到本地模拟客户。只还原任务文件，保留全部原始回执。"""
+    review = name.startswith("review_")
+    uncertain = name.endswith("_unknown")
+    if review:
+        case.tick()
+    before = case.db.read_bytes()
+    if uncertain:
+        case.behaviors = {"cx" if review else "oc": {"raise_after_prompt": True}}
+    case.tick()
+    case.assertEqual([p[0] for p in case.prompts()], ["oc", "cx"] if review else ["oc"])
+    run = case.task()["textExecution"]
+    marker = run["autoReview"] if review else run
+    case.assertEqual(marker["status"], "reconciliation_required" if uncertain else
+                     "recorded" if review else "review_required")
+    case.assertRegex(marker["invocation"], (r"^review-" if review else r"^task-") + r"[a-f0-9]{32}$")
+    receipt = case.root / "resource-receipts" / (marker["invocation"] + ".json")
+    case.assertEqual(json.loads(receipt.read_bytes())["state"], "needs_review" if uncertain else "completed")
+    case.db.write_bytes(before)
+
+
 def prepare(cases):
     """只加载归档版本的代码。保持原绝对路径，避免改变授权摘要。"""
     import goal_wakeup as wake
@@ -66,7 +90,7 @@ def prepare(cases):
     for name in cases:
         root = Path.cwd() / name
         root.mkdir()
-        if name == "review_claim":
+        if name == "review_claim" or name in RESTORED:
             from test_goal_review import GoalReviewTests
             case = GoalReviewTests()
         else:
@@ -75,16 +99,19 @@ def prepare(cases):
         with patch.object(tempfile, "TemporaryDirectory",
                           return_value=SimpleNamespace(name=str(root), cleanup=lambda: None)):
             case.setUp()
-        if name == "review_claim":
+        if name == "review_claim" or name in RESTORED:
             from channel_tasks import ChannelTasks
             original = dict(case.contract, requestId="request1", contextFiles={"bing.1/private.txt": "author only"})
             row = ChannelTasks(case.db).create_goal("work", original)
             case.id, case.ids = row["id"], row["goalContract"]["stepIds"]
-            case.tick()
-            with patch.object(ChannelTasks, "record_text_review", side_effect=BeforeAcceptance), case.assertRaises(BeforeAcceptance):
-                case.auto()
-            case.assertEqual([p[0] for p in case.prompts()], ["oc", "cx"])
-            case.assertIn("author only", str(case.prompts()[1][1]))
+            if name in RESTORED:
+                restore_before_call(case, name)
+            else:
+                case.tick()
+                with patch.object(ChannelTasks, "record_text_review", side_effect=BeforeAcceptance), case.assertRaises(BeforeAcceptance):
+                    case.auto()
+                case.assertEqual([p[0] for p in case.prompts()], ["oc", "cx"])
+                case.assertIn("author only", str(case.prompts()[1][1]))
         elif name == "manual":
             from channel_tasks import ChannelTasks
             ChannelTasks(case.db).create_goal("work", dict(case.envelope, steps=case.steps))
@@ -133,7 +160,7 @@ def verify():
             self.goal = self.row["id"]
             self.contract = self.row["goalContract"]
             self.assertEqual("delegationBinding" in self.contract, name in ("bound", "signed"))
-            self.assertEqual("request1" in self.store._data.get("goalPlanning", {}), name not in ("manual", "fixed", "materials", "review_claim"))
+            self.assertEqual("request1" in self.store._data.get("goalPlanning", {}), name not in ("manual", "fixed", "materials", "review_claim", *RESTORED))
             self.assertEqual("intentOwner" in self.contract, name in ("fixed", "materials"))
             self.assertEqual("intentMaterials" in self.contract, name == "materials")
             self.assertNotIn("originKind", self.contract)
@@ -231,6 +258,34 @@ def verify():
             self.assertEqual(len(view["checks"]), 2)
             self.assertEqual(self.db.read_bytes(), before)
 
+        def test_task_restore_keeps_orphaned_legacy_receipts(self):
+            """旧施工或独审回执已存在，任务却没领取。不能改名重发或签收。"""
+            for name in RESTORED:
+                with self.subTest(name=name):
+                    self.load(name)
+                    original = self.db.read_bytes()
+
+                    def evidence():
+                        return {p: p.read_bytes() for directory in ("resource-receipts", "tasks.json.step-history")
+                                for p in (self.root / directory).rglob("*.json")}
+
+                    before = evidence()
+                    self.assertEqual(len(before), 2 if name.startswith("review_") else 1)
+                    for _ in range(2):
+                        try:
+                            gr.tick(self.db, self.root, self.goal, auto_review=True, limit=1)
+                        except BlockedError:
+                            pass
+                        self.assertEqual(len(self.client.prompts()), 0, "legacy call was reissued")
+                        self.assertEqual(evidence(), before)
+                        self.assertEqual(self.db.read_bytes(), original)
+                    store = ChannelTasks(self.db)
+                    with self.assertRaises(BlockedError):
+                        store.accept_goal(self.goal, expected_revision=self.row["revision"],
+                                          evidence="offline check", data_dir=self.root)
+                    self.assertEqual(self.db.read_bytes(), original)
+                    self.assertEqual(evidence(), before)
+
         def test_review_claim(self):
             """旧版真实回执可在本地复核。不得以新版上下文重新发送。"""
             import goal_review as review
@@ -283,7 +338,7 @@ def main():
         env = dict(HOME=str(work), TMPDIR=str(work), PATH=os.environ["PATH"])
         python = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
         for revision, names in [(LEGACY, ["active", "paused", "planned", "manual", "reviewed", "replan", "revise", "fixed"]),
-                                (BOUND, ["bound", "materials", "signed", "review_claim"])]:
+                                (BOUND, ["bound", "materials", "signed", "review_claim", *RESTORED])]:
             archive(revision, work / revision)
             subprocess.run([*python, "prepare", revision, *names], env=env, cwd=work, check=True)
         return subprocess.run([*python, "verify"], env=env, cwd=work).returncode

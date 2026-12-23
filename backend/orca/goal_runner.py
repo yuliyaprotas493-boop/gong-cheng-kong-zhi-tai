@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Run a bounded, explicitly authorized text DAG in the existing channel ledger.
 
-This is a local host entry point, not a second task service. No automatic goal
-creation from chat, no tool writes, no paid model or implicit user acceptance.
+Local text only. No automatic chat enrollment, tool writes, paid models or implicit acceptance.
 """
 from contextlib import ExitStack
 import hashlib
@@ -17,6 +16,7 @@ import model_resources as mr
 import task_text as tt
 import goal_review
 from result_scope import dispatch_state
+from delegated_repair import schedulable
 import elastic_schedule
 import goal_response
 import dispatch_fence
@@ -97,7 +97,7 @@ def snapshot_status(store, goal_id, loaded, *, db=None, data_dir=None, check_pro
               "state": dispatch_state(store, t, goal, states[t["id"]], data_dir), "revision": t["revision"],
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
               "repairCount": len(t.get("textAttemptHistory", [])),
-              "repairEligible": t["state"] == "paused" and gc.repair_blocker(store, t, 3) is None} for t in children]
+              "repairEligible": t["state"] == "paused" and schedulable(store, goal, t)} for t in children]
     from delegated_goal import delivery_status
     report = goal_response.status(root, goal, goal_id, steps, gc.plan_snapshot(store, root), time.time())
     return delivery_status(db or getattr(store, 'path', None), root, report, store=store, children=children, data_dir=data_dir) if check_proof else report
@@ -110,7 +110,7 @@ def next_action(store, task, goal, auto_review, repair_limit, manual_repair_disp
     state = step_state(store, task)
     if auto_review and state == "review_required" and goal_review.due(task) and time.time() < goal["contract"]["expiresAt"]:
         return "auto_review"
-    if auto_review and repair_limit and state == "paused" and gc.repair_blocker(store, task, repair_limit) is None:
+    if auto_review and repair_limit and state == "paused" and schedulable(store, goal, task, repair_limit):
         return "prepare_repair"
     return state if state in ("ready", "ready_finalize", "ready_recover") else None
 
@@ -171,10 +171,10 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None, allowed=None, allocate=None):
+def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None, allowed=None, allocate=None, excluded=()):
     """One wave only. Even singleton work must obey the pool fence."""
     root, goal, children = loaded
-    ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
+    ready = {s["id"] for s in view["steps"] if s["state"] == "ready" and s["id"] not in excluded}
     ready = {t["id"] for t in children if t["id"] in ready and
              (t.get("manualRepairAwaitingDispatch", False) is False or
               (manual and t.get("manualRepairAwaitingDispatch") is True))}
@@ -234,7 +234,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         from delegated_goal import tick_allowed
         if not tick_allowed(db, loaded[1], authorization_guard, channel=loaded[0].get("channel_id", "")) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
-        excluded = {s["id"] for s in view["steps"] if s["state"] in ("requires_recheck", "reconciliation_required")}
+        excluded = leases_api.excluded_steps(loaded, view, auto_review)
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             report = leases_api.inactive(view, loaded[1], graph, groups)
             if any(s["state"] == "requires_recheck" for s in view["steps"]) and view["phase"] == "blocked" and not report["actions"]:
@@ -248,7 +248,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
             return {**view, "actions": [{"action": "organization_check", "state": "requires_recheck"}]}
         if graph is not None:
             allowed, allocate = leases_api.claim(leases, graph, data_dir, loaded, view, limit, db=db, elastic=elastic, manual=manual_repair_dispatch,
-                                       auto_review=auto_review, repair_limit=repair_limit)
+                                       auto_review=auto_review, repair_limit=repair_limit, excluded=excluded)
             if allowed is None:
                 return leases_api.waiting(view)
         pool_revision = None
@@ -339,7 +339,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
         if elastic is not None and not actions:
             return elastic_batch(db, data_dir, loaded, view, limit, elastic, factory,
-                                 authorization_guard, manual_repair_dispatch, contenders, store, allowed, allocate)
+                                 authorization_guard, manual_repair_dispatch, contenders, store, allowed, allocate, excluded)
         return {**status(db, goal_id, data_dir=data_dir), "actions": actions}
 
 

@@ -60,3 +60,20 @@ def recognized(db, goal, *, channel=None):
 def require(db, goal, *, channel=None):
     if not recognized(db, goal, channel=channel):
         raise BlockedError("legacy goal origin requires explicit review")
+
+
+def receipt_group(path, contract):
+    from channels.goal_contract import digest
+    return digest(["request-v1", str(path), contract["requestId"]])
+
+
+def step_invocation(db, contract, task, *, review=False, legacy=False):
+    """The receipt name identifies a request even if the entire task volume is lost."""
+    from channels.goal_contract import digest
+    path = Path(db).resolve()
+    key = digest(["step-v1", str(path), contract["requestId"], task["goalStep"]["key"],
+                  len(task.get("textAttemptHistory", [])), review])
+    role = "review-" if review else "task-"
+    # Preserve the full step hash. The non-identifying group tag is only an
+    # index for detecting additional calls. It grants no authority.
+    return role + ("v2-" if legacy else "v3-" + receipt_group(path, contract)[:24] + "-") + key

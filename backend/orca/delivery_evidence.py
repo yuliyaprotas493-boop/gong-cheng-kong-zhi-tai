@@ -54,7 +54,9 @@ def _check(store, root, task, families, specification, engineering, required):
     for line, item in required:
         offset = output.find(item["contains"])
         checks.append(dict(item, line=line, verified=offset >= 0, offset=offset if offset >= 0 else None))
+    prior = task.get("textAttemptHistory")
     return dict(verified=all(check["verified"] for check in checks), checks=checks,
+                **({"repairHistoryDigest": gc.digest(prior)} if prior else {}),
                 taskId=task["id"], taskRevision=task["revision"],
                 inputDigest=run["inputDigest"], outputDigest=run["outputDigest"],
                 invocation=run["invocation"], reviewInvocation=evidence["invocation"],
