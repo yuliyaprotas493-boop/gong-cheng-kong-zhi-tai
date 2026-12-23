@@ -86,7 +86,7 @@ def recover(db, goal_id, scope, decision, now, *, document, family):
 
 def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, family, once=False):
     """Store one response per sealed observation. Retry after an interrupted
-    import reuses the original event time, and cannot replace edits or tombstones.
+    import preserves the ledger time but becomes usable only when projected.
     """
     audience = _audience(scope)
     ids = _verified(db, scope, decision, ledger._time(now))
@@ -120,7 +120,7 @@ def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, fam
                       prediction["context"], json.dumps(decision["options"]),
                       decision["sealed_at"], int(bool(shown)), document, family))
         conn.execute("INSERT INTO notes VALUES(?,?,1,?,?,?,?,?)",
-                     (goal_id, ref, "本人明确选择", "当前项目", audience, choice, known))
+                     (goal_id, ref, "本人明确选择", "当前项目", audience, choice, now))
         return True
 
 
@@ -146,6 +146,7 @@ def _rows(db, scope, now, *, withdrawn=None):
         return [dict(row) for row in conn.execute("""
             WITH ranked AS (
               SELECT c.*, n.version, n.text, n.known,
+                (SELECT known FROM notes WHERE goal=c.goal AND id=c.id AND version=1) AS projected,
                 row_number() OVER (PARTITION BY c.request ORDER BY c.sealed DESC,
                                    c.rowid DESC, n.version DESC) AS pos
               FROM choice_samples c JOIN notes n
@@ -160,6 +161,12 @@ class _History(ScopedMemory):
     def __init__(self, current):
         super().__init__()
         self.current = current
+
+    @staticmethod
+    def _select(history, cutoff):
+        # A repeated observation can have an earlier as_of than the index.
+        fact = ScopedMemory._select(history, cutoff)
+        return fact if fact and fact.known_at < cutoff else None
 
     def compile(self, scope, **kwargs):
         if not self.current():
@@ -178,12 +185,12 @@ def _index(memory, scope, now, ordered):
     memory.grant(scope, expires_at=now+1)
     refs = []
     for case in ordered:
-        if not case.usable_history:
+        if not case.usable_history or case.known >= now:
             continue
         ref, known = case.owner_ref, case.known
         event = dict(event_id=ref, request_id=case.request, domain=case.domain,
                      context=case.context, choice=case.choice, source="user", scope="project",
-                     shown=[], options=case.options, known_at=known, effective_at=known)
+                     shown=[], options=case.options, known_at=known, effective_at=case.effective_at)
         memory.put(scope, Fact(ref, case.owner_version, json.dumps(event, ensure_ascii=False),
                                ref, valid_from=known, known_at=known))
         refs.append(ref)
@@ -214,8 +221,8 @@ def _case(conn, row, scope):
             or decision["request_id"] != row["request"] or result[1] != row["sealed"]
             or decision["options"] != json.loads(row["options"])
             or prediction["domain"] != row["domain"] or prediction["context"] != row["context"]
-            or result[3] > row["known"] or (row["version"] == 1 and
-                (event["choice"], result[3]) != (row["text"], row["known"]))):
+            or row["projected"] is None or not result[1] < result[3] <= row["projected"] <= row["known"]
+            or (row["version"] == 1 and event["choice"] != row["text"])):
         raise PermissionError("owner observation changed")
     safety = ledger._safety(decision["safety"]) if "safety" in decision else {}
     influenced = bool(row["influenced"])
@@ -231,7 +238,8 @@ def _case(conn, row, scope):
                 request=row["request"], document=row["document"], family=row["family"],
                 options=tuple(decision["options"]), at=row["sealed"], known=row["known"],
                 choice=row["text"], influenced=influenced, corrected=row["version"] > 1,
-                owner_version=row["version"],
+                owner_version=row["version"], original_at=result[3], projected_at=row["projected"],
+                evidence=ledger._digest(decision["samples"]),
                 critical=safety.get("critical"), must_escalate=safety.get("mustEscalate"),
                 escalated=safety.get("escalated"), safety_ref=ledger._digest(safety) if safety else None)
 
@@ -321,6 +329,16 @@ class CurrentChoices(list):
         bundle = memory.compile(scope, required=(), optional=refs, now=cutoff, max_bytes=HISTORY_BYTES)
         included = {ref for ref, _ in bundle.refs}
         return [c for c in ordered if c.owner_ref in included]
+
+    def _matches_seal(self, holdout, cutoff, history):
+        # Old projections may have backdated a repair. Check the first
+        # holdout's actual references at seal time, without using later
+        # responses as training data for the frozen comparison.
+        first = min(c.at for c in holdout)
+        visible = history if first == cutoff else self._training(first)
+        refs = [(c.owner_ref, c.owner_version) for c in visible]
+        expected = ledger._digest(refs)
+        return all(c.evidence == expected for c in holdout if c.at == first)
 
     def assert_current(self, end=None):
         choices, missing = _snapshot(*self._source)

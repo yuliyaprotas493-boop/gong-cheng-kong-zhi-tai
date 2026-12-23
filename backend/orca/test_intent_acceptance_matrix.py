@@ -162,6 +162,24 @@ class LocalContract(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout), {"state": "unconfirmed"})
         return json.loads(result.stdout)
 
+    def test_generation_fences_request_even_after_decision_version_change(self):
+        from channel_tasks import RevisionConflictError
+        def submit(generation, version):
+            grant = entry.Grant(**dict(self._policy()["grant"], generation=generation))
+            return entry.submit(self.db, grant.channel, self.contract, subject=grant.subject,
+                                project=grant.project, generation=generation, mode="execute",
+                                version=version, grant=grant)[1]
+        original = submit(7, "original")
+        before = self.db.read_bytes()
+        self.assertEqual(original["goalContract"]["intentGeneration"], 7)
+        self.assertEqual(submit(7, "original"), original)
+        with self.assertRaisesRegex(ValueError, "decision replay conflict"):
+            submit(8, "original")
+        with self.assertRaises(RevisionConflictError):
+            submit(8, "revised")
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertFalse(self.clients)
+
     def test_discussion_no_grant_upgrade(self):
         before = self.db.read_bytes()
         path = self._write(self._policy("discuss"))

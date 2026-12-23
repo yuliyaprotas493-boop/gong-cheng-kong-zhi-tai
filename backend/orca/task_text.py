@@ -229,6 +229,11 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                     return {**current, "dispatchPreflight": "pool_unavailable"}, None
                 if not spend_intent.current_policy(root, admission.revision):
                     return {**current, "dispatchPreflight": "configuration_changed"}, None
+            if current.get("goalStep"):
+                files = store.get_task(current["root"])["goalContract"]["contract"].get("contextFiles")
+                if files:
+                    from result_scope import require_scope
+                    require_scope(files, seat, json.loads(store.text_input(task_id)))
             return store.begin_text(task_id, seat=seat, action=action, effort=effort,
                 allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
                 manual_repair_dispatch=manual_repair_dispatch, dispatch_generation=generation)

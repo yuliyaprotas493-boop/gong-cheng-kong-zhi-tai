@@ -77,8 +77,9 @@ def project(config, row, loaded, sync):
         if projection:
             result["rooms"] = projection
         if status.get("verified") is False:
-            result["waiting"] = ("你已验收，当前证据需重新核对。" if status["phase"] == "user_accepted"
-                                 else "逐项交付证据未通过，等待重新核对。")
+            result["waiting"] = "逐项交付证据未通过，等待重新核对。"
+    if status["phase"] == "user_accepted" and status.get("verified") is False:
+        result["waiting"] = "你已验收，当前证据需重新核对。"
     current = activity(Path(config["dataDir"]), children)
     if current is not None:
         result["activity"] = current

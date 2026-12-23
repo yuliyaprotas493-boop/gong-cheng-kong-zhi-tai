@@ -153,17 +153,17 @@ def _settlement_valid(charge):
             and re.fullmatch(r"[0-9a-f]{64}", charge["evidence"] or "") is not None)
 
 
-def _active_calls(db, root, contract, keys=None):
+def _active_calls(db, root, contract, keys=None, goal_id=None):
     import goal_planner
-    store = ChannelTasks(db)
     request = contract["requestId"]
+    store = ChannelTasks.goal_proof(db, goal_id, request)
     record = goal_planner.read_record(store, request)
-    task = goal_planner.existing_goal(store, request)
+    task = store.get_task(store.goal_id)
     goal = task["goalContract"]
     plan = record["invocation"]
     receipt = _receipt(root, plan)
     goal_planner.plan_proof.require(record, receipt)
-    if (goal.get("planningReceiptDigest") != record["planningReceiptDigest"]
+    if (record["channelId"] != task["channel_id"] or goal.get("planningReceiptDigest") != record["planningReceiptDigest"]
             or goal["contract"] != contract or goal["digest"] != digest(contract)
             or not goal_planner.goal_origin.known_plan(record) or not goal["delegationBinding"]
             or record["delegationBinding"] != goal["delegationBinding"]
@@ -216,7 +216,7 @@ def _attributed(charge, stage, step, detailed):
             or allocation == (None, None) and charge["scope"] not in detailed)
 
 
-def receipts_match(db, root, contract, invocations, *, unit=None, keys=None):
+def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goal_id=None):
     """Check published charges against completed receipts in one account snapshot.
 
     Matching a hold does not certify settlement. The caller provides the
@@ -228,7 +228,7 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None):
             return False
         if len(set(invocations)) != len(invocations):
             return False
-        calls, plan = _active_calls(db, Path(root), contract, keys)
+        calls, plan = _active_calls(db, Path(root), contract, keys, goal_id)
         if set(invocations) | {plan} != set(calls):
             return False
         scope = spend.scope(db, contract)
@@ -335,6 +335,8 @@ def report(path, unit, *, cohort=None):
         if cohort is not None and cohort != signature:
             raise ValueError("request cohort changed")
         totals, phases, external = _charges(connection, root, scopes, calls, unit)
+        if not spend.history.matches(connection, spend._balance(connection)):
+            raise ValueError("account attribution or history changed")
         if (store._store._current_revision() != store._storage_revision
                 or mobile_goal.wake.read_config(path) != config or spend._identity(root) != identity):
             raise ValueError("source changed during measurement")

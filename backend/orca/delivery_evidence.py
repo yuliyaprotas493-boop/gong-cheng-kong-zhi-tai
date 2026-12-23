@@ -66,7 +66,7 @@ def _check(store, root, task, families, specification, engineering, required):
 
 def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=None):
     """All artifacts require independent review, including intermediate steps."""
-    store = ChannelTasks(db)
+    store = ChannelTasks.goal_view(db, goal_id)
     goal = store.get_task(goal_id)
     current = goal["goalContract"]
     contract = current["contract"]

@@ -29,7 +29,7 @@ class Claim:
     cancel: object
 
 
-def prompt_for(prompt_input, output, run):
+def prompt_for(prompt_input, output, run, *, contract_files=None):
     marker = run.get("autoReview") or {}
     reviewer = marker.get("reviewer", "menxia.1")
     if marker and (reviewer, marker.get("action")) not in review.REVIEWERS:
@@ -40,7 +40,7 @@ def prompt_for(prompt_input, output, run):
         return review._render_review(json.loads(prompt_input), output, run["outputDigest"])
     if marker and (type(marker["contextVersion"]) is not int or marker["contextVersion"] != 1):
         raise BlockedError("unknown review scope")
-    return review.review_prompt(prompt_input, output, run["outputDigest"], reviewer)
+    return review.review_prompt(prompt_input, output, run["outputDigest"], reviewer, contract_files=contract_files)
 
 
 def check_task(store, root, task):
@@ -60,7 +60,7 @@ def check_task(store, root, task):
     if "receiptDigest" in run and gc.digest(author_receipt) != run["receiptDigest"]:
         raise BlockedError("author receipt changed")
     author = review.actual_attempt(author_receipt)
-    prompt = prompt_for(prompt_input, output, run)
+    prompt = prompt_for(prompt_input, output, run, contract_files=goal["goalContract"]["contract"].get("contextFiles"))
     return goal, run, author, prompt
 
 
@@ -299,9 +299,9 @@ def verify_evidence(store, root, task, output):
     if not mr.identifier(marker["invocation"]) or marker.get("scope") != tt.scope_of(root):
         raise BlockedError("review receipt directory or identity changed")
     receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
-    prompt = prompt_for(store.text_input(task_id), output, run)
     active = store.get_task(task["root"])
     contract = active["goalContract"]["contract"]
+    prompt = prompt_for(store.text_input(task_id), output, run, contract_files=contract.get("contextFiles"))
     expected = fingerprint(marker, run["seat"], prompt, gc.allows_subscription(contract))
     author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
     author = review.actual_attempt(author_receipt)

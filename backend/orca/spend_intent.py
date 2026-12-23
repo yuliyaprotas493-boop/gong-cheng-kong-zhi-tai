@@ -51,6 +51,7 @@ def publish(root, path, rec, hold, expected, persist, *, scope=None):
             if pending["published"] != 0:
                 raise account.BudgetError("already published")
             db.execute("UPDATE charges SET published=1 WHERE invocation=?", (rec["invocation"],))
+            account.history.publish(db, rec["invocation"])
         rec["budget"] = hold
         rec["state"] = "in_flight"
         persist(path, rec)
@@ -97,3 +98,24 @@ def require_current(root, path, rec, hold, scope, binding, source, blocker):
     if reason or not _current(root, path, rec, hold, scope, binding, source):
         rec["recoveryReason"] = reason or "publication_changed"
         raise account.BudgetError("publication changed")
+
+
+def replay(root, record, scope):
+    """A cached response is never authority to recreate a missing reservation."""
+    if record.get("state") != "completed" or "budget" not in record:
+        return record
+    try:
+        with account._connection(root) as db:
+            balance = account._balance(db)
+            charge = db.execute("SELECT * FROM charges WHERE invocation=?", (record["invocation"],)).fetchone()
+            key, stage, step = account.stages.parts(scope)
+            if (charge and account.reconciled(db, balance) and charge["scope"] == key
+                    and charge["fingerprint"] == record["fingerprint"]
+                    and (not account.limits.enabled(db) or charge["published"] == 1)
+                    and (not account.limits.detailed(db) or (charge["stage"], charge["step"]) == (stage, step))
+                    and record["budget"] == dict(unit=balance["unit"], revision=charge["revision"],
+                                                 reservedMicros=charge["reserved"])):
+                return record
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        pass
+    return dict(record, state="needs_review", recoveryReason="unverified_budget_history", output="")

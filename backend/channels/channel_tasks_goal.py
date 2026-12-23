@@ -22,14 +22,22 @@ from channel_tasks_base import (
 )
 
 
+def fixed_binding(db, channel, signature, owner, generation, materials):
+    return goal_contract.digest([str(_Path(db).resolve()), channel, signature, owner, generation, materials])
+
+
 class _GoalMixin:
-    def create_goal(self, channel_id, contract, *, intent_owner=None, intent_materials=None, delegation_binding=None):
+    def create_goal(self, channel_id, contract, *, intent_owner=None, intent_materials=None,
+                    intent_generation=None, delegation_binding=None):
         """Create an explicitly authorized text DAG atomically; request replay is idempotent."""
         with self._lock:
             goal_contract.validate(contract, text_organization.permits)
             contract = deepcopy(contract)
             if intent_owner is not None and (type(intent_owner) is not str or not re.fullmatch("[0-9a-f]{64}", intent_owner)):
                 raise ValidationError("invalid intent owner")
+            if intent_generation is not None and (intent_owner is None or self.path is None
+                    or type(intent_generation) is not int or intent_generation < 1):
+                raise ValidationError("invalid intent generation")
             planning = self._data.get("goalPlanning", {}).get(contract["requestId"], {})
             if (planning and not goal_origin.known_plan(planning)
                     or intent_owner is not None and delegation_binding is not None
@@ -38,10 +46,19 @@ class _GoalMixin:
                     or delegation_binding is not None and not planning.get("planningReceiptDigest")):
                 raise BlockedError("planning delegation missing or changed")
             signature = goal_contract.digest(contract)
+            binding = None if intent_generation is None else fixed_binding(
+                self.path, channel_id, signature, intent_owner, intent_generation, intent_materials)
             for row in self._data["tasks"].values():
                 existing = row.get("goalContract")
                 if existing and existing["contract"]["requestId"] == contract["requestId"]:
+                    # Legacy lease tokens already bind the decision and generation.
+                    # Allow their exact local replay without granting handoff rights.
+                    legacy_lease = (intent_materials is not None and "intentGeneration" not in existing
+                                    and "intentBinding" not in existing)
                     if (existing.get("intentOwner") != intent_owner
+                            or not legacy_lease and (existing.get("intentBinding") != binding
+                                or type(existing.get("intentGeneration")) is not type(intent_generation)
+                                or existing.get("intentGeneration") != intent_generation)
                             or existing.get("intentMaterials") != intent_materials
                             or existing.get("delegationBinding") != delegation_binding):
                         raise RevisionConflictError("goal request ID already used for different authorization")
@@ -71,6 +88,8 @@ class _GoalMixin:
                 root["goalContract"]["planningReceiptDigest"] = planning["planningReceiptDigest"]
             if intent_owner is not None:
                 root["goalContract"]["intentOwner"] = intent_owner
+            if intent_generation is not None:
+                root["goalContract"].update(intentGeneration=intent_generation, intentBinding=binding)
             for step in contract["steps"]:
                 nodes[step["key"]]["goalStep"] = {"goalVersion": 1, "key": step["key"], "action": step["action"],
                     "effort": step["effort"], "dependencyIds": [ids[k] for k in step["dependsOn"]]}

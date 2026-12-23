@@ -79,9 +79,17 @@ def _access(db, root, grant):
     from channels import goal_origin
     if not goal_origin.recognized(db, goal):
         raise PermissionError("handoff origin requires review")
+    if "intentOwner" not in goal and ("intentGeneration" in goal or "intentBinding" in goal):
+        raise PermissionError("handoff source changed")
     if "intentOwner" in goal:
         from intent_entry import digest
-        if digest([grant.source.owner, grant.source.project]) != goal["intentOwner"]:
+        from channel_tasks_goal import fixed_binding
+        generation = goal.get("intentGeneration")
+        if (type(generation) is not int or generation != grant.generation
+                or digest([grant.source.owner, grant.source.project]) != goal["intentOwner"]
+                or goal.get("intentBinding") != fixed_binding(
+                    db, root["channel_id"], gc.digest(goal["contract"]), goal["intentOwner"],
+                    generation, goal.get("intentMaterials"))):
             raise PermissionError("handoff source changed")
     if "intentMaterials" in goal:
         from intent_materials import require_current
@@ -151,6 +159,13 @@ def open_session(db, *, source, target, grant, current, peer_time):
                     or proofs[key] != dependency["textExecution"]["outputDigest"]):
                 raise PermissionError("dependency not verified")
             evidence.append({"digest": proofs[key], "text": dependency["result"]})
+        from channel_tasks import BlockedError
+        from result_scope import require_scope
+        try:
+            require_scope(contract.get("contextFiles"), None, plan["instruction"],
+                          contract["boundaries"], contract["acceptance"], evidence)
+        except BlockedError:
+            raise PermissionError("restricted source context in handoff") from None
         _check(grant, current, peer_time)
         # current() can block or observe an intervening revocation. Re-read
         # the source after it returns and fence enrollment writers at release.

@@ -86,7 +86,7 @@ def dependencies(db, directory, store, task, *, handoff=False):
     for left, right in opinion_pairs(goal["contract"]["steps"]):
         if left in authors and right in authors and authors[left] == authors[right]:
             raise BlockedError("correlated dependency opinions")
-    if not receipts_match(db, directory, goal["contract"], calls, unit=rule["unit"], keys=keys):
+    if not receipts_match(db, directory, goal["contract"], calls, unit=rule["unit"], keys=keys, goal_id=root["id"]):
         raise BlockedError("dependent or planning charge unverified")
     if handoff and keys:
         proof = verify(db, config["dataDir"], root["id"], plan_digest=row["approvedPlan"],

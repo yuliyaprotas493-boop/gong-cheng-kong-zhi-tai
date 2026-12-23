@@ -85,14 +85,16 @@ def check_task(store, root, task):
     return check(store, root, task)
 
 
-def review_prompt(prompt_input, output, output_digest, reviewer="menxia.1"):
+def review_prompt(prompt_input, output, output_digest, reviewer="menxia.1", *, contract_files=None):
     # Author input has already been scoped. Never add reviewer-only files.
-    # Free text (including artifact and dependencies) is not a redaction boundary.
+    from result_scope import require_scope
     original = json.loads(prompt_input)
     goal = original["goal"]
-    files = gc.scoped_files(goal.pop("contextFiles", {}), reviewer)
+    author_files = goal.pop("contextFiles", {})
+    files = gc.scoped_files(author_files, reviewer)
     if files:
         goal["contextFiles"] = files
+    require_scope(author_files if contract_files is None else contract_files, reviewer, original, output)
     return _render_review(original, output, output_digest)
 
 

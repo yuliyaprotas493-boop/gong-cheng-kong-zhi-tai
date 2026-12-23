@@ -46,7 +46,7 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         self.assertFalse(self.clients)
 
-    def test_fixed_contract_rejects_relabelled_project(self):
+    def _fixed(self):
         import intent_entry
         contract = dict(self.contract, requestId="fixed")
         authorization = intent_entry.Grant(self.source.owner, self.source.project, self.source.ledger,
@@ -56,10 +56,33 @@ class Handoff(unittest.TestCase):
         self.id = root["id"]
         self.grant = replace(self.grant, goal_id=self.id, snapshot=self.snapshot())
         self.assertEqual(self.session()["instruction"], contract["steps"][0]["instruction"])
+
+    def test_fixed_contract_rejects_relabelled_project(self):
+        self._fixed()
         self.source = replace(self.source, project="foreign")
         self.grant = replace(self.grant, source=self.source)
         with self.assertRaises(PermissionError):
             self.session()
+
+    def test_fixed_contract_requires_original_generation(self):
+        self._fixed()
+        other = replace(self.grant, generation=2)
+        with self.assertRaisesRegex(PermissionError, "source changed"):
+            self.session(grant=other, current=lambda: other)
+        for generation in (True, 1.0, 2, None):
+            with self.subTest(generation=generation):
+                store = runner.ChannelTasks(self.db)
+                goal = store._data["tasks"][self.id]["goalContract"]
+                if generation is None:
+                    del goal["intentGeneration"], goal["intentBinding"]
+                else:
+                    goal["intentGeneration"] = generation
+                store.save()
+                # Even a fresh permit for the altered snapshot cannot replace the source grant.
+                permit = replace(self.grant, snapshot=self.snapshot(), generation=2 if generation == 2 else 1)
+                with self.assertRaisesRegex(PermissionError, "source changed"):
+                    self.session(grant=permit, current=lambda: permit)
+        self.assertFalse(self.clients)
 
     def test_restore_partition_and_clock(self):
         for field in ("owner", "project", "ledger", "environment", "model"):

@@ -15,7 +15,7 @@ import test_spend_limits as shared
 
 
 @contextmanager
-def restore_after_publish(root):
+def restore_after_publish(root, published=None):
     publish = spend_intent.publish
     with closing(sqlite3.connect(":memory:")) as saved:
         with account._connection(root) as db:
@@ -26,6 +26,8 @@ def restore_after_publish(root):
             if not ok:
                 raise AssertionError("expected a durable publication")
             with closing(sqlite3.connect(root / account.ACCOUNT / "account.sqlite3")) as db:
+                if published is not None:
+                    db.backup(published)
                 saved.backup(db)
             return ok
 
@@ -54,12 +56,19 @@ class PublicationCost(unittest.TestCase):
         case = self.prepare(shared.Limits)
         case.configure()
         case.reserve("different", case.b)
-        with restore_after_publish(case.root):
+        published = self.enterContext(closing(sqlite3.connect(":memory:")))
+        with restore_after_publish(case.root, published):
             failure = case.run_job(spend_scope=case.a)
         self.assertEqual((failure["state"], failure["recoveryReason"]), ("needs_review", "publication_changed"))
         self.assertEqual(case.run_job(spend_scope=case.a)["state"], "needs_review")
         self.assertEqual(account.status(case.root)["heldMicros"], 300000)
         self.assertFalse(case.prompts())
+        self.assertEqual(case.run_job("fresh", spend_scope=case.a)["waitingReason"], "budget_unavailable")
+        self.assertFalse(case.prompts())
+        with closing(sqlite3.connect(case.root / account.ACCOUNT / "account.sqlite3")) as db:
+            published.backup(db)
+        self.assertNotIn("reconciliationRequired", account.status(case.root))
+        account.settle(case.root, "job", 0, "b" * 64)
         self.assertEqual(case.run_job("fresh", spend_scope=case.a)["state"], "completed")
         self.assertEqual(len(case.prompts()), 1)
 
@@ -124,12 +133,15 @@ class PublicationCost(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "account attribution"):
                     accepted_cost.report(case.path, "CNY")
         assign(row["stage"], row["step"])
+        # Even a route warmup outside the active step list consumed the same group budget.
+        for stage, step in [("construction", None), ("construction", "opinion_0_a"), ("plan", None)]:
+            with account._connection(case.root, write=True) as db:
+                db.execute("UPDATE charges SET stage=?,step=? WHERE invocation='work-bing-1'", (stage, step))
+            self.assertFalse(status()["canAccept"])
+            with self.assertRaisesRegex(ValueError, "account attribution"):
+                accepted_cost.report(case.path, "CNY")
         with account._connection(case.root, write=True) as db:
-            db.execute("UPDATE charges SET step=NULL WHERE invocation='work-bing-1'")
-        # Even a completed route warmup outside the active step list consumed the same group budget.
-        self.assertFalse(status()["canAccept"])
-        with account._connection(case.root, write=True) as db:
-            db.execute("UPDATE charges SET step='a' WHERE invocation='work-bing-1'")
+            db.execute("UPDATE charges SET stage='construction',step='a' WHERE invocation='work-bing-1'")
         self.assertEqual(before, status())
         case.api("command", command="accept " + before["token"] + " owner simulated approval")
         self.assertEqual(case.api("detail")["status"]["phase"], "user_accepted")

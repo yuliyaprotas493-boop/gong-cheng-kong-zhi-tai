@@ -9,6 +9,7 @@ from pathlib import Path
 import model_resources as mr
 import decision_rooms
 import plan_proof
+from result_scope import require_scope
 import resource_config as cfg
 import task_text as tt
 import goal_runner as gr
@@ -43,10 +44,7 @@ def prompt_for(record):
         value["consultationPeers"] = record["councils"]
         value["task"] += " The host can add independent opinions for high effort steps. Do not duplicate them."
     if "contextFiles" in record["envelope"]:
-        value["authorization"] = dict(record["envelope"])
-        value["authorization"]["contextFiles"] = {
-            k:v for k,v in record["envelope"]["contextFiles"].items()
-            if k.split("/")[0] in ("shared", "muse", "muse.1")}
+        value["authorization"] = dict(record["envelope"], contextFiles=gc.scoped_files(record["envelope"]["contextFiles"], "muse.1"))
     if gc.allows_subscription(record["envelope"]):
         value["task"] = value["task"].replace("No tool actions or paid calls.", "No tool actions or metered calls. Only existing authorized subscription or free routes.")
     if "replanContext" in record:
@@ -68,7 +66,7 @@ def current(store, record):
 
 
 def existing_goal(store, request_id):
-    return next((t for t in store.list_tasks() if (t.get("goalContract") or {}).get("contract", {}).get("requestId") == request_id), None)
+    return next((store.get_task(k) for k, t in store._data["tasks"].items() if (t.get("goalContract") or {}).get("contract", {}).get("requestId") == request_id), None)
 
 
 def parse_plan(output, record):
@@ -265,7 +263,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
         store._require_unblocked_ancestry(row)
         if automatic_guard is not None and not automatic_guard(store, row, goal, children, False):
             raise BlockedError("automatic revision no longer authorized or due")
-        previous = store._data.get("goalReplanning", {}).get(key)
+        record = previous = store._data.get("goalReplanning", {}).get(key)
         if previous and (previous["scope"] != tt.scope_of(root) or previous["planSnapshot"] != snapshot or previous["replanContext"]["reason"] != reason):
             raise BlockedError("existing revision proposal is stale or authorization changed")
         registry, index, config_revision, generation = tt.fence.snapshot(root, mr, cfg)
@@ -306,13 +304,15 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
                       "channelBrief": channel["instructions"], "eligible": allowed, "scope": tt.scope_of(root),
                       "goalId": goal_id, "planRevision": version, "planSnapshot": snapshot, "replanContext": context,
                       "invocation": "replan-" + hashlib.sha256((str(Path(db).resolve()) + "\0" + key).encode()).hexdigest()}
-            store._data.setdefault("goalReplanning", {})[key] = record
-            store.save()
         else:
-            record = previous
             prior = proposal(root, record)
             if prior["state"] != "resource_waiting":
                 return {"goalId": goal_id, "planRevision": version, **prior}
+        prompt = prompt_for(record)
+        require_scope(goal["contract"].get("contextFiles"), "muse.1", json.loads(prompt))
+        if previous is None:
+            store._data.setdefault("goalReplanning", {})[key] = record
+            store.save()
         def authorized():
             fresh = ChannelTasks(db)
             active = fresh.get_task(goal_id)
@@ -321,7 +321,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
                     and (automatic_guard is None or automatic_guard(fresh, *gr.load_goal(fresh, goal_id), True))
                     and tt.fence.matches(root, mr, cfg, generation))
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
-                         gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
+                         gc.allows_subscription(record["envelope"])), record["invocation"], prompt,
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
                      spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "replan"),

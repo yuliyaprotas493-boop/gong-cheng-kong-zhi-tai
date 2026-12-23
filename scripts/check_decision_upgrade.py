@@ -87,11 +87,13 @@ def verify(now):
                         if corrected:
                             note = next(n for n in self.api("memory-list")["memories"] if n.get("options"))
                             self.api("memory-correct", ref=note["id"], version=note["version"], text="复用缓存")
-                        count = len(samples.history(self.db, scope, now)[1])
+                        same_second = len(samples.history(self.db, scope, now)[1])
+                        count = len(samples.history(self.db, scope, now + 1)[1])
                         item, = samples.cases(self.db, scope, now)
                         with self.subTest(corrected=corrected):
                             # A personal correction can update preference history. It
                             # cannot prove another blind choice for the evaluation.
+                            self.assertEqual(same_second, int(originally_blind and not corrected))
                             self.assertEqual(count, int(originally_blind))
                             self.assertEqual(item.corrected, corrected)
                             self.assertEqual(item.influenced, not originally_blind)

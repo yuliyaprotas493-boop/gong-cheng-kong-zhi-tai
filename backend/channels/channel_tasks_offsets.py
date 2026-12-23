@@ -44,6 +44,8 @@ class Ranges:
         for table in _TABLES:
             if [r[1] for r in self.rows if r[0] == table] != list(data[table]):
                 return
+        if [r[1] for r in self.rows if r[0] == "goalPlanning"] != list(data.get("goalPlanning", {})):
+            return
         rows = tuple(self.rows)
         checksum = _checksum(cache_key, revision, rows)
         with _lock:

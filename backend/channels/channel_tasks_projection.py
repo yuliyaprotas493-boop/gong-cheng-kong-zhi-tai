@@ -27,7 +27,7 @@ def _stable(stream, path, before):
         raise _Replaced("ledger changed during read")
 
 
-def _project(cls, path, stream, task_id, *, index=None, observe=None, scan=False):
+def _project(cls, path, stream, task_id, *, index=None, observe=None, scan=False, request=None):
     goal = index is not None or scan
     skeleton = cls._empty()
 
@@ -37,10 +37,16 @@ def _project(cls, path, stream, task_id, *, index=None, observe=None, scan=False
             if table == "counters":
                 return True
         if table is None:
-            return key in skeleton
+            return key in skeleton or (request is not None and key == "goalPlanning")
+        if table == "goalPlanning" and request is not None:
+            if key != request and value.get("envelope", {}).get("requestId") == request:
+                raise ValueError("misplaced planning record")
+            return key == request
         if table in ("tasks", "attention") and not isinstance(value, dict):
             raise ValueError("malformed ledger row")
         if table == "tasks":
+            if request is not None and key != task_id and (_request(value) == request or value.get("id") == task_id):
+                raise ValueError("duplicate planning request")
             if goal and "parent" not in value:
                 raise ValueError("invalid branch")
             if isinstance(task_id, frozenset):
@@ -194,20 +200,25 @@ def _goal_data(cls, path, goal_id):
     return cls._load(path) if data is None else data
 
 
-def _try_projection(cls, path, goal_id):
+def _request(task):
+    return (task.get("goalContract") or {}).get("contract", {}).get("requestId")
+
+
+def _try_projection(cls, path, goal_id, *, request=None):
     try:
         if path.stat().st_size >= 262144 and isinstance(goal_id, str) and len(goal_id) <= 128:
-            cache_key = path, goal_id
+            cache_key = (path, goal_id) if request is None else (path, goal_id, "planning", request)
+            empty = cls._empty if request is None else lambda: dict(cls._empty(), goalPlanning={})
             with path.open("rb") as stream:
                 before = _version(os.fstat(stream.fileno()))
-                data = lookup(cache_key, stream, cls._empty)
+                data = lookup(cache_key, stream, empty)
                 if data is not None:
                     _check_tree(data, goal_id)
                     _stable(stream, path, before)
                     return data
                 stream.seek(0)
                 index = Ranges()
-                data, revision = _project(cls, path, stream, goal_id, index=index)
+                data, revision = _project(cls, path, stream, goal_id, index=index, request=request)
                 _check_tree(data, goal_id)
                 _stable(stream, path, before)
                 index.remember(cache_key, revision, data)
@@ -267,6 +278,32 @@ class _ProjectionMixin:
     @classmethod
     def goal_view(cls, path, goal_id):
         return _GoalView(cls, _goal_data(cls, Path(path).absolute(), goal_id))
+
+    @classmethod
+    def goal_proof(cls, path, goal_id, request):
+        """Read only this tree and its unique planning record. Never reuse a mutable window."""
+        if not isinstance(request, str) or not request:
+            raise ValueError("missing planning request")
+        path = Path(path).absolute()
+        data = _try_projection(cls, path, goal_id, request=request)
+        if data is None:
+            data = cls._load(path)
+        roots = [k for k, t in data["tasks"].items() if _request(t) == request]
+        if len(roots) != 1 or goal_id is not None and roots != [goal_id]:
+            raise ValueError("ambiguous planning request")
+        goal_id, = roots
+        if [k for k, t in data["tasks"].items() if t.get("id") == goal_id] != roots:
+            raise ValueError("ambiguous goal identity")
+        plans = data["goalPlanning"]
+        if [k for k, v in plans.items() if v.get("envelope", {}).get("requestId") == request] != [request]:
+            raise ValueError("ambiguous planning record")
+        data["tasks"] = {k: t for k, t in data["tasks"].items() if k == goal_id or t.get("parent") == goal_id}
+        _check_tree(data, goal_id)
+        data["goalPlanning"] = {request: plans[request]}
+        view = _GoalView(cls, data)
+        view.goal_id = goal_id
+        view._data["goalPlanning"] = data["goalPlanning"]
+        return view
 
     @classmethod
     def scan_goals(cls, path, ids):

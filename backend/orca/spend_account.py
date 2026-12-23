@@ -16,6 +16,7 @@ import stat
 import time
 
 import spend_limits as limits
+import spend_history as history
 import spend_stages as stages
 from spend_limits import BudgetError, MAX_AMOUNT, amount as _amount
 
@@ -69,23 +70,7 @@ def _policy(raw):
 
 
 def _identity(root):
-    # Kept outside the database directory. Losing either half is a failure,
-    # never an implicit instruction to run unrestricted or reset the balance.
-    marker = Path(root) / MARKER
-    try:
-        info = marker.lstat()
-    except FileNotFoundError:
-        try:
-            (Path(root) / ACCOUNT).lstat()
-        except FileNotFoundError:
-            return None
-        raise BudgetError("missing budget marker") from None
-    if not stat.S_ISREG(info.st_mode) or info.st_size != 32:
-        raise BudgetError("invalid budget marker")
-    value = marker.read_text(encoding="ascii")
-    if not re.fullmatch("[0-9a-f]{32}", value):
-        raise BudgetError("invalid budget identity")
-    return value
+    return history.identity(root, MARKER, ACCOUNT)
 
 
 def _active(root):
@@ -103,7 +88,7 @@ def _connection(root, *, write=False, create=False):
     if create:
         identity = secrets.token_hex(16)
         with (directory.parent / MARKER).open("x", encoding="ascii") as marker:
-            marker.write(identity)
+            marker.write(history.PREFIX + identity)
             marker.flush()
             os.fsync(marker.fileno())
         sync_directory(directory.parent)
@@ -120,12 +105,15 @@ def _connection(root, *, write=False, create=False):
         if create:
             db.executescript(SCHEMA)
             sync_directory(directory)
+        history.attach(db, directory, MARKER, mode)
         # On exceptions close() rolls back all changes, including a failed COMMIT.
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3):
             raise BudgetError("unsupported budget schema")
         if not create and _balance(db)["identity"] != _identity(root):
             raise BudgetError("budget identity changed")
+        if create:
+            history.create(db)
         yield db
         db.commit()
 
@@ -139,9 +127,7 @@ def _balance(db):
 
 def reconciled(db, row):
     """Do not treat a partial restore as fresh capacity or proof of a hold."""
-    held, spent = db.execute("""SELECT COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0),
-                                      COALESCE(SUM(actual),0) FROM charges""").fetchone()
-    return held == row["held"] and spent == row["spent"]
+    return history.matches(db, row)
 
 
 def _summary(row):
@@ -165,12 +151,14 @@ def configure(root, policy, *, expected_revision):
             db.execute("INSERT INTO balance VALUES(1,?,?,1,?,0,0)", (_identity(root), unit, cap))
         else:
             row = _balance(db)
+            history.require(db, row)
             if row["unit"] != unit or row["revision"] != expected_revision:
                 raise BudgetError("budget revision or accounting unit changed")
             db.execute("UPDATE balance SET cap=?, revision=revision+1 WHERE id=1", (cap,))
             db.execute("DELETE FROM prices")
         limits.install(db, scoped)
         db.executemany("INSERT INTO prices VALUES(?,?)", prices.items())
+        history.policy(db)
         return _summary(_balance(db))
 
 
@@ -180,7 +168,10 @@ def status(root, *, pending=0):
     if not _active(root):
         return {"enabled": False}
     with _connection(root) as db:
-        result = _summary(_balance(db))
+        row = _balance(db)
+        result = _summary(row)
+        if not reconciled(db, row):
+            result.update(availableMicros=0, reconciliationRequired=True)
         if pending:
             result["pending"] = [dict(r) for r in db.execute(
                 "SELECT invocation,created,reserved AS reservedMicros,revision FROM charges "
@@ -230,6 +221,7 @@ def settle(root, invocation, actual, evidence):
     path = Path(root) / "resource-receipts" / (invocation + ".lock")
     with lock(path, nonblocking=True), _connection(root, write=True) as db:
         row = _balance(db)
+        history.require(db, row)
         charge = db.execute("SELECT * FROM charges WHERE invocation=?", (invocation,)).fetchone()
         if not charge:
             raise BudgetError("unknown reservation")
@@ -243,6 +235,7 @@ def settle(root, invocation, actual, evidence):
                        (actual, evidence, int(time.time()), invocation))
         except sqlite3.IntegrityError as exc:
             raise BudgetError("invoice line already used") from exc
+        history.settle(db, invocation)
         db.execute("UPDATE balance SET held=?, spent=? WHERE id=1", (held, spent))
         return _summary(_balance(db))
 
@@ -262,6 +255,8 @@ def candidates(root, bindings, index, invocation=None, scope=None):
             if invocation and db.execute("SELECT 1 FROM charges WHERE invocation=?", (invocation,)).fetchone():
                 return [], "reservation_exists"
             row = _balance(db)
+            if not reconciled(db, row):
+                return [], "budget_unavailable"
             left = limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"])
             allowed, mapped = [], False
             for binding in bindings:
@@ -306,6 +301,7 @@ def reserve(root, binding, source, invocation, fingerprint, scope=None):
                 fields["published"] = 0
             db.execute(f"INSERT INTO charges({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
                        tuple(fields.values()))
+            history.reserve(db, invocation)
             db.execute("UPDATE balance SET held=?, spent=? WHERE id=1", transition)
             return {"revision": row["revision"], "unit": row["unit"], "reservedMicros": price}, None
     except (ValueError, sqlite3.Error, OSError, KeyError, TypeError, OverflowError):
@@ -323,11 +319,13 @@ def withdraw_unsent(root, invocation, fingerprint):
         if (rec.get("state") != "resource_waiting" or rec.get("invocation") != invocation
                 or rec.get("fingerprint") != fingerprint):
             raise BudgetError("unverified withdrawal")
+        history.require(db, _balance(db))
         unsent = "AND published=0 " if limits.enabled(db) else ""
         found = db.execute("DELETE FROM charges WHERE invocation=? AND fingerprint=? "
                            f"AND actual IS NULL {unsent}RETURNING reserved", (invocation, fingerprint)).fetchone()
         if not found:
             raise BudgetError("missing unsubmitted reservation")
+        history.withdraw(db, invocation)
         db.execute("UPDATE balance SET held=held-? WHERE id=1", (found[0],))
 
 
@@ -346,6 +344,9 @@ class PriceSnapshot:
                     self.per_step[key] = max(0, limits.remaining(db, allocation, left))
                 except BudgetError:
                     self.per_step[key] = 0
+        if not reconciled(db, row):
+            self.available = 0
+            self.per_step = dict.fromkeys(self.per_step, 0)
         self._prices = dict(db.execute("SELECT route,amount FROM prices"))
 
     def quote(self, binding, source):
@@ -382,6 +383,8 @@ def goal_usage(root, db_path, contract):
                 "sum(CASE WHEN actual IS NULL THEN reserved ELSE 0 END) AS held "
                 "FROM charges WHERE scope=?", (scope(db_path, contract),)).fetchone()
             extra = limits.projection(db, scope(db_path, contract), (row["held"] or 0) + (row["spent"] or 0))
+            if not reconciled(db, _balance(db)):
+                extra.update(availableMicros="0", reconciliationRequired=True)
             if not row["n"]:
                 return {"state": "empty", **extra, **({"unit": unit} if extra else {})}
             return {**extra, "state": "recorded", "unit": unit, "pendingCount": row["n"] - row["settled"],

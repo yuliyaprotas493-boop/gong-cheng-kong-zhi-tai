@@ -96,6 +96,19 @@ def _proof(config, row, root):
                 acceptanceSnapshot=history, evidenceSnapshot=snapshot, checks=proof.get("checks", []))
 
 
+def _read_proof(config, row, store, loaded):
+    root, goal, children = loaded
+    if "delegation" in row:
+        return _proof(config, row, root)
+    if root["state"] == "completed" and goal.get("acceptanceEvidence"):
+        # Ordinary sign-offs have no delegated snapshot. Recheck every active
+        # step against the ledger, never just the still-readable subset.
+        from step_proof import current
+        return dict(verified=bool(children) and current(store, config["dataDir"], children),
+                    canAccept=False)
+    return None
+
+
 def _status(config, row, store, loaded, owner):
     root, goal, children = loaded
     goal_id = root["id"]
@@ -112,12 +125,13 @@ def _status(config, row, store, loaded, owner):
             "departments": departments, "dispatchCount": report["dispatchCount"],
             "remoteStopVerified": False}
     proof = None
-    if "delegation" in row and report["phase"] in ("waiting_user_acceptance", "user_accepted"):
-        proof = _proof(config, row, root)
+    if report["phase"] in ("waiting_user_acceptance", "user_accepted"):
+        proof = _read_proof(config, row, store, loaded)
+    if proof is not None:
         if report["phase"] == "waiting_user_acceptance" and not proof["canAccept"]:
             report["phase"] = status["phase"] = "blocked"
         if owner:
-            status.update({k: proof[k] for k in ("verified", "canAccept", "acceptanceSnapshot")})
+            status.update({k: proof[k] for k in ("verified", "canAccept", "acceptanceSnapshot") if k in proof})
     if owner:
         import spend_account
         usage = spend_account.goal_usage(config["dataDir"], config["db"], goal["contract"])
@@ -129,7 +143,7 @@ def _status(config, row, store, loaded, owner):
 def confirm_read(path, config, row, store, loaded, proof=None, *, phase=None):
     """Close the interval spent fetching a private result before its release."""
     root, goal, _ = loaded
-    if proof is not None and _proof(config, row, root) != proof:
+    if proof is not None and _read_proof(config, row, store, loaded) != proof:
         raise ValueError("delivery evidence changed during read")
     if "delegation" not in row and phase == "waiting_user_acceptance":
         from step_proof import current
@@ -183,7 +197,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
         deliveries = delivery_rows(engineering, goal, root, children, store)
         if command == "files" or command.startswith(("file ", "remember ")):
             import seat_files
-            proof = _proof(config, row, root) if "delegation" in row else None
+            proof = _read_proof(config, row, store, loaded)
             if proof is not None and not proof["verified"]:
                 raise ValueError("independent evidence required")
 
@@ -220,7 +234,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                     "patchSha256": selected["patchSha256"], "diff": patch.decode()}
         if command == "results":
             results = []
-            proof = _proof(config, row, root) if "delegation" in row else None
+            proof = _read_proof(config, row, store, loaded)
+            initial_proof = proof
             accepted = [t for t in children if runner.step_state(store, t) == "accepted"]
             if proof is None:
                 from step_proof import current
@@ -242,7 +257,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
             if "delegation" not in row and proof is None:
                 from step_proof import require
                 require(store, config["dataDir"], accepted)
-            confirm_read(path, config, row, store, loaded, proof if "delegation" in row else None)
+            confirm_read(path, config, row, store, loaded, initial_proof)
             return {"token": token([snapshot, view]), **view}
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
@@ -251,7 +266,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 raise ValueError
             if action == "accept":
                 results = execute(path, goal_id, digest, "results", owner=True)
-                if "delegation" in row and results.get("canAccept") is not True:
+                if results.get("canAccept", "delegation" not in row) is not True:
                     raise ValueError("independent evidence required")
                 if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
                     raise ValueError

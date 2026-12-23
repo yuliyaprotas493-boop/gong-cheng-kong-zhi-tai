@@ -753,7 +753,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 rec["recoveryReason"] = "previous_prompt_outcome_unknown"
                 atomic_json(receipt_path, rec)
             if rec.get("state") != "resource_waiting":
-                return rec
+                return spend_intent.replay(root, rec, spend_scope)
             if not receipt_recovery.retry_safe(rec, invocation, seat):
                 rec.update(state="needs_review", recoveryReason="prior_send_unverified")
                 atomic_json(receipt_path, rec)
@@ -943,7 +943,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     if not wait:
                                         hold, wait = spend_account.reserve(root, binding, source, invocation, fingerprint, spend_scope)
                                     if hold:
-                                        # The shared SQLite writer or Rust may have had to wait.
+                                        # Reservation may block.
                                         wait = blocker()
                                         if wait:
                                             spend_account.withdraw_unsent(root, invocation, fingerprint)

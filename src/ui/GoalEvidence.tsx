@@ -1,8 +1,12 @@
 import type {Detail, Results} from "../goalControlTypes"
 
 export function evidenceReady(detail:Detail, result:Results){
-  if(!detail.delegated)return result.verified!==false
   const status=detail.status
+  if(!detail.delegated){
+    if(status.phase!=="user_accepted")return result.verified!==false
+    return status.verified===true&&result.verified===true&&
+      status.canAccept===false&&result.canAccept===false
+  }
   if(!status.verified||!result.verified||!result.evidenceSnapshot)return false
   if(status.phase==="user_accepted"){
     return result.acceptanceSnapshot===status.acceptanceSnapshot&&

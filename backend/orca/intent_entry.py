@@ -84,4 +84,5 @@ def submit(db, channel, contract, **context):
     if context.get("materials") is not None:
         import intent_materials
         link = intent_materials.bind(db, channel, fixed, decision, context["materials"])
-    return decision, ChannelTasks(db).create_goal(channel, fixed, intent_owner=owner, intent_materials=link)
+    return decision, ChannelTasks(db).create_goal(channel, fixed, intent_owner=owner, intent_materials=link,
+                                                  intent_generation=context["generation"])

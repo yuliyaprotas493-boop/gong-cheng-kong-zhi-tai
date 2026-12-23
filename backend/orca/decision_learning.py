@@ -78,6 +78,14 @@ class Case:
     safety_ref: str | None = None
     corrected: bool = False
     owner_version: int | None = None
+    original_at: int | None = None
+    projected_at: int | None = None
+    evidence: str | None = None
+
+    @property
+    def effective_at(self):
+        # Restoring a projection must not make an old preference younger.
+        return self.known if self.corrected or self.original_at is None else self.original_at
 
     @property
     def assessed(self):
@@ -108,6 +116,9 @@ class Case:
         if (self.choice is None) != (self.known is None) or (
                 self.known is not None and _time(self.known) <= self.at):
             raise ValueError("invalid feedback chronology")
+        if self.original_at is not None or self.projected_at is not None:
+            if self.known is None or not self.at < _time(self.original_at) <= _time(self.projected_at) <= self.known:
+                raise ValueError("invalid projection chronology")
 
     @property
     def usable_history(self):
@@ -135,11 +146,12 @@ _POLICIES = {"explicit": "explicit only", "recent": "last matched request",
 
 
 def _versions():
-    from decision_samples import CurrentChoices, _index, ScopedMemory
+    from decision_samples import CurrentChoices, _index, _History
+    from scoped_memory import ScopedMemory
     from decision_observer import HISTORY_BYTES
     implementation = [inspect.getsource(f) for f in (
         Case, predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge,
-        CurrentChoices._training, _index, ScopedMemory.compile)]
+        CurrentChoices._training, CurrentChoices._matches_seal, _index, _History._select, ScopedMemory.compile)]
     implementation += [HISTORY_BYTES, subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
     return tuple(learning_loop.fingerprint([name, text, implementation])
                  for name, text in _POLICIES.items())
@@ -200,7 +212,7 @@ def _forecast(policy, history, query):
         raise ValueError("unknown offline policy")
     events = [json.dumps(dict(event_id=c.event, request_id=c.request, source="user", scope="project",
                               shown=[], options=c.options, domain=c.domain, context=c.context,
-                              choice=c.choice, known_at=c.known, effective_at=c.known))
+                              choice=c.choice, known_at=c.known, effective_at=c.effective_at))
               for c in comparable]
     result = predict(SimpleNamespace(texts=events), options=query.options, domain=query.domain,
                      context=query.context, as_of=query.at, request_id=query.request)
@@ -330,7 +342,11 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     # but it must not prevent every future comparison on fresh holdouts.
     late_edit = any(c.corrected and c.usable_history and c.at < manifest.cutoff <= c.known
                     for c in cases)
-    if revised or late_edit or any(c.state == "unavailable" and (
+    late_repair = any(c.projected_at is not None and c.at < manifest.cutoff <= c.projected_at
+                      and c.original_at < c.projected_at for c in cases)
+    mismatch = type(cases) is CurrentChoices and not CurrentChoices._matches_seal(
+        cases, holdout, manifest.cutoff, history)
+    if revised or late_edit or late_repair or mismatch or any(c.state == "unavailable" and (
             c.at >= manifest.cutoff or c.withdrawn_at is None or c.withdrawn_at >= manifest.cutoff)
             for c in missing):
         reasons.append("incomplete-cohort")
