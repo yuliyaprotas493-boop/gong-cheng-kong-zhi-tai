@@ -75,3 +75,29 @@
 ## 回退和边界
 
 按波次提交，问题出现时暂停新任务并保留原始账本、回执、私有资料和证据。按提交逆序撤回对应代码，恢复前重新核对未决调用，禁止覆盖用户数据。真机、真实用户、付费供应商、公开部署、跨家族独审和最终验收分开报告。
+
+## 本机使用与核验
+
+从仓库根目录运行。工作台用本机控制服务提供的同源接口，主机原有配置和密钥保留在私有目录。构建前需要安装项目已锁定的依赖。
+
+```sh
+npm run build
+python3 -B backend/orca/goal_web.py "$CONFIG" --intake "$POLICY"
+```
+
+- C1 和 C2。打开服务打印的环回地址，默认进入工作台。团队工具独立在 `?team=1`。未连接时可以写草稿、对照最近五版。删空原文会清除版本。连接时勾选带入才会将文字填入新目标，核对项目后再提交。口语识别采用本地规则，可能漏认复杂表达。主机仍须校验登记的原文、授权和提案。仅建议模式会记录已看建议，不能再当盲选计分。
+- C3 和 C4。具备有效决策委托时，总览先保留用户独立选择。揭示后显示各研究方向的依据、反例与停止条件，更多页可核对五类认知及原有记忆。九个方向按问题筛选。只有合同内有依据的实际咨询步骤计入发送和回执统计。已答不等于独审通过。玄学材料可撤回，不参与专业分数、预算和权限判断。
+- C5 和 C6。在同项目已登记的后继目标上写入 `afterGoal`，值为前置目标的账本 ID。必须分别授权，不能成环。前置达到待验收或已验收且证据有效时可推进，不替用户签收。运行 `python3 -B backend/orca/autonomy_cli.py demo` 复现临时账本中断和重入。`status "$CONFIG"` 读取下一步、阻塞与串行模型用时估计，至少取两个有效步骤，不含排队和人工等待。`run "$CONFIG" --limit 128 --seconds 3600` 会使用已配置的真实供应商，须先核对授权。轮次和时间任一到限、收到停止信号或没有可推进任务就停止新调度，已启动周期排空。重启读回原账本，未知结果留待核账。
+- C7。在有委托的可信主机运行 `python3 -B backend/orca/decision_evaluate.py --config "$CONFIG" --goal "$GOAL" --cutoff "$START" --end "$END"`，使用 Unix 秒和左闭右开留出区间。默认评估独立偏好，单方弃权单列。加 `--operations` 比较同领域最近值和历史中位数对签收任务成本、模型耗时、打扰、返工、审查和咨询量的预测误差。加 `--rollback` 复验离线基线。缺证、分组重复或误差回退拒绝候选。尚未用真实任务试验改派、拆分和并行策略，不能据此声称线上节省。
+- C8。运行 `python3 -B scripts/check_company_scenarios.py` 查看各场景的实测与模拟字段。两个 Python 应用使用临时 Git 仓库和隔离工作树。重排和缺依赖用额外的两步账本。跨项目排队、费用预留、撤权、模型切换和消息重入使用隔离用例，各自的证据不可拼成一次长时间线上运行。离线用例不连接真实供应商。
+- 实际评估用 `backend/orca/company_metrics.py`。主机在执行前调用 `freeze(path, minimum_answers=n)` 冻结整个登记文件，私有保存返回的样本清单。使用 `evaluate(cohort, reviews)` 重核交付、签收、答复与收件箱。每个 `Review` 必须对应同一输入指纹，提供来源、打扰必要性、同输入基线与五类事故计数。只有可信主机确认真实样本时才指定 `live=True`。不得将模拟数据改标为真实数据。失败、移除和过期目标仍在分母中。
+
+### 反例复验
+
+```sh
+CHROMIUM_PATH=/usr/bin/chromium python3 -B scripts/test-company-desk-browser.py
+node --test scripts/test-intent-preview-ui.mjs
+python3 -B scripts/test_company_scenarios.py -v
+python3 -B scripts/test_verify_foundation.py
+(cd backend/orca && python3 -B -m unittest test_autonomy test_research_evidence test_decision_c decision_learning_test test_operations_replay test_company_metrics)
+```
