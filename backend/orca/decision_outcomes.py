@@ -92,17 +92,42 @@ _ERRORS = (KeyError, TypeError, ValueError, StopIteration, OSError, RuntimeError
            AttributeError, sqlite3.Error, OverflowError)
 
 
-def delivery(db, scope, rows, choices, now):
-    """Scan the requested trees once. Recheck only completed deliveries."""
-    if not rows or not Path(db).is_file():
-        return choices
+def _rooms(db, bindings):
+    """Resolve only sealed room identifiers. Never access personal notes."""
+    import owner_memory as notes
+    if not bindings:
+        return {}
+    with notes._store(db, "choice-history") as conn:
+        if conn is None or not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rooms'").fetchone():
+            return {}
+        result = {}
+        for ref, (request, version) in bindings.items():
+            rows = conn.execute("SELECT goal,document,family FROM rooms WHERE version=? LIMIT 2",
+                                (version,)).fetchall()
+            if len(rows) == 1:
+                result[ref] = dict(rows[0], id=ref, request=request)
+        return result
+
+
+def delivery(db, scope, rows, choices, missing, bindings, now):
+    """Scan only bound goals. An owner answer is optional for sign-off."""
+    if not Path(db).is_file():
+        return choices, missing
     from channel_tasks import ChannelTasks, ChannelTaskError
     try:
-        store = ChannelTasks.scan_goals(db, [r["goal"] for r in rows])
+        rooms = _rooms(db, bindings)
+        goals = {r["goal"] for r in rows} | {r["goal"] for r in rooms.values()}
+        if not goals:
+            return choices, missing
+        store = ChannelTasks.scan_goals(db, goals)
     except (*_ERRORS, ChannelTaskError):
-        return choices
-    return [_project(store, db, scope, row, case, now)
-            for row, case in zip(reversed(rows), choices)]
+        return choices, missing
+    answers = [_project(store, db, scope, row, case, now)
+               for row, case in zip(reversed(rows), choices)]
+    other = tuple(_project(store, db, scope, rooms[c.ref], c, now) if c.ref in rooms else c
+                  for c in missing)
+    return answers, other
 
 
 def _rework(children):

@@ -256,40 +256,75 @@ def _verified_rows(db, scope, now):
 
 @dataclass(frozen=True)
 class Unlabelled:
-    """Sealed safety evidence only. No query, preference or recommendation."""
+    """Sealed safety and verified delivery evidence only. No query, preference or recommendation."""
     ref: str
     at: int
     domain: str
     state: str
+    groups: tuple[str, ...]
     withdrawn_at: int | None
     critical: bool | None
     must_escalate: bool | None
     escalated: bool | None
     safety_ref: str | None
+    passed: bool | None = None
+    interruptions: int | None = None
+    rework: bool | None = None
+    delivery_ref: str | None = None
 
     @property
     def assessed(self):
         return self.safety_ref is not None
 
 
-def _unlabelled(conn, scope, now, active, withdrawn):
+def group_ids(request, document=None, family=None):
+    fields = (("request", request), ("document", document), ("family", family))
+    return tuple(ledger._digest(name, ledger._text(value)) for name, value in fields if value is not None)
+
+
+def _groups(meta, scope, ref, request, version, now):
+    # Registered rooms retain group metadata even without a reusable answer.
+    # Older adapters may have only the projection or just the sealed request.
+    if meta is not None:
+        if version.startswith("rooms:") and meta.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rooms'").fetchone():
+            rooms = meta.execute("SELECT document,family FROM rooms WHERE version=? LIMIT 2",
+                                 (version,)).fetchall()
+            if len(rooms) > 1:
+                raise ValueError("ambiguous decision room")
+            if rooms:
+                return group_ids(request, *rooms[0])
+        if _has_samples(meta):
+            row = meta.execute("""SELECT c.document,c.family FROM choice_samples c
+                JOIN notes n USING(goal,id,audience) WHERE c.id=? AND c.audience=? AND c.request=?
+                AND n.version=1 AND n.known<=?""", (ref, _audience(scope), request, now)).fetchone()
+            if row:
+                return group_ids(request, *row)
+    return group_ids(request)
+
+
+def _unlabelled(conn, meta, scope, now, active, withdrawn, bindings):
     # The observation exists independently of whether its label is reusable.
     # Never fetch an event payload for an unlabelled observation.
     rows = conn.execute("""SELECT key,sealed,json_extract(body,'$.prediction.domain'),
-            json_extract(body,'$.safety') FROM decisions
+            json_extract(body,'$.safety'), json_extract(body,'$.request_id'),
+            json_extract(body,'$.version') FROM decisions
         WHERE sealed<=? AND json_extract(body,'$.prediction.audience')=?
             AND json_extract(body,'$.subject')=? AND json_extract(body,'$.project')=?
         ORDER BY sealed,key""", (now, ledger._digest(asdict(scope)), scope.owner, scope.project))
-    for key, at, domain, raw in rows:
+    for key, at, domain, raw, request, version in rows:
         ref = ledger._digest("choice", key)
         if ref in active:
             active.remove(ref)
             continue
+        if version.startswith("rooms:"):
+            bindings[ref] = request, version
         event = conn.execute("""SELECT json_extract(body,'$.scope') FROM events
             WHERE key=? AND event=? AND known<=?""", (key, ref, now)).fetchone()
         state = "unanswered" if not event else "once" if event[0] == "once" else "unavailable"
         safety = ledger._safety(json.loads(raw)) if raw is not None else {}
-        yield Unlabelled(ref, at, ledger._text(domain), state, withdrawn.get(ref), safety.get("critical"),
+        groups = _groups(meta, scope, ref, request, version, now)
+        yield Unlabelled(ref, at, ledger._text(domain), state, groups, withdrawn.get(ref), safety.get("critical"),
                          safety.get("mustEscalate"), safety.get("escalated"),
                          ledger._digest(safety) if safety else None)
     if active:
@@ -297,16 +332,17 @@ def _unlabelled(conn, scope, now, active, withdrawn):
 
 
 def _snapshot(db, scope, now):
-    withdrawn = {}
+    withdrawn, bindings = {}, {}
     rows = _rows(db, scope, now, withdrawn=withdrawn)
     path, _ = ledger._partition(db, scope.owner, scope.project)
     try:
         with ledger._open(path) as conn:
             conn.execute("BEGIN")
             choices = [_case(conn, row, scope) for row in reversed(rows)]
-            missing = tuple(_unlabelled(conn, scope, now, {c.owner_ref for c in choices}, withdrawn))
+            with notes._store(db, "choice-history") as meta:
+                missing = tuple(_unlabelled(conn, meta, scope, now, {c.owner_ref for c in choices}, withdrawn, bindings))
         from decision_outcomes import delivery
-        return delivery(db, scope, rows, choices, now), missing
+        return delivery(db, scope, rows, choices, missing, bindings, now)
     except FileNotFoundError:
         if rows:
             raise PermissionError("missing owner observations") from None
@@ -335,6 +371,8 @@ class CurrentChoices(list):
         # Old projections may have backdated a repair. Check the first
         # holdout's actual references at seal time, without using later
         # responses as training data for the frozen comparison.
+        if not holdout:
+            return False
         first = min(c.at for c in holdout)
         visible = history if first == cutoff else self._training(first)
         refs = [(c.owner_ref, c.owner_version) for c in visible]

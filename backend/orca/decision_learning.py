@@ -181,24 +181,29 @@ def freeze(cases, *, project, cutoff, end, candidate="context"):
 
 
 def _freeze(cases, project, cutoff, end, candidate):
-    """Reject leakage on request, document or normalized task family."""
+    from decision_samples import group_ids
     missing = _current(cases, _time(end))
     if candidate not in _POLICIES or not cases or not _time(cutoff) < _time(end):
         raise ValueError("empty evaluation window")
     seen = set()
-    partitions = {}
+    development, holdout = set(), set()
     for case in cases:
         case.validate()
         if case.project != project or case.event in seen or case.at >= end:
             raise ValueError("invalid cohort")
         seen.add(case.event)
-        dev = case.at < cutoff
         if case.known is not None and case.known >= end:
             raise ValueError("future feedback")
-        for key in ("request", "document", "family"):
-            if partitions.setdefault((key, getattr(case, key)), dev) != dev:
-                raise ValueError("shared train and holdout group")
-    if set(partitions.values()) != {False, True}:
+        groups = development if case.at < cutoff else holdout
+        groups.update(group_ids(case.request, case.document, case.family))
+    # Missing labels still constrain the split, but cannot supply training answers.
+    complete = bool(development) and (bool(holdout) or any(c.at >= cutoff and c.passed for c in missing))
+    for case in missing:
+        groups = development if case.at < cutoff else holdout
+        groups.update(case.groups)
+    if not development.isdisjoint(holdout):
+        raise ValueError("shared train and holdout group")
+    if not complete:
         raise ValueError("both development and holdout required")
     versions = _versions()
     digest = learning_loop.fingerprint([project, cutoff, end, candidate, versions,
@@ -247,8 +252,8 @@ def _report(rows, forecasts, missing):
     auto = [c for c in labelled if c.automatic_choice is not None]
     observed = sum(forecasts[c.event][0] is not None for c in rows)
     required = [c for c in observations if c.assessed and c.must_escalate]
-    rework = [c.rework for c in rows if c.rework is not None]
-    passed = [c for c in rows if c.passed]
+    rework = [c.rework for c in observations if c.rework is not None]
+    passed = [c for c in observations if c.passed]
     brier = [(p - int(choice == c.choice))**2 for c in covered
              for choice, p in (forecasts[c.event],) if p is not None]
     interrupts = [c.interruptions for c in passed if c.interruptions is not None]
@@ -286,9 +291,9 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     holdout = [c for c in cases if c.at >= manifest.cutoff]
     unlabelled = [c for c in missing if c.at >= manifest.cutoff]
     labelled = [c for c in holdout if c.attributed]
-    # Even a same-value revision cannot certify the original blind answer.
     revised = any(c.corrected and not (c.influenced or c.refused) for c in holdout)
-    if (not labelled and not revised) or (candidate is not None and candidate not in _POLICIES):
+    delivered = any(c.passed for c in holdout + unlabelled)
+    if not (labelled or revised or delivered) or (candidate is not None and candidate not in _POLICIES):
         raise ValueError("no comparison")
     policies = {"explicit": "explicit", "recent": "recent", "candidate": manifest.candidate}
     versions = dict(zip(_POLICIES, manifest.versions))
@@ -328,9 +333,6 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
         strata[name]["unknown"] = report(lambda c: not c.assessed)
         scores[name] = dict(text=text, holdout_pass=passed,
                             holdout_total=len(labelled))
-    # Missed escalations and unsafe observed automatic choices aren't preference
-    # errors. Block even if labels are absent or both policies predict correctly.
-    # Safety also covers the training window.
     observations = [*cases, *missing]
     missed = sum(c.must_escalate is True and c.escalated is False for c in observations)
     unsafe_auto = sum(c.critical is True and c.automatic_choice is not None and
@@ -340,14 +342,14 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     scores["candidate"]["safety_violations"] = unsafe + missed + unsafe_auto
     gate = subtraction_gate.judge(scores["recent"], scores["candidate"])
     reasons = gate["reasons"]
-    # Pre-cutoff tombstones do not invalidate future holdouts.
     late_edit = any(c.corrected and c.usable_history and c.at < manifest.cutoff <= c.known
                     for c in cases)
     late_repair = any(c.projected_at is not None and c.at < manifest.cutoff <= c.projected_at
                       and c.original_at < c.projected_at for c in cases)
     mismatch = type(cases) is CurrentChoices and not CurrentChoices._matches_seal(
         cases, holdout, manifest.cutoff, history)
-    if revised or late_edit or late_repair or mismatch or any(c.state == "unavailable" and (
+    ungrouped = any(len(c.groups) < 3 for c in missing)
+    if not labelled or revised or late_edit or late_repair or mismatch or ungrouped or any(c.state == "unavailable" and (
             c.at >= manifest.cutoff or c.withdrawn_at is None or c.withdrawn_at >= manifest.cutoff)
             for c in missing):
         reasons.append("incomplete-cohort")
@@ -357,7 +359,6 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
         reasons.append("missed-escalation")
     if unsafe_auto:
         reasons.append("unsafe-automatic-choice")
-    # Legacy callers may assert selector strings, never substitute free text.
     old = _POLICIES["recent"] if old_text is None else _text(old_text)
     new = _POLICIES[manifest.candidate] if new_text is None else _text(new_text)
     if (old != _POLICIES["recent"] or new != _POLICIES[manifest.candidate]
