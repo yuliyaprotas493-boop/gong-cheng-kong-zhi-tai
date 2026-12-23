@@ -227,7 +227,7 @@ def apply(db, root, request_id, expected_digest, *, delegation=None, delegation_
                     or expected_digest not in (old["goalContract"]["digest"], old["goalContract"].get("initialDigest"))
                     or old["channel_id"] != record["channelId"]):
                 raise BlockedError("request already applied with another contract")
-            return gr.status(db, old["id"])
+            return gr.status(db, old["id"], data_dir=root)
         _, registry, index, _ = cfg.snapshot(Path(root), mr)
         allowed = eligible(store.get_channel(record["channelId"]), registry, index,
                            allow_subscription=gc.allows_subscription(contract))
@@ -237,7 +237,7 @@ def apply(db, root, request_id, expected_digest, *, delegation=None, delegation_
             plan_proof.require(record, receipt)
             authorize_apply(record, delegation, delegation_guard, config_path, contract)
             row = store.create_goal(record["channelId"], contract, delegation_binding=binding)
-        return gr.status(db, row["id"])
+        return gr.status(db, row["id"], data_dir=root)
 
 
 def revision_key(goal_id, plan_revision):
@@ -360,7 +360,7 @@ def apply_replan(db, root, goal_id, plan_revision, expected_digest):
         if result["state"] != "proposal_ready" or result["proposalDigest"] != expected_digest:
             raise BlockedError("exact verified revision proposal required")
         if goal.get("planRevision", 1) == plan_revision + 1 and goal["digest"] == expected_digest:
-            return gr.status(db, goal_id)
+            return gr.status(db, goal_id, data_dir=root)
         if goal.get("planRevision", 1) != plan_revision or gc.plan_snapshot(store, row) != record["planSnapshot"]:
             raise BlockedError("revision proposal is stale")
         _, registry, index, _ = cfg.snapshot(Path(root), mr)
@@ -372,7 +372,7 @@ def apply_replan(db, root, goal_id, plan_revision, expected_digest):
         with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), result["contract"]):
             store.revise_goal_plan(goal_id, steps=result["contract"]["steps"], expected_snapshot=record["planSnapshot"],
                                    evidence="Muse proposal " + expected_digest + ": " + record["replanContext"]["reason"])
-        return gr.status(db, goal_id)
+        return gr.status(db, goal_id, data_dir=root)
 
 
 def main(argv=None):

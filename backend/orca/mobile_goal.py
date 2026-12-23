@@ -37,7 +37,7 @@ def delivery_rows(policy, goal, root, children, store):
         if task is None:
             raise ValueError("engineering task is not part of this goal")
         proof = task.get("engineeringDelivery")
-        valid = ge._record_matches(policy, spec, task, root["id"])
+        valid = ge._record_matches(policy, spec, task, root["id"]) and runner.step_state(store, task) == "accepted"
         state = ("delivery_recorded" if valid else "requires_recheck" if proof is not None
                  else "awaiting_review" if runner.step_state(store, task) != "accepted" else "pending")
         rows.append({"step": task["goalStep"]["key"], "taskId": task["id"],
@@ -159,6 +159,27 @@ def confirm_read(path, config, row, store, loaded, proof=None, *, phase=None):
         raise ValueError("enrollment changed")
 
 
+def require_delivery(path, config, row, delivery_id):
+    """Reopen the ledger and verify the same proof as results, including partial goals."""
+    current, enrolled, store, loaded = _access(path, row["id"], row["authorizationDigest"], readonly=True)
+    if not wake.enrollment_matches(current, config, row):
+        raise ValueError("enrollment changed")
+    root, goal, children = loaded
+    rows = delivery_rows(enrolled.get("engineering"), goal, root, children, store)
+    if not delivery_id or not any(item["deliveryId"] == delivery_id for item in rows):
+        raise ValueError("current delivery required")
+    proof = _read_proof(current, enrolled, store, loaded)
+    if proof is None:
+        from step_proof import current as verified
+        accepted = [task for task in children if runner.step_state(store, task) == "accepted"]
+        valid = verified(store, current["dataDir"], accepted)
+    else:
+        valid = proof["verified"]
+    if not valid:
+        raise ValueError("independent evidence required")
+    confirm_read(path, current, enrolled, store, loaded, proof)
+
+
 def owner_sync(path, goal_id, digest, cursor=None):
     """Local owner projection. Only the first value is a wire response."""
     config, row, store, loaded = _access(path, goal_id, digest, readonly=True)
@@ -229,7 +250,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
             patch = ep.read_regular(Path(spec["destination"]) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
             if ea.sha(patch) != selected["patchSha256"]:
                 raise ValueError
-            confirm_read(path, config, row, store, loaded)
+            require_delivery(path, config, row, selected["deliveryId"])
             return {"deliveryId": selected["deliveryId"], "base": selected["baseCommit"],
                     "patchSha256": selected["patchSha256"], "diff": patch.decode()}
         if command == "results":
@@ -247,7 +268,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
                                     "sha256": task["textExecution"]["outputDigest"],
                                     "output": runner.tt.read_output(Path(config["dataDir"]), task, store)})
             view = {"results": results}
-            if engineering:
+            if engineering and (proof is None or proof["verified"]):
                 view["deliveries"] = deliveries
                 if len(deliveries) == 1:
                     view["deliveryId"] = deliveries[0]["deliveryId"]

@@ -167,6 +167,7 @@ def verify(name, log):
     if name == "goal-brief":
         require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
                 "Hidden source withdrawn, stale recovery rejected",
+                "Mobile engineering cache cleared and independent step advanced with restricted review",
                 "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked",
                 "390×844: all five goal views", "1440×900: all five goal views")),
                 "missing authenticated owner or five-entry browser coverage")

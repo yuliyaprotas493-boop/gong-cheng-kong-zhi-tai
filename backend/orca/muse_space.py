@@ -80,7 +80,7 @@ def overview(db, root):
         state = status.get("state", "unknown")
         done = 0
         if status.get("goalId"):
-            goal = duties.runner.status(db, status["goalId"])
+            goal = duties.runner.status(db, status["goalId"], data_dir=root)
             state = goal["phase"]
             done = sum(step["state"] == "accepted" for step in goal["steps"])
         total = len(goal["steps"]) if status.get("goalId") else len(duties.SPACE)

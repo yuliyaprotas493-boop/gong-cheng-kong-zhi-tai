@@ -754,6 +754,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 expected_step_revision=body["taskRevision"], evidence=body["evidence"])
         return {"step": body["step"], "seat": body["targetSeat"],
                 "planRevision": updated["goalContract"].get("planRevision", 1)}
+    if action in ("bundle", "draft") or (action == "worktree" and body.get("operation") == "create"):
+        mobile.require_delivery(path, cfg, row, body.get("delivery"))
     if action == "worktree":
         if set(body) != {"action", "id", "delivery", "operation"}:
             raise ValueError("invalid worktree request")

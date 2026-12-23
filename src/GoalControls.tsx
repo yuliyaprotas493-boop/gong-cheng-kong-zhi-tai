@@ -168,12 +168,13 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   const run:Action=async job=>{
     if(pending.current)return
     pending.current=true;setBusy(true);fail("");say("")
-    try{await job()}catch(e){fail(e instanceof Error?e.message:"连接中断，请刷新核对。");follow(false)}
+    try{await job()}catch(e){if(view==="成果")clearArtifacts();fail(e instanceof Error?e.message:"连接中断，请刷新核对。");follow(false)}
     finally{setBusy(false);pending.current=false}
   }
   function clearGoalDrafts(){setRevisionReason("");setAcceptanceEvidence("")}
+  function clearArtifacts(){setResult(undefined);setFiles([]);setPreview(undefined);setDiffs({});setCommits({});setDraftUrls({});setWorktrees({})}
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setPersonal(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
+    clearArtifacts();setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setPersonal(undefined);display(undefined);follow(false);setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
   }
   async function refresh(tab=view,goal=id,inspect?:(d:Detail)=>void){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
@@ -186,7 +187,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     if(!goal)return
     setPersonal(undefined)
     const d:Detail|undefined=await api("detail",{},goal).catch(async e=>{
-      show(undefined);setFiles([]);setResult(undefined)
+      show(undefined);clearArtifacts()
       if(focus!=="更多"||tab!=="进度"||!key.current)throw e
       const data=await api("memory-list",{},goal)
       if(data.memoryOnly!==true||!Array.isArray(data.memories))throw e
@@ -200,7 +201,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
       setResult(undefined)
       const delivered=await command("results",goal)
       setFiles([])
-      if(!evidenceReady(d,delivered)){setPreview(undefined);setResult({...delivered,results:[]});return}
+      if(!evidenceReady(d,delivered)){clearArtifacts();setResult({...delivered,verified:false,results:[],deliveries:[],deliveryId:undefined});return}
       setResult(delivered)
       const rows:Delivery[]=Array.isArray(delivered.deliveries)?delivered.deliveries:delivered.deliveryId?[{step:delivered.results[0]?.step||"交付",taskId:"",deliveryId:delivered.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
       const statuses:Record<string,Worktree>={}
@@ -720,7 +721,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
       {view==="待办"&&d&&<GoalInbox inbox={d.inbox} act={act} say={say}/>}
       {view==="成果"&&d&&result&&<>
         <section><GoalEvidence detail={d} result={result} act={act}/>
-          {(()=>{
+          {!proofMissing&&(()=>{
             const deliveries:Delivery[]=Array.isArray(result.deliveries)?result.deliveries:result.deliveryId?[{step:result.results[0]?.step||"交付",taskId:"",deliveryId:result.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
             const complete=deliveries.filter(item=>item.state==="delivery_recorded"&&Boolean(item.deliveryId)).length
             const allRecorded=deliveries.length>0&&complete===deliveries.length

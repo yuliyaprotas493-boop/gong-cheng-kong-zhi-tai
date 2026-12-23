@@ -53,6 +53,7 @@ class Queue(unittest.TestCase):
         view = runner.status(case.db, case.id, data_dir=case.root)
         self.assertEqual([s["state"] for s in view["steps"]], ["requires_recheck", "accepted"])
         self.assertEqual(view["phase"], "blocked")
+        self.assertEqual(runner.status(case.db, case.id), view)
         self.assertEqual(view["dispatchCount"], 2)
         self.assertEqual(len(case.clients), 3)
         prompts = case.prompts()

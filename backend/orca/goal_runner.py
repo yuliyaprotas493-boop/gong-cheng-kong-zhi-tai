@@ -92,6 +92,7 @@ def status(db, goal_id, *, data_dir=None):
 def snapshot_status(store, goal_id, loaded, *, db=None, data_dir=None, check_proof=True):
     root, goal, children = loaded
     states = snapshot_states(store, children)
+    data_dir = data_dir or (Path(db).resolve().parent if db else None)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
               "state": dispatch_state(store, t, goal, states[t["id"]], data_dir), "revision": t["revision"],
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),

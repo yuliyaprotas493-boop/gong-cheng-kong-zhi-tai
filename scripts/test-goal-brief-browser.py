@@ -309,6 +309,10 @@ def exercise_owner(browser, url):
             print("Hidden source withdrawn, stale recovery rejected")
             check_evidence(page, url, server)
             base.assert_no_overflow(page, "证据异常")
+            from owner_diff_browser import check_diff, check_restricted_queue
+            check_diff(page, url, server, base.assert_no_overflow)
+            check_restricted_queue(page, url, server, base.assert_no_overflow)
+            print("Mobile engineering cache cleared and independent step advanced with restricted review")
             print("Owner feedback recovered, expired memory withdrawn, signed evidence rechecked")
         finally:
             chain.doCleanups()

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import goal_wakeup as gw
+from result_scope import dispatch_state
 import test_goal_wakeup as base
 
 
@@ -101,7 +102,7 @@ class WakeRefreshTests(unittest.TestCase):
             root = dict(roots[key], state='waiting' if s == 1 else 'paused')
             return root, root['goalContract'], [{}]
         modules = {'channel_tasks': SimpleNamespace(ChannelTasks=SimpleNamespace(scan_goals=scan, goal_view=view)),
-                   'goal_runner': SimpleNamespace(load_goal=load, step_state=lambda *_: 'ready'),
+                   'goal_runner': SimpleNamespace(load_goal=load, step_state=lambda *_: 'ready', dispatch_state=dispatch_state),
                    'goal_review': SimpleNamespace()}
         with patch.dict(sys.modules, modules):
             result = gw.cycle(self.path, advance=self.advance, clock=lambda: self.now)

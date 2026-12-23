@@ -19,7 +19,8 @@ class Acceptance(unittest.TestCase):
             verify.verify("origin-upgrade", "Ran 9 tests in 0.1s\nOK\n")
         with self.assertRaises(ValueError):
             verify.verify("goal-brief", "Authenticated loopback owner changes persisted\n"
-                          "Authenticated loopback decision and cultural feedback persisted\n"
+                          "Hidden source withdrawn, stale recovery rejected\n"
+                          "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
     def test_extra_decision_suites_and_each_legacy_account_stage_are_required(self):
