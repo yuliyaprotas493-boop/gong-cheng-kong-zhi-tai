@@ -17,6 +17,8 @@ test("切换页签、选择其他目标仍使用既有清理与刷新流程",()=
   assert.match(ui,/onClick=\{\(\)=>change\("进度",linkedGoal\.id\)\}/)
 })
 
-test("手动刷新按钮仍调用 load",()=>{
-  assert.match(ui,/onClick=\{\(\)=>run\(\(\)=>load\(\)\)\}>刷新/)
+test("工作区手动刷新重新加载目标列表和当前视图",async()=>{
+  const workspace=await readFile(new URL("../src/ui/GoalWorkspace.tsx",import.meta.url),"utf8")
+  assert.match(workspace,/onClick=\{refresh\}>刷新<\/button>/)
+  assert.match(ui,/<GoalWorkspace[^>]*refresh=\{\(\)=>run\(\(\)=>load\(\)\)\}/)
 })
