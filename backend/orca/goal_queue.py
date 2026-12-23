@@ -135,8 +135,13 @@ def inspect_candidate(config, row, inspect, default, scanned, stamp):
             from channel_tasks import ChannelTasks
             rows = config["goals"]
             # Replanning also needs the separate goalReplanning table.
-            view = (ChannelTasks(config["db"]) if any(r.get("replanLimit") for r in rows)
-                    else ChannelTasks.scan_goals(config["db"], (r["id"] for r in rows)))
+            if any(r.get("replanLimit") for r in rows):
+                view = ChannelTasks(config["db"])
+            elif len(rows) == 1 and "elastic" in config:
+                from channel_tasks_window import inspect_for_tick
+                view = inspect_for_tick(ChannelTasks, config["db"], row["id"])
+            else:
+                view = ChannelTasks.scan_goals(config["db"], (r["id"] for r in rows))
             scanned = ledger, view
         return scanned, inspect(config, row, store=scanned[1])
     except MemoryError:

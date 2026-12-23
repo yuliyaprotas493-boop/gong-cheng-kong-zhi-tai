@@ -198,6 +198,9 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
     with open(root / "gate", "wb") as gate, open(root / "arrivals", "r+b", buffering=0) as fifo, \
             patch.object(es, "available_mib", available), ThreadPoolExecutor(1) as pool:
         fcntl.flock(gate, fcntl.LOCK_EX)
+        # CPU charged to all host threads, including the sampler. Excludes
+        # local ACP and Rust children. Track separately from elapsed time.
+        cpu = time.process_time_ns()
         start = time.monotonic_ns()
         work = pool.submit(runner.tick, db, root, goal, limit=n, elastic=policy, factory=factory)
         try:
@@ -230,6 +233,7 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
             fcntl.flock(gate, fcntl.LOCK_UN)
         report = work.result()
         end = time.monotonic_ns()
+        host_cpu = time.process_time_ns() - cpu
         if shared:
             # An exclusive legacy route can only enter after all slots release.
             with pool_capacity.acquire(pool_path):
@@ -273,6 +277,7 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
                 firstPromptMs=round((min(reached.values())-start)/1e6, 2),
                 allPromptsMs=round((max(reached.values())-start)/1e6, 2),
                 releaseMs=round((release-start)/1e6, 2), tickMs=round((end-start)/1e6, 2),
+                hostCpuMs=round(host_cpu/1e6, 2), hostCpuMsPerReceipt=round(host_cpu/1e6/n, 3),
                 barrierSumRssKiB=barrier_rss, statusReads=len(reads),
                 statusMedianMs=round(statistics.median(reads), 2), statusMaxMs=round(max(reads), 2))
 

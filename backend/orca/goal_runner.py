@@ -145,7 +145,7 @@ def department_worker(revision, db, data_dir, task, factory, guard, subscription
     pool = registry["agentPool"]
     worker = "worker-" + hashlib.sha256(json.dumps([str(Path(db).resolve()), task["id"],
                                                      task["revision"]]).encode()).hexdigest()
-    with mr.agent_capacity(data_dir, worker, pool["maxConcurrent"]) as acquired:
+    with mr.agent_capacity(data_dir, worker, pool["maxConcurrent"], group=wave.admissions if wave else None) as acquired:
         if not acquired:
             return {**waiting, "reason": "agent_capacity"}
         return run_construction(db, data_dir, task, factory, guard, subscription,
@@ -189,7 +189,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
     wave = dispatch_wave.for_batch(db, data_dir, store, guard, [item[0]["id"] for item in batch])
     def execute(item):
         task, revision, binding, pool = item
-        with elastic_schedule.reserve(data_dir, mr, task["owner"], pool, policy) as reason:
+        with elastic_schedule.reserve(data_dir, mr, task["owner"], pool, policy, group=wave.admissions if wave else None) as reason:
             if reason:
                 return {"taskId": task["id"], "action": "ready", "state": "resource_waiting",
                         "reason": reason, "claimIssued": False}
@@ -199,7 +199,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
         actions = [execute(batch[0])]
     else:
         with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-            actions = list(executor.map(execute, batch))
+            actions = dispatch_wave.construct(executor, execute, batch, wave, goal["dispatchCount"] == 0)
     return {**status(db, root["id"]), "actions": actions}
 
 

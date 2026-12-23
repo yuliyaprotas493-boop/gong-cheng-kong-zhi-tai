@@ -190,7 +190,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             if len(bindings) != 1 or index[bindings[0]["sourceId"]]["quotaPool"] != admission.pool:
                 raise BlockedError("planned pool changed")
             try:
-                admission = claims.enter_context(pool_capacity.preclaim(pool_path, admission))
+                admission = claims.enter_context(pool_capacity.preclaim(pool_path, admission, group=wave.admissions if wave else None))
             except BlockingIOError:
                 return {**current, "dispatchPreflight": "pool_reserved"}
 

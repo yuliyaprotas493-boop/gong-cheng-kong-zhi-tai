@@ -283,42 +283,61 @@ def _seat_remaining(live, policy, owner):
 
 
 @contextmanager
-def reserve(root, runtime, owner, pool, policy):
-    """Serialize admission across goals sharing one resource directory, never I/O to models."""
+def reserve(root, runtime, owner, pool, policy, *, group=None):
+    """Serialize admission, then drop the allocation lock before any model I/O."""
     directory = Path(root) / "elastic-capacity"
-    with ExitStack() as held:
+    admission = pool if isinstance(pool, Admission) else None
+    if admission:
+        pool = admission.pool
+
+    @contextmanager
+    def scan():
         with runtime.lock(directory / "allocate.lock"):
             live = _active(directory, runtime)
-            admission = pool if isinstance(pool, Admission) else None
-            if admission:
-                pool = admission.pool
-            if admission and resource_stamp(root) != admission.stamp:
-                reason = "configuration_changed"
-            elif len(live) >= _ceiling(policy, live):
-                reason = "agent_capacity"
-            elif admission and occupied(root, runtime, live) >= admission.ceiling:
-                reason = "agent_capacity"
-            elif pool is not None and not _pool_remaining(live, policy, pool):
-                reason = "pool_reserved"
-            elif not _seat_remaining(live, policy, owner):
-                reason = "seat_capacity"
-            elif _headroom(live, policy) < policy["reserveMiB"] + policy["workerMiB"]:
-                reason = "memory_pressure"
-            elif pool is not None and not pool_open(root, pool):
-                reason = "pool_unavailable"
-            else:
-                reason = None
-                ticket = admission.ticket if admission and admission.ticket else uuid.uuid4().hex
-                if not re.fullmatch("[0-9a-f]{32}", ticket):
-                    raise ValueError("invalid lease identity")
-                path = directory / (ticket + ".lease")
-                held.enter_context(runtime.lock(path, nonblocking=True))
+            yield live, occupied(root, runtime, live) if admission else 0
+
+    def acquire(live, busy):
+        if admission and resource_stamp(root) != admission.stamp:
+            reason = "configuration_changed"
+        elif len(live) >= _ceiling(policy, live):
+            reason = "agent_capacity"
+        elif admission and busy >= admission.ceiling:
+            reason = "agent_capacity"
+        elif pool is not None and not _pool_remaining(live, policy, pool):
+            reason = "pool_reserved"
+        elif not _seat_remaining(live, policy, owner):
+            reason = "seat_capacity"
+        elif _headroom(live, policy) < policy["reserveMiB"] + policy["workerMiB"]:
+            reason = "memory_pressure"
+        elif pool is not None and not pool_open(root, pool):
+            reason = "pool_unavailable"
+        else:
+            reason = None
+            ticket = admission.ticket if admission and admission.ticket else uuid.uuid4().hex
+            if not re.fullmatch("[0-9a-f]{32}", ticket):
+                raise ValueError("invalid lease identity")
+            path = directory / (ticket + ".lease")
+            # Do not expose a locked, partially written lease to another
+            # allocator, even when the caller is waiting for a group reply.
+            with ExitStack() as candidate:
+                candidate.enter_context(runtime.lock(path, nonblocking=True))
                 lease = {k: v for k, v in policy.items() if k != "poolSlots"}
                 lease.update(owner=owner, pool=pool, group=admission.group if admission else "",
                              width=policy.get("poolSlots", {}).get(pool, 1))
                 path.write_text(json.dumps(lease))
                 worker_memory.open_ticket(ticket)
-                held.callback(worker_memory.close_ticket, ticket)
+                candidate.callback(worker_memory.close_ticket, ticket)
+                lease["_ticket"] = ticket
+                live.append(lease)
+                held.enter_context(candidate.pop_all())
+        return reason
+
+    with ExitStack() as held:
+        if group is None or admission is None:
+            with scan() as state:
+                reason = acquire(*state)
+        else:
+            reason = group.admit(root, runtime, scan, acquire)
         yield reason
 
 

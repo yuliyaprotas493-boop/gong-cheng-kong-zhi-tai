@@ -79,7 +79,11 @@ def _retry_under_writer_lock(path, poll):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise
+                    # A rename may already be visible while the writer is
+                    # syncing the directory. Repeat the normal lock-free
+                    # read once. A fresh digest and stable inode are still
+                    # required. A second race or corrupt data stops the lane.
+                    return poll()
                 time.sleep(0.005)
         return poll()
     finally:

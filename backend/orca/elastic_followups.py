@@ -119,14 +119,14 @@ def _worker(wave, item, policy, factory):
     worker = "worker-" + hashlib.sha256(json.dumps(
         [str(wave.db), task["id"], task["revision"], _REVIEWER, "review"]).encode()).hexdigest()
     try:
-        with scheduler.reserve(root, mr, _REVIEWER, pool, policy) as reason:
+        with scheduler.reserve(root, mr, _REVIEWER, pool, policy, group=wave.admissions if wave else None) as reason:
             if reason:
                 return _waiting(task, reason)
-            with mr.agent_capacity(root, worker, registry["agentPool"]["maxConcurrent"]) as acquired:
+            with mr.agent_capacity(root, worker, registry["agentPool"]["maxConcurrent"], group=wave.admissions) as acquired:
                 if not acquired:
                     return _waiting(task, "agent_capacity")
                 path = root / "resource-pools" / (pool.pool + ".json")
-                with tt.pool_capacity.preclaim(path, pool) as held:
+                with tt.pool_capacity.preclaim(path, pool, group=wave.admissions) as held:
                     if tt.pool_capacity.cooling_until(path) > time.time():
                         return _waiting(task, "pool_unavailable")
                     result = _review(wave, task, factory, (binding, worker, held))

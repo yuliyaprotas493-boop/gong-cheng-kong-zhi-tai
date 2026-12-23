@@ -6,6 +6,7 @@ cooperating allocator during the scan. A release may cause a conservative
 miss. The name list never depends on the lifetime count of past workers.
 """
 from contextlib import ExitStack
+from durable_files import lock
 import fcntl
 import os
 import stat
@@ -33,16 +34,16 @@ def _open(directory, name, create):
     return fd
 
 
-def _scan(directory, held, width, pool):
+def _scan(directory, count, width, pool, provisional):
     names = _POOL if pool else _AGENT
     base = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        selected = None
+        selected = []
         busy, limit = 0, width
         for index, name in enumerate(names):
             # Always include older occupants above a reduced width, but
             # only create a file when actually looking for a new slot.
-            candidate = held is not None and selected is None and index < width
+            candidate = len(selected) < count and index < width
             fd = _open(base, name, candidate)
             if fd is None:
                 continue
@@ -58,33 +59,53 @@ def _scan(directory, held, width, pool):
                         limit = min(limit, active)
                 else:
                     if candidate:
-                        held.callback(os.close, fd)
-                        selected, fd = fd, None
+                        lease = provisional.enter_context(ExitStack())
+                        lease.callback(os.close, fd)
+                        selected.append((fd, lease))
+                        fd = None
             finally:
                 if fd is not None:
                     os.close(fd)
-        allowed = selected is not None and busy < limit
-        if pool and allowed:
+        grants = selected[:max(0, limit - busy)]
+        if pool:
             data = str(width).encode("ascii")
-            if os.pwrite(selected, data, 0) != len(data):
-                raise OSError("incomplete quota slot metadata")
-            os.ftruncate(selected, len(data))
-        return busy, allowed
+            for fd, _ in grants:
+                if os.pwrite(fd, data, 0) != len(data):
+                    raise OSError("incomplete quota slot metadata")
+                os.ftruncate(fd, len(data))
+        return busy, grants
     finally:
         os.close(base)
 
 
 def occupied(directory):
-    return _scan(directory, None, 0, False)[0]
+    return _scan(directory, 0, 0, False, None)[0]
+
+
+def _claim_many(directory, holders, width, pool):
+    """Transfer dedicated fds only after validating every live slot and write."""
+    if type(width) is not int or not 1 <= width <= len(_AGENT):
+        raise ValueError("invalid capacity")
+    with ExitStack() as provisional:
+        _, grants = _scan(directory, len(holders), width, pool, provisional)
+        for held, (_, lease) in zip(holders, grants):
+            held.enter_context(lease.pop_all())
+        return [i < len(grants) for i in range(len(holders))]
 
 
 def claim(directory, held, width, *, pool=False):
-    """Transfer only a granted slot outside the allocation lock."""
-    if type(width) is not int or not 1 <= width <= len(_AGENT):
+    """For callers already holding the namespace's allocation lock."""
+    return _claim_many(directory, [held], width, pool)[0]
+
+
+def acquire(directory, held, width, *, pool=False, group=None):
+    """Share a scan only across identical namespaces and capacity limits."""
+    def allocate(holders):
+        with lock(directory / ".allocate.lock"):
+            return _claim_many(directory, holders, width, pool)
+
+    if group is None:
+        return allocate([held])[0]
+    if type(width) is not int or type(pool) is not bool:
         raise ValueError("invalid capacity")
-    with ExitStack() as candidate:
-        if not _scan(directory, candidate, width, pool)[1]:
-            return False
-        # Do not leave denied/partially written slots visible as occupants.
-        held.enter_context(candidate.pop_all())
-        return True
+    return group.slots(directory, width, pool).submit(held, allocate)

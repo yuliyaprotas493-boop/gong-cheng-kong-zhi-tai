@@ -14,6 +14,7 @@ from pathlib import Path
 import threading
 
 import dispatch_fence as fence
+import elastic_admission
 import model_resources as mr
 import resource_config as cfg
 import task_text as tt
@@ -88,6 +89,9 @@ class DispatchWave:
         self.resources = None if recovery else fence.snapshot(self.root, mr, cfg, guard)
         self.cancellations = store.cancellation_group(ids)
         self.pending = []
+        self.first_grant = None
+        self.admissions = (elastic_admission.Group(self.root, mr) if len(ids) > 1 and not recovery
+                           and os.environ.get("CONSOLE_GROUP_ADMISSION") != "0" else None)
         self.cv = threading.Condition()
 
     def _fresh(self):
@@ -148,6 +152,9 @@ class DispatchWave:
                         item.done = True
                     self.pending[:] = [item for item in self.pending if not item.done]
                     self.cv.notify_all()
+        if phase == "authorize" and self.first_grant is not None:
+            # A timing hint only. Each lane still obtains its own grant.
+            self.first_grant.set()
         if request.error is not None:
             raise request.take_error()
         return request.result
@@ -284,3 +291,21 @@ def for_batch(db, root, store, guard, ids, *, recovery=False):
             or os.environ.get("CONSOLE_WAVE_LEDGER") == "0"):
         return None
     return DispatchWave(db, root, store, guard, ids, recovery=recovery)
+
+
+def construct(executor, execute, batch, wave, initial):
+    """Give the first independent step a bounded head start on a cold launch.
+
+    Do not serialize model calls. A slow or stuck setup must not block other
+    steps. Keep ordinary and long-ledger waves fully concurrent so that their
+    durable publishes can still coalesce. Preserve the planner's result order.
+    """
+    if (not initial or wave is None or len(batch) < 8 or active_window(wave.store)
+            or os.environ.get("CONSOLE_FIRST_DISPATCH") == "0"):
+        return list(executor.map(execute, batch))
+    signal = wave.first_grant = threading.Event()
+    first = executor.submit(execute, batch[0])
+    first.add_done_callback(lambda _: signal.set())
+    signal.wait(.080)
+    remaining = [executor.submit(execute, item) for item in batch[1:]]
+    return [job.result() for job in [first, *remaining]]

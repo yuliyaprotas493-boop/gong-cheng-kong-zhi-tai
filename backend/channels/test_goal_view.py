@@ -98,3 +98,40 @@ class GoalViewTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "check unavailable"):
                     probe()
         self.assertFalse(probe())
+
+    def test_published_replacement_with_slow_directory_sync_has_fresh_cancellation(self):
+        # Commit replaces the file before syncing its directory. The writer
+        # may still own its lock when another thread observes the rename.
+        from concurrent.futures import ThreadPoolExecutor
+        import sys
+        import threading
+        module = sys.modules[projection.JsonSnapshot.__module__]
+        sync = module.sync_directory
+        stable = projection._stable
+        probe = self.store.cancellation_check(self.tasks[0])
+        self.assertFalse(probe())
+        for task in reversed(self.tasks):
+            renamed = threading.Event()
+            release = threading.Event()
+            jobs = []
+
+            def inside_sync(path):
+                renamed.set()
+                self.assertTrue(release.wait(5))
+                sync(path)
+
+            def collide(*args):
+                if not jobs:
+                    jobs.append(worker.submit(self.store.cancel, task))
+                    self.assertTrue(renamed.wait(5))
+                stable(*args)
+
+            with (ThreadPoolExecutor(max_workers=1) as worker,
+                  patch.object(module, "sync_directory", inside_sync),
+                  patch.object(projection, "_RETRY_LOCK_SECONDS", 0),
+                  patch.object(projection, "_stable", collide)):
+                try:
+                    self.assertEqual(probe(), task == self.tasks[0])
+                finally:
+                    release.set()
+                jobs[0].result()

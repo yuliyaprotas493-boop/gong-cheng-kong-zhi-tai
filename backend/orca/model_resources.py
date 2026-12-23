@@ -553,7 +553,7 @@ def discover(index, factory=open_client):
 
 
 @contextlib.contextmanager
-def agent_capacity(root, agent, limit):
+def agent_capacity(root, agent, limit, *, group=None):
     """Local temporary text Agent capacity, shared by cooperating processes.
 
     Count every occupied slot, including slots above a newly lowered limit.
@@ -570,9 +570,7 @@ def agent_capacity(root, agent, limit):
         except BlockingIOError:
             yield False
             return
-        with lock(directory / ".allocate.lock"):
-            allowed = capacity_slots.claim(directory, held, limit)
-        yield allowed
+        yield capacity_slots.acquire(directory, held, limit, group=group)
 
 
 def _goal_funding_allowed_python(source, allow_subscription):

@@ -10,12 +10,13 @@ from pathlib import Path
 from channel_tasks_base import JsonSnapshot, StoreCorruptError, text_organization
 from channel_tasks_baseline import _clone, _same
 from channel_tasks_offsets import Ranges, _checksum, _MAX_LENGTH, lookup
-from channel_tasks_projection import _check_tree, _project, _stable, _version
+from channel_tasks_projection import _GoalView, _check_tree, _project, _stable, _version
 from orca.window_writer import splice
 
 
 _MIN_SIZE = 262144
 _EDITABLE = ("tasks", "mobile_events")
+_UNSUITABLE = (ValueError, KeyError, OSError, TypeError, AttributeError, StoreCorruptError, RecursionError)
 
 
 class _Index:
@@ -81,32 +82,37 @@ class _Window(JsonSnapshot):
         self.goal, self.cls = goal, cls
         self.baseline = None
 
+    def verified_data(self):
+        """The same hierarchy and whole-file proof for scanning and execution."""
+        index = _Index(self.goal)
+        with self.path.open("rb") as stream:
+            before = _version(os.fstat(stream.fileno()))
+            cached = lookup(self.key, stream, self.cls._empty, complete=True)
+            if cached is None:
+                stream.seek(0)
+                data, digest = _project(self.cls, self.path, stream, self.goal,
+                                        index=index, observe=index.observe)
+                rows, cacheable = index.finish(self.cls, data)
+            else:
+                data, digest, rows = cached
+                self.cls._validate_data(self.path, data)
+                _check_tree(data, self.goal)
+                cacheable = True
+            _stable(stream, self.path, before)
+        return data, digest, rows, cacheable
+
     def read(self):
         self.full_read = False
         self.baseline = None
         self._segments = {}
         try:
-            index = _Index(self.goal)
-            with self.path.open("rb") as stream:
-                before = _version(os.fstat(stream.fileno()))
-                cached = lookup(self.key, stream, self.cls._empty, complete=True)
-                if cached is None:
-                    stream.seek(0)
-                    data, digest = _project(self.cls, self.path, stream, self.goal,
-                                            index=index, observe=index.observe)
-                    rows, cacheable = index.finish(self.cls, data)
-                else:
-                    data, digest, rows = cached
-                    self.cls._validate_data(self.path, data)
-                    _check_tree(data, self.goal)
-                    cacheable = True
-                _stable(stream, self.path, before)
+            data, digest, rows, cacheable = self.verified_data()
             self.cacheable = cacheable
             self._segments = rows
             self._validated = digest.hex()
             self._published(self._validated, data)
             return data, self._validated
-        except (ValueError, KeyError, OSError, TypeError, StoreCorruptError, RecursionError):
+        except _UNSUITABLE:
             self.baseline = None
             full = super().read()
             self.full_read = True
@@ -170,17 +176,41 @@ class _Window(JsonSnapshot):
         return revision
 
 
+def _eligible(db, goal_id):
+    try:
+        return (isinstance(goal_id, str) and 0 < len(goal_id) <= 128
+                and os.environ.get("CONSOLE_ACTIVE_LEDGER") != "0"
+                and os.environ.get("CONSOLE_WAVE_LEDGER") != "0"
+                and os.environ.get("BATCH_RUST_CHECK", "").strip() != "0"
+                and Path(db).stat().st_size >= _MIN_SIZE)
+    except OSError:
+        return False
+
+
+def inspect_for_tick(cls, db, goal_id):
+    """Prime offsets for one eligible goal, never return a mutable store.
+
+    A normal read projection is insufficient proof for a writer. Here the
+    candidate scan performs the full structural validation. Later opens
+    still hash all ledger bytes, verify the ranges and recheck the grant.
+    """
+    if _eligible(db, goal_id):
+        try:
+            window = _Window(db, goal_id, cls)
+            data, digest, rows, cacheable = window.verified_data()
+            if cacheable:
+                index = Ranges()
+                index.rows = rows
+                index.remember(window.key, digest, data, complete=True)
+            return _GoalView(cls, data)
+        except _UNSUITABLE:
+            pass
+    return cls.goal_view(db, goal_id)
+
+
 def open_for_tick(cls, db, goal_id):
     """Read the whole document, but retain only this goal's task bodies."""
-    try:
-        enabled = (isinstance(goal_id, str) and 0 < len(goal_id) <= 128
-                   and os.environ.get("CONSOLE_ACTIVE_LEDGER") != "0"
-                   and os.environ.get("CONSOLE_WAVE_LEDGER") != "0"
-                   and os.environ.get("BATCH_RUST_CHECK", "").strip() != "0"
-                   and Path(db).stat().st_size >= _MIN_SIZE)
-    except OSError:
-        enabled = False
-    if not enabled:
+    if not _eligible(db, goal_id):
         return cls(db)
     store = cls()
     store.path = Path(db)

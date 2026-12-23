@@ -11,6 +11,7 @@ from unittest.mock import patch
 from channel_tasks import (BlockedError, ChannelTasks, RevisionConflictError,
                            StoreCorruptError)
 import channel_tasks_offsets as offsets
+import channel_tasks_projection as projection
 import channel_tasks_window as window
 import goal_runner as runner
 import goal_wakeup as wake
@@ -94,6 +95,53 @@ class ActiveLedger(unittest.TestCase):
             offsets._recent[self.key] = rev, moved, offsets._checksum(self.key, rev, moved)
             self.active()
             self.assertEqual(scan.call_count, 2)
+
+    def test_single_enrolled_goal_has_one_validated_scan_before_advancing(self):
+        primary = ChannelTasks(self.db).get_task(self.goal)
+        row = dict(id=self.goal, authorizationDigest=wake.authorization_digest(self.db, primary),
+                   autoReview=False, repairLimit=0)
+        path = self.db.with_name("single-autorun.json")
+        path.write_text(json.dumps(dict(version=1, db=str(self.db), dataDir=str(self.case.root), goals=[row],
+            elastic=dict(perSeat=8, reserveMiB=1024, workerMiB=192), stepParallelism=8)))
+        advanced = []
+        def advance(*args):
+            store = self.active()
+            advanced.append(store.get_task(self.goal))
+            return {"actions": [{"state": "waiting"}]}
+        with (patch.object(window, "_project", wraps=window._project) as scan,
+              patch.object(projection, "_project", wraps=projection._project) as readonly):
+            result = wake.cycle(path, clock=lambda: 100, advance=advance)
+            readonly.assert_not_called()
+            self.assertEqual(result, {"state": "action_processed", "goalId": self.goal})
+            self.assertEqual(advanced, [primary])
+            self.assertEqual(scan.call_count, 1)
+
+    def test_candidate_view_cannot_mutate_or_authorize_stale_steps(self):
+        view = window.inspect_for_tick(ChannelTasks, self.db, self.goal)
+        self.assertIn(self.key, offsets._complete)
+        self.assertFalse(hasattr(view, "save"))
+        view.get_task(self.task)["state"] = "completed"
+        writer = ChannelTasks(self.db)
+        writer.add_attention("approval", "new decision", task_id=self.task)
+        with patch.object(window, "_project", wraps=window._project) as scan:
+            active = self.active()
+            self.assertEqual(scan.call_count, 1)
+            self.assertNotEqual(active.get_task(self.task)["state"], "completed")
+            with self.assertRaises(BlockedError):
+                self.begin(active)
+
+    def test_read_only_fallback_does_not_manufacture_writer_proof(self):
+        with patch.dict(os.environ, CONSOLE_ACTIVE_LEDGER="0"):
+            view = window.inspect_for_tick(ChannelTasks, self.db, self.goal)
+        self.assertNotIn(self.key, offsets._complete)
+        self.assertEqual(view.get_task(self.goal), ChannelTasks(self.db).get_task(self.goal))
+        data = json.loads(self.db.read_text())
+        data["otherTable"] = {}
+        self.db.write_text(json.dumps(data))
+        view = window.inspect_for_tick(ChannelTasks, self.db, self.goal)
+        self.assertNotIn(self.key, offsets._complete)
+        self.assertFalse(hasattr(view, "save"))
+        self.assertTrue(self.open()._store.full_read)
 
     def test_new_external_approval_invalidates_both_revisions(self):
         active = self.active()

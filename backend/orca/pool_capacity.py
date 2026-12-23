@@ -36,7 +36,7 @@ def _shared(path):
 
 
 @contextmanager
-def acquire(path, width=1):
+def acquire(path, width=1, *, group=None):
     """Hold one real pool slot. The tightest live width wins across hosts.
 
     This is a single-machine filesystem lock. Normal seats, probes and legacy
@@ -51,9 +51,8 @@ def acquire(path, width=1):
         return
     slots = path.with_suffix(".slots")
     with _shared(original), ExitStack() as held:
-        with lock(slots / ".allocate.lock"):
-            if not capacity_slots.claim(slots, held, width, pool=True):
-                raise BlockingIOError("quota pool full")
+        if not capacity_slots.acquire(slots, held, width, pool=True, group=group):
+            raise BlockingIOError("quota pool full")
         yield
 
 
@@ -69,8 +68,8 @@ class _Held:
 
 
 @contextmanager
-def preclaim(path, admission):
-    with acquire(path, admission.width):
+def preclaim(path, admission, *, group=None):
+    with acquire(path, admission.width, group=group):
         token = _Held(path, admission)
         try:
             yield token
