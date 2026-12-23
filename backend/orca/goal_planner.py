@@ -12,7 +12,7 @@ import resource_config as cfg
 import task_text as tt
 import goal_runner as gr
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError
-from channels import goal_contract as gc
+from channels import goal_contract as gc, goal_origin
 
 
 def validate_request(envelope):
@@ -147,7 +147,7 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
     with mr.lock(tt.task_lock(db, "planning:" + request_id)):
         store = ChannelTasks(db)
         previous = store._data.get("goalPlanning", {}).get(request_id)
-        if previous and (previous.get("delegationBinding") != binding
+        if previous and (not goal_origin.known_plan(previous) or previous.get("delegationBinding") != binding
                          or gc.digest(previous.get("consultation")) != gc.digest(consultation)
                          or previous["envelope"] != envelope or previous["channelId"] != channel_id
                          or previous["scope"] != tt.scope_of(root)):
@@ -165,6 +165,7 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
             record = {"envelope": envelope, "channelId": channel_id, "channelRevision": channel["revision"],
                       "channelBrief": channel["instructions"], "eligible": allowed, "scope": tt.scope_of(root),
                       "invocation": "plan-" + hashlib.sha256((str(Path(db).resolve()) + "\0" + request_id).encode()).hexdigest()}
+            record["originKind"] = "delegated" if binding is not None else "manual"
             if consultation is not None:
                 record["consultation"] = dict(consultation)
             if binding is not None:
@@ -242,6 +243,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
     with mr.lock(tt.task_lock(db, goal_id)):
         store = ChannelTasks(db)
         row, goal, children = gr.load_goal(store, goal_id)
+        goal_origin.require(db, goal)
         if "delegationBinding" in goal or "intentOwner" in goal:
             raise BlockedError("authorization applies only to the approved plan")
         version = goal.get("planRevision", 1)

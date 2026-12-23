@@ -113,12 +113,14 @@ def claim_evidence(store, root, current, expected_revision, seat, action, effort
 
 
 def check_goal_access(db, goal, guard):
+    from channels import goal_origin
+    goal_origin.require(db, goal)
     if "intentMaterials" in goal:
         from intent_materials import require_current
         require_current(db, goal)
     if "delegationBinding" in goal:
         from delegated_goal import tick_allowed
-        if not tick_allowed(goal, guard):
+        if not tick_allowed(db, goal, guard):
             raise BlockedError("live delegated enrollment required")
 
 

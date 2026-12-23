@@ -76,6 +76,9 @@ def _clock(grant, peer_time):
 def _access(db, root, grant):
     """A handoff grant may narrow, but never substitute for, the source grant."""
     goal = root["goalContract"]
+    from channels import goal_origin
+    if not goal_origin.recognized(db, goal):
+        raise PermissionError("handoff origin requires review")
     if "intentOwner" in goal:
         from intent_entry import digest
         if digest([grant.source.owner, grant.source.project]) != goal["intentOwner"]:

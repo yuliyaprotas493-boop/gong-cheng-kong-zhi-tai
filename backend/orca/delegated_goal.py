@@ -8,6 +8,7 @@ import goal_planner
 import goal_wakeup
 import spend_account
 from channel_tasks import ChannelTasks, BlockedError
+from channels import goal_origin
 from task_snapshot import JsonSnapshot
 from delivery_evidence import mapped, verify
 from intent_entry import digest
@@ -58,14 +59,16 @@ def binding(rule, path):
 
 def authorize_apply(record, rule, guard, path, contract):
     identity = binding(rule, path)
-    if (record.get("delegationBinding") != identity or (rule is not None and
+    if (not goal_origin.known_plan(record) or record.get("delegationBinding") != identity or (rule is not None and
             (guard is None or guard() is not True or not matches_plan(rule, contract)
              or not permitted(goal_wakeup.read_config(path), rule, record["channelId"], record["envelope"])))):
         raise BlockedError("planning delegation missing or changed")
     return identity
 
 
-def tick_allowed(goal, guard):
+def tick_allowed(db, goal, guard):
+    if not goal_origin.recognized(db, goal):
+        return False
     if "delegationBinding" not in goal:
         return True
     expected = JsonSnapshot(goal["delegationBinding"]["config"]).lock_path
@@ -80,6 +83,8 @@ def matches_plan(rule, contract):
 
 
 def live(config, row, root):
+    if not goal_origin.recognized(config["db"], root["goalContract"]):
+        return False
     bound = root["goalContract"].get("delegationBinding")
     if "delegation" not in row or not bound:
         return "delegation" not in row and "delegationBinding" not in root["goalContract"]

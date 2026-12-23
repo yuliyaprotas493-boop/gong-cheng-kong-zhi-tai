@@ -232,7 +232,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
         from delegated_goal import tick_allowed
-        if not tick_allowed(loaded[1], authorization_guard) or not dispatch_fence.granted(authorization_guard, store):
+        if not tick_allowed(db, loaded[1], authorization_guard) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
             return {**view, "actions": actions}

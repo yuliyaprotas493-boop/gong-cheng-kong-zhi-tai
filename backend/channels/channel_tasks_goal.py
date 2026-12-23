@@ -15,6 +15,7 @@ import uuid
 from copy import deepcopy
 from contextlib import ExitStack
 
+from channels import goal_origin
 from channel_tasks_base import (
     BlockedError, RevisionConflictError, ValidationError, _now,
     goal_contract, text_organization,
@@ -30,7 +31,10 @@ class _GoalMixin:
             if intent_owner is not None and (type(intent_owner) is not str or not re.fullmatch("[0-9a-f]{64}", intent_owner)):
                 raise ValidationError("invalid intent owner")
             planning = self._data.get("goalPlanning", {}).get(contract["requestId"], {})
-            if planning.get("delegationBinding") != delegation_binding:
+            if (planning and not goal_origin.known_plan(planning)
+                    or intent_owner is not None and delegation_binding is not None
+                    or intent_materials is not None and intent_owner is None
+                    or planning.get("delegationBinding") != delegation_binding):
                 raise BlockedError("planning delegation missing or changed")
             signature = goal_contract.digest(contract)
             for row in self._data["tasks"].values():
@@ -57,6 +61,8 @@ class _GoalMixin:
             root["goalContract"] = {"version": 1, "contract": contract, "digest": signature,
                                     "dispatchCount": 0, "stepIds": ids,
                                     "channelBriefDigest": goal_contract.digest(self._channel_ref(channel_id)["instructions"])}
+            root["goalContract"]["originKind"] = ("delegated" if delegation_binding is not None
+                                                   else "fixed" if intent_owner is not None else "manual")
             if intent_materials is not None:
                 root["goalContract"]["intentMaterials"] = deepcopy(intent_materials)
             if delegation_binding is not None:
@@ -78,6 +84,7 @@ class _GoalMixin:
             if (not goal or root["state"] not in ("queued", "waiting")
                     or goal.get("digest") != goal_contract.digest(goal.get("contract"))):
                 raise BlockedError("active authorized goal required")
+            goal_origin.require(self.path, goal)
             if (type(expected_plan_revision) is not int or expected_plan_revision < 1
                     or goal.get("planRevision", 1) != expected_plan_revision):
                 raise RevisionConflictError("goal plan revision changed")
@@ -141,6 +148,7 @@ class _GoalMixin:
                     or goal.get("digest") != goal_contract.digest(goal.get("contract"))
                     or not isinstance(evidence, str) or not evidence.strip()):
                 raise BlockedError("active authorized goal and revision evidence required")
+            goal_origin.require(self.path, goal)
             if "delegationBinding" in goal or "intentOwner" in goal:
                 raise BlockedError("authorization applies only to the approved plan")
             if goal_contract.plan_snapshot(self, root) != expected_snapshot:
@@ -224,6 +232,7 @@ class _GoalMixin:
             if (not goal or root["state"] not in ("queued", "waiting") or not isinstance(evidence, str) or not evidence.strip()
                     or goal["digest"] != goal_contract.digest(goal["contract"])):
                 raise BlockedError("current goal and explicit acceptance evidence required")
+            goal_origin.require(self.path, goal)
             self._require_unblocked_ancestry(root)
             goal_contract.active_plan_children(self, root)
             for tid in goal["stepIds"].values():

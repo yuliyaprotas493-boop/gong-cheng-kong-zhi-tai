@@ -28,6 +28,8 @@ class _LifecycleMixin:
             return {}
         root = self._task_ref(task["root"])
         goal = root["goalContract"]
+        from channels import goal_origin
+        goal_origin.require(self.path, goal)
         if "intentMaterials" in goal:
             from intent_materials import require_current
             require_current(self.path, goal)
