@@ -1,25 +1,15 @@
 import assert from "node:assert/strict"
-import { mkdtemp } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import test from "node:test"
-import { build } from "esbuild"
+import {loadWebTestModule} from "./load-web-test-module.mjs"
 
 // 刑部审加速前端12条件7：fetchTasksLive 真行为测试（不只正则守卫）。
-// esbuild 打包 src/api.ts，mock 全局 fetch 按 URL 分发 snapshot /
+// Vite 打包 src/api.ts，mock 全局 fetch 按 URL 分发 snapshot /
 // tasks-live，逐情形验 getLiveState 的任务填充、明标与 history 口径：
 // 原六情形（ok/empty/unregistered/过期/404/坏条目）+ 新增三情形
 // （generatedAt 未来 / total=null / ok 空条）+ 挂起短超时（条件6）
 // + history 等待数并入待拍板/停滞（条件7）。
 
-const outDir = await mkdtemp(join(tmpdir(), "tasks-live-behavior-"))
-const outfile = join(outDir, "api.mjs")
-await build({
-  entryPoints: [new URL("../src/api.ts", import.meta.url).pathname],
-  bundle: true, format: "esm", platform: "node", outfile,
-  logLevel: "silent",
-})
-const { api } = await import(outfile)
+const {api} = await loadWebTestModule("../src/api.ts")
 
 const iso = (offsetSec = 0) => new Date(Date.now() + offsetSec * 1000).toISOString()
 const task = (id, status, extra = {}) => ({

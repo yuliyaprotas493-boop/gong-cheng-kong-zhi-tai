@@ -1,6 +1,8 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 // 原 App.tsx 7039–7184 行。
-import { ApprovalCards, ContextApprovalCards, DecisionOptionCard, InfraDecisionCard, ListMoreFooter, openGates, orcaDecisionKey, OrcaGateCard, orcaGateDecided, OverLimitCards, plainTaskTitle, QuotaAlertCards, type Snapshot, STATUS_LABEL, type Task, taskGroup, TOP_CARD_INITIAL, useDecisionsCtx, useListLimit, useNow, waitingDecisionCount } from "./index";
+import { ContextApprovalCards } from "./chunk31-context-policy-card";
+import { ApprovalCards } from "./chunk35-approval-cards";
+import { DecisionOptionCard, InfraDecisionCard, ListMoreFooter, openGates, orcaDecisionKey, OrcaGateCard, orcaGateDecided, OverLimitCards, plainTaskTitle, QuotaAlertCards, type Snapshot, STATUS_LABEL, type Task, taskGroup, TOP_CARD_INITIAL, useDecisionsCtx, useListLimit, useNow, waitingDecisionCount } from "./index";
 import { DecisionFrontHeader, useState } from "./externals";
 
 export function MobileDecision({

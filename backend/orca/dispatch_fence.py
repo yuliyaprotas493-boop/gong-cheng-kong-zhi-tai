@@ -59,6 +59,12 @@ def commit(root, runtime, config, generation, guard=None):
         yield valid
 
 
+def matches(root, runtime, config, generation, guard=None):
+    """Check file generations again after any slow preflight or wait for locks."""
+    with commit(root, runtime, config, generation, guard) as valid:
+        return valid
+
+
 @contextlib.contextmanager
 def proposal_commit(root, runtime, config, path, contract):
     import time

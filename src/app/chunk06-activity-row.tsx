@@ -1,6 +1,7 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 // 原 App.tsx 1719–2034 行。
-import { ACTIVITY_KINDS, Avatar, ChatBubble, ChatTimeDivider, cleanRecordText, clockText, ExpandableText, fnLabel, type InboxMessage, isChief, type Message, parseTime, showTimeDivider, usePrefsCtx, waitedLong } from "./index";
+import { ChatBubble, ChatTimeDivider } from "./chunk05-long-press-menu";
+import { ACTIVITY_KINDS, Avatar, cleanRecordText, clockText, ExpandableText, fnLabel, type InboxMessage, isChief, type Message, parseTime, showTimeDivider, usePrefsCtx, waitedLong } from "./index";
 import { type ReactNode, returnFocusFromCollapse, useEffect, useState } from "./externals";
 
 // ---------- conversation rows ----------

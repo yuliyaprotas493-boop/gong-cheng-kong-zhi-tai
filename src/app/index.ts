@@ -1,17 +1,16 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 // 分块 barrel：按原 App.tsx 顺序 export 各 chunk，模块求值顺序与原单文件一致，
-// 循环 import 下顶层 const 初始化不踩 TDZ（各 chunk 只经此 barrel 互相引用）。
+// 只导出首屏与共享值。按需页的专属组件在其内部直接引用，否则会重新进入首屏。
+// type-only 导出不触发运行时加载。
 export * from "./chunk01-chunk-boundary";
 export * from "./chunk02-decided-row";
 export * from "./chunk03-icon";
 export * from "./chunk04-expandable-text";
-export * from "./chunk05-long-press-menu";
-export * from "./chunk06-activity-row";
-export * from "./chunk07-group-chat";
-export * from "./chunk08-bot-chat";
+export * from "./summaryBadges";
+export * from "./chatScroll";
+export * from "./TaskFields";
 export * from "./chunk09-waiting-label";
-export * from "./chunk10-task-detail";
-export * from "./chunk11-orchestration-page";
+export * from "./listLimit";
 export * from "./chunk12-decision-page";
 export * from "./chunk13-decision-option-card";
 export * from "./chunk14-task-chat-card";
@@ -22,18 +21,13 @@ export * from "./chunk18-room-member-input";
 export * from "./chunk19-chat-list-section";
 export * from "./chunk20-home-subpage";
 export * from "./chunk21-infra-waiting";
-export * from "./chunk22-mobile-decision";
-export * from "./chunk23-mobile-task-card";
-export * from "./chunk24-mobile-tasks";
-export * from "./chunk25-realtime-search-card";
-export * from "./chunk26-mobile-agents";
+export type { TaskBucket } from "./chunk22-mobile-decision";
+export * from "./goalEntry";
+export * from "./agentLabels";
 export * from "./chunk27-quota-window";
 export * from "./chunk28-proactive-card";
-export * from "./chunk29-browser-execution-replay";
 export * from "./chunk30-task-tree";
-export * from "./chunk31-context-policy-card";
+export type { QueueEntry } from "./chunk31-context-policy-card";
 export * from "./chunk32-disposition-cards";
-export * from "./chunk33-screenshot-ask";
-export * from "./chunk34-queue-board";
-export * from "./chunk35-approval-cards";
+export type { ApprovalCard } from "./chunk34-queue-board";
 export * from "./chunk36-approved-tabs";

@@ -182,11 +182,12 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
             fresh = ChannelTasks(db)
             return (read_record(fresh, request_id) == record and current(fresh, record)
                     and not existing_goal(fresh, request_id) and envelope["expiresAt"] > time.time()
-                    and tt.fence.current(root, revision, generation) and cfg.snapshot(root, mr)[3] == revision)
+                    and tt.fence.matches(root, mr, cfg, generation))
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
-                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized, dispatch_generation=generation)
+                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
+                     spend_scope=mr.spend_account.scope(db, record["envelope"]), dispatch_generation=generation)
         if not current(ChannelTasks(db), record) or envelope["expiresAt"] <= time.time():
             return {"requestId": request_id, "state": "stale_proposal"}
         return {"requestId": request_id, **proposal(root, record)}
@@ -294,11 +295,12 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
             return (fresh._data.get("goalReplanning", {}).get(key) == record
                     and gc.plan_snapshot(fresh, active) == snapshot and goal["contract"]["expiresAt"] > time.time()
                     and (automatic_guard is None or automatic_guard(fresh, *gr.load_goal(fresh, goal_id), True))
-                    and tt.fence.current(root, config_revision, generation) and cfg.snapshot(root, mr)[3] == config_revision)
+                    and tt.fence.matches(root, mr, cfg, generation))
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
-                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized, dispatch_generation=generation)
+                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
+                     spend_scope=mr.spend_account.scope(db, record["envelope"]), dispatch_generation=generation)
         fresh = ChannelTasks(db)
         if gc.plan_snapshot(fresh, fresh.get_task(goal_id)) != snapshot or goal["contract"]["expiresAt"] <= time.time():
             return {"goalId": goal_id, "planRevision": version, "state": "stale_proposal"}

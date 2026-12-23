@@ -211,6 +211,10 @@ def manual_repair_blocker(store, task, limit):
     return None
 
 
+class _ReadOnlyContracts:
+    """Compare only within one projected view. Never mixed into a writer."""
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:
@@ -218,7 +222,8 @@ def step_context(store, task):
     root = store._task_ref(task["root"])
     goal = root.get("goalContract") or {}
     contract = goal.get("contract") or {}
-    if (goal.get("version") != step.get("goalVersion") or goal.get("digest") != digest(contract)
+    contract_digest = store._snapshot_digest if isinstance(store, _ReadOnlyContracts) else digest
+    if (goal.get("version") != step.get("goalVersion") or goal.get("digest") != contract_digest(contract)
             or goal.get("channelBriefDigest") != digest(store._channel_ref(root["channel_id"])["instructions"])
             or root["id"] != task["parent"] or goal.get("stepIds", {}).get(step.get("key")) != task["id"]):
         raise ValueError("goal contract mismatch")
@@ -296,11 +301,14 @@ def _rust_disabled():
     return os.environ.get("GOAL_CONTRACT_RUST_CHECK", "").strip() == "0"
 
 
+_DEFAULT_CORE = Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
 def _console_core_bin():
     env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
     if env:
         return Path(env).expanduser()
-    return Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+    return _DEFAULT_CORE
 
 
 def _int_repr(v):
@@ -530,31 +538,14 @@ def manual_repair_due(task, limit):
         _manual_repair_due_python, task, limit)
 
 
-# ---- 批量判定入口（加速Rust12，工部施工；GLM 周额度 0% 明标
-# 降级零调用）----
-# judge_batch(calls)：calls=[(kind, *args)]，kind 为五件判定名
-# （validate(contract,permits)/allows_subscription(contract)/
-# accepted(task)/repair_due(task,limit)/manual_repair_due(task,
-# limit)），返回等长同序 value 列表（validate 的 value 恒 True，
-# 同 Rust ok 值）。一次 spawn 走 console-core batch-check，判定
-# 源与单条子命令共用 Rust goal_contract::check_case，信封/等长/
-# 逐条形状校验共用 backend/batch_check.py（与 channel_tasks/
-# issue_event 同一份，不复制三份）；信封篡改整批 fail-closed
-# 不部分采信，逐条按本面模式收敛：validate 故障/畸形/假 ok
-# （value 非 true）抛 ValueError unavailable，bool 四件故障/
-# 畸形/假 ok（value 非 bool）返回 False 继续后条，语义异常按
-# 原类型抛且首错后条不处理（validate 的非 ValueError 语义
-# 异常按单条口径收敛 ValueError unavailable）——与逐条单判定
-# 顺序等价。序差明标：全部 case 先建后 spawn（后条 encode 错
-# 先于前条判定被发现，但按序处理时才收敛/抛出，位置不提前；
-# permits 预查询同单条口径）。回滚：BATCH_RUST_CHECK=0 逐条
-# 单 spawn 交错处理（性能降级明标，判定等价矩阵守，首错后条
-# 不 spawn）；GOAL_CONTRACT_RUST_CHECK=0 纯 Python 逐条原判定
-# 非等价降级明标。空批/超 512/未知 kind/参数个数错为编程
-# 错误，spawn 前抛 ValueError 拒绝（空批不返回 []）。子进程
-# env 仅 PATH、stdin 无 secret。真实面：step_context 多依赖
-# accepted 合批（见该函数序差明标）；其余生产调用点多为单件
-# 或短路依赖（盘点见施工报告），不硬批。
+# judge_batch([(kind, *args), ...]) 与单条共用 Rust check_case 和
+# backend/batch_check.py 信封，返回等长同序结果。空批、超 512、未知
+# kind 或参数数量错误在启动前拒绝。多依赖 accepted 在 step_context 合批。
+# 先编码整批，按调用顺序处理编码错误和语义异常，首错即停。信封异常
+# 整批拒绝；validate 不为 True 或抛非 ValueError 语义异常按 unavailable
+# 拒绝，另四项故障或返回非布尔值按 False 继续。子进程只继承 PATH。
+# BATCH_RUST_CHECK=0 逐条启动；GOAL_CONTRACT_RUST_CHECK=0 为非等价
+# Python 应急降级。permits 预查询与单判相同。
 _BATCH_ERROR_TYPES = ("ValueError", "KeyError", "AttributeError",
                       "TypeError", "OverflowError")
 

@@ -42,6 +42,9 @@ import acp_conversation_store as conversation_store
 import acp_images
 import ag_ui
 import spend_account
+import spend_intent
+import pool_capacity
+import worker_memory
 import argparse
 import contextlib
 from durable_files import atomic_json, lock
@@ -700,7 +703,7 @@ def transport_candidates(bindings, index, effort, native_only=False, review=Fals
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
-              images=(), dispatch_generation=None, spend_scope=None):
+              images=(), dispatch_generation=None, spend_scope=None, admission=None):
     """Cross-source preflight fallback; one potentially side-effecting prompt.
 
     Receipts identify a model invocation, not a separate task ledger. The caller
@@ -842,15 +845,11 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 pool = source["quotaPool"]
                 pool_path = root / "resource-pools" / (pool + ".json")
                 try:
-                    with lock(pool_path.with_suffix(".lock"), nonblocking=True):
-                        try:
-                            cooling = json.loads(pool_path.read_text()) if pool_path.exists() else {}
-                            until = cooling.get("until", 0)
-                            if type(until) not in (int, float) or not 0 <= until < float("inf"):
-                                continue
-                        except (OSError, ValueError, AttributeError):
-                            continue
-                        if until > now():
+                    width = admission.width if admission is not None else 1
+                    if admission is not None and (not worker_id or admission.pool != pool or len(bindings) != 1):
+                        raise ValueError("worker pool changed")
+                    with pool_capacity.slot(pool_path, admission):
+                        if pool_capacity.cooling_until(pool_path) > now():
                             continue
                         # Opt-in only: an explicitly associated account must have
                         # fresh, sufficient observed quota before starting a prompt.
@@ -891,6 +890,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     return ag_ui.Client(current, binding["model"], bridge_level)
                                 with connect(source, bridge_factory if bridge_level is not None else factory, key=key, directory_root=directory_root,
                                              working_directory=conversation.cwd if conversation is not None else None) as (client, cwd):
+                                    if admission is not None and not external:
+                                        worker_memory.attach(admission, client)
                                     if external:
                                         if action in ("review", "reject", "verify", "compliance") and not client.reports_model:
                                             raise PreflightError("model_identity_required")
@@ -926,6 +927,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         try:
                                             if before_prompt is not None and before_prompt() is not True:
                                                 return "authorization_changed"
+                                            if width > 1 and pool_capacity.cooling_until(pool_path) > now():
+                                                return "pool_cooling"
                                             if source.get("quotaProvider") and qe.route_evidence(
                                                     qe.read_json(root / "quota-live.json"), source["quotaProvider"],
                                                     binding["model"])["status"] != "quota_ok":
@@ -940,8 +943,6 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         wait = blocker()
                                         if wait:
                                             spend_account.withdraw_unsent(root, invocation, fingerprint)
-                                        else:
-                                            rec["budget"] = hold
                                     if wait:
                                         cancelled, failed = cancellation_status()
                                         if cancelled:
@@ -955,8 +956,14 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     attempt.update(sessionId=session.sid, effort=level, requestedEffort=level, observedEffort=None if external else level, state="prompt_started")
                                     if dispatch_generation is not None:
                                         rec["dispatchGeneration"] = dispatch_generation
-                                    rec["state"] = "in_flight"
-                                    atomic_json(receipt_path, rec)  # crash fence before prompt transmission
+                                    expected = admission.revision if admission is not None else None
+                                    if not spend_intent.publish(root, receipt_path, rec, hold, expected, atomic_json):
+                                        if hold:
+                                            spend_account.withdraw_unsent(root, invocation, fingerprint)
+                                        attempt.update(state="preflight_failed", reason="budget_changed")
+                                        rec["waitingReason"] = "budget_changed"
+                                        atomic_json(receipt_path, rec)
+                                        return rec
                                     prompt_started = True
                                     prompt_blocks = [{"type": "text", "text": prompt}]
                                     prompt_blocks.extend(image.prompt_block() for image in images)
@@ -970,6 +977,10 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         reply = client.call("session/prompt", {"sessionId": session.sid,
                                             "prompt": prompt_blocks}, 180)
                                     attempt["elapsedMs"] = int((time.monotonic() - started) * 1000)
+                                    error = reply.get("error") if isinstance(reply, dict) else None
+                                    delay = quota_delay(error)
+                                    if delay is not None:
+                                        pool_capacity.extend_cooldown(pool_path, now() + delay)
                                     cancelled, state_check_failed = cancellation_status()
                                     if getattr(client, "cancel_requested", False) or cancelled:
                                         phase = getattr(client, "cancel_phase", None) or "response_race"
@@ -980,9 +991,6 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             state_check_failed=(state_check_failed or
                                                 bool(getattr(client, "cancel_check_failed", False))))
                                     if external and getattr(client, "failure", None):
-                                        delay = quota_delay(reply.get("error"))
-                                        if delay is not None:
-                                            atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                                         attempt["state"] = "uncertain"
                                         rec["state"] = "needs_review"
                                         rec["recoveryReason"] = client.failure
@@ -991,10 +999,6 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                         return rec
                                     attempt["state"] = "response_received"
                                     text = "".join(client.text_parts)
-                                    error = reply.get("error") if isinstance(reply, dict) else None
-                                    delay = quota_delay(error)
-                                    if delay is not None:
-                                        atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
                                     result = reply.get("result") if isinstance(reply, dict) else None
                                     rec["state"] = "completed" if (not error and isinstance(result, dict) and result.get("stopReason") == "end_turn" and text.strip() and not client.permission_requests and not getattr(client, "config_violation", False)) else "needs_review"
                                     if probe and rec["state"] == "completed" and text.strip() != "READY":
@@ -1031,7 +1035,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                             rec["waitingReason"] = exc.stage
                             delay = quota_delay(exc.error)
                             if delay is not None:
-                                atomic_json(pool_path, {"until": now() + delay, "reason": "provider_quota"})
+                                pool_capacity.extend_cooldown(pool_path, now() + delay)
                             atomic_json(receipt_path, rec)
                         except Exception:
                             observe(False)

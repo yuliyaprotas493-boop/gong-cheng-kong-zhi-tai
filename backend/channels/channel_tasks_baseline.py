@@ -21,11 +21,19 @@ def _same(a, b):
     if a is b:
         return True
     if type(a) is dict and type(b) is dict:
-        return len(a) == len(b) and all(
-            k is key and (v is value or _same(v, value))
-            for (k, v), (key, value) in zip(a.items(), b.items()))
+        if len(a) != len(b):
+            return False
+        for (k, v), (key, value) in zip(a.items(), b.items()):
+            if k is not key or (v is not value and not _same(v, value)):
+                return False
+        return True
     if type(a) is list and type(b) is list:
-        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+        if len(a) != len(b):
+            return False
+        for x, y in zip(a, b):
+            if x is not y and not _same(x, y):
+                return False
+        return True
     return False
 
 

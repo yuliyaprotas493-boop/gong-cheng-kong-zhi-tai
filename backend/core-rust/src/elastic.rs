@@ -5,6 +5,9 @@ use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
+#[path = "elastic_prices.rs"]
+mod prices;
+
 #[cfg(test)]
 #[path = "elastic_tests.rs"]
 mod tests;
@@ -24,7 +27,7 @@ fn arr(j: &J) -> Option<&[J]> {
 }
 
 // Graph bounds: <=458 vertices, <=25,601 reverse edges per vertex,
-// capacity <=20 and edge cost in [-2048,2048]. Accumulate distances in i32.
+// capacity <=50 and base priority cost in [-8192,8192].
 struct Edge {
     to: u16,
     rev: u16,
@@ -51,14 +54,22 @@ fn connect(g: &mut Graph, from: usize, to: usize, capacity: usize, cost: i16) {
 
 // Revisit only vertices whose distance improved. Reverse edges are negative,
 // so a simple greedy assignment or unweighted BFS would lose valid routes.
-fn allocate(g: &mut Graph, sink: usize, limit: usize) {
-    let mut dist = vec![0i32; g.len()];
+fn allocate<T: Copy + Ord + Default + std::ops::Add<Output = T>>(
+    g: &mut Graph,
+    sink: usize,
+    limit: usize,
+    infinity: T,
+    ceiling: T,
+    cost: impl Fn(usize, usize, i16) -> T,
+) {
+    let mut total = T::default();
+    let mut dist = vec![T::default(); g.len()];
     let mut prev = vec![(0, 0); g.len()];
     let mut queued = vec![false; g.len()];
     let mut queue = VecDeque::with_capacity(g.len());
     for _ in 0..limit {
-        dist.fill(i32::MAX);
-        dist[0] = 0;
+        dist.fill(infinity);
+        dist[0] = T::default();
         queue.push_back(0);
         while let Some(i) = queue.pop_front() {
             queued[i] = false;
@@ -67,7 +78,7 @@ fn allocate(g: &mut Graph, sink: usize, limit: usize) {
             }
             for (k, e) in g[i].iter().enumerate() {
                 let to = usize::from(e.to);
-                let candidate = dist[i] + i32::from(e.cost);
+                let candidate = dist[i] + cost(i, to, e.cost);
                 if e.capacity > 0 && candidate < dist[to] {
                     dist[to] = candidate;
                     prev[to] = (i, k);
@@ -78,9 +89,14 @@ fn allocate(g: &mut Graph, sink: usize, limit: usize) {
                 }
             }
         }
-        if dist[sink] == i32::MAX {
+        // Each shortest residual augmentation minimizes cost at its new
+        // cardinality. Removing a positive-price assignment cannot increase
+        // total price, so once the minimum exceeds the ceiling, stop before
+        // changing the previous feasible matching.
+        if dist[sink] == infinity || total + dist[sink] > ceiling {
             break;
         }
+        total = total + dist[sink];
         let mut v = sink;
         while v != 0 {
             let (u, k) = prev[v];
@@ -125,23 +141,32 @@ fn choices(data: &J) -> Option<Vec<(u8, u8)>> {
 
 // The host snapshots all cooperating slots. Reserve an equal share for
 // contenders without rounding a lone remaining slot down to zero.
-fn wave(limit: &J, memory: usize) -> Option<usize> {
+fn wave(limit: &J, memory: usize) -> Option<(usize, Option<Vec<usize>>)> {
     if let J::Arr(values) = limit {
-        let [requested, ceiling, occupied, goals] = values.as_slice() else {
+        let [requested, ceiling, occupied, goals, extra @ ..] = values.as_slice() else {
             return None;
+        };
+        let per_pool = match extra {
+            [] => None,
+            [J::Arr(caps)] if caps.len() <= 256 => Some(
+                caps.iter()
+                    .map(|cap| num(cap, 50))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            _ => return None,
         };
         let free = num(ceiling, 50)?.saturating_sub(num(occupied, 50)?);
         let count = num(goals, 100).filter(|&v| v > 0)?;
         let slots = free.min(memory);
         let share = (slots / count).max(usize::from(slots > 0));
-        Some(num(requested, 20)?.min(share))
+        Some((num(requested, 50)?.min(share), per_pool))
     } else {
-        Some(num(limit, 20)?.min(memory))
+        Some((num(limit, 50)?.min(memory), None))
     }
 }
 
 fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
-    let [limit, per, available, reserve, slot, steps] = arr(data)? else {
+    let [limit, per, available, reserve, slot, steps, extra @ ..] = arr(data)? else {
         return None;
     };
     let slot = num(slot, 65536)?;
@@ -149,7 +174,7 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
         return None;
     }
     let memory = num(available, 1 << 30)?.saturating_sub(num(reserve, 65536)?) / slot;
-    let limit = wave(limit, memory)?;
+    let (limit, per_pool) = wave(limit, memory)?;
     let rows = arr(steps)?;
     let n = rows.len();
     if n == 0 || n > 100 {
@@ -160,7 +185,6 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     let mut deps = vec![Vec::new(); n];
     let mut owners = Vec::new();
     let mut routes = Vec::new();
-    let mut pools = 0;
     for (i, row) in rows.iter().enumerate() {
         let [owner, parents, candidates] = arr(row)? else {
             return None;
@@ -182,9 +206,9 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     let capacities = match per {
         J::Arr(values) if values.len() == seat_count => values
             .iter()
-            .map(|value| num(value, 20))
+            .map(|value| num(value, 50))
             .collect::<Option<Vec<_>>>()?,
-        _ => vec![num(per, 20).filter(|&v| v > 0)?; seat_count],
+        _ => vec![num(per, 50).filter(|&v| v > 0)?; seat_count],
     };
     // Longest downstream chain in the approved DAG, independent of input order.
     let mut leaves: Vec<_> = (0..n).filter(|&i| remaining[i] == 0).collect();
@@ -202,13 +226,21 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     }
     let tasks = 1 + seat_count;
     let base = tasks + n;
-    let sink = base
-        + routes
-            .iter()
-            .flatten()
-            .map(|&(p, _)| usize::from(p) + 1)
-            .max()
-            .unwrap_or(0);
+    let pools = routes
+        .iter()
+        .flatten()
+        .map(|&(p, _)| usize::from(p) + 1)
+        .max()
+        .unwrap_or(0);
+    if per_pool.as_ref().is_some_and(|caps| caps.len() != pools) {
+        return None;
+    }
+    let sink = base + pools;
+    let budget = match extra {
+        [] => None,
+        [prices] => Some(prices::Budget::parse(prices, &routes, tasks)?),
+        _ => return None,
+    };
     let mut g: Graph = (0..=sink).map(|_| Vec::new()).collect();
     for (i, cap) in capacities.into_iter().enumerate() {
         connect(&mut g, 0, 1 + i, cap, 0);
@@ -218,15 +250,30 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
         g[tasks + i].reserve_exact(routes[i].len());
         for &(pool, tier) in &routes[i] {
             let p = usize::from(pool);
-            pools = pools.max(p + 1);
             // One subscription costs more than the entire depth spread.
-            connect(&mut g, tasks + i, base + p, 1, i16::from(tier) * 2048);
+            connect(&mut g, tasks + i, base + p, 1, i16::from(tier) * 8192);
         }
     }
     for p in 0..pools {
-        connect(&mut g, base + p, sink, 1, 0);
+        // Only an explicit host snapshot can relax the single-route default.
+        // Task-to-pool edges stay unit capacity, including during reassignment.
+        let slots = per_pool.as_ref().map_or(1, |caps| caps[p]);
+        connect(&mut g, base + p, sink, slots, 0);
     }
-    allocate(&mut g, sink, limit);
+    if let Some(budget) = budget {
+        allocate(
+            &mut g,
+            sink,
+            limit,
+            i128::MAX,
+            budget.ceiling,
+            |i, j, priority| budget.cost(i, j, priority),
+        );
+    } else {
+        allocate(&mut g, sink, limit, i32::MAX, i32::MAX, |_, _, priority| {
+            i32::from(priority)
+        });
+    }
     let mut result = Vec::new();
     for i in 0..n {
         for e in &g[tasks + i] {
@@ -238,12 +285,25 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     Some(result)
 }
 
-pub(crate) fn cli() -> ExitCode {
+fn read_plan(reader: impl Read) -> Option<Vec<(usize, usize)>> {
+    const MAX_BYTES: usize = 768 * 1024;
     let mut input = String::new();
-    if io::stdin().take(524289).read_to_string(&mut input).is_err() || input.len() > 524288 {
-        return ExitCode::from(2);
+    reader
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut input)
+        .ok()?;
+    if input.len() > MAX_BYTES {
+        return None;
     }
-    let Some(pairs) = parse(&input).ok().and_then(|v| plan(&v)) else {
+    let value = parse(&input).ok()?;
+    if input.len() > 512 * 1024 && arr(&value)?.len() != 7 {
+        return None;
+    }
+    plan(&value)
+}
+
+pub(crate) fn cli() -> ExitCode {
+    let Some(pairs) = read_plan(io::stdin()) else {
         return ExitCode::from(2);
     };
     let output: Vec<_> = pairs.iter().map(|&(i, p)| [i, p]).collect();

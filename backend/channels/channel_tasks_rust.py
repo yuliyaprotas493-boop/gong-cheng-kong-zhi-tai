@@ -65,12 +65,14 @@ def _rust_disabled():
     return os.environ.get("CHANNEL_TASK_RUST_CHECK", "").strip() == "0"
 
 
+_DEFAULT_CORE = Path(__file__).resolve().parents[1] / "core-rust" / "target" / "release" / "console-core"
+
+
 def _console_core_bin():
     env = os.environ.get("CONSOLE_CORE_BIN", "").strip()
     if env:
         return Path(env).expanduser()
-    return (Path(__file__).resolve().parents[1] / "core-rust" / "target"
-            / "release" / "console-core")
+    return _DEFAULT_CORE
 
 
 def _int_repr(v):

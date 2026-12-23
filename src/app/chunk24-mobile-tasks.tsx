@@ -1,6 +1,8 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 // 原 App.tsx 7453–7816 行。
-import { ageText, type Bot, BrowserTaskCard, ChunkBoundary, ChunkFallback, DispositionCards, GoalControls, GoalRuntimePanel, HomePageRow, HomeSubpage, InfraTodoSection, listTimeLabel, MobileTaskCard, mobileTaskListState, OrcaStatusCard, parseTime, plainTaskTitle, type Snapshot, type Task, type TaskBucket, TaskDag, taskGroup, tasksUnwiredOf, TaskTree, useDecisionsCtx, useNow, usePrefsCtx, waitingDecisionCount, WorkLens, WorkLensTabs } from "./index";
+import { BrowserTaskCard, TaskDag } from "./chunk29-browser-execution-replay";
+import { MobileTaskCard, mobileTaskListState } from "./chunk23-mobile-task-card";
+import { type Bot, ChunkBoundary, ChunkFallback, DispositionCards, InfraTodoSection, OrcaStatusCard, parseTime, plainTaskTitle, type Snapshot, type Task, type TaskBucket, taskGroup, tasksUnwiredOf, TaskTree, useDecisionsCtx, useNow, usePrefsCtx, waitingDecisionCount, WorkLens, WorkLensTabs } from "./index";
 import { type LensMode, Suspense, useEffect, useState } from "./externals";
 
 let mobileLensMode: LensMode = "list";
@@ -271,107 +273,3 @@ export function MobileTasks({
     </div>
   );
 }
-
-// ---------- 实时搜查（realtime_watch 状态） ----------
-// 数据来自后端 realtime_search.py 读 realtime_watch 的账本后写出的快照；
-// 「谁在干」放摘要卡，「更多 → 实时搜查」放全部源与变化事件。
-export type RealtimeSource = {
-  name: string;
-  url: string;
-  type: string;
-  interval: number;
-  status: "ok" | "nochange" | "error" | "never" | string;
-  rawStatus?: string;
-  lastCheckedAt: string;
-  lastCheckedAgeSec: number | null;
-  items: number;
-  fails: number;
-  lastError: string;
-  hub: string;
-  nextCheckAt: string;
-  baseline: boolean;
-  stale: boolean;
-  latestEventAt: string;
-  latestEventTitle: string;
-};
-export type RealtimeEvent = {
-  seq: number;
-  at: string;
-  source: string;
-  sourceUrl?: string;
-  kind: string;
-  title: string;
-  link: string;
-  updated: string;
-  summaryLen: number;
-  diff: string;
-};
-export type RealtimeData = {
-  schema: string;
-  generatedAt: string;
-  stateDir?: string;
-  wired?: boolean;
-  readError?: string;
-  daemon: { running: boolean; pid: number | null; startedAt?: string; logAgeSec?: number | null };
-  seq?: number;
-  pending?: number;
-  counts: {
-    sources: number;
-    ok: number;
-    noChange: number;
-    errors: number;
-    newEntries: number;
-    pageChanges: number;
-    hubPushes: number;
-  };
-  eventsTotal?: number;
-  eventsShown?: number;
-  lastCheckedAt?: string;
-  lastCheckedAgeSec?: number | null;
-  sources: RealtimeSource[];
-  events: RealtimeEvent[];
-  errors: { source: string; error: string }[];
-};
-export const RT_STATUS: Record<string, { text: string; cls: string }> = {
-  ok: { text: "正常", cls: "bg-[var(--surface-alt)] text-[var(--green)]" },
-  nochange: { text: "没变化", cls: "bg-[var(--surface-alt)] text-[var(--dim)]" },
-  error: { text: "失败", cls: "bg-[var(--accent-soft)] text-[var(--red)]" },
-  never: { text: "还没查", cls: "bg-[var(--surface-alt)] text-[var(--faint)]" },
-};
-export const RT_KIND: Record<string, string> = {
-  new_entry: "新条目",
-  page_changed: "页面变化",
-  hub_push: "推送到达",
-};
-export const rtStatus = (s: string) => RT_STATUS[s] ?? RT_STATUS.never;
-export const rtChecked = (iso: string, now: number) => {
-  const ms = parseTime(iso);
-  return ms === null ? "还没查过" : `${listTimeLabel(iso)} · ${ageText(Math.max(0, now - ms))}`;
-};
-
-
-export function GoalEntry({resources=false,snapshot}:{resources?:boolean;snapshot?:SanshengData|null}){
-  const [open,setOpen]=useState(false);
-  const title=resources?"职能保底与资源":"目标指挥台";
-  return <div className="grp mb-3 overflow-hidden">
-    <HomePageRow title={title} value={resources?"席位 · 线路 · 并发":"计划 · 待办 · 成果 · 终端"} onClick={()=>setOpen(true)}/>
-    {open&&<HomeSubpage title={title} onClose={()=>setOpen(false)}>
-      <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalControls resources={resources}/></Suspense></ChunkBoundary>
-      {snapshot&&<div className="grp p-4"><ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalRuntimePanel value={snapshot.goalRuntime} generatedAt={snapshot.generatedAt}/></Suspense></ChunkBoundary></div>}
-    </HomeSubpage>}
-  </div>
-}
-// ---------- 三省六部（调度管家制度看板） ----------
-// 数据来自后端 sansheng.py 快照；「更多 → 三省六部」看角色/流转/封驳/管家巡检。
-export type SanshengData = {
-  goalRuntime?:unknown; resources?:unknown;
-  schema: string; generatedAt: string; wired?: boolean;
-  readError?: string; stuckMin?: number; stale?: boolean; staleReason?: string;
-  roles: { role: string; duty: string; who: string }[];
-  departments: { dept: string; duty: string; who: string }[];
-  stages: { key: string; label: string; count: number }[];
-  tasks: { id: string; title: string; stage: string; dept: string; who: string;
-           lastActivityAt: string; rejections?: { reason: string; at: string }[] }[];
-  rejections: { task: string; reason: string; at: string }[];
-  patrol: { task: string; kind: string; text: string }[];
-};

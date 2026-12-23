@@ -7,7 +7,7 @@ import threading
 
 _lock = threading.Lock()
 _recent = OrderedDict()
-_TABLES = ("tasks", "channels", "attention")
+_TABLES = ("tasks", "channels", "attention", "mobile_events")
 _MAX_ROWS = 256
 _MAX_LENGTH = 262144
 

@@ -11,8 +11,12 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
+from contextlib import ExitStack
+import pool_capacity
+import spend_intent
 import dispatch_fence as fence
 import model_resources as mr
 import resource_config as cfg
@@ -85,7 +89,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
     if type(manual_repair_dispatch) is not bool:
         raise BlockedError("explicit manual repair dispatch decision required")
     root = Path(root).resolve()
-    with mr.lock(task_lock(db, task_id)):
+    with mr.lock(task_lock(db, task_id)), ExitStack() as claims:
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
         store = ChannelTasks(db)
@@ -122,7 +126,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 raise BlockedError("worker authorization changed")
             # The shared pool can only narrow the department's existing authority.
             bindings = [b for b in bindings if b in registry["agentPool"]["bindings"]]
-            if len(worker) == 3 and worker[2] is not None:
+            if len(worker) >= 3 and worker[2] is not None:
                 # A planned worker may never spill into a sibling's reserved pool.
                 bindings = [b for b in bindings if b == worker[2]]
             if not mr.goal_bindings(bindings, index, allow_subscription):
@@ -148,11 +152,25 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 # authoritative task untouched; scheduler will revisit it.
                 return {**current, "dispatchPreflight": reason}
         del store
+        admission = worker[3] if worker and len(worker) == 4 else None
+        if admission is not None:
+            pool_path = root / "resource-pools" / (admission.pool + ".json")
+            if len(bindings) != 1 or index[bindings[0]["sourceId"]]["quotaPool"] != admission.pool:
+                raise BlockedError("planned pool changed")
+            try:
+                admission = claims.enter_context(pool_capacity.preclaim(pool_path, admission))
+            except BlockingIOError:
+                return {**current, "dispatchPreflight": "pool_reserved"}
         with ledger_write(db):
             store = ChannelTasks(db)
             for attempt in range(3):
                 if authorization_guard is not None and authorization_guard() is not True:
                     raise BlockedError("automatic enrollment changed")
+                if admission is not None:
+                    if pool_capacity.cooling_until(pool_path) > time.time():
+                        return {**current, "dispatchPreflight": "pool_unavailable"}
+                    if not spend_intent.current_policy(root, admission.revision):
+                        return {**current, "dispatchPreflight": "configuration_changed"}
                 try:
                     task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
                         allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
@@ -170,7 +188,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             current = ChannelTasks(db)
             return (fence.current(root, config_revision, generation, authorization_guard)
                     and current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
-                    and cfg.snapshot(root, mr)[3] == config_revision)
+                    and fence.matches(root, mr, cfg, generation, authorization_guard))
         cancellation_requested = store.cancellation_check(task_id)
         del store
         receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
@@ -183,7 +201,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
                 factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
-                worker_id=worker[0] if worker else None,
+                spend_scope=mr.spend_account.scope(db, _contract) if _contract else None,
+                worker_id=worker[0] if worker else None, admission=admission,
                 images=images, required=("text", "image") if images else ("text",))
         return apply_receipt(db, task, receipt, root=root, authorization_guard=authorization_guard)
 

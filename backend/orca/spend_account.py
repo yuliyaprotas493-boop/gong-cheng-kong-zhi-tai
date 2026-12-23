@@ -315,3 +315,54 @@ def withdraw_unsent(root, invocation, fingerprint):
         if not found:
             raise BudgetError("missing unsubmitted reservation")
         db.execute("UPDATE balance SET held=held-? WHERE id=1", (found[0],))
+
+
+class PriceSnapshot:
+    """A read-only scheduling hint. Only reserve() can authorize a hold."""
+
+    def __init__(self, db):
+        row = _balance(db)
+        self.revision = row["revision"]
+        self.available = max(0, row["cap"] - row["held"] - row["spent"])
+        self._prices = dict(db.execute("SELECT route,amount FROM prices"))
+
+    def quote(self, binding, source):
+        return self._prices.get(_route(binding["sourceId"], binding["model"], source["funding"]))
+
+
+def routing_snapshot(root):
+    try:
+        if not _active(root):
+            return None, None
+        with _connection(root) as db:
+            return PriceSnapshot(db), None
+    except (ValueError, sqlite3.Error, OSError):
+        return None, "budget_unavailable"
+
+
+def scope(db, contract):
+    """Keep the original planning request, repairs and replans in one account scope."""
+    if not contract:
+        return None
+    identity = [str(Path(db).resolve()), contract["requestId"]]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def goal_usage(root, db_path, contract):
+    """Owner projection. Never disclose another goal's holds or the shared balance."""
+    try:
+        if not _active(root):
+            return None
+        with _connection(root) as db:
+            unit = _balance(db)["unit"]
+            row = db.execute(
+                "SELECT count(*) AS n, count(actual) AS settled, sum(actual) AS spent, "
+                "sum(CASE WHEN actual IS NULL THEN reserved ELSE 0 END) AS held "
+                "FROM charges WHERE scope=?", (scope(db_path, contract),)).fetchone()
+            if not row["n"]:
+                return {"state": "empty"}
+            return {"state": "recorded", "unit": unit, "pendingCount": row["n"] - row["settled"],
+                    "heldMicros": str(row["held"]), "settledCount": row["settled"],
+                    "spentMicros": str(row["spent"]) if row["settled"] else None}
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return {"state": "unavailable"}

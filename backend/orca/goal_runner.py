@@ -133,7 +133,7 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
     return chosen if len(chosen) > 1 else []
 
 
-def department_worker(revision, db, data_dir, task, factory, guard, subscription, manual_repair_dispatch=False, binding=None):
+def department_worker(revision, db, data_dir, task, factory, guard, subscription, manual_repair_dispatch=False, binding=None, admission=None):
     if revision is None:
         return run_construction(db, data_dir, task, factory, guard, subscription,
                                 manual_repair_dispatch=manual_repair_dispatch)
@@ -148,7 +148,7 @@ def department_worker(revision, db, data_dir, task, factory, guard, subscription
         if not acquired:
             return {**waiting, "reason": "agent_capacity"}
         return run_construction(db, data_dir, task, factory, guard, subscription,
-                                worker=(worker, revision, binding), manual_repair_dispatch=manual_repair_dispatch)
+                                worker=(worker, revision, binding, admission), manual_repair_dispatch=manual_repair_dispatch)
 
 
 def run_construction(db, data_dir, task, factory, authorization_guard=None, allow_subscription=False, worker=None,
@@ -190,7 +190,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
             if reason:
                 return {"taskId": task["id"], "action": "ready", "state": "resource_waiting",
                         "reason": reason, "claimIssued": False}
-            return department_worker(revision, db, data_dir, task, factory, guard, subscription, manual, binding)
+            return department_worker(revision, db, data_dir, task, factory, guard, subscription, manual, binding, pool)
 
     if len(batch) == 1:
         actions = [execute(batch[0])]
@@ -215,8 +215,9 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         raise ValueError("repair limit must be 0–3")
     if type(manual_repair_dispatch) is not bool:
         raise ValueError("explicit manual repair dispatch decision required")
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError("tick limit must be 1–20")
+    maximum = max(20, elastic.get("maxWorkers", 20)) if elastic is not None else 20
+    if type(limit) is not int or not 1 <= limit <= maximum:
+        raise ValueError(f"tick limit must be 1–{maximum}")
     actions = []
     with mr.lock(tt.task_lock(db, goal_id)):
         store = ChannelTasks(db)
@@ -356,7 +357,7 @@ def main(argv=None):
         if name in ("tick", "watch"):
             a.add_argument("--limit", type=int, default=4)
             a.add_argument("--parallelism", type=int, default=1, help="explicit construction lanes (1–4)")
-            a.add_argument("--elastic", type=lambda v: elastic_schedule.validate(json.loads(v)), help="JSON object with perSeat, reserveMiB, workerMiB")
+            a.add_argument("--elastic", type=lambda v: elastic_schedule.validate(json.loads(v)), help="JSON object with perSeat, reserveMiB, workerMiB and optional maxWorkers")
             a.add_argument("--auto-review", action="store_true", help="explicitly authorize independent text review within the goal funding policy")
             a.add_argument("--repair-limit", type=int, default=0, help="explicit automatic repairs per step (0–3)")
             a.add_argument("--manual-repair-dispatch", action="store_true", help="explicitly dispatch owner-requested repairs in this sweep")

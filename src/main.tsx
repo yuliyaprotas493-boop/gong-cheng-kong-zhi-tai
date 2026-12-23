@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { startSse, sseQueriesForChannel } from "./sse";
+import { watchSseQueries, sseQueriesForChannel } from "./sse";
 import "./theme.css";
 import "./refine.css";
 import "./interaction-fixes.css";
@@ -65,7 +65,7 @@ queryClient.getQueryCache().subscribe((event) => {
 
 // 非首屏必需的初始化挪到浏览器空闲时（最迟约 1.2 秒）：SSE 连接与子页
 // 样式不与首屏渲染、首批数据请求抢主线程和连接。SSE 延后期间的数据
-// 新鲜度由首批查询本身保证，60 秒轮询兜底不变；事件通道连上后照常
+// 新鲜度由首批查询本身保证，任务轮询兜底不变；事件通道连上后照常
 // 失效缓存刷新。
 const whenIdle = (fn: () => void) => {
   if (typeof requestIdleCallback === "function") {
@@ -81,7 +81,7 @@ void import("./mass1-a.css");
 void import("./mass1-b.css");
 void import("./mass1-c.css");
 whenIdle(() => {
-  // SSE 实时推送：事件到达即失效缓存刷新，替 20 秒轮询（轮询降 60 秒兜底）
-  startSse((channel) => { for (const k of sseQueriesForChannel(channel)) void queryClient.invalidateQueries({ queryKey: [k] }); });
+  const stop = watchSseQueries(queryClient, (channel) => sseQueriesForChannel(channel));
+  import.meta.hot?.dispose(stop);
   void import("./subpages-interactions.css");
 });

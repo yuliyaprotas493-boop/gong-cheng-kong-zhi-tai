@@ -39,7 +39,6 @@ scripts/matrix-goal-schedule-review.py (CI 跑 --quick)。
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import time
 import uuid
@@ -158,9 +157,7 @@ def _org_module():
 
 
 def _judge(org, case, guard, *, type_error_category=False):
-    """单 case Rust 判定；仅类别核证实 oracle 确抛
-    TypeError 时原类型抛，假 TypeError 与其余故障抛
-    _RustUnavailable（调用方按件收敛 fail-closed）。"""
+    """Only allow a TypeError already verified against the supplied facts."""
     result = org.core_decisions.judge(
         org._console_core_bin(), "goal-review", case, ("TypeError",),
         _RUST_TIMEOUT_SEC, _RustUnavailable)
@@ -407,13 +404,14 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
             return (tt.fence.current(root, config_revision, generation, authorization_guard)
                     and current["revision"] == revision and active["revision"] == marker["rootRevision"] and current_prompt == prompt
                     and gc.allows_subscription(active["goalContract"]["contract"]) == allow_subscription
-                    and cfg.snapshot(root, mr)[3] == config_revision)
+                    and tt.fence.matches(root, mr, cfg, generation, authorization_guard))
         if previous and not receipt_path.exists():
             rec = {"state": "missing_receipt"}
         else:
             rec = mr.run_bound(root, index, routes(registry, index, reviewer, author["model"], allow_subscription=allow_subscription), marker["invocation"], prompt,
                                seat=reviewer, action=action, author=run["seat"], effort="max",
-                               allow_subscription=allow_subscription, factory=factory, before_prompt=authorized, dispatch_generation=generation)
+                               allow_subscription=allow_subscription, factory=factory, before_prompt=authorized,
+                               spend_scope=mr.spend_account.scope(db, goal["goalContract"]["contract"]), dispatch_generation=generation)
         try:
             fresh = ChannelTasks(db)
             current = fresh.get_task(task_id)

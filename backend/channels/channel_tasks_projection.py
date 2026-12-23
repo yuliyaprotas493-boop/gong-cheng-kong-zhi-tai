@@ -1,9 +1,14 @@
 """Narrow reads of the authoritative file. No authorization or write methods."""
+import fcntl
 import hashlib
 import os
+import stat
+import time
 from pathlib import Path
 
-from channel_tasks_base import StoreCorruptError, TASK_STATES
+from channel_tasks_base import JsonSnapshot, StoreCorruptError, TASK_STATES, goal_contract
+from channel_tasks_baseline import _clone, _same
+from channel_tasks_goal import _GoalMixin
 from channel_tasks_offsets import Ranges, lookup
 from orca.snapshot_reader import read_json
 
@@ -35,16 +40,43 @@ def _project(cls, path, stream, task_id, *, index=None):
                 raise ValueError("invalid branch")
             return key == task_id or (goal and value.get("parent") == task_id)
         if table == "mobile_events":
-            # Use precisely the full reader's validation even on unrelated
-            # event streams, but keep no event history in a task-state view.
+            # Validate every stream while retaining only the requested goal's
+            # own bounded events, so cursor and step states share a revision.
             skeleton["mobile_events"] = {key: value}
             cls._validate_data(path, skeleton)
             skeleton["mobile_events"] = {}
+            return goal and key == task_id
         return goal and table in ("channels", "attention")
 
     digest = hashlib.sha256()
     data = read_json(stream, digest, select=select, index=index)
     return cls._validate_data(path, data), digest.digest()
+
+
+_RETRY_LOCK_SECONDS = 0.5
+
+
+def _retry_under_writer_lock(path, poll):
+    # Match JsonSnapshot.commit, including its canonical path. Open only an
+    # existing lock. Never acquire task/dispatch locks or invoke ACP here.
+    lock_path = JsonSnapshot(path).lock_path
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("invalid ledger lock")
+        deadline = time.monotonic() + _RETRY_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
+        return poll()
+    finally:
+        os.close(fd)
 
 
 def _cancel_probe(cls, path, task_id):
@@ -80,9 +112,9 @@ def _cancel_probe(cls, path, task_id):
             try:
                 return poll()
             except _Replaced:
-                # A sibling may publish a valid replacement while we hash.
-                # Read that version once. Persistent churn still fails closed.
-                return poll()
+                # Serialize just this retry against cooperating publishers.
+                # The same digest, schema and replacement checks still apply.
+                return _retry_under_writer_lock(path, poll)
         except (OSError, KeyError, ValueError, RecursionError, StoreCorruptError) as exc:
             cached = None
             # ACP catches errors and marks the cancellation as a failed
@@ -130,10 +162,10 @@ def _goal_data(cls, path, goal_id):
     return cls._load(path)
 
 
-class _GoalView:
+class _GoalView(goal_contract._ReadOnlyContracts):
     """Expose just the queries used by load_goal and snapshot_status."""
     _queries = frozenset({
-        "get_task", "get_channel", "children_of", "text_input", "snapshot_ancestry",
+        "get_channel", "snapshot_ancestry", "mobile_events_since", "attention_queue",
         "_task_ref", "_channel_ref", "_open_attention_for", "_decision_pending",
         "_require_unblocked_ancestry",
     })
@@ -141,7 +173,32 @@ class _GoalView:
     def __init__(self, cls, data):
         self._reader = cls()
         self._reader._data = data
+        self._lock = self._reader._lock
+        self._last_contract = None
         self._data = {"attention": data["attention"]}
+
+    def get_task(self, task_id):
+        return _clone(self._task_ref(task_id))
+
+    def children_of(self, task_id):
+        self._task_ref(task_id)
+        return [_clone(row) for row in self._reader._data["tasks"].values()
+                if row["parent"] == task_id]
+
+    # Run the same prompt checks against this view, including its private
+    # contract comparison. No mutable ChannelTasks instance keeps a digest.
+    text_input = _GoalMixin.text_input
+
+    def _snapshot_digest(self, contract):
+        previous = self._last_contract
+        # Recheck nested values even when revision and identity match.
+        # Python equality alone would conflate e.g. True and 1.
+        if previous is not None and _same(previous[0], contract):
+            return previous[1]
+        detached = _clone(contract)
+        signature = goal_contract.digest(detached)
+        self._last_contract = detached, signature
+        return signature
 
     def __getattr__(self, name):
         if name in self._queries:

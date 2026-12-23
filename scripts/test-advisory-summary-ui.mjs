@@ -1,3 +1,4 @@
+import {checkHomeBanner} from "./check-home-banner-import.mjs"
 import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
@@ -7,9 +8,9 @@ import test from "node:test"
 // 300 秒明标、五段形状严校验、consistent 三值分开、不一致
 // warning 非批准、总览横幅挂载、触控 44px。
 const read = (p) => readFile(new URL(p, import.meta.url), "utf8")
-const [api, banner, app, pkg] = await Promise.all([
+const [api, banner, pkg] = await Promise.all([
   read("../src/api.ts"), read("../src/advisorySummary.tsx"),
-  read("../src/App.tsx"), read("../package.json"),
+  read("../package.json"),
 ])
 
 test("fetch advisory 第二波延后，schema 校验，失败抛错不回空冒充", () => {
@@ -54,8 +55,7 @@ test("五段严校验与 consistent 三值分开", () => {
 })
 
 test("总览挂载横幅，紧跟告警横幅，触控 44px，overflow 兜底", () => {
-  assert.match(app, /import \{ AdvisorySummaryBanner \} from "\.\/advisorySummary";/)
-  assert.match(app, /<AlarmSummaryBanner \/>\s*\n\s*<AdvisorySummaryBanner \/>/)
+  checkHomeBanner("AdvisorySummaryBanner", "advisorySummary", "AlarmSummaryBanner")
   assert.match(banner, /aria-label="advisory 附加核对"/)
   assert.match(banner, /min-h-\[44px\]/)
   assert.match(banner, /overflow-wrap:anywhere/)

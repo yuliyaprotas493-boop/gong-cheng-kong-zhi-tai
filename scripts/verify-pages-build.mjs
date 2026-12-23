@@ -1,8 +1,10 @@
+import { verifyDistribution } from "./web-distribution.mjs";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const distDir = resolve("dist");
 const indexPath = resolve(distDir, "index.html");
+verifyDistribution(resolve("."), distDir);
 
 if (!existsSync(indexPath)) {
   throw new Error("Missing dist/index.html; production build did not create the site entry.");

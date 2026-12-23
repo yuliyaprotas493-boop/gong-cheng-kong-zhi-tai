@@ -2,10 +2,10 @@ import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
 
-const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8")
+const app = await readFile(new URL("../src/app/chunk20-home-subpage.tsx", import.meta.url), "utf8")
 const start = app.indexOf("function QueueStrip() {")
-const end = app.indexOf("\nfunction ChatHome(", start)
-assert.ok(start >= 0 && end > start, "QueueStrip and ChatHome should remain in App.tsx")
+const end = app.indexOf("\nexport function ChatHome(", start)
+assert.ok(start >= 0 && end > start, "应定位消息队列与总览的组件边界")
 const queueStrip = app.slice(start, end)
 
 test("加载中与读取失败不会被当作成功空队列隐藏", () => {

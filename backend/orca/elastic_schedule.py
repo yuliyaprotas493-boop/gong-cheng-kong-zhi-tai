@@ -1,22 +1,43 @@
 """Gather one snapshot for console-core. A plan can narrow, never grant, authority."""
 from contextlib import contextmanager, ExitStack
+import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
 import time
 import uuid
 
+import spend_account
+import worker_memory
+import pool_capacity
+
 from elastic_host import Admission, active as _active, available_mib, occupied, resource_stamp
 
 
 def validate(policy):
     bounds = {"perSeat": (1, 20), "reserveMiB": (512, 65536), "workerMiB": (64, 65536)}
-    if (not isinstance(policy, dict) or policy.keys() != bounds.keys()
+    if isinstance(policy, dict) and "maxWorkers" in policy:
+        bounds["maxWorkers"] = (1, 50)
+        bounds["perSeat"] = (1, 50)
+    if (not isinstance(policy, dict) or policy.keys() - {"poolSlots"} != bounds.keys()
             or any(type(policy[k]) is not int or not lo <= policy[k] <= hi
                    for k, (lo, hi) in bounds.items())):
         raise ValueError("invalid elastic policy")
+    slots = policy.get("poolSlots", {})
+    if (not isinstance(slots, dict) or len(slots) > 256 or any(
+            not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name)
+            or type(n) is not int or not 1 <= n <= policy.get("maxWorkers", 20)
+            for name, n in slots.items())):
+        raise ValueError("invalid per-pool capacity")
+    if policy["perSeat"] > policy.get("maxWorkers", 20):
+        raise ValueError("per-seat capacity exceeds global worker limit")
     return policy
+
+
+def _ceiling(policy, live):
+    return min([policy.get("maxWorkers", 20)] + [r.get("maxWorkers", 20) for r in live])
 
 
 _ROUTE_CODES = tuple(tuple(f"{tier}{pool:02x}" for pool in range(256)) for tier in (0, 1))
@@ -35,11 +56,14 @@ def pack_routes(rows):
     return packed
 
 
-def solve(binary, rows, limit, policy, available, *, capacities=None, capacity=None):
+def solve(binary, rows, limit, policy, available, *, capacities=None, capacity=None, budget=None, pool_slots=None):
     """Capacity is a limit or [limit, pool ceiling, occupied, competitors].
     Each row contains [seat index, dependency indices, [[pool index, tier], ...]].
     """
     validate(policy)
+    if type(limit) is not int or not 0 <= limit <= 50:
+        raise ValueError("invalid elastic wave limit")
+    limit = min(limit, policy.get("maxWorkers", 20))
     per = policy["perSeat"]
     if capacities is not None:
         if (not isinstance(capacities, list) or any(type(v) is not int or not 0 <= v <= per for v in capacities)
@@ -48,6 +72,20 @@ def solve(binary, rows, limit, policy, available, *, capacities=None, capacity=N
         if any(v != per for v in capacities):
             per = capacities
     request = [limit if capacity is None else [limit, *capacity], per, available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
+    if pool_slots is not None:
+        pool_count = max((p for _, _, edges in rows for p, _ in edges), default=-1) + 1
+        if (capacity is None or not isinstance(pool_slots, list) or len(pool_slots) != pool_count
+                or any(type(n) is not int or not 0 <= n <= 50 for n in pool_slots)):
+            raise ValueError("invalid remaining pool capacities")
+        request[0].append(pool_slots)
+    if budget is not None:
+        balance, prices = budget
+        if (type(balance) is not int or not 0 <= balance <= spend_account.MAX_AMOUNT or len(prices) != len(rows)
+                or any(len(row[2]) != len(line) or len(set(p for p, _ in row[2])) != len(line)
+                       or any(type(x) is not int or not 1 <= x <= spend_account.MAX_AMOUNT for x in line)
+                       for row, line in zip(rows, prices))):
+            raise ValueError("invalid elastic price table")
+        request.append([str(balance), [[str(x) for x in line] for line in prices]])
     try:
         result = subprocess.run([str(binary), "elastic-plan", "--stdin"],
                                 input=json.dumps(request, separators=(",", ":")), capture_output=True,
@@ -63,20 +101,26 @@ def solve(binary, rows, limit, policy, available, *, capacities=None, capacity=N
         bound = min(bound, max(int(slots > 0), slots // contenders))
     if not isinstance(pairs, list) or len(pairs) > bound:
         raise ValueError("invalid elastic plan size")
-    tasks, pools, counts = set(), set(), {}
+    tasks, pools, counts = set(), {}, {}
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 2 or any(type(i) is not int for i in pair)):
             raise ValueError("invalid elastic plan shape")
         i, p = pair
-        if (not 0 <= i < len(rows) or i in tasks or p in pools
+        if (not 0 <= i < len(rows) or i in tasks
                 or not any(k == p for k, _ in rows[i][2])):
             raise ValueError("invalid elastic assignment")
+        if budget is not None:
+            balance -= next(v for (key, _), v in zip(rows[i][2], prices[i]) if key == p)
+            if balance < 0:
+                raise ValueError("elastic plan exceeds available budget")
         seat = rows[i][0]
         counts[seat] = counts.get(seat, 0) + 1
         if counts[seat] > (capacities[seat] if capacities is not None else policy["perSeat"]):
             raise ValueError("elastic seat limit exceeded")
         tasks.add(i)
-        pools.add(p)
+        pools[p] = pools.get(p, 0) + 1
+        if pools[p] > (pool_slots[p] if pool_slots is not None else 1):
+            raise ValueError("elastic pool capacity exceeded")
     return pairs
 
 
@@ -92,7 +136,8 @@ def pool_open(root, pool):
 
 def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1):
     stamp = resource_stamp(root)
-    _, goal, children = loaded
+    goal_root, goal, children = loaded
+    group = hashlib.sha256(json.dumps([goal_root["id"], goal["digest"]]).encode()).hexdigest()
     _, registry, index, revision = config.snapshot(root, runtime)
     pool = registry["agentPool"]
     cap = max(0, min(limit, pool["maxConcurrent"], goal["contract"]["maxDispatches"] - goal["dispatchCount"]))
@@ -100,10 +145,15 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     with runtime.lock(directory / "allocate.lock"):
         live = _active(directory, runtime)
         busy = occupied(root, runtime, live)
-    memory = _headroom(live, policy)
+    ceiling = min(pool["maxConcurrent"], _ceiling(policy, live))
+    # Already running goals have taken their share. Do not divide the
+    # remaining slots by those same goals a second time.
+    served = {r.get("group") for r in live if r.get("group") and r["group"] != group}
+    contenders = max(1, contenders - len(served))
+    memory = _headroom(live, policy, cap)
     if not cap:
         return [], "capacity_or_dispatch_limit"
-    if busy >= pool["maxConcurrent"]:
+    if busy >= ceiling:
         return [], "agent_capacity"
     if memory < policy["reserveMiB"] + policy["workerMiB"]:
         return [], "memory_pressure"
@@ -112,6 +162,10 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     required = {"text", "image"} if goal["contract"].get("images") else {"text"}
     ids = {t["id"]: i for i, t in enumerate(children)}
     seats, pools, routes, rows, usable = {}, {}, {}, [], {}
+    quote_book, error = spend_account.routing_snapshot(root)
+    if error:
+        return [], error
+    prices = []
     quota = None
     blocked = None
 
@@ -122,12 +176,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         if not _seat_remaining(live, policy, owner):
             blocked = "seat_capacity"
             return candidates
-        import spend_account
-        eligible = runtime.goal_bindings(bindings, index, allow_subscription)
-        eligible, wait = spend_account.candidates(root, eligible, index)
-        if wait:
-            blocked = wait
-        for b in eligible:
+        for b in runtime.goal_bindings(bindings, index, allow_subscription):
             if config.binding_problem(b, index):
                 continue
             src = index[b["sourceId"]]
@@ -139,7 +188,11 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
                 continue
             name = src["quotaPool"]
             if name not in usable:
-                usable[name] = pool_open(root, name) and not any(r["pool"] == name for r in live)
+                usable[name] = _pool_remaining(live, policy, name) if pool_open(root, name) else 0
+                path = Path(root) / "resource-pools" / (name + ".json")
+                if usable[name] and not pool_capacity.available(path, policy.get("poolSlots", {}).get(name, 1)):
+                    usable[name] = 0
+                    blocked = "pool_reserved"
             if not usable[name]:
                 if any(r["pool"] == name for r in live):
                     blocked = "pool_reserved"
@@ -149,10 +202,16 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
                     quota = runtime.qe.read_json(Path(root) / "quota-live.json")
                 if runtime.qe.route_evidence(quota, src["quotaProvider"], b["model"])["status"] != "quota_ok":
                     continue
+            price = 0
+            if quote_book is not None:
+                price = quote_book.quote(b, src)
+                if price is None or price > quote_book.available:
+                    blocked = "budget_unpriced" if price is None else "budget_exhausted"
+                    continue
             p = pools.setdefault(name, len(pools))
             tier = int(src["funding"] != "free")
-            if p not in candidates or tier < candidates[p][0]:
-                candidates[p] = (tier, b)
+            if p not in candidates or (price, tier) < (candidates[p][2], candidates[p][0]):
+                candidates[p] = (tier, b, price)
         return candidates
 
     for t in children:
@@ -162,26 +221,46 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         if t["id"] in ready and key not in routes:
             routes[key] = choices(*key)
         edges = [[p, v[0]] for p, v in routes[key].items()] if t["id"] in ready else []
+        if quote_book is not None:
+            prices.append([routes[key][p][2] for p, _ in edges])
         rows.append([seats.setdefault(owner, len(seats)), [ids[d] for d in step["dependencyIds"]], edges])
     if not pools:
         return [], blocked or "no_eligible_pool"
     remaining = [_seat_remaining(live, policy, owner) for owner in seats]
+    slots = [usable[name] for name in pools]
     pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory, capacities=remaining,
-                  capacity=(pool["maxConcurrent"], busy, contenders))
+                  pool_slots=slots if any(n > 1 for n in slots) else None,
+                  capacity=(ceiling, busy, contenders),
+                  budget=(quote_book.available, prices) if quote_book is not None else None)
     selected = []
     for i, p in pairs:
         t = children[i]
         binding = routes[t["owner"], t["goalStep"]["effort"]][p][1]
-        route = Admission(index[binding["sourceId"]]["quotaPool"], pool["maxConcurrent"], stamp)
+        name = index[binding["sourceId"]]["quotaPool"]
+        route = Admission(name, ceiling, stamp, policy.get("poolSlots", {}).get(name, 1),
+                          group, uuid.uuid4().hex, quote_book.revision if quote_book else 0)
         selected.append((t, revision, binding, route))
     return selected, None if selected else "no_assignment"
 
 
-def _headroom(live, policy):
-    # Conservative during startup: clients may not yet have allocated their RSS.
+def _headroom(live, policy, requested=1):
     reserve = max([policy["reserveMiB"]] + [row["reserveMiB"] for row in live])
-    return max(0, available_mib() - sum(row["workerMiB"] for row in live)
-               - reserve + policy["reserveMiB"])
+    held = sum(row["workerMiB"] for row in live)
+    free = available_mib()
+    if free < reserve + policy["workerMiB"]:
+        return 0  # Includes PSI pauses. Already allocated memory is never free.
+    if held and free - held < reserve + requested * policy["workerMiB"]:
+        # Avoid smaps scans except near the limit. Re-sample after measurement
+        # so a growing child cannot be credited against an older free count.
+        held -= worker_memory.resident_mib(live)
+        free = min(free, available_mib())
+    return max(0, free - held - reserve + policy["reserveMiB"])
+
+
+def _pool_remaining(live, policy, name):
+    siblings = [r for r in live if r["pool"] == name]
+    limit = min([policy.get("poolSlots", {}).get(name, 1)] + [r.get("width", 1) for r in siblings])
+    return max(0, limit - len(siblings))
 
 
 def _seat_remaining(live, policy, owner):
@@ -202,9 +281,11 @@ def reserve(root, runtime, owner, pool, policy):
                 pool = admission.pool
             if admission and resource_stamp(root) != admission.stamp:
                 reason = "configuration_changed"
+            elif len(live) >= _ceiling(policy, live):
+                reason = "agent_capacity"
             elif admission and occupied(root, runtime, live) >= admission.ceiling:
                 reason = "agent_capacity"
-            elif pool is not None and any(row["pool"] == pool for row in live):
+            elif pool is not None and not _pool_remaining(live, policy, pool):
                 reason = "pool_reserved"
             elif not _seat_remaining(live, policy, owner):
                 reason = "seat_capacity"
@@ -214,9 +295,17 @@ def reserve(root, runtime, owner, pool, policy):
                 reason = "pool_unavailable"
             else:
                 reason = None
-                path = directory / (uuid.uuid4().hex + ".lease")
+                ticket = admission.ticket if admission and admission.ticket else uuid.uuid4().hex
+                if not re.fullmatch("[0-9a-f]{32}", ticket):
+                    raise ValueError("invalid lease identity")
+                path = directory / (ticket + ".lease")
                 held.enter_context(runtime.lock(path, nonblocking=True))
-                path.write_text(json.dumps(dict(policy, owner=owner, pool=pool)))
+                lease = {k: v for k, v in policy.items() if k != "poolSlots"}
+                lease.update(owner=owner, pool=pool, group=admission.group if admission else "",
+                             width=policy.get("poolSlots", {}).get(pool, 1))
+                path.write_text(json.dumps(lease))
+                worker_memory.open_ticket(ticket)
+                held.callback(worker_memory.close_ticket, ticket)
         yield reason
 
 
@@ -225,7 +314,7 @@ def validate_wakeup_limits(raw):
         raise ValueError("maxConcurrent must be 1–4")
     if "elastic" in raw:
         validate(raw["elastic"])
-    ceiling = 20 if "elastic" in raw else 4
+    ceiling = raw["elastic"].get("maxWorkers", 20) if "elastic" in raw else 4
     lanes = raw.get("stepParallelism", 1)
     if type(lanes) is not int or lanes < 1 or raw.get("maxConcurrent", 1) * lanes > ceiling:
         raise ValueError(f"total configured lanes must be 1–{ceiling}")

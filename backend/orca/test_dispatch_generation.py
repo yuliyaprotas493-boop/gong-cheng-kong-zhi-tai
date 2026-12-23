@@ -77,6 +77,18 @@ class Generation(unittest.TestCase):
         self.assertFalse(active)
         self.assertEqual(run["reconciliationReason"], "authority_changed")
 
+    def test_reissue_during_last_task_check_prevents_send(self):
+        original = ChannelTasks.text_authorized
+
+        def reissue(store, *args):
+            allowed = original(store, *args)
+            revoke_restore(self.root, "bing.1")
+            return allowed
+
+        with patch.object(ChannelTasks, "text_authorized", reissue):
+            self.assertEqual(self.run_task()["textExecution"]["status"], "resource_waiting")
+        self.assertEqual(self.prompts(), [])
+
     def test_revocation_during_budget_wait_cannot_send(self):
         import spend_account
         from test_spend_account import policy

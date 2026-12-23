@@ -1,6 +1,7 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
 // 原 App.tsx 60–424 行。
-import { ActivityRow, ageText, ApprovedDetail, ApprovedTabs, Avatar, BottomSearch, BrowserExecutionReplay, CapBar, ChatBubble, ChatTimeDivider, cleanRecordText, clockText, clusterGroups, clusterRoomRef, ContextWaterLine, CopyPathRow, CostLiveCard, DetailLine, effortText, EvolutionSection, ExpandableText, FileTransferSection, fmtTokens, fnLabel, FreshLine, GitSection, gitShort, HomePageRow, HomeSubpage, humanizeLog, Icon, ICON, IndexReminderCard, KindChip, LINES, listTimeLabel, LiveFreshLine, memberInput, MessageRow, modelText, MsgActionsContext, newRoomMsgId, parseTime, plainTaskTitle, Plaque, platformOf, platformTag, quotaWindows, type RoomRef, RT_KIND, rtChecked, rtStatus, ScreenshotAsk, sessionAgentLabel, shortModel, showTimeDivider, singleRoomRef, STATUS_LABEL, StatusDot, taskGroup, TierTag, useNow, useStickToBottom, waitedLong, WaterLine } from "./index";
+import { normalizeGoalRuntime } from "../goalRuntimePolicy";
+import { ageText, ApprovedDetail, ApprovedTabs, Avatar, BottomSearch, CapBar, cleanRecordText, clockText, clusterGroups, clusterRoomRef, ContextWaterLine, CopyPathRow, CostLiveCard, DetailLine, effortText, EvolutionSection, ExpandableText, fmtTokens, fnLabel, FreshLine, GitSection, gitShort, HomePageRow, HomeSubpage, humanizeLog, Icon, ICON, IndexReminderCard, KindChip, LINES, listTimeLabel, LiveFreshLine, memberInput, modelText, MsgActionsContext, newRoomMsgId, parseTime, plainTaskTitle, Plaque, platformOf, platformTag, quotaWindows, type RoomRef, RT_KIND, rtChecked, rtStatus, sessionAgentLabel, shortModel, showTimeDivider, singleRoomRef, STATUS_LABEL, StatusDot, taskGroup, TierTag, useNow, useStickToBottom, waitedLong, WaterLine } from "./index";
 import { api, type ApiResponse, BottomSheet, Component, createContext, DS_MAIN_LOOK, DS_MASK_ID, dsCharacterMarkup, dsFnv1a, DsLiveMark, dsLookOf, dsShapeId, dsShapeOf, lazy, PLACEHOLDER_FIELDS, type ReactNode, Suspense, useContext } from "./externals";
 
 // 分包（2026-12-18）：RecordSearch/WorkLens/GoalRuntimePanel 按需加载，
@@ -19,8 +20,11 @@ export const WorkLens = lazy(()=>import("../ui/WorkLens").then(m=>({default:m.Wo
 // WorkLensTabs 与 WorkLens 同模块同 chunk，保留 lazy：改静态导入会把
 // WorkLens+work-lens.css 拉回主包；同 chunk 不产生额外请求。
 export const WorkLensTabs = lazy(()=>import("../ui/WorkLens").then(m=>({default:m.WorkLensTabs})));
-// goalRuntimePolicy 只在目标指挥台打开时用，随面板一起懒加载，不进主包。
-export const GoalRuntimePanel = lazy(()=>Promise.all([import("../ui/GoalRuntimePanel"),import("../goalRuntimePolicy")]).then(([m,policy])=>({default:({value,generatedAt}:{value:unknown;generatedAt:unknown})=><m.GoalRuntimePanel runtime={policy.normalizeGoalRuntime(value,generatedAt)}/>})));
+// 组织快照已静态使用同一归一函数，避免再请求只转出该函数的空包。
+export const GoalRuntimePanel = lazy(() => import("../ui/GoalRuntimePanel").then(m => ({
+  default: ({value, generatedAt}: {value: unknown; generatedAt: unknown}) =>
+    <m.GoalRuntimePanel runtime={normalizeGoalRuntime(value, generatedAt)} />,
+})));
 // MarkdownText 只在会话/决策/编排等非首屏出现：懒加载，下载中先按原文
 // 占位（同 msg-prose 容器；非等高，原文含 markdown 语法符号，渲染后
 // 标题/列表/代码块高度会变），失败走 ChunkBoundary 重试，不伤整页。
@@ -35,7 +39,11 @@ export const DashboardPanel = lazy(() =>
   import("../dashboard").then((m) => ({ default: m.DashboardPanel })));
 // 按页懒拆（大规模8）：架构日志/事件流/记忆审计/远程直连点开才下
 // MiscPanels chunk；共享小件注入 deps，面板逻辑 UI 原样。
-export const miscDeps = () => ({ ApprovedTabs, ApprovedDetail, HomeSubpage, FreshLine, CopyPathRow, Icon, DetailLine, IndexReminderCard, FileTransferSection, BrowserExecutionReplay, usePrefsCtx, BottomSheet, ScreenshotAsk, humanizeLog, newRoomMsgId, listTimeLabel, clockText, cleanRecordText });
+// 保持面板的完整依赖接口。只有用到的面板才加载这三个组件。
+const FileTransferSection = lazy(() => import("./chunk33-screenshot-ask").then(m => ({ default: m.FileTransferSection })));
+const ScreenshotAsk = lazy(() => import("./chunk33-screenshot-ask").then(m => ({ default: m.ScreenshotAsk })));
+const BrowserExecutionReplay = lazy(() => import("./chunk29-browser-execution-replay").then(m => ({ default: m.BrowserExecutionReplay })));
+export const miscDeps = () => ({ FileTransferSection, ScreenshotAsk, BrowserExecutionReplay, ApprovedTabs, ApprovedDetail, HomeSubpage, FreshLine, CopyPathRow, Icon, DetailLine, IndexReminderCard, usePrefsCtx, BottomSheet, humanizeLog, newRoomMsgId, listTimeLabel, clockText, cleanRecordText });
 export const ArchLogPanel = lazy(()=>import("../pages/MiscPanels").then(m=>({default:()=><m.ArchLogPanel deps={miscDeps()}/>})));
 export const EventsPanel = lazy(()=>import("../pages/MiscPanels").then(m=>({default:()=><m.EventsPanel deps={miscDeps()}/>})));
 export const MemoryAuditPanel = lazy(()=>import("../pages/MiscPanels").then(m=>({default:()=><m.MemoryAuditPanel deps={miscDeps()}/>})));
@@ -44,14 +52,30 @@ export const MemoryPanel = lazy(()=>import("../pages/MiscPanels").then(m=>({defa
 export const TemplatesPanel = lazy(()=>import("../pages/OutputPanels").then(m=>({default:(props:any)=><m.TemplatesPanel deps={miscDeps()} {...props}/>})));
 export const DailyPanel = lazy(()=>import("../pages/OutputPanels").then(m=>({default:()=><m.DailyPanel deps={miscDeps()}/>})));
 export const SearchPanel = lazy(()=>import("../pages/OutputPanels").then(m=>({default:(props:any)=><m.SearchPanel deps={miscDeps()} {...props}/>})));
-export const FilesPanel = lazy(()=>import("../pages/AccessPanels").then(m=>({default:(props:any)=><m.FilesPanel deps={miscDeps()} {...props}/>})));
-export const BrowserPanel = lazy(()=>import("../pages/AccessPanels").then(m=>({default:(props:any)=><m.BrowserPanel deps={miscDeps()} {...props}/>})));
+// 专属部件与页面并行下载，其他面板不需要文件传输或浏览器回放。
+export const FilesPanel = lazy(() => Promise.all([
+  import("../pages/AccessPanels"), import("./chunk33-screenshot-ask"),
+]).then(([m, { FileTransferSection }]) => ({
+  default: (props: Omit<React.ComponentProps<typeof m.FilesPanel>, "deps">) => <m.FilesPanel deps={{ ...miscDeps(), FileTransferSection }} {...props} />,
+})));
+export const BrowserPanel = lazy(() => Promise.all([
+  import("../pages/AccessPanels"), import("./chunk33-screenshot-ask"), import("./chunk29-browser-execution-replay"),
+]).then(([m, { ScreenshotAsk }, { BrowserExecutionReplay }]) => ({
+  default: (props: Omit<React.ComponentProps<typeof m.BrowserPanel>, "deps">) => <m.BrowserPanel deps={{ ...miscDeps(), ScreenshotAsk, BrowserExecutionReplay }} {...props} />,
+})));
 export const AcpPanel = lazy(()=>import("../pages/AccessPanels").then(m=>({default:(props:any)=><m.AcpPanel deps={miscDeps()} {...props}/>})));
 // 按页懒拆（大规模16）：奖惩榜/争议/回放点开才下 HonorsPanels chunk。
-export const honorsDeps = () => ({ Avatar, Icon, KindChip, ApprovedTabs, ApprovedDetail, usePrefsCtx, fnLabel, clockText, cleanRecordText, humanizeLog, ActivityRow, MessageRow, CapBar, ExpandableText, BottomSheet, EvolutionSection, TierTag, parseTime, ageText, plainTaskTitle });
-export const HonorsPanel = lazy(()=>import("../pages/HonorsPanels").then(m=>({default:(props:any)=><m.HonorsPanel deps={honorsDeps()} {...props}/>})));
-export const DisputesPanel = lazy(()=>import("../pages/HonorsPanels").then(m=>({default:(props:any)=><m.DisputesPanel deps={honorsDeps()} {...props}/>})));
-export const ReplayPanel = lazy(()=>import("../pages/HonorsPanels").then(m=>({default:(props:any)=><m.ReplayPanel deps={honorsDeps()} {...props}/>})));
+const honorsDeps = ({ActivityRow, MessageRow}: typeof import("./chunk06-activity-row")) => ({ ActivityRow, MessageRow, Avatar, Icon, KindChip, ApprovedTabs, ApprovedDetail, usePrefsCtx, fnLabel, clockText, cleanRecordText, humanizeLog, CapBar, ExpandableText, BottomSheet, EvolutionSection, TierTag, parseTime, ageText, plainTaskTitle });
+const loadHonors = () => Promise.all([import("../pages/HonorsPanels"), import("./chunk06-activity-row")]);
+export const HonorsPanel = lazy(() => loadHonors().then(([m, rows]) => ({
+  default: (props: Omit<React.ComponentProps<typeof m.HonorsPanel>, "deps">) => <m.HonorsPanel deps={honorsDeps(rows)} {...props} />,
+})));
+export const DisputesPanel = lazy(() => loadHonors().then(([m, rows]) => ({
+  default: (props: Omit<React.ComponentProps<typeof m.DisputesPanel>, "deps">) => <m.DisputesPanel deps={honorsDeps(rows)} {...props} />,
+})));
+export const ReplayPanel = lazy(() => loadHonors().then(([m, rows]) => ({
+  default: (props: Omit<React.ComponentProps<typeof m.ReplayPanel>, "deps">) => <m.ReplayPanel deps={honorsDeps(rows)} {...props} />,
+})));
 // 按页懒拆（大规模23）：平台/评测榜/费用点开才下 ResourcePanels chunk。
 export const resourceDeps = () => ({ ApprovedDetail, ApprovedTabs, BottomSheet, CostLiveCard, DetailLine, FreshLine, HomeSubpage, Icon, ICON, LiveFreshLine, Plaque, clockText, fmtTokens, fnLabel, listTimeLabel, parseTime, platformOf, shortModel, useNow, usePrefsCtx, quotaWindows });
 export const PlatformsPanel = lazy(()=>import("../pages/ResourcePanels").then(m=>({default:(props:any)=><m.PlatformsPanel deps={resourceDeps()} {...props}/>})));
@@ -60,8 +84,8 @@ export const EvalPanel = lazy(()=>import("../pages/ResourcePanels").then(m=>({de
 // 按页懒拆（大规模25）：群聊详情/档案/技能库/三省/实时搜查/飞书/愿景/
 // 全景/设置/站点点开才下各自 chunk；入口在定义处包 ChunkBoundary+
 // Suspense，chunk 下载失败只伤该页、显示「这一页没下载下来+重试」。
-export const roomDeps = () => ({ Avatar, BottomSheet, ChatBubble, ChatTimeDivider, ICON, Icon, MsgActionsContext, STATUS_LABEL, cleanRecordText, clockText, clusterGroups, fnLabel, memberInput, newRoomMsgId, plainTaskTitle, platformTag, showTimeDivider, singleRoomRef, usePrefsCtx, useStickToBottom, waitedLong });
-export const RoomViewChunk = lazy(()=>import("../pages/RoomPanels").then(m=>({default:(props:any)=><m.RoomView deps={roomDeps()} {...props}/>})));
+const roomDeps = ({ChatBubble, ChatTimeDivider}: typeof import("./chunk05-long-press-menu")) => ({ ChatBubble, ChatTimeDivider, Avatar, BottomSheet, ICON, Icon, MsgActionsContext, STATUS_LABEL, cleanRecordText, clockText, clusterGroups, fnLabel, memberInput, newRoomMsgId, plainTaskTitle, platformTag, showTimeDivider, singleRoomRef, usePrefsCtx, useStickToBottom, waitedLong });
+export const RoomViewChunk = lazy(()=>Promise.all([import("../pages/RoomPanels"), import("./chunk05-long-press-menu")]).then(([m, chat])=>({default:(props:React.ComponentProps<typeof m.RoomView>)=><m.RoomView deps={roomDeps(chat)} {...props}/>})));
 export const RoomView = (props:any)=><ChunkBoundary><Suspense fallback={<ChunkFallback/>}><RoomViewChunk {...props}/></Suspense></ChunkBoundary>;
 export const profileDeps = () => ({ ApprovedTabs, Avatar, ContextWaterLine, HomePageRow, HomeSubpage, Icon, StatusDot, STATUS_LABEL, TierTag, WaterLine, cleanRecordText, effortText, fnLabel, listTimeLabel, modelText, parseTime, plainTaskTitle, platformOf, platformTag, sessionAgentLabel, usePrefsCtx });
 export const ProfilePageChunk = lazy(()=>import("../pages/ProfilePanels").then(m=>({default:(props:any)=><m.ProfilePage deps={profileDeps()} {...props}/>})));

@@ -9,16 +9,8 @@ import "./goalControls.css"
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
 function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
 
-type Plan={state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
-type Attachment={name:string;sha256:string;step:string}
-type Result={step:string;output:string;sha256:string}
-type Delivery={step:string;taskId:string;deliveryId:string|null;state:"delivery_recorded"|"pending"|"awaiting_review"|"requires_recheck";patchSha256:string|null;baseCommit:string}
-type ArtifactPreview={name:string;kind:"image"|"pdf"|"markdown"|"text";url?:string;text?:string;truncated?:boolean}
-type MemoryChoice={seat:string;sha256:string;bytes:number;savedAt:number;preview:string}
-type IssueQueueStatus={enabled:false}|{enabled:true;counts:{pending:number;processing:number;processed:number;failed:number}}
-type CheckRunQueueStatus=IssueQueueStatus
-type ReviewQueueStatus=IssueQueueStatus
-type LinearIssueQueueStatus=IssueQueueStatus
+import type { Plan, Attachment, Result, Delivery, ArtifactPreview, MemoryChoice, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
+import {GoalProgress, type GoalSpend} from "./ui/GoalProgress"
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type IntakeFilter="all"|"github"|"linear"|"other"
@@ -40,7 +32,7 @@ type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
 type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
 type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;imagesEnabled?:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
-type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
+type Detail={repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number;budget?:GoalSpend};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
   steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
   inbox:{token:string;items:{id:string;type:string;title:string;body:string;items:string[]}[]};handoffSnapshot:string}
 type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
@@ -635,9 +627,7 @@ export default function GoalControls({resources=false}:{resources?:boolean}){
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
       {view==="进度"&&d&&<>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
-          <progress aria-label="已审步骤进度" aria-valuetext={`已审 ${accepted}/${d.steps.length} 步，${d.steps.length?Math.round(accepted/d.steps.length*100):0}%`} value={accepted} max={d.steps.length||1}/><p>已审 {accepted}/{d.steps.length} 步（{d.steps.length?Math.round(accepted/d.steps.length*100):0}%） · 派发 {d.status.dispatchCount}/{d.maxDispatches} 次</p>
-          <p>截止 {new Date(d.expiresAt*1000).toLocaleString("zh-CN",{hour12:false})} · 并发 {d.lanes}</p>
-          <details><summary>执行边界与验收要求</summary><p>{d.bounds}</p><p>{d.acceptance}</p><p>{d.autoReview?"自动独审":"人工独审"} · 最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription?"允许已授权订阅":"仅免费线路"}</p></details>
+          <GoalProgress detail={d} accepted={accepted}/>
           {["ready","waiting","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button type="button" className="primary" onClick={()=>{
             if(confirm("按当前授权推进一轮，包括就绪的派发、独审或交付。"+(d.subscription?"可能使用订阅额度。":"仅使用免费线路。")))run(async()=>{
               const r=await api("advance",{revision:d.status.revision,plan:d.planRevision})

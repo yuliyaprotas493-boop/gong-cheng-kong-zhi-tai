@@ -100,6 +100,22 @@ _HEADER = struct.Struct("!4sQI")
 _VERSION = b"CC01"
 _MAX_FRAME = 8 * 1024 * 1024
 _IDLE_SEC = 10
+# Exact-wire reuse only for pure normalization and schema checks. Never
+# retain task, approval, permission, quota, budget or subscription decisions.
+# Both key and value are bounded. Caller-side guards still run on every use.
+_REUSABLE = {
+    "model-resources": {"option_values", "find_option", "confirm"},
+    "org": {"validate_bindings", "reconcile"},
+    "resource-config": {"pool_config"},
+}
+
+
+def _reusable(entries, data):
+    if len(entries) != 1 or len(data) > 8192:
+        return False
+    check, case = entries[0]
+    kind = case.get("kind") if isinstance(case, dict) else None
+    return isinstance(kind, str) and kind in _REUSABLE.get(check, ())
 
 
 def _object(pairs):
@@ -124,28 +140,46 @@ def _ready(fd, event, deadline):
 def _write(fd, data, deadline):
     view = memoryview(data)
     while view:
-        _ready(fd, select.POLLOUT, deadline)
+        if time.monotonic() >= deadline:
+            raise TimeoutError
         try:
             count = os.write(fd, view)
         except BlockingIOError:
+            _ready(fd, select.POLLOUT, deadline)
             continue
         if not count:
             raise BatchUnavailable("stream_write_closed")
         view = view[count:]
 
 
-def _read(fd, size, deadline):
-    result = bytearray()
-    while len(result) < size:
-        _ready(fd, select.POLLIN, deadline)
+def _response(fd, sequence, deadline):
+    # Usually both header and body are ready together. There is only one
+    # request in flight. Any trailing byte belongs to an unsolicited reply.
+    _ready(fd, select.POLLIN, deadline)
+    data = bytearray()
+    end = None
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError
         try:
-            chunk = os.read(fd, min(size - len(result), 65536))
+            chunk = os.read(fd, 65536)
         except BlockingIOError:
+            _ready(fd, select.POLLIN, deadline)
             continue
         if not chunk:
             raise BatchUnavailable("stream_eof")
-        result.extend(chunk)
-    return result
+        data.extend(chunk)
+        if end is None and len(data) >= _HEADER.size:
+            version, seq, size = _HEADER.unpack_from(data)
+            if version != _VERSION or seq != sequence or not 0 < size <= _MAX_FRAME:
+                raise BatchUnavailable("invalid_stream_header")
+            end = _HEADER.size + size
+        if end is not None and len(data) >= end:
+            if len(data) != end:
+                raise BatchUnavailable("unexpected_stream_data")
+            del data[:_HEADER.size]
+            return json.loads(data.decode("utf-8"), object_pairs_hook=_object,
+                              parse_constant=_invalid_number)
 
 
 class _BatchStream:
@@ -161,6 +195,7 @@ class _BatchStream:
         self.identity = None
         self.last = 0
         self.reaper = None
+        self.normalized = {}
 
     def after_fork(self):
         # Never signal or reap the parent's worker. Discard duplicate pipe
@@ -176,6 +211,7 @@ class _BatchStream:
             self._stop()
 
     def _stop(self):
+        self.normalized.clear()
         proc, self.proc = self.proc, None
         self.identity = None
         if proc is not None:
@@ -212,16 +248,13 @@ class _BatchStream:
     def _exchange(self, data, deadline):
         self.sequence += 1
         fd = self.proc.stdin.fileno()
-        _write(fd, _HEADER.pack(_VERSION, self.sequence, len(data)), deadline)
-        _write(fd, data, deadline)
-        fd = self.proc.stdout.fileno()
-        header = _read(fd, _HEADER.size, deadline)
-        version, seq, size = _HEADER.unpack(header)
-        if (version != _VERSION or seq != self.sequence
-                or not 0 < size <= _MAX_FRAME):
-            raise BatchUnavailable("invalid_stream_header")
-        return json.loads(_read(fd, size, deadline).decode("utf-8"),
-                          object_pairs_hook=_object, parse_constant=_invalid_number)
+        header = _HEADER.pack(_VERSION, self.sequence, len(data))
+        if len(data) <= 65536:
+            _write(fd, header + data, deadline)
+        else:
+            _write(fd, header, deadline)
+            _write(fd, data, deadline)
+        return _response(self.proc.stdout.fileno(), self.sequence, deadline)
 
     def request(self, path, entries, error_types, timeout):
         mode = os.environ.get("CONSOLE_CORE_STREAM", "").strip()
@@ -247,7 +280,7 @@ class _BatchStream:
         try:
             stat = path.stat()
             identity = (path.absolute(), stat.st_dev, stat.st_ino,
-                        stat.st_size, stat.st_mtime_ns)
+                        stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
             now = time.monotonic()
             if self.identity != identity or now - self.last >= _IDLE_SEC:
                 self._stop()
@@ -260,8 +293,19 @@ class _BatchStream:
                 raise BatchUnavailable("stream_request_too_large")
             if self.proc is None:
                 self._start(path)
-            doc = self._exchange(data, deadline)
-            results = _results(doc, 0, entries, error_types)
+            reusable = _reusable(entries, data)
+            saved = self.normalized.get(data) if reusable else None
+            if saved is None:
+                doc = self._exchange(data, deadline)
+                results = _results(doc, 0, entries, error_types)
+                if reusable and results[0]["status"] == "ok":
+                    wire = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+                    if len(wire) <= 8192:
+                        if len(self.normalized) >= 64:
+                            self.normalized.pop(next(iter(self.normalized)))
+                        self.normalized[data] = wire
+            else:
+                results = _results(json.loads(saved), 0, entries, error_types)
             if self.proc.poll() is not None:
                 raise BatchUnavailable("stream_exited")
             self.last = time.monotonic()

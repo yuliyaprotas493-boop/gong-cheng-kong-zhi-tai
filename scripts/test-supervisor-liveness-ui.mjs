@@ -1,18 +1,16 @@
 import assert from "node:assert/strict"
-import {mkdtemp, readFile} from "node:fs/promises"
-import {tmpdir} from "node:os"
-import {join} from "node:path"
+import {readFile} from "node:fs/promises"
 import test from "node:test"
-import {build} from "esbuild"
+import {loadWebTestModule} from "./load-web-test-module.mjs"
 
 // 免费池11 守卫：监督存活 display supervisor-liveness-live.json
 // 前端接读。第二波延后、schema 校验、读不到抛错走三态不冒充无
 // 卡死、过期 300 秒明标、计数与成员行对账、空成员不假报全员
 // 存活、未知不等于正常、总览横幅挂载、触控 44px。
 const read = (p) => readFile(new URL(p, import.meta.url), "utf8")
-const [api, banner, app, pkg] = await Promise.all([
+const [api, banner, app, pkg, exports] = await Promise.all([
   read("../src/api.ts"), read("../src/supervisorLiveness.tsx"),
-  read("../src/App.tsx"), read("../package.json"),
+  read("../src/app/chat-home-top.tsx"), read("../package.json"), read("../src/app/externals.ts"),
 ])
 
 test("fetch 第二波延后，schema 校验，失败抛错不回空冒充", () => {
@@ -52,7 +50,8 @@ test("诚实口径：空成员不假绿、未知非正常、display 失败降级
 })
 
 test("总览挂载横幅，紧跟 advisory 横幅，触控 44px，overflow 兜底", () => {
-  assert.match(app, /import \{ SupervisorLivenessBanner \} from "\.\/supervisorLiveness";/)
+  assert.match(exports, /export \{ SupervisorLivenessBanner \} from "\.\.\/supervisorLiveness";/)
+  assert.match(app, /import \{[^}]*SupervisorLivenessBanner[^}]*\} from "\.\/externals"/)
   assert.match(app, /<AdvisorySummaryBanner \/>\s*\n\s*<SupervisorLivenessBanner \/>/)
   assert.match(banner, /aria-label="监督存活"/)
   assert.match(banner, /min-h-\[44px\]/)
@@ -61,28 +60,19 @@ test("总览挂载横幅，紧跟 advisory 横幅，触控 44px，overflow 兜�
 })
 
 // 免费池11返工条件1运行时用例（刑部算过口径：不只正则文案）。
-// esbuild 打包真 supervisorLivenessView，桩 react-query/api/jsx。
+// Vite 打包真 supervisorLivenessView，桩 react-query/api/jsx。
 const stubPlugin = {
   name: "stub",
-  setup(b) {
-    b.onResolve({filter: /^@tanstack\/react-query$|^\.\/api$|^react\/jsx-runtime$/},
-      (a) => ({path: a.path, namespace: "stub"}))
-    b.onLoad({filter: /.*/, namespace: "stub"}, () => ({
-      contents: "export const useQuery=()=>({});export const api={};"
-        + "export const jsx=()=>null;export const jsxs=()=>null;"
-        + "export const Fragment=null;",
-      loader: "js",
-    }))
+  enforce: "pre",
+  resolveId(id) {
+    if (["@tanstack/react-query", "./api", "react/jsx-runtime"].includes(id)) return "\0stub"
+  },
+  load(id) {
+    if (id === "\0stub") return "export const useQuery=()=>({});export const api={};"
+      + "export const jsx=()=>null;export const jsxs=()=>null;export const Fragment=null;"
   },
 }
-const outDir = await mkdtemp(join(tmpdir(), "supervisor-liveness-ui-"))
-const outfile = join(outDir, "view.mjs")
-await build({
-  entryPoints: [new URL("../src/supervisorLiveness.tsx", import.meta.url).pathname],
-  bundle: true, format: "esm", platform: "node", outfile,
-  logLevel: "silent", plugins: [stubPlugin],
-})
-const {supervisorLivenessView} = await import(outfile)
+const {supervisorLivenessView} = await loadWebTestModule("../src/supervisorLiveness.tsx", [stubPlugin])
 const NOW = Date.parse("2026-12-20T00:00:00Z")
 const member = (verdict, displayError = false) => ({
   batch_id: null, fn: "工部", verdict, applicable: true,

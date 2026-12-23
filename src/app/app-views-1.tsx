@@ -1,5 +1,30 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
-import { BotChat, ChatHome, DecisionPage, FleetPanel, GoalEntry, GroupChat, MobileAgents, MobileDecision, MobileTasks, OrchestrationPage, ProfilePage, RoomView, TaskDetail, TasksPage } from "./index";
+import { ChatHome, ChunkBoundary, ChunkFallback, FleetPanel, GoalEntry, ProfilePage, RoomView, TasksPage } from "./index";
+import { lazy, Suspense, type ComponentType } from "react";
+
+// 手机总览、桌面任务页保持同步。组件在模块级创建，避免刷新快照时重置输入和筛选。
+function deferredView<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
+  const View = lazy(load);
+  return (props: P) => (
+    <ChunkBoundary>
+      <Suspense fallback={<ChunkFallback />}>
+        <View {...props} />
+      </Suspense>
+    </ChunkBoundary>
+  );
+}
+const DecisionPage = deferredView(() => import("./DesktopDecision").then(m => ({ default: m.DecisionPage })));
+const MobileDecision = deferredView(() => import("./chunk22-mobile-decision").then(m => ({ default: m.MobileDecision })));
+const MobileAgents = deferredView(() => import("./chunk26-mobile-agents").then(m => ({ default: m.MobileAgents })));
+const MobileTasks = deferredView(() => {
+  // 页签随任务列表显示，并行启动下载，失败仍由页签自己的 ChunkBoundary 处理。
+  void import("../ui/WorkLens").catch(() => {});
+  return import("./chunk24-mobile-tasks").then(m => ({ default: m.MobileTasks }));
+});
+const GroupChat = deferredView(() => import("./chunk07-group-chat").then(m => ({ default: m.GroupChat })));
+const BotChat = deferredView(() => import("./chunk08-bot-chat").then(m => ({ default: m.BotChat })));
+const OrchestrationPage = deferredView(() => import("./chunk11-orchestration-page").then(m => ({ default: m.OrchestrationPage })));
+const TaskDetail = deferredView(() => import("./chunk10-task-detail").then(m => ({ default: m.TaskDetail })));
 
 export function AppView_chat({ s: __bag }: { s: any }) {
   return (

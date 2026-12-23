@@ -10,6 +10,10 @@ class Admission(NamedTuple):
     pool: str
     ceiling: int
     stamp: tuple
+    width: int = 1
+    group: str = ""
+    ticket: str = ""
+    revision: int | None = None
 
 
 def resource_stamp(root):
@@ -86,7 +90,9 @@ def active(directory, runtime):
             with runtime.lock(path, nonblocking=True):
                 path.unlink()
         except BlockingIOError:
-            live.append(json.loads(path.read_text()))
+            lease = json.loads(path.read_text())
+            lease["_ticket"] = path.stem
+            live.append(lease)
     return live
 
 

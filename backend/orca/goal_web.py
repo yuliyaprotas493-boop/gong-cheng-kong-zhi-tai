@@ -773,16 +773,18 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return mobile.execute(path, gid, row["authorizationDigest"], command, owner=True)
     if action == "command":
         return invoke(body["command"])
-    sync = invoke("sync")
+    if action == "detail":
+        sync, store, loaded, report = mobile.owner_sync(path, gid, row["authorizationDigest"])
+    else:
+        sync = invoke("sync")
     if action == "advance":
         if sync["status"]["revision"] != body["revision"] or sync["planRevision"] != body["plan"]:
             raise ValueError("stale goal")
         report = mobile.wake.advance_goal(cfg,row,config_path=path,manual_repair_dispatch=True)
         return {"states":[a["state"] for a in report.get("actions",[])]}
     if action == "detail":
-        store = mobile.ChannelTasks(db)
-        root, goal, children = mobile.runner.load_goal(store, gid)
-        if mobile.wake.authorization_digest(db, root) != row["authorizationDigest"]:
+        root, goal, children = loaded
+        if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
             raise ValueError
         contract = goal["contract"]
         plan_by_key = {step["key"]: step for step in contract["steps"]}
@@ -791,8 +793,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                           and contract["expiresAt"] > mobile.time.time()
                           and goal.get("digest") == goal_planner.gc.digest(contract)
                           and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
-        handoff_snapshot = goal_planner.gc.plan_snapshot(store, root)
-        states = mobile.runner.snapshot_states(store, children)
+        handoff_snapshot = report["planSnapshot"]
+        states = {s["id"]: s["state"] for s in report["steps"]}
         positions = {t["id"]: i for i, t in enumerate(children, 1)}
         steps = []
         for t in children:
