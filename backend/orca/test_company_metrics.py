@@ -149,15 +149,19 @@ class CompanyMetrics(unittest.TestCase):
                                   ("a", "b", "c", "d", "e"), dict.fromkeys(metrics.RISKS, 0))
                    for m in members]
 
-        def run(accepted=18, hits=17, missing=False):
+        def run(accepted=18, hits=17, missing=False, repeat=False):
             def inspect(path, member, now):
                 i = int(member.goal)
                 if missing and i == 19:
                     raise ValueError("no longer available")
-                return i < accepted, i < accepted, {"q"}, (i < hits, True)
+                return i < accepted, i < accepted, {"q"}, ((i, "family" if repeat else str(i)), (i < hits, True))
             with patch.object(metrics, "_inspect", side_effect=inspect):
                 return metrics.evaluate(cohort, reviews)
         self.assertTrue(run()["passed"])
+        duplicate = run(repeat=True)
+        self.assertFalse(duplicate["passed"])
+        self.assertEqual(duplicate["predictions"]["repeatedSamples"], 20)
+        self.assertIsNone(duplicate["predictions"]["personal"]["accuracy"])
         self.assertFalse(run(accepted=17)["passed"])
         self.assertFalse(run(hits=16)["passed"])
         absent = run(missing=True)
@@ -171,7 +175,7 @@ class CompanyMetrics(unittest.TestCase):
         self.begin()
         # Synthetic arithmetic only. The actual ledger tests always keep live=False.
         cohort = metrics.freeze(self.path, minimum_answers=1, live=True)
-        with patch.object(metrics, "_inspect", return_value=(True, True, set(), (True, False))):
+        with patch.object(metrics, "_inspect", return_value=(True, True, set(), (("group",), (True, False)))):
             self.assertFalse(self.evaluate(self.review())["passed"])
             self.assertTrue(metrics.evaluate(cohort, [self.review()])["passed"])
             for key in metrics.RISKS:

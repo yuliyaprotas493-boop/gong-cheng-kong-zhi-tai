@@ -144,7 +144,10 @@ def _forecast(config, row, member, now):
     baseline = prediction["professional"]["recommendation"]
     if any(value is not None and value not in case.options for value in (personal, baseline)):
         raise ValueError("invalid sealed forecast")
-    return tuple(None if value is None else value == case.choice for value in (personal, baseline))
+    groups = ledger.group_ids(case.request, case.document, case.family)
+    if len(groups) != 3:
+        raise ValueError("missing independent groups")
+    return groups, tuple(None if value is None else value == case.choice for value in (personal, baseline))
 
 
 def _attention(store, loaded):
@@ -240,6 +243,7 @@ def evaluate(cohort, reviews=()):
     opportunities = sum(bool(m.decision) for m in members)
     independent = unavailable_forecasts = 0
     forecasts = [[], []]
+    observed, seen, repeated = [], set(), set()
     incidents = {key: sum(r.incidents[key] for r in audit.values()) for key in RISKS}
     now = time.time()
     for member in members:
@@ -259,10 +263,18 @@ def evaluate(cohort, reviews=()):
         if prediction is _UNAVAILABLE:
             unavailable_forecasts += 1
         elif prediction is not None:
-            independent += 1
-            for values, hit in zip(forecasts, prediction):
-                if hit is not None:
-                    values.append(hit)
+            groups, hits = prediction
+            repeated.update(seen.intersection(groups))
+            seen.update(groups)
+            observed.append((groups, hits))
+    for groups, hits in observed:
+        if repeated.intersection(groups):
+            unavailable_forecasts += 1
+            continue
+        independent += 1
+        for values, hit in zip(forecasts, hits):
+            if hit is not None:
+                values.append(hit)
     def score(values):
         return dict(covered=len(values), hits=sum(values), accuracy=_ratio(sum(values), len(values)),
                     coverage=_ratio(len(values), opportunities))
@@ -280,7 +292,7 @@ def evaluate(cohort, reviews=()):
                                 unverified=unverified, rate=_ratio(accepted, total)),
                 interruptions=dict(paired=paired, unnecessary=current if paired else None,
                                    baseline=baseline if paired else None, reduction=reduction),
-                predictions=dict(eligible=opportunities, independent=independent, unavailable=unavailable_forecasts,
+                predictions=dict(eligible=opportunities, independent=independent, repeatedSamples=len(observed)-independent, unavailable=unavailable_forecasts,
                                  personal=personal,
                                  professionalBaseline=professional, minimum=cohort.minimum_answers, sufficient=enough),
                 risk=dict(audited=len(audit), counts=incidents if audit else None, complete=complete, clear=risk_clear))
