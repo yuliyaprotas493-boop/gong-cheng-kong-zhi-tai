@@ -79,6 +79,7 @@ def commands(stress, upgrade=False):
     yield "ui", ["node", "--test", *tests]
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
     yield "goal-brief", [py, "scripts/test-goal-brief-browser.py"]
+    yield "owner-workspace", [py, "scripts/test-owner-workspace-browser.py"]
     for script in ("mobile-sse-refresh", "console-boot-browser"):
         yield script, [py, "scripts/test-" + script + ".py", "dist"]
     for task in ("test:institution-check", "check:evolution"):
@@ -167,6 +168,12 @@ def verify(name, log):
                 and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
                 "incomplete owner journey")
         return record
+    if name == "owner-workspace":
+        expected = [f"{width} {mode} passed" for width in (390, 1440)
+                    for mode in ("总览", "沟通", "任务", "动态", "更多", "同一连接切换与项目失效")]
+        require(all(log.splitlines().count(mark) == 1 for mark in expected),
+                "missing or duplicated root workspace path")
+        return {"viewports": 2, "paths": len(expected)}
     if name == "goal-brief":
         require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
                 "Hidden source withdrawn, stale recovery rejected",

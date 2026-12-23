@@ -62,7 +62,9 @@ def project(config, row, loaded, sync):
     status = sync["status"]
     states = {s for values in status["departments"].values() for s in values}
     waiting = _PHASE.get(status["phase"]) or " ".join(msg for k, msg in _WAIT.items() if k in states)
-    if "requires_recheck" in states:
+    if "reconciliation_required" in states:
+        waiting = "有调用结果待核对。请先确认原回执和账目。"
+    elif "requires_recheck" in states:
         waiting = "有步骤引用了接收方无权查看的资料，请核对资料范围。"
     decisions = ["已登记自动复核。" if row["autoReview"] else "复核由人工确认。"]
     if "delegation" in row:
@@ -71,6 +73,12 @@ def project(config, row, loaded, sync):
             waiting = "委托已暂停、失效或发生变化，等待重新核对。"
         else:
             decisions.append("已按委托登记当前文本方案。")
+            limit = row["delegation"].get("repairLimit", 0)
+            if limit:
+                used = sum(len(t.get("textAttemptHistory", ())) for t in children)
+                decisions.append(f"独审驳回后可自动返工，整份委托已用 {used}/{limit} 次。")
+            else:
+                decisions.append("未授权自动返工。")
     result = dict(original=contract["originalInput"], decisions=decisions, waiting=waiting,
                   memories=owner_memory.list_items(config["db"], root["id"]))
     if "delegation" in row and live(config, row, root):

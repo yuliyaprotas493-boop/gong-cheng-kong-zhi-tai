@@ -58,6 +58,18 @@ class Chain(unittest.TestCase):
             data.setdefault("version", self.version)
         return goal_web.dispatch(self.path, self.policy_path, dict(action=action, id=self.goal, **data))
 
+    def test_mandate_previews_whole_goal_repair_limit_without_invoking_planner(self):
+        default = self.intake("plan")
+        self.assertEqual(default["mandate"]["repairLimit"], 0)
+        self.rule["repairLimit"] = 1
+        current = self.intake("plan")
+        self.assertNotEqual(current["digest"], default["digest"])
+        self.assertEqual(current["mandate"]["repairLimit"], 1)
+        self.assertFalse(self.prompts())
+        self.begin()
+        brief = self.api("detail")["brain"]
+        self.assertIn("独审驳回后可自动返工，整份委托已用 0/1 次。", brief["decisions"])
+
     def test_modes(self):
         self.assertEqual(self.intake("plan")["state"], "mandate_ready")
         self.spec["mode"] = "discuss"

@@ -1,11 +1,10 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
-import { ageText, GoalEntry, ICON, MORE_GROUPS, MorePage, SettingsPage, SitesPage } from "./index";
+import { ageText, ICON, MORE_GROUPS, MorePage, SettingsPage, SitesPage } from "./index";
 
 export function AppView_more({ s: __bag }: { s: any }) {
   return (
 (
               <div key="more" className="obs-panel">
-                <GoalEntry focus="更多"/>
                 <MorePage
                   items={[
                     {

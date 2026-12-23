@@ -162,7 +162,7 @@ const useTemplate = (text: string) => {
           : __bag.view.kind === "chat"
       ? __bag.decisionGates
         ? `${__bag.decisionGates} 件事等你拍板，点选项就行`
-        : "没有等你拍板的事，有事在下面打字"
+        : "团队消息在下方，目标待办请到沟通查看"
       : __bag.view.kind === "agents"
         ? `${__bag.peopleLabel}${__bag.staleBots ? ` · ${__bag.staleBots} 个可能卡住` : ""}（历史登记不计人数）`
         : __bag.view.kind === "tasks"
@@ -174,7 +174,7 @@ const useTemplate = (text: string) => {
           : __bag.view.kind === "decision"
             ? __bag.decisionGates
               ? `${__bag.decisionGates} 件事等你拍板`
-              : "没有等你拍板的事"
+              : "查看目标待办与团队消息"
             : __bag.view.kind === "fleet"
       ? `${__bag.peopleLabel} · 点一个人只看他`
       : __bag.view.kind === "group"

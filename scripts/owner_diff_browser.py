@@ -84,6 +84,9 @@ def check_restricted_queue(page, url, server, no_overflow):
         page.set_viewport_size({"width": 390, "height": 844})
         connect(page, url, "总览")
         page.get_by_text("请核对资料范围", exact=False).wait_for()
+        selected = page.get_by_label("选择目标").input_value()
+        page.get_by_role("button", name="进度", exact=True).click()
+        assert selected and page.get_by_label("选择目标").input_value() == selected
         page.get_by_text("1. 兵部 · 需核对资料范围", exact=True).wait_for()
         page.get_by_text("2. 兵部 · 待执行", exact=True).wait_for()
         queue.check_cycles()

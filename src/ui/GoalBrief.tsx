@@ -67,7 +67,10 @@ export function GoalBrief({focus,brain,title,budget,save}:{
   </section>
     {brain?.rooms&&<DecisionRooms key={brain.rooms.version} rooms={brain.rooms} save={save}/>}
   </>
-  return brain?.original?<details><summary>原始要求</summary><pre>{brain.original}</pre></details>:null
+  return <>
+    {brain?.waiting&&<p>{brain.waiting}</p>}
+    {brain?.original&&<details><summary>原始要求</summary><pre>{brain.original}</pre></details>}
+  </>
 }
 
 export type Inbox={token:string;items:{
@@ -75,24 +78,30 @@ export type Inbox={token:string;items:{
   recommendation?:string;reason?:string;consequence?:string;expiresAt?:number
 }[]}
 
-function Pending({item,token,act,say}:{
-  item:Inbox["items"][number];token:string;act:(command:string,question:string)=>void;say:(message:string)=>void
-}){
+function open(item:Inbox["items"][number],now:number){
   const expires=item.expiresAt
-  const expired=()=>expires!=null&&(!Number.isFinite(expires)||Date.now()>=expires*1000)
-  const [closed,setClosed]=useState(expired)
+  return expires==null||(Number.isFinite(expires)&&expires*1000>now)
+}
+
+// One deadline timer drives both the badge and the actionable cards.
+export function usePending(inbox?:Inbox){
+  const [,tick]=useState(0)
+  const now=Date.now()
+  const pending=(inbox?.items||[]).filter(item=>open(item,now))
+  const next=pending.reduce((limit,item)=>Math.min(limit,(item.expiresAt??Infinity)*1000),Infinity)
   useEffect(()=>{
-    if(expires==null)return
-    let timer:ReturnType<typeof setTimeout>
-    function check(){
-      if(expired()){setClosed(true);return}
-      timer=setTimeout(check,Math.min(2147483647,expires!*1000-Date.now()))
-    }
-    check()
+    if(!Number.isFinite(next))return
+    const timer=setTimeout(()=>tick(v=>v+1),Math.min(2147483647,Math.max(0,next-Date.now())))
     return ()=>clearTimeout(timer)
-  },[expires])
+  },[next,now])
+  return new Set(pending.map(item=>item.id))
+}
+
+function Pending({item,token,closed,act,say}:{
+  item:Inbox["items"][number];token:string;closed:boolean;act:(command:string,question:string)=>void;say:(message:string)=>void
+}){
   function submit(action:string,question:string,answer=""){
-    if(expired()){setClosed(true);return}
+    if(!open(item,Date.now())){say("已过期，请刷新核对。");return}
     act(action+" "+token+" "+item.id+answer,question)
   }
   return <article><strong>{item.title}</strong><p>{item.body}</p>
@@ -113,11 +122,11 @@ function Pending({item,token,act,say}:{
   </article>
 }
 
-export function GoalInbox({inbox,act,say}:{inbox:Inbox;act:(command:string,question:string)=>void;say:(message:string)=>void}){
+export function GoalInbox({inbox,active,act,say}:{inbox:Inbox;active:Set<string>;act:(command:string,question:string)=>void;say:(message:string)=>void}){
   const items=inbox.items
-  return <section><h3>需要你处理 · {items.length}</h3>
+  return <section><h3>需要你处理 · {active.size}</h3>
     {!items.length&&<p>当前目标没有待审批或待回复的事项。</p>}
-    {items.map(item=><Pending key={JSON.stringify([item.id,item.expiresAt])} item={item} token={inbox.token} act={act} say={say}/>)}
+    {items.map(item=><Pending key={JSON.stringify([item.id,item.expiresAt])} item={item} token={inbox.token} closed={!active.has(item.id)} act={act} say={say}/>)}
   </section>
 }
 

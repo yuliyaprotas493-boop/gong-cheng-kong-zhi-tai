@@ -269,6 +269,7 @@ def exercise_owner(browser, url):
             from functools import partial
             from unittest.mock import patch
             import json
+            chain.rule["repairLimit"] = 1
             chain.policy_path.write_text(json.dumps(chain.policy))
             server.config, server.policy = chain.path, chain.policy_path
             original = goal_web.goal_intake.process
@@ -282,6 +283,8 @@ def exercise_owner(browser, url):
             page.get_by_role("button", name="生成计划提案").click()
             start = page.get_by_role("button", name="确认委托并开始规划")
             start.wait_for()
+            page.get_by_text("允许的操作 · 调研、编写文档", exact=True).wait_for()
+            page.get_by_text("独审驳回后可自动返工，整份委托最多 1 次，费用计入原上限。", exact=True).wait_for()
             assert not chain.prompts()
             if directory := os.environ.get("GOAL_SCREEN_DIR"):
                 target = Path(directory)
@@ -289,6 +292,7 @@ def exercise_owner(browser, url):
                 start.locator("..").screenshot(path=target / "mandate.png")
             start.click()
             page.get_by_label("我的方案").wait_for()
+            page.get_by_text("独审驳回后可自动返工，整份委托已用 0/1 次。", exact=True).wait_for()
             assert len(chain.prompts()) == 1
             chain.goal = page.get_by_label("选择目标").input_value()
             chain.version = chain.api("detail")["brain"]["rooms"]["version"]

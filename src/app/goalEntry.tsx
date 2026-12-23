@@ -80,8 +80,20 @@ export const rtChecked = (iso: string, now: number) => {
 };
 
 
+const focusByRoute = new Map<string,GoalFocus>([
+  ["chat","总览"], ["decision","沟通"], ["tasks","任务"], ["agents","动态"], ["more","更多"],
+]);
+
+// The authenticated goal API does not depend on the dashboard snapshot.
+// Keep an open workspace mounted while a snapshot is arriving or refreshing.
+export function GoalEntrance({kind,snapshot}:{kind:string;snapshot?:SanshengData|null}){
+  const focus=focusByRoute.get(kind);
+  return focus?<GoalEntry key={focus} focus={focus} snapshot={focus==="任务"?snapshot:undefined}/>:null;
+}
+
 export function GoalEntry({resources=false,snapshot,focus="任务"}:{resources?:boolean;focus?:GoalFocus;snapshot?:SanshengData|null}){
   const [open,setOpen]=useState(false);
+  const [panel,setPanel]=useState("");
   const [title,value]=resources?["职能保底与资源","席位 · 线路 · 并发"]:{
     总览:["目标与决定","当前目标 · 等待原因"],
     沟通:["目标待办","需要你拍板的事项"],
@@ -91,8 +103,8 @@ export function GoalEntry({resources=false,snapshot,focus="任务"}:{resources?:
   }[focus];
   return <div className="grp mb-3 overflow-hidden">
     <HomePageRow title={title} value={value} onClick={()=>setOpen(true)}/>
-    {open&&<HomeSubpage title={title} onClose={()=>setOpen(false)}>
-      <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalControls resources={resources} focus={focus}/></Suspense></ChunkBoundary>
+    {open&&<HomeSubpage title={panel||title} onClose={()=>{setOpen(false);setPanel("")}}>
+      <ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalControls resources={resources} focus={focus} onTitle={setPanel}/></Suspense></ChunkBoundary>
       {snapshot&&<div className="grp p-4"><ChunkBoundary><Suspense fallback={<ChunkFallback/>}><GoalRuntimePanel value={snapshot.goalRuntime} generatedAt={snapshot.generatedAt}/></Suspense></ChunkBoundary></div>}
     </HomeSubpage>}
   </div>

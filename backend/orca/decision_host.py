@@ -145,6 +145,7 @@ def intake(path, policy, config, command, envelope, factory):
         if command == "plan":
             return dict(state="mandate_ready", digest=intent_entry.digest(spec),
                         mandate=dict(project=rule["project"], unit=rule["unit"], cap=str(rule["cap"]),
+                                     repairLimit=rule.get("repairLimit", 0),
                                      expires=envelope["expiresAt"], actions=rule["actions"],
                                      acceptance=envelope["acceptance"]))
         grant = intent_entry.Grant(rule["subject"], rule["project"], rule["ledger"], channel,

@@ -23,6 +23,16 @@ class Acceptance(unittest.TestCase):
                           "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
+    def test_root_workspace_checks_all_paths_without_duplicate_markers(self):
+        name = "owner-workspace"
+        self.assertIn(name, dict(verify.commands(False)))
+        marks = [f"{width} {mode} passed" for width in (390, 1440)
+                 for mode in ("总览", "沟通", "任务", "动态", "更多", "同一连接切换与项目失效")]
+        self.assertEqual(verify.verify(name, "\n".join(marks))["paths"], 12)
+        for marks2 in (marks[1:], marks[:-1], marks + [marks[0]]):
+            with self.assertRaisesRegex(ValueError, "root workspace path"):
+                verify.verify(name, "\n".join(marks2))
+
     def test_extra_decision_suites_and_each_legacy_account_stage_are_required(self):
         self.assertIn("decision-evidence", dict(verify.commands(False)))
         self.assertNotIn("spend-upgrade", dict(verify.commands(False)))

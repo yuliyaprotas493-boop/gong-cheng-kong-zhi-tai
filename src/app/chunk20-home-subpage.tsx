@@ -73,7 +73,7 @@ export function HomeSubpage({ title, onClose, children, nested = false, dirty=fa
     };
   }, [nested,marker]);
   return createPortal(
-    <div ref={ref} data-home-subpage={nested ? "1" : "0"} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} style={{position:"fixed", inset:0, height:"100dvh", maxHeight:"none", overflow:"hidden", zIndex:nested ? 46 : 45, background:"var(--bg)", color:"var(--text)", display:"flex", flexDirection:"column", overscrollBehavior:"contain", paddingTop:"env(safe-area-inset-top)"}}>
+    <div ref={ref} data-home-subpage={nested ? "1" : "0"} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} style={{position:"fixed", inset:0, height:"100dvh", maxHeight:"none", maxWidth:"none", borderRadius:0, overflow:"hidden", zIndex:nested ? 46 : 45, background:"var(--bg)", color:"var(--text)", display:"flex", flexDirection:"column", overscrollBehavior:"contain", paddingTop:"env(safe-area-inset-top)"}}>
       <header style={{flexShrink:0, display:"grid", gridTemplateColumns:"48px minmax(0,1fr) 48px", alignItems:"center", minHeight:52, borderBottom:"1px solid var(--border)", background:"var(--surface)"}}>
         <button ref={backRef} type="button" aria-label={`返回${title}的上一级`} onClick={requestClose} style={{height:48, width:48, display:"grid", placeItems:"center"}}><span aria-hidden="true" style={{fontSize:30,lineHeight:1}}>‹</span></button>
         <h1 style={{textAlign:"center", fontSize:17, fontWeight:600, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>{title}</h1>

@@ -1,12 +1,13 @@
 import {Proposal} from "./ui/GoalProposal"
-import {useState,useEffect,useRef,type KeyboardEvent} from "react"
+import {useState,useEffect,useRef} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
 import {returnFocusFromCollapse} from "./focusCollapse"
-import {GoalBrief,GoalInbox,useGoalRefresh,type Brain,type GoalFocus} from "./ui/GoalBrief"
+import {GoalBrief,GoalInbox,useGoalRefresh,usePending,type Brain,type GoalFocus} from "./ui/GoalBrief"
 import {evidenceReady, GoalEvidence} from "./ui/GoalEvidence"
 import "./goalControls.css"
+import {GoalWorkspace,initialView,viewTitle,briefFocus,type View} from "./ui/GoalWorkspace"
 // 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
 // 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
@@ -33,7 +34,6 @@ type Schedule={id:string;prompt:string;repository?:string|null;startAt:number;in
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;recoveryAvailable?:boolean;dirty?:boolean;state:string}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
-type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
 type Action=(job:()=>Promise<void>)=>void
 const localHost=["localhost","127.0.0.1"].includes(location.hostname)
 const intakeFileExtensions=["md","txt","csv","json","yaml","yml","toml","ini","xml","html","css","js","jsx","ts","tsx","py","go","rs","sh","sql","log","c","h","cpp","hpp","java","kt","swift","rb","php","vue","svelte","cs","scala","pl","r","m","env","conf","properties","gradle"]
@@ -42,9 +42,10 @@ const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待确认",unchecked:"待确认",quota_low:"额度偏低",read_failed:"读取失败"}
-export default function GoalControls({resources=false,focus="任务"}:{resources?:boolean;focus?:GoalFocus}){
-  const [view,setView]=useState<View>(resources?"资源":focus==="沟通"?"待办":"进度")
+export default function GoalControls({resources=false,focus="任务",onTitle}:{resources?:boolean;focus?:GoalFocus;onTitle?:(title:string)=>void}){
+  const [view,setView]=useState<View>(initialView(focus,resources))
   const [index,setIndex]=useState<Index>()
+  useEffect(()=>onTitle?.(index?viewTitle[view]:""),[view,index,onTitle])
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
   const [personal,setPersonal]=useState<Brain>()
@@ -147,7 +148,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   useEffect(()=>{if(!preview)return;const onKey=(e:globalThis.KeyboardEvent)=>{if(e.key!=="Escape")return;if([...document.querySelectorAll('[aria-modal="true"]')].some(m=>!m.contains(rootRef.current)))return;const t=e.target as HTMLElement|null;if(e.isComposing||(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"||t.isContentEditable))){e.stopPropagation();return}e.preventDefault();e.stopPropagation();closePreview()};document.addEventListener("keydown",onKey,true);return ()=>document.removeEventListener("keydown",onKey,true)},[preview])
   function disconnect(){
     clearGoalDrafts();clear();setMemorySelection({});setSoulSelection({});key.current="";setIndex(undefined);setPool(undefined);setOriginal("");upload({});packet.current=""
-    setMemoryEditors({});setSoulEditors({});select("")
+    setMemoryEditors({});setSoulEditors({});select("");setView(initialView(focus,resources))
   }
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
@@ -188,7 +189,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     setPersonal(undefined)
     const d:Detail|undefined=await api("detail",{},goal).catch(async e=>{
       show(undefined);clearArtifacts()
-      if(focus!=="更多"||tab!=="进度"||!key.current)throw e
+      if(tab!=="记忆与费用"||!key.current)throw e
       const data=await api("memory-list",{},goal)
       if(data.memoryOnly!==true||!Array.isArray(data.memories))throw e
       setPersonal(data)
@@ -395,7 +396,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   }
   async function load(tab=view){
     const list:Index=await api("list")
-    const goal=list.goals.find(g=>!g.disabled&&g.id===id)??list.goals.find(g=>!g.disabled)
+    const goal=list.goals.find(g=>!g.disabled&&(id?g.id===id:!index))
     const sameMemoryScope=sameScope(index?.intake?.memoryScopes,list.intake?.memoryScopes)
     const availableMemories=new Set((list.intake?.memoryChoices||[]).map(choice=>choice.seat+":"+choice.sha256))
     setMemorySelection(current=>{
@@ -410,7 +411,8 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     })
     setMemoryEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.memoryScopes?.[seat]===editor.scope)))
     setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
-    if((goal?.id||"")!==id){clearGoalDrafts();show(undefined);setPersonal(undefined);setResult(undefined)}
+    if((goal?.id||"")!==id){clearGoalDrafts();clear()}
+    if(id&&!goal)say("原目标已不可用，请重新选择。")
     setIndex(list);select(goal?.id||"")
     await refresh(tab,goal?.id||"")
   }
@@ -601,16 +603,8 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   }
   const attentionStates=["requires_recheck","review_required","review_rejected","reconciliation_required","approval_or_ancestor","goal_dependency_unverified","goal_or_dependency_unverified","goal_expired","goal_dispatch_limit","failed"]
   const stepGroup=(state:string)=>state==="accepted"?"accepted":attentionStates.includes(state)?"attention":"pending"
-  function navKeys(e:KeyboardEvent<HTMLElement>){
-    if(!["ArrowRight","ArrowDown","ArrowLeft","ArrowUp","Home","End"].includes(e.key))return
-    const buttons=[...e.currentTarget.querySelectorAll("button")]
-    const current=buttons.indexOf(document.activeElement as HTMLButtonElement)
-    if(current<0)return
-    e.preventDefault()
-    const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:(current+(e.key==="ArrowRight"||e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length
-    buttons[next]?.focus()
-  }
-  useGoalRefresh(index&&["进度","待办"].includes(view)?id:"",busy,()=>run(()=>refresh()))
+  const brief=briefFocus(view),active=usePending(detail?.inbox)
+  useGoalRefresh(index&&(brief||view==="待办"||view==="成果")?id:"",busy,()=>run(()=>refresh()))
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
   const proofMissing=!d||!result||!evidenceReady(d,result)
   const saveOwner=(action:string,args:Record<string,unknown>)=>run(async()=>{
@@ -632,20 +626,19 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     {notice&&<p role="status" className="gc-banner"><span>{notice}</span><button type="button" aria-label="关闭提示" onClick={()=>say("")}>关闭</button></p>}
     {busy&&<p role="status" className="gc-busy">正在处理…</p>}
     {!index?<section><h3>连接工作主机</h3>
-      <p>连接后可查看目标、处理审批和接续终端。</p>
+      <p>一次连接即可查看目标、处理待办和核对成果。关闭工作区后需重新连接。</p>
       {localHost?<form onSubmit={e=>{e.preventDefault();key.current=String(new FormData(e.currentTarget).get("key")).trim();run(()=>load())}}>
         <label>主机控制密钥<input type="password" required name="key" autoComplete="off" autoCapitalize="none" autoCorrect="off" enterKeyHint="go" placeholder="仅在本页使用"/></label>
         <button type="submit" className="primary" disabled={busy}>{busy?"正在连接…":"连接主机"}</button>
       </form>:<p>未连接。</p>}
       
     </section>:<fieldset disabled={busy}>
-      <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button type="button" onClick={()=>run(()=>load())}>刷新</button><button type="button" onClick={disconnect}>断开</button></div>
-      <nav aria-label="目标指挥台视图" onKeyDown={navKeys}>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} type="button" aria-current={view===t?"page":undefined} className={view===t?"primary":undefined} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
-      {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
-      {((["进度","待办","成果"].includes(view)&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
+      <GoalWorkspace index={index} id={id} view={view} pending={active.size} change={change}
+        refresh={()=>run(()=>load())} disconnect={disconnect}/>
+      {(((brief||view==="待办"||view==="成果")&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
         <p>{error?"这一页数据读取失败（不是没有数据），请重试。":busy?"正在读取…":"数据还没读到，请重试。"}</p>
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
-      {view==="进度"&&(d||personal)&&<GoalBrief key={id} focus={focus} title={d?.title||""} brain={d?.brain||personal} budget={d?.status.budget} save={saveOwner}/>}
+      {brief&&(d||personal)&&<GoalBrief key={id} focus={brief} title={d?.title||""} brain={d?.brain||personal} budget={d?.status.budget} save={saveOwner}/>}
       {view==="进度"&&d&&<>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
           <GoalProgress detail={d} accepted={accepted}/>
@@ -718,7 +711,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
           <button type="button" disabled={!revisionReason.trim()} onClick={()=>run(async()=>setPlan(await api("revise",{reason:revisionReason})))}>请 Muse 重排</button>
           {plan&&<Proposal plan={plan} apply={()=>run(async()=>{await api("apply",{revision:plan.revision,digest:plan.digest});setPlan(undefined);await refresh()})}/>}</section>}
       </>}
-      {view==="待办"&&d&&<GoalInbox inbox={d.inbox} act={act} say={say}/>}
+      {view==="待办"&&d&&<GoalInbox inbox={d.inbox} active={active} act={act} say={say}/>}
       {view==="成果"&&d&&result&&<>
         <section><GoalEvidence detail={d} result={result} act={act}/>
           {!proofMissing&&(()=>{
@@ -1091,7 +1084,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
           })}}>生成计划提案</button>
           {plan&&<Proposal plan={plan} apply={()=>{
             if(imageIds.current.length&&!window.confirm("确认并启用？"))return
-            run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clearGoalDrafts();clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);setView("进度");await refresh("进度",r.goalId)})}}/>}
+            run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clearGoalDrafts();clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);const tab=plan.state==="mandate_ready"?"总览":"进度";setView(tab);await refresh(tab,r.goalId)})}}/>}
         </>}</section></>}
     </fieldset>}
   </div>

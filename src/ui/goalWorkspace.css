@@ -1,0 +1,22 @@
+.goal-controls .gw{display:grid;gap:4px;margin-bottom:12px;container-type:inline-size}
+.goal-controls .gw-session,.goal-controls .gw-target{display:flex;align-items:center;gap:4px}
+.goal-controls .gw-session strong{flex:1;font-size:13px;color:var(--dim);font-weight:500}
+.goal-controls .gw-session strong::before{content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:var(--green);vertical-align:2px}
+.goal-controls .gw button{margin:0;padding:8px;min-width:0;min-height:44px;font-size:14px;border-radius:9px}
+.goal-controls .gw-session button,.goal-controls .gw nav button{background:transparent;color:var(--dim)}
+.goal-controls .gw-target select,.goal-controls .gw-target span{margin:0;flex:1;min-width:0;font-weight:600}
+.goal-controls .gw-target select{min-height:46px;text-overflow:ellipsis}
+.goal-controls .gw-target button{margin-left:4px;background:var(--accent);color:var(--on-accent,#fff);padding-inline:14px;min-height:46px}
+.goal-controls .gw nav{display:flex;gap:2px;margin:0}
+.goal-controls .gw nav:first-of-type{margin-top:6px;border-bottom:1px solid var(--border)}
+.goal-controls .gw nav:first-of-type button{flex:1;padding:6px 0;border-radius:8px 8px 0 0;position:relative}
+.goal-controls .gw nav:last-child{justify-content:flex-end;gap:4px}
+.goal-controls .gw nav:last-child button{font-size:13px;min-width:50px}
+.goal-controls .gw nav button[aria-current]{color:var(--accent);background:var(--accent-soft);font-weight:650}
+.goal-controls .gw nav:first-of-type button[aria-current]::after{content:"";position:absolute;bottom:-1px;left:12%;width:76%;height:2px;background:var(--accent)}
+.goal-controls .gw .gw-badge{display:inline-block;margin-left:3px;vertical-align:1px;min-width:16px;padding-inline:4px;border-radius:20px;background:var(--accent);color:var(--on-accent,#fff);font-size:11px}
+.goal-controls .gw button:focus-visible,.goal-controls .gw select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@container (min-width:540px){
+  .goal-controls .gw nav:first-of-type{width:60%;justify-self:start;grid-area:3/1}
+  .goal-controls .gw nav:last-child{width:39%;justify-self:end;grid-area:3/1;align-self:end}
+}

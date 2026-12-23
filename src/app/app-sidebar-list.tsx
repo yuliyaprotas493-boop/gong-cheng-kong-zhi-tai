@@ -6,31 +6,41 @@ export function AppSidebarList({ s: __bag }: { s: any }) {
   return (
     <>
 <div ref={__bag.sideScrollRef} className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
-          {__bag.live.isPending && !__bag.snap ? (
-            <p className="px-3 py-10 text-center text-sm text-[var(--dim)]">读取中…</p>
-          ) : !__bag.snap ? (
-            <div className="px-3 py-10 text-center">
-              <p className="text-sm text-[var(--dim)]">还没有数据。</p>
-              <button
-                type="button"
-                onClick={() => __bag.refresh.mutate()}
-                className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-[var(--on-accent)]"
-              >
-                从工作区读取
-              </button>
-            </div>
-          ) : (
-            <>
+          <nav aria-label="工作区">
               {(
                 [
+                  {
+                    id: "chat", label: "总览", icon: ICON.chat,
+                    sub: "目标与决定", badge: "", active: __bag.view.kind === "chat",
+                    run: () => __bag.openView({ kind: "chat" }),
+                  },
+                  {
+                    id: "decision",
+                    label: "沟通",
+                    icon: ICON.gate,
+                    sub: !__bag.snap ? "需要你决定的事项" : __bag.decisionGates ? `${__bag.decisionGates} 件事等你拍板` : "目标待办与团队沟通",
+                    badge: __bag.decisionGates > 0 ? String(__bag.decisionGates) : "",
+                    active: __bag.view.kind === "decision",
+                    run: () => __bag.openView({ kind: "decision" }),
+                  },
                   {
                     id: "tasks",
                     label: "任务",
                     icon: ICON.branch,
-                    sub: tasksUnwiredOf(__bag.snap) ? "任务未接通 · 空着不等于没活" : `共 ${__bag.snap.tasks.length} 件 · 做完 ${__bag.doneTasks} 件`,
+                    sub: !__bag.snap ? "目标进度与成果" : tasksUnwiredOf(__bag.snap) ? "任务未接通 · 空着不等于没活" : `共 ${__bag.snap.tasks.length} 件 · 做完 ${__bag.doneTasks} 件`,
                     badge: __bag.decisionGates > 0 ? `${__bag.decisionGates} 等你拍板` : "",
                     active: __bag.view.kind === "tasks" || __bag.view.kind === "task",
                     run: () => __bag.openView({ kind: "tasks" }),
+                  },
+                  {
+                    id: "agents", label: "动态", icon: ICON.users,
+                    sub: "执行席位与临时协作", badge: "", active: __bag.view.kind === "agents",
+                    run: () => __bag.openView({ kind: "agents" }),
+                  },
+                  {
+                    id: "more", label: "更多", icon: ICON.gridDots,
+                    sub: "记忆、费用与设置", badge: "", active: __bag.view.kind === "more",
+                    run: () => __bag.openView({ kind: "more" }),
                   },
                   {
                     id: "orchestration",
@@ -40,15 +50,6 @@ export function AppSidebarList({ s: __bag }: { s: any }) {
                     badge: "",
                     active: __bag.view.kind === "orchestration",
                     run: () => __bag.openView({ kind: "orchestration" }),
-                  },
-                  {
-                    id: "decision",
-                    label: "沟通",
-                    icon: ICON.gate,
-                    sub: __bag.decisionGates ? `${__bag.decisionGates} 件事等你拍板` : "没有等你拍板的事",
-                    badge: __bag.decisionGates > 0 ? String(__bag.decisionGates) : "",
-                    active: __bag.view.kind === "decision",
-                    run: () => __bag.openView({ kind: "decision" }),
                   },
                 ] as const
               ).map((item) => (
@@ -81,6 +82,22 @@ export function AppSidebarList({ s: __bag }: { s: any }) {
                   </span>
                 </button>
               ))}
+          </nav>
+          {__bag.live.isPending && !__bag.snap ? (
+            <p className="px-3 py-10 text-center text-sm text-[var(--dim)]">读取中…</p>
+          ) : !__bag.snap ? (
+            <div className="px-3 py-10 text-center">
+              <p className="text-sm text-[var(--dim)]">还没有数据。</p>
+              <button
+                type="button"
+                onClick={() => __bag.refresh.mutate()}
+                className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-[var(--on-accent)]"
+              >
+                从工作区读取
+              </button>
+            </div>
+          ) : (
+            <>
               <button
                 type="button"
                 aria-label="打开大家的记录"

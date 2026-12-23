@@ -2,6 +2,7 @@
 import { cleanRecordText, DecisionsContext, MsgActionsContext, PrefsContext } from "./index";
 import { OneScreen } from "./externals";
 import { AppSidebarTop, AppSidebarBottom } from "./app-sidebar";
+import { GoalEntrance } from "./goalEntry";
 import { AppSidebarList } from "./app-sidebar-list";
 import { AppMainHeader, AppMainBanners } from "./app-header";
 import { AppView_chat, AppView_agents, AppView_tasks, AppView_task, AppView_orchestration, AppView_decision, AppView_group, AppView_fleet, AppView_room, AppView_bot, AppView_profile } from "./app-views-1";
@@ -77,9 +78,10 @@ export function AppShell({ s: __bag }: { s: any }) {
               __bag.view.kind === "room" ? "pb-4" : "pb-8"
             } `}
           >
+            <GoalEntrance kind={__bag.view.kind} snapshot={__bag.sansheng}/>
             {!__bag.snap ? (
               <p className="py-16 text-center text-sm text-[var(--dim)]">
-                {__bag.live.isPending ? "读取中…" : "读不到数据，点左下角刷新再试。"}
+                {__bag.live.isPending ? "读取中…" : "工作区快照暂不可用。目标入口可单独连接工作主机。"}
               </p>
             ) : __bag.view.kind === "chat" ? <AppView_chat s={__bag} /> : __bag.view.kind === "agents" ? <AppView_agents s={__bag} /> : __bag.view.kind === "tasks" ? <AppView_tasks s={__bag} /> : __bag.view.kind === "task" ? <AppView_task s={__bag} /> : __bag.view.kind === "orchestration" ? <AppView_orchestration s={__bag} /> : __bag.view.kind === "decision" ? <AppView_decision s={__bag} /> : __bag.view.kind === "group" ? <AppView_group s={__bag} /> : __bag.view.kind === "fleet" ? <AppView_fleet s={__bag} /> : __bag.view.kind === "room" ? <AppView_room s={__bag} /> : __bag.view.kind === "bot" ? <AppView_bot s={__bag} /> : __bag.view.kind === "profile" ? <AppView_profile s={__bag} /> : __bag.view.kind === "more" ? <AppView_more s={__bag} /> : __bag.view.kind === "more-group" ? <AppView_more_group s={__bag} /> : __bag.view.kind === "settings" ? <AppView_settings s={__bag} /> : __bag.view.kind === "sites" ? <AppView_sites s={__bag} /> : __bag.view.kind === "panel" ? <AppView_panel s={__bag} /> : <AppView_panel_fallback s={__bag} />}
             {__bag.routesQ.data?.modelNote && __bag.view.kind === "bot" && !__bag.chiefChat && (

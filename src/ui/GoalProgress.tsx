@@ -19,6 +19,7 @@ type Progress = {
   acceptance: string
   autoReview: boolean
   repairLimit: number
+  delegated?: boolean
   replanLimit: number
   subscription: boolean
 }
@@ -66,7 +67,7 @@ export function GoalProgress({detail: d, accepted}: {detail: Progress; accepted:
       <summary>执行边界与验收要求</summary>
       <p>{d.bounds}</p>
       <p>{d.acceptance}</p>
-      <p>{d.autoReview ? "自动独审" : "人工独审"} · 最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription ? "允许已授权订阅" : "仅免费线路"}</p>
+      <p>{d.autoReview ? "自动独审" : "人工独审"} · {d.delegated?"整份委托":"每步"}最多返工 {d.repairLimit} 次 · 自动重排上限 {d.replanLimit} 次 · {d.subscription ? "允许已授权订阅" : "仅免费线路"}</p>
     </details>
   </>
 }

@@ -4,7 +4,7 @@ import type {GoalSpend} from "./ui/GoalProgress"
 
 // Response shapes shared by the authenticated goal controls.
 export type Plan={advice?:import("./ui/DecisionRooms").Advice
-  mandate?:{project:string;unit:"CNY"|"USD"|"CREDIT";cap:string;expires:number;actions:string[];acceptance:string}
+  mandate?:{project:string;unit:"CNY"|"USD"|"CREDIT";cap:string;expires:number;actions:string[];acceptance:string;repairLimit:number}
   state:string;title:string;digest:string;revision:number;source?:string;steps:{label:string;text:string;dependencies:number}[]}
 export type Attachment={name:string;sha256:string;step:string}
 export type Result={step:string;output:string;sha256:string}

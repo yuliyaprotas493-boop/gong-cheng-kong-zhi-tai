@@ -1,5 +1,5 @@
 // 第三刀拆分（编译型蜂群）：自 src/App.tsx 原文搬运，行为不变。
-import { ChatHome, ChunkBoundary, ChunkFallback, FleetPanel, GoalEntry, ProfilePage, RoomView, TasksPage } from "./index";
+import { ChatHome, ChunkBoundary, ChunkFallback, FleetPanel, ProfilePage, RoomView, TasksPage } from "./index";
 import { lazy, Suspense, type ComponentType } from "react";
 
 // 手机总览、桌面任务页保持同步。组件在模块级创建，避免刷新快照时重置输入和筛选。
@@ -30,7 +30,6 @@ export function AppView_chat({ s: __bag }: { s: any }) {
   return (
 (
               <div key="chat" className="obs-panel">
-                <GoalEntry focus="总览"/>
                 <ChatHome
                   snap={__bag.snap}
                   bots={__bag.bots.filter((b) => !__bag.isHidden(b))}
@@ -76,7 +75,6 @@ export function AppView_agents({ s: __bag }: { s: any }) {
   return (
 (
               <div key="agents" className="obs-panel">
-                <GoalEntry focus="动态"/>
                 <MobileAgents
                   snap={__bag.snap}
                   bots={__bag.bots.filter((b) => !__bag.isHidden(b))}
@@ -105,7 +103,6 @@ export function AppView_tasks({ s: __bag }: { s: any }) {
   return (
 (
               <div key="tasks" className="obs-panel">
-                <GoalEntry snapshot={__bag.sansheng}/>
                 {!__bag.mdUp ? (
                 <div className="md:hidden">
                   <MobileTasks
@@ -183,7 +180,6 @@ export function AppView_decision({ s: __bag }: { s: any }) {
   return (
 (
               <div key="decision" className="obs-panel">
-                <GoalEntry focus="沟通"/>
                 {/* 性能（加速前端23）：决策页原手机/桌面两棵树同时挂载、
                     CSS 藏一棵，隐藏树重复渲染审批/配额卡、决策门/待验收/
                     停滞全量列表并各跑 useNow 定时器。按 md 断点只挂当前
