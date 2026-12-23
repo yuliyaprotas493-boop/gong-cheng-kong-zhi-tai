@@ -137,6 +137,13 @@ def _balance(db):
     return row
 
 
+def reconciled(db, row):
+    """Do not treat a partial restore as fresh capacity or proof of a hold."""
+    held, spent = db.execute("""SELECT COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END),0),
+                                      COALESCE(SUM(actual),0) FROM charges""").fetchone()
+    return held == row["held"] and spent == row["spent"]
+
+
 def _summary(row):
     left = row["cap"] - row["held"] - row["spent"]
     return {"enabled": True, "unit": row["unit"], "revision": row["revision"],
@@ -280,6 +287,8 @@ def reserve(root, binding, source, invocation, fingerprint, scope=None):
             if db.execute("SELECT 1 FROM charges WHERE invocation=?", (invocation,)).fetchone():
                 return None, "reservation_exists"
             row = _balance(db)
+            if not reconciled(db, row):
+                return None, "budget_unavailable"
             route, price = _price(db, binding, source)
             if price is None:
                 return None, "budget_unpriced"

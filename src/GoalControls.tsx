@@ -4,15 +4,16 @@ import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
 import {MarkdownText} from "./markdown"
 import {canPreviewText,previewExtension,textPreview} from "./artifactPreview.mjs"
 import {returnFocusFromCollapse} from "./focusCollapse"
-import {GoalBrief,GoalInbox,useGoalRefresh,type Inbox,type Brain,type GoalFocus} from "./ui/GoalBrief"
+import {GoalBrief,GoalInbox,useGoalRefresh,type Brain,type GoalFocus} from "./ui/GoalBrief"
+import {evidenceReady, GoalEvidence} from "./ui/GoalEvidence"
 import "./goalControls.css"
 // 本机控制服务写操作超时(刑部审开箱条件4): 挂起不无限等; 15 秒未回应
 // 只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
 function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
 
-import type { Plan, Attachment, Result, Delivery, ArtifactPreview, MemoryChoice, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
-import {GoalProgress, type GoalSpend} from "./ui/GoalProgress"
+import type { Plan, Attachment, Results, Delivery, ArtifactPreview, Index, Detail, ManualReviewArtifact, Resources, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
+import {GoalProgress} from "./ui/GoalProgress"
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
 type IntakeInbox={enabled:boolean;items:IntakeEvent[];limit:number}
 type IntakeFilter="all"|"github"|"linear"|"other"
@@ -32,15 +33,6 @@ type Schedule={id:string;prompt:string;repository?:string|null;startAt:number;in
 type ScheduleList={enabled:boolean;schedules:Schedule[]}
 type ScheduleWorkspace={enabled:boolean;exists:boolean;repository?:string;path?:string;baseCommit?:string;head?:string;branch?:string;currentBranch?:string;phase?:string;recoveryAvailable?:boolean;dirty?:boolean;state:string}
 type Worktree={exists:boolean;deliveryId:string;taskId?:string;path?:string;branch?:string;candidateIntact?:boolean;canRemove?:boolean;phase?:string;state?:string;removed?:boolean}
-type ReviewReceipt={reviewer:string;approved:boolean;decision:"approve"|"conditional"|"reject";method:"model"|"operator";evidence:string;evidenceTruncated:boolean;conditions:string[];conditionsTruncated:boolean;outputDigest:string}
-type Index={goals:{id:string;title:string;disabled?:boolean}[];intake?:{objective:string;bounds:string;limit:number;subscription:boolean;imagesEnabled?:boolean;slots?:string[];memorySeats?:string[];memoryScopes?:Record<string,string>;memoryChoices:MemoryChoice[];memoriesTruncated:boolean;selectedMemories:Record<string,string>;soulChoices:MemoryChoice[];soulsTruncated:boolean;soulScopes:Record<string,string>;selectedSouls:Record<string,string>}}
-type Detail={delegated?:boolean;repository?:string;title:string;status:{phase:keyof typeof phaseLabel;revision:number;dispatchCount:number;budget?:GoalSpend};maxDispatches:number;planRevision:number;expiresAt:number;autoReview:boolean;repairLimit:number;replanLimit:number;lanes:number;engineering:boolean;subscription:boolean;bounds:string;acceptance:string
-  steps:{key:string;label:string;text:string;state:keyof typeof stepLabel;repairs:number;delivery:boolean;deps:number[];review?:string;reviewReceipt?:ReviewReceipt;reviewPending?:boolean;reviewRevision?:number|null;reviewDigest?:string|null;manualRepairEligible:boolean;manualRepairRevision:number|null;manualRepairPending:boolean;handoffEligible:boolean;handoffTaskRevision:number|null;handoffSeats:{id:string;label:string}[]}[]
-  brain?:Brain;inbox:Inbox;handoffSnapshot:string}
-type ManualReviewArtifact={goalId:string;step:string;revision:number;digest:string;output:string;reviewers:{id:string;label:string}[]}
-type Resources={supervisor?:{state:string;checkedAt?:number;done:number;total:number;missing:string[]}|null;duties?:{seat:string;configured:boolean;duties:{action:string;state:string;platform?:string;model?:string}[]}[];revision:string;poolCount:number;sourceCount:number;coolingPoolCount:number;agentPool:{maxConcurrent:number;routes:unknown[]}
-  coverage:{department:string;configured:string[];recent:string[]}[]
-  seats:{id:string;role:string;workspace:boolean;routes:{platform:string;model:string;status:string;minEffort:string;maxEffort:string}[]}[]}
 type View="进度"|"待办"|"成果"|"终端"|"资源"|"新目标"
 type Action=(job:()=>Promise<void>)=>void
 const localHost=["localhost","127.0.0.1"].includes(location.hostname)
@@ -55,6 +47,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   const [index,setIndex]=useState<Index>()
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
+  const [personal,setPersonal]=useState<Brain>()
   const [pool,setPool]=useState<Resources>()
   const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;evidenceRevision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;recent:boolean;quality:number|null;price:{inputUSD:string;outputUSD:string}|null;provenance:{benchmark:string;release:string;category:string;fetchedAt:number;priceSource:string|null}|null}[]}>()
   const [routeMinimum,setRouteMinimum]=useState("70")
@@ -66,7 +59,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   const [acceptanceEvidence,setAcceptanceEvidence]=useState("")
   const [plan,setPlan]=useState<Plan>()
   const [files,setFiles]=useState<Attachment[]>([])
-  const [result,setResult]=useState<{results:Result[];token:string;verified?:boolean;checks?:{line:number;step:string;criterion:string;verified:boolean}[];deliveryId?:string;deliveries?:Delivery[]}>()
+  const [result,setResult]=useState<Results>()
   const [existing,setExisting]=useState<ReviewableProposal[]>()
   const [dismissed,setDismissed]=useState<ReviewableProposal[]>()
   const [proposalSource,setProposalSource]=useState<ProposalSource>()
@@ -180,9 +173,9 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   }
   function clearGoalDrafts(){setRevisionReason("");setAcceptanceEvidence("")}
   function clear(){
-    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
+    setCommits({});setDiffs({});setDraftUrls({});setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setPersonal(undefined);setResult(undefined);setFiles([]);display(undefined);follow(false);setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setPreview(undefined);setWorktrees({});setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
   }
-  async function refresh(tab=view,goal=id){
+  async function refresh(tab=view,goal=id,inspect?:(d:Detail)=>void){
     if(tab==="资源"){const data=await api("resources");setPool(data);setCapacity(String(data.agentPool.maxConcurrent));return}
     if(tab==="新目标"){
       setProposalSource(undefined)
@@ -191,12 +184,23 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
       return
     }
     if(!goal)return
-    const d:Detail=await api("detail",{},goal).catch(e=>{show(undefined);throw e})
+    setPersonal(undefined)
+    const d:Detail|undefined=await api("detail",{},goal).catch(async e=>{
+      show(undefined);setFiles([]);setResult(undefined)
+      if(focus!=="更多"||tab!=="进度"||!key.current)throw e
+      const data=await api("memory-list",{},goal)
+      if(data.memoryOnly!==true||!Array.isArray(data.memories))throw e
+      setPersonal(data)
+    })
+    if(!d)return
+    inspect?.(d)
     show({...d,inbox:{...d.inbox,items:[...new Map(d.inbox.items.map(item=>[item.id,item])).values()]}})
     setReviewArtifact(current=>current&&current.goalId===goal&&d.steps.some(step=>step.key===current.step&&step.reviewPending&&step.reviewRevision===current.revision&&step.reviewDigest===current.digest)?current:undefined)
     if(tab==="成果"){
       setResult(undefined)
       const delivered=await command("results",goal)
+      setFiles([])
+      if(!evidenceReady(d,delivered)){setPreview(undefined);setResult({...delivered,results:[]});return}
       setResult(delivered)
       const rows:Delivery[]=Array.isArray(delivered.deliveries)?delivered.deliveries:delivered.deliveryId?[{step:delivered.results[0]?.step||"交付",taskId:"",deliveryId:delivered.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
       const statuses:Record<string,Worktree>={}
@@ -405,7 +409,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     })
     setMemoryEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.memoryScopes?.[seat]===editor.scope)))
     setSoulEditors(current=>Object.fromEntries(Object.entries(current).filter(([seat,editor])=>list.intake?.soulScopes?.[seat]===editor.scope)))
-    if((goal?.id||"")!==id){clearGoalDrafts();show(undefined);setResult(undefined)}
+    if((goal?.id||"")!==id){clearGoalDrafts();show(undefined);setPersonal(undefined);setResult(undefined)}
     setIndex(list);select(goal?.id||"")
     await refresh(tab,goal?.id||"")
   }
@@ -607,7 +611,19 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
   }
   useGoalRefresh(index&&["进度","待办"].includes(view)?id:"",busy,()=>run(()=>refresh()))
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
-  const proofMissing=result?.verified===false||Boolean(d?.delegated&&result?.verified!==true)
+  const proofMissing=!d||!result||!evidenceReady(d,result)
+  const saveOwner=(action:string,args:Record<string,unknown>)=>run(async()=>{
+    let saved:boolean|undefined
+    try{saved=(await api(action,args)).updated!==false}
+    catch(e){if(!key.current)throw e}
+    show(undefined);setPersonal(undefined)
+    let recovering=false
+    await refresh(view,id,d=>{recovering=d.brain?.rooms?.responseState==="pending"})
+    if(recovering)return
+    if(saved===false)return say("没有新增记录，请核对当前状态。")
+    if(!saved)throw Error("未确认写入，请核对刚读取的记录。")
+    say(action==="decision-reveal"?"已显示建议。":action==="decision-choice"?"已记录你的选择。":action==="decision-recover"?"已恢复原选择。":action==="decision-feedback"?"已记录你的反馈。":"个人记忆已更新。")
+  })
   const intake=index?.intake
   const visibleIntakeItems=filterIntakeItems(intakeInbox?.items||[],intakeFilter)
   return <div ref={rootRef} tabIndex={-1} className="goal-controls" aria-busy={busy}>
@@ -625,12 +641,11 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
       <div className="gc-row"><strong>已连接 · {index.goals.length} 个登记目标</strong><button type="button" onClick={()=>run(()=>load())}>刷新</button><button type="button" onClick={disconnect}>断开</button></div>
       <nav aria-label="目标指挥台视图" onKeyDown={navKeys}>{(["进度","待办","成果","终端","资源","新目标"] as View[]).map(t=><button key={t} type="button" aria-current={view===t?"page":undefined} className={view===t?"primary":undefined} onClick={()=>change(t)}>{t}{t==="待办"&&d?.inbox.items.length?" "+d.inbox.items.length:""}</button>)}</nav>
       {view!=="资源"&&view!=="新目标"&&(id?<select aria-label="选择目标" value={id} onChange={e=>change(view,e.target.value)}>{index.goals.map((g,i)=><option key={g.id} value={g.id} disabled={g.disabled}>{i+1}. {g.title}</option>)}</select>:<section>暂无可用目标，请核对登记或创建新目标。</section>)}
-      {((["进度","待办","成果"].includes(view)&&id&&!d)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
+      {((["进度","待办","成果"].includes(view)&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
         <p>{error?"这一页数据读取失败（不是没有数据），请重试。":busy?"正在读取…":"数据还没读到，请重试。"}</p>
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
+      {view==="进度"&&(d||personal)&&<GoalBrief key={id} focus={focus} title={d?.title||""} brain={d?.brain||personal} budget={d?.status.budget} save={saveOwner}/>}
       {view==="进度"&&d&&<>
-        <GoalBrief key={id} focus={focus} title={d.title} brain={d.brain} budget={d.status.budget}
-          save={(action,args)=>run(async()=>{await api(action,args);show(undefined);await refresh();say(action==="decision-reveal"?"已显示建议。":action==="decision-choice"?"已记录你的选择。":action==="decision-feedback"?"已记录你的反馈。":"个人记忆已更新。")})}/>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
           <GoalProgress detail={d} accepted={accepted}/>
           {["ready","waiting","blocked","waiting_user_acceptance"].includes(d.status.phase)&&<button type="button" className="primary" onClick={()=>{
@@ -704,14 +719,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
       </>}
       {view==="待办"&&d&&<GoalInbox inbox={d.inbox} act={act} say={say}/>}
       {view==="成果"&&d&&result&&<>
-        <section><h3>{proofMissing?"待核实的成果":"独审通过的成果"} · {result.results.length}</h3>
-          {proofMissing&&<p role="alert">独审证据未通过核验，暂不能验收。请核对每项要求、产物与回执。</p>}
-          {result.checks?.map(check=><p key={check.line}>{check.verified?"已核实":"待核实"} · {check.criterion}（{d.steps.find(t=>t.key===check.step)?.label||"未匹配步骤"}）</p>)}
-          {!result.results.length&&<p>还没有通过独审的步骤。</p>}
-          {result.results.map((s,i)=><details key={s.step}><summary>{i+1}. {d.steps.find(t=>t.key===s.step)?.label||s.step} · 查看成果</summary>
-            <pre>{s.output}</pre>
-            {d.status.phase==="user_accepted"&&<button type="button" onClick={()=>act("remember "+s.step+" "+s.sha256,"将完整文本保存为此频道该席位的记忆？")}>保存为席位记忆</button>}
-          </details>)}
+        <section><GoalEvidence detail={d} result={result} act={act}/>
           {(()=>{
             const deliveries:Delivery[]=Array.isArray(result.deliveries)?result.deliveries:result.deliveryId?[{step:result.results[0]?.step||"交付",taskId:"",deliveryId:result.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
             const complete=deliveries.filter(item=>item.state==="delivery_recorded"&&Boolean(item.deliveryId)).length
@@ -754,7 +762,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
             </>
           })()}
         </section>
-        <section><h3 ref={previewHeadingRef} tabIndex={-1}>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
+        {!proofMissing&&<section><h3 ref={previewHeadingRef} tabIndex={-1}>成果附件</h3>{!files.length&&<p>暂无匹配当前成果的附件。</p>}
           {files.map(f=><article key={f.name}><b>{f.name}</b><br/><button type="button" onClick={()=>run(()=>download(f))}>校验并下载</button>
             {(/\.(png|jpe?g|pdf)$/i.test(f.name)||canPreviewText(f.name))&&<button type="button" aria-expanded={preview?.name===f.name} onClick={e=>{previewReturnRef.current=e.currentTarget;run(()=>download(f,true))}}>校验并预览</button>}</article>)}
           {preview&&<article className="gc-artifact-preview" aria-label={`预览 ${preview.name}`}>
@@ -766,7 +774,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
             {preview.kind==="markdown"&&<MarkdownText text={preview.text||""}/>}
             {preview.kind==="text"&&<pre className="gc-artifact-text">{preview.text}</pre>}
             {preview.truncated&&<p role="status">在线预览限前 64 KiB；下载文件可查看完整内容。</p>}
-          </article>}</section>
+          </article>}</section>}
       </>}
       {view==="终端"&&<section><h3>共享程序</h3>
         {screen?<><p>{screen.truncated?"最近输出 · 较早内容已截断":"当前输出"}</p><pre ref={terminalRef} className="gc-terminal" tabIndex={0} aria-label="共享程序输出">{screen.text||"等待程序输出"}</pre>

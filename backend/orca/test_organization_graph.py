@@ -53,10 +53,13 @@ class GraphTests(unittest.TestCase):
                 advance(group)
         with patch("time.time", return_value=now+20):
             self.assertEqual(advance(group)["actions"], [])
-            advance(replace(group, deadline=now+90))
+            rejected = advance(replace(group, deadline=now+90))
+            self.assertEqual(rejected["actions"], [
+                {"action": "organization_check", "state": "requires_recheck"}])
         self.assertEqual(len(self.prompts()), 1)
         first = ChannelTasks(self.db).get_task(self.ids["a"])
-        self.assertEqual(first["textExecution"]["status"], "reconciliation_required")
+        # Reject the overlay before touching the interrupted claim or its receipt.
+        self.assertEqual(first["textExecution"]["status"], "claimed")
 
     def test_reopen_tree_after_only_one_deadline_passed(self):
         self.contract["steps"][1]["dependsOn"] = []

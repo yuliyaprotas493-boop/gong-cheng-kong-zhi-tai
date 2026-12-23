@@ -315,6 +315,10 @@ def from_task(db, data_dir, task_id, revision, digest, repo, destination, base, 
             store = ChannelTasks(db)
             task = store.get_task(task_id)
             root, goal, children = gr.load_goal(store, root_id)
+            from channels import goal_origin
+            goal_origin.require(db, goal)
+            if "delegationBinding" in goal or "intentOwner" in goal:
+                raise ValueError("text-only goal cannot authorize engineering work")
             if (task['root'] != root_id or task_id not in {t['id'] for t in children}
                     or type(revision) is not int or task['revision'] != revision
                     or root['state'] not in ('queued', 'waiting') or goal['contract']['expiresAt'] <= time.time()

@@ -99,7 +99,10 @@ def _list(conn, goal_id):
 def list_items(db, goal_id):
     """Owner projection. A missing store stays missing on read."""
     with _store(db, goal_id) as conn:
-        return [] if conn is None else _list(conn, goal_id)
+        if conn is None or not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").fetchone():
+            return []
+        return _list(conn, goal_id)
 
 
 def import_item(db, goal_id, ref, *, source, scope, text, authorized, audience=None):

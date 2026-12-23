@@ -114,14 +114,19 @@ class Mandate(unittest.TestCase):
         cfg.change(self.root, gp.mr, cfg.snapshot(self.root, gp.mr)[3], seat="bing.2",
                    bindings=[models.binding("oc", "opencode", "oc/model")])
         decision = dict(reason="covered", extra=0, independent_families=1, planned=0)
-        with patch.object(gp.continuity, "councils", return_value={"bing.1": "bing.2"}):
+        with patch("bot_continuity.councils", return_value={"bing.1": "bing.2"}) as peers:
             result = host.commission(self.path, "work", self.envelope, current=lambda: self.rule,
                                      factory=self.factory, consultation=decision)
         goal = ChannelTasks(self.db).get_task(result["goalId"])
         self.assertEqual(set(goal["goalContract"]["stepIds"]), {"a", "b"})
         record = gp.read_record(ChannelTasks(self.db), "request1")
         self.assertEqual(record["consultation"], decision)
+        peers.assert_not_called()
         record.pop("consultation")
+        record["councils"] = {"bing.1": "bing.2"}
+        self.assertEqual(len(gp.parse_plan(self.output, record)["steps"]), 2)
+        # Old stored records retain their original prompt and expansion.
+        record.pop("originKind")
         self.assertEqual(len(gp.parse_plan(self.output, record)["steps"]), 4)
         self.assertEqual(self.commission()["state"], "needs_decision")
         self.assertEqual(len(self.prompts()), 1)

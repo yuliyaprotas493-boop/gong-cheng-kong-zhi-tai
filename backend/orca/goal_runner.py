@@ -77,8 +77,7 @@ def _step_state(store, task, ancestry):
                 return "reconciliation_required"
         except (ChannelTaskError, KeyError, TypeError, ValueError):
             return "reconciliation_required"
-        # Recover only existing evidence, even after deadline or dispatch cap.
-        return "ready_recover"
+        return leases_api.recovery_state(store, task)
     if run and run.get("status") not in ("claimed", "resource_waiting"):
         return "reconciliation_required"
     if task["state"] == "running" and not run:
@@ -86,12 +85,12 @@ def _step_state(store, task, ancestry):
     return gc.launch_blocker(store, task) or "ready"
 
 
-def status(db, goal_id):
+def status(db, goal_id, *, data_dir=None):
     store = ChannelTasks.goal_view(db, goal_id)
-    return snapshot_status(store, goal_id, load_goal(store, goal_id))
+    return snapshot_status(store, goal_id, load_goal(store, goal_id), db=db, data_dir=data_dir)
 
 
-def snapshot_status(store, goal_id, loaded):
+def snapshot_status(store, goal_id, loaded, *, db=None, data_dir=None, check_proof=True):
     root, goal, children = loaded
     states = snapshot_states(store, children)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
@@ -99,7 +98,9 @@ def snapshot_status(store, goal_id, loaded):
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
               "repairCount": len(t.get("textAttemptHistory", [])),
               "repairEligible": t["state"] == "paused" and gc.repair_blocker(store, t, 3) is None} for t in children]
-    return goal_response.status(root, goal, goal_id, steps, gc.plan_snapshot(store, root), time.time())
+    from delegated_goal import delivery_status
+    report = goal_response.status(root, goal, goal_id, steps, gc.plan_snapshot(store, root), time.time())
+    return delivery_status(db or getattr(store, 'path', None), root, report, store=store, children=children, data_dir=data_dir) if check_proof else report
 
 
 def next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch=False):
@@ -115,7 +116,7 @@ def next_action(store, task, goal, auto_review, repair_limit, manual_repair_disp
 
 
 def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit, pooled=False,
-                          manual_repair_dispatch=False):
+                          manual_repair_dispatch=False, allowed=None):
     """Select only independent ready work, shared workers may serve one seat concurrently."""
     root, goal, children = loaded
     if parallelism == 1 or root["state"] not in ("queued", "waiting"):
@@ -125,8 +126,9 @@ def parallel_construction(store, loaded, *, limit, parallelism, auto_review, rep
         return []
     chosen, seats = [], set()
     for task in children:
+        if allowed is not None and task["id"] not in allowed:
+            continue
         action = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
-        # Prioritize recovery, review and finalization; these change the DAG.
         if action is not None and action != "ready":
             return []
         if action == "ready" and (pooled or task["owner"] not in seats) and len(chosen) < capacity:
@@ -171,19 +173,19 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None, allowed=None):
+def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1, store=None, allowed=None, allocate=None):
     """One wave only. Even singleton work must obey the pool fence."""
     root, goal, children = loaded
     ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
     ready = {t["id"] for t in children if t["id"] in ready and
              (t.get("manualRepairAwaitingDispatch", False) is False or
               (manual and t.get("manualRepairAwaitingDispatch") is True))}
-    if allowed is not None:
+    if allowed is not None and allocate is None:
         ready.intersection_update(allowed)
     if not ready or root["state"] not in ("queued", "waiting"):
         return {**view, "actions": []}
     subscription = gc.allows_subscription(goal["contract"])
-    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg, contenders, mr.spend_account.scope(db, goal["contract"]))
+    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg, contenders, mr.spend_account.scope(db, goal["contract"]), **({"allocate": allocate} if allocate else {}))
     if reason:
         return {**view, "actions": [{"action": "elastic_plan", "state": "resource_waiting",
                                     "reason": reason, "claimIssued": False}]}
@@ -205,11 +207,11 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
     else:
         with ThreadPoolExecutor(max_workers=len(batch)) as executor:
             actions = dispatch_wave.construct(executor, execute, batch, wave, goal["dispatchCount"] == 0, policy["workerMiB"])
-    return {**status(db, root["id"]), "actions": actions}
+    return {**status(db, root["id"], data_dir=data_dir), "actions": actions}
 
 
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
-         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1, graph=None, organized=False):
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1, graph=None, organized=False, groups=None):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if elastic is not None:
         elastic_schedule.validate(elastic)
@@ -230,19 +232,23 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
     with mr.lock(tt.task_lock(db, goal_id)), ExitStack() as leases:
         store = dispatch_fence.tick_store(ChannelTasks, db, goal_id, elastic, authorization_guard)
         loaded = load_goal(store, goal_id)
-        view = snapshot_status(store, goal_id, loaded)
+        view = snapshot_status(store, goal_id, loaded, db=db, data_dir=data_dir)
         from delegated_goal import tick_allowed
         if not tick_allowed(db, loaded[1], authorization_guard) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
-            return {**view, "actions": actions}
-        allowed = None
-        if organized and graph is None:
-            from organization_graph import automatic
-            graph = automatic(loaded[1]["contract"], limit)
+            return leases_api.inactive(view, loaded[1], graph, groups)
+        allowed = allocate = None
+        from organization_policy import prepare
+        try:
+            store, loaded, graph = prepare(db, data_dir, store, loaded, graph, groups, organized, limit, authorization_guard)
+        except ValueError:
+            return {**view, "actions": [{"action": "organization_check", "state": "requires_recheck"}]}
         if graph is not None:
-            allowed = leases_api.claim(leases, graph, data_dir, loaded, view, limit, manual=manual_repair_dispatch,
+            allowed, allocate = leases_api.claim(leases, graph, data_dir, loaded, view, limit, db=db, elastic=elastic, manual=manual_repair_dispatch,
                                        auto_review=auto_review, repair_limit=repair_limit)
+            if allowed is None:
+                return leases_api.waiting(view)
         pool_revision = None
         if not formal_only and parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
             _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
@@ -250,20 +256,14 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 pool_revision = None
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
                                       auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision),
-                                      manual_repair_dispatch=manual_repair_dispatch)
-        if allowed is not None:
-            batch = [t for t in batch if t["id"] in allowed]
+                                      manual_repair_dispatch=manual_repair_dispatch, allowed=allowed)
         if batch:
-            # Check the shared contract once before submitting any worker.
-            # Task revision, dependencies, budget and authorization are rechecked per call.
             allow_subscription = gc.allows_subscription(loaded[1]["contract"])
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
                 futures = [executor.submit(department_worker, pool_revision, db, data_dir, task, factory, leases_api.task_guard(authorization_guard, allowed, task),
                                            allow_subscription, manual_repair_dispatch) for task in batch]
                 actions = [future.result() for future in futures]
-            return {**status(db, goal_id), "actions": actions}
-        # Reuse a read-only snapshot for skipped steps. Re-read the authority
-        # before each selected action and invalidate after every attempt.
+            return {**status(db, goal_id, data_dir=data_dir), "actions": actions}
         entries = view["steps"]
         if allowed is not None:
             entries = [s for s in entries if s["id"] in allowed]
@@ -339,8 +339,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
         if elastic is not None and not actions:
             return elastic_batch(db, data_dir, loaded, view, limit, elastic, factory,
-                                 authorization_guard, manual_repair_dispatch, contenders, store, allowed)
-        return {**status(db, goal_id), "actions": actions}
+                                 authorization_guard, manual_repair_dispatch, contenders, store, allowed, allocate)
+        return {**status(db, goal_id, data_dir=data_dir), "actions": actions}
 
 
 def repair_available(report, limit):
@@ -376,7 +376,7 @@ def main(argv=None):
             row = ChannelTasks(args.db).create_goal(args.channel, json.loads(Path(args.input).read_text()))
             result = status(args.db, row["id"])
         elif args.command == "status":
-            result = status(args.db, args.goal_id)
+            result = status(args.db, args.goal_id, data_dir=args.data_dir)
         elif args.command == "tick":
             result = tick(args.db, args.data_dir, args.goal_id, limit=args.limit, auto_review=args.auto_review,
                           repair_limit=args.repair_limit, parallelism=args.parallelism, elastic=args.elastic,
@@ -387,8 +387,8 @@ def main(argv=None):
                   manual_repair_dispatch=args.manual_repair_dispatch)
             return 0
         else:
-            ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence)
-            result = status(args.db, args.goal_id)
+            ChannelTasks(args.db).accept_goal(args.goal_id, expected_revision=args.expected_revision, evidence=args.user_evidence, data_dir=args.data_dir)
+            result = status(args.db, args.goal_id, data_dir=args.data_dir)
     except (ChannelTaskError, ValueError, OSError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1

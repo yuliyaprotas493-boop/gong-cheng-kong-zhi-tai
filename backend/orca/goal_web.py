@@ -273,6 +273,11 @@ def active_goal_status(store, db, registrations, channel, request_id):
     return {"id": goal["id"], "phase": phase}
 
 
+def _manual_proposal(record):
+    return (isinstance(record, dict) and "delegationBinding" not in record
+            and goal_planner.goal_origin.known_plan(record))
+
+
 def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=None,
              github_check_run_queue_path=None, github_review_queue_path=None, linear_issue_queue_path=None,
              linear_issue_policy=None, schedule_registry_path=None, repository_workspace_source=None):
@@ -532,7 +537,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         store = mobile.ChannelTasks(db)
         record = store._data.get("goalPlanning", {}).get(request_id)
         now = mobile.time.time()
-        if (not isinstance(record, dict)
+        if (not _manual_proposal(record)
                 or record.get("scope") != goal_planner.tt.scope_of(data)
                 or goal_planner.existing_goal(store, request_id)
                 or not goal_planner.current(store, record)
@@ -564,7 +569,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             store = mobile.ChannelTasks(db)
             record = store._data.get("goalPlanning", {}).get(request_id)
             now = mobile.time.time()
-            if (not isinstance(record, dict)
+            if (not _manual_proposal(record)
                     or record.get("scope") != goal_planner.tt.scope_of(data)
                     or goal_planner.existing_goal(store, request_id)
                     or not goal_planner.current(store, record)
@@ -588,7 +593,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         items = []
         dismissed = []
         for rid, record in store._data.get("goalPlanning", {}).items():
-            if (record["scope"] != goal_planner.tt.scope_of(data)
+            if (not _manual_proposal(record) or record["scope"] != goal_planner.tt.scope_of(data)
                     or goal_planner.existing_goal(store, rid)
                     or not goal_planner.current(store, record)
                     or record["envelope"]["expiresAt"] <= mobile.time.time()):
@@ -629,14 +634,16 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
-    if action in ("decision-choice", "decision-feedback", "decision-reveal"):
+    if action in ("decision-choice", "decision-feedback", "decision-reveal", "decision-recover"):
         from decision_host import respond
         return respond(path, cfg, row, body)
-    if action in ("memory-correct", "memory-withdraw"):
-        from owner_brief import change
-        return change(path, cfg, row, body)
-    if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair", "review_step", "review_artifact"):
-        raise ValueError("delegated plan requires new authorization")
+    if action in ("memory-correct", "memory-withdraw", "memory-list"):
+        from owner_controls import manage
+        return manage(path, cfg, row, body)
+    if action in ("apply", "revise", "handoff_step", "request_repair", "review_step", "review_artifact"):
+        current, _, _, _ = mobile._access(path, gid, row["authorizationDigest"], readonly=True)
+        if "delegation" in row or not mobile.wake.enrollment_matches(current, cfg, row):
+            raise ValueError("delegated or changed plan requires new authorization")
     if action == "request_repair":
         required = {"action", "id", "step", "revision", "digest"}
         if (set(body) != required or not isinstance(body["step"], str)
@@ -688,11 +695,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             raise ValueError("step review is stale or unavailable")
 
         def review_guard():
-            current_config = mobile.wake.read_config(path)
-            if not mobile.wake.enrollment_matches(current_config, cfg, row):
-                return False
-            current_root = mobile.ChannelTasks(db).get_task(gid)
-            return mobile.wake.authorization_digest(db, current_root) == row["authorizationDigest"]
+            current_config, live_row, _, _ = mobile._access(path, gid, row["authorizationDigest"], readonly=True)
+            return "delegation" not in live_row and mobile.wake.enrollment_matches(current_config, cfg, row)
 
         import task_text
         if action == "review_artifact":
@@ -802,8 +806,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 item.update(reviewPending=False, handoffEligible=False, manualRepairEligible=False)
         from owner_brief import project
         brief = project(cfg, row, loaded, sync)
-        if not mobile.wake.enrollment_matches(mobile.wake.read_config(path), cfg, row):
-            raise ValueError("enrollment changed")
+        mobile.confirm_read(path, cfg, row, store, loaded)
         return dict(**sync, brain=brief, delegated="delegation" in row, steps=steps, handoffSnapshot=handoff_snapshot,
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],

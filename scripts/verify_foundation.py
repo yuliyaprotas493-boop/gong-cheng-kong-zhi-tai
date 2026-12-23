@@ -54,12 +54,17 @@ def isolated(root):
     return env
 
 
-def commands(stress):
+def commands(stress, upgrade=False):
     py = sys.executable
     for op in ("build", "test"):
         yield "rust-" + op, ["cargo", op, "--release", "--offline", "--locked", "--manifest-path", MANIFEST]
+    if upgrade:
+        yield "origin-upgrade", [py, "scripts/check_goal_origin_upgrade.py"]
+        yield "decision-upgrade", [py, "scripts/check_decision_upgrade.py"]
+        yield "organization-upgrade", [py, "scripts/check_organization_upgrade.py"]
     yield "rules", [py, "scripts/context_compiler.py", "check"]
     yield "push-scan-selftest", [py, "scripts/gate-push-scan.py", "--selftest"]
+    yield "owner-journey", [py, "-IB", "scripts/check_owner_journey.py"]
     yield "goal-chain", ["bash", "scripts/verify-goal-chain.sh"]
     yield "context", [py, "-m", "unittest", "backend.context_compiler.test_context_compiler",
                       "backend.context_compiler.test_dispatch_prompt_hook", "backend.evolution.test_evolution_wave3"]
@@ -108,7 +113,7 @@ def require(condition, error):
         raise ValueError(error)
 
 
-_UNITTEST = {"goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
+_UNITTEST = {"decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
              "cutover4_runners", "envelope", "acceptance-tests"}
 
 
@@ -119,10 +124,36 @@ def verify(name, log):
                 "missing Python test suite")
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
+        if name == "decision-upgrade":
+            require(int(counts[0]) >= 2 and all("test_" + case + " (" in log for case in (
+                "choice_order", "legacy_culture")), "missing private data upgrade coverage")
+        if name == "organization-upgrade":
+            require(int(counts[0]) >= 4 and all("test_" + case + " (" in log for case in (
+                "unbound_graph", "manual", "finalize", "changed")), "missing organization upgrade coverage")
+        if name == "origin-upgrade":
+            require(int(counts[0]) >= 9 and all("test_" + case + " (" in log for case in (
+                "inventory", "unbound", "accept", "bound", "signed", "manual", "materials", "replan", "revise")),
+                "missing legacy upgrade coverage")
         return dict(pythonTests=sum(map(int, counts)))
+    if name == "owner-journey":
+        record = json.loads(log)
+        transfer = record.get("handoff", {})
+        require(all(record.get(key) is True for key in ("ok", "simulated", "mobileConfirmation", "privacyChecks"))
+                and record.get("tasks") == record.get("reviews") == record.get("organizationGroups") == 4
+                and record.get("reviewPromptsChecked") == 4 and transfer.get("deniedChanges") == 2
+                and record.get("acceptanceChecks") == record.get("restrictedWorkerPrompts") == 2
+                and record.get("verifiedSignoffs") == record.get("blindSamples") == record.get("corrections") == 1
+                and record.get("withdrawals") == 2 and record.get("sourcePerAcceptedMicros") == "11"
+                and record.get("sourceStageCalls") == dict(plan=1, consult=2, construction=4, review=4)
+                and record.get("includedRouteWarmups") == 2 and record.get("tokens", 0) is None
+                and transfer.get("httpRequests") == transfer.get("transferredDependencies") == 1
+                and transfer.get("targetSettledMicros") == 1 and transfer.get("replayRequests") == 0
+                and transfer.get("directWriteback") is False, "incomplete owner journey")
+        return record
     if name == "goal-brief":
         require(all(mark in log for mark in ("Authenticated loopback owner changes persisted",
-                "Authenticated loopback decision and cultural feedback persisted",
+                "Hidden source withdrawn, stale recovery rejected",
+                "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked",
                 "390×844: all five goal views", "1440×900: all five goal views")),
                 "missing authenticated owner or five-entry browser coverage")
         return {"viewports": 2}
@@ -230,6 +261,7 @@ def run(name, argv, env, logs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stress", action="store_true", help="Write up to 4 GiB across local clients")
+    parser.add_argument("--upgrade", action="store_true", help="Require real local 7ecd519 and d6f9120 ledger upgrades")
     opts = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Linux with /proc and cgroup v2 readings is required")
@@ -241,12 +273,12 @@ def main():
     adopt_orphans()
     logs = Path(tempfile.mkdtemp(prefix="console-foundation-"))
     print(f"Local test results in {logs}", flush=True)
-    report = dict(passed=False, stress=opts.stress, offline=True, tests={})
+    report = dict(passed=False, stress=opts.stress, upgrade=opts.upgrade, offline=True, tests={})
     start = monotonic()
     with tempfile.TemporaryDirectory(prefix="console-test-home-") as home:
         env = isolated(Path(home))
         try:
-            for name, argv in commands(opts.stress):
+            for name, argv in commands(opts.stress, opts.upgrade):
                 report["lastStep"] = name
                 try:
                     result = run(name, argv, env, logs)

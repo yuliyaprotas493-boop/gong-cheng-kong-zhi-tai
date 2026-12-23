@@ -86,7 +86,9 @@ def _access(db, root, grant):
     if "intentMaterials" in goal:
         from intent_materials import require_current
         require_current(db, goal)
+    from organization_policy import require_handoff
     if "delegationBinding" not in goal:
+        require_handoff(db, root, grant.step, grant.expires)
         if grant.enrollment_id is not None:
             raise PermissionError("handoff enrollment mismatch")
         return
@@ -101,6 +103,7 @@ def _access(db, root, grant):
                 and grant.generation == bound["generation"] and grant.expires <= row["delegation"]["expires"]
                 and Path(config["db"]).resolve() == Path(db).resolve()
                 and delegated_goal.live(config, row, root)):
+            require_handoff(db, root, grant.step, grant.expires, row)
             return
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -129,7 +132,8 @@ def open_session(db, *, source, target, grant, current, peer_time):
                in ("claimed", "reconciliation_required") for task in tasks):
             raise ValueError("recover existing review evidence before handoff")
         states = runner.snapshot_states(store, tasks)
-        if any(s in ("ready_recover", "reconciliation_required", "ready_finalize") for s in states.values()):
+        if any(s in ("ready_recover", "reconciliation_required", "ready_finalize", "review_required")
+               for s in states.values()):
             raise ValueError("recover existing evidence before handoff")
         by_key = {t["goalStep"]["key"]: t for t in tasks}
         task = by_key.get(grant.step)
@@ -158,6 +162,15 @@ def open_session(db, *, source, target, grant, current, peer_time):
             latest = fresh.get_task(grant.goal_id)
             if gc.plan_snapshot(fresh, latest) != grant.snapshot:
                 raise PermissionError("handoff plan changed")
+            _access(db, latest, grant)
+            from step_proof import dependencies
+            from channel_tasks import ChannelTaskError
+            location = Path(grant.source.environment)
+            try:
+                dependencies(db, location if location.is_absolute() else Path(db).resolve().parent,
+                             fresh, fresh.get_task(task["id"]), handoff=True)
+            except (ChannelTaskError, OSError, ValueError, KeyError, TypeError):
+                raise PermissionError("unverified source evidence") from None
             _access(db, latest, grant)
             _clock(grant, peer_time)
             return {"session": secrets.token_hex(16), "version": goal.get("planRevision", 1),

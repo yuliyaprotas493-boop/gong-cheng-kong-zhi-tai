@@ -19,7 +19,7 @@ class RunnerScanTests(unittest.TestCase):
         self.reads = 0
         self.calls = []
         self.root = {"id": "g", "state": "waiting", "revision": 1,
-                     "goalContract": {"version": 1, "digest": "digest", "dispatchCount": 0,
+                     "goalContract": {"version": 1, "originKind": "manual", "digest": "digest", "dispatchCount": 0,
                                       "contract": {"expiresAt": time.time()+3600, "maxDispatches": 100}, "stepIds": {}}}
         self.tasks = {}
         self.on_read = lambda: None

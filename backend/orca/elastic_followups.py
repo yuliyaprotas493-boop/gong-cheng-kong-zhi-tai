@@ -153,6 +153,8 @@ def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
     if not permitted:
         return None
     subscription = gc.allows_subscription(loaded[1]["contract"])
+    import review_families
+    families = review_families.current(wave.db, loaded[0])
     authors = {}
     for task in tasks:
         # Read the original receipt. Never trust a model label from a UI or
@@ -161,7 +163,7 @@ def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
         try:
             tt.read_output(wave.root, task)
             receipt = wave.root / "resource-receipts" / (run["invocation"] + ".json")
-            author = review.model_id(review.actual_attempt(json.loads(receipt.read_text()))["model"])
+            author = review_families.route_key(families, review.actual_attempt(json.loads(receipt.read_text())))
         except _RECHECK:
             # The individual checks can isolate one stale author receipt.
             return None

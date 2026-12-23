@@ -12,6 +12,26 @@ import verify_foundation as verify
 
 
 class Acceptance(unittest.TestCase):
+    def test_upgrade_and_owner_checks_are_not_implicit_or_skippable(self):
+        self.assertNotIn("origin-upgrade", dict(verify.commands(False)))
+        self.assertIn("origin-upgrade", dict(verify.commands(False, upgrade=True)))
+        with self.assertRaises(ValueError):
+            verify.verify("origin-upgrade", "Ran 9 tests in 0.1s\nOK\n")
+        with self.assertRaises(ValueError):
+            verify.verify("goal-brief", "Authenticated loopback owner changes persisted\n"
+                          "Authenticated loopback decision and cultural feedback persisted\n"
+                          "390×844: all five goal views\n1440×900: all five goal views")
+
+    def test_reject_incomplete_journey_and_missing_legacy_checks(self):
+        self.assertIn("owner-journey", dict(verify.commands(False)))
+        self.assertIn("decision-upgrade", dict(verify.commands(False, upgrade=True)))
+        with self.assertRaisesRegex(ValueError, "private data"):
+            verify.verify("decision-upgrade", "Ran 2 tests in 0.1s\nOK\n")
+        for data in ({"ok": True}, {"ok": True, "tasks": 4, "reviews": 4,
+                                     "handoff": {"httpRequests": 1, "replayRequests": 1}}):
+            with self.assertRaisesRegex(ValueError, "incomplete owner"):
+                verify.verify("owner-journey", json.dumps(data))
+
     def test_only_heavy_profile_includes_large_payloads_and_long_recovery(self):
         default = dict(verify.commands(False))
         stress = dict(verify.commands(True))

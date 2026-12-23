@@ -16,7 +16,7 @@ def inspection_stamp(config, row):
             stamp.append([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
         except OSError:
             stamp.append(None)
-    return [stamp, config.get("organization"), row.get("projectId"), row.get("acceptedCostMicros"), row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
+    return [stamp, config.get("organization"), row.get("projectId"), row.get("organizationGroups"), row.get("enrollmentId"), config.get("elastic"), config.get("stepParallelism"), row["authorizationDigest"], row["autoReview"], row["repairLimit"], row.get("replanLimit", 0), row.get("engineering")]
 
 
 @contextmanager
@@ -57,7 +57,7 @@ def take_slot(path, config, held):
 
 # Only allowlisted local reasons enter durable state. A provider response
 # or exception can include credentials, customer text, or private paths.
-_TRANSIENT = {"agent_capacity", "seat_capacity", "pool_reserved", "pool_unavailable", "memory_pressure"}
+_TRANSIENT = {"organization_waiting", "agent_capacity", "seat_capacity", "pool_reserved", "pool_unavailable", "memory_pressure"}
 _KNOWN = _TRANSIENT | {"no_eligible_pool", "no_assignment", "configuration_changed",
                        "capacity_or_dispatch_limit", "budget_unavailable", "budget_exhausted", "budget_unpriced"}
 
@@ -169,6 +169,11 @@ def projects_for(config):
         raise ValueError("explicit organization flag required")
     hints = {}
     for row in config["goals"]:
+        if "organizationGroups" in row:
+            from organization_policy import parse
+            if not enabled:
+                raise ValueError("organization groups require explicit organization")
+            parse(row["organizationGroups"])
         delegated = row.get("delegation", {}).get("project")
         project = row.get("projectId", delegated or row["id"])
         cost = row.get("acceptedCostMicros", 0)
@@ -176,12 +181,12 @@ def projects_for(config):
                 or type(cost) is not int or not 0 <= cost < 2**64):
             raise ValueError("invalid project hints")
         hints[row["id"]] = (project, cost)
-    return hints if enabled and len(hints) > 1 else None
+    return hints if enabled and hints else None
 
 
-def ranked(rows, last, projects):
+def ranked(rows, last, projects, history=None):
     """Optional trusted scheduling hints. Never changes eligibility or enrollment."""
-    if projects is None:
+    if projects is None or len(rows) < 2:
         return sorted(rows, key=lambda r: order(last, r["id"]))
     import json
     import subprocess
@@ -196,6 +201,15 @@ def ranked(rows, last, projects):
                 or any(type(v) is not int or not 0 <= v < 2**64 for v in (cost, turn))):
             raise ValueError("invalid project scheduling hints")
         batch.append([dense.setdefault(project, len(dense)), str(turn), str(cost)])
+    # Feed the project's carried turn to its last sibling in the Rust
+    # ordering. This preserves the relative order of that project's goals.
+    holders = {}
+    for i, (project, turn, cost) in enumerate(batch):
+        holders[project] = max(holders.get(project, ()), (int(turn), int(cost), i))
+    for name, project in dense.items():
+        served = (history or {}).get(_project_key(name), 0)
+        turn, _, i = holders[project]
+        batch[i][1] = str(max(turn, served))
     result = subprocess.run([str(mr.org._console_core_bin()), "project-order", "--stdin"],
                             input=json.dumps(batch), text=True, capture_output=True, check=True,
                             timeout=2, env={"PATH": os.getenv("PATH", "")})
@@ -204,3 +218,36 @@ def ranked(rows, last, projects):
             or sorted(indices) != list(range(len(rows)))):
         raise ValueError("invalid project order")
     return [rows[i] for i in indices]
+
+
+def authority_row(row):
+    """Scheduling cost is mutable and grants no rights."""
+    return {k: v for k, v in row.items() if k != "acceptedCostMicros"}
+
+
+def enrollment_matches(current, expected, row):
+    """Fence selected goal authority and shared scheduler policy."""
+    if not isinstance(current, dict):
+        return False
+    if {k: v for k, v in current.items() if k != "goals"} != {
+            k: v for k, v in expected.items() if k != "goals"}:
+        return False
+    found = next((r for r in current.get("goals", []) if r.get("id") == row["id"]), None)
+    return found is not None and authority_row(found) == authority_row(row)
+
+
+def note_turn(data, projects, tid, turn):
+    if projects:
+        # Keep service history across replacement of a project's last goal.
+        # No project text enters the state file. Retain only active projects.
+        previous = data.get("projectTurns", {})
+        turns = {_project_key(name): previous.get(_project_key(name), 0)
+                 for name, _ in projects.values()}
+        key = _project_key(projects[tid][0])
+        turns[key] = max(turns[key], turn)
+        data["projectTurns"] = turns
+
+
+def _project_key(name):
+    import hashlib
+    return hashlib.sha256(name.encode()).hexdigest()

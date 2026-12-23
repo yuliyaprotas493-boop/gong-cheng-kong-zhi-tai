@@ -127,8 +127,8 @@ class DispatchWave:
             self.cv.wait_for(lambda: request.done or self.pending[0] is request)
             if not request.done:
                 # Each worker can have only one outstanding operation.
-                # Group independent siblings, never future arrivals. The
-                # oldest skipped waiter becomes leader immediately after us.
+                # Claims may take one more snapshot before publication.
+                # The oldest skipped waiter becomes leader immediately after us.
                 group = [item for item in self.pending
                          if (item.phase, item.generation) == (phase, generation)]
             else:
@@ -160,6 +160,26 @@ class DispatchWave:
             raise request.take_error()
         return request.result
 
+    def _claims(self, group, generation):
+        """After drafting, admit already queued siblings once. Never wait for one."""
+        yield from group
+        with self.cv:
+            if len(self.pending) <= len(group) or self.pending[0] is not group[0]:
+                return
+            # _Request uses object identity. Never run a callback under cv.
+            original = set(group)
+            tasks = {item.task_id for item in group}
+            extra = []
+            for item in self.pending:
+                if (item not in original and item.phase == "claim" and item.generation == generation
+                        and item.task_id not in tasks):
+                    tasks.add(item.task_id)
+                    extra.append(item)
+            # call() releases this exact group, including after a failed
+            # publication. A CAS retry rechecks it without another scan.
+            group.extend(extra)
+        yield from extra
+
     def _perform(self, group, phase, generation):
         writing = phase in ("claim", "receipt", "finalize")
         with tt.ledger_write(self.db) if writing else nullcontext():
@@ -171,7 +191,9 @@ class DispatchWave:
                     if not valid and phase != "receipt":
                         raise BlockedError("worker authority changed")
                     draft = _Draft(store) if writing else None
-                    for item in group:
+                    join = (phase == "claim" and generation and attempt == 0
+                            and os.environ.get("CONSOLE_CLAIM_JOIN") == "1")
+                    for item in self._claims(group, generation) if join else group:
                         item.result = item.error = None
                         try:
                             if writing:

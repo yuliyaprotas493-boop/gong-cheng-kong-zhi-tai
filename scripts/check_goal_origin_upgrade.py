@@ -78,6 +78,8 @@ def prepare(cases):
             fixed(case.db, dict(case.envelope, steps=case.steps))
         elif name == "planned":
             case.apply(case.plan()["proposalDigest"])
+        elif name == "signed":
+            case.test_delegation_to_independent_evidence()
         elif name == "reviewed":
             # 历史测试已检查独立审核、证据与待签收状态。在用户签收前截停。
             with patch.object(mobile_goal, "execute", stop_before_accept), case.assertRaises(BeforeAcceptance):
@@ -116,11 +118,27 @@ def verify():
             self.row = gp.existing_goal(self.store, "request1")
             self.goal = self.row["id"]
             self.contract = self.row["goalContract"]
-            self.assertEqual("delegationBinding" in self.contract, name == "bound")
+            self.assertEqual("delegationBinding" in self.contract, name in ("bound", "signed"))
             self.assertEqual("request1" in self.store._data.get("goalPlanning", {}), name not in ("manual", "fixed", "materials"))
             self.assertEqual("intentOwner" in self.contract, name in ("fixed", "materials"))
             self.assertEqual("intentMaterials" in self.contract, name == "materials")
             self.assertNotIn("originKind", self.contract)
+
+        def test_inventory(self):
+            import goal_origin_review as review
+            for name, reason in [("paused", "legacy_plan_ambiguous"), ("planned", "legacy_plan_ambiguous"),
+                                 ("fixed", "legacy_fixed_unproven"), ("manual", "manual"),
+                                 ("signed", "acceptance_unproven"), ("bound", "delegated_bound")]:
+                with self.subTest(name=name):
+                    self.load(name)
+                    before = self.db.read_bytes(), self.db.stat().st_mtime_ns
+                    report = review.inventory(self.db, self.path if self.path.exists() else None)
+                    self.assertEqual(report["summary"]["total"], 1)
+                    self.assertIn(reason, report["items"][0]["reasons"])
+                    if name in ("bound", "signed"):
+                        self.assertIn("planning_receipt_unproven", report["items"][0]["reasons"])
+                    self.assertEqual(report["items"][0]["fingerprint"], review.fingerprint(self.db, self.goal))
+                    self.assertEqual((self.db.read_bytes(), self.db.stat().st_mtime_ns), before)
 
         def test_unbound(self):
             for name in ("paused", "active", "planned", "fixed"):
@@ -157,6 +175,7 @@ def verify():
 
         def test_accept(self):
             self.load("reviewed")
+            self.assertEqual(gr.status(self.db, self.goal)["phase"], "blocked")
             before = self.db.read_bytes()
             self.assertTrue(all(gr.gc.accepted(self.store.get_task(step))
                                 for step in self.contract["stepIds"].values()))
@@ -184,12 +203,36 @@ def verify():
             with self.assertRaisesRegex(ValueError, "material grant"):
                 intent_materials.require_current(self.db, self.contract)
 
+        def test_signed(self):
+            import mobile_goal
+            self.load("signed")
+            row, = wake.read_config(self.path)["goals"]
+            before = self.db.read_bytes()
+            self.assertNotIn("acceptancePlanSnapshot", self.contract)
+            for command in ("status", "results"):
+                view = mobile_goal.execute(self.path, self.goal, row["authorizationDigest"], command, owner=True)
+                self.assertEqual(view["acceptanceSnapshot"], self.contract["acceptanceSnapshot"])
+                self.assertFalse(view["canAccept"])
+                self.assertFalse(view["verified"])
+            self.assertEqual(len(view["checks"]), 2)
+            self.assertEqual(self.db.read_bytes(), before)
+
         def test_bound(self):
             self.load("bound")
             self.assertEqual(gr.tick(self.db, self.root, self.goal)["actions"][0]["state"], "requires_recheck")
             self.assertFalse(self.client.clients)
-            self.assertEqual(wake.cycle(self.path)["state"], "action_processed")
-            self.assertEqual(len(self.client.prompts()), 1)
+            before = self.db.read_bytes()
+            config = wake.read_config(self.path)
+            row, = config["goals"]
+            from delegated_goal import live
+            self.assertTrue(live(config, row, self.row))
+            self.assertNotIn("planningReceiptDigest", self.contract)
+            self.assertEqual(wake.inspect_goal(config, row), "authorization_changed")
+            self.assertEqual(wake.cycle(self.path)["state"], "idle")
+            self.assertEqual(wake.advance_goal(config, row, config_path=self.path)
+                             ["actions"][0]["state"], "requires_recheck")
+            self.assertFalse(self.client.clients)
+            self.assertEqual(self.db.read_bytes(), before)
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Upgrade)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
@@ -203,7 +246,7 @@ def main():
         env = dict(HOME=str(work), TMPDIR=str(work), PATH=os.environ["PATH"])
         python = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
         for revision, names in [(LEGACY, ["active", "paused", "planned", "manual", "reviewed", "replan", "revise", "fixed"]),
-                                (BOUND, ["bound", "materials"])]:
+                                (BOUND, ["bound", "materials", "signed"])]:
             archive(revision, work / revision)
             subprocess.run([*python, "prepare", revision, *names], env=env, cwd=work, check=True)
         return subprocess.run([*python, "verify"], env=env, cwd=work).returncode

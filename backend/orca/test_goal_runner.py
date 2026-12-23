@@ -89,9 +89,15 @@ class GoalRunnerTests(unittest.TestCase):
         self.assertEqual(self.tick()["phase"], "waiting_user_acceptance")
         current = gr.status(self.db,self.id)
         self.assertEqual(current["dispatchCount"], 2)
+        with patch.object(time, "time", return_value=current["expiresAt"]):
+            self.assertEqual(gr.status(self.db, self.id)["phase"], "deadline_reached")
+            with self.assertRaises(BlockedError):
+                ChannelTasks(self.db).accept_goal(self.id, expected_revision=current["revision"], evidence="too late")
         self.assertNotEqual(ChannelTasks(self.db).get_task(self.id)["state"], "completed")
         ChannelTasks(self.db).accept_goal(self.id, expected_revision=current["revision"], evidence="explicit user acceptance test")
         self.assertEqual(gr.status(self.db,self.id)["phase"], "user_accepted")
+        with patch.object(time, "time", return_value=current["expiresAt"]):
+            self.assertEqual(gr.status(self.db, self.id)["phase"], "user_accepted")
         self.assertEqual(self.tick()["actions"], [])
 
     def test_invalid_plan_does_not_write_tasks(self):

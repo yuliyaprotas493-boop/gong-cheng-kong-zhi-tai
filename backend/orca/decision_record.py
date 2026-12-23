@@ -39,11 +39,15 @@ def _digest(*values):
     return hashlib.sha256(_json(values).encode()).hexdigest()
 
 
-def _identity(db, subject, project, request_id, version):
+def _partition(db, subject, project):
     ledger = Path(db).resolve()
     owner = _digest(str(ledger), _text(subject), _text(project))
-    key = _digest(owner, _text(request_id), _text(version))
-    return ledger.parent / '.decisions' / (owner + '.sqlite'), key
+    return ledger.parent / '.decisions' / (owner + '.sqlite'), owner
+
+
+def _identity(db, subject, project, request_id, version):
+    path, owner = _partition(db, subject, project)
+    return path, _digest(owner, _text(request_id), _text(version))
 
 
 @contextmanager
@@ -75,9 +79,19 @@ def _open(path, *, create=False, write=False):
         yield conn
 
 
+def _safety(value):
+    """The host supplies an attributed assessment, never model or client flags."""
+    flags = ("critical", "mustEscalate", "escalated")
+    if (type(value) is not dict or set(value) != {"source", "version", *flags}
+            or not _text(value["source"]) or not _time(value["version"])
+            or any(type(value[k]) is not bool for k in flags)):
+        raise ValueError("invalid safety assessment")
+    return value
+
+
 def seal(db, *, subject, project, request_id, version, input_version, policy_version,
          samples, options, risks, recommendation, action_allowed, stop_reason,
-         reopen, now, prediction=None):
+         reopen, now, prediction=None, safety=None):
     """Persist once. A replay may advance the clock, never change the inputs."""
     path, key = _identity(db, subject, project, request_id, version)
     _time(now)
@@ -97,7 +111,8 @@ def seal(db, *, subject, project, request_id, version, input_version, policy_ver
                       policy_version=_text(policy_version), samples=refs, options=choices,
                       risks=_strings(risks), recommendation=recommendation,
                       action_allowed=action_allowed, stop_reason=_text(stop_reason),
-                      reopen=_text(reopen), prediction=prediction))
+                      reopen=_text(reopen), prediction=prediction,
+                      **({"safety": _safety(safety)} if safety is not None else {})))
     with _open(path, create=True, write=True) as conn:
         row = conn.execute("SELECT body,sealed FROM decisions WHERE key=?", (key,)).fetchone()
         if row is None:
@@ -107,6 +122,30 @@ def seal(db, *, subject, project, request_id, version, input_version, policy_ver
         else:
             now = row[1]
     return dict(json.loads(body), sealed_at=now)
+
+
+def _exposed(conn, request_id, key):
+    if (conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='advice_seen'").fetchone()
+            and conn.execute("SELECT 1 FROM advice_seen WHERE request=?", (_digest(request_id),)).fetchone()):
+        return True
+    # Older private partitions did not label suggestions. A prior observation
+    # for another room version cannot certify a blind choice on this request.
+    return bool(conn.execute("""SELECT 1 FROM decisions WHERE key!=?
+        AND json_extract(body,'$.version') LIKE 'rooms:%'
+        AND json_extract(body,'$.request_id')=? LIMIT 1""", (key, request_id)).fetchone())
+
+
+def advice_seen(db, *, subject, project, request_id, version, mark=False):
+    """The partition identifies the owner/project. Mode and version never reset exposure."""
+    path, key = _identity(db, subject, project, request_id, version)
+    with _open(path, write=mark) as conn:
+        if mark:
+            if not conn.execute("SELECT 1 FROM decisions WHERE key=?", (key,)).fetchone():
+                raise ValueError("unsealed advice")
+            conn.execute("CREATE TABLE IF NOT EXISTS advice_seen(request TEXT PRIMARY KEY) STRICT")
+            conn.execute("INSERT OR IGNORE INTO advice_seen VALUES(?)", (_digest(request_id),))
+            return True
+        return _exposed(conn, request_id, key)
 
 
 def feedback(db, *, subject, project, request_id, version, event_id, source, choice,
@@ -131,9 +170,17 @@ def feedback(db, *, subject, project, request_id, version, event_id, source, cho
                 raise ValueError("unknown option")
             old = conn.execute("SELECT key,body FROM events WHERE event=?", (event_id,)).fetchone()
             if old:
-                if old != (key, body):
+                previous = json.loads(old[1])
+                previous.pop("exposure_checked", None)
+                if old[0] != key or previous != event:
                     raise ValueError("feedback replay conflict")
                 return False
+            if owner_binding:
+                # Stamp attribution in the transaction that serializes advice
+                # release and feedback. Later advice cannot alter this event.
+                if not shown and _exposed(conn, request_id, key):
+                    event["shown"] = json.loads(row[0])["options"]
+                body = _json(dict(event, exposure_checked=True))
             conn.execute("INSERT INTO events VALUES(?,?,?,?)", (event_id, key, body, now))
             return True
     except FileNotFoundError:

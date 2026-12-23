@@ -10,6 +10,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND), str(BACKEND / "channels"), str(BACKEND / "orca")]
 import goal_runner as runner
 import goal_wakeup as wake
+from goal_queue import authority_row
 from channel_tasks import ChannelTasks
 
 
@@ -46,7 +47,7 @@ def delivery_rows(policy, goal, root, children, store):
     return rows
 
 
-def _access(path, goal_id, digest, *, readonly):
+def _access(path, goal_id, digest, *, readonly, observe_only=False):
     if not Path(path).is_absolute():
         raise ValueError
     config = wake.read_config(path)
@@ -57,10 +58,16 @@ def _access(path, goal_id, digest, *, readonly):
     loaded = runner.load_goal(store, goal_id)
     if wake.authorization_digest(config["db"], loaded[0]) != digest:
         raise ValueError
+    from channels import goal_origin
+    if not goal_origin.recognized(config["db"], loaded[1]):
+        raise ValueError("goal origin requires review")
+    if "intentMaterials" in loaded[1]:
+        from intent_materials import require_current
+        require_current(config["db"], loaded[1])
     if "delegationBinding" in loaded[1] or "delegation" in row:
         from delegated_goal import live
         if (loaded[1].get("delegationBinding", {}).get("config") != str(Path(path).resolve())
-                or not live(config, row, loaded[0])):
+                or not live(config, row, loaded[0], readonly=observe_only)):
             raise ValueError("delegation changed")
     return config, row, store, loaded
 
@@ -75,10 +82,28 @@ def _inbox(store, loaded, digest):
     return {"token": proof, "items": items}
 
 
-def _status(config, store, loaded, owner):
+def _proof(config, row, root):
+    from delegated_goal import evidence
+    proof = evidence(config, row, root)
+    accepted = root["state"] == "completed" and bool(root["goalContract"].get("acceptanceEvidence"))
+    history = root["goalContract"].get("acceptanceSnapshot") if accepted else None
+    if history is not None and (not isinstance(history, str) or len(history) != 64
+                                or any(c not in "0123456789abcdef" for c in history)):
+        raise ValueError("invalid acceptance snapshot")
+    snapshot = proof.get("snapshot")
+    verified = bool(snapshot and (snapshot == history if accepted else proof["ready"]))
+    return dict(verified=verified, canAccept=verified and not accepted,
+                acceptanceSnapshot=history, evidenceSnapshot=snapshot, checks=proof.get("checks", []))
+
+
+def _status(config, row, store, loaded, owner):
     root, goal, children = loaded
     goal_id = root["id"]
-    report = runner.snapshot_status(store, goal_id, (root, goal, children))
+    report = runner.snapshot_status(store, goal_id, (root, goal, children), check_proof=False)
+    if "delegation" not in row and report["phase"] == "waiting_user_acceptance":
+        from step_proof import current
+        if not current(store, config["dataDir"], children):
+            report["phase"] = "blocked"
     departments = {}
     for step in report["steps"]:
         label = runner.mr.org.SEATS[step["seat"]][0]
@@ -86,6 +111,12 @@ def _status(config, store, loaded, owner):
     status = {"phase": report["phase"], "revision": root["revision"],
             "departments": departments, "dispatchCount": report["dispatchCount"],
             "remoteStopVerified": False}
+    if "delegation" in row and report["phase"] in ("waiting_user_acceptance", "user_accepted"):
+        proof = _proof(config, row, root)
+        if report["phase"] == "waiting_user_acceptance" and not proof["canAccept"]:
+            report["phase"] = status["phase"] = "blocked"
+        if owner:
+            status.update({k: proof[k] for k in ("verified", "canAccept", "acceptanceSnapshot")})
     if owner:
         import spend_account
         usage = spend_account.goal_usage(config["dataDir"], config["db"], goal["contract"])
@@ -94,14 +125,28 @@ def _status(config, store, loaded, owner):
     return status, report
 
 
+def confirm_read(path, config, row, store, loaded, proof=None):
+    """Close the interval spent fetching a private result before its release."""
+    root, goal, _ = loaded
+    if proof is not None and _proof(config, row, root) != proof:
+        raise ValueError("delivery evidence changed during read")
+    if "intentMaterials" in goal or "delegationBinding" in goal or proof is not None:
+        current, _, latest, fresh = _access(path, root["id"], row["authorizationDigest"], readonly=True)
+        if runner.gc.plan_snapshot(latest, fresh[0]) != runner.gc.plan_snapshot(store, root):
+            raise ValueError("plan changed during read")
+    else:
+        current = wake.read_config(path)
+    if not wake.enrollment_matches(current, config, row):
+        raise ValueError("enrollment changed")
+
+
 def owner_sync(path, goal_id, digest, cursor=None):
     """Local owner projection. Only the first value is a wire response."""
     config, row, store, loaded = _access(path, goal_id, digest, readonly=True)
     events = store.mobile_events_since(goal_id, cursor)
     inbox = _inbox(store, loaded, digest)
-    status, report = _status(config, store, loaded, True)
-    if not wake.enrollment_matches(wake.read_config(path), config, row):
-        raise ValueError("enrollment changed")
+    status, report = _status(config, row, store, loaded, True)
+    confirm_read(path, config, row, store, loaded)
     sync = {"status": status, "inbox": inbox, "planRevision": report["planRevision"],
             "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"],
             "events": events}
@@ -121,23 +166,35 @@ def execute(path, goal_id, digest, command, *, owner=False):
             import terminal_session
             return terminal_session.request(config, digest, command)
         if action == "events":
-            return store.mobile_events_since(goal_id, event_cursor(args, default=0))
+            events = store.mobile_events_since(goal_id, event_cursor(args, default=0))
+            confirm_read(path, config, row, store, loaded)
+            return events
         inbox_view = _inbox(store, loaded, digest)
         if command == "inbox":
+            confirm_read(path, config, row, store, loaded)
             return inbox_view
         snapshot, inbox = inbox_view["token"], inbox_view["items"]
         engineering = row.get("engineering")
         deliveries = delivery_rows(engineering, goal, root, children, store)
         if command == "files" or command.startswith(("file ", "remember ")):
             import seat_files
+            proof = _proof(config, row, root) if "delegation" in row else None
+            if proof is not None and not proof["verified"]:
+                raise ValueError("independent evidence required")
+
+            def guard():
+                if proof is None:
+                    from step_proof import require
+                    require(store, config["dataDir"], accepted.values())
+                confirm_read(path, config, row, store, loaded, proof)
             accepted = {t["goalStep"]["key"]: t for t in children if runner.step_state(store, t) == "accepted"}
-            if wake.read_config(path) != config:
-                raise ValueError("enrollment changed")
             if command.startswith("remember "):
                 _, key, expected = command.split(" ")
-                return seat_files.remember(config, root, accepted[key], expected)
-            return seat_files.download(row.get("attachments", {}), accepted, command,
-                                       seat_files.artifact_root(config["dataDir"]))
+                return seat_files.remember(config, root, accepted[key], expected, guard=guard)
+            result = seat_files.download(row.get("attachments", {}), accepted, command,
+                                         seat_files.artifact_root(config["dataDir"]))
+            guard()
+            return result
         if action == "diff":
             import engineering_artifact as ea
             import engineering_patch as ep
@@ -153,12 +210,19 @@ def execute(path, goal_id, digest, command, *, owner=False):
             patch = ep.read_regular(Path(spec["destination"]) / "patch/candidate.patch", 4 * ea.MAX_TOTAL)
             if ea.sha(patch) != selected["patchSha256"]:
                 raise ValueError
+            confirm_read(path, config, row, store, loaded)
             return {"deliveryId": selected["deliveryId"], "base": selected["baseCommit"],
                     "patchSha256": selected["patchSha256"], "diff": patch.decode()}
         if command == "results":
             results = []
-            for task in children:
-                if runner.step_state(store, task) == "accepted":
+            proof = _proof(config, row, root) if "delegation" in row else None
+            accepted = [t for t in children if runner.step_state(store, t) == "accepted"]
+            if proof is None:
+                from step_proof import current
+                if not current(store, config["dataDir"], accepted):
+                    proof = dict(verified=False, canAccept=False)
+            for task in accepted:
+                if proof is None or proof["verified"]:
                     results.append({"step": task["goalStep"]["key"],
                                     "sha256": task["textExecution"]["outputDigest"],
                                     "output": runner.tt.read_output(Path(config["dataDir"]), task)})
@@ -167,21 +231,22 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 view["deliveries"] = deliveries
                 if len(deliveries) == 1:
                     view["deliveryId"] = deliveries[0]["deliveryId"]
-            if "delegation" in row:
-                from delegated_goal import evidence
-                proof = evidence(config, row, root)
-                view["verified"] = proof["ready"]
-                view["evidenceSnapshot"] = proof["snapshot"]
-                view["checks"] = proof["checks"]
-                snapshot = [snapshot, row["delegation"]["generation"], proof["snapshot"]]
+            if proof is not None:
+                view.update(proof)
+                snapshot = [snapshot, authority_row(row)]
+            if "delegation" not in row and proof is None:
+                from step_proof import require
+                require(store, config["dataDir"], accepted)
+            confirm_read(path, config, row, store, loaded, proof if "delegation" in row else None)
             return {"token": token([snapshot, view]), **view}
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
-            if len(payload) > 2048 or not payload.strip() or wake.read_config(path) != config:
+            if (len(payload) > 2048 or not payload.strip()
+                    or not wake.enrollment_matches(wake.read_config(path), config, row)):
                 raise ValueError
             if action == "accept":
                 results = execute(path, goal_id, digest, "results", owner=True)
-                if "delegation" in row and results.get("verified") is not True:
+                if "delegation" in row and results.get("canAccept") is not True:
                     raise ValueError("independent evidence required")
                 if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
                     raise ValueError
@@ -193,7 +258,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
                                    for item in actual)
                             or len({item["deliveryId"] for item in actual}) != len(required)):
                         raise ValueError("engineering deliveries pending")
-                store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload,
+                store.accept_goal(goal_id, expected_revision=root["revision"], evidence=payload, data_dir=config["dataDir"],
                                   delegation_snapshot=results.get("evidenceSnapshot"))
             else:
                 if proof != snapshot or time.time() >= goal["contract"]["expiresAt"]:
@@ -227,7 +292,9 @@ def execute(path, goal_id, digest, command, *, owner=False):
         else:
             raise ValueError
         root, goal, children = runner.load_goal(store, goal_id)
-    return _status(config, store, (root, goal, children), owner)[0]
+    status = _status(config, row, store, (root, goal, children), owner)[0]
+    confirm_read(path, config, row, store, (root, goal, children))
+    return status
 
 
 if __name__ == "__main__":

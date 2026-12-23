@@ -137,5 +137,8 @@ class ObserverTests(unittest.TestCase):
         record = dict(councils={"planner": "peer"}, eligible={"peer": ["text"]},
                       envelope={"maxDispatches": 4})
         count = council_count(steps, record, "work")
-        self.assertEqual((count, steps[0]["dependsOn"]), (2, []))
+        self.assertEqual((count, steps[0]["dependsOn"]), (0, []))
+        from decision_rooms import deliberate
+        count = council_count(deliberate(steps, record), record, "work")
+        self.assertEqual(count, 2)
         self.assertEqual(self.plan("4", planned=count)["reason"], "pending")

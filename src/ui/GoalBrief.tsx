@@ -5,8 +5,9 @@ import {DecisionRooms, type Rooms} from "./DecisionRooms"
 import {seatName} from "./GoalRuntimePanel"
 
 export type GoalFocus = "总览" | "沟通" | "任务" | "动态" | "更多"
-type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]}
+type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]; withdrawOnly?:boolean}
 export type Brain = {
+  memoryOnly?:boolean
   original?:string
   decisions?:string[]
   waiting?:string
@@ -32,10 +33,12 @@ export function GoalBrief({focus,brain,title,budget,save}:{
     <p>{activity?.remoteStopped===true?"已核实外部停止。":"外部是否停止尚未核实。"}</p>
   </section>
   if(focus==="更多")return <>
+    {brain?.memoryOnly?<section><h3>仅管理个人记忆</h3>
+      <p>当前无法读取任务详情。你仍可管理自己的记录，操作不会恢复执行。</p></section>:
     <section><h3>目标额度与支出</h3>
       {spend?<p>上限 {amount(spend.capMicros,spend.unit)} · 实际支出 {amount(spend.actualMicros,spend.unit)}</p>
         :budget?<GoalCosts budget={budget}/>:<p>额度和实际支出待核对。</p>}
-    </section>
+    </section>}
     <section><h3>本项目的个人记忆</h3>
       {!memories?<p>尚未连接个人记忆。</p>:!memories.length?<p>暂无可用记忆。</p>:memories.map(m=>
         <article key={JSON.stringify([m.id,m.version])}>
@@ -46,10 +49,10 @@ export function GoalBrief({focus,brain,title,budget,save}:{
             const text=m.options?value:value.trim()
             if(text&&text!==m.text&&confirm("确认更正此条记忆？"))save("memory-correct",{ref:m.id,version:m.version,text})
           }}>
-            {m.options?<label>已记住的选择<select required name="text" defaultValue={m.text}>
+            {!m.withdrawOnly&&<>{m.options?<label>已记住的选择<select required name="text" defaultValue={m.text}>
               {m.options.map(option=><option key={option}>{option}</option>)}
             </select></label>:<label>记忆内容<textarea required name="text" maxLength={1024} defaultValue={m.text}/></label>}
-            <button type="submit">保存更正</button>
+            <button type="submit">保存更正</button></>}
             <button type="button" onClick={()=>{
               if(confirm("停止使用此条记忆？"))save("memory-withdraw",{ref:m.id,version:m.version})
             }}>撤回记忆</button>

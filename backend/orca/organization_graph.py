@@ -84,7 +84,7 @@ class Graph:
         index = {g.key: g for g in self.groups}
         return {key: _lineage(g, index) for g in self.groups for key in g.steps}
 
-    def ready(self, states, *, now, active=(), limit=20):
+    def ready(self, states, *, now, active=(), limit=20, admit=None, settled=()):
         """Filter a trusted readiness snapshot, counting in-flight claims first."""
         _time(now)
         paths = self._paths()
@@ -92,18 +92,22 @@ class Graph:
                 or type(limit) is not int or not 0 <= limit <= 50):
             raise ValueError("invalid organization snapshot")
         held = set(active)
+        settled = set(settled)
+        if not settled <= held:
+            raise ValueError("unknown settled claim")
         counts, reads, writes = Counter(), set(), set()
 
-        def occupy(chain):
-            counts.update(g.key for g in chain)
+        def occupy(chain, running=True):
+            if running:
+                counts.update(g.key for g in chain)
             reads.update(chain[0].reads)
             writes.update(chain[0].writes)
 
         for key in held:
-            occupy(paths[key])
+            occupy(paths[key], key not in settled)
         chosen = []
         for step in self.contract["steps"]:
-            if len(chosen) + len(held) >= limit:
+            if len(chosen) + len(held) - len(settled) >= limit:
                 break
             key = step["key"]
             if key in held or states[key] != "ready":
@@ -115,6 +119,8 @@ class Graph:
                 continue
             group = chain[0]
             if (writes.intersection(group.reads + group.writes) or reads.intersection(group.writes)):
+                continue
+            if admit is not None and not admit(key, group):
                 continue
             occupy(chain)
             chosen.append(key)

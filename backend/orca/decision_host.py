@@ -59,9 +59,9 @@ def _observe(db, rule, spec, now, version):
     return decision_observer.observe(
         db, **ids, now=now, input_version=rule["envelope"], policy_version=str(rule["generation"]),
         memory=memory, scope=scope, refs=refs, domain=spec["domain"], context=spec["context"],
-        candidates=candidates, weights=spec["weights"], budget=budget,
+        candidates=candidates, weights=spec["weights"], budget=budget, safety=spec.get("safety"),
         inquiry=inquiry, opinions=opinions, independent_of=spec.get("independentOf", []),
-        authorized=consult, planned=2 if consult else 0, changes_action=spec.get("changesAction") is True)
+        authorized=consult, planned=0, changes_action=spec.get("changesAction") is True)
 
 
 def _materials(decision, culture):
@@ -73,7 +73,7 @@ def _materials(decision, culture):
     return materials, ledger._json(index)
 
 
-def _attach(db, row, decision, spec, prepared):
+def _attach(db, row, decision, spec, prepared, path):
     materials, index = prepared
     goal, rule = row["id"], row["delegation"]
     audience = notes._audience(_scope(rule, "culture"))
@@ -81,6 +81,8 @@ def _attach(db, row, decision, spec, prepared):
               ledger._text(spec["document"]), ledger._text(spec["family"]), index)
     with notes._store(db, goal, write=True, create=True) as conn:
         conn.execute(_SCHEMA)
+        from decision_culture import bind_source
+        bind_source(conn, goal, rule, path, materials)
         old = conn.execute("SELECT * FROM rooms WHERE goal=?", (goal,)).fetchone()
         if old:
             if tuple(old)[:-1] != fields:
@@ -110,6 +112,8 @@ def intake(path, policy, config, command, envelope, factory):
     spec, channel, db = policy["decision"], policy["channel"], config["db"]
     rule = spec["mandate"]
     delegated_goal.validate(rule)
+    if "materialLease" in rule:
+        raise ValueError("material lease must come from live host")
     now = int(time.time())
     if (rule["request"] != envelope["requestId"] or rule["channel"] != channel
             or rule["ledger"] != str(Path(db).resolve()) or rule["root"] != str(Path(config["dataDir"]).resolve())
@@ -121,6 +125,9 @@ def intake(path, policy, config, command, envelope, factory):
         return {"state": "needs_decision"}
     grant = None
     if mode == "execute":
+        if envelope.get("contextFiles"):
+            from delegated_materials import prepare
+            rule = dict(rule, materialLease=prepare(path, policy, config, envelope, rule))
         if rule["expires"] < envelope["expiresAt"] or not delegated_goal.permitted(config, rule, channel, envelope):
             return {"state": "needs_decision"}
         if command == "plan":
@@ -143,6 +150,9 @@ def intake(path, policy, config, command, envelope, factory):
     decision = _observe(db, rule, spec, now, version)
     prediction = decision["prediction"]
     if mode != "execute":
+        ledger.advice_seen(db, **_ids(rule, version), mark=True)
+        from decision_culture import current_suggestions
+        culture = current_suggestions(db, rule, culture)
         return dict(state="advice_only", advice=dict(
             professional=prediction["professional"], culture=culture,
             consultation=prediction["consultation"], personal=None))
@@ -153,7 +163,7 @@ def intake(path, policy, config, command, envelope, factory):
         if (intent_entry.digest(live.get("decision")) != fingerprint
                 or any(live.get(k) != policy.get(k) for k in ("config", "channel", "source", "authorization"))):
             raise ValueError("decision policy changed")
-        return live["decision"]["mandate"]
+        return rule
     result = delegated_goal.commission(policy["config"], channel, envelope, current=current,
                                        factory=factory, consultation=prediction["consultation"])
     if result.get("state") == "enrolled":
@@ -163,7 +173,7 @@ def intake(path, policy, config, command, envelope, factory):
             row = next(r for r in read_config(policy["config"])["goals"] if r["id"] == result["goalId"])
             if row["delegation"] != current():
                 raise ValueError("delegation changed")
-            _attach(db, row, decision, spec, prepared)
+            _attach(db, row, decision, spec, prepared, path)
         except (OSError, sqlite3.Error, StopIteration, KeyError, ValueError):
             return dict(result, decisionProjection="requires_recheck")
     return result
@@ -184,17 +194,8 @@ def _binding(db, row):
         return dict(record)
 
 
-def _views(db, row, record):
-    with notes._store(db, row["id"]) as conn:
-        audience = notes._audience(_scope(row["delegation"], "culture"))
-        current = {n["id"]: n for n in conn.execute(notes._CURRENT + " AND audience=?", (row["id"], audience))}
-    for item in json.loads(record["materials"]):
-        note = current.get(item["ref"])
-        if note:
-            yield dict(item, interpretation=note["text"], version=item["version"]+note["version"]-1)
-
-
-def project(db, row, brief):
+def project(db, row, brief, steps=()):
+    from decision_culture import views, filter_notes
     record = _binding(db, row)
     if not record:
         return None
@@ -203,11 +204,15 @@ def project(db, row, brief):
     decision = _sealed(db, ids)
     if not decision:
         raise ValueError("missing decision observation")
-    responded = bool(ledger.outcomes(db, **ids))
-    result = dict(options=decision["options"], version=decision["version"], responded=responded)
-    if not (record["shown"] or responded):
-        hidden = {v["ref"] for v in json.loads(record["materials"])}
-        brief["memories"] = [n for n in brief["memories"] if n["id"] not in hidden]
+    state = decision_samples.response_state(db, row["id"], _scope(rule), decision,
+                                            document=record["document"], family=record["family"])
+    responded = state in ("once", "project", "withdrawn")
+    result = dict(options=decision["options"], version=decision["version"],
+                  responseState=state, responded=responded)
+    visible = bool(record["shown"] or responded or ledger.advice_seen(db, **ids))
+    materials = list(views(db, row, record)) if visible else []
+    brief["memories"] = filter_notes(brief["memories"], record, materials, allow_withdraw=True)
+    if not visible:
         return dict(result, blind=True)
     prediction = decision["prediction"]
     scope, now = _scope(rule), int(time.time())
@@ -215,8 +220,9 @@ def project(db, row, brief):
     bundle = memory.compile(scope, required=(), optional=refs, now=now, max_bytes=32768)
     current = set(bundle.refs).issuperset(map(tuple, decision["samples"]))
     result.update(personal=prediction["personal"]["choice"] if current else None,
-                  professional=prediction["professional"], consultation=prediction["consultation"])
-    culture = decision_rooms.culture(enabled=True, materials=list(_views(db, row, record)))
+                  professional=prediction["professional"],
+                  consultation=decision_rooms.scheduled(prediction["consultation"], steps))
+    culture = decision_rooms.culture(enabled=True, materials=materials)
     if culture:
         result["culture"] = culture
     return result
@@ -226,6 +232,15 @@ def respond(path, config, row, body):
     import mobile_goal
     from task_snapshot import JsonSnapshot
     db, goal = config["db"], row["id"]
+    if body["action"] == "decision-choice":
+        # The comparison uses integer seconds. Wait outside the enrollment
+        # lock, then revalidate authority and the sealed version in full.
+        pre = _binding(db, row)
+        if pre and pre["version"] == body.get("version"):
+            obs = _sealed(db, _ids(row["delegation"], pre["version"]))
+            wait = obs["sealed_at"] + 1 - time.time() if obs else 0
+            if 0 < wait <= 1:
+                time.sleep(wait)
     with mobile_goal.runner.mr.lock(JsonSnapshot(path).lock_path):
         live, _, _, _ = mobile_goal._access(path, goal, row["authorizationDigest"], readonly=True)
         if not mobile_goal.wake.enrollment_matches(live, config, row):
@@ -237,26 +252,37 @@ def respond(path, config, row, body):
         extra = set(body) - {"action", "id", "version"}
         ids = _ids(rule, record["version"])
         now = int(time.time())
+        updated = True
         if action == "decision-reveal" and not extra:
+            ledger.advice_seen(db, **ids, mark=True)
             with notes._store(db, goal, write=True) as conn:
                 conn.execute("UPDATE rooms SET shown=1 WHERE goal=?", (goal,))
+        elif action == "decision-recover" and not extra:
+            updated = decision_samples.recover(db, goal, _scope(rule), _sealed(db, ids), now,
+                                               document=record["document"], family=record["family"])
         elif action == "decision-choice" and extra == {"choice", "once"}:
             decision = _sealed(db, ids)
             if now <= decision["sealed_at"]:
                 raise ValueError("choice must follow observation")
-            decision_samples.record(db, goal, _scope(rule), decision, body["choice"], now,
-                                    shown=decision["options"] if record["shown"] else (),
-                                    document=record["document"], family=record["family"], once=body["once"])
+            shown = decision["options"] if record["shown"] or ledger.advice_seen(db, **ids) else ()
+            # A retry after revealing the advice has the same original exposure.
+            previous = decision_samples._event(db, goal, _scope(rule), decision, record["document"], record["family"])
+            if previous is not None:
+                shown = previous["shown"]
+            updated = decision_samples.record(db, goal, _scope(rule), decision, body["choice"], now,
+                                              shown=shown, document=record["document"],
+                                              family=record["family"], once=body["once"])
         elif action == "decision-feedback" and extra == {"track", "source", "sourceVersion", "outcome"}:
-            if not record["shown"] and not ledger.outcomes(db, **ids):
+            from decision_culture import views
+            if not record["shown"] and not ledger.advice_seen(db, **ids) and not ledger.outcomes(db, **ids):
                 raise ValueError("advice not viewed")
             refs = {("professional", "professional", 1)}
-            refs.update(("culture", v["source"], v["version"]) for v in _views(db, row, record))
+            refs.update(("culture", v["source"], v["version"]) for v in views(db, row, record))
             key = (body["track"], body["source"], ledger._time(body["sourceVersion"]))
             if key not in refs:
                 raise ValueError("feedback source changed")
-            ledger.room_feedback(db, **ids, event_id=ledger._digest(key), track=key[0],
-                                 source=key[1], source_version=key[2], outcome=body["outcome"], now=now)
+            updated = ledger.room_feedback(db, **ids, event_id=ledger._digest(key), track=key[0],
+                                           source=key[1], source_version=key[2], outcome=body["outcome"], now=now)
         else:
             raise ValueError("invalid decision response")
-    return {"updated": True}
+    return {"updated": updated}

@@ -96,6 +96,23 @@ class Limits(unittest.TestCase):
         self.assertNotIn("heldMicros", usage)
         self.assertNotIn(self.b, json.dumps(usage))
 
+    def test_inconsistent_aggregate_blocks_new_hold_and_in_flight_marker(self):
+        self.configure()
+        hold, error = self.reserve("first", self.a)
+        self.assertIsNone(error)
+        record = dict(invocation="first", fingerprint="a" * 64)
+        with account._connection(self.root, write=True) as db:
+            db.execute("UPDATE balance SET held=0")
+        self.assertEqual(self.reserve("second", self.a), (None, "budget_unavailable"))
+        saved = []
+        self.assertFalse(spend_intent.publish(self.root, self.root / "probe", record, hold, 1,
+                                             lambda *_: saved.append(True), scope=self.a))
+        self.assertFalse(saved)
+        with account._connection(self.root) as db:
+            rows = db.execute("SELECT invocation,published FROM charges").fetchall()
+            self.assertEqual([tuple(r) for r in rows], [("first", 0)])
+        self.assertFalse(self.prompts())
+
     def test_f05_change_after_hold_or_revoke(self):
         self.configure()
 

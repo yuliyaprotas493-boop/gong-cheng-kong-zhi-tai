@@ -66,7 +66,7 @@ class WakeRefreshTests(unittest.TestCase):
         # A real file identity is required for safely sharing a scan.
         Path(self.config['db']).write_text('{}')
         roots = {str(i): {'id': str(i), 'channel_id': 'c', 'state': 'waiting',
-                          'goalContract': {'version': 1, 'contract': {'steps': []}}} for i in range(count)}
+                          'goalContract': {'version': 1, 'originKind': 'manual', 'contract': {'steps': []}}} for i in range(count)}
         self.config['goals'] = [dict(id=k, authorizationDigest=gw.authorization_digest(self.config['db'], v),
                                      autoReview=False, repairLimit=0) for k, v in roots.items()]
         self.write()

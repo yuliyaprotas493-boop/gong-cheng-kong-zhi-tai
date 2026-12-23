@@ -1,4 +1,4 @@
-"""Private, immutable Markdown memories and host-approved result downloads."""
+"""Private Markdown memories and approved downloads."""
 import base64
 import fcntl
 import hashlib
@@ -126,7 +126,7 @@ def _read_private_memory(path):
     return content, hashlib.sha256(content).hexdigest()
 
 
-def _store_snapshot(config, channel, seat, content, document="MEMORY.md"):
+def _store_snapshot(config, channel, seat, content, document="MEMORY.md", *, guard=None):
     if len(content) > 65536:
         raise ValueError("memory exceeds size limit")
     digest = hashlib.sha256(content).hexdigest()
@@ -135,6 +135,8 @@ def _store_snapshot(config, channel, seat, content, document="MEMORY.md"):
         tmp.write(content)
         tmp.flush()
         os.fsync(tmp.fileno())
+        if guard:
+            guard()
         try:
             os.link(tmp.name, path)
         except FileExistsError:
@@ -210,16 +212,15 @@ def save_curated_memory(config, channel, seat, content, expected_digest, expecte
             "bytes": len(encoded), "changed": True}
 
 
-def remember(config, root, task, expected):
+def remember(config, root, task, expected, *, guard):
     import task_text
     if root["state"] != "completed" or not root["goalContract"].get("acceptanceEvidence"):
         raise ValueError("user acceptance required")
-    output = task_text.read_output(Path(config["dataDir"]), task)
-    content = output.encode()
-    if (len(content) > 65536 or not output.strip() or output != task["result"]
+    content = task_text.read_output(Path(config["dataDir"]), task).encode()
+    if (len(content) > 65536 or not content.strip() or content != task["result"].encode()
             or hashlib.sha256(content).hexdigest() != expected):
         raise ValueError("accepted text changed or too large")
-    _store_snapshot(config, root["channel_id"], task["owner"], content)
+    _store_snapshot(config, root["channel_id"], task["owner"], content, guard=guard)
     return {"seat": task["owner"], "sha256": expected}
 
 
@@ -257,7 +258,6 @@ def read_memory(config, channel, seat, digest, document="MEMORY.md"):
 
 
 def list_curated(config, channel, selected=None, document="MEMORY.md"):
-    """List recent same-channel curated snapshots without exposing host paths."""
     document = _document(document)
     if selected is None:
         selected = {}

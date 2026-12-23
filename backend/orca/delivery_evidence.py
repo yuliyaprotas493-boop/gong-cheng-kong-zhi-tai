@@ -71,11 +71,12 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
     current = goal["goalContract"]
     contract = current["contract"]
     ids = current["stepIds"]
+    accepted = goal["state"] == "completed" and bool(current.get("acceptanceEvidence"))
     items = {}
     result = dict(ready=False, phase="incomplete", items=items, snapshot=None,
                   revision=goal["revision"], checks=[])
     if (plan_digest != current["digest"] or plan_digest != gc.digest(contract)
-            or goal["state"] not in ("queued", "waiting") or time.time() >= contract["expiresAt"]
+            or not (accepted or goal["state"] in ("queued", "waiting")) or time.time() >= contract["expiresAt"]
             or not ids or not mapped(contract["acceptance"], criteria)
             or any(item["step"] not in ids for item in criteria)
             or type(families) is not dict):
@@ -96,11 +97,27 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
         key = step["key"]
         task = store.get_task(ids[key])
         try:
-            store._require_unblocked_ancestry(store._task_ref(task["id"]))
+            # A completed parent blocks new actions. This path only reads its
+            # direct children, validated above, and can never authorize signing.
+            if accepted:
+                if store._decision_pending(task["id"]):
+                    raise ValueError("unsettled decision")
+            else:
+                store._require_unblocked_ancestry(store._task_ref(task["id"]))
             items[key] = _check(store, Path(root), task, families, specs.get(task["id"]),
                                 engineering, required[key])
         except (ValueError, TypeError, KeyError, OSError, ChannelTaskError, RecursionError):
             items[key] = dict(verified=False, reason="evidence_unverified")
+    from decision_rooms import opinion_pairs
+    try:
+        pairs = opinion_pairs(contract["steps"])
+    except ValueError:
+        return result
+    for left, right in pairs:
+        if (items[left]["verified"] and items[right]["verified"]
+                and items[left]["authorFamily"] == items[right]["authorFamily"]):
+            for key in (left, right):
+                items[key] = dict(verified=False, reason="correlated_opinions")
     # Only descendants lose support when a receipt or its attestation changes.
     for _ in range(len(ids)):
         changed = False
@@ -115,6 +132,10 @@ def verify(db, root, goal_id, *, plan_digest, families, criteria, engineering=No
     result["checks"] = [dict(line=line, step=item["step"], criterion=item["criterion"], verified=line in verified)
                         for line, item in zip(lines, criteria)]
     if len(verified) == len(criteria) and all(item["verified"] for item in items.values()):
-        snapshot = gc.digest([gc.plan_snapshot(store, goal), plan_digest, items])
-        result.update(ready=True, phase="waiting_user_acceptance", snapshot=snapshot)
+        # Signing changes the root revision. Replay the saved pre-signature
+        # digest with freshly checked receipts, never with cached check results.
+        plan = current.get("acceptancePlanSnapshot") if accepted else gc.plan_snapshot(store, goal)
+        if plan:
+            result.update(ready=not accepted, phase="user_accepted" if accepted else "waiting_user_acceptance",
+                          snapshot=gc.digest([plan, plan_digest, items]))
     return result

@@ -6,7 +6,7 @@ def status(root, goal, goal_id, steps, plan_snapshot, now):
     if root["state"] in ("completed", "cancelled", "failed", "paused"):
         phase = "user_accepted" if root["state"] == "completed" and goal.get("acceptanceEvidence") else root["state"]
     elif states == {"accepted"}:
-        phase = "waiting_user_acceptance"
+        phase = "deadline_reached" if now >= goal["contract"]["expiresAt"] else "waiting_user_acceptance"
     elif states & {"ready", "ready_finalize", "ready_recover"}:
         phase = "ready"
     elif now >= goal["contract"]["expiresAt"]:

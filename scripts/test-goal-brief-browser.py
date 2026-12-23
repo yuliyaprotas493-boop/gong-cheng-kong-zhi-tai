@@ -178,6 +178,8 @@ def exercise(browser, url, width, height):
             page.get_by_text("独审证据未通过核验", exact=False).wait_for()
             assert page.get_by_text("确认最终验收", exact=True).count() == 0
             assert page.get_by_text("独审通过的成果", exact=False).count() == 0
+            assert not page.get_by_text("未核实的产物", exact=True).count()
+            assert not page.get_by_text("查看成果", exact=False).count()
             detail.update(delegated=False)
             detail["status"]["phase"] = "ready"
         elif focus == "动态":
@@ -290,11 +292,8 @@ def exercise_owner(browser, url):
             assert len(chain.prompts()) == 1
             chain.goal = page.get_by_label("选择目标").input_value()
             chain.version = chain.api("detail")["brain"]["rooms"]["version"]
-            page.wait_for_function("t => Date.now() >= t", arg=(int(time.time())+1)*1000)
-            page.get_by_label("我的方案").select_option("干净重建")
-            page.get_by_label("记入本项目", exact=False).check()
-            page.get_by_role("button", name="记录选择", exact=True).click()
-            page.get_by_text("已记录本次选择。").wait_for()
+            from owner_chain_browser import check_evidence, expired_memory, hidden_culture, interrupt_choice, stale_recovery
+            interrupt_choice(page, chain)
             page.get_by_text("文化注解", exact=True).wait_for()
             page.get_by_role("button", name="有帮助", exact=True).click()
             page.get_by_text("已记录你的反馈。").wait_for()
@@ -303,7 +302,14 @@ def exercise_owner(browser, url):
             feedback = room_outcomes(chain.db, **_ids(chain.rule, chain.version), track="culture",
                                      source="传统资料", source_version=2, now=int(time.time()))
             assert [item["outcome"] for item in feedback] == ["helpful"]
-            print("Authenticated loopback decision and cultural feedback persisted")
+            hidden_culture(page, url, chain)
+            expired_memory(page, url, chain)
+            base.assert_no_overflow(page, "过期记忆")
+            stale_recovery(page, url, server)
+            print("Hidden source withdrawn, stale recovery rejected")
+            check_evidence(page, url, server)
+            base.assert_no_overflow(page, "证据异常")
+            print("Owner feedback recovered, expired memory withdrawn, signed evidence rechecked")
         finally:
             chain.doCleanups()
     finally:

@@ -11,6 +11,11 @@ from pathlib import Path
 
 
 def _generation(root, revision, guard):
+    scope = getattr(guard, "receipt_scope", "guarded") if guard is not None else "manual"
+    return generation_for_scope(root, revision, scope)
+
+
+def generation_for_scope(root, revision, scope):
     stamps = []
     for name in ("organization.json", "model-sources.json"):
         try:
@@ -18,7 +23,6 @@ def _generation(root, revision, guard):
             stamps.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
         except FileNotFoundError:
             stamps.append(None)
-    scope = getattr(guard, "receipt_scope", "guarded") if guard is not None else "manual"
     return hashlib.sha256(json.dumps([revision, stamps, scope], sort_keys=True).encode()).hexdigest()
 
 
@@ -107,4 +111,4 @@ def proposal_commit(root, runtime, config, path, contract):
         with commit(root, runtime, config, receipt.get("dispatchGeneration")) as valid:
             if not valid or time.time() >= contract["expiresAt"]:
                 raise BlockedError("planning authority expired or changed")
-            yield
+            yield receipt

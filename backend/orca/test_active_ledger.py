@@ -43,7 +43,18 @@ class ActiveLedger(unittest.TestCase):
 
     def receive(self, store, claimed):
         return store.apply_text_receipt(self.task, {"state":"completed", "seat":"bing.1", "output":"审查 🚀",
+            "action": "research", "dispatchGeneration": "d"*64,
             "invocation": claimed["textExecution"]["invocation"]}, expected_revision=claimed["revision"])
+
+    def test_wrong_action_does_not_advance_active_receipt(self):
+        store = self.active()
+        claimed = self.begin(store)
+        receipt = dict(state="completed", seat="bing.1", output="wrong action", action="review",
+                       dispatchGeneration="d"*64, invocation=claimed["textExecution"]["invocation"])
+        store.apply_text_receipt(self.task, receipt, expected_revision=claimed["revision"])
+        run = ChannelTasks(self.db).get_task(self.task)["textExecution"]
+        self.assertEqual(run["status"], "reconciliation_required")
+        self.assertNotIn("outputDigest", run)
 
     def test_same_bytes_as_full_commit_and_persisted_offsets(self):
         reference = self.db.with_name("full.json")

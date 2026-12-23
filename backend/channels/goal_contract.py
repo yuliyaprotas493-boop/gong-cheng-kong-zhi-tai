@@ -215,6 +215,11 @@ class _ReadOnlyContracts:
     """Compare only within one projected view. Never mixed into a writer."""
 
 
+def scoped_files(files, seat):
+    scopes = ("shared", seat.split(".")[0], seat)
+    return {name: text for name, text in files.items() if name.split("/")[0] in scopes}
+
+
 def step_context(store, task):
     step = task.get("goalStep")
     if step is None:
@@ -249,9 +254,7 @@ def step_context(store, task):
         if dep["root"] != root["id"] or not dep_accepted:
             raise ValueError("dependency not accepted: " + tid)
         dependencies.append({"taskId": tid, "instruction": dep["instruction"], "output": dep["result"]})
-    department = task["owner"].split(".")[0]
-    files = {k:v for k,v in contract.get("contextFiles", {}).items()
-             if k.split("/")[0] in (department, task["owner"], "shared")}
+    files = scoped_files(contract.get("contextFiles", {}), task["owner"])
     return root, goal, {**({"contextFiles": files} if files else {}),
                          "version": goal["version"], "originalInput": contract["originalInput"],
                          "objective": contract["objective"], "boundaries": contract["boundaries"],

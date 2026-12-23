@@ -13,7 +13,7 @@ from pathlib import Path
 from task_snapshot import JsonSnapshot
 import elastic_schedule
 import goal_queue as queue
-from goal_queue import inspection_stamp, load_state, take_slot, worker_lock
+from goal_queue import enrollment_matches, inspection_stamp, load_state, take_slot, worker_lock
 
 
 def read_config(path):
@@ -28,7 +28,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros", "organizationGroups"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -56,21 +56,6 @@ def read_config(path):
     return raw
 
 
-def enrollment_matches(current, expected, row):
-    """Fence the selected goal and shared scheduler policy, not unrelated goals.
-
-    Adding/removing another independent goal must not cancel an already
-    authorized preflight. The selected enrollment, host paths and concurrency
-    policy must still match exactly.
-    """
-    if not isinstance(current, dict):
-        return False
-    if {k: v for k, v in current.items() if k != "goals"} != {
-            k: v for k, v in expected.items() if k != "goals"}:
-        return False
-    return next((r for r in current.get("goals", []) if r.get("id") == row["id"]), None) == row
-
-
 def authorization_digest(db, root):
     contract = root["goalContract"]["contract"]
     data = [str(Path(db).resolve()), root["id"], root["channel_id"], root["goalContract"]["version"],
@@ -86,8 +71,8 @@ def inspect_goal(config, row, *, store=None):
         store = (ChannelTasks(config["db"]) if row.get("replanLimit")
                  else ChannelTasks.goal_view(config["db"], row["id"]))
     root, goal, children = gr.load_goal(store, row["id"])
-    from delegated_goal import live
-    if not live(config, row, root) or authorization_digest(config["db"], root) != row["authorizationDigest"]:
+    from delegated_goal import dispatchable
+    if not dispatchable(config, row, root) or authorization_digest(config["db"], root) != row["authorizationDigest"]:
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
@@ -154,16 +139,20 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
             return False
         store = snapshot if snapshot is not None else ChannelTasks.goal_view(config["db"], row["id"])
         root = store.get_task(row["id"])
-        from delegated_goal import live
-        return live(config, row, root) and authorization_digest(config["db"], root) == row["authorizationDigest"]
+        from delegated_goal import dispatchable
+        from organization_upgrade import enroll
+        return (dispatchable(config, row, root) and authorization_digest(config["db"], root) == row["authorizationDigest"]
+                and enroll(enrolled, current, row, root))
     def enrolled():
         return check(None)
     if config_path is not None:
         enrolled.enrollment_lock = JsonSnapshot(config_path).lock_path
         dispatch_fence.bind_store_check(enrolled, check)
-    enrolled.receipt_scope = [row, {k: v for k, v in config.items() if k != "goals"}]
+    scope = queue.authority_row(row)
+    scope.pop("organizationGroups", None)  # Locked paths are checked per step.
+    enrolled.receipt_scope = [scope, {k: v for k, v in config.items() if k != "goals"}]
     return gr.tick(config["db"], config["dataDir"], row["id"], limit=lanes,
-                   organized=config.get("organization", False), auto_review=row["autoReview"], repair_limit=row["repairLimit"],
+                   organized=config.get("organization", False), groups=row.get("organizationGroups"), auto_review=row["autoReview"], repair_limit=row["repairLimit"],
                    **({"elastic": config["elastic"], "contenders": contenders} if "elastic" in config else {"parallelism": lanes}),
                    manual_repair_dispatch=manual_repair_dispatch,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
@@ -184,7 +173,8 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                 before = json.dumps(data, sort_keys=True)
                 last = data["last"]
                 now = clock()
-                rows = queue.ranked(config["goals"], last, projects if projects is not None else queue.projects_for(config))
+                projects = projects if projects is not None else queue.projects_for(config)
+                rows = queue.ranked(config["goals"], last, projects, data.get("projectTurns"))
                 chosen = None
                 scan_store = None
                 for row in rows:
@@ -206,12 +196,13 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                             return queue.defer_inspection(store, revision, data, config, tid, prior, now, stamp)
                         if state != "ready":
                             last[tid] = {"at": now, "retryAt": now + 30, "state": state,
-                                         "stamp": stamp, "turn": data.get("turn", 0)}
+                                         "stamp": stamp, "turn": prior.get("turn", 0)}
                             continue
                         if not enrollment_matches(read_config(path), config, row):
                             return {"state": "configuration_changed"}
                         contenders = queue.contenders(config, last, now)
                         receipt = queue.start(data, tid, prior, now)
+                        queue.note_turn(data, projects, tid, receipt[0])
                         data["last"] = {r["id"]: last[r["id"]] for r in rows if r["id"] in last}
                         store.commit(revision, data)
                         chosen = row
@@ -248,6 +239,7 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
         with worker_lock(lock_path):
             data, revision = load_state(store)
             entry = queue.finish(data, state, receipt, stamp, actions, clock())
+            queue.note_turn(data, projects, chosen["id"], entry["turn"])
             data["last"][chosen["id"]] = entry
             store.commit(revision, data)
         result = {"state": state, "goalId": chosen["id"]}
@@ -362,7 +354,7 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             row["replanLimit"] = replan_limit
         old = next((r for r in current["goals"] if r["id"] == goal_id), None)
         if old is not None:
-            if {k: v for k, v in old.items() if k != "enrollmentId"} != row:
+            if {k: v for k, v in queue.authority_row(old).items() if k != "enrollmentId"} != row:
                 return {"state": "enrollment_pending", "goalId": goal_id, "reason": "existing_policy_differs"}
         else:
             if len(current["goals"]) >= 100:

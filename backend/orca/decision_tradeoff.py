@@ -165,8 +165,8 @@ class Opinion:
 
 def consult(result, *, inquiry, budget, authorized=False, changes_action=False,
             opinions=(), independent_of=(), planned=0):
-    """A shadow plan for at most one additional question. A pending council
-    already addresses this inquiry even when its independence is unproven.
+    """One candidate question needs two slots. Only a registered council
+    counts as planned, never a route or an uncommitted proposal.
     """
     if type(inquiry) is not Inquiry or type(budget) is not CallBudget:
         raise ValueError("invalid inquiry or budget")
@@ -187,19 +187,33 @@ def consult(result, *, inquiry, budget, authorized=False, changes_action=False,
               "unauthorized" if authorized is not True else
               "limit" if available < 0 else
               "pending" if planned else
-              "limit" if available < 1 else "check")
+              "limit" if available < 2 else "check")
     return dict(extra=int(reason == "check"), reason=reason,
                 independent_families=len(reusable), planned=planned)
 
 
-def council_count(steps, record, step_key):
-    """Count the existing planner's proposed additions, without activating them."""
-    from bot_continuity import deliberate
+def opinion_pairs(steps):
+    """Return complete opinion pairs associated with the original lead step."""
     from spend_stages import step_phase
-    before = next(s for s in steps if s["key"] == step_key)
-    existing = sum(step_phase(k) == "consult" for k in before["dependsOn"])
-    if existing:
-        return existing
-    expanded = deliberate(steps, record)
-    after = next(s for s in expanded if s["key"] == step_key)
-    return len(set(after["dependsOn"]).difference(before["dependsOn"]))
+    opinions = {s["key"]: s for s in steps if step_phase(s["key"]) == "consult"}
+    leads = [s for s in steps if s["key"] not in opinions]
+    pairs = []
+    for i, lead in enumerate(leads):
+        a, b = f"opinion_{i}_a", f"opinion_{i}_b"
+        if not opinions.keys() & {a, b}:
+            continue
+        if (not {a, b} <= opinions.keys() or lead["dependsOn"][-2:] != [a, b]
+                or opinions[a]["seat"] != lead["seat"] or opinions[b]["seat"] == lead["seat"]
+                or any(opinions[key]["dependsOn"] != lead["dependsOn"][:-2]
+                       or opinions[key]["action"] != lead["action"] for key in (a, b))):
+            raise ValueError("invalid consultation pair")
+        pairs.append((a, b))
+    if len(opinions) != 2 * len(pairs):
+        raise ValueError("unbound consultation steps")
+    return pairs
+
+
+def council_count(steps, record, step_key):
+    """Count only pairs already present in the contract, never potential peers."""
+    step = next(s for s in steps if s["key"] == step_key)
+    return sum(2 for pair in opinion_pairs(steps) if set(pair) <= set(step["dependsOn"]))

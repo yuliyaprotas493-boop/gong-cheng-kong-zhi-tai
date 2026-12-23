@@ -30,6 +30,9 @@ class _LifecycleMixin:
         goal = root["goalContract"]
         from channels import goal_origin
         goal_origin.require(self.path, goal)
+        if "organizationPolicy" in goal:
+            from organization_policy import require_step
+            require_step(goal, task)
         if "intentMaterials" in goal:
             from intent_materials import require_current
             require_current(self.path, goal)
@@ -68,6 +71,9 @@ class _LifecycleMixin:
             if run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest():
                 raise RevisionConflictError("task input changed while model was running")
             state = receipt.get("state")
+            if state == "completed" and task.get("goalStep") and run.get("dispatchGeneration"):
+                if receipt.get("action") != run["action"] or receipt.get("dispatchGeneration") != run["dispatchGeneration"]:
+                    state = "authority_changed"
             if state == "completed" and task.get("goalStep"):
                 try:
                     self._current_step_goal(task)
@@ -78,6 +84,8 @@ class _LifecycleMixin:
             if state == "completed" and isinstance(receipt.get("output"), str) and receipt["output"].strip():
                 run["status"] = "review_required"
                 run["receiptFingerprint"] = receipt.get("fingerprint")
+                if task.get("goalStep"):
+                    run["receiptDigest"] = goal_contract.digest(receipt)
                 run["outputDigest"] = hashlib.sha256(receipt["output"].encode()).hexdigest()
             elif state == "resource_waiting":
                 run["status"] = "resource_waiting"

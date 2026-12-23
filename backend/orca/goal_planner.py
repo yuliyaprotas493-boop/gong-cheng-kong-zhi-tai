@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 import model_resources as mr
-import bot_continuity as continuity
+import decision_rooms
+import plan_proof
 import resource_config as cfg
 import task_text as tt
 import goal_runner as gr
@@ -85,8 +86,7 @@ def parse_plan(output, record):
         raise ValueError("model may propose steps only")
     contract = {**record["envelope"], "steps": value["steps"]}
     gc.validate(contract, mr.org.permits)
-    from decision_rooms import deliberate
-    contract["steps"] = deliberate(contract["steps"], record)
+    contract["steps"] = decision_rooms.deliberate(contract["steps"], record)
     gc.validate(contract, mr.org.permits)
     context = record.get("replanContext", {})
     locked = context.get("lockedSteps", {})
@@ -111,6 +111,11 @@ def receipt_path(root, record):
     return Path(root) / "resource-receipts" / (record["invocation"] + ".json")
 
 
+def receipt_fingerprint(record):
+    inputs = ["muse.1", "strategy", None, prompt_for(record), ["text"], "max", gc.allows_subscription(record["envelope"])]
+    return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def proposal(root, record):
     path = receipt_path(root, record)
     if not path.exists():
@@ -118,7 +123,7 @@ def proposal(root, record):
     rec = json.loads(path.read_text())
     if not isinstance(rec, dict) or rec.get("invocation") != record["invocation"] or rec.get("seat") != "muse.1":
         raise BlockedError("planning receipt identity mismatch")
-    expected = hashlib.sha256(json.dumps(["muse.1", "strategy", None, prompt_for(record), ["text"], "max", gc.allows_subscription(record["envelope"])], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    expected = receipt_fingerprint(record)
     if rec.get("fingerprint") != expected:
         raise BlockedError("planning receipt does not match authorized input")
     state = rec.get("state")
@@ -126,6 +131,7 @@ def proposal(root, record):
         return {"state": state}
     if state != "completed":
         return {"state": "reconciliation_required", "reason": "planning_outcome_unverified"}
+    plan_proof.require(record, rec)
     if "dispatchGeneration" in rec:
         with tt.fence.commit(root, mr, cfg, rec["dispatchGeneration"]) as valid:
             if not valid:
@@ -138,7 +144,7 @@ def proposal(root, record):
 
 
 def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
-         delegation_guard=None, binding=None, consultation=None):
+         delegation_guard=None, binding=None, consultation=None, families=None):
     validate_request(envelope)
     if binding is not None and (delegation_guard is None or delegation_guard() is not True):
         raise BlockedError("planning delegation missing or changed")
@@ -170,9 +176,8 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
                 record["consultation"] = dict(consultation)
             if binding is not None:
                 record["delegationBinding"] = binding
-            pairs = continuity.councils(root, mr, registry, index, allowed, gc.allows_subscription(envelope))
-            if pairs:
-                record["councils"] = pairs
+            record.update(decision_rooms.peer_config(root, mr, registry, index, gc.allows_subscription(envelope),
+                                                     record, families, mr.spend_account.scope(db, envelope)))
             store._data.setdefault("goalPlanning", {})[request_id] = record
             store.save()
         else:
@@ -182,12 +187,17 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
             prior = proposal(root, record)
             if prior["state"] != "resource_waiting":
                 return {"requestId": request_id, **prior}
+            if record.get("councils") and binding is not None:
+                peers = decision_rooms.peer_config(root, mr, registry, index, gc.allows_subscription(envelope),
+                                                   record, families, mr.spend_account.scope(db, envelope))
+                if peers != {k: record[k] for k in ("councils", "councilSlots") if k in record}:
+                    return {"requestId": request_id, "state": "stale_proposal"}
         def authorized():
             fresh = ChannelTasks(db)
             return ((delegation_guard is None or delegation_guard() is True) and read_record(fresh, request_id) == record and current(fresh, record)
                     and not existing_goal(fresh, request_id) and envelope["expiresAt"] > time.time()
                     and tt.fence.matches(root, mr, cfg, generation))
-        mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
+        receipt = mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
@@ -195,11 +205,11 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
                      dispatch_generation=generation)
         if not authorized():
             return {"requestId": request_id, "state": "stale_proposal"}
+        record = plan_proof.publish(db, root, record, receipt, generation, families)
         return {"requestId": request_id, **proposal(root, record)}
 
 
 def apply(db, root, request_id, expected_digest, *, delegation=None, delegation_guard=None, config_path=None):
-    """Trusted host accepts the exact candidate; no extra user permission is inferred."""
     with mr.lock(tt.task_lock(db, "planning:" + request_id)):
         store = ChannelTasks(db)
         record = read_record(store, request_id)
@@ -225,7 +235,8 @@ def apply(db, root, request_id, expected_digest, *, delegation=None, delegation_
                            allow_subscription=gc.allows_subscription(contract))
         if any(s["action"] not in allowed.get(s["seat"], []) for s in contract["steps"]):
             raise BlockedError("planned capability no longer configured")
-        with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), contract):
+        with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), contract) as receipt:
+            plan_proof.require(record, receipt)
             authorize_apply(record, delegation, delegation_guard, config_path, contract)
             row = store.create_goal(record["channelId"], contract, delegation_binding=binding)
         return gr.status(db, row["id"])

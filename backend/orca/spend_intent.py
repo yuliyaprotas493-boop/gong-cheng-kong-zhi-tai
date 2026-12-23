@@ -32,7 +32,7 @@ def publish(root, path, rec, hold, expected, persist, *, scope=None):
         row = account._balance(db)
         revision = row["revision"]
         if (revision != hold["revision"] or expected not in (None, revision)
-                or row["cap"] < row["held"] + row["spent"]):
+                or row["cap"] < row["held"] + row["spent"] or not account.reconciled(db, row)):
             return False
         pending = db.execute(
             "SELECT * FROM charges WHERE invocation=? AND fingerprint=? AND revision=? "

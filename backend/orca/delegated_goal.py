@@ -15,7 +15,7 @@ from intent_entry import digest
 
 
 def validate(rule):
-    if (type(rule) is not dict or set(rule) - {"criteria"} != {
+    if (type(rule) is not dict or set(rule) - {"criteria", "materialLease"} != {
             "subject", "project", "ledger", "root", "channel", "request", "generation",
             "envelope", "actions", "expires", "unit", "cap", "risk", "families", "mode"}
             or rule["risk"] != "text-only" or rule["mode"] not in ("suggest", "execute", "pause")
@@ -26,6 +26,9 @@ def validate(rule):
             or not all(type(a) is str and a for a in rule["actions"])
             or type(rule["families"]) is not list):
         raise ValueError("invalid text delegation")
+    if "materialLease" in rule:
+        from delegated_materials import validate as validate_lease
+        validate_lease(rule["materialLease"])
     seen = set()
     for item in rule["families"]:
         if (type(item) is not list or len(item) != 4 or not all(type(s) is str and s for s in item)
@@ -34,7 +37,7 @@ def validate(rule):
         seen.add(tuple(item[:3]))
 
 
-def permitted(config, rule, channel, envelope):
+def permitted(config, rule, channel, envelope, *, readonly=False):
     validate(rule)
     if (envelope.get("images") or "imageScope" in envelope
             or not mapped(envelope["acceptance"], rule.get("criteria"))
@@ -44,6 +47,12 @@ def permitted(config, rule, channel, envelope):
             or str(Path(config["dataDir"]).resolve()) != rule["root"]
             or time.time() >= min(rule["expires"], envelope["expiresAt"])):
         return False
+    if envelope.get("contextFiles") or "materialLease" in rule:
+        from delegated_materials import require_current
+        try:
+            require_current(config, rule, envelope, readonly=readonly)
+        except (ValueError, OSError):
+            return False
     usage = spend_account.goal_usage(config["dataDir"], config["db"], envelope)
     return bool(usage and usage.get("unit") == rule["unit"]
                 and "capMicros" in usage and int(usage["capMicros"]) <= rule["cap"])
@@ -82,7 +91,7 @@ def matches_plan(rule, contract):
             and all(item["step"] in keys for item in rule["criteria"]))
 
 
-def live(config, row, root):
+def live(config, row, root, *, readonly=False):
     if not goal_origin.recognized(config["db"], root["goalContract"]):
         return False
     bound = root["goalContract"].get("delegationBinding")
@@ -96,7 +105,19 @@ def live(config, row, root):
             and goal["digest"] == row["approvedPlan"] == goal_planner.gc.digest(contract)
             and matches_plan(rule, contract)
             and permitted(config, rule, root["channel_id"],
-                          {k: v for k, v in contract.items() if k != "steps"}))
+                          {k: v for k, v in contract.items() if k != "steps"}, readonly=readonly))
+
+
+def dispatchable(config, row, root):
+    """A live owner can still inspect old records, but unproven plans cannot incur more cost."""
+    if not live(config, row, root):
+        return False
+    if "delegation" not in row:
+        return True
+    from accepted_cost import receipts_match
+    goal = root["goalContract"]
+    return bool(goal.get("planningReceiptDigest") and receipts_match(
+        config["db"], config["dataDir"], goal["contract"], [], unit=row["delegation"]["unit"], keys=set()))
 
 
 def commission(path, channel, envelope, *, current, factory, consultation=None):
@@ -124,7 +145,8 @@ def commission(path, channel, envelope, *, current, factory, consultation=None):
         proposal = goal_planner.proposal(data, goal_planner.read_record(store, request))
     else:
         proposal = goal_planner.plan(db, data, channel, envelope, factory=factory,
-                                     delegation_guard=allowed, binding=identity, consultation=consultation)
+                                     delegation_guard=allowed, binding=identity, consultation=consultation,
+                                     families=rule["families"])
     if proposal["state"] != "proposal_ready" or not allowed():
         return blocked
     contract = proposal["contract"]
@@ -136,14 +158,22 @@ def commission(path, channel, envelope, *, current, factory, consultation=None):
                                      delegation=rule, delegation_guard=allowed)
 
 
-def evidence(config, row, root):
-    if not live(config, row, root):
+def evidence(config, row, root, *, readonly=False):
+    if not live(config, row, root, readonly=readonly):
         raise ValueError("delegation changed")
     proof = verify(config["db"], config["dataDir"], row["id"], plan_digest=row["approvedPlan"],
                   families={tuple(v[:3]): v[3] for v in row["delegation"]["families"]},
                   criteria=row["delegation"]["criteria"])
-    if proof["ready"]:
-        proof["snapshot"] = digest([proof["snapshot"], row])
+    if proof["snapshot"] is not None:
+        from accepted_cost import receipts_match
+        from goal_queue import authority_row
+        calls = [entry[field] for entry in proof["items"].values()
+                 for field in ("invocation", "reviewInvocation")]
+        if not receipts_match(config["db"], config["dataDir"], root["goalContract"]["contract"],
+                              calls, unit=row["delegation"]["unit"]):
+            return dict(proof, ready=False, phase="unverified_cost_receipt", snapshot=None,
+                        checks=[dict(check, verified=False) for check in proof["checks"]])
+        proof["snapshot"] = digest([proof["snapshot"], authority_row(row), root["goalContract"].get("planningReceiptDigest")])
     return proof
 
 
@@ -151,7 +181,7 @@ def require_enrollment(db, root):
     path = root["goalContract"]["delegationBinding"]["config"]
     config = goal_wakeup.read_config(path)
     row = next((r for r in config["goals"] if r["id"] == root["id"]), None)
-    if not row or Path(config["db"]).resolve() != Path(db).resolve() or not live(config, row, root):
+    if not row or Path(config["db"]).resolve() != Path(db).resolve() or not dispatchable(config, row, root):
         raise BlockedError("delegation revoked or changed")
     return config, row
 
@@ -169,3 +199,31 @@ def acceptance(db, root, snapshot):
                 or not live(config, row, root)):
             raise BlockedError("delegated acceptance evidence changed")
         yield
+
+
+def delivery_status(db, root, report, *, store=None, children=None, data_dir=None):
+    """CLI and direct scheduler reads must never invite an impossible sign-off."""
+    if report["phase"] != "waiting_user_acceptance":
+        return report
+    goal = root["goalContract"]
+    try:
+        if not goal_origin.recognized(db, goal):
+            return dict(report, phase="blocked")
+        if "delegationBinding" not in goal:
+            from step_proof import current
+            if not current(store, data_dir or Path(db).resolve().parent, children):
+                return dict(report, phase="blocked")
+        if "intentMaterials" in goal:
+            from intent_materials import require_current
+            require_current(db, goal)
+        if "delegationBinding" in goal:
+            path = goal["delegationBinding"]["config"]
+            config = goal_wakeup.read_config(path)
+            row = next(r for r in config["goals"] if r["id"] == root["id"])
+            if (Path(config["db"]).resolve() != Path(db).resolve()
+                    or not evidence(config, row, root, readonly=True)["ready"]
+                    or not goal_wakeup.enrollment_matches(goal_wakeup.read_config(path), config, row)):
+                return dict(report, phase="blocked")
+        return report
+    except (OSError, KeyError, TypeError, StopIteration, ValueError, BlockedError):
+        return dict(report, phase="blocked")

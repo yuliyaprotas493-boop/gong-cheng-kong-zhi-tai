@@ -12,6 +12,7 @@ import dispatch_fence as fence
 import goal_review as review
 import model_resources as mr
 import resource_config as cfg
+import review_families as families
 import task_text as tt
 
 
@@ -26,6 +27,41 @@ class Claim:
     spend_scope: object
     bindings: list
     cancel: object
+
+
+def prompt_for(prompt_input, output, run):
+    marker = run.get("autoReview") or {}
+    reviewer = marker.get("reviewer", "menxia.1")
+    if marker and (reviewer, marker.get("action")) not in review.REVIEWERS:
+        raise BlockedError("unknown review seat")
+    if marker and "contextVersion" not in marker:
+        # Pre-scope evidence is reconstructed locally only. execute() must
+        # never give the original full input to a client, even on a retry.
+        return review._render_review(json.loads(prompt_input), output, run["outputDigest"])
+    if marker and (type(marker["contextVersion"]) is not int or marker["contextVersion"] != 1):
+        raise BlockedError("unknown review scope")
+    return review.review_prompt(prompt_input, output, run["outputDigest"], reviewer)
+
+
+def check_task(store, root, task):
+    run = task.get("textExecution") or {}
+    if task.get("goalStep") is None or task["state"] not in ("queued", "waiting") or run.get("status") != "review_required":
+        raise BlockedError("only a current unreviewed goal text result is eligible")
+    store._text_guard(task, run.get("seat"))
+    blocker = gc.launch_blocker(store, task, claiming=False)
+    if blocker:
+        raise BlockedError(blocker)
+    goal = store.get_task(task["root"])
+    prompt_input = store.text_input(task["id"])
+    if hashlib.sha256(prompt_input.encode()).hexdigest() != run.get("inputDigest"):
+        raise BlockedError("task input changed")
+    output = tt.read_output(root, task)
+    author_receipt = json.loads((Path(root) / "resource-receipts" / (run["invocation"] + ".json")).read_text())
+    if "receiptDigest" in run and gc.digest(author_receipt) != run["receiptDigest"]:
+        raise BlockedError("author receipt changed")
+    author = review.actual_attempt(author_receipt)
+    prompt = prompt_for(prompt_input, output, run)
+    return goal, run, author, prompt
 
 
 def save_marker(store, task, marker):
@@ -43,7 +79,7 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
     registry, index, _, generation = plan
     task = store.get_task(task_id)
     store._check_text_revision(task, expected)
-    goal, run, author, prompt = review.check_task(store, root, task)
+    goal, run, author, prompt = check_task(store, root, task)
     contract = goal["goalContract"]["contract"]
     subscription = gc.allows_subscription(contract)
     if not review.due(task):
@@ -65,11 +101,14 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
             save_marker(store, task, marker)
             return {"state": marker["status"], "attempted": False}
     else:
-        marker = dict(identity, reviewer="menxia.1", action="review", invocation="review-" + uuid.uuid4().hex)
+        marker = dict(identity, contextVersion=1, reviewer="menxia.1", action="review", invocation="review-" + uuid.uuid4().hex)
     reviewer, action = marker["reviewer"], marker["action"]
-    bindings = review.routes(registry, index, reviewer, author["model"], allow_subscription=subscription)
+    key = families.route_key(families.current(db, goal), author)
+    bindings = review.routes(registry, index, reviewer, key, allow_subscription=subscription)
     if not mr.org.permits(reviewer, action, author_seat=run["seat"]):
         return {"state": "review_unconfigured", "attempted": False}
+    if not bindings and "delegationBinding" in goal["goalContract"] and marker.get("status") != "claimed":
+        return {"state": "resource_waiting", "reason": "independent_review_required", "attempted": False}
     if not previous and not bindings:
         return {"state": "review_unconfigured", "attempted": False}
     if allocation is not None:
@@ -100,7 +139,7 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
 
 def still_current(store, root, task_id, claim):
     task = store.get_task(task_id)
-    goal, run, author, prompt = review.check_task(store, root, task)
+    goal, run, author, prompt = check_task(store, root, task)
     if "intentMaterials" in goal["goalContract"]:
         from intent_materials import require_current
         require_current(store.path, goal["goalContract"])
@@ -120,6 +159,7 @@ def verdict_for(rec, claim):
     marker = claim.marker
     actual = review.actual_attempt(rec)
     if (rec.get("invocation") != marker["invocation"] or rec.get("seat") != marker["reviewer"]
+            or rec.get("action") != marker["action"]
             or rec.get("fingerprint") != fingerprint(marker, claim.author, claim.prompt, claim.subscription)
             or not any(all(b[k] == actual[k] for k in ("sourceId", "platform", "model")) for b in claim.bindings)
             or rec.get("dispatchGeneration") != marker["dispatchGeneration"]):
@@ -131,7 +171,7 @@ def verdict_for(rec, claim):
     author = marker["authorModel"]
     if review.model_id(actual["model"]) == review.model_id(author["model"]):
         raise ValueError("reviewer model identity equals author model")
-    evidence = {"invocation": marker["invocation"], "actualModel": actual,
+    evidence = {"invocation": marker["invocation"], "receiptDigest": gc.digest(rec), "actualModel": actual,
                 "authorModel": author, "decision": verdict["decision"], "conditions": verdict["conditions"],
                 "reportDigest": hashlib.sha256(rec["output"].encode()).hexdigest(), "familyVerified": False}
     return verdict, evidence
@@ -156,6 +196,8 @@ def finish(store, valid, *, root, task_id, claim, rec):
     else:
         try:
             verdict, evidence = verdict_for(rec, claim)
+            evidence["familyVerified"] = families.verify(store, active, task, root, rec,
+                                                        evidence["authorModel"], evidence["actualModel"])
         except (BlockedError, ValueError, TypeError, KeyError, RecursionError):
             marker["status"] = "invalid_review"
         else:
@@ -195,7 +237,7 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
 
         def claim_current(store, valid):
             task = store.get_task(task_id)
-            tt.check_goal_access(db, store.get_task(task["root"])["goalContract"], guard)
+            tt.check_goal_access(db, store.get_task(task["root"])["goalContract"], guard, store, root)
             return prepare(store, valid, db=db, root=root, task_id=task_id, expected=expected,
                            plan=plan, wave=wave, allocation=allocation)
 
@@ -217,7 +259,12 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
             return (fence.current(root, config_revision, generation, guard) and matches(ChannelTasks(db))
                     and fence.matches(root, mr, cfg, generation, guard))
 
-        if claim.previous and not receipt_path.exists():
+        if "contextVersion" not in marker:
+            from review_recovery import _read
+            rec = _read(root, marker)
+            if rec.get("state") != "completed":
+                rec = {"state": "unverified_legacy_receipt"}
+        elif claim.previous and not receipt_path.exists():
             rec = {"state": "missing_receipt"}
         else:
             rec = mr.run_bound(root, index, claim.bindings, marker["invocation"], claim.prompt,
@@ -252,8 +299,9 @@ def verify_evidence(store, root, task, output):
     if not mr.identifier(marker["invocation"]) or marker.get("scope") != tt.scope_of(root):
         raise BlockedError("review receipt directory or identity changed")
     receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
-    prompt = review.review_prompt(store.text_input(task_id), output, run["outputDigest"])
-    contract = store.get_task(task["root"])["goalContract"]["contract"]
+    prompt = prompt_for(store.text_input(task_id), output, run)
+    active = store.get_task(task["root"])
+    contract = active["goalContract"]["contract"]
     expected = fingerprint(marker, run["seat"], prompt, gc.allows_subscription(contract))
     author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
     author = review.actual_attempt(author_receipt)
@@ -266,10 +314,15 @@ def verify_evidence(store, root, task, output):
             or evidence.get("invocation") != marker.get("invocation") or marker.get("status") != "recorded"
             or marker.get("outputDigest") != run.get("outputDigest") or marker.get("authorInvocation") != run.get("invocation")
             or receipt.get("invocation") != marker["invocation"] or receipt.get("seat") != marker["reviewer"]
+            or receipt.get("action") != marker["action"] or author_receipt.get("action") != run.get("action")
             or receipt.get("dispatchGeneration") != marker.get("dispatchGeneration")
+            or "receiptDigest" in evidence and gc.digest(receipt) != evidence["receiptDigest"]
+            or "receiptDigest" in run and gc.digest(author_receipt) != run["receiptDigest"]
             or receipt.get("fingerprint") != expected or evidence.get("authorModel") != author
             or evidence.get("actualModel") != actual or review.model_id(actual["model"]) == review.model_id(author["model"])
             or evidence.get("reportDigest") != hashlib.sha256(receipt["output"].encode()).hexdigest()
             or verdict["decision"] != evidence["decision"] or verdict["conditions"] != evidence["conditions"]
             or verdict["evidence"].strip() != result["evidence"]):
         raise BlockedError("review evidence changed; reconcile before committing")
+    if run.get("status") == "review_recorded":
+        families.verify(store, active, task, root, receipt, author, actual)

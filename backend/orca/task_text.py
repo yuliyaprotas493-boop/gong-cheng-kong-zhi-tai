@@ -22,6 +22,7 @@ import model_resources as mr
 import resource_config as cfg
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
 from receipt_recovery import recover_claim, retry_safe
+from channels import goal_contract
 
 
 def scope_of(root):
@@ -42,6 +43,8 @@ def read_output(root, task):
         raise BlockedError("invalid receipt")
     output = receipt.get("output")
     if (receipt.get("invocation") != run["invocation"] or receipt.get("seat") != run["seat"]
+            or receipt.get("action") != run.get("action")
+            or "receiptDigest" in run and goal_contract.digest(receipt) != run["receiptDigest"]
             or receipt.get("dispatchGeneration") != run.get("dispatchGeneration")
             or ("receiptFingerprint" in run and receipt.get("fingerprint") != run["receiptFingerprint"])
             or receipt.get("state") != "completed" or not isinstance(output, str)
@@ -112,9 +115,13 @@ def claim_evidence(store, root, current, expected_revision, seat, action, effort
     return receipt
 
 
-def check_goal_access(db, goal, guard):
+def check_goal_access(db, goal, guard, store=None, root=None):
     from channels import goal_origin
     goal_origin.require(db, goal)
+    from organization_upgrade import require_access
+    require_access(store, root, goal, guard)
+    if "organizationPolicy" in goal and not getattr(guard, "organization_claim", False):
+        raise BlockedError("organized goal requires active lease")
     if "intentMaterials" in goal:
         from intent_materials import require_current
         require_current(db, goal)
@@ -141,7 +148,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             previous = current.get("textExecution")
             _goal = store.get_task(current["root"]) if current.get("goalStep") else None
             if _goal:
-                check_goal_access(db, _goal["goalContract"], authorization_guard)
+                check_goal_access(db, _goal["goalContract"], authorization_guard, store, root)
             _contract = (_goal.get("goalContract") or {}).get("contract", {}) if _goal else {}
             ready = (current.get("goalStep") is not None and current["state"] in ("queued", "waiting")
                     and (previous is None or previous.get("status") == "resource_waiting"))
@@ -154,6 +161,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 blocker = gc.launch_blocker(store, current)
                 if blocker:
                     raise BlockedError(blocker)
+                from step_proof import dependencies
+                dependencies(db, root, store, current)
                 step = current["goalStep"]
                 if (step["action"] != action or step["effort"] != effort or
                         allow_subscription != gc.allows_subscription(_contract)):
@@ -246,6 +255,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
 
         def authorized():
             def matches(store):
+                from step_proof import dependencies
+                dependencies(db, root, store, task)
                 return store.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
 
             if wave is not None:
@@ -283,7 +294,7 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
             goal = store.get_task(task["root"])["goalContract"]
             if "delegationBinding" in goal:
                 raise BlockedError("delegated steps require model review")
-            check_goal_access(db, goal, authorization_guard)
+            check_goal_access(db, goal, authorization_guard, store, root)
         author = task.get("textExecution", {}).get("seat")
         if not mr.org.permits(reviewer, "review", author_seat=author):
             raise BlockedError("reviewer is not an independent review seat")
@@ -313,7 +324,7 @@ def finalize_task(db, root, task_id, *, expected_revision, authorization_guard=N
         store = ChannelTasks(db)
         task = store.get_task(task_id)
         if task.get("goalStep"):
-            check_goal_access(db, store.get_task(task["root"])["goalContract"], authorization_guard)
+            check_goal_access(db, store.get_task(task["root"])["goalContract"], authorization_guard, store, root)
         run = task["textExecution"]
         if (run.get("review") or {}).get("method") == "model":
             generation = run["autoReview"].get("dispatchGeneration")

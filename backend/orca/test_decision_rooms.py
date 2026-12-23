@@ -24,6 +24,10 @@ class Research(TestCase):
         record = dict(councils={"planner": "peer"}, eligible={"peer": ["text"]},
                       envelope={"maxDispatches": 4})
         query = research(**self.args, council=(steps, record, "work"))
+        self.assertEqual(query["consultation"]["reason"], "check")
+        self.assertEqual(query["consultation"]["planned"], 0)
+        from decision_rooms import deliberate
+        query = research(**self.args, council=(deliberate(steps, record), record, "work"))
         self.assertEqual(query["consultation"]["reason"], "pending")
         self.assertEqual(query["consultation"]["planned"], 2)
         opinion = Opinion(self.inquiry, "Model", "A", "B", "fact", "risk", "test")

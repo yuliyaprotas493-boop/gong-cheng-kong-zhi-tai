@@ -8,7 +8,7 @@ type Reading={
   method:string;source:string;version:number;basis:string;interpretation:string
   limitations:string;disagreement?:string|null
 }
-type Question={version:string;responded:boolean;options:string[]}
+type Question={version:string;responded:boolean;responseState?:"once"|"project"|"withdrawn"|"pending"|"unanswered";options:string[]}
 export type Rooms=Question&({blind:true}|Advice)
 export type Advice={
   blind?:false;personal:string|null
@@ -25,7 +25,7 @@ const explanations:Record<string,string>={
   unknown:"材料不足，暂时无法比较。",blocked:"没有符合条件的方案。",sensitive:"首选尚未确定，请核对权重和取舍。",
   stable:"当前权重范围内首选不变。",covered:"已有意见覆盖这个问题。",pending:"已纳入原咨询计划。",
   no_change:"继续咨询不会改变行动。",unauthorized:"未获追加咨询授权。",limit:"已达到咨询预算上限。",
-  check:"可再核对一次关键分歧，尚未派发。"
+  no_peer:"未确认可用的独立同行意见对。",check:"可再核对一次关键分歧，尚未派发。"
 }
 
 export function DecisionRooms({rooms,save}:{
@@ -35,7 +35,13 @@ export function DecisionRooms({rooms,save}:{
   const form=(
     <section aria-label="我的选择">
       <h3>我的选择</h3>
-      {rooms.responded?<p>已记录本次选择。</p>:<form onSubmit={event=>{
+      {rooms.responseState==="pending"?<>
+        <p role="alert">已收到选择，项目记忆尚未写完。恢复时会沿用原选择。</p>
+        <button type="button" className="primary" onClick={()=>save("decision-recover",{version})}>恢复项目记忆</button>
+      </>:rooms.responseState==="withdrawn"?<p>已撤回此条项目记忆。</p>:rooms.responded?<><p>已记录本次选择。</p>
+        {rooms.responseState==="once"&&<p>仅本次有效，未写入项目记忆。</p>}
+        {rooms.responseState==="project"&&<p>项目记录已保存。可在更多中更正或撤回。</p>}
+      </>:<form onSubmit={event=>{
         event.preventDefault()
         const form=new FormData(event.currentTarget)
         const choice=form.get("choice")

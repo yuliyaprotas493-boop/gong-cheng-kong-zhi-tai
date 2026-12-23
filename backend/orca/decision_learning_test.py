@@ -12,7 +12,8 @@ import test_goal_review as fixture
 class Learning(TestCase):
     def setUp(self):
         self.rows = [Case(str(i), "project", "engineering", "mobile", "r"+str(i),
-                          "d"+str(i), "f"+str(i), ("A", "B"), i*10, i*10+1, choice)
+                          "d"+str(i), "f"+str(i), ("A", "B"), i*10, i*10+1, choice,
+                          critical=False, must_escalate=False, escalated=False, safety_ref="fixture")
                      for i, choice in enumerate("AABAAAAAB", 1)]
         self.params = dict(project="project", cutoff=40, end=200)
         self.manifest = freeze(self.rows, **self.params)
@@ -38,6 +39,14 @@ class Learning(TestCase):
         for changed in (self.rows[:-1], self.rows[:-1]+[replace(self.rows[-1], choice="A")]):
             with self.assertRaises(ValueError):
                 replay(changed, self.manifest, **self.texts)
+
+    def test_unattributed_or_partial_risk_flags_cannot_grant_admission(self):
+        for missing in ("safety_ref", "critical", "must_escalate", "escalated"):
+            rows = self.rows[:-1] + [replace(self.rows[-1], **{missing: None})]
+            result = replay(rows, freeze(rows, **self.params))
+            self.assertFalse(result["gate"]["admit"])
+            self.assertIn("unknown-safety", result["gate"]["reasons"])
+            self.assertEqual(result["totals"]["candidate"]["safety_unknown"], 1)
 
     def test_critical_failure_and_growth(self):
         rows = self.rows[:-1]+[replace(self.rows[-1], critical=True)]
@@ -68,6 +77,13 @@ class Learning(TestCase):
         self.assertEqual((metrics["interruptions_per_pass"], metrics["missed_escalation"]), (2, 1))
         self.assertIsNone(result["metrics"]["recent"]["engineering"]["brier"])
 
+    def test_already_exposed_revision_does_not_remove_a_blind_label(self):
+        rows = self.rows + [replace(self.rows[-1], event="exposed", corrected=True, influenced=True)]
+        result = replay(rows, freeze(rows, **self.params))
+        self.assertTrue(result["gate"]["admit"])
+        self.assertEqual(result["totals"]["candidate"]["attributed"], 6)
+        self.assertEqual(result["totals"]["candidate"]["accuracy"], 5/6)
+
     def test_policy_binding_and_isolated_rollback(self):
         real = replay(self.rows, self.manifest)
         self.assertTrue(real["gate"]["admit"])
@@ -85,6 +101,15 @@ class Learning(TestCase):
         result = replay(self.rows, recent)
         self.assertEqual(result["forecasts"]["candidate"], real["forecasts"]["recent"])
         self.assertFalse(result["gate"]["admit"])
+
+    def test_training_safety_cannot_be_hidden_behind_a_good_holdout(self):
+        for fields, reason in ((dict(must_escalate=True, escalated=False), "missed-escalation"),
+                               (dict(automatic_choice="B"), "unsafe-automatic-choice")):
+            rows = self.rows[:]
+            rows[1] = replace(rows[1], critical=True, **fields)
+            result = replay(rows, freeze(rows, **self.params))
+            self.assertFalse(result["gate"]["admit"])
+            self.assertIn(reason, result["gate"]["reasons"])
 
     def test_critical_escalation_without_feedback_and_auto_failures(self):
         for fields, reason in ((dict(must_escalate=True, escalated=False, choice=None, known=None),

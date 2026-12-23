@@ -1,7 +1,7 @@
 """Private, current owner choices. The host verifies the live grant at each
 entry. An audit event is never a recall source; only the current note is.
 """
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import json
 
 import decision_record as ledger
@@ -40,6 +40,50 @@ def _verified(db, scope, decision, now):
     return ids
 
 
+def _binding(goal_id, audience, document, family):
+    return ledger._digest(notes._text(goal_id, 256), audience,
+                          notes._text(document, 1024), notes._text(family, 1024))
+
+
+def _event(db, goal_id, scope, decision, document, family):
+    binding = _binding(goal_id, _audience(scope), document, family)
+    ref = ledger._digest("choice", decision["key"])
+    events = ledger.outcomes(db, subject=scope.owner, project=scope.project,
+                             request_id=decision["request_id"], version=decision["version"])
+    for event in events:
+        if event["event_id"] == ref:
+            if event.get("owner_binding") != binding or event["source"] != "user":
+                raise ValueError("choice binding changed")
+            return event
+
+
+def response_state(db, goal_id, scope, decision, *, document, family):
+    event = _event(db, goal_id, scope, decision, document, family)
+    if not event:
+        return "unanswered"
+    if event["scope"] == "once":
+        return "once"
+    # A corrected or withdrawn revision is still a committed projection.
+    with notes._store(db, goal_id) as conn:
+        if conn is not None and _has_samples(conn):
+            row = conn.execute("""SELECT n.text FROM choice_samples c JOIN notes n
+                ON n.goal=c.goal AND n.id=c.id AND n.audience=c.audience
+                WHERE c.goal=? AND c.id=? AND c.audience=? ORDER BY n.version DESC LIMIT 1""",
+                (goal_id, event["event_id"], _audience(scope))).fetchone()
+            if row:
+                return "project" if row[0] is not None else "withdrawn"
+    return "pending"
+
+
+def recover(db, goal_id, scope, decision, now, *, document, family):
+    """Only repair the original project event. No editable response fields."""
+    event = _event(db, goal_id, scope, decision, document, family)
+    if not event or event["scope"] != "project":
+        raise ValueError("project feedback required")
+    return record(db, goal_id, scope, decision, event["choice"], now,
+                  shown=event["shown"], document=document, family=family)
+
+
 def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, family, once=False):
     """Store one response per sealed observation. Retry after an interrupted
     import reuses the original event time, and cannot replace edits or tombstones.
@@ -48,11 +92,11 @@ def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, fam
     ids = _verified(db, scope, decision, ledger._time(now))
     if type(once) is not bool or notes._text(choice, 1024) not in decision["options"]:
         raise ValueError("invalid choice")
-    for field in (document, family, *decision["options"]):
+    for field in decision["options"]:
         notes._text(field, 1024)
     ref = ledger._digest("choice", decision["key"])
     args = dict(**ids, event_id=ref, source="user", choice=choice, now=now, shown=shown,
-                owner_binding=ledger._digest(notes._text(goal_id, 256), audience, document, family))
+                owner_binding=_binding(goal_id, audience, document, family))
     if once:
         return ledger.feedback(db, **args, scope="once")
     prediction = decision["prediction"]
@@ -64,11 +108,11 @@ def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, fam
                                  (goal_id,)).fetchone()[0]
             if count >= 128:
                 raise ValueError("owner memory capacity exceeded")
-        first = ledger.feedback(db, **args, scope="project")
+        ledger.feedback(db, **args, scope="project")
         if old:
             return False
-        known = now if first else next(e["known_at"] for e in ledger.outcomes(db, **ids)
-                                       if e["event_id"] == ref)
+        committed = _event(db, goal_id, scope, decision, document, family)
+        known, shown = committed["known_at"], committed["shown"]
         if known > now:
             raise ValueError("choice event in future")
         conn.execute("INSERT INTO choice_samples VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -80,13 +124,22 @@ def record(db, goal_id, scope, decision, choice, now, *, shown=(), document, fam
         return True
 
 
-def _rows(db, scope, now):
+def _has_samples(conn):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='choice_samples'").fetchone()
+
+
+def _rows(db, scope, now, *, withdrawn=None):
     audience = _audience(scope)
     ledger._time(now)
     with notes._store(db, "choice-history") as conn:
-        if conn is None or not conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='choice_samples'").fetchone():
+        if conn is None or not _has_samples(conn):
             return []
+        if withdrawn is not None:
+            # Current tombstones already known at the cutoff need no old text.
+            withdrawn.update(r[0] for r in conn.execute("""
+                SELECT c.id FROM choice_samples c JOIN notes n ON n.goal=c.goal
+                AND n.id=c.id AND n.audience=c.audience WHERE c.audience=?
+                AND n.text IS NULL AND n.known<=?""", (audience, now)))
         # Rank before time and tombstone filtering. A withdrawal or a newer
         # correction never makes an old answer eligible again.
         return [dict(row) for row in conn.execute("""
@@ -115,12 +168,12 @@ class _History(ScopedMemory):
 
 def history(db, scope, now):
     """Short-lived, scope-bound index for one observation at this timestamp."""
-    rows = _rows(db, scope, now)
-    memory = _History(lambda: rows == _rows(db, scope, now))
+    rows = _verified_rows(db, scope, now)
+    memory = _History(lambda: rows == _verified_rows(db, scope, now))
     memory.grant(scope, expires_at=now+1)
     refs = []
-    for row in rows:
-        if row["influenced"]:
+    for row, case in rows:
+        if case.influenced:
             continue
         ref, known = row["id"], row["known"]
         event = dict(event_id=ref, request_id=row["request"], domain=row["domain"],
@@ -134,19 +187,137 @@ def history(db, scope, now):
     return memory, tuple(refs)
 
 
-def cases(db, scope, now):
-    """Return version-bound private cases for freeze/replay only."""
+def _case(conn, row, scope):
+    """Bind each current revision to the sealed observation and original event."""
     from decision_learning import Case
+    result = conn.execute("""SELECT d.body,d.sealed,
+        CASE WHEN ?=1 THEN e.body ELSE json_remove(e.body,'$.choice') END,e.known
+        FROM decisions d JOIN events e ON e.key=d.key
+        WHERE e.event=? AND json_extract(e.body,'$.scope')='project'""",
+        (row["version"], row["id"])).fetchone()
+    if not result:
+        raise PermissionError("missing owner observation")
+    decision, event = json.loads(result[0]), json.loads(result[2])
+    prediction = decision["prediction"]
+    binding = _binding(row["goal"], row["audience"], row["document"], row["family"])
+    if (event.get("owner_binding") != binding or event["scope"] != "project"
+            or event["source"] != "user" or event["event_id"] != row["id"]
+            or bool(event["shown"]) != bool(row["influenced"])
+            or row["id"] != ledger._digest("choice", decision["key"])
+            or (decision["subject"], decision["project"]) != (scope.owner, scope.project)
+            or prediction["audience"] != ledger._digest(asdict(scope))
+            or decision["request_id"] != row["request"] or result[1] != row["sealed"]
+            or decision["options"] != json.loads(row["options"])
+            or prediction["domain"] != row["domain"] or prediction["context"] != row["context"]
+            or result[3] > row["known"] or (row["version"] == 1 and
+                (event["choice"], result[3]) != (row["text"], row["known"]))):
+        raise PermissionError("owner observation changed")
+    safety = ledger._safety(decision["safety"]) if "safety" in decision else {}
+    influenced = bool(row["influenced"])
+    if not influenced and event.get("exposure_checked") is not True:
+        # Pre-upgrade advice wasn't linked to an execution in another mode.
+        # A later suggestion never taints a prior choice. Equal integer
+        # seconds have no reliable ordering in the old database.
+        influenced = bool(conn.execute("""SELECT 1 FROM decisions WHERE key!=? AND sealed<=?
+            AND json_extract(body,'$.request_id')=? AND json_extract(body,'$.version') LIKE 'rooms:%'
+            LIMIT 1""", (decision["key"], result[3], row["request"])).fetchone())
+    return Case(event="owner:" + ledger._digest(row["id"], row["version"]), owner_ref=row["id"],
+                project=scope.project, domain=row["domain"], context=row["context"],
+                request=row["request"], document=row["document"], family=row["family"],
+                options=tuple(decision["options"]), at=row["sealed"], known=row["known"],
+                choice=row["text"], influenced=influenced, corrected=row["version"] > 1,
+                critical=safety.get("critical"), must_escalate=safety.get("mustEscalate"),
+                escalated=safety.get("escalated"), safety_ref=ledger._digest(safety) if safety else None)
+
+
+def _verified_rows(db, scope, now):
     rows = _rows(db, scope, now)
+    if not rows:
+        return []
+    path, _ = ledger._partition(db, scope.owner, scope.project)
+    with ledger._open(path) as conn:
+        conn.execute("BEGIN")
+        return [(row, _case(conn, row, scope)) for row in rows]
 
-    class CurrentChoices(list):
-        def assert_current(self):
-            if rows != _rows(db, scope, now):
-                raise PermissionError("owner choices changed")
 
-    return CurrentChoices(Case(event=ledger._digest(row["id"], row["version"]),
-                               project=scope.project, domain=row["domain"], context=row["context"],
-                               request=row["request"], document=row["document"], family=row["family"],
-                               options=tuple(json.loads(row["options"])), at=row["sealed"],
-                               known=row["known"], choice=row["text"], influenced=bool(row["influenced"]))
-                          for row in reversed(rows))
+@dataclass(frozen=True)
+class Unlabelled:
+    """Sealed safety evidence only. No query, preference or recommendation."""
+    ref: str
+    at: int
+    domain: str
+    state: str
+    withdrawn: bool
+    critical: bool | None
+    must_escalate: bool | None
+    escalated: bool | None
+    safety_ref: str | None
+
+    @property
+    def assessed(self):
+        return self.safety_ref is not None
+
+
+def _unlabelled(conn, scope, now, active, withdrawn):
+    # The observation exists independently of whether its label is reusable.
+    # Never fetch an event payload for an unlabelled observation.
+    rows = conn.execute("""SELECT key,sealed,json_extract(body,'$.prediction.domain'),
+            json_extract(body,'$.safety') FROM decisions
+        WHERE sealed<=? AND json_extract(body,'$.prediction.audience')=?
+            AND json_extract(body,'$.subject')=? AND json_extract(body,'$.project')=?
+        ORDER BY sealed,key""", (now, ledger._digest(asdict(scope)), scope.owner, scope.project))
+    for key, at, domain, raw in rows:
+        ref = ledger._digest("choice", key)
+        if ref in active:
+            active.remove(ref)
+            continue
+        event = conn.execute("""SELECT json_extract(body,'$.scope') FROM events
+            WHERE key=? AND event=? AND known<=?""", (key, ref, now)).fetchone()
+        state = "unanswered" if not event else "once" if event[0] == "once" else "unavailable"
+        safety = ledger._safety(json.loads(raw)) if raw is not None else {}
+        yield Unlabelled(ref, at, ledger._text(domain), state, ref in withdrawn, safety.get("critical"),
+                         safety.get("mustEscalate"), safety.get("escalated"),
+                         ledger._digest(safety) if safety else None)
+    if active:
+        raise PermissionError("missing owner observations")
+
+
+def _snapshot(db, scope, now):
+    withdrawn = set()
+    rows = _rows(db, scope, now, withdrawn=withdrawn)
+    path, _ = ledger._partition(db, scope.owner, scope.project)
+    try:
+        with ledger._open(path) as conn:
+            conn.execute("BEGIN")
+            choices = [_case(conn, row, scope) for row in reversed(rows)]
+            missing = tuple(_unlabelled(conn, scope, now, {c.owner_ref for c in choices}, withdrawn))
+            return choices, missing
+    except FileNotFoundError:
+        if rows:
+            raise PermissionError("missing owner observations") from None
+        return [], ()
+
+
+class CurrentChoices(list):
+    """A private batch is inseparable from its live source, including on rollback."""
+    def __init__(self, db, scope, now):
+        self._source = db, scope, now
+        choices, self._missing = _snapshot(*self._source)
+        super().__init__(choices)
+
+    def assert_current(self, end=None):
+        choices, missing = _snapshot(*self._source)
+        if list(self) != choices or self._missing != missing:
+            raise PermissionError("owner choices changed")
+        if end is not None and self._source[2] != end - 1:
+            # Bind to the exact exclusive end, including unlabelled observations.
+            if self._source[2] < end - 1:
+                raise ValueError("incomplete observation window")
+            current, missing = _snapshot(*self._source[:2], end - 1)
+            if choices != current:
+                raise ValueError("observation window changed")
+        return missing
+
+
+def cases(db, scope, now):
+    return CurrentChoices(db, scope, now)

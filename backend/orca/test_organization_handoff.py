@@ -136,6 +136,16 @@ class Handoff(unittest.TestCase):
         digest = self.task("a")["textExecution"]["outputDigest"]
         self.grant = replace(self.grant, evidence=(("a", digest),))
         self.assertEqual(self.session()["evidence"], [{"digest": digest, "text": "reply"}])
+        invocation = self.task("a")["textExecution"]["invocation"]
+        path = self.root / "resource-receipts" / (invocation + ".json")
+        original = path.read_bytes()
+        path.write_text(json.dumps(dict(json.loads(original), output="changed")))
+        with self.assertRaisesRegex(PermissionError, "unverified source evidence"):
+            self.session()
+        self.assertEqual(self.tick(limit=1)["actions"][0]["state"], "requires_recheck")
+        self.assertEqual(len(self.clients), 1)
+        self.assertFalse(self.task("b").get("textExecution"))
+        path.write_bytes(original)
         self.tick(limit=1)
         with self.assertRaises(PermissionError):
             self.session()
@@ -162,6 +172,15 @@ class DelegatedHandoff(unittest.TestCase):
         self.now = int(time.time())
         self.grant = Grant(self.source, self.target, self.id, "a", self.snapshot(), rule["generation"],
                            self.now + 90, enrollment_id=self.row["enrollmentId"])
+
+    def test_lost_source_balance_blocks_transfer_before_any_dependency(self):
+        import spend_account
+        self.assertEqual(self.session()["instruction"], "A")
+        with spend_account._connection(self.host.root, write=True) as db:
+            self.assertGreater(spend_account._balance(db)["held"], 0)
+            db.execute("UPDATE balance SET held=0")
+        with self.assertRaisesRegex(PermissionError, "unverified source evidence"):
+            self.session()
 
     def test_source_scope_and_read_only_session(self):
         before = self.db.read_bytes()

@@ -134,7 +134,7 @@ def pool_open(root, pool):
         return False
 
 
-def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1, spend_scope=None, *, review_authors=None):
+def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1, spend_scope=None, *, review_authors=None, allocate=None):
     stamp = resource_stamp(root)
     goal_root, goal, children = loaded
     group = hashlib.sha256(json.dumps([goal_root["id"], goal["digest"]]).encode()).hexdigest()
@@ -242,8 +242,22 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         rows.append([seats.setdefault(owner, len(seats)), [ids[d] for d in step["dependencyIds"]], edges])
     if not pools:
         return [], blocked or "no_eligible_pool"
+    if allocate is not None:
+        permitted = allocate({t["id"] for t, row in zip(children, rows) if row[2]})
+        if not permitted:
+            return [], "organization_waiting"
+        for i, task in enumerate(children):
+            if task["id"] not in permitted:
+                rows[i][2] = []
+                if quote_book is not None:
+                    prices[i] = []
     remaining = [_seat_remaining(live, policy, owner) for owner in seats]
-    slots = [usable[name] for name in pools]
+    # Group limits can remove every edge to the last pool. Keep the
+    # original indices for surviving middle pools and their price rows.
+    used = max((p for _, _, edges in rows for p, _ in edges), default=-1) + 1
+    if not used:
+        return [], "organization_waiting"
+    slots = [usable[name] for name in pools][:used]
     pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory, capacities=remaining,
                   pool_slots=slots if any(n > 1 for n in slots) else None,
                   capacity=(ceiling, busy, contenders),

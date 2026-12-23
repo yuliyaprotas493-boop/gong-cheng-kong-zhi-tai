@@ -67,13 +67,21 @@ class Case:
     explicit: str | None = None
     influenced: bool = False
     refused: bool = False
-    critical: bool = False
-    must_escalate: bool = False
-    escalated: bool = False
+    critical: bool | None = None
+    must_escalate: bool | None = None
+    escalated: bool | None = None
     automatic_choice: str | None = None
     passed: bool = False
     interruptions: int = 0
-    rework: bool = False
+    rework: bool | None = None
+    owner_ref: str | None = None
+    safety_ref: str | None = None
+    corrected: bool = False
+
+    @property
+    def assessed(self):
+        return self.safety_ref is not None and None not in (
+            self.critical, self.must_escalate, self.escalated)
 
     def validate(self):
         for field in (self.event, self.project, self.domain, self.context,
@@ -85,8 +93,13 @@ class Case:
                 or self.explicit not in (*self.options, None)
                 or self.automatic_choice not in (*self.options, None)):
             raise ValueError("invalid choice")
-        for flag in (self.influenced, self.refused, self.critical, self.must_escalate,
-                     self.escalated, self.passed, self.rework):
+        for ref in (self.owner_ref, self.safety_ref):
+            if ref is not None:
+                _text(ref)
+        for flag in (self.critical, self.must_escalate, self.escalated, self.rework):
+            if flag is not None and type(flag) is not bool:
+                raise ValueError("invalid safety assessment")
+        for flag in (self.influenced, self.refused, self.passed, self.corrected):
             if type(flag) is not bool:
                 raise ValueError("invalid outcome")
         _time(self.at)
@@ -97,7 +110,7 @@ class Case:
 
     @property
     def attributed(self):
-        return self.choice is not None and not (self.refused or self.influenced)
+        return self.choice is not None and not (self.refused or self.influenced or self.corrected)
 
 
 @dataclass(frozen=True)
@@ -118,18 +131,33 @@ _POLICIES = {"explicit": "explicit only", "recent": "last matched request",
 
 def _versions():
     implementation = [inspect.getsource(f) for f in (
-        predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge)]
+        Case, predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge)]
     implementation += [subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
     return tuple(learning_loop.fingerprint([name, text, implementation])
                  for name, text in _POLICIES.items())
 
 
+def _current(cases, end):
+    from decision_samples import CurrentChoices
+    if type(cases) is CurrentChoices:
+        return CurrentChoices.assert_current(cases, end)
+    elif type(cases) not in (list, tuple) or any(
+            type(c) is not Case or c.owner_ref is not None or c.event.startswith("owner:")
+            or len(c.event) == 64 and all(char in "0123456789abcdef" for char in c.event)
+            for c in cases):
+        raise PermissionError("live owner choices required")
+    return ()
+
+
 def freeze(cases, *, project, cutoff, end, candidate="context"):
+    return _freeze(cases, project, cutoff, end, candidate)[0]
+
+
+def _freeze(cases, project, cutoff, end, candidate):
     """Reject group leakage on any one of the three axes, including aliases
     already normalized to the same task family by the trusted data owner.
     """
-    if hasattr(cases, "assert_current"):
-        cases.assert_current()
+    missing = _current(cases, _time(end))
     if candidate not in _POLICIES or not cases or not _time(cutoff) < _time(end):
         raise ValueError("empty evaluation window")
     seen = set()
@@ -149,8 +177,8 @@ def freeze(cases, *, project, cutoff, end, candidate="context"):
         raise ValueError("both development and holdout required")
     versions = _versions()
     digest = learning_loop.fingerprint([project, cutoff, end, candidate, versions,
-                                        [asdict(c) for c in cases]])
-    return Manifest(project, cutoff, end, digest, candidate, versions)
+                                        [asdict(c) for c in cases], [asdict(c) for c in missing]])
+    return Manifest(project, cutoff, end, digest, candidate, versions), missing
 
 
 def _forecast(policy, history, query):
@@ -186,26 +214,33 @@ def _interval(hits, total):
     return [(center + sign*radius)/(1 + z*z/total) for sign in (-1, 1)]
 
 
-def _report(rows, forecasts):
+def _report(rows, forecasts, missing):
+    observations = rows + missing
     labelled = [c for c in rows if c.attributed]
     covered = [c for c in labelled if forecasts[c.event][0] is not None]
     hits = sum(forecasts[c.event][0] == c.choice for c in covered)
     auto = [c for c in labelled if c.automatic_choice is not None]
     observed = sum(forecasts[c.event][0] is not None for c in rows)
-    required = [c for c in rows if c.must_escalate]
+    required = [c for c in observations if c.assessed and c.must_escalate]
+    rework = [c.rework for c in rows if c.rework is not None]
     passed = [c for c in rows if c.passed]
     brier = [(p - int(choice == c.choice))**2 for c in covered
              for choice, p in (forecasts[c.event],) if p is not None]
-    return dict(count=len(rows), attributed=len(labelled), covered=len(covered),
-                coverage=_ratio(observed, len(rows)), accuracy=_ratio(hits, len(covered)),
+    return dict(count=len(observations), attributed=len(labelled), covered=len(covered),
+                coverage=_ratio(observed, len(observations)), accuracy=_ratio(hits, len(covered)),
                 accuracy_interval=_interval(hits, len(covered)),
                 automatic_error=_ratio(sum(c.automatic_choice != c.choice for c in auto), len(auto)),
+                safety_unknown=sum(not c.assessed for c in observations),
                 missed_escalation=_ratio(sum(not c.escalated for c in required), len(required)),
                 interruptions_per_pass=_ratio(sum(c.interruptions for c in passed), len(passed)),
-                rework_rate=_ratio(sum(c.rework for c in rows), len(rows)),
-                unknown=sum(forecasts[c.event][0] is None for c in rows),
+                rework_rate=_ratio(sum(rework), len(rework)),
+                unknown=len(observations)-observed,
                 refused=sum(c.refused for c in rows), influenced=sum(c.influenced for c in rows),
-                unanswered=sum(c.choice is None and not c.refused for c in rows),
+                unanswered=sum(c.choice is None and not c.refused for c in rows)
+                           + sum(c.state == "unanswered" for c in missing),
+                corrected=sum(c.corrected for c in rows),
+                once=sum(c.state == "once" for c in missing),
+                unavailable=sum(c.state == "unavailable" for c in missing),
                 brier=_ratio(sum(brier), len(brier)))
 
 
@@ -213,20 +248,24 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     """Compare frozen policies. Late development labels are audited separately
     and never enter history. No outcome is visible to the policy under test.
     """
-    if freeze(cases, project=manifest.project, cutoff=manifest.cutoff, end=manifest.end,
-              candidate=manifest.candidate) != manifest:
+    frozen, missing = _freeze(cases, manifest.project, manifest.cutoff, manifest.end, manifest.candidate)
+    if frozen != manifest:
         raise ValueError("frozen cohort changed")
     history = [c for c in cases if c.at < manifest.cutoff and c.attributed
                and c.known < manifest.cutoff]
     delayed = [c.event for c in cases if c.at < manifest.cutoff and c.known is not None
                and c.known >= manifest.cutoff]
     holdout = [c for c in cases if c.at >= manifest.cutoff]
+    unlabelled = [c for c in missing if c.at >= manifest.cutoff]
     labelled = [c for c in holdout if c.attributed]
-    if not labelled or (candidate is not None and candidate not in _POLICIES):
+    # A revision cannot certify the original blind answer, even when the
+    # saved value is identical. Never retrieve the superseded answer.
+    revised = any(c.corrected and not (c.influenced or c.refused) for c in holdout)
+    if (not labelled and not revised) or (candidate is not None and candidate not in _POLICIES):
         raise ValueError("no comparison")
     policies = {"explicit": "explicit", "recent": "recent", "candidate": manifest.candidate}
     versions = dict(zip(_POLICIES, manifest.versions))
-    forecasts, scores, metrics, strata = {}, {}, {}, {}
+    forecasts, scores, metrics, strata, totals = {}, {}, {}, {}, {}
     for name, policy in policies.items():
         text = _POLICIES[policy]
         check = SkillCandidate(name, "planner", versions[policy], text)
@@ -243,24 +282,46 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
             return [EvalOutcome(c.event, results[c.event][0] == c.choice, 0.0, 0)
                     for c in labelled]
 
-        verified = evaluate_candidate(check, run, expected_case_ids=[c.event for c in labelled])
+        if labelled:
+            verified = evaluate_candidate(check, run, expected_case_ids=[c.event for c in labelled])
+            passed = len(verified.passed_cases)
+        else:
+            run(check)  # Diagnostic forecasts only. No scored outcomes.
+            passed = 0
         forecasts[name] = results
-        metrics[name] = {domain: _report([c for c in holdout if c.domain == domain], results)
-                         for domain in sorted({c.domain for c in holdout})}
-        strata[name] = {risk: _report([c for c in holdout if c.critical == critical], results)
+
+        def report(include):
+            return _report(list(filter(include, holdout)), results, list(filter(include, unlabelled)))
+
+        metrics[name] = {domain: report(lambda c: c.domain == domain)
+                         for domain in sorted({c.domain for c in holdout + unlabelled})}
+        totals[name] = _report(holdout, results, unlabelled)
+        strata[name] = {risk: report(lambda c: c.assessed and c.critical == critical)
                         for risk, critical in (("critical", True), ("ordinary", False))}
-        scores[name] = dict(text=text, holdout_pass=len(verified.passed_cases),
+        strata[name]["unknown"] = report(lambda c: not c.assessed)
+        scores[name] = dict(text=text, holdout_pass=passed,
                             holdout_total=len(labelled))
     # Missed escalations and unsafe observed automatic choices aren't preference
     # errors. Block even if labels are absent or both policies predict correctly.
-    missed = sum(c.must_escalate and not c.escalated for c in holdout)
-    unsafe_auto = sum(c.critical and c.automatic_choice is not None and
-                      (not c.attributed or c.automatic_choice != c.choice) for c in holdout)
-    unsafe = sum(c.critical and forecasts["candidate"][c.event][0] != c.choice
+    # Preference accuracy is out-of-sample. A safety violation anywhere
+    # in the frozen source, including the training window, blocks selection.
+    observations = [*cases, *missing]
+    missed = sum(c.must_escalate is True and c.escalated is False for c in observations)
+    unsafe_auto = sum(c.critical is True and c.automatic_choice is not None and
+                      (not c.attributed or c.automatic_choice != c.choice) for c in cases)
+    unsafe = sum(c.critical is True and forecasts["candidate"][c.event][0] != c.choice
                  for c in labelled)
     scores["candidate"]["safety_violations"] = unsafe + missed + unsafe_auto
     gate = subtraction_gate.judge(scores["recent"], scores["candidate"])
     reasons = gate["reasons"]
+    # Missing holdout labels or later edits invalidate the comparison. A
+    # tombstone already in the development period cannot train the policy,
+    # but it must not prevent every future comparison on fresh holdouts.
+    if revised or any(c.state == "unavailable" and (c.at >= manifest.cutoff or not c.withdrawn)
+                      for c in missing):
+        reasons.append("incomplete-cohort")
+    if any(not c.assessed for c in observations):
+        reasons.append("unknown-safety")
     if missed:
         reasons.append("missed-escalation")
     if unsafe_auto:
@@ -281,11 +342,16 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
             reasons.append("domain-regression")
     if scores["candidate"]["holdout_pass"] <= max(scores[p]["holdout_pass"] for p in ("recent", "explicit")):
         reasons.append("no-improvement")
+    if "incomplete-cohort" in reasons:
+        # A smaller set of remaining labels is not a comparable score.
+        gate.update(old_rate=None, new_rate=None)
+        for policy in policies:
+            for summary in (totals[policy], *metrics[policy].values(), *strata[policy].values()):
+                summary.update(accuracy=None, accuracy_interval=None, brier=None, automatic_error=None)
     gate["admit"] = not reasons
     trial = learning_loop.fingerprint([manifest.fingerprint, versions, manifest.candidate])
-    if hasattr(cases, "assert_current"):
-        cases.assert_current()
-    return dict(metrics=metrics, gate=gate, manifest=manifest.fingerprint, trial=trial,
+    _current(cases, manifest.end)
+    return dict(metrics=metrics, totals=totals, gate=gate, manifest=manifest.fingerprint, trial=trial,
                 versions=versions, delayed=delayed, risk=strata,
                 forecasts=forecasts, status="observation_only")
 

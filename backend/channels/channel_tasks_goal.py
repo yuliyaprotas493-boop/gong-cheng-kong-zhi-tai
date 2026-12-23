@@ -34,7 +34,8 @@ class _GoalMixin:
             if (planning and not goal_origin.known_plan(planning)
                     or intent_owner is not None and delegation_binding is not None
                     or intent_materials is not None and intent_owner is None
-                    or planning.get("delegationBinding") != delegation_binding):
+                    or planning.get("delegationBinding") != delegation_binding
+                    or delegation_binding is not None and not planning.get("planningReceiptDigest")):
                 raise BlockedError("planning delegation missing or changed")
             signature = goal_contract.digest(contract)
             for row in self._data["tasks"].values():
@@ -67,6 +68,7 @@ class _GoalMixin:
                 root["goalContract"]["intentMaterials"] = deepcopy(intent_materials)
             if delegation_binding is not None:
                 root["goalContract"]["delegationBinding"] = deepcopy(delegation_binding)
+                root["goalContract"]["planningReceiptDigest"] = planning["planningReceiptDigest"]
             if intent_owner is not None:
                 root["goalContract"]["intentOwner"] = intent_owner
             for step in contract["steps"]:
@@ -223,7 +225,7 @@ class _GoalMixin:
             self.save()
             return deepcopy(root)
 
-    def accept_goal(self, goal_id, *, expected_revision, evidence, delegation_snapshot=None):
+    def accept_goal(self, goal_id, *, expected_revision, evidence, delegation_snapshot=None, data_dir=None):
         """Trusted operator records explicit user acceptance; does not authenticate a remote user."""
         with self._lock, ExitStack() as locks:
             root = self._task_ref(goal_id)
@@ -240,6 +242,11 @@ class _GoalMixin:
                 self._require_unblocked_ancestry(task)
                 if not goal_contract.accepted(task) or task["textExecution"]["inputDigest"] != hashlib.sha256(self.text_input(tid).encode()).hexdigest():
                     raise BlockedError("goal step lacks current reviewed output: " + tid)
+            if "delegationBinding" not in goal:
+                from step_proof import require
+                from pathlib import Path
+                require(self, data_dir or Path(self.path).resolve().parent,
+                        (self._task_ref(tid) for tid in goal["stepIds"].values()))
             if "intentMaterials" in goal:
                 from intent_materials import require_current
                 require_current(self.path, goal)
@@ -249,6 +256,7 @@ class _GoalMixin:
             if time.time() >= goal["contract"]["expiresAt"]:
                 raise BlockedError("goal authorization expired")
             if "delegationBinding" in goal:
+                goal["acceptancePlanSnapshot"] = goal_contract.plan_snapshot(self, root)
                 goal["acceptanceSnapshot"] = delegation_snapshot
             goal["acceptanceEvidence"] = evidence
             self._transition(root, "running")

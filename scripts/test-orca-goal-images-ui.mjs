@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import {readFile} from "node:fs/promises"
 import test from "node:test"
 
+const types=await readFile(new URL("../src/goalControlTypes.ts",import.meta.url),"utf8")
 const ui=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
 
 test("图片入口仅由服务端 imagesEnabled 显式开启，并要求用户 opt-in",()=>{
-  assert.match(ui,/imagesEnabled\?:boolean/)
+  assert.match(types,/imagesEnabled\?:boolean/)
   assert.match(ui,/intake\.imagesEnabled===true&&<section aria-label="目标图片输入">/)
   assert.match(ui,/明确选择将图片用于本目标后续步骤/)
   assert.match(ui,/if\(imageFiles\.length\)\{if\(!imageOptIn\)throw Error/)

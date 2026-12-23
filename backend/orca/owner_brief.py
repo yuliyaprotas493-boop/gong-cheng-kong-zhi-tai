@@ -5,7 +5,6 @@ from pathlib import Path
 
 import model_resources as mr
 import owner_memory
-from task_snapshot import JsonSnapshot
 
 _PHASE = {"waiting_user_acceptance": "各步骤已完成，等待你验收。", "ready": "有步骤可推进，等待调度。",
           "paused": "已暂停。", "cancelled": "已取消。", "deadline_reached": "授权已到期。",
@@ -13,20 +12,6 @@ _PHASE = {"waiting_user_acceptance": "各步骤已完成，等待你验收。", 
           "failed": "执行失败，等待处理。"}
 _WAIT = {"review_required": "等待独立复核。", "resource_backoff": "资源暂不可用，等待重试。",
          "approval_or_ancestor": "等待批准或前置任务完成。", "ready_recover": "等待核对上次调用回执。"}
-
-
-def change(path, config, row, body):
-    import mobile_goal
-    correct = body["action"] == "memory-correct"
-    if (set(body) != {"action", "id", "ref", "version"} | ({"text"} if correct else set())
-            or correct and type(body["text"]) is not str):
-        raise ValueError("invalid memory change")
-    with mr.lock(JsonSnapshot(path).lock_path):
-        current, _, _, _ = mobile_goal._access(path, row["id"], row["authorizationDigest"], readonly=True)
-        if not mobile_goal.wake.enrollment_matches(current, config, row):
-            raise ValueError("enrollment changed")
-        owner_memory.change(config["db"], row["id"], body["ref"], body["version"], body.get("text"))
-    return {"updated": True}
 
 
 def _locked(path):
@@ -88,13 +73,12 @@ def project(config, row, loaded, sync):
                   memories=owner_memory.list_items(config["db"], root["id"]))
     if "delegation" in row and live(config, row, root):
         from decision_host import project as rooms
-        from delegated_goal import evidence
-        projection = rooms(config["db"], row, result)
+        projection = rooms(config["db"], row, result, contract["steps"])
         if projection:
             result["rooms"] = projection
-        if status["phase"] == "waiting_user_acceptance" and not evidence(config, row, root)["ready"]:
-            status["phase"] = "blocked"
-            result["waiting"] = "逐项交付证据未通过，等待重新核对。"
+        if status.get("verified") is False:
+            result["waiting"] = ("你已验收，当前证据需重新核对。" if status["phase"] == "user_accepted"
+                                 else "逐项交付证据未通过，等待重新核对。")
     current = activity(Path(config["dataDir"]), children)
     if current is not None:
         result["activity"] = current
