@@ -63,6 +63,8 @@ class WakeRefreshTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def fixture(self, count):
+        # A real file identity is required for safely sharing a scan.
+        Path(self.config['db']).write_text('{}')
         roots = {str(i): {'id': str(i), 'channel_id': 'c', 'state': 'waiting',
                           'goalContract': {'version': 1, 'contract': {'steps': []}}} for i in range(count)}
         self.config['goals'] = [dict(id=k, authorizationDigest=gw.authorization_digest(self.config['db'], v),
@@ -73,35 +75,38 @@ class WakeRefreshTests(unittest.TestCase):
     def test_hundred_waiting_goals_share_one_ledger_load(self):
         roots = self.fixture(100)
         reads = []
-        def store(path):
-            reads.append(path)
+        def scan(path, ids):
+            reads.append((path, list(ids)))
             return object()
         def load(s, key):
             return roots[key], roots[key]['goalContract'], []
-        modules = {'channel_tasks': SimpleNamespace(ChannelTasks=store),
+        modules = {'channel_tasks': SimpleNamespace(ChannelTasks=SimpleNamespace(scan_goals=scan)),
                    'goal_runner': SimpleNamespace(load_goal=load), 'goal_review': SimpleNamespace()}
         with patch.dict(sys.modules, modules):
             result = gw.cycle(self.path, advance=self.advance, clock=lambda: self.now)
         self.assertEqual(result['state'], 'idle')
-        self.assertEqual(len(reads), 1)
+        self.assertEqual(reads, [(self.config['db'], list(roots))])
         self.assertEqual(self.calls, [])
 
     def test_selected_goal_is_rechecked_using_fresh_snapshot(self):
         roots = self.fixture(1)
         reads = []
-        def store(path):
-            reads.append(path)
+        def scan(path, ids):
+            reads.append(('scan', path, list(ids)))
+            return len(reads)
+        def view(path, key):
+            reads.append(('view', path, key))
             return len(reads)
         def load(s, key):
             root = dict(roots[key], state='waiting' if s == 1 else 'paused')
             return root, root['goalContract'], [{}]
-        modules = {'channel_tasks': SimpleNamespace(ChannelTasks=store),
+        modules = {'channel_tasks': SimpleNamespace(ChannelTasks=SimpleNamespace(scan_goals=scan, goal_view=view)),
                    'goal_runner': SimpleNamespace(load_goal=load, step_state=lambda *_: 'ready'),
                    'goal_review': SimpleNamespace()}
         with patch.dict(sys.modules, modules):
             result = gw.cycle(self.path, advance=self.advance, clock=lambda: self.now)
         self.assertEqual(result['state'], 'recheck')
-        self.assertEqual(len(reads), 2)
+        self.assertEqual(reads, [('scan', self.config['db'], ['0']), ('view', self.config['db'], '0')])
         self.assertEqual(self.calls, [])
 
 

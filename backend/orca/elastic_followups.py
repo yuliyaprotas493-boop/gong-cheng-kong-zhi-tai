@@ -102,7 +102,7 @@ def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
     registry, index, _, _ = wave.resources
     pool = registry["agentPool"]
     widths = policy.get("poolSlots", {})
-    if (pool["maxConcurrent"] < 2 or policy["perSeat"] < 2 or not widths
+    if (min(limit, len(tasks)) < 2 or pool["maxConcurrent"] < 2 or policy["perSeat"] < 2 or not widths
             or any(t["textExecution"].get("autoReview") is not None for t in tasks)):
         return None
     permitted = [b for b in registry["seats"][_REVIEWER]["bindings"] if b in pool["bindings"]
@@ -139,7 +139,7 @@ def schedule(db, root, store, loaded, steps, limit, auto_review, policy, factory
         state = entries[0]["state"]
         group = [s for s in entries if s["state"] == state]
         remaining = limit - len(actions)
-        if len(group) < 2 or remaining < 2:
+        if (len(group) < 2 or remaining < 2) and not dispatch_wave.active_window(store):
             break
         result = _batch(db, root, store, loaded, group, remaining, auto_review, policy, factory, guard, contenders)
         if result is None:
@@ -150,7 +150,7 @@ def schedule(db, root, store, loaded, steps, limit, auto_review, policy, factory
             # A completed child can wake its parent or a new approval may
             # have arrived while checking receipts. Reload before planning.
             import goal_runner
-            store = goal_runner.ChannelTasks(db)
+            store = tt.fence.tick_store(goal_runner.ChannelTasks, db, loaded[0]["id"], policy, guard)
             loaded = goal_runner.load_goal(store, loaded[0]["id"])
             if loaded[0]["state"] not in ("queued", "waiting"):
                 return [], actions

@@ -223,7 +223,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         raise ValueError(f"tick limit must be 1–{maximum}")
     actions = []
     with mr.lock(tt.task_lock(db, goal_id)):
-        store = ChannelTasks(db)
+        store = dispatch_fence.tick_store(ChannelTasks, db, goal_id, elastic, authorization_guard)
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded)
         if not dispatch_fence.granted(authorization_guard, store):

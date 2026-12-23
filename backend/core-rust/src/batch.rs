@@ -48,6 +48,7 @@ fn judge_entry(entry: &J) -> J {
         _ => return malformed_result("条目 case 须为对象".into()),
     };
     let judged = match check {
+        "ledger-layout" => crate::ledger_layout::check_case(case),
         "spend" => crate::spend::check_case(case),
         "bot-continuity" => crate::bot_continuity::check_case(case),
         "goal-review" => crate::goal_review::check_case(case),

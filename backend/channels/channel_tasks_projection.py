@@ -27,11 +27,15 @@ def _stable(stream, path, before):
         raise _Replaced("ledger changed during read")
 
 
-def _project(cls, path, stream, task_id, *, index=None):
-    goal = index is not None
+def _project(cls, path, stream, task_id, *, index=None, observe=None, scan=False):
+    goal = index is not None or scan
     skeleton = cls._empty()
 
     def select(table, key, value):
+        if observe is not None:
+            observe(table, key, value)
+            if table == "counters":
+                return True
         if table is None:
             return key in skeleton
         if table in ("tasks", "attention") and not isinstance(value, dict):
@@ -40,7 +44,7 @@ def _project(cls, path, stream, task_id, *, index=None):
             if goal and "parent" not in value:
                 raise ValueError("invalid branch")
             if isinstance(task_id, frozenset):
-                return key in task_id
+                return key in task_id or (scan and value.get("parent") in task_id)
             return key == task_id or (goal and value.get("parent") == task_id)
         if table == "mobile_events":
             # Validate every stream while retaining only the requested goal's
@@ -48,7 +52,7 @@ def _project(cls, path, stream, task_id, *, index=None):
             skeleton["mobile_events"] = {key: value}
             cls._validate_data(path, skeleton)
             skeleton["mobile_events"] = {}
-            return goal and key == task_id
+            return key in task_id if scan else goal and key == task_id
         return goal and table in ("channels", "attention")
 
     digest = hashlib.sha256()
@@ -253,6 +257,31 @@ class _ProjectionMixin:
     @classmethod
     def goal_view(cls, path, goal_id):
         return _GoalView(cls, _goal_data(cls, Path(path).absolute(), goal_id))
+
+    @classmethod
+    def scan_goals(cls, path, ids):
+        """One read-only projection for the wakeup queue's candidate goals."""
+        ids = frozenset(ids)
+        if len(ids) == 1:
+            return cls.goal_view(path, next(iter(ids)))
+        path = Path(path).absolute()
+        try:
+            with path.open("rb") as stream:
+                before = _version(os.fstat(stream.fileno()))
+                data, _ = _project(cls, path, stream, ids, scan=True)
+                _stable(stream, path, before)
+            tasks = data["tasks"]
+            for key, task in tasks.items():
+                root = task["root"]
+                if (task["id"] != key or root not in ids or (key in ids and key != root)
+                        or task["parent"] != (None if key == root else root)):
+                    raise ValueError("nonlocal tree")
+                for dep in (task.get("goalStep") or {}).get("dependencyIds", []):
+                    if tasks[dep]["root"] != root:
+                        raise ValueError("nonlocal dependency")
+            return _GoalView(cls, data)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, StoreCorruptError):
+            return cls(path)
 
     def cancellation_group(self, task_ids):
         if self.path is None:

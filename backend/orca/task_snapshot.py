@@ -71,6 +71,9 @@ class JsonSnapshot:
         # without materializing another full ledger before the caller reloads.
         return self._read(retain=False)[1]
 
+    def _write(self, stream, data, tasks):
+        return write_json(stream, data, tasks, self.path, self._segments)
+
     def commit(self, expected, data, *, _detached_tasks=None):
         # Only ChannelTasks supplies private detached rows. Ordinary callers
         # may mutate and resubmit the same objects and never use the index.
@@ -84,8 +87,7 @@ class JsonSnapshot:
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
             try:
                 with os.fdopen(fd, "wb") as stream:
-                    revision, segments = write_json(
-                        stream, data, _detached_tasks, self.path, self._segments)
+                    revision, segments = self._write(stream, data, _detached_tasks)
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(tmp, self.path)

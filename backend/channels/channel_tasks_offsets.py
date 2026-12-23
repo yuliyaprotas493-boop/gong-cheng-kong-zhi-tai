@@ -7,6 +7,7 @@ import threading
 
 _lock = threading.Lock()
 _recent = OrderedDict()
+_complete = {}
 _TABLES = ("tasks", "channels", "attention", "mobile_events")
 _MAX_ROWS = 256
 _MAX_LENGTH = 262144
@@ -36,7 +37,7 @@ class Ranges:
         offset = base + len(text[:start].encode("utf-8"))
         rows.append((section, key, offset, len(block), hashlib.sha256(block).digest()))
 
-    def remember(self, cache_key, revision, data):
+    def remember(self, cache_key, revision, data, *, complete=False):
         if self.rows is None:
             return
         # Duplicate or overwritten keys may invalidate an earlier range.
@@ -47,17 +48,27 @@ class Ranges:
         checksum = _checksum(cache_key, revision, rows)
         with _lock:
             _recent[cache_key] = (revision, rows, checksum)
+            # Read projections do not establish uniqueness or retain counters.
+            # Only a complete checked window can seed a later writable view.
+            if complete:
+                _complete[cache_key] = (revision, checksum)
+            else:
+                _complete.pop(cache_key, None)
             _recent.move_to_end(cache_key)
             while len(_recent) > 8:
-                _recent.popitem(last=False)
+                evicted, _ = _recent.popitem(last=False)
+                _complete.pop(evicted, None)
 
 
-def lookup(cache_key, stream, empty):
+def lookup(cache_key, stream, empty, *, complete=False):
     with _lock:
         index = _recent.get(cache_key)
+        validation = _complete.get(cache_key)
     if index is None:
         return None
     revision, rows, checksum = index
+    if complete and validation != (revision, checksum):
+        return None
     if _checksum(cache_key, revision, rows) != checksum:
         return None
     # A byte-equivalent document has already passed the full schema/event
@@ -65,10 +76,12 @@ def lookup(cache_key, stream, empty):
     if hashlib.file_digest(stream, "sha256").digest() != revision:
         return None
     data = empty()
+    if complete:
+        data["counters"] = {}
     for section, key, start, length, digest in rows:
         stream.seek(start)
         block = stream.read(length)
         if hashlib.sha256(block).digest() != digest:
             return None
         data[section][key] = json.loads(block.decode("utf-8"))
-    return data
+    return (data, revision, rows) if complete else data

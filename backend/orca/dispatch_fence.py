@@ -49,6 +49,13 @@ def shares_store(guard):
     return guard is None or getattr(guard, "_store_guard", None) is _STORE_CHECK
 
 
+def tick_store(cls, db, goal_id, elastic, guard):
+    if elastic is None or not shares_store(guard):
+        return cls(db)
+    from channel_tasks_window import open_for_tick
+    return open_for_tick(cls, db, goal_id)
+
+
 def granted(guard, snapshot=None):
     if guard is None:
         return True

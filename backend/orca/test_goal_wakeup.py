@@ -33,6 +33,36 @@ class WakeupTests(unittest.TestCase):
     def cycle(self, inspect=lambda *_:'ready', advance=None):
         return gw.cycle(self.path, inspect=inspect, advance=advance or self.advance, clock=lambda:self.now)
 
+    def test_inspection_memory_pressure_is_visible_and_retries_without_claim(self):
+        self.config["goals"] = self.config["goals"][:1]
+        self.write()
+        def unavailable(*_):
+            raise MemoryError
+        result = self.cycle(inspect=unavailable)
+        self.assertEqual(result, {"state": "resource_waiting", "goalId": "a",
+                                  "reason": "memory_pressure", "retryAt": self.now + 1})
+        self.assertEqual(self.cycle()["state"], "idle")
+        self.assertEqual(self.calls, [])
+        self.now += 2
+        self.assertEqual(self.cycle()["state"], "action_processed")
+        self.assertEqual(self.calls, ["a"])
+
+    def test_memory_failure_at_recheck_differs_from_uncertain_execution(self):
+        self.config["goals"] = self.config["goals"][:1]
+        self.write()
+        checks = iter(["ready", None])
+        def inspect(*_):
+            if next(checks) is None:
+                raise MemoryError
+            return "ready"
+        result = self.cycle(inspect=inspect)
+        self.assertEqual((result["state"], result["reason"]), ("resource_waiting", "memory_pressure"))
+        self.assertEqual(self.calls, [])
+        def interrupted(*_):
+            raise MemoryError
+        self.now += 2
+        self.assertEqual(self.cycle(advance=interrupted)["state"], "execution_error")
+
     def test_fairness_survives_new_cycles(self):
         self.assertEqual(self.cycle()['goalId'],'a')
         self.now += 30

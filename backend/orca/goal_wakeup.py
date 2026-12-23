@@ -78,7 +78,8 @@ def inspect_goal(config, row, *, store=None):
     from channel_tasks import ChannelTasks
     import goal_review
     if store is None:
-        store = ChannelTasks(config["db"])
+        store = (ChannelTasks(config["db"]) if row.get("replanLimit")
+                 else ChannelTasks.goal_view(config["db"], row["id"]))
     root, goal, children = gr.load_goal(store, row["id"])
     if authorization_digest(config["db"], root) != row["authorizationDigest"]:
         return "authorization_changed"
@@ -141,7 +142,7 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
         current = read_config(config_path)
         if not enrollment_matches(current, config, row):
             return False
-        store = snapshot if snapshot is not None else ChannelTasks(config["db"])
+        store = snapshot if snapshot is not None else ChannelTasks.goal_view(config["db"], row["id"])
         root = store.get_task(row["id"])
         return authorization_digest(config["db"], root) == row["authorizationDigest"]
     def enrolled():
@@ -189,16 +190,9 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                         probe.close()
                         continue
                     try:
-                        try:
-                            if inspect is inspect_goal:
-                                if scan_store is None:
-                                    from channel_tasks import ChannelTasks
-                                    scan_store = ChannelTasks(config["db"])
-                                state = inspect(config, row, store=scan_store)
-                            else:
-                                state = inspect(config, row)
-                        except Exception:
-                            state = "inspection_error"
+                        scan_store, state = queue.inspect_candidate(config, row, inspect, inspect_goal, scan_store, stamp)
+                        if state == "memory_pressure":
+                            return queue.defer_inspection(store, revision, data, config, tid, prior, now, stamp)
                         if state != "ready":
                             last[tid] = {"at": now, "retryAt": now + 30, "state": state,
                                          "stamp": stamp, "turn": data.get("turn", 0)}
@@ -221,17 +215,23 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time):
                     return {"state": "idle"}
         except BlockingIOError:
             return {"state": "busy"}
-        actions = []
+        scan_store = None  # release all scanned goals before running the selected one
+        actions, advancing = [], False
         try:
             if not enrollment_matches(read_config(path), config, chosen) or inspect(config, chosen) != "ready":
                 state = "recheck"
             else:
+                advancing = True
                 result = advance(config, chosen, config_path=path, contenders=contenders) if advance is advance_goal else advance(config, chosen)
                 actions = result.get("actions") or []
                 if actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
                     state = "resource_waiting"
                 else:
                     state = "action_processed" if actions and not any(a.get("state") in ("requires_recheck", "stale_receipt") for a in actions) else "recheck"
+        except MemoryError:
+            state = "execution_error" if advancing else "resource_waiting"
+            if not advancing:
+                actions = [{"reason": "memory_pressure", "claimIssued": False}]
         except Exception:
             state = "execution_error"
         with worker_lock(lock_path):

@@ -120,3 +120,38 @@ def finish(data, state, receipt, stamp, actions, now):
         entry.update(reason=reason, stamp=stamp, misses=misses,
                      epoch=epoch, retryAt=now + min(cap, base << (misses - 1)))
     return entry
+
+
+def inspect_candidate(config, row, inspect, default, scanned, stamp):
+    """Share one bounded read across eligible goals, never across execution."""
+    try:
+        if inspect is not default:
+            return scanned, inspect(config, row)
+        # Never store an older inspection together with a newer wake stamp.
+        # A change racing the read will be observed at the next stamp.
+        ledger = stamp[0][0]
+        if scanned is None or ledger is None or scanned[0] != ledger:
+            scanned = None
+            from channel_tasks import ChannelTasks
+            rows = config["goals"]
+            # Replanning also needs the separate goalReplanning table.
+            view = (ChannelTasks(config["db"]) if any(r.get("replanLimit") for r in rows)
+                    else ChannelTasks.scan_goals(config["db"], (r["id"] for r in rows)))
+            scanned = ledger, view
+        return scanned, inspect(config, row, store=scanned[1])
+    except MemoryError:
+        return None, "memory_pressure"
+    except Exception:
+        return scanned, "inspection_error"
+
+
+def defer_inspection(store, revision, data, config, tid, prior, now, stamp):
+    """No claim or model invocation exists when a queue scan runs out of memory."""
+    receipt = (data.get("turn", 0), prior, now, data.get("epoch", 0))
+    result = {"state": "resource_waiting", "reason": "memory_pressure", "goalId": tid}
+    entry = finish(data, result["state"], receipt, stamp, [result], now)
+    last = data["last"]
+    last[tid] = entry
+    data["last"] = {r["id"]: last[r["id"]] for r in config["goals"] if r["id"] in last}
+    store.commit(revision, data)
+    return {**result, "retryAt": entry["retryAt"]}

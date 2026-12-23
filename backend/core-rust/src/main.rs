@@ -168,6 +168,7 @@
 // 退出码: 0=Ok或Unknown未受阻(exit0不等于健康须看level); 1=Blocked/scan命中/scan读失败; 2=用法错误。
 mod artifact;
 mod batch;
+mod ledger_layout;
 mod spend;
 mod transport;
 mod channel_task;

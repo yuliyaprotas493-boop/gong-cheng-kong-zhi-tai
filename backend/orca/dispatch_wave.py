@@ -80,6 +80,7 @@ class DispatchWave:
         self.root = Path(root).resolve()
         self.guard = guard
         self.store = store
+        self.window_goal = getattr(store._store, "goal", None)
         # The plan is immutable during preflight. Its generation and current
         # authority are checked under the resource lock before *every* claim,
         # transmission and adoption. No slot is acquired by this lookup.
@@ -93,7 +94,11 @@ class DispatchWave:
         # A concurrent publisher can invalidate the reader's generation even
         # when file length and mtime are unchanged. The final CAS still runs.
         if self.store is None:
-            self.store = ChannelTasks(self.db)
+            if self.window_goal:
+                from channel_tasks_window import open_for_tick
+                self.store = open_for_tick(ChannelTasks, self.db, self.window_goal)
+            else:
+                self.store = ChannelTasks(self.db)
         store = self.store
         if store._store.path != self.db:
             raise BlockedError("ledger changed")
@@ -223,10 +228,15 @@ class DispatchWave:
                     "invocation": run["invocation"], "receiptState": receipt.get("state")}
 
 
+def active_window(store):
+    return getattr(getattr(store, "_store", None), "baseline", None) is not None
+
+
 def for_batch(db, root, store, guard, ids):
     # Unexpected/custom guard callbacks may depend on their original thread.
     # Preserve their serial re-checks instead of grouping them.
-    if (len(ids) <= 1 or len(set(ids)) != len(ids) or store is None or not isinstance(store, ChannelTasks)
+    if (not ids or (len(ids) == 1 and not active_window(store)) or len(set(ids)) != len(ids)
+            or store is None or not isinstance(store, ChannelTasks)
             or not fence.shares_store(guard)
             or os.environ.get("CONSOLE_WAVE_LEDGER") == "0"):
         return None
