@@ -4,6 +4,53 @@ import fcntl
 import os
 from pathlib import Path
 
+
+def read_config(path):
+    import json
+    import elastic_schedule
+    raw = json.loads(Path(path).read_text())
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization"} or type(raw["version"]) is not int or raw["version"] != 1:
+        raise ValueError("invalid wakeup configuration")
+    elastic_schedule.validate_wakeup_limits(raw)
+    for key in ("db", "dataDir"):
+        if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
+            raise ValueError("explicit absolute host paths required")
+    if not isinstance(raw["goals"], list) or len(raw["goals"]) > 100:
+        raise ValueError("invalid goal list")
+    seen = set()
+    for row in raw["goals"]:
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros", "organizationGroups", "afterGoal"}
+                or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
+                or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
+                or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
+                or type(row["autoReview"]) is not bool or type(row["repairLimit"]) is not int
+                or not 0 <= row["repairLimit"] <= 3
+                or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
+            raise ValueError("invalid explicit goal enrollment")
+        if "delegation" in row or "approvedPlan" in row:
+            from delegated_goal import validate
+            validate(row.get("delegation"))
+            if not row.get("approvedPlan") or not row["autoReview"] or row.get("replanLimit") or "engineering" in row:
+                raise ValueError("invalid delegated enrollment")
+        if "enrollmentId" in row:
+            value = row["enrollmentId"]
+            if not isinstance(value, str) or len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
+                raise ValueError("invalid enrollment identity")
+        if "engineering" in row:
+            from goal_engineering import validate
+            validate(row["engineering"])
+        if "attachments" in row:
+            from seat_files import artifact_root, validate as validate_attachments
+            validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
+        seen.add(row["id"])
+    projects_for(raw)
+    if any("afterGoal" in row for row in raw["goals"]):
+        from autonomy import validate_stages
+        validate_stages(raw)
+    from owner_session import checked
+    return checked(raw)
+
+
 def inspection_stamp(config, row):
     """Cheap change hint; never used as authorization or receipt evidence."""
     root = Path(config["dataDir"])
@@ -232,6 +279,16 @@ def enrollment_matches(current, expected, row):
     if {k: v for k, v in current.items() if k != "goals"} != {
             k: v for k, v in expected.items() if k != "goals"}:
         return False
+    if "afterGoal" in row:
+        before = {r["id"]: r for r in expected["goals"]}
+        after = {r["id"]: r for r in current.get("goals", [])}
+        key, seen = row["afterGoal"], set()
+        while key is not None:
+            if (key in seen or key not in before or key not in after
+                    or authority_row(before[key]) != authority_row(after[key])):
+                return False
+            seen.add(key)
+            key = before[key].get("afterGoal")
     found = next((r for r in current.get("goals", []) if r.get("id") == row["id"]), None)
     return found is not None and authority_row(found) == authority_row(row)
 

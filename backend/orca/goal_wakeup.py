@@ -13,48 +13,7 @@ from pathlib import Path
 from task_snapshot import JsonSnapshot
 import elastic_schedule
 import goal_queue as queue
-from goal_queue import enrollment_matches, inspection_stamp, load_state, take_slot, worker_lock
-
-
-def read_config(path):
-    raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization"} or type(raw["version"]) is not int or raw["version"] != 1:
-        raise ValueError("invalid wakeup configuration")
-    elastic_schedule.validate_wakeup_limits(raw)
-    for key in ("db", "dataDir"):
-        if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
-            raise ValueError("explicit absolute host paths required")
-    if not isinstance(raw["goals"], list) or len(raw["goals"]) > 100:
-        raise ValueError("invalid goal list")
-    seen = set()
-    for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan", "projectId", "acceptedCostMicros", "organizationGroups"}
-                or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
-                or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
-                or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
-                or type(row["autoReview"]) is not bool or type(row["repairLimit"]) is not int
-                or not 0 <= row["repairLimit"] <= 3
-                or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
-            raise ValueError("invalid explicit goal enrollment")
-        if "delegation" in row or "approvedPlan" in row:
-            from delegated_goal import validate
-            validate(row.get("delegation"))
-            if not row.get("approvedPlan") or not row["autoReview"] or row.get("replanLimit") or "engineering" in row:
-                raise ValueError("invalid delegated enrollment")
-        if "enrollmentId" in row:
-            value = row["enrollmentId"]
-            if not isinstance(value, str) or len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
-                raise ValueError("invalid enrollment identity")
-        if "engineering" in row:
-            from goal_engineering import validate
-            validate(row["engineering"])
-        if "attachments" in row:
-            from seat_files import artifact_root, validate as validate_attachments
-            validate_attachments(row["attachments"], artifact_root(raw["dataDir"]))
-        seen.add(row["id"])
-    queue.projects_for(raw)
-    from owner_session import checked
-    return checked(raw)
+from goal_queue import enrollment_matches, inspection_stamp, load_state, read_config, take_slot, worker_lock
 
 
 def authorization_digest(db, root):
@@ -77,6 +36,10 @@ def inspect_goal(config, row, *, store=None):
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
+    if "afterGoal" in row:
+        from autonomy import released
+        if not released(config, row):
+            return "waiting"
     if "engineering" in row:
         from goal_engineering import pending_tasks
         if pending_tasks(store, root, goal, children, row["engineering"], gr.step_state):
@@ -106,13 +69,25 @@ def inspect_goal(config, row, *, store=None):
 def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False, contenders=1):
     import goal_runner as gr
     import dispatch_fence
+    dispatch_config = read_config
+    if "afterGoal" in row:
+        from autonomy import released
+        # The predecessor can pause or lose a receipt without changing its
+        # enrollment. Recheck it at every dispatch, delivery and commit fence.
+        def dispatch_config(path):
+            current = read_config(path)
+            if enrollment_matches(current, config, row) and released(current, row, readonly=True):
+                return read_config(path)
+            return None
+        if config_path is None or not enrollment_matches(dispatch_config(config_path), config, row):
+            return {"actions": [{"action": "stage_check", "state": "requires_recheck"}]}
     if "delegation" in row and config_path is None:
         raise ValueError("live enrollment required")
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
         def engineering_digest(db, root):
             return None if "delegationBinding" in root["goalContract"] else authorization_digest(db, root)
-        result = advance(config, row, config_path, read_config, engineering_digest)
+        result = advance(config, row, config_path, dispatch_config, engineering_digest)
         if result is not None:
             return result
     if row.get("replanLimit", 0) and config_path is not None:
@@ -120,7 +95,7 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
         from channel_tasks import ChannelTasks
         from goal_replan_policy import due, REASON
         def guard(store, root, goal, children, pending):
-            return (enrollment_matches(read_config(config_path), config, row)
+            return (enrollment_matches(dispatch_config(config_path), config, row)
                     and authorization_digest(config["db"], root) == row["authorizationDigest"]
                     and due(store, root, goal, children, row["replanLimit"], gr.gc, pending=pending))
         store = ChannelTasks(config["db"])
@@ -131,13 +106,13 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
             if result.get("state") == "resource_waiting" and result.get("claimIssued") is False:
                 return {"actions": [{"action": "replan_proposal", **result}]}
             return {"actions": [{"action": "replan_proposal", "state": result["state"] if result["state"] == "proposal_ready" else "requires_recheck"}]}
-        if not enrollment_matches(read_config(config_path), config, row):
+        if not enrollment_matches(dispatch_config(config_path), config, row):
             return {"actions": [{"action": "replan_proposal", "state": "requires_recheck"}]}
 
     lanes = config.get("stepParallelism", 1)
     def check(snapshot):
         from channel_tasks import ChannelTasks
-        current = read_config(config_path)
+        current = dispatch_config(config_path)
         if not enrollment_matches(current, config, row):
             return False
         store = snapshot if snapshot is not None else ChannelTasks.goal_view(config["db"], row["id"])
@@ -161,14 +136,14 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
                    **({"authorization_guard": enrolled} if config_path is not None else {}))
 
 
-def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, projects=None):
+def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, projects=None, burst=None):
     """Claim one goal under a short lock, then execute independently."""
     path = Path(path).resolve()
     lock_path = str(path) + ".worker.lock"
     store = JsonSnapshot(str(path) + ".state.json")
     with ExitStack() as held:
         try:
-            with worker_lock(lock_path, nonblocking=True):
+            with worker_lock(lock_path, nonblocking=burst is None):
                 config = read_config(path)
                 data, revision = load_state(store)
                 if not take_slot(path, config, held):
@@ -182,6 +157,8 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                 scan_store = None
                 for row in rows:
                     tid = row["id"]
+                    if burst is not None and burst.skip(tid):
+                        continue
                     prior = last.get(tid, {})
                     stamp = inspection_stamp(config, row)
                     if not queue.due(prior, stamp, now, data):
@@ -227,7 +204,10 @@ def cycle(path, *, inspect=inspect_goal, advance=advance_goal, clock=time.time, 
                 state = "recheck"
             else:
                 advancing = True
-                result = advance(config, chosen, config_path=path, contenders=contenders) if advance is advance_goal else advance(config, chosen)
+                if burst is not None:
+                    result = burst.advance(config, chosen, path, contenders)
+                else:
+                    result = advance(config, chosen, config_path=path, contenders=contenders) if advance is advance_goal else advance(config, chosen)
                 actions = result.get("actions") or []
                 if actions and all(a.get("state") == "resource_waiting" and a.get("claimIssued") is False for a in actions):
                     state = "resource_waiting"
