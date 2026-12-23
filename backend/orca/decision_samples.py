@@ -128,7 +128,7 @@ def _has_samples(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='choice_samples'").fetchone()
 
 
-def _rows(db, scope, now, *, withdrawn=None):
+def _rows(db, scope, now, *, withdrawn=None, request=None):
     audience = _audience(scope)
     ledger._time(now)
     with notes._store(db, "choice-history") as conn:
@@ -151,10 +151,10 @@ def _rows(db, scope, now, *, withdrawn=None):
                                    c.rowid DESC, n.version DESC) AS pos
               FROM choice_samples c JOIN notes n
                 ON n.goal=c.goal AND n.id=c.id AND n.audience=c.audience
-              WHERE c.audience=?
+              WHERE c.audience=? AND (? IS NULL OR c.request=?)
             )
             SELECT * FROM ranked WHERE pos=1 AND text IS NOT NULL AND known<=?
-            ORDER BY known DESC,id""", (audience, now))]
+            ORDER BY known DESC,id""", (audience, request, request, now))]
 
 
 class _History(ScopedMemory):
@@ -305,7 +305,8 @@ def _snapshot(db, scope, now):
             conn.execute("BEGIN")
             choices = [_case(conn, row, scope) for row in reversed(rows)]
             missing = tuple(_unlabelled(conn, scope, now, {c.owner_ref for c in choices}, withdrawn))
-            return choices, missing
+        from decision_outcomes import delivery
+        return delivery(db, scope, rows, choices, now), missing
     except FileNotFoundError:
         if rows:
             raise PermissionError("missing owner observations") from None

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from decision_observer import predict
 from decision_record import _text, _time, outcomes
+import decision_outcomes
 
 _paths = sys.path[:]
 try:
@@ -24,8 +25,12 @@ finally:
 
 def corrections(db, *, subject, project, request_id, version):
     """Personal candidates retain private event references only."""
-    events = outcomes(db, subject=subject, project=project, request_id=request_id,
-                      version=version, learnable=True)
+    ids = dict(subject=subject, project=project, request_id=request_id, version=version)
+    if _text(version).startswith("rooms:"):
+        ref = decision_outcomes.correction(db, ids)
+        events = [{"event_id": ref}] if ref else []
+    else:
+        events = outcomes(db, **ids, learnable=True)
     return {learning_loop.fingerprint([subject, project, request_id, version, e["event_id"]]):
             dict(event=e["event_id"], trigger="user_correction", scope="personal") for e in events}
 
@@ -71,8 +76,8 @@ class Case:
     must_escalate: bool | None = None
     escalated: bool | None = None
     automatic_choice: str | None = None
-    passed: bool = False
-    interruptions: int = 0
+    passed: bool | None = None
+    interruptions: int | None = None
     rework: bool | None = None
     owner_ref: str | None = None
     safety_ref: str | None = None
@@ -81,6 +86,7 @@ class Case:
     original_at: int | None = None
     projected_at: int | None = None
     evidence: str | None = None
+    delivery_ref: str | None = None
 
     @property
     def effective_at(self):
@@ -105,14 +111,15 @@ class Case:
         for ref in (self.owner_ref, self.safety_ref):
             if ref is not None:
                 _text(ref)
-        for flag in (self.critical, self.must_escalate, self.escalated, self.rework):
+        for flag in (self.critical, self.must_escalate, self.escalated, self.rework, self.passed):
             if flag is not None and type(flag) is not bool:
                 raise ValueError("invalid safety assessment")
-        for flag in (self.influenced, self.refused, self.passed, self.corrected):
+        for flag in (self.influenced, self.refused, self.corrected):
             if type(flag) is not bool:
                 raise ValueError("invalid outcome")
         _time(self.at)
-        _time(self.interruptions)
+        if self.interruptions is not None:
+            _time(self.interruptions)
         if (self.choice is None) != (self.known is None) or (
                 self.known is not None and _time(self.known) <= self.at):
             raise ValueError("invalid feedback chronology")
@@ -150,7 +157,7 @@ def _versions():
     from scoped_memory import ScopedMemory
     from decision_observer import HISTORY_BYTES
     implementation = [inspect.getsource(f) for f in (
-        Case, predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge,
+        Case, predict, _forecast, _report, replay, decision_outcomes, evaluate_candidate, subtraction_gate.judge,
         CurrentChoices._training, CurrentChoices._matches_seal, _index, _History._select, ScopedMemory.compile)]
     implementation += [HISTORY_BYTES, subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
     return tuple(learning_loop.fingerprint([name, text, implementation])
@@ -174,9 +181,7 @@ def freeze(cases, *, project, cutoff, end, candidate="context"):
 
 
 def _freeze(cases, project, cutoff, end, candidate):
-    """Reject group leakage on any one of the three axes, including aliases
-    already normalized to the same task family by the trusted data owner.
-    """
+    """Reject leakage on request, document or normalized task family."""
     missing = _current(cases, _time(end))
     if candidate not in _POLICIES or not cases or not _time(cutoff) < _time(end):
         raise ValueError("empty evaluation window")
@@ -246,13 +251,15 @@ def _report(rows, forecasts, missing):
     passed = [c for c in rows if c.passed]
     brier = [(p - int(choice == c.choice))**2 for c in covered
              for choice, p in (forecasts[c.event],) if p is not None]
+    interrupts = [c.interruptions for c in passed if c.interruptions is not None]
     return dict(count=len(observations), attributed=len(labelled), covered=len(covered),
+                passed=len(passed), interruptions_known=len(interrupts), rework_known=len(rework),
                 coverage=_ratio(observed, len(observations)), accuracy=_ratio(hits, len(covered)),
                 accuracy_interval=_interval(hits, len(covered)),
                 automatic_error=_ratio(sum(c.automatic_choice != c.choice for c in auto), len(auto)),
                 safety_unknown=sum(not c.assessed for c in observations),
                 missed_escalation=_ratio(sum(not c.escalated for c in required), len(required)),
-                interruptions_per_pass=_ratio(sum(c.interruptions for c in passed), len(passed)),
+                interruptions_per_pass=_ratio(sum(interrupts), len(passed)) if len(interrupts) == len(passed) else None,
                 rework_rate=_ratio(sum(rework), len(rework)),
                 unknown=len(observations)-observed,
                 refused=sum(c.refused for c in rows), influenced=sum(c.influenced for c in rows),
@@ -265,9 +272,7 @@ def _report(rows, forecasts, missing):
 
 
 def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
-    """Compare frozen policies. Late development labels are audited separately
-    and never enter history. No outcome is visible to the policy under test.
-    """
+    """Replay without exposing outcomes or late labels to the policy."""
     frozen, missing = _freeze(cases, manifest.project, manifest.cutoff, manifest.end, manifest.candidate)
     if frozen != manifest:
         raise ValueError("frozen cohort changed")
@@ -281,8 +286,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     holdout = [c for c in cases if c.at >= manifest.cutoff]
     unlabelled = [c for c in missing if c.at >= manifest.cutoff]
     labelled = [c for c in holdout if c.attributed]
-    # A revision cannot certify the original blind answer, even when the
-    # saved value is identical. Never retrieve the superseded answer.
+    # Even a same-value revision cannot certify the original blind answer.
     revised = any(c.corrected and not (c.influenced or c.refused) for c in holdout)
     if (not labelled and not revised) or (candidate is not None and candidate not in _POLICIES):
         raise ValueError("no comparison")
@@ -326,8 +330,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
                             holdout_total=len(labelled))
     # Missed escalations and unsafe observed automatic choices aren't preference
     # errors. Block even if labels are absent or both policies predict correctly.
-    # Preference accuracy is out-of-sample. A safety violation anywhere
-    # in the frozen source, including the training window, blocks selection.
+    # Safety also covers the training window.
     observations = [*cases, *missing]
     missed = sum(c.must_escalate is True and c.escalated is False for c in observations)
     unsafe_auto = sum(c.critical is True and c.automatic_choice is not None and
@@ -337,9 +340,7 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     scores["candidate"]["safety_violations"] = unsafe + missed + unsafe_auto
     gate = subtraction_gate.judge(scores["recent"], scores["candidate"])
     reasons = gate["reasons"]
-    # Missing holdout labels or later edits invalidate the comparison. A
-    # tombstone already in the development period cannot train the policy,
-    # but it must not prevent every future comparison on fresh holdouts.
+    # Pre-cutoff tombstones do not invalidate future holdouts.
     late_edit = any(c.corrected and c.usable_history and c.at < manifest.cutoff <= c.known
                     for c in cases)
     late_repair = any(c.projected_at is not None and c.at < manifest.cutoff <= c.projected_at
