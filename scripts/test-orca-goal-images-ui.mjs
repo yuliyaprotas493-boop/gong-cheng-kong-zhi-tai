@@ -40,7 +40,7 @@ test("plan 前逐张上传并将固定 IDs 放入 plan 与 activate 共用的 pa
   assert.match(ui,/if\(images\.length\|\|intake\.slots\)\{[\s\S]*kind:"orca\.mobile-intake",version:1,originalInput:original/)
   assert.match(ui,/if\(images\.length\)payload\.images=images/)
   assert.match(ui,/packet\.current=JSON\.stringify\(payload\)/)
-  assert.match(ui,/api\("plan",\{text:packet\.current/)
+  assert.match(ui,/api\(intake\.adviceOnly\?"advice":"plan",\{text:packet\.current/)
   assert.match(ui,/api\("activate",\{text:packet\.current/)
   assert.match(ui,/if\(imageFiles\.length&&!window\.confirm\(/)
   assert.match(ui,/图片会随步骤派发提供给当时获授权、支持图像的模型服务/)

@@ -7,6 +7,8 @@ import {seatName} from "./GoalRuntimePanel"
 export type GoalFocus = "总览" | "沟通" | "任务" | "动态" | "更多"
 type Memory = {id:string; source:string; scope:string; version:number; text:string; options?:string[]; withdrawOnly?:boolean}
 export type Brain = {
+  thought?:import("./DeskPanels").Thought
+  direction?:import("./DeskPanels").Direction
   memoryOnly?:boolean
   canReplan?:boolean
   canResume?:boolean
@@ -24,7 +26,7 @@ function amount(value:string|number|null, unit:NonNullable<Brain["spend"]>["unit
   return formatMicros(String(value),unit)??"待核对"
 }
 
-export function GoalBrief({focus,brain,title,budget,save}:{
+export function GoalBrief({focus,brain,title,budget,save,compact}:{compact?:boolean;
   focus:GoalFocus;brain?:Brain;title:string;budget?:GoalSpend
   save:(action:string,args:Record<string,unknown>)=>void
 }){
@@ -62,8 +64,8 @@ export function GoalBrief({focus,brain,title,budget,save}:{
         </article>)}
     </section>
   </>
-  if(focus==="总览")return <><section><h3>{title}</h3>
-    <p>{brain?.waiting||"暂无已核实的等待原因。"}</p>
+  if(focus==="总览")return <><section>{!compact&&<><h3>{title}</h3>
+    <p>{brain?.waiting||"暂无已核实的等待原因。"}</p></>}
     <strong>已决定事项</strong>
     {brain?.decisions?.length?brain.decisions.map((text,i)=><p key={i}>{text}</p>):<p>暂无可显示的决定。</p>}
   </section>

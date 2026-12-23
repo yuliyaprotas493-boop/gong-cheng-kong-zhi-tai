@@ -1,3 +1,6 @@
+import {ConnectHost,DeskPanels} from "./ui/DeskPanels"
+import {blocksMandate} from "./intentDraft"
+import {IntentPreview} from "./ui/IntentPreview"
 import {Proposal} from "./ui/GoalProposal"
 import {useState,useEffect,useRef} from "react"
 import {phaseLabel,stepLabel,seatName} from "./ui/GoalRuntimePanel"
@@ -42,12 +45,12 @@ const goalImageAccept="image/png,image/jpeg,.png,.jpg,.jpeg"
 const MAX_GOAL_IMAGE=4*1024*1024,MAX_GOAL_IMAGES=4,MAX_GOAL_IMAGE_TOTAL=8*1024*1024
 const patrolLabels:Record<string,string>={ready:"有任务待推进",waiting:"等待资源或审查",waiting_user_acceptance:"等待用户验收",user_accepted:"已验收",blocked:"流程受阻",missing_routes:"岗位缺少线路",review_conflict:"缺少独立审查模型",authorization_changed:"授权已变更",configuration_changed:"配置已变更",inspection_failed:"巡检失败",stale:"超过十五分钟未收到巡检记录",deadline_reached:"本期已截止",paused:"已暂停",cancelled:"已取消",failed:"任务失败"}
 const labels:Record<string,string>={configuration_read:"已读取配置",cooling:"冷却中",metered_disabled:"按量付费已禁用",unverified:"待确认",unchecked:"待确认",quota_low:"额度偏低",read_failed:"读取失败"}
-type ControlProps={resources?:boolean;focus?:GoalFocus;onTitle?:(title:string)=>void}
+type ControlProps={primary?:boolean;resources?:boolean;focus?:GoalFocus;onTitle?:(title:string)=>void}
 export default function GoalControls(props:ControlProps){
   const [connection,reset]=useState({epoch:0,message:""})
   return <OwnerConsole key={connection.epoch} {...props} initialError={connection.message} reset={message=>reset({epoch:connection.epoch+1,message})}/>
 }
-function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset}:ControlProps&{initialError:string;reset:(message:string)=>void}){
+function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialError,reset}:ControlProps&{initialError:string;reset:(message:string)=>void}){
   const [view,setView]=useState<View>(initialView(focus,resources))
   const [index,setIndex]=useState<Index>()
   useEffect(()=>onTitle?.(index?viewTitle[view]:""),[view,index,onTitle])
@@ -125,6 +128,7 @@ function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset
   const terminalRef=useRef<HTMLPreElement>(null)
   const previewReturnRef=useRef<HTMLButtonElement|null>(null)
   const previewHeadingRef=useRef<HTMLHeadingElement>(null)
+  useEffect(()=>{if(primary)rootRef.current?.closest(".company-desk")?.scrollTo(0,0)},[primary,view,id,!!index])
   const rootRef=useRef<HTMLDivElement>(null)
   // 回焦兜底（刑部条件4a）：触发钮被刷新卸载/禁用/隐藏时不落 body，
   // 依次落「成果附件」标题（tabIndex=-1）、根容器（tabIndex=-1）。
@@ -159,6 +163,7 @@ function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset
     let response:Response
     try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
     catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw e}
+    if(!index&&action==="list"&&[401,403].includes(response.status)){key.current="";throw Error("连接密钥不匹配，请重新连接。")}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}
       if(response.status===409&&action==="memory_save"){
@@ -630,20 +635,14 @@ function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset
     {error&&<p role="alert" className="gc-banner"><span>{error}</span><button type="button" aria-label="关闭错误提示" onClick={()=>fail("")}>关闭</button></p>}
     {notice&&<p role="status" className="gc-banner"><span>{notice}</span><button type="button" aria-label="关闭提示" onClick={()=>say("")}>关闭</button></p>}
     {busy&&<p role="status" className="gc-busy">正在处理…</p>}
-    {!index?<section><h3>连接工作主机</h3>
-      <p>一次连接即可查看目标、处理待办和核对成果。关闭工作区后需重新连接。</p>
-      {localHost?<form onSubmit={e=>{e.preventDefault();key.current=String(new FormData(e.currentTarget).get("key")).trim();run(()=>load())}}>
-        <label>主机控制密钥<input type="password" required name="key" autoComplete="off" autoCapitalize="none" autoCorrect="off" enterKeyHint="go" placeholder="仅在本页使用"/></label>
-        <button type="submit" className="primary" disabled={busy}>{busy?"正在连接…":"连接主机"}</button>
-      </form>:<p>未连接。</p>}
-      
-    </section>:<fieldset disabled={busy}>
-      <GoalWorkspace index={index} id={id} view={view} pending={active.size} change={change}
+    {!index?<ConnectHost local={localHost} busy={busy} primary={primary} connect={(value,draft)=>{key.current=value;run(async()=>{await load(draft?"新目标":view);if(draft){setView("新目标");setOriginal(draft)}})}}/>:<fieldset disabled={busy}>
+      <GoalWorkspace primary={primary} index={index} id={id} view={view} pending={active.size} change={change}
         refresh={()=>run(()=>load())} disconnect={()=>disconnect()}/>
       {(((brief||view==="待办"||view==="成果")&&id&&!d&&!personal)||(view==="成果"&&d&&!result)||(view==="资源"&&!pool))&&<section role={error?"alert":"status"} aria-busy={busy}>
         <p>{error?"这一页数据读取失败（不是没有数据），请重试。":busy?"正在读取…":"数据还没读到，请重试。"}</p>
         <button type="button" disabled={busy} aria-busy={busy} onClick={()=>run(()=>refresh())}>{busy?"正在重试…":"重试"}</button></section>}
-      {brief&&(d||personal)&&<GoalBrief key={id} focus={brief} title={d?.title||""} brain={d?.brain||personal} budget={d?.status.budget} save={saveOwner}/>}
+      {primary&&d&&<DeskPanels d={d} view={view} change={change} pending={active.size}/>}
+      {brief&&(d||personal)&&<GoalBrief compact={primary} key={id} focus={brief} title={d?.title||""} brain={d?.brain||personal} budget={d?.status.budget} save={saveOwner}/>}
       {view==="进度"&&d&&<>
         <section><div className="gc-row"><h3>{phaseLabel[d.status.phase]||"需核对"}</h3><span>第 {d.planRevision} 版</span></div>
           <GoalProgress detail={d} accepted={accepted}/>
@@ -812,6 +811,93 @@ function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset
               {s.routes.map((r,i)=><p key={i}>{i+1}. {r.platform} / {r.model} · {labels[r.status]||"待核对"} · {r.minEffort}–{r.maxEffort}<button type="button" onClick={()=>{if(confirm("测试此线路是否能返回短文本？订阅线路将使用已授权订阅额度。"))run(async()=>{const r=await api("route_probe",{seat:s.id,index:i,revision:pool.revision,subscription:true});await refresh();say(r.state==="completed"?"线路可用。":"线路未确认可用，请检查凭据与额度。")})}}>测试线路</button>{i>0&&<button type="button" onClick={()=>configure("promote",{seat:s.id,index:i},"将 "+r.model+" 设为后续请求首选？现有会话不迁移。")}>设为首选</button>}</p>)}</article>)}</details>)}
         </section></>}
       {view==="新目标"&&<>
+        <section className="cd-intake">
+        <h3>交给 Muse 规划</h3>
+        {!intake?<p>未设置新目标入口。</p>:<>
+          <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
+          <details><summary>席位记忆与 SOUL.md · MEMORY 已选 {Object.keys(memorySelection).length}，SOUL 已选 {Object.keys(soulSelection).length}</summary>
+            <p>选中后用于本次目标。</p>
+            {!intake.memoryChoices.length&&<p>此频道暂无可选记忆。完成目标最终验收后，可在成果中保存步骤为席位记忆。</p>}
+            {Array.from(new Set([...(intake.memorySeats||[]),...intake.memoryChoices.map(memory=>memory.seat),...(intake.soulChoices||[]).map(choice=>choice.seat)])).map(seat=>{
+              const choices=intake.memoryChoices.filter(memory=>memory.seat===seat)
+              const memoryBytes=memoryEditors[seat]?.loaded?new TextEncoder().encode(memoryEditors[seat].content).byteLength:0
+              return <details key={seat}><summary>{seatName(seat)} · MEMORY {memorySelection[seat]?"已选择":"未选择"} · SOUL {soulSelection[seat]?"已选择":"未选择"}</summary>
+                <section className="gc-memory-editor" aria-label={seatName(seat)+"当前记忆编辑器"}>
+                  <h4>编辑当前席位记忆</h4>
+                  <p>编辑后保存。</p>
+                    {!memoryEditors[seat]?.loaded
+                    ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>读取当前记忆</button>
+                    :<>
+                      <textarea aria-label={seatName(seat)+"记忆内容"} rows={8} value={memoryEditors[seat].content} onChange={e=>setMemoryEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
+                      <p>{memoryBytes.toLocaleString("zh-CN")} / 65,536 字节{memoryBytes>65536?"，超过上限，无法保存。":""}</p>
+                      <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>重新加载当前记忆</button>
+                      <button type="button" disabled={busy||memoryBytes>65536} onClick={()=>run(()=>saveSeatMemory(seat))}>保存记忆</button>
+                    </>}
+                </section>
+                <label className="gc-memory-choice"><input type="radio" name={"memory-"+seat} checked={!memorySelection[seat]} onChange={()=>chooseMemory(seat,"")}/><span>本次不复用</span></label>
+                {choices.map(choice=><label className="gc-memory-choice" key={choice.sha256}>
+                  <input type="radio" name={"memory-"+seat} checked={memorySelection[seat]===choice.sha256} onChange={()=>chooseMemory(seat,choice.sha256)}/>
+                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
+                </label>)}
+                <section className="gc-memory-editor gc-soul-editor" aria-label={seatName(seat)+"当前 SOUL.md 编辑器"}>
+                  <h4>编辑用户管理的席位 SOUL.md</h4>
+                  <p>选中后用于本次目标。</p>
+                  {!soulEditors[seat]?.loaded
+                    ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>读取当前 SOUL.md</button>
+                    :<>
+                      <textarea aria-label={seatName(seat)+" SOUL.md 内容"} rows={8} value={soulEditors[seat].content} onChange={e=>setSoulEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
+                      <p>{new TextEncoder().encode(soulEditors[seat].content).byteLength.toLocaleString("zh-CN")} / 65,536 字节{new TextEncoder().encode(soulEditors[seat].content).byteLength>65536?"，超过上限，无法保存。":""}</p>
+                      <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>重新加载当前 SOUL.md</button>
+                      <button type="button" disabled={busy||new TextEncoder().encode(soulEditors[seat].content).byteLength>65536} onClick={()=>run(()=>saveSeatMemory(seat,"SOUL.md"))}>保存 SOUL.md</button>
+                    </>}
+                </section>
+                <label className="gc-memory-choice"><input type="radio" name={"soul-"+seat} checked={!soulSelection[seat]} onChange={()=>chooseSoul(seat,"")}/><span>本次不注入 SOUL.md</span></label>
+                {(intake.soulChoices||[]).filter(choice=>choice.seat===seat).map(choice=><label className="gc-memory-choice" key={choice.sha256}>
+                  <input type="radio" name={"soul-"+seat} checked={soulSelection[seat]===choice.sha256} onChange={()=>chooseSoul(seat,choice.sha256)}/>
+                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
+                </label>)}
+              </details>
+            })}
+            {intake.memoriesTruncated&&<p role="status">列表已截断。</p>}
+            {intake.soulsTruncated&&<p role="status">列表已截断。</p>}
+          </details>
+          {intake.imagesEnabled===true&&<section aria-label="目标图片输入">
+            <label><input type="checkbox" checked={imageOptIn} onChange={e=>{setImageOptIn(e.target.checked);setPlan(undefined);imageIds.current=[];packet.current="";if(!e.target.checked)setImageFiles([])}}/>明确选择将图片用于本目标后续步骤</label>
+            <p>图片用于本目标各步骤。图片会随步骤派发提供给当时获授权、支持图像的模型服务，不会发送给 Muse 规划模型；无合适图像线路时任务等待，不自动扩大授权。</p>
+            {imageOptIn&&<><label>选择 PNG/JPEG 图片（最多 4 张）<input type="file" accept={goalImageAccept} multiple onChange={e=>{try{addGoalImages(e.currentTarget.files)}catch(error){fail(error instanceof Error?error.message:"图片无效。")}e.currentTarget.value=""}}/></label>
+              <p>单张不超过 4 MiB，合计不超过 8 MiB。</p><ul>{imageFiles.map((file,i)=><li key={i}>{file.name} · {file.size} 字节 <button type="button" onClick={()=>removeGoalImage(i)}>移除图片</button></li>)}</ul></>}
+          </section>}
+          <textarea aria-label="目标原文" value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/><IntentPreview text={original}/>
+          {intake.slots?.map(slot=><div key={slot} className={"gc-file-drop"+(dragSlot===slot?" gc-drag-over":"")} onDragOver={e=>{e.preventDefault();setDragSlot(slot)}} onDragLeave={()=>setDragSlot("")} onDrop={e=>{e.preventDefault();setDragSlot("");addIntakeFile(slot,e.dataTransfer.files)}}>
+            <label>{slot}<input type="file" accept={intakeFileAccept} onChange={e=>addIntakeFile(slot,e.currentTarget.files)}/></label>
+            <p>拖放或选择 UTF-8 文本/代码文件 · 单个文件不超过 64 KiB</p>
+            {uploads[slot]&&<small role="status">已选择 {uploads[slot].name} · {uploads[slot].size} 字节</small>}
+          </div>)}
+          <button type="button" className="primary" disabled={!original.trim()||(!intake.adviceOnly&&blocksMandate(original))} onClick={()=>{
+            if(imageFiles.length&&!imageOptIn){fail("请先明确选择图片用途。");return}
+            if(imageFiles.length&&!window.confirm("确认上传所选图片？"))return
+            run(async()=>{
+            const texts:Record<string,string>={}
+            for(const slot of intake.slots||[]){
+              const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。")
+              try{const text=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());if(text.includes("\0"))throw Error();texts[slot]=text}
+              catch{upload(current=>{const next={...current};delete next[slot];return next});setPlan(undefined);throw Error("资料位置「"+slot+"」不是有效 UTF-8 文本，请重新选择。")}
+            }
+            let images:string[]=[]
+            if(imageFiles.length){if(!imageOptIn)throw Error("请先明确选择图片用途。");images=[...imageIds.current.slice(0,imageFiles.length)];for(let i=images.length;i<imageFiles.length;i++){images.push(await uploadGoalImage(imageFiles[i]));imageIds.current=[...images]}}
+            if(images.length||intake.slots){
+              const payload:Record<string,unknown>={kind:"orca.mobile-intake",version:1,originalInput:original}
+              if(images.length)payload.images=images
+              if(intake.slots)payload.files=texts
+              packet.current=JSON.stringify(payload)
+            }else packet.current=original
+            setPlan(await api(intake.adviceOnly?"advice":"plan",{text:packet.current,memories:memorySelection,souls:soulSelection}))
+          })}}>{intake.adviceOnly?"仅查看建议":"生成计划提案"}</button>
+          {plan&&<Proposal plan={plan} apply={()=>{
+            if(intake.adviceOnly||blocksMandate(original))return
+            if(imageIds.current.length&&!window.confirm("确认并启用？"))return
+            run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clearGoalDrafts();clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);const tab=plan.state==="mandate_ready"?"总览":"进度";setView(tab);await refresh(tab,r.goalId)})}}/>}
+        </>}</section>
         <section className="gc-issue-queue" aria-labelledby="gc-intake-inbox-title">
           <div className="gc-row"><h3 id="gc-intake-inbox-title">外部工单收件箱 · {intakeInbox?.items.length??"读取中"}</h3>
             <button type="button" onClick={()=>void refreshIntakeInbox()} disabled={intakeInboxLoading} aria-busy={intakeInboxLoading} aria-label="刷新外部工单收件箱">{intakeInboxLoading?"正在刷新…":"刷新"}</button></div>
@@ -1006,91 +1092,7 @@ function OwnerConsole({resources=false,focus="任务",onTitle,initialError,reset
           <label>有限次数（1–100）<input aria-label="执行次数" type="number" min={1} max={100} step={1} value={scheduleCount} onChange={e=>setScheduleCount(e.target.value)} required/></label>
           <button type="button" className="primary" disabled={!scheduleList?.enabled||!schedulePrompt.trim()} onClick={()=>void createSchedule()}>确认创建周期任务</button>
         </section>
-        <h3>交给 Muse 规划</h3>
-        {!intake?<p>未设置新目标入口。</p>:<>
-          <strong>{intake.objective}</strong><p>{intake.bounds}</p><p>派发上限 {intake.limit} 次 · {intake.subscription?"允许已授权订阅":"仅免费线路"}</p>
-          <details><summary>席位记忆与 SOUL.md · MEMORY 已选 {Object.keys(memorySelection).length}，SOUL 已选 {Object.keys(soulSelection).length}</summary>
-            <p>选中后用于本次目标。</p>
-            {!intake.memoryChoices.length&&<p>此频道暂无可选记忆。完成目标最终验收后，可在成果中保存步骤为席位记忆。</p>}
-            {Array.from(new Set([...(intake.memorySeats||[]),...intake.memoryChoices.map(memory=>memory.seat),...(intake.soulChoices||[]).map(choice=>choice.seat)])).map(seat=>{
-              const choices=intake.memoryChoices.filter(memory=>memory.seat===seat)
-              const memoryBytes=memoryEditors[seat]?.loaded?new TextEncoder().encode(memoryEditors[seat].content).byteLength:0
-              return <details key={seat}><summary>{seatName(seat)} · MEMORY {memorySelection[seat]?"已选择":"未选择"} · SOUL {soulSelection[seat]?"已选择":"未选择"}</summary>
-                <section className="gc-memory-editor" aria-label={seatName(seat)+"当前记忆编辑器"}>
-                  <h4>编辑当前席位记忆</h4>
-                  <p>编辑后保存。</p>
-                    {!memoryEditors[seat]?.loaded
-                    ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>读取当前记忆</button>
-                    :<>
-                      <textarea aria-label={seatName(seat)+"记忆内容"} rows={8} value={memoryEditors[seat].content} onChange={e=>setMemoryEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
-                      <p>{memoryBytes.toLocaleString("zh-CN")} / 65,536 字节{memoryBytes>65536?"，超过上限，无法保存。":""}</p>
-                      <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat))}>重新加载当前记忆</button>
-                      <button type="button" disabled={busy||memoryBytes>65536} onClick={()=>run(()=>saveSeatMemory(seat))}>保存记忆</button>
-                    </>}
-                </section>
-                <label className="gc-memory-choice"><input type="radio" name={"memory-"+seat} checked={!memorySelection[seat]} onChange={()=>chooseMemory(seat,"")}/><span>本次不复用</span></label>
-                {choices.map(choice=><label className="gc-memory-choice" key={choice.sha256}>
-                  <input type="radio" name={"memory-"+seat} checked={memorySelection[seat]===choice.sha256} onChange={()=>chooseMemory(seat,choice.sha256)}/>
-                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
-                </label>)}
-                <section className="gc-memory-editor gc-soul-editor" aria-label={seatName(seat)+"当前 SOUL.md 编辑器"}>
-                  <h4>编辑用户管理的席位 SOUL.md</h4>
-                  <p>选中后用于本次目标。</p>
-                  {!soulEditors[seat]?.loaded
-                    ?<button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>读取当前 SOUL.md</button>
-                    :<>
-                      <textarea aria-label={seatName(seat)+" SOUL.md 内容"} rows={8} value={soulEditors[seat].content} onChange={e=>setSoulEditors(current=>({...current,[seat]:{...current[seat],content:e.target.value}}))}/>
-                      <p>{new TextEncoder().encode(soulEditors[seat].content).byteLength.toLocaleString("zh-CN")} / 65,536 字节{new TextEncoder().encode(soulEditors[seat].content).byteLength>65536?"，超过上限，无法保存。":""}</p>
-                      <button type="button" disabled={busy} onClick={()=>run(()=>loadSeatMemory(seat,"SOUL.md"))}>重新加载当前 SOUL.md</button>
-                      <button type="button" disabled={busy||new TextEncoder().encode(soulEditors[seat].content).byteLength>65536} onClick={()=>run(()=>saveSeatMemory(seat,"SOUL.md"))}>保存 SOUL.md</button>
-                    </>}
-                </section>
-                <label className="gc-memory-choice"><input type="radio" name={"soul-"+seat} checked={!soulSelection[seat]} onChange={()=>chooseSoul(seat,"")}/><span>本次不注入 SOUL.md</span></label>
-                {(intake.soulChoices||[]).filter(choice=>choice.seat===seat).map(choice=><label className="gc-memory-choice" key={choice.sha256}>
-                  <input type="radio" name={"soul-"+seat} checked={soulSelection[seat]===choice.sha256} onChange={()=>chooseSoul(seat,choice.sha256)}/>
-                  <span>{new Date(choice.savedAt*1000).toLocaleDateString("zh-CN")} · {choice.bytes} 字节<br/><small>{choice.preview||"没有可显示的文字摘要"}</small></span>
-                </label>)}
-              </details>
-            })}
-            {intake.memoriesTruncated&&<p role="status">列表已截断。</p>}
-            {intake.soulsTruncated&&<p role="status">列表已截断。</p>}
-          </details>
-          {intake.imagesEnabled===true&&<section aria-label="目标图片输入">
-            <label><input type="checkbox" checked={imageOptIn} onChange={e=>{setImageOptIn(e.target.checked);setPlan(undefined);imageIds.current=[];packet.current="";if(!e.target.checked)setImageFiles([])}}/>明确选择将图片用于本目标后续步骤</label>
-            <p>图片用于本目标各步骤。图片会随步骤派发提供给当时获授权、支持图像的模型服务，不会发送给 Muse 规划模型；无合适图像线路时任务等待，不自动扩大授权。</p>
-            {imageOptIn&&<><label>选择 PNG/JPEG 图片（最多 4 张）<input type="file" accept={goalImageAccept} multiple onChange={e=>{try{addGoalImages(e.currentTarget.files)}catch(error){fail(error instanceof Error?error.message:"图片无效。")}e.currentTarget.value=""}}/></label>
-              <p>单张不超过 4 MiB，合计不超过 8 MiB。</p><ul>{imageFiles.map((file,i)=><li key={i}>{file.name} · {file.size} 字节 <button type="button" onClick={()=>removeGoalImage(i)}>移除图片</button></li>)}</ul></>}
-          </section>}
-          <textarea value={original} onChange={e=>{setOriginal(e.target.value);setPlan(undefined)}} placeholder="完整输入任务原文" rows={5}/>
-          {intake.slots?.map(slot=><div key={slot} className={"gc-file-drop"+(dragSlot===slot?" gc-drag-over":"")} onDragOver={e=>{e.preventDefault();setDragSlot(slot)}} onDragLeave={()=>setDragSlot("")} onDrop={e=>{e.preventDefault();setDragSlot("");addIntakeFile(slot,e.dataTransfer.files)}}>
-            <label>{slot}<input type="file" accept={intakeFileAccept} onChange={e=>addIntakeFile(slot,e.currentTarget.files)}/></label>
-            <p>拖放或选择 UTF-8 文本/代码文件 · 单个文件不超过 64 KiB</p>
-            {uploads[slot]&&<small role="status">已选择 {uploads[slot].name} · {uploads[slot].size} 字节</small>}
-          </div>)}
-          <button type="button" className="primary" disabled={!original.trim()} onClick={()=>{
-            if(imageFiles.length&&!imageOptIn){fail("请先明确选择图片用途。");return}
-            if(imageFiles.length&&!window.confirm("确认上传所选图片？"))return
-            run(async()=>{
-            const texts:Record<string,string>={}
-            for(const slot of intake.slots||[]){
-              const f=uploads[slot];if(!f||f.size>65536)throw Error("请为每个资料位置选择不超过 64 KiB 的文本文件。")
-              try{const text=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());if(text.includes("\0"))throw Error();texts[slot]=text}
-              catch{upload(current=>{const next={...current};delete next[slot];return next});setPlan(undefined);throw Error("资料位置「"+slot+"」不是有效 UTF-8 文本，请重新选择。")}
-            }
-            let images:string[]=[]
-            if(imageFiles.length){if(!imageOptIn)throw Error("请先明确选择图片用途。");images=[...imageIds.current.slice(0,imageFiles.length)];for(let i=images.length;i<imageFiles.length;i++){images.push(await uploadGoalImage(imageFiles[i]));imageIds.current=[...images]}}
-            if(images.length||intake.slots){
-              const payload:Record<string,unknown>={kind:"orca.mobile-intake",version:1,originalInput:original}
-              if(images.length)payload.images=images
-              if(intake.slots)payload.files=texts
-              packet.current=JSON.stringify(payload)
-            }else packet.current=original
-            setPlan(await api("plan",{text:packet.current,memories:memorySelection,souls:soulSelection}))
-          })}}>生成计划提案</button>
-          {plan&&<Proposal plan={plan} apply={()=>{
-            if(imageIds.current.length&&!window.confirm("确认并启用？"))return
-            run(async()=>{const r=await api("activate",{text:packet.current,digest:plan.digest,memories:memorySelection,souls:soulSelection});if(r.state!=="enrolled")throw Error("未确认登记，请刷新核对。");clearGoalDrafts();clear();setOriginal("");upload({});setIndex(await api("list"));select(r.goalId);const tab=plan.state==="mandate_ready"?"总览":"进度";setView(tab);await refresh(tab,r.goalId)})}}/>}
-        </>}</section></>}
+        </section></>}
     </fieldset>}
   </div>
 }

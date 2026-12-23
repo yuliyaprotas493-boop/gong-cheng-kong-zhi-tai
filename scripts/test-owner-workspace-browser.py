@@ -135,7 +135,7 @@ def exercise(browser, dist, width, height):
     page.set_default_timeout(8000)
     # The owner's authenticated goal entry must work before team data arrives.
     with page.expect_request("**/console-snapshot.json"):
-        page.goto(url)
+        page.goto(url + "?team=1")
     first = "总览" if mobile else "任务"
     first_entry = page.locator("main").get_by_role("button", name=re.compile("^" + ENTRIES[first][1] + "："))
     first_entry.wait_for()

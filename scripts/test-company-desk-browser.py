@@ -1,0 +1,166 @@
+"""Default product entry through the real authenticated local owner service."""
+import json
+from functools import partial
+import os
+from pathlib import Path
+import shutil
+import sys
+import threading
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend/orca"))
+import goal_web as web
+from test_decision_host import Chain
+
+
+def capture(page, name):
+    issues = page.evaluate("""() => [...document.querySelectorAll('main, fieldset, .cd-inner, .cd-nav, .cd-action')]
+        .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth])""")
+    assert not issues, (name,issues)
+    if directory := os.getenv("GOAL_SCREEN_DIR"):
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=target / f"{page.viewport_size['width']}-{name}.png")
+
+
+def exercise(browser, width, height):
+    c = Chain()
+    server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+    context = browser.new_context(viewport=dict(width=width, height=height), has_touch=width<500,
+                                  is_mobile=width<500, service_workers="block")
+    page = context.new_page()
+    errors, calls = [], []
+    base = f"http://127.0.0.1:{server.server_port}/"
+    page.set_default_timeout(10000)
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("dialog", lambda dialog: dialog.accept())
+    def inspect(route):
+        request = route.request
+        if not request.url.startswith(base):
+            errors.append("non-loopback traffic")
+            return route.abort()
+        if request.method == "POST":
+            calls.append(request.post_data_json["action"])
+        return route.continue_()
+    page.route("**/*", inspect)
+    def click(name):
+        item = page.get_by_role("button", name=name, exact=True)
+        if width<500:
+            item.tap()
+        else:
+            item.click()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        c.setUp()
+        c.policy_path.write_text(json.dumps(c.policy))
+        server.config, server.policy = c.path, c.policy_path
+        server.owner_session = web.owner_session.Session(web.mobile.wake.read_config(c.path))
+        server.auth, server.repository, server.dist = b"Bearer fixture", None, (ROOT / "dist").resolve()
+        c.enterContext(patch.object(web.goal_intake, "process", partial(web.goal_intake.process, factory=c.factory)))
+        page.goto(base)
+        draft = page.get_by_label("本地草稿")
+        draft.wait_for()
+        page.wait_for_function("()=>window.__bootMarks?.['draft-ready']>0")
+        stats = page.evaluate("""()=>({ms:window.__bootMarks['draft-ready'],js:performance.getEntriesByType('resource')
+            .filter(r=>r.name.endsWith('.js')).map(r=>[r.name.split('/').pop(), r.decodedBodySize])})""")
+        assert stats["js"] and not any(name.startswith("app-") for name,_ in stats["js"])
+        print(width, "draft-ready", stats["ms"], "ms", sum(size for _,size in stats["js"]), "JS bytes", flush=True)
+        capture(page, "start")
+        draft.fill("请先讨论排班，不要发布")
+        click("记录当前版本")
+        draft.fill("请先讨论排班，不要发布，优先周末")
+        page.get_by_label("目标理解预览").get_by_text("新增", exact=True).wait_for()
+        click("清空")
+        expect(page.get_by_label("目标理解预览")).to_have_count(0)
+        sample = "请先讨论排班，不要执行"
+        draft.fill(sample)
+        assert not calls and not c.prompts()
+        page.get_by_label("主机控制密钥").fill("wrong")
+        click("连接主机")
+        page.get_by_text("连接密钥不匹配，请重新连接。").wait_for()
+        expect(draft).to_have_value(sample)
+        if width == 390:
+            page.get_by_label("带入新目标", exact=False).check()
+        page.get_by_label("主机控制密钥").fill("fixture")
+        click("连接主机")
+        if width != 390:
+            click("新目标")
+        original = page.get_by_label("目标原文", exact=True)
+        expect(original).to_have_value(sample if width==390 else "")
+        original.fill(sample)
+        expect(page.get_by_role("button",name="生成计划提案")).to_be_disabled()
+        assert "plan" not in calls
+        original.fill(c.envelope["originalInput"])
+        click("生成计划提案")
+        start = page.get_by_role("button", name="确认委托并开始规划")
+        start.wait_for()
+        assert not c.prompts()
+        capture(page, "proposal")
+        click("确认委托并开始规划")
+        page.get_by_label("我的方案").wait_for()
+        assert len(c.prompts())==1
+        nav = page.get_by_role("navigation", name="主导航")
+        labels = ["总览","沟通","任务","动态","更多"]
+        assert nav.get_by_role("button").all_text_contents()==labels
+        nav.get_by_role("button",name="总览").focus()
+        page.keyboard.press("ArrowRight")
+        expect(nav.get_by_role("button",name="沟通")).to_be_focused()
+        assert not page.get_by_text("可咨询的研究机构").count()
+        click("先看建议")
+        page.get_by_text("可咨询的研究机构").wait_for()
+        page.get_by_text("选择与取舍研究室", exact=True).wait_for()
+        page.get_by_text("玄学咨询室", exact=True).wait_for()
+        goal = page.get_by_label("选择目标").input_value()
+        for label, marker in zip(labels, [".cd-action","text=需要你处理","text=任务依赖","text=当前执行情况","text=我对你的了解"]):
+            click(label)
+            page.locator(marker).first.wait_for()
+            expect(page.get_by_label("选择目标")).to_have_value(goal)
+            expect(nav).to_be_in_viewport()
+            capture(page, label)
+        assert len(c.prompts())==1 and calls.count("activate")==1
+        c.policy["channel"]="replaced"
+        c.policy_path.write_text(json.dumps(c.policy))
+        click("刷新")
+        page.get_by_label("主机控制密钥").wait_for()
+        assert not page.get_by_label("选择目标").count() and not errors, errors
+        # A new advice-only host has no execution control, even with a valid key.
+        other = Chain()
+        c.addCleanup(other.doCleanups)
+        other.setUp()
+        other.spec["mode"] = "discuss"
+        other.policy_path.write_text(json.dumps(other.policy))
+        server.config, server.policy = other.path, other.policy_path
+        server.owner_session = web.owner_session.Session(web.mobile.wake.read_config(other.path))
+        page.get_by_label("主机控制密钥").fill("fixture")
+        click("连接主机")
+        click("新目标")
+        original.fill(other.envelope["originalInput"])
+        click("仅查看建议")
+        page.get_by_text("仅提供建议，未启动执行。").wait_for()
+        assert not page.get_by_role("button",name="确认委托并开始规划").count()
+        assert not other.prompts() and calls.count("advice")==1 and calls.count("activate")==1
+        assert not web.mobile.wake.read_config(other.path)["goals"] and not errors
+        print(width, "目标工作台及五入口 passed", flush=True)
+    except Exception:
+        if os.getenv("GOAL_SCREEN_DIR"):
+            page.screenshot(path=Path(os.environ["GOAL_SCREEN_DIR"]) / f"{width}-failure.png")
+        print(errors,calls,page.locator("body").inner_text()[:160], flush=True)
+        raise
+    finally:
+        context.close()
+        server.shutdown()
+        server.server_close()
+        c.doCleanups()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as play:
+        browser = play.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
+        try:
+            for dims in ((390,844),(1440,900)):
+                exercise(browser,*dims)
+        finally:
+            browser.close()

@@ -27,7 +27,7 @@ test("新目标默认选择本次不复用，明确选择仍写入当前选择�
 })
 
 test("同一显式快照选择在 plan 与 activate 请求中传递",()=>{
-  assert.match(ui,/api\("plan",\{text:packet\.current,memories:memorySelection,souls:soulSelection\}\)/)
+  assert.match(ui,/api\(intake\.adviceOnly\?"advice":"plan",\{text:packet\.current,memories:memorySelection,souls:soulSelection\}\)/)
   assert.match(ui,/api\("activate",\{text:packet\.current,digest:plan\.digest,memories:memorySelection,souls:soulSelection\}\)/)
 })
 

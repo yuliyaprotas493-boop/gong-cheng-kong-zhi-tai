@@ -6,6 +6,7 @@ export function AppSidebarList({ s: __bag }: { s: any }) {
   return (
     <>
 <div ref={__bag.sideScrollRef} className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
+          <a className="block px-4 py-3 font-semibold" href="?">← 返回目标工作台</a>
           <nav aria-label="工作区">
               {(
                 [

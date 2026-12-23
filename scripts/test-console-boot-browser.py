@@ -22,7 +22,7 @@ def check(browser, root, mobile, baseline, fail=False):
 
     def serve(route):
         url = route.request.url
-        rel = url[len(BASE):] or "index.html"
+        rel = url[len(BASE):].split("?")[0] or "index.html"
         if not url.startswith(BASE) or not re.fullmatch(r"index\.html|assets/[\w.-]+\.(?:js|css)", rel):
             return route.fulfill(status=404)
         if fail and "chunk26-mobile-agents-" in rel:
@@ -33,7 +33,7 @@ def check(browser, root, mobile, baseline, fail=False):
         route.fulfill(path=path)
 
     ctx.route("**/*", serve)
-    page.goto(BASE)
+    page.goto(BASE + "?team=1")
     view = "chat" if mobile else "tasks"
     page.locator(f"main[data-view='{view}']").wait_for()
     page.wait_for_function("() => !!window.__bootMarks?.['live-rendered']")

@@ -1,0 +1,18 @@
+.gc-intent {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+.gc-intent dl {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 8px 0;
+}
+.gc-intent dd { margin: 0; max-height: 10em; overflow: auto; white-space: pre-wrap }
+.gc-intent dt, .gc-intent small { color: var(--dim) }
+.gc-intent small { display: block }
+.gc-intent-compare { border-top: 1px solid var(--border); margin-top: 12px }
+.gc-intent-compare label { display: flex; align-items: center; gap: 12px }
+.gc-intent-compare select { flex: 1; min-width: 0 }

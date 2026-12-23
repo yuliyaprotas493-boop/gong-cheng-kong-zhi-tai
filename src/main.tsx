@@ -1,7 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode } from "react";
+import { StrictMode, lazy, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
 import { watchSseQueries, sseQueriesForChannel } from "./sse";
 import "./theme.css";
 import "./refine.css";
@@ -24,10 +23,30 @@ const queryClient = new QueryClient({
     mutations: { retry: 0 },
   },
 });
+const team = new URLSearchParams(location.search).get("team")==="1";
+function LoadFailure() {
+  return <p role="alert">工作台加载失败。<button onClick={()=>location.reload()}>重新加载</button></p>
+}
+const Entry = lazy(async () => {
+  try {
+    return team ? {default:(await import("./App")).App} : await import("./ui/CompanyDesk")
+  } catch {
+    return {default:LoadFailure}
+  }
+})
+function Ready() {
+  useEffect(()=>{
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const selector = team ? 'nav[aria-label="主导航"] button' : '.cd-start textarea'
+      if(document.querySelector(selector))bootMark(team?"tabbar-clickable":"draft-ready")
+    }))
+  },[])
+  return <Entry/>
+}
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <Suspense fallback={<p role="status">正在打开工作台…</p>}><Ready/></Suspense>
     </QueryClientProvider>
   </StrictMode>,
 );
@@ -47,9 +66,6 @@ const bootMark = (name: string, extra = "") => {
   marks[name] = t;
   console.info(`[boot] ${name} ${t}ms${extra ? ` ${extra}` : ""}`);
 };
-requestAnimationFrame(() =>
-  requestAnimationFrame(() => bootMark("tabbar-clickable")),
-);
 queryClient.getQueryCache().subscribe((event) => {
   const q = event.query as {
     queryKey?: unknown[];
@@ -77,6 +93,7 @@ const whenIdle = (fn: () => void) => {
 // mass1 三份作用于任务页直接可见区域（Orca 状态/任务树等），延后到
 // 空闲会迟到闪烁/跳高（刑部审大规模1 条件4）：render 后立即动态导入，
 // 仍是独立 chunk 不阻塞首屏 css，赶在数据到达与用户切页之前落地。
+if(team){
 void import("./mass1-a.css");
 void import("./mass1-b.css");
 void import("./mass1-c.css");
@@ -85,3 +102,4 @@ whenIdle(() => {
   import.meta.hot?.dispose(stop);
   void import("./subpages-interactions.css");
 });
+}

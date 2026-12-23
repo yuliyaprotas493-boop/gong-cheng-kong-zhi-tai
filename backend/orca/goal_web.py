@@ -464,7 +464,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             import seat_files
             memory_list = seat_files.list_memories(cfg, p["channel"], p.get("memories", {}))
             soul_list = seat_files.list_curated(cfg, p["channel"], p.get("souls", {}), "SOUL.md")
-            intake = dict(slots=p.get("mobileFiles"), imagesEnabled=p.get("mobileImages") is True, objective=p["authorization"]["objective"],
+            intake = dict(adviceOnly=p.get("decision", {}).get("mode") in ("discuss", "suggest"), slots=p.get("mobileFiles"), imagesEnabled=p.get("mobileImages") is True, objective=p["authorization"]["objective"],
                           bounds=p["authorization"]["boundaries"], limit=p["authorization"]["maxDispatches"],
                           subscription=p["authorization"].get("allowSubscription", False),
                           memoryChoices=memory_list["items"], memoriesTruncated=memory_list["truncated"],
@@ -622,17 +622,18 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         for seat in status["seats"]:
             seat["workspace"] = (data / "bot-workspaces" / seat["id"]).is_dir()
         return status
-    if action in ("plan", "activate") and policy:
+    if action in ("plan", "activate", "advice") and policy:
         p = owner_session.read_policy(policy)
-        if p["config"] != str(path) or p["source"] != "mobile":
-            raise ValueError
-        command = "plan" if action == "plan" else "activate " + body["digest"]
+        if (p["config"] != str(path) or p["source"] != "mobile"
+                or action == "advice" and p.get("decision", {}).get("mode") not in ("discuss", "suggest")):
+            raise ValueError("mobile intake scope changed")
+        command = "plan" if action != "activate" else "activate " + body["digest"]
         memories = body.get("memories", {})
         if not isinstance(memories, dict):
             raise ValueError("invalid mobile memory selection")
         result = goal_intake.process(policy, command, body["text"], memories=memories,
                                      souls=body.get("souls"))
-        return plan_view(result) if action == "plan" else result
+        return plan_view(result) if action != "activate" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
     if action in ("decision-choice", "decision-feedback", "decision-reveal", "decision-recover"):

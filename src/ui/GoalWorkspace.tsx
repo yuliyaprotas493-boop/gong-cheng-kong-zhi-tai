@@ -31,15 +31,18 @@ function navKeys(e:KeyboardEvent<HTMLElement>){
 }
 
 type Workspace = {
-  index:Index;id:string;view:View;pending:number
+  primary?:boolean;index:Index;id:string;view:View;pending:number
   change:(view:View,goal?:string)=>void;refresh:()=>void;disconnect:()=>void
 }
 
-export function GoalWorkspace({index,id,view,pending,change,refresh,disconnect}:Workspace){
+export function GoalWorkspace({primary,index,id,view,pending,change,refresh,disconnect}:Workspace){
   const tabs=(items:readonly View[])=>items.map(item=>
     <button key={item} type="button" aria-current={view===item?"page":undefined} onClick={()=>change(item)}>
       {item}{item==="待办"&&pending>0&&<span className="gw-badge"> {pending}</span>}
     </button>)
+  const pages=[["总览","总览"],["沟通","待办"],["任务","进度"],["动态","动态"],["更多","记忆与费用"]] as const
+  const task=["进度","成果","新目标"].includes(view)
+  const more=(tools as readonly string[]).includes(view)
   return <header className="gw">
     <div className="gw-session">
       <strong>已连接 · {index.goals.length} 个登记目标</strong>
@@ -53,7 +56,15 @@ export function GoalWorkspace({index,id,view,pending,change,refresh,disconnect}:
       </select>:<span>暂无可用目标，请核对登记或创建新目标。</span>}
       <button aria-current={view==="新目标"?"page":undefined} type="button" onClick={()=>change("新目标")}>新目标</button>
     </div>
+    {primary?<><nav className="cd-nav" aria-label="主导航" onKeyDown={navKeys}>
+      {pages.map(([name,target],i)=><button key={name} aria-label={name} type="button"
+        aria-current={(view===target||(task&&name==="任务")||(more&&name==="更多"))?"page":undefined}
+        onClick={()=>change(target)}>
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+          <path d={["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z","M4 4h16v13h-9l-6 4v-4H4zM8 9h8M8 13h5","M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9","M2 12h5l3-8 4 16 3-8h5","M4 5h16M4 12h16M4 19h16M8 3v4M15 10v4M10 17v4"][i]}/>
+        </svg>{name}{name==="沟通"&&pending>0&&<span className="gw-badge">{pending}</span>}</button>)}
+    </nav>{task&&<nav aria-label="任务视图">{tabs(["进度","成果"])}</nav>}{more&&<nav aria-label="管理工具">{tabs(tools)}</nav>}</>:<>
     <nav aria-label="目标指挥台视图" onKeyDown={navKeys}>{tabs(sections)}</nav>
-    <nav aria-label="目标工具" onKeyDown={navKeys}>{tabs(tools)}</nav>
+    <nav aria-label="目标工具" onKeyDown={navKeys}>{tabs(tools)}</nav></>}
   </header>
 }

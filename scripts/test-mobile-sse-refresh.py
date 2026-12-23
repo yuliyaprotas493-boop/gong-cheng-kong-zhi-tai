@@ -54,7 +54,7 @@ def exercise(browser):
           close() {}
         };
     """)
-    page.goto(ORIGIN, wait_until="domcontentloaded")
+    page.goto(ORIGIN + "?team=1", wait_until="domcontentloaded")
     page.get_by_role("button", name="任务", exact=True).click()
     expect(page.get_by_role("button", name="只看进行中的任务，共 1 件")).to_be_visible()
     page.wait_for_function("!!window.testStream")
