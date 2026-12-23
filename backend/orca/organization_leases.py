@@ -41,12 +41,23 @@ def _guard(original, deadline):
     return valid
 
 
-def claim(stack, graph, data_dir, loaded, view, limit, guard):
+def claim(stack, graph, data_dir, loaded, view, limit, guard, *, auto_review=False, repair_limit=0):
     """One immutable wave under the goal lock; new dependencies wait for next sweep."""
     _, goal, tasks = loaded
     if graph.contract != goal["contract"]:
         raise ValueError("stale organization graph")
     states = {s["key"]: s["state"] for s in view["steps"]}
+    # Every new review or repair must share the original step's file leases,
+    # ancestor widths and deadline. Local recovery/finalization sends nothing.
+    if auto_review:
+        import goal_review
+        for task in tasks:
+            key = task["goalStep"]["key"]
+            if states[key] == "review_required" and goal_review.due(task):
+                states[key] = "ready"
+        for entry in view["steps"]:
+            if entry["repairEligible"] and entry["repairCount"] < repair_limit:
+                states[entry["key"]] = "ready"
     active = {t["goalStep"]["key"] for t in tasks if t["state"] == "running"}
     paths = graph._paths()
     allowed, deadlines = set(), []

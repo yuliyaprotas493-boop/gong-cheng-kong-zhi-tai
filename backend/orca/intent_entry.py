@@ -46,6 +46,10 @@ def decide(db, channel, contract, *, subject, project, mode, generation, grant,
                 reason = "scope_changed"
             elif type(grant.expires) is not int or now >= min(grant.expires, contract["expiresAt"]):
                 reason = "expired"
+            elif grant.expires < contract["expiresAt"]:
+                # The channel dispatcher enforces the exact contract deadline.
+                # Never register a longer-lived authority than the host gave us.
+                reason = "grant_too_short"
             else:
                 reason = "authorized"
     allowed = reason == "authorized"
@@ -63,7 +67,7 @@ def decide(db, channel, contract, *, subject, project, mode, generation, grant,
         material_digest = digest([scope.partition, bundle.model_input])
     return decision_record.seal(
         db, subject=subject, project=project, request_id=contract["requestId"],
-        version=version, input_version=digest([channel, fingerprint, mode, refs, material_digest]),
+        version="intent:" + version, input_version=digest([channel, fingerprint, mode, refs, material_digest]),
         policy_version=str(generation), samples=refs, options=["discuss", "execute"],
         risks=[] if allowed else [reason], recommendation="execute" if allowed else "discuss",
         action_allowed=allowed, stop_reason=reason, reopen="new authorized revision", now=now)
@@ -75,4 +79,5 @@ def submit(db, channel, contract, **context):
     decision = decide(db, channel, fixed, **context)
     if not decision["action_allowed"]:
         return decision, None
-    return decision, ChannelTasks(db).create_goal(channel, fixed)
+    owner = digest([decision["subject"], decision["project"]])
+    return decision, ChannelTasks(db).create_goal(channel, fixed, intent_owner=owner)

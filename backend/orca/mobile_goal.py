@@ -162,6 +162,11 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 view["deliveries"] = deliveries
                 if len(deliveries) == 1:
                     view["deliveryId"] = deliveries[0]["deliveryId"]
+            if "delegation" in row:
+                from delegated_goal import evidence
+                proof = evidence(config, row, root)
+                view["verified"] = proof["ready"]
+                snapshot = [snapshot, row["delegation"]["generation"], proof["snapshot"]]
             return {"token": token([snapshot, view]), **view}
         if action in ("answer", "approve", "reject", "accept"):
             proof, _, payload = args.partition(" ")
@@ -169,6 +174,8 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 raise ValueError
             if action == "accept":
                 results = execute(path, goal_id, digest, "results", owner=True)
+                if "delegation" in row and results.get("verified") is not True:
+                    raise ValueError("independent evidence required")
                 if time.time() >= goal["contract"]["expiresAt"] or proof != results["token"] or len(results["results"]) != len(children):
                     raise ValueError
                 if engineering:

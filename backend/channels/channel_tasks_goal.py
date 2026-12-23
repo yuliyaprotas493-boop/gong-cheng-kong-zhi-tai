@@ -21,15 +21,19 @@ from channel_tasks_base import (
 
 
 class _GoalMixin:
-    def create_goal(self, channel_id, contract):
+    def create_goal(self, channel_id, contract, *, intent_owner=None):
         """Create an explicitly authorized text DAG atomically; request replay is idempotent."""
         with self._lock:
             goal_contract.validate(contract, text_organization.permits)
             contract = deepcopy(contract)
+            if intent_owner is not None and (type(intent_owner) is not str or not re.fullmatch("[0-9a-f]{64}", intent_owner)):
+                raise ValidationError("invalid intent owner")
             signature = goal_contract.digest(contract)
             for row in self._data["tasks"].values():
                 existing = row.get("goalContract")
                 if existing and existing["contract"]["requestId"] == contract["requestId"]:
+                    if existing.get("intentOwner") != intent_owner:
+                        raise RevisionConflictError("goal request ID already used for different authorization")
                     if signature not in (existing["digest"], existing.get("initialDigest")) or row["channel_id"] != channel_id:
                         raise RevisionConflictError("goal request ID already used for different authorization")
                     return deepcopy(row)
@@ -47,6 +51,8 @@ class _GoalMixin:
             root["goalContract"] = {"version": 1, "contract": contract, "digest": signature,
                                     "dispatchCount": 0, "stepIds": ids,
                                     "channelBriefDigest": goal_contract.digest(self._channel_ref(channel_id)["instructions"])}
+            if intent_owner is not None:
+                root["goalContract"]["intentOwner"] = intent_owner
             for step in contract["steps"]:
                 nodes[step["key"]]["goalStep"] = {"goalVersion": 1, "key": step["key"], "action": step["action"],
                     "effort": step["effort"], "dependencyIds": [ids[k] for k in step["dependsOn"]]}

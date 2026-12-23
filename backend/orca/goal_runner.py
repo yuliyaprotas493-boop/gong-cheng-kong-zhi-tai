@@ -235,7 +235,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         allowed = None
         if graph is not None:
             from organization_leases import claim
-            allowed, authorization_guard = claim(leases, graph, data_dir, loaded, view, limit, authorization_guard)
+            allowed, authorization_guard = claim(leases, graph, data_dir, loaded, view, limit, authorization_guard,
+                                                 auto_review=auto_review, repair_limit=repair_limit)
         pool_revision = None
         if not formal_only and parallelism > 1 and os.getenv("CONSOLE_DEPARTMENT_WORKERS") == "1":
             _, registry, _, pool_revision = tt.cfg.snapshot(data_dir, mr)
@@ -258,6 +259,8 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         # Reuse a read-only snapshot for skipped steps. Re-read the authority
         # before each selected action and invalidate after every attempt.
         entries = view["steps"]
+        if allowed is not None:
+            entries = [s for s in entries if s["id"] in allowed or s["state"] in ("ready_recover", "ready_finalize")]
         if elastic is not None:
             import elastic_followups
             entries, actions = elastic_followups.schedule(db, data_dir, store, loaded, entries, limit,
@@ -287,7 +290,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 continue
             task = store.get_task(entry["id"])
             state = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
-            if state == "ready" and allowed is not None and entry["id"] not in allowed:
+            if state in ("ready", "auto_review", "prepare_repair") and allowed is not None and entry["id"] not in allowed:
                 continue
             if state is None or (elastic is not None and state == "ready"):
                 continue

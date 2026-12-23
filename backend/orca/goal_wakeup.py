@@ -1,5 +1,4 @@
 """Opt-in wakeups from the existing watchdog; no second task authority."""
-import argparse
 import hashlib
 import json
 import os
@@ -29,7 +28,7 @@ def read_config(path):
         raise ValueError("invalid goal list")
     seen = set()
     for row in raw["goals"]:
-        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId"}
+        if (not isinstance(row, dict) or not {"id", "authorizationDigest", "autoReview", "repairLimit"} <= set(row) <= {"id", "authorizationDigest", "autoReview", "repairLimit", "replanLimit", "engineering", "attachments", "enrollmentId", "delegation", "approvedPlan"}
                 or not isinstance(row["id"], str) or not row["id"] or row["id"] in seen
                 or not isinstance(row["authorizationDigest"], str) or len(row["authorizationDigest"]) != 64
                 or any(c not in "0123456789abcdef" for c in row["authorizationDigest"])
@@ -37,6 +36,11 @@ def read_config(path):
                 or not 0 <= row["repairLimit"] <= 3
                 or type(row.get("replanLimit", 0)) is not int or not 0 <= row.get("replanLimit", 0) <= 3):
             raise ValueError("invalid explicit goal enrollment")
+        if "delegation" in row or "approvedPlan" in row:
+            from delegated_goal import validate
+            validate(row.get("delegation"))
+            if not row.get("approvedPlan") or not row["autoReview"] or row.get("replanLimit") or "engineering" in row:
+                raise ValueError("invalid delegated enrollment")
         if "enrollmentId" in row:
             value = row["enrollmentId"]
             if not isinstance(value, str) or len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
@@ -81,7 +85,8 @@ def inspect_goal(config, row, *, store=None):
         store = (ChannelTasks(config["db"]) if row.get("replanLimit")
                  else ChannelTasks.goal_view(config["db"], row["id"]))
     root, goal, children = gr.load_goal(store, row["id"])
-    if authorization_digest(config["db"], root) != row["authorizationDigest"]:
+    from delegated_goal import live
+    if not live(config, row, root) or authorization_digest(config["db"], root) != row["authorizationDigest"]:
         return "authorization_changed"
     if root["state"] not in ("queued", "waiting"):
         return root["state"]
@@ -112,6 +117,8 @@ def inspect_goal(config, row, *, store=None):
 def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False, contenders=1):
     import goal_runner as gr
     import dispatch_fence
+    if "delegation" in row and config_path is None:
+        raise ValueError("live enrollment required")
     if "engineering" in row and config_path is not None:
         from goal_engineering import advance
         result = advance(config, row, config_path, read_config, authorization_digest)
@@ -144,7 +151,8 @@ def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False,
             return False
         store = snapshot if snapshot is not None else ChannelTasks.goal_view(config["db"], row["id"])
         root = store.get_task(row["id"])
-        return authorization_digest(config["db"], root) == row["authorizationDigest"]
+        from delegated_goal import live
+        return live(config, row, root) and authorization_digest(config["db"], root) == row["authorizationDigest"]
     def enrolled():
         return check(None)
     if config_path is not None:
@@ -298,7 +306,7 @@ def wake_from_watchdog():
     return "worker_spawned" if previous_exit in (None, 0) else "worker_spawned_after_error"
 
 
-def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0, replan_limit=0):
+def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repair_limit=0, replan_limit=0, delegation=None, delegation_guard=None):
     """Apply an explicitly accepted proposal and enroll it in the existing wakeup config.
 
     Two durable commits, not a cross-file transaction. A failed enrollment leaves
@@ -319,6 +327,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
     config = read_config(path)
     # Validate the configuration before creating any task. Applying is a local
     # exact-digest operation; never generate a proposal or infer acceptance.
+    if delegation is not None and (not auto_review or repair_limit or replan_limit or not delegation_guard()):
+        raise ValueError("invalid delegation")
     result = goal_planner.apply(config["db"], config["dataDir"], request_id, proposal_digest)
     goal_id = result["goalId"]
     with worker_lock(str(path) + ".worker.lock"):
@@ -339,6 +349,11 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
             return {"state": "enrollment_pending", "goalId": goal_id, "reason": "goal_blocked"}
         row = {"id": goal_id, "authorizationDigest": authorization_digest(current["db"], root),
                "autoReview": auto_review, "repairLimit": repair_limit}
+        if delegation is not None:
+            from delegated_goal import live
+            row.update(delegation=delegation, approvedPlan=proposal_digest)
+            if not delegation_guard() or not live(current, row, root):
+                return {"state": "enrollment_pending", "goalId": goal_id, "reason": "delegation_changed"}
         if replan_limit:
             row["replanLimit"] = replan_limit
         old = next((r for r in current["goals"] if r["id"] == goal_id), None)
@@ -361,24 +376,8 @@ def activate_plan(path, request_id, proposal_digest, *, auto_review=False, repai
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("cycle")
-    c.add_argument("config")
-    w = sub.add_parser("serve")
-    w.add_argument("config")
-    w.add_argument("--parent", type=int)
-    e = sub.add_parser("activate")
-    e.add_argument("config")
-    e.add_argument("request_id")
-    e.add_argument("--proposal-digest", required=True)
-    e.add_argument("--auto-review", action="store_true")
-    e.add_argument("--repair-limit", type=int, default=0)
-    e.add_argument("--replan-limit", type=int, default=0)
-    d = sub.add_parser("digest")
-    d.add_argument("db")
-    d.add_argument("goal_id")
-    a = parser.parse_args()
+    from goal_wakeup_cli import parse
+    a = parse(__doc__)
     if a.command == "digest":
         from channel_tasks import ChannelTasks
         print(authorization_digest(a.db, ChannelTasks(a.db).get_task(a.goal_id)))

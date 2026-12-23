@@ -144,7 +144,7 @@ def proposal(root, record):
     return {"state": "proposal_ready", "contract": contract, "proposalDigest": gc.digest(contract)}
 
 
-def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
+def plan(db, root, channel_id, envelope, *, factory=mr.open_client, delegation_guard=None):
     validate_request(envelope)
     root = Path(root).resolve()
     request_id = envelope["requestId"]
@@ -180,7 +180,7 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
                 return {"requestId": request_id, **prior}
         def authorized():
             fresh = ChannelTasks(db)
-            return (read_record(fresh, request_id) == record and current(fresh, record)
+            return ((delegation_guard is None or delegation_guard() is True) and read_record(fresh, request_id) == record and current(fresh, record)
                     and not existing_goal(fresh, request_id) and envelope["expiresAt"] > time.time()
                     and tt.fence.matches(root, mr, cfg, generation))
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,

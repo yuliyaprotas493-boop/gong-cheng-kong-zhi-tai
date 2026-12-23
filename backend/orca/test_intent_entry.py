@@ -40,6 +40,32 @@ print(json.dumps(decision))"""
         self.assertEqual(self.clients, [])
         self.assertEqual(account.status(self.root), {"enabled": False})
 
+    def test_grant_must_cover_entire_contract(self):
+        from intent_entry import submit, Grant, digest
+        now = int(time.time())
+        grant = Grant("甲", "研究", str(self.db.resolve()), "work", digest(self.contract), 1, now+5)
+        decision, goal = submit(self.db, "work", self.contract, subject="甲", project="研究",
+                                generation=1, mode="execute", grant=grant, now=now)
+        self.assertEqual(decision["stop_reason"], "grant_too_short")
+        self.assertIsNone(goal)
+        self.assertEqual(ChannelTasks(self.db).list_tasks(), [])
+
+    def test_replay_requires_same_private_owner(self):
+        from intent_entry import submit, Grant, digest
+        from channel_tasks import RevisionConflictError
+        def run(subject, project):
+            grant = Grant(subject, project, str(self.db.resolve()), "work", digest(self.contract), 1,
+                          int(self.contract["expiresAt"])+1)
+            return submit(self.db, "work", self.contract, subject=subject, project=project,
+                          generation=1, mode="execute", grant=grant)[1]
+        goal = run("甲", "研究")
+        self.assertEqual(run("甲", "研究"), goal)
+        for pair in (("乙", "研究"), ("甲", "其他")):
+            with self.assertRaises(RevisionConflictError):
+                run(*pair)
+        with self.assertRaises(RevisionConflictError):
+            ChannelTasks(self.db).create_goal("work", self.contract)
+
     def test_global_balance_cannot_override_request(self):
         scope = account.scope(self.db, self.contract)
         config = dict(policy(), unit="CREDIT", scopeLimits={"version": 1, "requests": [
@@ -77,6 +103,7 @@ class FixedContract(unittest.TestCase):
         memory = ScopedMemory()
         memory.grant(scope, expires_at=now+600)
         memory.put(scope, Fact("task", 1, "仅文本", "request"))
+        self.contract["expiresAt"] = now + 600
         steps = self.contract["steps"]
         steps[0]["instruction"] = "性能"
         steps[1].update(dependsOn=[], instruction="可靠性")

@@ -3,6 +3,8 @@ from copy import deepcopy
 from dataclasses import replace
 import time
 import subprocess
+import threading
+import test_elastic_schedule as elastic
 import sys
 from pathlib import Path
 import organization_graph as org
@@ -19,6 +21,31 @@ class GraphTests(unittest.TestCase):
 
     factory = goals.GoalRunnerTests.factory
     prompts = goals.GoalRunnerTests.prompts
+
+    def test_elastic_graph_single_parent_slot(self):
+        from unittest.mock import patch
+        self.enterContext(patch.object(elastic.es, "available_mib", return_value=8192))
+        elastic.Elastic.setup_pool(self, 2)
+        group = Group("team", ("s0", "s1"), ("research",), self.contract["expiresAt"], 1)
+        for count in (1, 2):
+            report = org.tick(self.db, self.root, self.id, groups=(group,), factory=self.factory,
+                              elastic=elastic.LIMITS)
+            self.assertEqual(report["dispatchCount"], count)
+            self.assertEqual(len(report["steps"]), 2)
+        self.assertEqual(len(self.prompts()), 2)
+
+    def test_independent_workers_overlap(self):
+        from unittest.mock import patch
+        self.enterContext(patch.object(elastic.es, "available_mib", return_value=8192))
+        elastic.Elastic.setup_pool(self, 2)
+        barrier = threading.Barrier(2, timeout=5)
+        def overlap(method, params):
+            if method == "session/prompt":
+                barrier.wait()
+        self.hook = overlap
+        result = org.tick(self.db, self.root, self.id, factory=self.factory, elastic=elastic.LIMITS)
+        self.assertEqual(len(result["actions"]), 2)
+        self.assertEqual(len(self.prompts()), 2)
 
     def test_tick_respects_same_resource_in_all_lanes(self):
         self.contract["steps"][1]["dependsOn"] = []
@@ -124,6 +151,29 @@ with ExitStack() as stack:
         self.contract["maxDispatches"] = 1
         with self.assertRaises(ValueError):
             self.compile()
+
+
+class ReviewBoundary(unittest.TestCase):
+    def test_expired_group_blocks_serial_and_elastic_review(self):
+        from unittest.mock import patch
+        import test_goal_review
+        import goal_runner
+        case = test_goal_review.GoalReviewTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        now = time.time()
+        group = Group("root", ("a", "b"), ("research",), now+5, 1)
+        graph = compile_graph(case.contract, [group], now=now)
+        def advance(policy=None):
+            return goal_runner.tick(case.db, case.root, case.id, graph=graph, factory=case.factory,
+                                    auto_review=True, limit=2, elastic=policy)
+        advance()
+        with patch("time.time", return_value=now+10):
+            for policy in (None, elastic.LIMITS):
+                self.assertEqual(advance(policy)["actions"], [])
+        self.assertEqual([name for name, _ in case.prompts()], ["oc"])
+        self.assertEqual(advance()["actions"][0]["action"], "auto_review")
+        self.assertEqual([name for name, _ in case.prompts()], ["oc", "cx"])
 
 
 if __name__ == "__main__":

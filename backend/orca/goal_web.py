@@ -657,6 +657,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
         return plan_view(result) if action == "plan" else result
     row = next(r for r in cfg["goals"] if r["id"] == body["id"])
     gid = row["id"]
+    if "delegation" in row and action in ("apply", "revise", "handoff_step", "request_repair"):
+        raise ValueError("delegated plan requires new authorization")
     if action == "request_repair":
         required = {"action", "id", "step", "revision", "digest"}
         if (set(body) != required or not isinstance(body["step"], str)
