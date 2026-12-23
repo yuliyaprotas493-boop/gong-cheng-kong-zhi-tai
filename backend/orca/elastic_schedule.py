@@ -43,12 +43,28 @@ def available_mib(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup")):
         return 0
 
 
+_ROUTE_CODES = tuple(tuple(f"{tier}{pool:02x}" for pool in range(256)) for tier in (0, 1))
+
+
+def pack_routes(rows):
+    """Encode one tier digit and two hexadecimal pool digits per candidate."""
+    packed = []
+    for seat, deps, options in rows:
+        codes = []
+        for pool, tier in options:
+            if type(pool) is not int or not 0 <= pool <= 255 or type(tier) is not int or tier not in (0, 1):
+                raise ValueError("invalid elastic route")
+            codes.append(_ROUTE_CODES[tier][pool])
+        packed.append([seat, deps, "".join(codes)])
+    return packed
+
+
 def solve(binary, rows, limit, policy, available):
     """Protocol v1: [capacity, perSeat, available, reserve, worker, rows].
     Each row contains [seat index, dependency indices, [[pool index, tier], ...]].
     """
     validate(policy)
-    request = [limit, policy["perSeat"], available, policy["reserveMiB"], policy["workerMiB"], rows]
+    request = [limit, policy["perSeat"], available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
     try:
         result = subprocess.run([str(binary), "elastic-plan", "--stdin"],
                                 input=json.dumps(request, separators=(",", ":")), capture_output=True,

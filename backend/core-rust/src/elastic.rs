@@ -1,6 +1,7 @@
 // One bounded min-cost flow per goal snapshot. Inputs are dense local indices,
 // never prompts, credentials, task ids or paths. No threads, clock or disk.
 use crate::{parse, J};
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
@@ -29,6 +30,18 @@ mod tests {
     }
 
     #[test]
+    fn compact_routes_match_legacy_and_reject_bad_data() {
+        assert_eq!(std::mem::size_of::<Edge>(), 8);
+        assert_eq!(
+            run(r#"[[0,[],"0001ff"],[1,[],"000"]]"#, 2, 8192),
+            vec![(0, 255), (1, 0)]
+        );
+        for text in ["0", "-ff", "2ff", "1gg", "中文"] {
+            assert!(choices(&J::Str(text.into())).is_none());
+        }
+    }
+
+    #[test]
     fn reject_cycle_and_out_of_range() {
         for rows in ["[[0,[0],[]]]", "[[0,[1],[]]]", "[[0,[],[[0,2]]]]"] {
             assert!(plan(&parse(&format!("[1,1,8192,1024,512,{rows}]")).unwrap()).is_none());
@@ -50,66 +63,104 @@ fn arr(j: &J) -> Option<&[J]> {
     }
 }
 
+// Graph bounds: <=458 vertices, <=25,601 reverse edges per vertex,
+// capacity <=20 and edge cost in [-2048,2048]. Accumulate distances in i32.
 struct Edge {
-    to: usize,
-    rev: usize,
-    capacity: usize,
-    cost: i32,
+    to: u16,
+    rev: u16,
+    capacity: u8,
+    cost: i16,
 }
 type Graph = Vec<Vec<Edge>>;
 
-fn connect(g: &mut Graph, from: usize, to: usize, capacity: usize, cost: i32) {
+fn connect(g: &mut Graph, from: usize, to: usize, capacity: usize, cost: i16) {
     let (a, b) = (g[from].len(), g[to].len());
     g[from].push(Edge {
-        to,
-        rev: b,
-        capacity,
+        to: to as u16,
+        rev: b as u16,
+        capacity: capacity as u8,
         cost,
     });
     g[to].push(Edge {
-        to: from,
-        rev: a,
+        to: from as u16,
+        rev: a as u16,
         capacity: 0,
         cost: -cost,
     });
 }
 
-// Shortest residual paths let a flexible task yield its first choice.
-// At most 20 augmentations. Reverse edges can have negative cost.
-fn augment(g: &mut Graph, sink: usize) -> bool {
-    let mut dist = vec![i32::MAX; g.len()];
+// Revisit only vertices whose distance improved. Reverse edges are negative,
+// so a simple greedy assignment or unweighted BFS would lose valid routes.
+fn allocate(g: &mut Graph, sink: usize, limit: usize) {
+    let mut dist = vec![0i32; g.len()];
     let mut prev = vec![(0, 0); g.len()];
-    dist[0] = 0;
-    for _ in 1..g.len() {
-        let mut changed = false;
-        for (i, edges) in g.iter().enumerate() {
-            if dist[i] == i32::MAX {
+    let mut queued = vec![false; g.len()];
+    let mut queue = VecDeque::with_capacity(g.len());
+    for _ in 0..limit {
+        dist.fill(i32::MAX);
+        dist[0] = 0;
+        queue.push_back(0);
+        while let Some(i) = queue.pop_front() {
+            queued[i] = false;
+            if i == sink {
                 continue;
             }
-            for (k, e) in edges.iter().enumerate() {
-                if e.capacity > 0 && dist[i] + e.cost < dist[e.to] {
-                    dist[e.to] = dist[i] + e.cost;
-                    prev[e.to] = (i, k);
-                    changed = true;
+            for (k, e) in g[i].iter().enumerate() {
+                let to = usize::from(e.to);
+                let candidate = dist[i] + i32::from(e.cost);
+                if e.capacity > 0 && candidate < dist[to] {
+                    dist[to] = candidate;
+                    prev[to] = (i, k);
+                    if !queued[to] {
+                        queued[to] = true;
+                        queue.push_back(to);
+                    }
                 }
             }
         }
-        if !changed {
+        if dist[sink] == i32::MAX {
             break;
         }
+        let mut v = sink;
+        while v != 0 {
+            let (u, k) = prev[v];
+            let rev = usize::from(g[u][k].rev);
+            g[u][k].capacity -= 1;
+            g[v][rev].capacity += 1;
+            v = u;
+        }
     }
-    if dist[sink] == i32::MAX {
-        return false;
+}
+
+// A compact route is three hex digits: tier (0 or 1), then an 8-bit pool.
+// Keep accepting the original [[pool,tier],...] for older hosts.
+fn choices(data: &J) -> Option<Vec<(u8, u8)>> {
+    match data {
+        J::Str(s) if s.len() <= 768 && s.len() % 3 == 0 && s.is_ascii() => s
+            .as_bytes()
+            .chunks_exact(3)
+            .map(|part| {
+                let tier = match part[0] {
+                    b'0' => 0,
+                    b'1' => 1,
+                    _ => return None,
+                };
+                let hi = (part[1] as char).to_digit(16)?;
+                let lo = (part[2] as char).to_digit(16)?;
+                Some(((hi * 16 + lo) as u8, tier))
+            })
+            .collect(),
+        J::Arr(a) if a.len() <= 256 => a
+            .iter()
+            .map(|choice| {
+                let [pool, tier] = arr(choice)? else {
+                    return None;
+                };
+                Some((num(pool, 255)? as u8, num(tier, 1)? as u8))
+            })
+            .collect(),
+        _ => None,
     }
-    let mut v = sink;
-    while v != 0 {
-        let (u, k) = prev[v];
-        let rev = g[u][k].rev;
-        g[u][k].capacity -= 1;
-        g[v][rev].capacity += 1;
-        v = u;
-    }
-    true
 }
 
 fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
@@ -135,11 +186,11 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     let mut routes = Vec::new();
     let mut pools = 0;
     for (i, row) in rows.iter().enumerate() {
-        let [owner, parents, choices] = arr(row)? else {
+        let [owner, parents, candidates] = arr(row)? else {
             return None;
         };
         owners.push(num(owner, n - 1)?);
-        if arr(parents)?.len() > n || arr(choices)?.len() > 256 {
+        if arr(parents)?.len() > n {
             return None;
         }
         for dep in arr(parents)? {
@@ -147,7 +198,7 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
             deps[i].push(d);
             remaining[d] += 1;
         }
-        routes.push(arr(choices)?);
+        routes.push(choices(candidates)?);
     }
     // Longest downstream chain in the approved DAG, independent of input order.
     let mut leaves: Vec<_> = (0..n).filter(|&i| remaining[i] == 0).collect();
@@ -165,34 +216,34 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     }
     let tasks = 1 + n;
     let base = tasks + n;
-    let sink = base + 256;
+    let sink = base
+        + routes
+            .iter()
+            .flatten()
+            .map(|&(p, _)| usize::from(p) + 1)
+            .max()
+            .unwrap_or(0);
     let mut g: Graph = (0..=sink).map(|_| Vec::new()).collect();
     for i in 0..n {
         connect(&mut g, 0, 1 + i, per, 0);
         connect(&mut g, 1 + owners[i], tasks + i, 1, 100 - depth[i]);
-        for choice in routes[i] {
-            let [pool, tier] = arr(choice)? else {
-                return None;
-            };
-            let p = num(pool, 255)?;
+        g[tasks + i].reserve_exact(routes[i].len());
+        for &(pool, tier) in &routes[i] {
+            let p = usize::from(pool);
             pools = pools.max(p + 1);
             // One subscription costs more than the entire depth spread.
-            connect(&mut g, tasks + i, base + p, 1, num(tier, 1)? as i32 * 2048);
+            connect(&mut g, tasks + i, base + p, 1, i16::from(tier) * 2048);
         }
     }
     for p in 0..pools {
         connect(&mut g, base + p, sink, 1, 0);
     }
-    for _ in 0..limit {
-        if !augment(&mut g, sink) {
-            break;
-        }
-    }
+    allocate(&mut g, sink, limit);
     let mut result = Vec::new();
     for i in 0..n {
         for e in &g[tasks + i] {
-            if e.to >= base && e.capacity == 0 {
-                result.push((i, e.to - base));
+            if usize::from(e.to) >= base && e.capacity == 0 {
+                result.push((i, usize::from(e.to) - base));
             }
         }
     }

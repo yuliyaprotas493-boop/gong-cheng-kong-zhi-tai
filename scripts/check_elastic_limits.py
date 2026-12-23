@@ -52,7 +52,7 @@ def recovery():
 
 def dense_plan():
     rows = [[i // 10, [], [[p, p % 2] for p in range(256)]] for i in range(100)]
-    request = json.dumps([20, 3, 8192, 2048, 768, rows], separators=(",", ":"))
+    request = json.dumps([20, 3, 8192, 2048, 768, schedule.pack_routes(rows)], separators=(",", ":"))
     times = []
     for _ in range(12):
         start = time.perf_counter()
