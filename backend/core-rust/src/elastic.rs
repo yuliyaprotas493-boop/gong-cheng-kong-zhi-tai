@@ -42,6 +42,18 @@ mod tests {
     }
 
     #[test]
+    fn occupied_seats_leave_room_for_other_departments() {
+        let rows = r#"[[0,[],"000"],[0,[],"001"],[1,[],"001"]]"#;
+        let solve = |caps: &str| plan(&parse(&format!("[2,{caps},8192,1024,512,{rows}]")).unwrap());
+        assert_eq!(solve("[1,1]").unwrap(), vec![(0, 0), (2, 1)]);
+        assert_eq!(solve("[0,1]").unwrap(), vec![(2, 1)]);
+        assert!(solve("[0,0]").unwrap().is_empty());
+        for bad in ["[1]", "[1,1,1]", "[1,-1]", "[true,1]", "[21,2]", "0"] {
+            assert!(solve(bad).is_none());
+        }
+    }
+
+    #[test]
     fn reject_cycle_and_out_of_range() {
         for rows in ["[[0,[0],[]]]", "[[0,[1],[]]]", "[[0,[],[[0,2]]]]"] {
             assert!(plan(&parse(&format!("[1,1,8192,1024,512,{rows}]")).unwrap()).is_none());
@@ -167,9 +179,8 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     let [limit, per, available, reserve, slot, steps] = arr(data)? else {
         return None;
     };
-    let per = num(per, 20)?;
     let slot = num(slot, 65536)?;
-    if slot == 0 || per == 0 {
+    if slot == 0 {
         return None;
     }
     let memory = num(available, 1 << 30)?.saturating_sub(num(reserve, 65536)?) / slot;
@@ -200,6 +211,16 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
         }
         routes.push(choices(candidates)?);
     }
+    // Legacy hosts send a positive common limit. A snapshot with occupied
+    // seats can instead supply remaining capacity by dense seat index.
+    let seat_count = owners.iter().max().copied()? + 1;
+    let capacities = match per {
+        J::Arr(values) if values.len() == seat_count => values
+            .iter()
+            .map(|value| num(value, 20))
+            .collect::<Option<Vec<_>>>()?,
+        _ => vec![num(per, 20).filter(|&v| v > 0)?; seat_count],
+    };
     // Longest downstream chain in the approved DAG, independent of input order.
     let mut leaves: Vec<_> = (0..n).filter(|&i| remaining[i] == 0).collect();
     while let Some(i) = leaves.pop() {
@@ -214,7 +235,7 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     if remaining.iter().any(|&v| v != 0) {
         return None;
     }
-    let tasks = 1 + n;
+    let tasks = 1 + seat_count;
     let base = tasks + n;
     let sink = base
         + routes
@@ -224,8 +245,10 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
             .max()
             .unwrap_or(0);
     let mut g: Graph = (0..=sink).map(|_| Vec::new()).collect();
+    for (i, cap) in capacities.into_iter().enumerate() {
+        connect(&mut g, 0, 1 + i, cap, 0);
+    }
     for i in 0..n {
-        connect(&mut g, 0, 1 + i, per, 0);
         connect(&mut g, 1 + owners[i], tasks + i, 1, 100 - depth[i]);
         g[tasks + i].reserve_exact(routes[i].len());
         for &(pool, tier) in &routes[i] {

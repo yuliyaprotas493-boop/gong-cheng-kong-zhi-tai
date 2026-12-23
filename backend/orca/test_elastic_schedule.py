@@ -46,6 +46,16 @@ class Planner(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     es.solve("test", rows, 2, LIMITS, 8192)
 
+    def test_remaining_seat_budget_is_enforced_on_both_sides(self):
+        rows = [[0, [], [[0, 0]]], [0, [], [[1, 0]]], [1, [], [[1, 0]]]]
+        args = (mr.org._console_core_bin(), rows, 2, LIMITS, 8192)
+        self.assertEqual(es.solve(*args, capacities=[1, 1]), [[0, 0], [2, 1]])
+        with patch("elastic_schedule.subprocess.run") as run:
+            run.return_value.stdout = "[[0,0],[1,1]]"
+            for caps in ([1, 2], [0, 1], [9, 1], [True, 1], [1]):
+                with self.assertRaises(ValueError):
+                    es.solve(*args, capacities=caps)
+
     def test_explicit_wakeup(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/"conf.json"
@@ -165,6 +175,15 @@ class Elastic(unittest.TestCase):
                 self.assertEqual(reason, "memory_pressure")
         with borrow("a", "one") as reason:
             self.assertIsNone(reason)
+
+    def test_partial_lease_prevents_speculative_workers(self):
+        self.setup_pool(3)
+        with es.reserve(self.root, mr, "bing.1", "another-pool", dict(LIMITS, perSeat=2)) as reason:
+            self.assertIsNone(reason)
+            report = self.tick(elastic=LIMITS)
+            self.assertEqual(len(report["actions"]), 1)
+            self.assertEqual(report["dispatchCount"], 1)
+        self.assertEqual(self.tick(elastic=LIMITS)["dispatchCount"], 3)
 
     def test_expand_and_release(self):
         n = 5

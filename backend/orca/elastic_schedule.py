@@ -59,12 +59,19 @@ def pack_routes(rows):
     return packed
 
 
-def solve(binary, rows, limit, policy, available):
+def solve(binary, rows, limit, policy, available, *, capacities=None):
     """Protocol v1: [capacity, perSeat, available, reserve, worker, rows].
     Each row contains [seat index, dependency indices, [[pool index, tier], ...]].
     """
     validate(policy)
-    request = [limit, policy["perSeat"], available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
+    per = policy["perSeat"]
+    if capacities is not None:
+        if (not isinstance(capacities, list) or any(type(v) is not int or not 0 <= v <= per for v in capacities)
+                or {row[0] for row in rows} != set(range(len(capacities)))):
+            raise ValueError("invalid remaining seat capacities")
+        if any(v != per for v in capacities):
+            per = capacities
+    request = [limit, per, available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
     try:
         result = subprocess.run([str(binary), "elastic-plan", "--stdin"],
                                 input=json.dumps(request, separators=(",", ":")), capture_output=True,
@@ -85,7 +92,7 @@ def solve(binary, rows, limit, policy, available):
             raise ValueError("invalid elastic assignment")
         seat = rows[i][0]
         counts[seat] = counts.get(seat, 0) + 1
-        if counts[seat] > policy["perSeat"]:
+        if counts[seat] > (capacities[seat] if capacities is not None else policy["perSeat"]):
             raise ValueError("elastic seat limit exceeded")
         tasks.add(i)
         pools.add(p)
@@ -124,7 +131,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         nonlocal quota
         bindings = [b for b in registry["seats"][owner]["bindings"] if b in pool["bindings"]]
         candidates = {}
-        if _seat_full(live, policy, owner):
+        if not _seat_remaining(live, policy, owner):
             return candidates
         for b in runtime.goal_bindings(bindings, index, allow_subscription):
             if config.binding_problem(b, index):
@@ -162,7 +169,8 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         rows.append([seats.setdefault(owner, len(seats)), [ids[d] for d in step["dependencyIds"]], edges])
     if not pools:
         return [], "no_eligible_pool"
-    pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory)
+    remaining = [_seat_remaining(live, policy, owner) for owner in seats]
+    pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory, capacities=remaining)
     selected = []
     for i, p in pairs:
         t = children[i]
@@ -190,9 +198,10 @@ def _headroom(live, policy):
                - reserve + policy["reserveMiB"])
 
 
-def _seat_full(live, policy, owner):
+def _seat_remaining(live, policy, owner):
     siblings = [row for row in live if row["owner"] == owner]
-    return len(siblings) >= min([policy["perSeat"]] + [row["perSeat"] for row in siblings])
+    ceiling = min([policy["perSeat"]] + [row["perSeat"] for row in siblings])
+    return max(0, ceiling - len(siblings))
 
 
 @contextmanager
@@ -204,7 +213,7 @@ def reserve(root, runtime, owner, pool, policy):
             live = _active(directory, runtime)
             if pool is not None and any(row["pool"] == pool for row in live):
                 reason = "pool_reserved"
-            elif _seat_full(live, policy, owner):
+            elif not _seat_remaining(live, policy, owner):
                 reason = "seat_capacity"
             elif _headroom(live, policy) < policy["reserveMiB"] + policy["workerMiB"]:
                 reason = "memory_pressure"
