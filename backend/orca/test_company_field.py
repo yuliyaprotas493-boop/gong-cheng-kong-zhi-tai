@@ -58,6 +58,22 @@ class Field(unittest.TestCase):
         audit.write_text(json.dumps(data))
         self.cli(*args, "--audit", audit, fails=True)
 
+    def test_pre_execution_audit_cannot_cover_later_signoff(self):
+        original = self.begin
+        audit = self.root / "early.json"
+        def early():
+            original()
+            self.cli("template", self.file, audit, *self.pin)
+            data = json.loads(audit.read_text())
+            row, = data["reviews"]
+            row.update(source="early", baseline=["a"], incidents=dict.fromkeys(row["incidents"], 0))
+            audit.write_text(json.dumps(data))
+        self.begin = early
+        self.finish()
+        self.command("accept " + self.command("results")["token"] + " 仅本机模拟")
+        self.cli("evaluate", self.file, *self.pin, "--audit", audit, fails=True)
+        self.cli("evaluate", self.file, *self.pin, "--auditx", audit, fails=True)
+
     def test_modified_snapshot_and_public_files_rejected(self):
         self.begin()
         args = ("evaluate", self.file, *self.pin)

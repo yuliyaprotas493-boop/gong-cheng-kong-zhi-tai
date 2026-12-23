@@ -37,13 +37,29 @@ def load(path):
         return json.loads(file.read(8 << 20), object_pairs_hook=unique)
 
 
+class PrivateParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "参数无效，请用 --help 查看本机核验命令。\n")
+
+
+def observation(cohort, member):
+    row = next(r for r in metrics.mobile.wake.read_config(cohort.config)["goals"] if r["id"] == member.goal)
+    _, store, loaded = metrics._read(cohort.config, row)
+    verified, signed, questions, prediction = metrics._inspect(cohort.config, member, time.time())
+    if questions is None or prediction is metrics._UNAVAILABLE:
+        raise ValueError("incomplete observation")
+    _, latest, current = metrics._read(cohort.config, row)
+    events = [store._data["attention"][key] for key in sorted(questions)]
+    if current != loaded or events != [latest._data["attention"][key] for key in sorted(questions)]:
+        raise ValueError("stale observation")
+    return questions, metrics.digest([loaded, events, verified, signed, prediction])
+
+
 def template(cohort):
     rows = []
     for member in cohort.members:
-        _, _, questions, _ = metrics._inspect(cohort.config, member, time.time())
-        if questions is None:
-            raise ValueError("incomplete events")
-        rows.append(dict(goal=member.goal, input_digest=member.input_digest, source="",
+        questions, stamp = observation(cohort, member)
+        rows.append(dict(observation=stamp, goal=member.goal, input_digest=member.input_digest, source="",
                          necessity=dict.fromkeys(sorted(questions)), baseline=None,
                          incidents=dict.fromkeys(metrics.RISKS)))
     return dict(manifest=cohort.fingerprint, reviews=rows)
@@ -65,7 +81,7 @@ def run(args):
     if args.command == "template":
         save(args.output, template(cohort))
         return dict(manifest=args.manifest, pending=len(cohort.members))
-    reviews = []
+    reviews, stamps = [], {}
     if args.audit:
         document = load(args.audit)
         if document["manifest"] != args.manifest or not isinstance(document["reviews"], list):
@@ -73,13 +89,21 @@ def run(args):
         for row in document["reviews"]:
             if not isinstance(row["baseline"], list):
                 raise ValueError("missing audit")
+            stamps[row["goal"]] = row.pop("observation")
             row["baseline"] = tuple(row["baseline"])
             reviews.append(metrics.Review(**row))
-    return metrics.evaluate(cohort, reviews)
+    def verify_stamps():
+        for member in cohort.members:
+            if member.goal in stamps and observation(cohort, member)[1] != stamps[member.goal]:
+                raise ValueError("stale audit")
+    verify_stamps()
+    report = metrics.evaluate(cohort, reviews)
+    verify_stamps()
+    return report
 
 
 def main():
-    parser = argparse.ArgumentParser(description="本机冻结与核验。保留首次返回的 manifest，私有文件不可外传。")
+    parser = PrivateParser(description="本机冻结与核验。保留首次返回的 manifest，私有文件不可外传。")
     sub = parser.add_subparsers(dest="command", required=True)
     freeze = sub.add_parser("freeze")
     freeze.add_argument("config", type=Path)
