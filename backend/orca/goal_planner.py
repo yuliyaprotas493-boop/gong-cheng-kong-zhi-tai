@@ -133,6 +133,10 @@ def proposal(root, record):
         return {"state": state}
     if state != "completed":
         return {"state": "reconciliation_required", "reason": "planning_outcome_unverified"}
+    if "dispatchGeneration" in rec:
+        with tt.fence.commit(root, mr, cfg, rec["dispatchGeneration"]) as valid:
+            if not valid:
+                return {"state": "stale_proposal", "reason": "authority_changed"}
     try:
         contract = parse_plan(rec.get("output"), record)
     except (ValueError, TypeError, KeyError, RecursionError):
@@ -153,7 +157,7 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
             raise BlockedError("request already belongs to an existing goal")
         if envelope["expiresAt"] <= time.time():
             raise BlockedError("planning authorization expired")
-        _, registry, index, revision = cfg.snapshot(root, mr)
+        registry, index, revision, generation = tt.fence.snapshot(root, mr, cfg)
         if previous is None:
             channel = store.get_channel(channel_id)
             allowed = eligible(channel, registry, index, allow_subscription=gc.allows_subscription(envelope))
@@ -178,11 +182,11 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client):
             fresh = ChannelTasks(db)
             return (read_record(fresh, request_id) == record and current(fresh, record)
                     and not existing_goal(fresh, request_id) and envelope["expiresAt"] > time.time()
-                    and cfg.snapshot(root, mr)[3] == revision)
+                    and tt.fence.current(root, revision, generation) and cfg.snapshot(root, mr)[3] == revision)
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
-                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized)
+                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized, dispatch_generation=generation)
         if not current(ChannelTasks(db), record) or envelope["expiresAt"] <= time.time():
             return {"requestId": request_id, "state": "stale_proposal"}
         return {"requestId": request_id, **proposal(root, record)}
@@ -211,7 +215,8 @@ def apply(db, root, request_id, expected_digest):
                            allow_subscription=gc.allows_subscription(contract))
         if any(s["action"] not in allowed.get(s["seat"], []) for s in contract["steps"]):
             raise BlockedError("planned capability no longer configured")
-        row = store.create_goal(record["channelId"], contract)
+        with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), contract):
+            row = store.create_goal(record["channelId"], contract)
         return gr.status(db, row["id"])
 
 
@@ -238,7 +243,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
         previous = store._data.get("goalReplanning", {}).get(key)
         if previous and (previous["scope"] != tt.scope_of(root) or previous["planSnapshot"] != snapshot or previous["replanContext"]["reason"] != reason):
             raise BlockedError("existing revision proposal is stale or authorization changed")
-        _, registry, index, config_revision = cfg.snapshot(root, mr)
+        registry, index, config_revision, generation = tt.fence.snapshot(root, mr, cfg)
         channel = store.get_channel(row["channel_id"])
         if previous is None:
             if goal["channelBriefDigest"] != gc.digest(channel["instructions"]):
@@ -289,11 +294,11 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
             return (fresh._data.get("goalReplanning", {}).get(key) == record
                     and gc.plan_snapshot(fresh, active) == snapshot and goal["contract"]["expiresAt"] > time.time()
                     and (automatic_guard is None or automatic_guard(fresh, *gr.load_goal(fresh, goal_id), True))
-                    and cfg.snapshot(root, mr)[3] == config_revision)
+                    and tt.fence.current(root, config_revision, generation) and cfg.snapshot(root, mr)[3] == config_revision)
         mr.run_bound(root, index, mr.goal_bindings(registry["seats"]["muse.1"]["bindings"], index,
                          gc.allows_subscription(record["envelope"])), record["invocation"], prompt_for(record),
                      seat="muse.1", action="strategy", effort="max",
-                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized)
+                     allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized, dispatch_generation=generation)
         fresh = ChannelTasks(db)
         if gc.plan_snapshot(fresh, fresh.get_task(goal_id)) != snapshot or goal["contract"]["expiresAt"] <= time.time():
             return {"goalId": goal_id, "planRevision": version, "state": "stale_proposal"}
@@ -337,8 +342,9 @@ def apply_replan(db, root, goal_id, plan_revision, expected_digest):
         locked = record["replanContext"]["lockedSteps"]
         if any(s["key"] not in locked and s["action"] not in allowed.get(s["seat"], []) for s in result["contract"]["steps"]):
             raise BlockedError("revised capability no longer configured")
-        store.revise_goal_plan(goal_id, steps=result["contract"]["steps"], expected_snapshot=record["planSnapshot"],
-                               evidence="Muse proposal " + expected_digest + ": " + record["replanContext"]["reason"])
+        with tt.fence.proposal_commit(root, mr, cfg, receipt_path(root, record), result["contract"]):
+            store.revise_goal_plan(goal_id, steps=result["contract"]["steps"], expected_snapshot=record["planSnapshot"],
+                                   evidence="Muse proposal " + expected_digest + ": " + record["replanContext"]["reason"])
         return gr.status(db, goal_id)
 
 

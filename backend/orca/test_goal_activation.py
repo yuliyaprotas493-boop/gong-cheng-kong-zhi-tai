@@ -48,12 +48,14 @@ class ActivationTests(unittest.TestCase):
     def test_exact_apply_enroll_and_idempotent_replay(self):
         self.prepare()
         self.assertEqual(self.activate(auto_review=True, repair_limit=1)['state'], 'enrolled')
+        enrollment = gw.read_config(self.path)['goals'][0]['enrollmentId']
+        self.assertRegex(enrollment, '^[0-9a-f]{32}$')
         result = self.activate(auto_review=True, repair_limit=1)
         self.assertFalse(result['modelCallIssued'])
         self.assertEqual(len(self.applied), 2)
         config = gw.read_config(self.path)
         self.assertEqual(config['goals'], [{'id': 'goal-a', 'authorizationDigest': gw.authorization_digest(config['db'], self.row),
-                                           'autoReview': True, 'repairLimit': 1}])
+                                           'autoReview': True, 'repairLimit': 1, 'enrollmentId': enrollment}])
 
     def test_wrong_digest_never_enrolls(self):
         self.prepare()

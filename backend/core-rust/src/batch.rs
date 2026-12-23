@@ -3,10 +3,11 @@
 // 降级零调用）。背景：各 *-check 协议本就是 {"cases":[...]} 数组，
 // 但 Python 薄壳恒发 1 条、每次判定 spawn 一次子进程（前批未闭环
 // 明标「逐判定 spawn 未批量优化」）。
-// 本通道一次 spawn 处理多条判定，可跨四个判定核混批：
+// 本通道一次 spawn 处理多条判定，可跨以下判定核混批：
 //   console-core batch-check --stdin
 //   stdin  {"cases":[{"check":"channel-task"|"route-attention"|
-//                      "goal-contract"|"issue-event",
+//                      "goal-contract"|"issue-event"|"org"|
+//                      "model-resources"|"resource-config"|"bot-continuity"|"goal-review",
 //                      "case":{...原单条 case...}}, ...]}（非空，≤512 条）
 //   stdout {"ok":true,"results":[...]} 与 cases 等长、顺序对应。
 // 逐条 result 三态：
@@ -47,6 +48,12 @@ fn judge_entry(entry: &J) -> J {
         _ => return malformed_result("条目 case 须为对象".into()),
     };
     let judged = match check {
+        "spend" => crate::spend::check_case(case),
+        "bot-continuity" => crate::bot_continuity::check_case(case),
+        "goal-review" => crate::goal_review::check_case(case),
+        "org" => crate::org::check_case(case),
+        "resource-config" => crate::resource_config::check_case(case),
+        "model-resources" => crate::model_resources::check_case(case),
         "channel-task" => channel_task::check_case(case),
         "route-attention" => route_attention::check_case(case),
         "goal-contract" => goal_contract::check_case(case),

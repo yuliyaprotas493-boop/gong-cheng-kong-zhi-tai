@@ -40,6 +40,11 @@ import tempfile
 import fcntl
 from pathlib import Path
 
+if __package__:
+    from . import core_decisions
+else:
+    import core_decisions
+
 VERSION = 1
 # Stable IDs are independent of display name, platform, model and session.
 GROUPS = (
@@ -388,39 +393,11 @@ def _reconcile_fact(raw):
 
 
 def _judge(case, validate):
-    """单 case spawn Rust 判定；语义异常原类型抛，故障抛
+    """单 case Rust 判定；语义异常原类型抛，故障抛
     _RustUnavailable（调用方按件收敛 fail-closed）。validate(value)
     结构护栏：形状/必抛类别不对抛 _RustUnavailable 不采信假 ok。"""
-    binp = _console_core_bin()
-    if not binp.is_file() or not os.access(binp, os.X_OK):
-        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
-    env = {}
-    if os.environ.get("PATH"):
-        env["PATH"] = os.environ["PATH"]
-    try:
-        proc = subprocess.run(
-            [str(binp), "org-check", "--stdin"],
-            input=json.dumps({"cases": [case]}, ensure_ascii=False),
-            capture_output=True, text=True, env=env,
-            timeout=_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
-    except (OSError, UnicodeEncodeError) as exc:
-        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
-    try:
-        doc = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        raise _RustUnavailable(
-            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
-    if (proc.returncode != 0 or not isinstance(doc, dict)
-            or doc.get("ok") is not True
-            or not isinstance(doc.get("results"), list)
-            or len(doc["results"]) != 1
-            or not isinstance(doc["results"][0], dict)):
-        raise _RustUnavailable(
-            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
-            f"{str(doc)[:200]}")
-    result = doc["results"][0]
+    result = core_decisions.judge(_console_core_bin(), "org", case,
+                                      _EXC_TYPES, _RUST_TIMEOUT_SEC, _RustUnavailable)
     if result.get("status") == "error":
         exc_type = _EXC_TYPES.get(result.get("errorType"))
         if exc_type is None or not isinstance(result.get("error"), str):

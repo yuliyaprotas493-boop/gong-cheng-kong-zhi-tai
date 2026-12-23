@@ -261,7 +261,7 @@ class _GoalMixin:
             return json.dumps(content, ensure_ascii=False, sort_keys=True)
 
     def begin_text(self, task_id, *, seat, action, effort, allow_subscription, scope, expected_revision,
-                   manual_repair_dispatch=False):
+                   manual_repair_dispatch=False, dispatch_generation=None):
         """Bind one stable invocation to a task. Only the trusted local runner calls this."""
         with self._lock:
             task = self._task_ref(task_id)
@@ -306,6 +306,8 @@ class _GoalMixin:
                 task["textExecution"] = existing
             if manual_pending:
                 task["manualRepairAwaitingDispatch"] = False
+            if dispatch_generation is not None:
+                existing["dispatchGeneration"] = dispatch_generation
             existing["status"] = "claimed"
             if task["state"] == "running":
                 self._touch(task)

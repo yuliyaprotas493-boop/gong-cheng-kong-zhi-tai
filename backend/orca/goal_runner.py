@@ -85,7 +85,7 @@ def _step_state(store, task, ancestry):
 
 
 def status(db, goal_id):
-    store = ChannelTasks(db)
+    store = ChannelTasks.goal_view(db, goal_id)
     return snapshot_status(store, goal_id, load_goal(store, goal_id))
 
 
@@ -169,7 +169,7 @@ def run_construction(db, data_dir, task, factory, authorization_guard=None, allo
         return {"taskId": task["id"], "action": "ready", "state": "requires_recheck"}
 
 
-def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual):
+def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, manual, contenders=1):
     """One wave only. Even singleton work must obey the pool fence."""
     root, goal, children = loaded
     ready = {s["id"] for s in view["steps"] if s["state"] == "ready"}
@@ -179,7 +179,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
     if not ready or root["state"] not in ("queued", "waiting"):
         return {**view, "actions": []}
     subscription = gc.allows_subscription(goal["contract"])
-    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg)
+    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg, contenders)
     if reason:
         return {**view, "actions": [{"action": "elastic_plan", "state": "resource_waiting",
                                     "reason": reason, "claimIssued": False}]}
@@ -201,7 +201,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
 
 
 def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=False, repair_limit=0,
-         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None):
+         parallelism=1, authorization_guard=None, manual_repair_dispatch=False, formal_only=False, elastic=None, contenders=1):
     """One bounded sweep; independent construction can run concurrently when enabled."""
     if elastic is not None:
         elastic_schedule.validate(elastic)
@@ -281,7 +281,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 if authorization_guard is not None and authorization_guard() is not True:
                     raise BlockedError("automatic enrollment changed")
                 if state == "prepare_repair":
-                    row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit)
+                    row = goal_review.prepare_repair(db, data_dir, task["id"], expected_revision=task["revision"], limit=repair_limit, authorization_guard=authorization_guard)
                     actions.append({"taskId": task["id"], "action": "prepare_repair", "state": row["state"]})
                     continue
                 if state == "auto_review":
@@ -295,7 +295,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                         actions.append({"taskId": task["id"], "action": "auto_review", **outcome})
                     continue
                 if state == "ready_finalize":
-                    row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"])
+                    row = tt.finalize_task(db, data_dir, task["id"], expected_revision=task["revision"], authorization_guard=authorization_guard)
                 else:
                     step = task["goalStep"]
                     row = tt.run_task(db, data_dir, task["id"], seat=task["owner"], action=step["action"],
@@ -313,7 +313,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 actions.append({"taskId": task["id"], "action": state, "state": "requires_recheck"})
         if elastic is not None and not actions:
             return elastic_batch(db, data_dir, loaded, view, limit, elastic, factory,
-                                 authorization_guard, manual_repair_dispatch)
+                                 authorization_guard, manual_repair_dispatch, contenders)
         return {**status(db, goal_id), "actions": actions}
 
 

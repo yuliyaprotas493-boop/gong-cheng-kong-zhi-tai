@@ -26,6 +26,10 @@ class RunnerScanTests(unittest.TestCase):
         outer = self
 
         class Store:
+            @classmethod
+            def goal_view(cls, db, goal_id):
+                return cls(db)
+
             def __init__(self, db):
                 outer.reads += 1
                 outer.on_read()

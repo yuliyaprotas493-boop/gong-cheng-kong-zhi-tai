@@ -1,4 +1,4 @@
-"""channel_tasks 拆分：ChannelTasks 持久化/频道/任务基础方法（原样切片）。"""
+"""channel_tasks 拆分：ChannelTasks 持久化/频道/任务基础方法。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ if str(_Path(__file__).resolve().parent) not in _sys.path:
     _sys.path.insert(0, str(_Path(__file__).resolve().parent))
 
 import threading
+import traceback
 from copy import deepcopy
 from pathlib import Path
 
@@ -18,23 +19,22 @@ from channel_tasks_base import (
     SnapshotConflict, SnapshotCorrupt, StoreCorruptError, ValidationError,
     _MENTION_RE, _now,
 )
+from channel_tasks_baseline import event_baseline
+from channel_tasks_projection import _ProjectionMixin
 from channel_tasks_route_cases import _check_member_name
 
 
-class _StoreMixin:
+class _StoreMixin(_ProjectionMixin):
     def __init__(self, path=None):
         self.path = Path(path) if path else None
         self._lock = threading.RLock()
         self._data = self._empty()
-        self._committed_data = deepcopy(self._data)
+        self._committed_data = {}
         self._store = JsonSnapshot(self.path) if self.path is not None else None
         self._storage_revision = None
         if self._store is not None:
             self.reload()
 
-    # ------------------------------------------------------------------
-    # persistence
-    # ------------------------------------------------------------------
     @staticmethod
     def _empty() -> dict:
         return {
@@ -53,6 +53,9 @@ class _StoreMixin:
         for key in ("counters", "channels", "tasks", "attention"):
             if not isinstance(data.get(key), dict):
                 raise StoreCorruptError(f"store {path} missing {key!r} object")
+        for key in ("tasks", "attention"):
+            if any(not isinstance(row, dict) for row in data[key].values()):
+                raise StoreCorruptError(f"invalid {key} row in {path}")
         streams = data.setdefault("mobile_events", {})
         if not isinstance(streams, dict):
             raise StoreCorruptError(f"store {path} has invalid mobile event streams")
@@ -100,13 +103,14 @@ class _StoreMixin:
             return
         with self._lock:
             self._data = None
+            self._committed_data = {}
             try:
                 data, revision = self._store.read()
             except (OSError, SnapshotCorrupt) as exc:
                 raise StoreCorruptError(f"cannot load store {self.path}: {exc}") from exc
             data = self._empty() if revision is None else self._validate_data(self.path, data)
+            self._committed_data = event_baseline(data, {})
             self._data, self._storage_revision = data, revision
-            self._committed_data = deepcopy(data)
 
     def save(self) -> None:
         """Publish only against the version read; never overwrite a newer claim."""
@@ -114,26 +118,26 @@ class _StoreMixin:
             if self._data is None:
                 raise StoreCorruptError("store unavailable; reload first")
             self._record_committed_changes()
-            if self._store is None:
-                self._committed_data = deepcopy(self._data)
-                return
             try:
-                self._storage_revision = self._store.commit(self._storage_revision, self._data)
-                self._committed_data = deepcopy(self._data)
-            except SnapshotConflict as exc:
+                baseline = event_baseline(self._data, self._committed_data)
+                if self._store is not None:
+                    self._storage_revision = self._store.commit(
+                        self._storage_revision, self._data, _detached_tasks=baseline["tasks"])
+                self._committed_data = baseline
+            except (SnapshotConflict, OSError, SnapshotCorrupt, ValueError, TypeError, RecursionError) as exc:
+                # Drop old rows retained by failed writer frames before reload.
+                baseline = None
+                traceback.clear_frames(exc.__traceback__)
                 self.reload()
-                raise RevisionConflictError("channel snapshot changed; reload and re-evaluate") from exc
-            except (OSError, SnapshotCorrupt, ValueError, TypeError) as exc:
-                self.reload()
+                if isinstance(exc, SnapshotConflict):
+                    raise RevisionConflictError("channel snapshot changed; reload and re-evaluate") from exc
                 raise StoreCorruptError("channel snapshot commit failed") from exc
 
     def _next_id(self, kind: str, prefix: str) -> str:
         self._data["counters"][kind] += 1
         return f"{prefix}-{self._data['counters'][kind]:04d}"
 
-    # ------------------------------------------------------------------
     # channels
-    # ------------------------------------------------------------------
     def create_channel(self, name, lead, instructions="", members=None,
                        channel_id=None) -> dict:
         with self._lock:
@@ -201,9 +205,7 @@ class _StoreMixin:
             raise NotFoundError(f"no such channel: {channel_id}")
         return channel
 
-    # ------------------------------------------------------------------
     # routing: leading @member, otherwise the lead
-    # ------------------------------------------------------------------
     @staticmethod
     def route_python(channel: dict, text: str):
         """Return (owner, instruction) for a message in `channel`.
@@ -237,9 +239,7 @@ class _StoreMixin:
             self.save()
             return deepcopy(task)
 
-    # ------------------------------------------------------------------
     # tasks
-    # ------------------------------------------------------------------
     def _new_task(self, channel_id, owner, instruction, parent, root) -> dict:
         task_id = self._next_id("task", "t")
         now = _now()

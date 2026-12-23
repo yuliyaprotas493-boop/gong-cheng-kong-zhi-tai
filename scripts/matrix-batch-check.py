@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """批量判定通道矩阵: batch-check vs 单条子命令 vs Python oracle
-（加速Rust11，工部施工；GLM 周额度 0% 明标降级零调用）。
-
-背景: channel-task-check / route-attention-check 协议本就是
-{"cases":[...]} 数组, 但 Python 薄壳恒发 1 条逐判定 spawn。本批
-新增 console-core batch-check 一次 spawn 处理多条 (可跨两判定核
-混批), Python 入口 _judge_batch, 真实面 export_console 与 CLI
-attention-list 的 counts+queue 合批。本矩阵验:
+逐次 CLI 启动计数显式关闭管道复用。默认模式另由
+backend/channels/test_batch_stream.py 验证启动与退出。
 1. 等价: case 池 (两判定核多 kind, 事实由生产薄壳工厂生成) 批量
    结果与逐条单条子命令结果逐字相等 (同判定源 check_case, 验
    通道不错位/不污染/顺序对应); 抽样 kind 另与 Python oracle
@@ -446,7 +441,8 @@ def surface_store():
 
 
 def surface_checks():
-    # 真实面对照 oracle + spawn 计数
+    # 保留逐次 CLI 启动量合同；管道复用另由 test_batch_stream 独立测量。
+    cli_mode = with_env(CONSOLE_CORE_STREAM="0")
     orig_run = ct.subprocess.run
     calls = []
 
@@ -510,6 +506,7 @@ def surface_checks():
             check(f"surface:export-nomut:{i}", before, s._data)
     finally:
         ct.subprocess.run = orig_run
+        restore_env(cli_mode)
 
 
 def failclosed_checks():
@@ -686,6 +683,7 @@ def order_checks():
             return orig_run(*a, **k)
 
         old = with_env(
+            CONSOLE_CORE_STREAM="0",
             BATCH_RUST_CHECK="0" if disabled else None,
             ROUTE_ATTENTION_RUST_CHECK=None,
             CHANNEL_TASK_RUST_CHECK=None)

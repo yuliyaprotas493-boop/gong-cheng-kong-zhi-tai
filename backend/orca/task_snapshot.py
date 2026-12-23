@@ -3,13 +3,19 @@
 No database or new task authority. All writers must use this primitive.
 A stale writer gets a conflict before publishing a claim or terminal state.
 """
-import codecs
 import fcntl
 import hashlib
-import json
 import os
 import tempfile
 from pathlib import Path
+
+
+if __package__:
+    from .snapshot_reader import read_json
+    from .snapshot_writer import write_json
+else:
+    from snapshot_reader import read_json
+    from snapshot_writer import write_json
 
 
 class SnapshotConflict(Exception):
@@ -24,28 +30,23 @@ class JsonSnapshot:
     def __init__(self, path):
         self.path = Path(path).resolve()
         self._validated = None
+        self._segments = {}
         self.lock_path = self.path.with_name(self.path.name + ".lock")
 
     def read(self):
-        digest = hashlib.sha256()
+        return self._read(retain=True)
 
-        def chunks(stream):
-            for block in iter(lambda: stream.read(131072), b""):
-                digest.update(block)
-                yield block
+    def _read(self, *, retain):
+        self._segments = {}
+        digest = hashlib.sha256()
 
         try:
             with self.path.open("rb") as stream:
-                # Decode across UTF-8 boundaries without retaining a second
-                # whole-file byte buffer alongside the JSON text.
-                text = ""
-                for part in codecs.iterdecode(chunks(stream), "utf-8"):
-                    text += part
+                data = read_json(stream, digest, retain=retain)
             revision = digest.hexdigest()
-            data = json.loads(text)
         except FileNotFoundError:
             return None, None
-        except (UnicodeError, ValueError) as exc:
+        except (UnicodeError, ValueError, RecursionError) as exc:
             raise SnapshotCorrupt("invalid task snapshot") from exc
         self._validated = revision
         return data, revision
@@ -64,26 +65,13 @@ class JsonSnapshot:
             current = digest.hexdigest()
             if current == self._validated:
                 return current
-        return self.read()[1]
+        # A stale writer still holds its working set. Check syntax and hash
+        # without materializing another full ledger before the caller reloads.
+        return self._read(retain=False)[1]
 
-    @staticmethod
-    def _write(stream, data):
-        # Preserve the exact on-disk format, including Unicode and final LF.
-        # Never retain the full encoded string and its UTF-8 copy together.
-        digest = hashlib.sha256()
-        pending = bytearray()
-        for part in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(data):
-            pending.extend(part.encode("utf-8"))
-            if len(pending) >= 65536:
-                stream.write(pending)
-                digest.update(pending)
-                pending.clear()
-        pending.extend(b"\n")
-        stream.write(pending)
-        digest.update(pending)
-        return digest.hexdigest()
-
-    def commit(self, expected, data):
+    def commit(self, expected, data, *, _detached_tasks=None):
+        # Only ChannelTasks supplies private detached rows. Ordinary callers
+        # may mutate and resubmit the same objects and never use the index.
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "a+") as lock:
@@ -94,7 +82,8 @@ class JsonSnapshot:
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
             try:
                 with os.fdopen(fd, "wb") as stream:
-                    revision = self._write(stream, data)
+                    revision, segments = write_json(
+                        stream, data, _detached_tasks, self.path, self._segments)
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(tmp, self.path)
@@ -109,5 +98,6 @@ class JsonSnapshot:
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
+            self._segments = segments
             self._validated = revision
             return revision

@@ -50,8 +50,11 @@ class _LifecycleMixin:
             if run["inputDigest"] != hashlib.sha256(self.text_input(task_id).encode()).hexdigest():
                 raise RevisionConflictError("task input changed while model was running")
             state = receipt.get("state")
+            if state == "completed" and goal_contract.launch_blocker(self, task, claiming=False):
+                state = "authority_changed"
             if state == "completed" and isinstance(receipt.get("output"), str) and receipt["output"].strip():
                 run["status"] = "review_required"
+                run["receiptFingerprint"] = receipt.get("fingerprint")
                 run["outputDigest"] = hashlib.sha256(receipt["output"].encode()).hexdigest()
             elif state == "resource_waiting":
                 run["status"] = "resource_waiting"
@@ -59,7 +62,8 @@ class _LifecycleMixin:
                     run["retryAfter"] = time.time() + self._task_ref(task["root"])["goalContract"]["contract"]["retryDelaySec"]
             else:
                 run["status"] = "reconciliation_required"
-                run["reconciliationReason"] = "receipt_missing" if state == "missing_receipt" else "outcome_not_verified"
+                run["reconciliationReason"] = {"missing_receipt": "receipt_missing",
+                    "authority_changed": "authority_changed"}.get(state, "outcome_not_verified")
             self._transition(task, "waiting")
             self.save()
             return deepcopy(task)

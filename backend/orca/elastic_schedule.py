@@ -7,6 +7,8 @@ import subprocess
 import time
 import uuid
 
+from elastic_host import Admission, active as _active, available_mib, occupied, resource_stamp
+
 
 def validate(policy):
     bounds = {"perSeat": (1, 20), "reserveMiB": (512, 65536), "workerMiB": (64, 65536)}
@@ -15,32 +17,6 @@ def validate(policy):
                    for k, (lo, hi) in bounds.items())):
         raise ValueError("invalid elastic policy")
     return policy
-
-
-def available_mib(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup")):
-    """Linux host availability bounded by cgroup v2 ancestors; unknown means wait."""
-    try:
-        line = next(s for s in (proc / "meminfo").read_text().splitlines()
-                    if s.startswith("MemAvailable:"))
-        available = int(line.split()[1]) * 1024
-        group = next(s[3:] for s in (proc / "self/cgroup").read_text().splitlines()
-                     if s.startswith("0::"))
-        current = (cgroup / group.lstrip("/")).resolve()
-        if not current.is_relative_to(cgroup) or not current.is_dir():
-            return 0
-        while True:
-            for name in ("memory.max", "memory.high"):
-                path = current / name
-                if current == cgroup and not path.exists():
-                    continue  # unbounded root hierarchy
-                ceiling = path.read_text().strip()
-                if ceiling != "max":
-                    available = min(available, int(ceiling) - int((current / "memory.current").read_text()))
-            if current == cgroup:
-                return max(0, available // 1048576)
-            current = current.parent
-    except (OSError, ValueError, IndexError, StopIteration):
-        return 0
 
 
 _ROUTE_CODES = tuple(tuple(f"{tier}{pool:02x}" for pool in range(256)) for tier in (0, 1))
@@ -59,8 +35,8 @@ def pack_routes(rows):
     return packed
 
 
-def solve(binary, rows, limit, policy, available, *, capacities=None):
-    """Protocol v1: [capacity, perSeat, available, reserve, worker, rows].
+def solve(binary, rows, limit, policy, available, *, capacities=None, capacity=None):
+    """Capacity is a limit or [limit, pool ceiling, occupied, competitors].
     Each row contains [seat index, dependency indices, [[pool index, tier], ...]].
     """
     validate(policy)
@@ -71,7 +47,7 @@ def solve(binary, rows, limit, policy, available, *, capacities=None):
             raise ValueError("invalid remaining seat capacities")
         if any(v != per for v in capacities):
             per = capacities
-    request = [limit, per, available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
+    request = [limit if capacity is None else [limit, *capacity], per, available, policy["reserveMiB"], policy["workerMiB"], pack_routes(rows)]
     try:
         result = subprocess.run([str(binary), "elastic-plan", "--stdin"],
                                 input=json.dumps(request, separators=(",", ":")), capture_output=True,
@@ -79,7 +55,12 @@ def solve(binary, rows, limit, policy, available, *, capacities=None):
         pairs = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise ValueError("elastic planner unavailable") from exc
-    bound = min(limit, max(0, available - policy["reserveMiB"]) // policy["workerMiB"])
+    slots = max(0, available - policy["reserveMiB"]) // policy["workerMiB"]
+    bound = min(limit, slots)
+    if capacity is not None:
+        ceiling, busy, contenders = capacity
+        slots = min(max(0, ceiling - busy), slots)
+        bound = min(bound, max(int(slots > 0), slots // contenders))
     if not isinstance(pairs, list) or len(pairs) > bound:
         raise ValueError("invalid elastic plan size")
     tasks, pools, counts = set(), set(), {}
@@ -109,7 +90,8 @@ def pool_open(root, pool):
         return False
 
 
-def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config):
+def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1):
+    stamp = resource_stamp(root)
     _, goal, children = loaded
     _, registry, index, revision = config.snapshot(root, runtime)
     pool = registry["agentPool"]
@@ -117,23 +99,35 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     directory = Path(root) / "elastic-capacity"
     with runtime.lock(directory / "allocate.lock"):
         live = _active(directory, runtime)
+        busy = occupied(root, runtime, live)
     memory = _headroom(live, policy)
     if not cap:
         return [], "capacity_or_dispatch_limit"
+    if busy >= pool["maxConcurrent"]:
+        return [], "agent_capacity"
     if memory < policy["reserveMiB"] + policy["workerMiB"]:
         return [], "memory_pressure"
+    if resource_stamp(root) != stamp:
+        return [], "configuration_changed"
     required = {"text", "image"} if goal["contract"].get("images") else {"text"}
     ids = {t["id"]: i for i, t in enumerate(children)}
     seats, pools, routes, rows, usable = {}, {}, {}, [], {}
     quota = None
+    blocked = None
 
     def choices(owner, effort):
-        nonlocal quota
+        nonlocal quota, blocked
         bindings = [b for b in registry["seats"][owner]["bindings"] if b in pool["bindings"]]
         candidates = {}
         if not _seat_remaining(live, policy, owner):
+            blocked = "seat_capacity"
             return candidates
-        for b in runtime.goal_bindings(bindings, index, allow_subscription):
+        import spend_account
+        eligible = runtime.goal_bindings(bindings, index, allow_subscription)
+        eligible, wait = spend_account.candidates(root, eligible, index)
+        if wait:
+            blocked = wait
+        for b in eligible:
             if config.binding_problem(b, index):
                 continue
             src = index[b["sourceId"]]
@@ -147,6 +141,8 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
             if name not in usable:
                 usable[name] = pool_open(root, name) and not any(r["pool"] == name for r in live)
             if not usable[name]:
+                if any(r["pool"] == name for r in live):
+                    blocked = "pool_reserved"
                 continue
             if src.get("quotaProvider"):
                 if quota is None:
@@ -168,27 +164,17 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
         edges = [[p, v[0]] for p, v in routes[key].items()] if t["id"] in ready else []
         rows.append([seats.setdefault(owner, len(seats)), [ids[d] for d in step["dependencyIds"]], edges])
     if not pools:
-        return [], "no_eligible_pool"
+        return [], blocked or "no_eligible_pool"
     remaining = [_seat_remaining(live, policy, owner) for owner in seats]
-    pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory, capacities=remaining)
+    pairs = solve(runtime.org._console_core_bin(), rows, cap, policy, memory, capacities=remaining,
+                  capacity=(pool["maxConcurrent"], busy, contenders))
     selected = []
     for i, p in pairs:
         t = children[i]
         binding = routes[t["owner"], t["goalStep"]["effort"]][p][1]
-        selected.append((t, revision, binding, index[binding["sourceId"]]["quotaPool"]))
+        route = Admission(index[binding["sourceId"]]["quotaPool"], pool["maxConcurrent"], stamp)
+        selected.append((t, revision, binding, route))
     return selected, None if selected else "no_assignment"
-
-
-def _active(directory, runtime):
-    """Called under the allocation lock. The OS releases dead workers' leases."""
-    live = []
-    for path in directory.glob("*.lease"):
-        try:
-            with runtime.lock(path, nonblocking=True):
-                path.unlink()
-        except BlockingIOError:
-            live.append(json.loads(path.read_text()))
-    return live
 
 
 def _headroom(live, policy):
@@ -211,7 +197,14 @@ def reserve(root, runtime, owner, pool, policy):
     with ExitStack() as held:
         with runtime.lock(directory / "allocate.lock"):
             live = _active(directory, runtime)
-            if pool is not None and any(row["pool"] == pool for row in live):
+            admission = pool if isinstance(pool, Admission) else None
+            if admission:
+                pool = admission.pool
+            if admission and resource_stamp(root) != admission.stamp:
+                reason = "configuration_changed"
+            elif admission and occupied(root, runtime, live) >= admission.ceiling:
+                reason = "agent_capacity"
+            elif pool is not None and any(row["pool"] == pool for row in live):
                 reason = "pool_reserved"
             elif not _seat_remaining(live, policy, owner):
                 reason = "seat_capacity"

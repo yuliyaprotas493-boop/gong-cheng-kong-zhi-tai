@@ -6,60 +6,8 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn run(rows: &str, per: usize, memory: usize) -> Vec<(usize, usize)> {
-        let data = format!("[20,{per},{memory},1024,512,{rows}]");
-        plan(&parse(&data).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn reassign_flexible_task_to_leave_scarce_pool_free() {
-        let rows = "[[0,[],[[0,0],[1,0]]],[0,[],[[0,0]]]]";
-        assert_eq!(run(rows, 2, 8192), vec![(0, 1), (1, 0)]);
-        assert_eq!(run(rows, 1, 8192).len(), 1);
-        assert_eq!(run(rows, 2, 1535).len(), 0);
-        assert_eq!(run(rows, 2, 1536).len(), 1);
-    }
-
-    #[test]
-    fn critical_path_and_free_route() {
-        let rows = "[[0,[],[[0,0]]],[1,[],[[0,1],[1,0]]],[1,[1],[]]]";
-        assert_eq!(run(rows, 2, 1536), vec![(1, 1)]);
-        assert!(run("[[0,[],[]]]", 1, 8192).is_empty());
-    }
-
-    #[test]
-    fn compact_routes_match_legacy_and_reject_bad_data() {
-        assert_eq!(std::mem::size_of::<Edge>(), 8);
-        assert_eq!(
-            run(r#"[[0,[],"0001ff"],[1,[],"000"]]"#, 2, 8192),
-            vec![(0, 255), (1, 0)]
-        );
-        for text in ["0", "-ff", "2ff", "1gg", "中文"] {
-            assert!(choices(&J::Str(text.into())).is_none());
-        }
-    }
-
-    #[test]
-    fn occupied_seats_leave_room_for_other_departments() {
-        let rows = r#"[[0,[],"000"],[0,[],"001"],[1,[],"001"]]"#;
-        let solve = |caps: &str| plan(&parse(&format!("[2,{caps},8192,1024,512,{rows}]")).unwrap());
-        assert_eq!(solve("[1,1]").unwrap(), vec![(0, 0), (2, 1)]);
-        assert_eq!(solve("[0,1]").unwrap(), vec![(2, 1)]);
-        assert!(solve("[0,0]").unwrap().is_empty());
-        for bad in ["[1]", "[1,1,1]", "[1,-1]", "[true,1]", "[21,2]", "0"] {
-            assert!(solve(bad).is_none());
-        }
-    }
-
-    #[test]
-    fn reject_cycle_and_out_of_range() {
-        for rows in ["[[0,[0],[]]]", "[[0,[1],[]]]", "[[0,[],[[0,2]]]]"] {
-            assert!(plan(&parse(&format!("[1,1,8192,1024,512,{rows}]")).unwrap()).is_none());
-        }
-    }
-}
+#[path = "elastic_tests.rs"]
+mod tests;
 
 fn num(j: &J, max: usize) -> Option<usize> {
     match j {
@@ -175,6 +123,23 @@ fn choices(data: &J) -> Option<Vec<(u8, u8)>> {
     }
 }
 
+// The host snapshots all cooperating slots. Reserve an equal share for
+// contenders without rounding a lone remaining slot down to zero.
+fn wave(limit: &J, memory: usize) -> Option<usize> {
+    if let J::Arr(values) = limit {
+        let [requested, ceiling, occupied, goals] = values.as_slice() else {
+            return None;
+        };
+        let free = num(ceiling, 50)?.saturating_sub(num(occupied, 50)?);
+        let count = num(goals, 100).filter(|&v| v > 0)?;
+        let slots = free.min(memory);
+        let share = (slots / count).max(usize::from(slots > 0));
+        Some(num(requested, 20)?.min(share))
+    } else {
+        Some(num(limit, 20)?.min(memory))
+    }
+}
+
 fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
     let [limit, per, available, reserve, slot, steps] = arr(data)? else {
         return None;
@@ -184,7 +149,7 @@ fn plan(data: &J) -> Option<Vec<(usize, usize)>> {
         return None;
     }
     let memory = num(available, 1 << 30)?.saturating_sub(num(reserve, 65536)?) / slot;
-    let limit = num(limit, 20)?.min(memory);
+    let limit = wave(limit, memory)?;
     let rows = arr(steps)?;
     let n = rows.len();
     if n == 0 || n > 100 {

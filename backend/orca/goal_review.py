@@ -56,6 +56,8 @@ REVIEWERS = (("menxia.1", "review"), ("xing.1", "verify"))
 
 
 def actual_attempt(receipt):
+    if not isinstance(receipt, dict):
+        raise BlockedError("invalid invocation receipt")
     attempts = receipt.get("attempts")
     if receipt.get("state") != "completed" or not isinstance(attempts, list):
         raise BlockedError("completed invocation receipt required")
@@ -156,42 +158,12 @@ def _org_module():
 
 
 def _judge(org, case, guard, *, type_error_category=False):
-    """单 case spawn Rust 判定；仅类别核证实 oracle 确抛
+    """单 case Rust 判定；仅类别核证实 oracle 确抛
     TypeError 时原类型抛，假 TypeError 与其余故障抛
     _RustUnavailable（调用方按件收敛 fail-closed）。"""
-    binp = org._console_core_bin()
-    if not binp.is_file() or not os.access(binp, os.X_OK):
-        raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
-    env = {}
-    if os.environ.get("PATH"):
-        env["PATH"] = os.environ["PATH"]
-    try:
-        payload = json.dumps({"cases": [case]}, ensure_ascii=False)
-    except (ValueError, RecursionError) as exc:
-        raise _RustUnavailable(f"encode_error: {type(exc).__name__}: {exc}")
-    try:
-        proc = subprocess.run(
-            [str(binp), "goal-review-check", "--stdin"],
-            input=payload, capture_output=True, text=True, env=env,
-            timeout=_RUST_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        raise _RustUnavailable(f"timeout_{_RUST_TIMEOUT_SEC}s")
-    except (OSError, UnicodeEncodeError) as exc:
-        raise _RustUnavailable(f"spawn_error: {type(exc).__name__}: {exc}")
-    try:
-        doc = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError):
-        raise _RustUnavailable(
-            f"malformed_output: {(proc.stdout or '').strip()[:200]}")
-    if (proc.returncode != 0 or not isinstance(doc, dict)
-            or doc.get("ok") is not True
-            or not isinstance(doc.get("results"), list)
-            or len(doc["results"]) != 1
-            or not isinstance(doc["results"][0], dict)):
-        raise _RustUnavailable(
-            f"rc={proc.returncode}: {(proc.stderr or '').strip()[:200]} "
-            f"{str(doc)[:200]}")
-    result = doc["results"][0]
+    result = org.core_decisions.judge(
+        org._console_core_bin(), "goal-review", case, ("TypeError",),
+        _RUST_TIMEOUT_SEC, _RustUnavailable)
     if result.get("status") == "error":
         if result.get("errorType") != "TypeError" \
                 or not isinstance(result.get("error"), str):
@@ -397,7 +369,7 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
         allow_subscription = gc.allows_subscription(goal["goalContract"]["contract"])
         if not due(task):
             return {"state": run["autoReview"]["status"], "attempted": False}
-        _, registry, index, config_revision = cfg.snapshot(root, mr)
+        registry, index, config_revision, generation = tt.fence.snapshot(root, mr, cfg, authorization_guard)
         marker = run.get("autoReview")
         if marker is None:
             chosen = next(((seat, action) for seat, action in REVIEWERS if seat == "menxia.1"
@@ -416,12 +388,13 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
                     or marker.get("authorInvocation") != run["invocation"] or marker.get("authorModel") != author
                     or (marker.get("reviewer"), marker.get("action")) not in REVIEWERS):
                 raise BlockedError("review identity changed; reconcile")
-            if marker.get("status") == "claimed" and (marker.get("claimRevision") != task["revision"] or marker.get("rootRevision") != goal["revision"]):
+            if marker.get("status") == "claimed" and (marker.get("claimRevision") != task["revision"] or marker.get("rootRevision") != goal["revision"]
+                    or marker.get("dispatchGeneration") != generation):
                 marker["status"] = "reconciliation_required"
                 save_marker(store, task, marker)
                 return {"state": marker["status"], "attempted": False}
             reviewer, action = marker["reviewer"], marker["action"]
-        marker.update(status="claimed", rootRevision=goal["revision"])
+        marker.update(status="claimed", rootRevision=goal["revision"], dispatchGeneration=generation)
         marker.pop("retryAfter", None)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
@@ -431,7 +404,7 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
             fresh = ChannelTasks(db)
             current = fresh.get_task(task_id)
             active, _, _, current_prompt = check_task(fresh, root, current)
-            return ((authorization_guard is None or authorization_guard() is True)
+            return (tt.fence.current(root, config_revision, generation, authorization_guard)
                     and current["revision"] == revision and active["revision"] == marker["rootRevision"] and current_prompt == prompt
                     and gc.allows_subscription(active["goalContract"]["contract"]) == allow_subscription
                     and cfg.snapshot(root, mr)[3] == config_revision)
@@ -440,7 +413,7 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
         else:
             rec = mr.run_bound(root, index, routes(registry, index, reviewer, author["model"], allow_subscription=allow_subscription), marker["invocation"], prompt,
                                seat=reviewer, action=action, author=run["seat"], effort="max",
-                               allow_subscription=allow_subscription, factory=factory, before_prompt=authorized)
+                               allow_subscription=allow_subscription, factory=factory, before_prompt=authorized, dispatch_generation=generation)
         try:
             fresh = ChannelTasks(db)
             current = fresh.get_task(task_id)
@@ -468,8 +441,14 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
                     evidence = {"invocation": marker["invocation"], "actualModel": actual,
                                 "authorModel": author, "decision": verdict["decision"], "conditions": verdict["conditions"],
                                 "reportDigest": hashlib.sha256(rec["output"].encode()).hexdigest(), "familyVerified": False}
-                    row = fresh.record_text_review(task_id, reviewer=reviewer, output_digest=run["outputDigest"],
-                        approved=verdict["decision"] == "approve", evidence=verdict["evidence"], expected_revision=revision, model_evidence=evidence)
+                    with tt.fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
+                        if not valid or gc.launch_blocker(fresh, current, claiming=False):
+                            marker["status"] = "reconciliation_required"
+                            save_marker(fresh, current, marker)
+                            return {"state": marker["status"], "attempted": True}
+                        tt.read_output(root, current)
+                        row = fresh.record_text_review(task_id, reviewer=reviewer, output_digest=run["outputDigest"],
+                            approved=verdict["decision"] == "approve", evidence=verdict["evidence"], expected_revision=revision, model_evidence=evidence)
                     if reviewer == "menxia.1":
                         for binding in registry["seats"][reviewer]["bindings"]:
                             if all(binding[k] == actual[k] for k in ("sourceId", "platform", "model")):
@@ -487,7 +466,35 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
             return {"state": "stale_receipt", "attempted": True}
 
 
-def prepare_repair(db, root, task_id, *, expected_revision, limit):
+def verify_model_review(store, root, task, output):
+    """The reviewer must attest this exact output and the stored decision."""
+    run = task["textExecution"]
+    marker = run["autoReview"]
+    review = run["review"]
+    evidence = review["modelEvidence"]
+    task_id = task["id"]
+    if not mr.identifier(marker["invocation"]) or marker.get("scope") != tt.scope_of(root):
+        raise BlockedError("review receipt directory or identity changed")
+    receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
+    prompt = review_prompt(store.text_input(task_id), output, run["outputDigest"])
+    contract = store.get_task(task["root"])["goalContract"]["contract"]
+    expected = hashlib.sha256(json.dumps([marker["reviewer"], marker["action"], run["seat"], prompt, ["text"], "max", gc.allows_subscription(contract)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
+    author = actual_attempt(author_receipt)
+    actual = actual_attempt(receipt)
+    verdict = decision(receipt.get("output"))
+    if (evidence.get("invocation") != marker.get("invocation") or marker.get("status") != "recorded"
+            or marker.get("outputDigest") != run.get("outputDigest") or marker.get("authorInvocation") != run.get("invocation")
+            or receipt.get("invocation") != marker["invocation"] or receipt.get("seat") != marker["reviewer"]
+            or receipt.get("fingerprint") != expected or evidence.get("authorModel") != author
+            or evidence.get("actualModel") != actual or model_id(actual["model"]) == model_id(author["model"])
+            or evidence.get("reportDigest") != hashlib.sha256(receipt["output"].encode()).hexdigest()
+            or verdict["decision"] != evidence["decision"] or verdict["conditions"] != evidence["conditions"]
+            or verdict["evidence"].strip() != review["evidence"]):
+        raise BlockedError("review evidence changed; reconcile before committing")
+
+
+def prepare_repair(db, root, task_id, *, expected_revision, limit, authorization_guard=None):
     """Verify both completed receipts before creating a new attempt."""
     root = Path(root).resolve()
     with mr.lock(tt.task_lock(db, task_id)):
@@ -497,28 +504,10 @@ def prepare_repair(db, root, task_id, *, expected_revision, limit):
         blocker = gc.repair_blocker(store, task, limit)
         if blocker:
             raise BlockedError(blocker)
-        run = task["textExecution"]
-        marker = run["autoReview"]
-        review = run["review"]
-        evidence = review["modelEvidence"]
         output = tt.read_output(root, task)
-        if not mr.identifier(marker["invocation"]) or marker.get("scope") != tt.scope_of(root):
-            raise BlockedError("review receipt directory or identity changed")
-        receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
-        prompt = review_prompt(store.text_input(task_id), output, run["outputDigest"])
-        contract = store.get_task(task["root"])["goalContract"]["contract"]
-        expected = hashlib.sha256(json.dumps([marker["reviewer"], marker["action"], run["seat"], prompt, ["text"], "max", gc.allows_subscription(contract)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
-        author = actual_attempt(author_receipt)
-        actual = actual_attempt(receipt)
-        verdict = decision(receipt.get("output"))
-        if (receipt.get("invocation") != marker["invocation"] or receipt.get("seat") != marker["reviewer"]
-                or receipt.get("fingerprint") != expected or evidence.get("authorModel") != author
-                or evidence.get("actualModel") != actual or model_id(actual["model"]) == model_id(author["model"])
-                or evidence.get("reportDigest") != hashlib.sha256(receipt["output"].encode()).hexdigest()
-                or verdict["decision"] != evidence["decision"] or verdict["conditions"] != evidence["conditions"]
-                or verdict["evidence"].strip() != review["evidence"]):
-            raise BlockedError("review evidence changed; reconcile before repair")
+        verify_model_review(store, root, task, output)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
         return store.prepare_text_repair(task_id, output=output, limit=limit, expected_revision=expected_revision)
 
 

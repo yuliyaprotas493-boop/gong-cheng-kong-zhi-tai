@@ -168,6 +168,8 @@
 // 退出码: 0=Ok或Unknown未受阻(exit0不等于健康须看level); 1=Blocked/scan命中/scan读失败; 2=用法错误。
 mod artifact;
 mod batch;
+mod spend;
+mod transport;
 mod channel_task;
 mod bot_quota;
 mod claim;
@@ -241,6 +243,9 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
+    if args.len() == 3 && args[1] == "batch-stream" && args[2] == "--stdin" {
+        return transport::run();
+    }
     if let Some(code) = dispatch_check::dispatch_check(&args) {
         return code;
     }

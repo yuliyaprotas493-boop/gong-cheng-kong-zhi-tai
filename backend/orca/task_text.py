@@ -13,6 +13,7 @@ import os
 import sys
 from pathlib import Path
 
+import dispatch_fence as fence
 import model_resources as mr
 import resource_config as cfg
 from channel_tasks import ChannelTasks, ChannelTaskError, BlockedError, RevisionConflictError
@@ -37,6 +38,7 @@ def read_output(root, task):
         raise BlockedError("invalid receipt")
     output = receipt.get("output")
     if (receipt.get("invocation") != run["invocation"] or receipt.get("seat") != run["seat"]
+            or ("receiptFingerprint" in run and receipt.get("fingerprint") != run["receiptFingerprint"])
             or receipt.get("state") != "completed" or not isinstance(output, str)
             or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")):
         raise BlockedError("receipt output changed or is unverified")
@@ -50,9 +52,16 @@ def ledger_write(db):
     return mr.lock(path.with_name(path.name + ".dispatch-write.lock"))
 
 
-def apply_receipt(db, task, receipt):
+def apply_receipt(db, task, receipt, *, root, authorization_guard=None):
     with ledger_write(db):
-        return _apply_receipt(db, task, receipt)
+        if receipt.get("state") != "completed":
+            return _apply_receipt(db, task, receipt)
+        generation = task["textExecution"].get("dispatchGeneration")
+        with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
+            if not valid or generation != receipt.get("dispatchGeneration"):
+                # Retain the original receipt as evidence, never adopt a revoked result.
+                receipt = {**receipt, "state": "authority_changed"}
+            return _apply_receipt(db, task, receipt)
 
 
 def _apply_receipt(db, task, receipt):
@@ -105,8 +114,8 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                     effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
             except ValueError as exc:
                 raise BlockedError(str(exc)) from exc
-            return apply_receipt(db, current, receipt)
-        _, registry, index, config_revision = cfg.snapshot(root, mr)
+            return apply_receipt(db, current, receipt, root=root, authorization_guard=authorization_guard)
+        registry, index, config_revision, generation = fence.snapshot(root, mr, cfg, authorization_guard)
         bindings = registry["seats"][seat]["bindings"]
         if worker is not None:
             if not current.get("goalStep") or worker[1] != config_revision:
@@ -138,6 +147,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 # No new claim, invocation or artificial receipt. Keep the
                 # authoritative task untouched; scheduler will revisit it.
                 return {**current, "dispatchPreflight": reason}
+        del store
         with ledger_write(db):
             store = ChannelTasks(db)
             for attempt in range(3):
@@ -146,7 +156,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 try:
                     task, prompt = store.begin_text(task_id, seat=seat, action=action, effort=effort,
                         allow_subscription=allow_subscription, scope=scope_of(root), expected_revision=expected_revision,
-                        manual_repair_dispatch=manual_repair_dispatch)
+                        manual_repair_dispatch=manual_repair_dispatch, dispatch_generation=generation)
                     break
                 except RevisionConflictError:
                     if attempt == 2:
@@ -158,13 +168,11 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
         run = task["textExecution"]
         def authorized():
             current = ChannelTasks(db)
-            return ((authorization_guard is None or authorization_guard() is True)
+            return (fence.current(root, config_revision, generation, authorization_guard)
                     and current.text_authorized(task_id, seat, run["invocation"], task["revision"], prompt)
                     and cfg.snapshot(root, mr)[3] == config_revision)
-        def cancellation_requested():
-            # Read the durable ledger on each ACP poll; the mobile SSH command
-            # runs in a separate process from this provider call.
-            return ChannelTasks(db).get_task(task_id)["state"] == "cancelled"
+        cancellation_requested = store.cancellation_check(task_id)
+        del store
         receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
         if previous is not None and not receipt_path.exists():
             # Absence after a prior claim does not prove that no prompt was sent.
@@ -174,10 +182,10 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                 bindings = mr.goal_bindings(bindings, index, allow_subscription)
             receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
                 seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested,
+                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
                 worker_id=worker[0] if worker else None,
                 images=images, required=("text", "image") if images else ("text",))
-        return apply_receipt(db, task, receipt)
+        return apply_receipt(db, task, receipt, root=root, authorization_guard=authorization_guard)
 
 
 def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidence, expected_revision,
@@ -197,10 +205,22 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
             approved=approved, evidence=evidence, expected_revision=expected_revision)
 
 
-def finalize_task(db, root, task_id, *, expected_revision):
+def finalize_task(db, root, task_id, *, expected_revision, authorization_guard=None):
     with mr.lock(task_lock(db, task_id)):
         store = ChannelTasks(db)
-        output = read_output(root, store.get_task(task_id))
+        task = store.get_task(task_id)
+        output = read_output(root, task)
+        run = task["textExecution"]
+        if (run.get("review") or {}).get("method") == "model":
+            import goal_review
+            goal_review.verify_model_review(store, Path(root), task, output)
+            generation = run["autoReview"].get("dispatchGeneration")
+            with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
+                if not valid or goal_review.gc.launch_blocker(store, task, claiming=False):
+                    raise BlockedError("review authority changed or expired before delivery")
+                return store.finalize_text(task_id, output, expected_revision=expected_revision)
+        if authorization_guard is not None and authorization_guard() is not True:
+            raise BlockedError("automatic enrollment changed")
         return store.finalize_text(task_id, output, expected_revision=expected_revision)
 
 

@@ -4,22 +4,11 @@ Planning is supplied by the trusted host (Muse/operator); these checks are
 execution rules, not a template for how a model must think. Version one only.
 
 纯判定 validate/allows_subscription/accepted/repair_due/manual_repair_due
-为 Rust 单判定 console-core goal-contract-check（加速Rust4集成；GLM额度
-429耗尽后主体由工部补写、明标降级非GLM）：本模块只提取事实（permits
-允许对、保类型编码 enc），判定唯一来源 Rust。digest 与依赖 store 的
-函数（active_plan_children/plan_snapshot/frozen_step/*_blocker/
-step_context/launch_blocker）留 Python 不迁。二进制缺失/超时/畸形
-fail-closed：validate 抛 ValueError、其余返回 False，不回落造绿；
-Rust 返回的语义异常（KeyError/AttributeError/TypeError）按原类型抛出。
-回滚 GOAL_CONTRACT_RUST_CHECK=0 纯 Python 原判定降级非等价明标
-（_validate_python 等仅供回滚与矩阵 oracle），只许限时应急。
-批量入口 judge_batch（加速Rust12）：多条判定一次 spawn 走
-console-core batch-check（判定源与单条共用 Rust check_case，
-信封逻辑共用 backend/batch_check.py），结果按序处理与逐条
-单判定等价（validate 抛 ValueError、bool 件故障返回 False、
-语义异常原类型抛、首错后条不处理）；真实面 step_context
-多依赖 accepted 合批。回滚 BATCH_RUST_CHECK=0 逐条单 spawn
-性能降级明标（判定等价矩阵守）；子进程 env 仅 PATH。
+共用 Rust goal_contract::check_case。默认首调 CLI，后续可复用
+batch-stream。step_context 会合批多依赖 accepted。validate 故障抛
+ValueError，bool 件故障返回 False，语义异常按原类型抛出。
+BATCH_RUST_CHECK=0 回滚逐条 CLI。GOAL_CONTRACT_RUST_CHECK=0
+回滚 Python 旧判定，非等价，只作应急。子进程 env 仅 PATH。
 """
 import hashlib
 import json
@@ -397,14 +386,18 @@ def _rust_subprocess_env():
 
 
 def _run_goal_contract_rust(case, malformed_as_result=False):
-    # malformed_as_result 仅 judge_batch 回滚路 opt-in：单条结构
-    # 畸形 exit 2 还原为与 batch-check 逐条 malformed 同形
-    # {status:malformed,error:<e>}（同 check_case Err，仅剥单条
-    # 信封前缀），交共用逐条处理收敛，check_case 层畸形两路
-    # 文案逐字一致；默认 False 单条调用方口径不变。
+    # 回滚逐条 CLI 保留 malformed 还原，批量处理首错后立即短路。
     binp = _console_core_bin()
     if not binp.is_file() or not os.access(binp, os.X_OK):
         raise _RustUnavailable(f"binary_missing_or_not_executable: {binp}")
+    if not malformed_as_result and _batch_check is not None:
+        try:
+            result = _batch_check.stream_single(
+                binp, "goal-contract", case, _BATCH_ERROR_TYPES, _RUST_TIMEOUT_SEC)
+        except _batch_check.BatchUnavailable as exc:
+            raise _RustUnavailable(str(exc)) from exc
+        if result is not None:
+            return _validate_single(result)
     try:
         proc = subprocess.run(
             [str(binp), "goal-contract-check", "--stdin"],
@@ -431,13 +424,16 @@ def _run_goal_contract_rust(case, malformed_as_result=False):
     if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("ok") is not True \
             or not isinstance(doc.get("results"), list) or len(doc["results"]) != 1:
         raise _RustUnavailable(f"rc={proc.returncode}: {str(doc)[:200]}")
-    result = doc["results"][0]
+    return _validate_single(doc["results"][0])
+
+
+def _validate_single(result):
     if not isinstance(result, dict) or result.get("status") not in ("ok", "error"):
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     if result["status"] == "ok" and type(result.get("value")) is not bool:
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     if result["status"] == "error" and (
-            result.get("errorType") not in ("ValueError", "KeyError", "AttributeError", "TypeError", "OverflowError")
+            result.get("errorType") not in _BATCH_ERROR_TYPES
             or not isinstance(result.get("error"), str)):
         raise _RustUnavailable(f"malformed_result: {str(result)[:200]}")
     return result

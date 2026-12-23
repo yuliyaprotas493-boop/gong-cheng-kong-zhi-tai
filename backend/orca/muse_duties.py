@@ -153,12 +153,17 @@ def cycle(db, root, channel, *, subscription=False, clock=time.time, fetch=None,
                                     effort="min", dependsOn=deps) for action, seat, instruction, deps in duties])
         goal = ChannelTasks(db).create_goal(channel, contract)
 
-        def valid():
+        def local_valid():
             store = ChannelTasks(db)
             return (digest(store.get_channel(channel)) == saved["space"]
                     and store.get_task(goal["id"])["goalContract"]["digest"] == digest(contract)
-                    and compatible(root, report["revision"], full)
                     and clock() < contract["expiresAt"])
+
+        def valid():
+            return local_valid() and compatible(root, report["revision"], full)
+
+        valid.locked_check = local_valid
+        valid.receipt_scope = ["muse", saved["space"], report["revision"]]
 
         if not valid():
             return dict(state="authorization_changed", goalId=goal["id"])

@@ -48,6 +48,16 @@ def _run_channel_task_rust(case, subcommand="channel-task-check",
     if not binp.is_file() or not os.access(binp, os.X_OK):
         raise _RustUnavailable(
             f"binary_missing_or_not_executable: {binp}")
+    if not malformed_as_result and _batch_check is not None:
+        check = subcommand.removesuffix("-check")
+        if check in _BATCH_CHECKS:
+            try:
+                result = _batch_check.stream_single(
+                    binp, check, case, _ERROR_TYPES, _RUST_TIMEOUT_SEC)
+            except _batch_check.BatchUnavailable as exc:
+                raise _RustUnavailable(str(exc)) from exc
+            if result is not None:
+                return result
     try:
         proc = subprocess.run(
             [str(binp), subcommand, "--stdin"],
