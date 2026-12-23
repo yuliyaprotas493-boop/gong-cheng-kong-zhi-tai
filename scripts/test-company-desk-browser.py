@@ -73,6 +73,11 @@ def exercise(browser, width, height):
         click("记录当前版本")
         draft.fill("请先讨论排班，不要发布，优先周末")
         page.get_by_label("目标理解预览").get_by_text("新增", exact=True).wait_for()
+        draft.fill("")
+        expect(page.get_by_label("目标理解预览")).to_have_count(0)
+        draft.fill("新草稿")
+        expect(page.get_by_label("对比草稿")).to_have_count(0)
+        click("记录当前版本")
         click("清空")
         expect(page.get_by_label("目标理解预览")).to_have_count(0)
         sample = "请先讨论排班，不要执行"
@@ -90,8 +95,16 @@ def exercise(browser, width, height):
             click("新目标")
         original = page.get_by_label("目标原文", exact=True)
         expect(original).to_have_value(sample if width==390 else "")
-        original.fill(sample)
-        expect(page.get_by_role("button",name="生成计划提案")).to_be_disabled()
+        generate = page.get_by_role("button",name="生成计划提案")
+        for text in (sample, "请勿执行", "不要发布"):
+            original.fill(text)
+            expect(generate).to_be_disabled()
+        for text in ("给我做一个产品推荐系统", "请帮我开发一个建议反馈页面", "修复登录页，如果预算不够先停下"):
+            original.fill(text)
+            expect(generate).to_be_enabled()
+        click("记录当前版本")
+        original.fill("  ")
+        expect(page.get_by_label("目标理解预览")).to_have_count(0)
         assert "plan" not in calls
         original.fill(c.envelope["originalInput"])
         click("生成计划提案")
@@ -113,6 +126,14 @@ def exercise(browser, width, height):
         page.get_by_text("可咨询的研究机构").wait_for()
         page.get_by_text("选择与取舍研究室", exact=True).wait_for()
         page.get_by_text("玄学咨询室", exact=True).wait_for()
+        for name, evidence in (("选择与取舍研究院", "实测"), ("技术研究院", "更换工具链"),
+                               ("玄学研究院", "传统资料（第 2 版）")):
+            summary = page.get_by_text(name, exact=True)
+            summary.click()
+            panel = summary.locator("..")
+            expect(panel).to_have_attribute("open", "")
+            expect(panel.get_by_text(evidence, exact=False).first).to_be_visible()
+            summary.click()
         goal = page.get_by_label("选择目标").input_value()
         for label, marker in zip(labels, [".cd-action","text=需要你处理","text=任务依赖","text=当前执行情况","text=我对你的了解"]):
             click(label)

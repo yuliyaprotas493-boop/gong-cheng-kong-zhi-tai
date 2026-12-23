@@ -3,10 +3,12 @@ type Mode = "discuss" | "suggest" | "execute" | "unknown"
 const stop = /^(?:请|我|还是|那就|先|暂时|都){0,4}(?:算了|停下|停一下|等等|取消(?!按钮|功能|订单|订阅)|撤销|撤回|作废|暂停|停止|暂缓|反悔|不要了|不干了|不搞了|停手|停工|停(?:了|吧)?$|不做了|不改了|不对$|别做了|不用了)|^(?:上面|刚才|之前|前面).*(?:作废|撤回|取消|不算)/
 const replace = /^(?:还是|现在|那就)?(?:改成|改为|换成|更正|重新来|我的意思是|而是)/
 const supplement = /^(?:再加|还要|另外|补充|还有|顺便|同时|再补)/
-const negative = /(?<!要)不要|不用|不准|不许|禁止|不得|(?<!能)不能|不允许|不可以|未授权|没授权|不对外|(?<!特|区|分|级|类|识)别(?!的|人|名)|不(?:再)?(?=做|改|动|碰|发|推|删|上线|部署|执行|付费|写|提交|公开|授权|开工|实施|落地|派发|干|启动|开始|继续|操作|运行|要了)/
+const negative = /(?<!要)不要|勿|不用|不准|不许|禁止|不得|(?<!能)不能|不允许|不可以|未授权|没授权|不对外|(?<!特|区|分|级|类|识)别(?!的|人|名)|不(?:再)?(?=做|改|动|碰|发|推|删|上线|部署|执行|付费|写|提交|公开|授权|开工|实施|落地|派发|干|启动|开始|继续|操作|运行|要了)/
 // Never infer permission from a classification. A global stop closes the registration
 // path even when an imperative appears elsewhere in the same sentence.
-const halt = /(?:(?<!特|区|分|级|类|识)别|(?<!要)不要|不用|不许|不准|禁止|不得|(?<!能)不能|不允许|不可以|不必|未授权|没授权|不授权|不)(?:再|去|直接|实际|正式|自动|开始|继续|帮我|进行|擅自|做任何|做任何实际){0,3}(?:执行|动手|开工|实施|落地|派发|派活|委托|运行$|启动任务|创建任务|登记任务|运行任务|操作|施工|采取行动|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|(?:做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)/
+const halt = /(?:(?<!特|区|分|级|类|识)别|(?<!要)不要|勿|不用|不许|不准|禁止|不得|(?<!能)不能|不允许|不可以|不必|未授权|没授权|不授权|不)(?:再|去|直接|实际|正式|自动|开始|继续|帮我|进行|擅自|做任何|做任何实际){0,3}(?:执行|动手|开工|实施|落地|派发|派活|委托|运行$|启动任务|创建任务|登记任务|运行任务|操作|施工|采取行动|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|(?:做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)/
+const conditionalPause = /^(?:如果|假如|若).+(?:停下|暂停|停止|停工|先问我|先确认)$/
+const productNoun = /建议反馈|推荐(?:系统|算法|引擎|模块|页面|功能|组件)/g
 const hard = /必须|务必|一定|至少|最多|不超过|不得|不低于|不高于|保证|保留|确保|兼容|验收|硬要求|需要|要求|以内|之前完成|截止|预算/
 const boundary = /只(?:能|限|读|看|在|改|做|动|允许|讨论|聊|给|要|用)|限于|范围|边界|授权|预算|上限|经我|确认后|先问|审批/
 const discuss = /讨论|聊聊|聊一下|先聊|只聊|只想聊|只看一下|只分析|只读检查|聊一聊|为什么|为啥|怎么回事|解释|分析一下|探讨|有没有可能|先看看|只看看|只问|先沟通|聊下|只想知道|想问|你觉得|怎么看|可行吗|能不能|要不要|是否|如果|假如|比如|[吗呢？?]$/
@@ -22,7 +24,7 @@ const impacts: [RegExp,string][] = [
 ]
 
 function clauses(text:string) {
-  return text.split(/[，,。；;！!\n]|(?<=[?？])/u).map(s=>s.trim()).filter(Boolean)
+  return text.split(/[，,。；;！!\n]|(?<=[?？])|(?:但(?:是)?|不过)(?=先?(?:不要|禁止|勿|别|不许|不得))/u).map(s=>s.trim()).filter(Boolean)
 }
 
 function extract(parts:string[]) {
@@ -32,6 +34,10 @@ function extract(parts:string[]) {
   const excluded = new Set<string>()
   const goals:string[] = [], requirements:string[] = [], boundaries:string[] = [], retracted:string[] = []
   for (const part of parts) {
+    if (mode === "execute" && conditionalPause.test(part) && !negative.test(part) && !suggest.test(part)) {
+      boundaries.push(part)
+      continue
+    }
     const cancelled = stop.test(part)
     const globalStop = halt.test(part.replace(/\s+/g,""))
     if (cancelled || globalStop) blocked = true
@@ -77,15 +83,17 @@ function extract(parts:string[]) {
       continue
     }
     const content = part.replace(supplement,"").replace(/^目标[：:]/,"").replace(/^[：:]\s*/,"")
-    const hint = suggest.test(part) ? "suggest" : discuss.test(part) ? "discuss"
-      : execute.test(content) ? "execute" : "unknown"
+    const imperative = execute.test(content)
+    const request = imperative ? part.replace(productNoun,"") : part
+    const hint = suggest.test(request) ? "suggest" : discuss.test(request) ? "discuss"
+      : imperative ? "execute" : "unknown"
     if (hint !== "unknown" || (!required && !constrained)) goals.push(part)
     // A question or a request for options takes precedence over action words.
     if (hint === "suggest" || (hint === "discuss" && mode !== "suggest") || mode === "unknown") mode = hint
   }
   if (mode === "execute" && [...excluded].some(target=>goals.some(item=>item.includes(target)))) blocked = true
   if (blocked && mode === "execute") mode = "unknown"
-  const mandateBlocked = blocked || retracted.length > 0 || mode === "discuss" || mode === "suggest"
+  const mandateBlocked = blocked || (!goals.length && boundaries.some(item=>negative.test(item) && !execute.test(item))) || retracted.length > 0 || mode === "discuss" || mode === "suggest"
   return {mode,mandateBlocked,goal:goals.join("，"),requirements,boundaries,retracted:[...new Set(retracted)],revised}
 }
 

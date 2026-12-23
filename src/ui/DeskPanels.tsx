@@ -7,7 +7,6 @@ import {formatMicros} from "./GoalProgress"
 
 export function ConnectHost({local,busy,connect,primary}:{local:boolean;busy:boolean;primary?:boolean;connect:(key:string,draft:string)=>void}){
   const [draft,setDraft]=useState("")
-  const [version,reset]=useState(0)
   const form=<section className="cd-login">
     <h3>连接工作主机</h3>
     <p>连接后可创建目标、处理待办和核对成果。密钥仅在本页内存中使用。</p>
@@ -26,9 +25,9 @@ export function ConnectHost({local,busy,connect,primary}:{local:boolean;busy:boo
       <div className="cd-draft">
         <label htmlFor="desk-draft">本地草稿</label>
         <textarea id="desk-draft" value={draft} onChange={e=>setDraft(e.target.value)} maxLength={8000} rows={5} placeholder="例如，帮我比较两种排班方案，优先周末，先不要发布。"/>
-        <div><small>连接后默认清除</small><button disabled={!draft} onClick={()=>{setDraft("");reset(v=>v+1)}}>清空</button></div>
+        <div><small>连接后默认清除</small><button disabled={!draft} onClick={()=>setDraft("")}>清空</button></div>
       </div>
-      <IntentPreview key={version} text={draft}/>
+      <IntentPreview text={draft}/>
       {draft.trim()&&<p>连接时可选择带入草稿。请先核对主机的授权范围。</p>}
     </div>
     <div>{form}<div className="cd-note"><strong>你的决定始终有效</strong><p>授权范围、费用上限和最终验收由你确认。连接主机不会自动派发任务。</p></div></div>

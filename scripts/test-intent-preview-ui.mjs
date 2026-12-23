@@ -92,3 +92,20 @@ test("撤销、讨论、建议与明确停止要求拦截登记，普通未知�
   assert.equal(analyzeIntent("帮我改首页，取消改首页").goal,"")
   assert.match(renderToStaticMarkup(createElement(IntentPreview,{text:"先不执行"})),/不能直接登记执行/)
 })
+
+test("禁止操作、产品名称和有条件暂停分别处理",()=>{
+  for (const text of ["请勿执行","请 勿 执行","开发首页，请勿动手","不要发布","禁止上线","请勿推荐系统，先给建议"]) {
+    assert.equal(blocksMandate(text),true,text)
+  }
+  for (const text of ["给我做一个产品推荐系统","请帮我开发一个建议反馈页面","修复登录页，如果预算不够先停下"]) {
+    assert.equal(analyzeIntent(text).mode,"execute",text)
+    assert.equal(blocksMandate(text),false,text)
+  }
+  assert.equal(blocksMandate("帮我改首页但不要上线"),false)
+  assert.equal(blocksMandate("改首页不要发布"),false)
+  assert.equal(blocksMandate("改首页但是不要改首页"),true)
+  assert.deepEqual(analyzeIntent("修复登录页，如果预算不够先停下").boundaries,["如果预算不够先停下"])
+  for (const text of ["推荐系统怎么做？","给我推荐系统","开发推荐系统，先给建议","修复登录页，如果不行就先不要执行"]) {
+    assert.equal(blocksMandate(text),true,text)
+  }
+})

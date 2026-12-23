@@ -11,6 +11,11 @@ function Row({label,items}:{label:string,items:string[]}) {
 }
 
 export function IntentPreview({text}:{text:string}) {
+  if (!text.trim()) return null
+  return <DraftHistory text={text}/>
+}
+
+function DraftHistory({text}:{text:string}) {
   const [versions,setVersions] = useState<Version[]>([])
   const [selected,select] = useState(0)
   const base = versions.find(v=>v.id===selected)
@@ -20,7 +25,6 @@ export function IntentPreview({text}:{text:string}) {
     setVersions([{id,text},...versions.slice(0,4)])
     select(id)
   }
-  if (!text.trim() && !base) return null
   return <aside className="gc-intent" aria-label="目标理解预览">
     <strong>本地预览 · {modes[draft.mode]}</strong>
     <p>仅供核对。记录草稿不会执行任务或更改现有授权。</p>
@@ -47,6 +51,6 @@ export function IntentPreview({text}:{text:string}) {
       <details><summary>查看第 {base.id} 版原文</summary><pre>{base.text}</pre></details>
     </div>}
     <button type="button" disabled={!text.trim() || versions[0]?.text===text} onClick={record}>记录当前版本</button>
-    <small>本页暂存最近 5 版，离开后清除。</small>
+    <small>本页暂存最近 5 版，删空原文或离开后清除。</small>
   </aside>
 }
