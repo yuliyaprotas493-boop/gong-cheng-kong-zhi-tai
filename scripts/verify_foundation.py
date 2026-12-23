@@ -131,7 +131,10 @@ def verify(name, log):
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
         if name == "company-tests":
-            require(int(counts[0]) >= 4 and "test_end_to_end (" in log, "incomplete company suite")
+            expected = {"test_end_to_end", "test_partial_or_failed_cannot_pass", "test_changed_candidate_never_executes",
+                        "test_project_monopoly_is_detected", "test_replay_regression_is_detected"}
+            seen = re.findall(r"^(test_\w+) \([^)]*Scenarios\.[^)]+\) \.\.\. ok$", log, re.MULTILINE)
+            require(expected <= set(seen) and len(seen) == len(set(seen)) == int(counts[0]), "incomplete company suite")
         if name == "decision-evidence":
             modules = {"decision_learning_test", "decision_observer_test", "decision_record_test", "delivery_evidence_test"}
             seen = re.findall(r"^test_\w+ \((\w+)\.[^)]+\) \.\.\. ok$", log, re.MULTILINE)
@@ -178,22 +181,11 @@ def verify(name, log):
         require(all(log.splitlines().count(m) == 1 for m in marks), "incomplete company desk")
         return {"viewports": 2}
     if name == "company-scenarios":
-        data = json.loads(log)
-        cases = data.get("scenarios", {})
-        require(data.get("schema") == "company-scenarios/v1" and data.get("offline") is True
-                and data.get("ok") is True and set(cases) == {"create_app","refactor","business","isolation","recovery"}
-                and all(c.get("ok") is True and c.get("measured") and c.get("simulated") for c in cases.values()),
-                "incomplete company evidence")
-        for case, count in (("create_app",0), ("refactor",4)):
-            row = cases[case]
-            require(row.get("phase") == "waiting_user_acceptance" and row.get("published") is False
-                    and row.get("baseCases") == count and row.get("candidateCases") == 4
-                    and row.get("deliveryId") and row.get("patchSha256"), "missing engineering proof")
-        require(cases["business"].get("crossover") == "1/2" and cases["business"].get("excluded") == ["超预算投放"]
-                and cases["isolation"].get("deniedCrossReads") == 2 and cases["isolation"].get("revocationIsolated") is True
-                and cases["recovery"].get("replayed") is False and cases["recovery"].get("uncertain") == "dead"
-                and cases["recovery"].get("delivered") == "delivered", "company counterexample failed")
-        return data
+        if __package__:
+            from .company_proof import verify as verify_company
+        else:
+            from company_proof import verify as verify_company
+        return verify_company(log)
     if name == "owner-workspace":
         expected = [f"{width} {mode} passed" for width in (390, 1440)
                     for mode in ("总览", "沟通", "任务", "动态", "更多", "同一连接切换与项目失效")]

@@ -14,6 +14,10 @@ from unittest.mock import patch
 
 ORCA = Path(__file__).resolve().parents[1] / "backend" / "orca"
 sys.path.insert(0, str(ORCA))
+if __package__:
+    from . import company_scenario_extra as extra
+else:
+    import company_scenario_extra as extra
 import decision_tradeoff as trade
 import engineering_artifact as artifact
 import engineering_worktree as worktree
@@ -129,8 +133,12 @@ def deliver(runner, refactor):
     results = exercise(Path(candidate["path"]) / "total.py", NEW)
     require(not refactor or baseline == results, "refactor regression")
     require(git("status", "--porcelain") == "" and git("rev-parse", "HEAD") == base, "base changed")
-    return dict(measured=["goal_runner", "engineeringDelivery", "Git worktree", "Python CLI"],
-                simulated=["model output", "review approval"], phase=phase, deliveryId=proof["deliveryId"],
+    counters = extra.revision(repo, base, output) if refactor else {}
+    measured = ["goal_runner", "engineeringDelivery", "Git worktree", "Python CLI"]
+    if refactor:
+        measured.extend(["Git preimage", "plan revision", "dependency receipt"])
+    return dict(**counters, measured=measured,
+                simulated=["model output", "review approval"]+(["authorization expiry clock"] if refactor else []), phase=phase, deliveryId=proof["deliveryId"],
                 patchSha256=proof["patchSha256"], baseCases=len(baseline), candidateCases=len(results),
                 outputs=results, published=proof["published"])
 
@@ -145,7 +153,8 @@ def business():
             and swing["reason"] == "sensitive", "ambiguous tradeoff was resolved")
     require(stable["recommendation"] == "客户留存" and stable["excluded"] == ["超预算投放"],
             "budget veto or long-term ranking failed")
-    return dict(measured=["decision_tradeoff.compare"], simulated=["scores", "budget veto"],
+    return dict(**extra.opinions(), measured=["decision_tradeoff.compare", "decision rooms", "culture withdrawal"],
+                simulated=["scores", "budget veto", "owner choice", "model output", "culture material"],
                 crossover=swing["crossover"], uncertain=swing["reason"], choice=stable["recommendation"],
                 excluded=stable["excluded"])
 
@@ -178,7 +187,8 @@ def isolation():
             require(recall("b", scopes[1]) == "项目b", "revocation leaked across projects")
         else:
             raise AssertionError("stale access after revocation")
-        return dict(measured=["owner_memory", "ScopedMemory"], simulated=["personal preferences"],
+        return dict(**extra.competition(), measured=["owner_memory", "ScopedMemory", "Rust project order", "SQLite reservations"],
+                    simulated=["personal preferences", "model output", "free route quotes"],
                     projects=2, deniedCrossReads=2, revocationIsolated=True)
 
 
@@ -234,8 +244,8 @@ except BrokenPipeError:
             require(not created and same.id == retry.id and same.state == "delivered", "duplicate delivery")
             require(not queue.claim("restart") and queue.get(unknown.id).state == "dead",
                     "unknown outcome replayed")
-            return dict(measured=["socketpair disconnect", "SIGKILL", "SQLite outbox", "local ACK"],
-                        simulated=["lease clock", "local recipient"], reclaimed=reclaimed,
+            return dict(**extra.reroute(), measured=["quota routing", "budget stop", "socketpair disconnect", "SIGKILL", "SQLite outbox", "local ACK"],
+                        simulated=["lease clock", "local recipient", "provider quota and response", "free route quotes"], reclaimed=reclaimed,
                         delivered=same.state, uncertain=queue.get(unknown.id).state, replayed=False)
 
 

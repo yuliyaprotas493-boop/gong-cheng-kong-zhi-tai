@@ -24,6 +24,22 @@ class Scenarios(unittest.TestCase):
             self.assertFalse(row["published"])
             self.assertIn("model output", row["simulated"])
             self.assertRegex(row["patchSha256"], r"^[a-f0-9]{64}$")
+        for key in ("expiredApprovalRejected", "staleArtifactRejected", "missingDependencyBlocked",
+                    "acceptedStepReused", "unstartedStepRetired"):
+            self.assertIs(scenarios["refactor"][key], True)
+        business = scenarios["business"]
+        self.assertEqual((business["blindChoice"], business["choice"]), ("短期促销", "客户留存"))
+        for key in ("counterargument", "cultureAdvisoryOnly", "cultureWithdrawn"):
+            self.assertIs(business[key], True)
+        projects = scenarios["isolation"]
+        self.assertEqual(projects["projectTurns"], ["a", "b"])
+        self.assertEqual(projects["heldMicros"], [10, 10])
+        self.assertEqual(sum(projects["heldMicros"]), projects["poolCapMicros"])
+        self.assertIs(projects["thirdBlocked"], True)
+        recovery = scenarios["recovery"]
+        self.assertEqual(recovery["modelRoute"], ["cx", "cx", "oc"])
+        self.assertEqual(recovery["unknownPromptCount"], 1)
+        self.assertEqual((recovery["budgetStop"], recovery["noProgressCycles"]), ("budget_exhausted", 2))
         self.assertEqual(scenarios["business"]["excluded"], ["超预算投放"])
         self.assertEqual(scenarios["business"]["crossover"], "1/2")
         self.assertEqual(scenarios["isolation"]["deniedCrossReads"], 2)
@@ -54,6 +70,12 @@ class Scenarios(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "unexpected executable"):
                     company.exercise(path, company.NEW)
                 run.assert_not_called()
+
+    def test_project_monopoly_is_detected(self):
+        # Simulate a broken ranking that always lets both siblings take the pool first.
+        with patch.object(company.goal_wakeup.queue, "ranked", side_effect=lambda rows, *_: rows):
+            with self.assertRaisesRegex(AssertionError, "Lists differ"):
+                company.extra.competition()
 
     def test_replay_regression_is_detected(self):
         with patch.object(company.Outbox, "requeue_dead", return_value=1):

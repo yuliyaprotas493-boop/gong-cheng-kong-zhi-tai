@@ -26,6 +26,9 @@ class Acceptance(unittest.TestCase):
     def test_company_gate_requires_both_viewports_and_evidence(self):
         checks = dict(verify.commands(False))
         self.assertTrue({"company-desk","company-tests","company-scenarios"} <= checks.keys())
+        with self.assertRaisesRegex(ValueError, "incomplete company suite"):
+            verify.verify("company-tests", "test_end_to_end (__main__.Scenarios.test_end_to_end) ... ok\n" * 5
+                          + "Ran 5 tests in 1s\nOK\n")
         marks = [f"{w} 目标工作台及五入口 passed" for w in (390,1440)]
         self.assertEqual(verify.verify("company-desk", "\n".join(marks))["viewports"], 2)
         for rows in (marks[:1], marks + marks[:1]):
@@ -33,6 +36,31 @@ class Acceptance(unittest.TestCase):
                 verify.verify("company-desk", "\n".join(rows))
         with self.assertRaises(ValueError):
             verify.verify("company-scenarios", json.dumps(dict(ok=True, offline=True, scenarios={})))
+
+    def test_company_report_tampering(self):
+        result = subprocess.run([sys.executable, "-B", "scripts/check_company_scenarios.py"],
+                                cwd=verify.ROOT, capture_output=True, text=True, check=True, timeout=180)
+        name = "company-scenarios"
+        original = verify.verify(name, result.stdout)
+        for key, field, value in (
+                ("create_app", "published", 0), ("create_app", "outputs", ["bad"]),
+                ("refactor", "deliveryId", original["scenarios"]["create_app"]["deliveryId"]),
+                ("refactor", "patchSha256", "x"), ("refactor", "baseCases", 0),
+                ("isolation", "simulated", ["personal preferences"]), ("recovery", "measured", ["local ACK"]),
+                ("business", "choice", "超预算投放"), ("business", "measured", ["stub"]),
+                ("isolation", "projects", 1), ("isolation", "revocationIsolated", 1),
+                ("business", "cultureAdvisoryOnly", False), ("refactor", "acceptedStepReused", False),
+                ("refactor", "missingDependencyBlocked", False), ("refactor", "staleArtifactRejected", False),
+                ("refactor", "expiredApprovalRejected", False), ("business", "cultureWithdrawn", False),
+                ("recovery", "unknownPromptCount", 2), ("recovery", "modelRoute", ["cx", "cx"]),
+                ("isolation", "thirdBlocked", False), ("isolation", "projectTurns", ["a", "a"]),
+                ("recovery", "reclaimed", {}), ("recovery", "replayed", True)):
+            with self.subTest(key=key, field=field), self.assertRaises(ValueError):
+                copy = json.loads(result.stdout)
+                copy["scenarios"][key][field] = value
+                verify.verify(name, json.dumps(copy))
+        with self.assertRaisesRegex(ValueError, "duplicated"):
+            verify.verify(name, '{"ok":false,' + result.stdout.strip()[1:])
 
     def test_root_workspace_checks_all_paths_without_duplicate_markers(self):
         name = "owner-workspace"
