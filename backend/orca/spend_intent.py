@@ -107,16 +107,26 @@ class Evidence(ExitStack):
 
     def __init__(self, root):
         super().__init__()
-        self.root = root
+        self.root = Path(root).resolve()
         self.db = None
         self.detailed = {}
         self.balance = None
 
-    def matches(self, record, scope=None, *, task=None, store=None, review=False):
+    def require_root(self, root):
+        if Path(root).resolve() != self.root:
+            raise account.BudgetError("account proof belongs to another workspace")
+
+    def connection(self, root):
+        self.require_root(root)
         if self.db is None:
-            if not account._active(self.root):
-                return "budget" not in record
             self.db = self.enter_context(account._connection(self.root))
+        return self.db
+
+    def matches(self, record, scope=None, *, task=None, store=None, review=False):
+        if self.db is None and not account._active(self.root):
+            return "budget" not in record
+        if self.db is None:
+            self.connection(self.root)
         raw = self.db.execute("SELECT * FROM charges WHERE invocation=?", (record["invocation"],)).fetchone()
         if "budget" not in record:
             # A call before budget activation has neither a charge nor an
@@ -162,12 +172,13 @@ def replay(root, record, scope=None, *, task=None, store=None, review=False, pro
     try:
         with ExitStack() as local:
             snapshot = proof or local.enter_context(Evidence(root))
+            snapshot.require_root(root)
             if not snapshot.matches(record, scope, task=task, store=store, review=review):
                 raise account.BudgetError("unverified budget history")
             if adopting:
                 from accepted_cost import _receipt, digest
                 from step_history import verify_store
-                verify_store(store, root, task)
+                verify_store(store, root, task, snapshot)
                 if digest(_receipt(Path(root), record["invocation"])) != digest(record):
                     raise account.BudgetError("receipt changed before adoption")
             return record

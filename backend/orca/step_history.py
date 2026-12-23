@@ -61,14 +61,14 @@ def _known(store, goal):
                     yield run["autoReview"]["invocation"]
 
 
-def _inspect_plan(store, goal, root):
+def _inspect_plan(store, goal, root, proof=None):
     """An older plan must not silently forget a newer invocation."""
     try:
         db = Path(store.path).resolve()
         directory = _directory(db, goal["contract"])
         known = set(_known(store, goal))
         legacy = dispatch_receipts.inspect_plan(store, goal, Path(root) if root else db.parent,
-                                                directory.name[:24], known)
+                                                directory.name[:24], known, proof)
         if _private(directory):
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -89,8 +89,8 @@ def _check_inputs(legacy, task):
         _reject()
 
 
-def require_plan(store, goal, root=None, *, task=None):
-    _check_inputs(_inspect_plan(store, goal, root), task)
+def require_plan(store, goal, root=None, *, task=None, proof=None):
+    _check_inputs(_inspect_plan(store, goal, root, proof), task)
 
 
 def snapshot_check(store, goal, root):
@@ -183,11 +183,11 @@ def check(db, root, contract, task):
         _reject()
 
 
-def verify_store(store, root, task):
+def verify_store(store, root, task, proof=None):
     if not store or not task.get("goalStep"):
         return
     goal = store._task_ref(task["root"])["goalContract"]
-    require_plan(store, goal, root, task=task)
+    require_plan(store, goal, root, task=task, proof=proof)
     check(store.path, root, goal["contract"], task)
 
 

@@ -98,3 +98,61 @@ class ReceiptSnapshot(unittest.TestCase):
         self.assertEqual(self.once(self.inspect), "waiting")
         old.rename(self.c.root / "offline")
         self.assertEqual(self.once(self.states), ["ready"] * 3)
+
+    def test_adoption_and_dependency_share_reader_with_waiting_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import spend_intent
+        import task_text
+
+        c = self.c
+        c.tick()
+        store = ChannelTasks(c.db)
+        task = store.get_task(c.ids["a"])
+        run = task["textExecution"]
+        record = json.loads((self.receipts / (run["invocation"] + ".json")).read_text())
+        ready = threading.Event()
+
+        def writer():
+            with spend_account._connection(c.root, write=True) as db:
+                db.execute("UPDATE balance SET held=held")
+                db.execute("UPDATE witness.authority SET revision=revision")
+                ready.set()
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with spend_intent.Evidence(c.root) as proof:
+                self.assertTrue(proof.matches(record, task=task, store=store))
+                pending = workers.submit(writer)
+                self.assertTrue(ready.wait(5))
+                self.assertFalse(pending.done())
+                # No timing assumption about SQLite entering its pending phase.
+                # Both checks must run against the first reader even before it does.
+                with patch.object(spend_account, "_connection", side_effect=AssertionError("nested account reader")):
+                    self.assertIs(spend_intent.replay(c.root, record, task=task, store=store,
+                                                     proof=proof, adopting=True), record)
+                    self.assertEqual(task_text.read_output(c.root, task, store, proof), record["output"])
+                    with self.assertRaises(spend_account.BudgetError):
+                        proof.connection(c.root / "different")
+            pending.result(timeout=5)
+
+    def test_foreign_snapshot_rejected_even_with_copied_receipt(self):
+        import spend_intent
+        import tempfile
+
+        c = self.c
+        c.tick()
+        store = ChannelTasks(c.db)
+        task = store.get_task(c.ids["a"])
+        name = task["textExecution"]["invocation"] + ".json"
+        record = json.loads((self.receipts / name).read_text())
+        with tempfile.TemporaryDirectory() as directory, spend_intent.Evidence(c.root) as proof:
+            self.assertTrue(proof.matches(record, task=task, store=store))
+            other = Path(directory)
+            (other / "resource-receipts").mkdir()
+            (other / "resource-receipts" / name).write_text(json.dumps(record))
+            for funded in (False, True):
+                if funded:
+                    spend_account.configure(other, prices(100, ("oc", "oc/model", 1)), expected_revision=0)
+                for adopting in (False, True):
+                    result = spend_intent.replay(other, record, task=task, store=store, proof=proof, adopting=adopting)
+                    self.assertEqual((result["state"], result["output"]), ("needs_review", ""))

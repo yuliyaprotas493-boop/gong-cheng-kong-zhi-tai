@@ -1,4 +1,5 @@
 """Reconcile submitted work against the independent resource volume."""
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -13,13 +14,15 @@ def _reject():
     raise BlockedError("dispatch history missing from task ledger; reconcile original receipts")
 
 
-def _charged(store, goal, root, known):
+def _charged(store, goal, root, known, proof):
     import spend_account as account
     try:
         if not account._active(root):
             return
         scope = account.scope(store.path, goal["contract"])
-        with account._connection(root) as conn:
+        # A second reader can deadlock behind a writer waiting for our own
+        # first read transaction. Keep all evidence for this proof together.
+        with (nullcontext(proof.connection(root)) if proof is not None else account._connection(root)) as conn:
             rows = conn.execute("SELECT invocation FROM charges WHERE scope=? AND "
                                 "(invocation GLOB 'task-*' OR invocation GLOB 'review-*')", (scope,))
             if any(row[0] not in known for row in rows):
@@ -142,7 +145,7 @@ def _legacy_check(store, goal, root, paths):
     return check
 
 
-def inspect_plan(store, goal, root, group, known):
+def inspect_plan(store, goal, root, group, known, proof=None):
     """The on-disk receipt survives rollback of both task and dispatch data."""
     directory = root / "resource-receipts"
     prefixes = ("task-v3-" + group + "-", "review-v3-" + group + "-")
@@ -159,5 +162,5 @@ def inspect_plan(store, goal, root, group, known):
                     if not entry.is_file(follow_symlinks=False):
                         _reject()
                     unscoped.append(directory / entry.name)
-    _charged(store, goal, root, known)
+    _charged(store, goal, root, known, proof)
     return _legacy_check(store, goal, root, unscoped)

@@ -37,7 +37,7 @@ def task_lock(db, task_id):
 
 
 def read_output(root, task, store=None, proof=None):
-    step_history.verify_store(store, root, task)
+    step_history.verify_store(store, root, task, proof)
     run = task.get("textExecution", {})
     if run.get("scope") != scope_of(root) or not mr.identifier(run.get("invocation")):
         raise BlockedError("resource receipt directory changed or invocation missing")
