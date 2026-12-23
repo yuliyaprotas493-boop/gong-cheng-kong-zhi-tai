@@ -98,6 +98,39 @@ class Sequential(unittest.TestCase):
         self.assertEqual(autonomy.run(self.path)["progress"], 0)
         self.assertFalse(self.clients)
 
+    def test_fixed_owner_cannot_be_relabelled_by_schedule(self):
+        from intent_entry import digest
+        roots = [ChannelTasks(self.db).create_goal(
+            "work", dict(self.contract, requestId=name), intent_generation=1,
+            intent_owner=digest(["owner", name])) for name in ("alpha", "beta")]
+        first, second = [dict(self.row, id=r["id"], authorizationDigest=wake.authorization_digest(self.db, r))
+                         for r in roots]
+        second["afterGoal"] = first["id"]
+        self.doc["goals"] = [first, second]
+        self.path.write_text(json.dumps(self.doc))
+        autonomy.run(self.path)
+        self.assertEqual(len(self.prompts()), 4)
+        self.assertFalse(autonomy.released(self.doc, second, readonly=True))
+        same = ChannelTasks(self.db).create_goal(
+            "work", dict(self.contract, requestId="same"), intent_generation=2,
+            intent_owner=digest(["owner", "alpha"]))
+        second.update(id=same["id"], authorizationDigest=wake.authorization_digest(self.db, same))
+        self.path.write_text(json.dumps(self.doc))
+        self.assertTrue(autonomy.released(self.doc, second, readonly=True))
+        self.assertEqual(autonomy.run(self.path, limit=1)["progress"], 1)
+
+    def test_advance_cannot_strip_configured_dependency(self):
+        root = ChannelTasks(self.db).create_goal("work", dict(self.contract, requestId="later"))
+        successor = dict(self.row, id=root["id"], afterGoal=self.id,
+                         authorizationDigest=wake.authorization_digest(self.db, root))
+        self.doc["goals"].append(successor)
+        self.path.write_text(json.dumps(self.doc))
+        stripped = dict(successor)
+        del stripped["afterGoal"]
+        result = wake.advance_goal(self.doc, stripped)
+        self.assertEqual(result["actions"][0]["state"], "requires_recheck")
+        self.assertFalse(self.clients)
+
     def test_predecessor_revocation_during_successor_preflight(self):
         root = ChannelTasks(self.db).create_goal("work", dict(self.contract, requestId="later"))
         self.doc["goals"].append(dict(self.row, id=root["id"], afterGoal=self.id,
@@ -289,6 +322,32 @@ class Concurrent(unittest.TestCase):
         self.assertLess(result["cycles"], 8)
         autonomy.run(self.path)
         self.assertEqual(len(self.prompts()), 1)
+
+
+class DelegatedStage(unittest.TestCase):
+    def test_direct_ledger_claim_checks_enrolled_stage(self):
+        from channel_tasks import BlockedError
+        from intent_entry import digest
+        from test_delegated_goal import Mandate
+        host = Mandate()
+        self.addCleanup(host.doCleanups)
+        host.setUp()
+        goal = host.commission()["goalId"]
+        store = ChannelTasks(host.db)
+        first = store.create_goal("work", dict(host.envelope, requestId="before", steps=host.steps),
+                                  intent_owner=digest([host.rule["subject"], host.rule["project"]]),
+                                  intent_generation=1)
+        config = wake.read_config(host.path)
+        config["goals"][0]["afterGoal"] = first["id"]
+        config["goals"].append(dict(id=first["id"], projectId=host.rule["project"], autoReview=True,
+                                    repairLimit=0, authorizationDigest=wake.authorization_digest(host.db, first)))
+        host.path.write_text(json.dumps(config))
+        task = store.get_task(store.get_task(goal)["goalContract"]["stepIds"]["a"])
+        with self.assertRaisesRegex(BlockedError, "predecessor"):
+            store.begin_text(task["id"], seat=task["owner"], action="research", effort="max",
+                             allow_subscription=False, scope=runner.tt.scope_of(host.root),
+                             expected_revision=task["revision"], dispatch_generation="a"*64)
+        self.assertNotIn("textExecution", ChannelTasks(host.db).get_task(task["id"]))
 
 
 class Demo(unittest.TestCase):

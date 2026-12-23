@@ -53,6 +53,13 @@ class Scoring(unittest.TestCase):
             self.assertFalse(result["gate"]["admit"])
             self.assertIsNone(result["selected"])
 
+    def test_incomplete_metering_hides_partial_rates_in_reasons(self):
+        rows = tuple(replace(row, values=self.rows[2].values) if row.at >= 4 else row for row in self.rows)
+        gate = self.score(rows, issues=("incomplete-metering",))["gate"]
+        self.assertIn("holdout-regression", gate["reasons"])
+        self.assertIsNone(gate["old_rate"])
+        self.assertIsNone(gate["new_rate"])
+
     def test_quality_cannot_mask_cost_regression(self):
         rows = self.rows[:-1] + (replace(self.rows[-1], values=(25, 80, 0, 0, 2, 0)),)
         rows = tuple(replace(row, values=(25, 80, 0, 0, 2, 0)) if row.at >= 4 else row for row in rows)

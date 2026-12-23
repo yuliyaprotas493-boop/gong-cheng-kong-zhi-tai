@@ -150,6 +150,19 @@ class OwnerView(unittest.TestCase):
             self.assertNotIn("复用缓存", str(view))
             self.assertIn("仅此次", view["review"])
 
+    def test_registered_domain_wins_over_personal_note(self):
+        self.spec["domain"] = "经营"
+        self.begin()
+        self.api("decision-reveal")
+        notes.import_item(self.db, self.goal, "domain-note", source="本人确认", scope="经验",
+                          text="转交技术研究院", authorized=True, audience=host._scope(self.rule, "cognition"))
+        thought = self.api("detail")["brain"]["thought"]
+        self.assertEqual(thought["cognition"][-1]["refs"], ["domain-note"])
+        routes = {r["name"]: r for r in thought["research"]}
+        self.assertNotIn("技术研究院", routes)
+        self.assertIn("净收益", routes["商业研究院"]["question"])
+        self.assertEqual(len(routes["商业研究院"]["evidence"]), 2)
+
     def test_demand_routes(self):
         rooms = dict(consultation=dict(reason="limit"),
                      professional=dict(reason="sensitive", excluded=[], assessments=[],

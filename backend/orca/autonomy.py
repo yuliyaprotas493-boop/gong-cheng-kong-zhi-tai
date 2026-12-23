@@ -26,18 +26,39 @@ def validate_stages(config):
             row = predecessor
 
 
+def _owner(goal):
+    # Fixed grants use the same subject/project digest. Manual plans have
+    # no bound principal and may only chain with other manual plans.
+    from intent_entry import digest
+    if "delegationBinding" in goal:
+        binding = goal["delegationBinding"]
+        return digest([binding["subject"], binding["project"]])
+    return goal.get("intentOwner")
+
+
 def released(config, row, *, readonly=False):
     """Scheduling order only. No acceptance, data transfer or new authority."""
     from delegated_goal import dispatchable, evidence, live
     import mobile_goal
     validate_stages(config)
     rows = {r["id"]: r for r in config["goals"]}
+    if not wake.enrollment_matches(config, config, row):
+        return False
+    if "afterGoal" not in row:
+        return True
+    target = ChannelTasks.goal_view(config["db"], row["id"]).get_task(row["id"])
+    owner = _owner(target["goalContract"])
     snapshots = {}
+    bindings = {}
     while "afterGoal" in row:
         row = rows[row["afterGoal"]]
         store = ChannelTasks.goal_view(config["db"], row["id"])
         loaded = runner.load_goal(store, row["id"])
         root, goal, children = loaded
+        if _owner(goal) != owner:
+            return False
+        if "delegationBinding" in goal:
+            bindings.setdefault(goal["delegationBinding"]["config"], []).append(row)
         snapshots[row["id"]] = runner.gc.plan_snapshot(store, root)
         delegated_read = readonly and "delegation" in row
         if (not children or not all(t["state"] == "completed" for t in children)
@@ -62,8 +83,10 @@ def released(config, row, *, readonly=False):
             return False
     # A pause, replan or decision can race expensive receipt checks. Use one
     # final ledger view across the chain so unrelated goal writes stay harmless.
-    if not snapshots:
-        return True
+    for path, enrolled in bindings.items():
+        current = wake.read_config(path)
+        if any(not wake.enrollment_matches(current, config, item) for item in enrolled):
+            return False
     latest = ChannelTasks.scan_goals(config["db"], snapshots)
     return all(runner.gc.plan_snapshot(latest, latest.get_task(key)) == value
                for key, value in snapshots.items())

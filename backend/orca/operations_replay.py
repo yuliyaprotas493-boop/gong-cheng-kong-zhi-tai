@@ -163,6 +163,8 @@ def _score(rows, issues, unit, cutoff, end, rollback):
     gate["admit"] = not gate["reasons"]
     if issues or n != len(holdout) or not n:
         gate.update(old_rate=None, new_rate=None)
+        # Formatted rejection reasons can also expose partial comparison rates.
+        gate["reasons"] = sorted({reason.partition(":")[0] for reason in gate["reasons"]})
         errors = None
     version = _hash([_METRICS, rules, learning.subtraction_gate.MAX_GROWTH,
                      learning.subtraction_gate.MIN_GAIN, inspect.getsource(_forecast), inspect.getsource(_score),

@@ -38,7 +38,11 @@ class _LifecycleMixin:
             require_current(self.path, goal)
         if "delegationBinding" in goal:
             from delegated_goal import require_enrollment
-            require_enrollment(self.path, root)
+            config, row = require_enrollment(self.path, root)
+            if "afterGoal" in row:
+                from autonomy import released
+                if not released(config, row, readonly=True):
+                    raise BlockedError("stage predecessor is not verified")
         return goal
 
     def text_authorized(self, task_id, seat, invocation, expected_revision, prompt):
@@ -93,6 +97,11 @@ class _LifecycleMixin:
                     run["retryAfter"] = time.time() + self._task_ref(task["root"])["goalContract"]["contract"]["retryDelaySec"]
             else:
                 run["status"] = "reconciliation_required"
+                if state == "needs_review" and task.get("goalStep"):
+                    try:
+                        run["reconciliationDigest"] = goal_contract.digest(receipt)
+                    except (ValueError, TypeError, RecursionError):
+                        pass  # An unsealable receipt must still enter reconciliation.
                 run["reconciliationReason"] = {"missing_receipt": "receipt_missing",
                     "authority_changed": "authority_changed"}.get(state, "outcome_not_verified")
             self._transition(task, "waiting")

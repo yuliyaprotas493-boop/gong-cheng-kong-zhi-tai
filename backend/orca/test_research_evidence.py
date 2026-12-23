@@ -48,6 +48,33 @@ class Consultation(unittest.TestCase):
         self.advance(raise_after_prompt=True)
         self.assertEqual(self.counts(), dict(planned=2, unsent=0, sent=1, replied=0, unknown=1, verifiedPairs=0))
 
+    def test_legacy_unsealed_response_is_unknown(self):
+        self.configure()
+        self.verify("pending", 2)
+        self.advance(prompt_error={"message": "private"})
+        self.assertEqual(self.counts()["sent"], 1)
+        store = ChannelTasks(self.db)
+        ids = store.get_task(self.goal)["goalContract"]["stepIds"]
+        store._task_ref(ids["opinion_0_a"])["textExecution"].pop("reconciliationDigest")
+        store.save()
+        result = self.counts()
+        self.assertEqual((result["unknown"], result["sent"]), (1, 0))
+
+    def test_timeout_cannot_be_rewritten_as_sent(self):
+        self.configure()
+        self.verify("pending", 2)
+        self.advance(raise_after_prompt=True)
+        before = self.counts()
+        self.assertEqual((before["unknown"], before["sent"]), (1, 0))
+        store = ChannelTasks(self.db)
+        ids = store.get_task(self.goal)["goalContract"]["stepIds"]
+        run = store.get_task(ids["opinion_0_a"])["textExecution"]
+        path = self.root / "resource-receipts" / (run["invocation"] + ".json")
+        receipt = json.loads(path.read_text())
+        receipt["attempts"][-1].update(state="response_received", elapsedMs=2)
+        path.write_text(json.dumps(receipt))
+        self.assertEqual(self.counts(), before)
+
     def test_valid_reply_then_independent_review_and_tamper(self):
         self.configure()
         self.verify("pending", 2)

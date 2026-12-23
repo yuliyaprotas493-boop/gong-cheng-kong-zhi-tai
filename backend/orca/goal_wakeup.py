@@ -69,6 +69,9 @@ def inspect_goal(config, row, *, store=None):
 def advance_goal(config, row, *, config_path=None, manual_repair_dispatch=False, contenders=1):
     import goal_runner as gr
     import dispatch_fence
+    if (any("afterGoal" in r for r in config["goals"])
+            and not enrollment_matches(config, config, row)):
+        return {"actions": [{"action": "stage_check", "state": "requires_recheck"}]}
     dispatch_config = read_config
     if "afterGoal" in row:
         from autonomy import released

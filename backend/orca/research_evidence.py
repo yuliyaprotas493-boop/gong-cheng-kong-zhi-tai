@@ -64,6 +64,7 @@ def _state(directory, store, task):
     # An explicit adapter reply (e.g. refusal) proves submission, not a
     # usable opinion. A timeout or interrupted publication proves neither.
     if (receipt["state"] == "needs_review" and run["status"] == "reconciliation_required"
+            and run.get("reconciliationDigest") == gc.digest(receipt)
             and sum(a.get("state") == "response_received" and type(a.get("elapsedMs")) is int
                     and a["elapsedMs"] >= 0 for a in receipt["attempts"]) == 1):
         with spend_intent.Evidence(directory) as proof:
