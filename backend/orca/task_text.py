@@ -179,7 +179,7 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
             if not mr.goal_bindings(bindings, index, allow_subscription):
                 return {**current, "dispatchPreflight": "no_department_pool_route"}
         if ready:
-            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription)
+            reason = mr.goal_quota_wait(root, index, bindings, allow_subscription, mr.spend_account.scope(db, _contract))
             if reason is not None:
                 # No new claim, invocation or artificial receipt. Keep the
                 # authoritative task untouched; scheduler will revisit it.

@@ -15,9 +15,11 @@ import sqlite3
 import stat
 import time
 
+import spend_limits as limits
+from spend_limits import BudgetError, MAX_AMOUNT, amount as _amount
+
 ACCOUNT = "spend-account"
 MARKER = ".spend-enabled"
-MAX_AMOUNT = 10**15
 SCHEMA = """
 CREATE TABLE balance(
     id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL, unit TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -40,16 +42,6 @@ PRAGMA user_version=1;
 """
 
 
-class BudgetError(ValueError):
-    """Do not disclose internal facts or a provider bill to the client."""
-
-
-def _amount(value):
-    if type(value) is not int or not 0 <= value <= MAX_AMOUNT:
-        raise BudgetError("expected non-negative integer micros")
-    return value
-
-
 def _route(source, model, funding):
     if (not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", source)
             or not isinstance(model, str) or not model.strip() or len(model) > 512
@@ -59,7 +51,7 @@ def _route(source, model, funding):
 
 
 def _policy(raw):
-    if (not isinstance(raw, dict) or set(raw) != {"unit", "capMicros", "routes"}
+    if (not isinstance(raw, dict) or set(raw) - {"scopeLimits"} != {"unit", "capMicros", "routes"}
             or raw["unit"] not in ("CNY", "USD", "CREDIT")
             or not isinstance(raw["routes"], list) or not 1 <= len(raw["routes"]) <= 4096):
         raise BudgetError("bad budget policy")
@@ -71,7 +63,8 @@ def _policy(raw):
         if key in prices or not _amount(item["reserveMicros"]):
             raise BudgetError("duplicate or unpriced route")
         prices[key] = item["reserveMicros"]
-    return raw["unit"], _amount(raw["capMicros"]), prices
+    return raw["unit"], _amount(raw["capMicros"]), prices, (
+        limits.parse(raw["scopeLimits"]) if "scopeLimits" in raw else None)
 
 
 def _identity(root):
@@ -126,10 +119,10 @@ def _connection(root, *, write=False, create=False):
         if create:
             db.executescript(SCHEMA)
             sync_directory(directory)
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-            raise BudgetError("unsupported budget schema")
         # On exceptions close() rolls back all changes, including a failed COMMIT.
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
+            raise BudgetError("unsupported budget schema")
         if not create and _balance(db)["identity"] != _identity(root):
             raise BudgetError("budget identity changed")
         yield db
@@ -151,7 +144,7 @@ def _summary(row):
 
 
 def configure(root, policy, *, expected_revision):
-    unit, cap, prices = _policy(policy)
+    unit, cap, prices, scoped = _policy(policy)
     if type(expected_revision) is not int or expected_revision < 0:
         raise BudgetError("invalid expected revision")
     root = Path(root)
@@ -168,6 +161,7 @@ def configure(root, policy, *, expected_revision):
                 raise BudgetError("budget revision or accounting unit changed")
             db.execute("UPDATE balance SET cap=?, revision=revision+1 WHERE id=1", (cap,))
             db.execute("DELETE FROM prices")
+        limits.install(db, scoped)
         db.executemany("INSERT INTO prices VALUES(?,?)", prices.items())
         return _summary(_balance(db))
 
@@ -251,7 +245,7 @@ def _price(db, binding, source):
     return route, price[0] if price else None
 
 
-def candidates(root, bindings, index, invocation=None):
+def candidates(root, bindings, index, invocation=None, scope=None):
     """Advisory only. Prevent claiming work or opening clients solely to wait."""
     try:
         if not _active(root):
@@ -260,7 +254,7 @@ def candidates(root, bindings, index, invocation=None):
             if invocation and db.execute("SELECT 1 FROM charges WHERE invocation=?", (invocation,)).fetchone():
                 return [], "reservation_exists"
             row = _balance(db)
-            left = row["cap"] - row["held"] - row["spent"]
+            left = limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"])
             allowed, mapped = [], False
             for binding in bindings:
                 source = index.get(binding["sourceId"])
@@ -288,11 +282,17 @@ def reserve(root, binding, source, invocation, fingerprint, scope=None):
             route, price = _price(db, binding, source)
             if price is None:
                 return None, "budget_unpriced"
+            if price > limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"]):
+                return None, "budget_exhausted"
             transition = _transition(row, price)
             if transition is None:
                 return None, "budget_exhausted"
-            db.execute("INSERT INTO charges(invocation,fingerprint,route,revision,reserved,created,scope) "
-                       "VALUES(?,?,?,?,?,?,?)", (invocation, fingerprint, route, row["revision"], price, int(time.time()), scope))
+            fields = dict(invocation=invocation, fingerprint=fingerprint, route=route, revision=row["revision"],
+                          reserved=price, created=int(time.time()), scope=scope)
+            if limits.enabled(db):
+                fields["published"] = 0
+            db.execute(f"INSERT INTO charges({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
+                       tuple(fields.values()))
             db.execute("UPDATE balance SET held=?, spent=? WHERE id=1", transition)
             return {"revision": row["revision"], "unit": row["unit"], "reservedMicros": price}, None
     except (ValueError, sqlite3.Error, OSError, KeyError, TypeError, OverflowError):
@@ -310,8 +310,9 @@ def withdraw_unsent(root, invocation, fingerprint):
         if (rec.get("state") != "resource_waiting" or rec.get("invocation") != invocation
                 or rec.get("fingerprint") != fingerprint):
             raise BudgetError("unverified withdrawal")
+        unsent = "AND published=0 " if limits.enabled(db) else ""
         found = db.execute("DELETE FROM charges WHERE invocation=? AND fingerprint=? "
-                           "AND actual IS NULL RETURNING reserved", (invocation, fingerprint)).fetchone()
+                           f"AND actual IS NULL {unsent}RETURNING reserved", (invocation, fingerprint)).fetchone()
         if not found:
             raise BudgetError("missing unsubmitted reservation")
         db.execute("UPDATE balance SET held=held-? WHERE id=1", (found[0],))
@@ -320,22 +321,22 @@ def withdraw_unsent(root, invocation, fingerprint):
 class PriceSnapshot:
     """A read-only scheduling hint. Only reserve() can authorize a hold."""
 
-    def __init__(self, db):
+    def __init__(self, db, scope):
         row = _balance(db)
         self.revision = row["revision"]
-        self.available = max(0, row["cap"] - row["held"] - row["spent"])
+        self.available = max(0, limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"]))
         self._prices = dict(db.execute("SELECT route,amount FROM prices"))
 
     def quote(self, binding, source):
         return self._prices.get(_route(binding["sourceId"], binding["model"], source["funding"]))
 
 
-def routing_snapshot(root):
+def routing_snapshot(root, scope=None):
     try:
         if not _active(root):
             return None, None
         with _connection(root) as db:
-            return PriceSnapshot(db), None
+            return PriceSnapshot(db, scope), None
     except (ValueError, sqlite3.Error, OSError):
         return None, "budget_unavailable"
 
@@ -359,9 +360,10 @@ def goal_usage(root, db_path, contract):
                 "SELECT count(*) AS n, count(actual) AS settled, sum(actual) AS spent, "
                 "sum(CASE WHEN actual IS NULL THEN reserved ELSE 0 END) AS held "
                 "FROM charges WHERE scope=?", (scope(db_path, contract),)).fetchone()
+            extra = limits.projection(db, scope(db_path, contract), (row["held"] or 0) + (row["spent"] or 0))
             if not row["n"]:
-                return {"state": "empty"}
-            return {"state": "recorded", "unit": unit, "pendingCount": row["n"] - row["settled"],
+                return {"state": "empty", **extra, **({"unit": unit} if extra else {})}
+            return {**extra, "state": "recorded", "unit": unit, "pendingCount": row["n"] - row["settled"],
                     "heldMicros": str(row["held"]), "settledCount": row["settled"],
                     "spentMicros": str(row["spent"]) if row["settled"] else None}
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):

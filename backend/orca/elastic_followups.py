@@ -171,7 +171,7 @@ def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
             return None
         authors[task["id"]] = author
     return scheduler.select(wave.root, loaded, set(authors), limit, policy, subscription, mr, tt.cfg,
-                            contenders, review_authors=authors)
+                            contenders, review_authors=authors, spend_scope=mr.spend_account.scope(wave.db, loaded[1]["contract"]))
 
 
 def schedule(db, root, store, loaded, steps, limit, auto_review, policy, factory, guard, contenders):

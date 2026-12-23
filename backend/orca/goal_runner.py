@@ -180,7 +180,7 @@ def elastic_batch(db, data_dir, loaded, view, limit, policy, factory, guard, man
     if not ready or root["state"] not in ("queued", "waiting"):
         return {**view, "actions": []}
     subscription = gc.allows_subscription(goal["contract"])
-    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg, contenders)
+    batch, reason = elastic_schedule.select(data_dir, loaded, ready, limit, policy, subscription, mr, tt.cfg, contenders, mr.spend_account.scope(db, goal["contract"]))
     if reason:
         return {**view, "actions": [{"action": "elastic_plan", "state": "resource_waiting",
                                     "reason": reason, "claimIssued": False}]}

@@ -134,7 +134,7 @@ def pool_open(root, pool):
         return False
 
 
-def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1, *, review_authors=None):
+def select(root, loaded, ready, limit, policy, allow_subscription, runtime, config, contenders=1, spend_scope=None, *, review_authors=None):
     stamp = resource_stamp(root)
     goal_root, goal, children = loaded
     group = hashlib.sha256(json.dumps([goal_root["id"], goal["digest"]]).encode()).hexdigest()
@@ -167,7 +167,7 @@ def select(root, loaded, ready, limit, policy, allow_subscription, runtime, conf
     required = {"text", "image"} if not reviewing and goal["contract"].get("images") else {"text"}
     ids = {t["id"]: i for i, t in enumerate(children)}
     seats, pools, routes, rows, usable = {}, {}, {}, [], {}
-    quote_book, error = spend_account.routing_snapshot(root)
+    quote_book, error = spend_account.routing_snapshot(root, spend_scope)
     if error:
         return [], error
     prices = []

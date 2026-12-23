@@ -16,7 +16,7 @@ def current_policy(root, expected):
         return False
 
 
-def publish(root, path, rec, hold, expected, persist):
+def publish(root, path, rec, hold, expected, persist, *, scope=None):
     """Keep the price writer fenced only until the local crash marker is durable.
 
     No provider I/O in this transaction. A failure after persistence is
@@ -35,11 +35,19 @@ def publish(root, path, rec, hold, expected, persist):
                 or row["cap"] < row["held"] + row["spent"]):
             return False
         pending = db.execute(
-            "SELECT 1 FROM charges WHERE invocation=? AND fingerprint=? AND revision=? "
+            "SELECT * FROM charges WHERE invocation=? AND fingerprint=? AND revision=? "
             "AND reserved=? AND actual IS NULL",
             (rec["invocation"], rec["fingerprint"], revision, hold["reservedMicros"])).fetchone()
         if not pending:
             raise account.BudgetError("reservation unavailable")
+        if (pending["scope"] != scope or hold["unit"] != row["unit"]
+                or account.limits.remaining(db, scope, row["cap"] - row["held"] - row["spent"],
+                                            publishing=True) < 0):
+            return False
+        if account.limits.enabled(db):
+            if pending["published"] != 0:
+                raise account.BudgetError("already published")
+            db.execute("UPDATE charges SET published=1 WHERE invocation=?", (rec["invocation"],))
         rec["budget"] = hold
         rec["state"] = "in_flight"
         persist(path, rec)

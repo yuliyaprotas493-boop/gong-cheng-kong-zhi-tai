@@ -641,14 +641,14 @@ def goal_bindings(bindings, index, allow_subscription):
     return [rows[int(i)] for i in picked.split(",")] if picked else []
 
 
-def goal_quota_wait(root, index, bindings, allow_subscription):
+def goal_quota_wait(root, index, bindings, allow_subscription, spend_scope=None):
     """Conclusive no-send preflight: don't claim a goal solely to wait on quota.
     This is a hint only; run_bound independently rechecks before sending.
     """
     eligible = goal_bindings(bindings, index, allow_subscription)
     if not eligible:
         return "no_authorized_route"
-    eligible, wait = spend_account.candidates(root, eligible, index)
+    eligible, wait = spend_account.candidates(root, eligible, index, scope=spend_scope)
     if wait:
         return wait
     mapped = [b for b in eligible if index[b["sourceId"]].get("quotaProvider")]
@@ -799,7 +799,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 atomic_json(receipt_path, rec)
                 return rec
             quota_gated = any(index.get(b["sourceId"], {}).get("quotaProvider") for b in bindings)
-            bindings, wait = spend_account.candidates(root, bindings, index, invocation)
+            bindings, wait = spend_account.candidates(root, bindings, index, invocation, spend_scope)
             if wait:
                 if wait == "reservation_exists":
                     rec.update(state="needs_review", recoveryReason="previous_prompt_outcome_unknown")
@@ -947,7 +947,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     if dispatch_generation is not None:
                                         rec["dispatchGeneration"] = dispatch_generation
                                     expected = admission.revision if admission is not None else None
-                                    if not spend_intent.publish(root, receipt_path, rec, hold, expected, atomic_json):
+                                    if not spend_intent.publish(root, receipt_path, rec, hold, expected, atomic_json, scope=spend_scope):
                                         if hold:
                                             spend_account.withdraw_unsent(root, invocation, fingerprint)
                                         attempt.update(state="preflight_failed", reason="budget_changed")
