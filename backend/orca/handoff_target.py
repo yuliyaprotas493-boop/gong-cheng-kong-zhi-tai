@@ -130,3 +130,21 @@ def funded(root, permit, record):
                 and accepted_cost._funding(record, charge, permit["unit"]) == "free"
                 and (balance["held"] >= charge["reserved"] if charge["actual"] is None
                      else balance["spent"] >= charge["actual"]))
+
+
+def unsent(root, permit, record, invocation, action):
+    """Only an original preflight with no hold is eligible for another attempt.
+
+    The checkpoint pins the exact receipt. run_bound revalidates the original
+    prompt fingerprint and the no-send evidence under the receipt lock.
+    """
+    from receipt_recovery import retry_safe
+    if ("budget" in record or record.get("action") != action
+            or not retry_safe(record, invocation, permit["seat"])):
+        return False
+    with account._connection(root) as db:
+        row = account._balance(db)
+        return (account.reconciled(db, row) and digest(row["identity"]) == permit["account"]
+                and row["unit"] == permit["unit"] and row["revision"] == permit["revision"]
+                and not db.execute("SELECT 1 FROM charges WHERE invocation=? OR scope=?",
+                                   (invocation, permit["scope"])).fetchone())

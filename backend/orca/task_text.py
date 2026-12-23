@@ -57,6 +57,9 @@ def read_output(root, task, store=None, proof=None):
             # Standalone readers do not necessarily call verify_model_review.
             from review_execution import check_recorded_charge
             check_recorded_charge(root, task, store, snapshot)
+        if (run.get("review") or {}).get("method") == "operator":
+            from operator_review import prior_attempt
+            prior_attempt(root, task, store, output, snapshot)
     return output
 
 
@@ -311,11 +314,13 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
         author = task.get("textExecution", {}).get("seat")
         if not mr.org.permits(reviewer, "review", author_seat=author):
             raise BlockedError("reviewer is not an independent review seat")
-        read_output(root, task, store)
+        from operator_review import prior_attempt
+        with spend_intent.Evidence(root) as proof:
+            previous = prior_attempt(root, task, store, read_output(root, task, store, proof), proof)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("goal enrollment changed")
         return store.record_text_review(task_id, reviewer=reviewer, output_digest=output_digest,
-            approved=approved, evidence=evidence, expected_revision=expected_revision)
+            approved=approved, evidence=evidence, expected_revision=expected_revision, prior_digest=previous)
 
 
 def finalize_reviewed(store, root, task_id, expected_revision, generation):

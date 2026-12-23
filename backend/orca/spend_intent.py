@@ -164,10 +164,10 @@ def replay(root, record, scope=None, *, task=None, store=None, review=False, pro
             snapshot = proof or local.enter_context(Evidence(root))
             if not snapshot.matches(record, scope, task=task, store=store, review=review):
                 raise account.BudgetError("unverified budget history")
-            if adopting and "budget" in record:
+            if adopting:
                 from accepted_cost import _receipt, digest
                 if digest(_receipt(Path(root), record["invocation"])) != digest(record):
-                    raise account.BudgetError("funded receipt changed before adoption")
+                    raise account.BudgetError("receipt changed before adoption")
             return record
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, RecursionError, AttributeError):
         pass

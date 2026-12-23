@@ -20,7 +20,8 @@ def _check(store, directory, task, proof):
         raise ValueError("result changed")
     if review.get("method") == "model":
         goal_review.verify_model_review(store, directory, task, output, proof)
-    elif review.get("method") != "operator" or "autoReview" in run or "modelEvidence" in review:
+    elif (review.get("method") != "operator" or "modelEvidence" in review
+          or "delegationBinding" in store.get_task(task["root"])["goalContract"]):
         raise ValueError("unsupported review method")
 
 

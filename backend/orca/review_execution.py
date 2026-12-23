@@ -129,6 +129,7 @@ def prepare(store, valid, *, db, root, task_id, expected, plan, wave, allocation
                      subscription, None, bindings, None)
     marker.update(status="claimed", rootRevision=goal["revision"], dispatchGeneration=generation)
     marker.pop("retryAfter", None)
+    marker.pop("fallbackDigest", None)
     cancel = wave.cancellations.probe(task_id) if wave else store.cancellation_check(task_id)
     # save_marker installs the marker in the task. Never let a worker mutate
     # its published copy when interpreting a reply or retrying a conflict.
@@ -210,6 +211,8 @@ def finish(store, valid, *, root, task_id, claim, rec):
                 expected_revision=revision, model_evidence=evidence)
             return ({"state": row["textExecution"]["status"], "attempted": True,
                      "decision": verdict["decision"]}, evidence["actualModel"])
+    if marker["status"] in ("invalid_review", "resource_waiting"):
+        marker["fallbackDigest"] = gc.digest(rec)
     save_marker(store, task, marker)
     return {"state": marker["status"], "attempted": True}, None
 

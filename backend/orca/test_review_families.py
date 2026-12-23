@@ -131,9 +131,15 @@ class Routes(unittest.TestCase):
 
         with patch.object(mr, "run_bound", side_effect=swap):
             self.advance()
-        self.assertEqual(self.run_for()["autoReview"]["status"], "invalid_review")
+        # A changed persisted reply is ambiguous, unlike an intact malformed
+        # reply. In particular it must never enable a manual fallback.
+        self.assertEqual(self.run_for()["autoReview"]["status"], "reconciliation_required")
+        self.assertNotIn("fallbackDigest", self.run_for()["autoReview"])
         self.assertNotIn("review", self.run_for())
+        before = account.status(self.root)
         self.advance()
+        self.assertNotIn("review", self.run_for())
+        self.assertEqual(account.status(self.root), before)
         self.assertEqual(self.prompts(), ["oc", "alt"])
 
     def test_recovery_verifies_without_second_hold(self):

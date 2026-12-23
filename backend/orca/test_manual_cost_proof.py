@@ -215,8 +215,14 @@ class CostProof(unittest.TestCase):
             self.assertEqual(step_proof.current(store, c.root, [task]), verified)
 
     def test_record_changed_before_application_is_never_adopted(self):
+        for funded in (False, True):
+            with self.subTest(funded=funded):
+                self.changed_before_adoption(funded)
+
+    def changed_before_adoption(self, funded):
         c = self.single(False)
-        self.enable(c)
+        if funded:
+            self.enable(c)
         apply = task_text.apply_receipt
 
         def replace_file(db, task, receipt, **kwargs):

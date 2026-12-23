@@ -1,4 +1,5 @@
 """Optional hard caps. Charges remain the only record of economic occupancy."""
+import json
 import re
 
 MAX_AMOUNT = 10**15
@@ -62,6 +63,7 @@ def install(db, limits):
         if enabled(db):
             raise BudgetError("scope policy required")
         return
+    starts = {}
     if not enabled(db):
         # Old executables reject user_version=2. A v1 connection that already
         # read user_version before waiting on BEGIN must also fail its INSERT.
@@ -85,6 +87,8 @@ def install(db, limits):
             import spend_stages
             for row in db.execute("SELECT scope,rules FROM requests WHERE rules IS NOT NULL"):
                 spend_stages.preserve(row["rules"], limits["rules"].get(row["scope"]))
+                # Pre-cutover policies carry no proof of an earlier flat period.
+                starts[row["scope"]] = json.loads(row["rules"]).get("detailedSince", 1)
         db.execute("DELETE FROM requests")
         db.execute("DELETE FROM projects")
     if limits["rules"] and not detailed(db):
@@ -98,8 +102,16 @@ def install(db, limits):
                    ((key, *item) for key, item in limits["requests"].items()))
 
     if limits["rules"]:
-        db.executemany("UPDATE requests SET rules=? WHERE scope=?",
-                       ((rules, name) for name, rules in limits["rules"].items()))
+        # configure() already advanced the revision under BEGIN IMMEDIATE.
+        # Record the first detailed policy per scope, never the latest edit.
+        # The offline schema probe installs an empty balance with dummy rules.
+        row = db.execute("SELECT revision FROM balance WHERE id=1").fetchone()
+        revision = row[0] if row else 1
+        for name, rules in limits["rules"].items():
+            compiled = json.loads(rules)
+            compiled["detailedSince"] = starts.get(name, revision)
+            db.execute("UPDATE requests SET rules=? WHERE scope=?",
+                       (json.dumps(compiled, sort_keys=True, separators=(",", ":")), name))
 
 
 def remaining(db, path, available, *, publishing=False, aggregate=False):

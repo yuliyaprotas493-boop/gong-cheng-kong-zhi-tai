@@ -99,7 +99,7 @@ class _LifecycleMixin:
             self.save()
             return deepcopy(task)
 
-    def record_text_review(self, task_id, *, reviewer, output_digest, approved, evidence, expected_revision, model_evidence=None):
+    def record_text_review(self, task_id, *, reviewer, output_digest, approved, evidence, expected_revision, model_evidence=None, prior_digest=None):
         """Record a trusted operator's review attestation for the exact output."""
         with self._lock:
             task = self._task_ref(task_id)
@@ -114,6 +114,11 @@ class _LifecycleMixin:
                 raise BlockedError("review must match the current output and independent reviewer")
             if "delegationBinding" in self._current_step_goal(task) and model_evidence is None:
                 raise BlockedError("delegated steps require model review")
+            if model_evidence is None and "autoReview" in run:
+                marker = run["autoReview"]
+                if (marker.get("status") not in ("invalid_review", "resource_waiting")
+                        or not prior_digest or marker.get("fallbackDigest", prior_digest) != prior_digest):
+                    raise BlockedError("previous review must be reconciled before manual review")
             if model_evidence is not None:
                 marker = run.get("autoReview") or {}
                 if (marker.get("reviewer") != reviewer or marker.get("status") != "claimed"
@@ -127,6 +132,8 @@ class _LifecycleMixin:
                               "method": "model" if model_evidence is not None else "operator"}
             if model_evidence is not None:
                 run["review"]["modelEvidence"] = deepcopy(model_evidence)
+            elif "autoReview" in run:
+                run["review"]["priorReviewDigest"] = prior_digest
             run["status"] = "review_recorded" if approved else "review_rejected"
             if not approved:
                 self._transition(task, "paused")

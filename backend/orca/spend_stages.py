@@ -102,10 +102,17 @@ def preserve(previous, replacement):
             raise BudgetError("group membership changed")
 
 
-def require_attribution(db, scope, groups):
+def require_attribution(db, scope, groups, *, proof_since=None):
     # Missing or unknown keys must never silently disappear from a group sum.
     assigned = {key for rule in groups.values() for key in rule["steps"]}
-    for name, key in db.execute("SELECT DISTINCT stage,step FROM charges WHERE scope=?", (scope,)):
+    # Admission includes hypothetical council reservations, whose temporary
+    # view has no revision. Only read-only history checks may exempt old rows.
+    query = "SELECT DISTINCT stage,step FROM charges WHERE scope=?"
+    args = (scope,)
+    if proof_since is not None:
+        query += " AND (revision>=? OR stage IS NOT NULL OR step IS NOT NULL)"
+        args += (proof_since,)
+    for name, key in db.execute(query, args):
         Allocation(scope, name, key)
         if groups and key is not None and key not in assigned:
             raise BudgetError("unattributed step")

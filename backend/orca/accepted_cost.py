@@ -195,25 +195,34 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
 
 
 def _detailed_scopes(db, scopes):
-    # A v2 request may coexist with a v3 policy for a different request.
+    # This is a read-only proof of past calls. New holds and publication
+    # still use spend_stages.require_attribution over the entire history.
+    detailed = {}
     if not spend.limits.detailed(db):
-        return set()
-    detailed = set()
+        return detailed
+    revision = spend._balance(db)["revision"]
     for scope in scopes:
         row = db.execute("SELECT rules FROM requests WHERE scope=?", (scope,)).fetchone()
-        if row and row["rules"]:
-            try:
-                spend.stages.require_attribution(db, scope, json.loads(row["rules"])["groups"])
-            except spend.BudgetError:
-                raise ValueError("account attribution changed") from None
-            detailed.add(scope)
+        if not row or not row["rules"]:
+            continue
+        rules = json.loads(row["rules"])
+        since = rules.get("detailedSince", 1)
+        if type(since) is not int or not 1 <= since <= revision:
+            raise ValueError("invalid attribution revision")
+        try:
+            spend.stages.require_attribution(db, scope, rules["groups"], proof_since=since)
+        except spend.BudgetError:
+            raise ValueError("account attribution changed") from None
+        detailed[scope] = since
     return detailed
 
 
 def _attributed(charge, stage, step, detailed):
     allocation = charge.get("stage"), charge.get("step")
-    return (allocation == (stage, step)
-            or allocation == (None, None) and charge["scope"] not in detailed)
+    since = detailed.get(charge["scope"])
+    if allocation == (None, None):
+        return since is None or charge["revision"] < since
+    return allocation == (stage, step)
 
 
 def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goal_id=None):

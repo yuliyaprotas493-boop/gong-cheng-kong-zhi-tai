@@ -70,18 +70,26 @@ def run(control, channel, seat):
             # then verifies that the on-disk receipt still has its own hold.
             return target.client(permit, selected, cwd)
 
+        record = None
         if checkpoint.exists():
             previous = target.private(checkpoint)
             if previous["identity"] != identity:
                 raise PermissionError("handoff authority changed")
-            if not previous.get("receipt") or not receipt.is_file():
+            if not receipt.is_file():
                 return {"state": "reconciliation_required"}
-            record = target.private(receipt)
-            if digest(record) != previous["receipt"]:
-                raise PermissionError("handoff receipt changed")
-        else:
-            if receipt.exists():
+            saved = target.private(receipt)
+            if previous.get("receipt"):
+                if digest(saved) != previous["receipt"]:
+                    raise PermissionError("handoff receipt changed")
+                record = saved
+            elif (previous.get("waiting") == digest(saved)
+                  and target.unsent(root, permit, saved, invocation, job["action"])):
+                job["session"] = previous["session"]
+            else:
                 return {"state": "reconciliation_required"}
+        elif receipt.exists():
+            return {"state": "reconciliation_required"}
+        if record is None:
             # Durable before the first possible send. A crash, loss of the target
             # receipt or a changed target never causes an automatic resend.
             mr.atomic_json(checkpoint, {"identity": identity})
@@ -94,10 +102,13 @@ def run(control, channel, seat):
                                   spend_scope=scope)
             if not authorized():
                 raise PermissionError("handoff revoked")
-            if record["state"] != "completed":
-                return {"state": "reconciliation_required"}
             if digest(target.private(receipt)) != digest(record):
                 raise PermissionError("handoff receipt changed")
+            if record["state"] == "resource_waiting" and target.unsent(root, permit, record, invocation, job["action"]):
+                mr.atomic_json(checkpoint, dict(identity=identity, session=job["session"], waiting=digest(record)))
+                return {"state": "resource_waiting"}
+            if record["state"] != "completed":
+                return {"state": "reconciliation_required"}
             mr.atomic_json(checkpoint, {"identity": identity, "receipt": digest(record)})
         actual = goal_review.actual_attempt(record)
         if (record["invocation"] != invocation or record["dispatchGeneration"] != permit["generation"]
