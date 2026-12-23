@@ -30,6 +30,8 @@ for line in sys.stdin:
         else:effort=p["value"]
         r={"configOptions":opts()}
     elif method=="session/prompt":
+        if mode=="exit-after-prompt":
+            break
         if mode=="over-limit":
             output({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"result-too-long"}}}})
             output({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
@@ -76,6 +78,14 @@ class TransportTests(unittest.TestCase):
                              cancel_check=cancelled if cancel_after is not None else None)
             calls=[json.loads(l) for l in log.read_text().splitlines()];return rec,calls
 
+    def test_peer_exit_after_prompt_does_not_claim_response_received(self):
+        receipt, calls = self.run_transport("exit-after-prompt")
+        self.assertEqual([c["method"] for c in calls].count("session/prompt"), 1)
+        self.assertEqual(receipt["state"], "needs_review")
+        self.assertEqual(receipt["attempts"][0]["state"], "uncertain")
+        self.assertEqual(receipt["recoveryReason"], "transport_response_unverified")
+        self.assertNotIn("output", receipt)
+
     def test_real_stdio_exact_model_effort_and_session(self):
         r,calls=self.run_transport()
         self.assertEqual(r["state"],"completed");self.assertEqual(r["output"],"result")
@@ -101,6 +111,7 @@ class TransportTests(unittest.TestCase):
             r,calls=self.run_transport("over-limit")
         self.assertEqual(r["state"],"needs_review")
         self.assertEqual(r["output"],"")
+        self.assertEqual(r["attempts"][0]["state"], "uncertain")
         self.assertEqual([c["method"] for c in calls].count("session/prompt"),1)
         self.assertNotIn("cancellation",r)
 

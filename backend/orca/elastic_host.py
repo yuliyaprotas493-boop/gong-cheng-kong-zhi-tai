@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
+import capacity_slots
+
 
 class Admission(NamedTuple):
     pool: str
@@ -106,14 +108,5 @@ def occupied(root, runtime, live):
     busy = 0
     if directory.exists():
         with runtime.lock(directory / ".allocate.lock"):
-            # Keep the scan bounded independently of historical agent-id locks.
-            for index in range(50):  # same slot namespace as agent_capacity
-                path = directory / f"slot-{index}.lock"
-                if not path.exists():
-                    continue
-                try:
-                    with runtime.lock(path, nonblocking=True):
-                        pass
-                except BlockingIOError:
-                    busy += 1
+            busy = capacity_slots.occupied(directory)
     return max(busy, sum(r["pool"] is not None for r in live))

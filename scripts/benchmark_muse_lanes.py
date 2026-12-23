@@ -25,7 +25,12 @@ PEER = Path(__file__).resolve().with_name("muse_lane_fixture.py")
 
 
 class Meter(Monitor):
+    envelope = None
+    host_threads = 0
+
     def audit(self, event, args):
+        if event == "subprocess.Popen" and self.envelope:
+            self.envelope.require_ticket()
         if event == "subprocess.Popen" and args[1][:3] == [sys.executable, "-IS", str(PEER)]:
             self.spawns["localACP"] += 1
             return
@@ -36,9 +41,19 @@ class Meter(Monitor):
 
         class Tracked(subprocess.Popen):
             def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-                with monitor.monitor_lock:
-                    monitor.children.append(self)
+                bounds = monitor.envelope
+                if bounds is None:
+                    super().__init__(*args, **kwargs)
+                    with monitor.monitor_lock:
+                        monitor.children.append(self)
+                    return
+                bounds.reserve(monitor)
+                proc = None
+                try:
+                    super().__init__(*args, **kwargs)
+                    proc = self
+                finally:
+                    bounds.release(monitor, proc)
 
         return patch.object(subprocess, "Popen", Tracked)
 
@@ -52,6 +67,8 @@ class Meter(Monitor):
                 fields = dict(row.split(":", 1) for row in Path(f"/proc/{pid}/status").read_text().splitlines())
                 rss += int(fields.get("VmRSS", "0").split()[0])
                 threads += int(fields["Threads"])
+                if pid == os.getpid():
+                    self.host_threads = max(self.host_threads, int(fields["Threads"]))
                 count += 1
             except (FileNotFoundError, ProcessLookupError):
                 pass
@@ -112,7 +129,15 @@ def arrivals(fd, future, n, start, observe):
             if threshold <= data.count(b"\n") < n:
                 observe()
                 threshold += n // 4
-    return {int(pid): int(stamp) for pid, stamp in (line.split() for line in data.splitlines())}
+    rows = [tuple(map(int, line.split())) for line in data.splitlines()]
+    check(len(rows) == n and all(start <= b <= r <= t for _, b, r, t in rows), "invalid timing")
+    profile = {
+        "lastPeerStartMs": round((max(b for _, b, _, _ in rows)-start)/1e6, 2),
+        "lastPayloadReadyMs": round((max(r for _, _, r, _ in rows)-start)/1e6, 2),
+        "slowestPayloadMs": round(max((r-b)/1e6 for _, b, r, _ in rows), 2),
+        "slowestPeerAfterPayloadMs": round(max((t-r)/1e6 for _, _, r, t in rows), 2),
+    }
+    return {pid: stamp for pid, _, _, stamp in rows}, profile
 
 
 def run(root, n, amount, meter, shared, host_memory, worker_mib):
@@ -176,11 +201,14 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
         start = time.monotonic_ns()
         work = pool.submit(runner.tick, db, root, goal, limit=n, elastic=policy, factory=factory)
         try:
-            reached = arrivals(fifo.fileno(), work, n, start, sample_during_launch)
+            reached, profile = arrivals(fifo.fileno(), work, n, start, sample_during_launch)
             check(len(reached) == n and set(reached) == {c.p.pid for c in peers}, "missing ACP arrivals")
             check(all(c.p.poll() is None for c in peers), "agent exited before barrier")
             with meter.monitor_lock:
                 barrier_rss = meter.snapshot()
+            if meter.envelope:
+                bounds = meter.envelope.report(peers, amount)
+                check(barrier_rss >= (n * amount << 10), "worker payload missing from RSS")
             with mr.lock(root / "elastic-capacity/allocate.lock"):
                 live = elastic_host.active(root / "elastic-capacity", mr)
                 check(len(live) == n, "lease count mismatch")
@@ -238,7 +266,7 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
     with mr.lock(directory / "allocate.lock"):
         live = elastic_host.active(directory, mr)
         check(not live and elastic_host.occupied(root, mr, live) == 0, "capacity leaked")
-    return dict(lanes=n, sharedPool=shared, cooldownProbe=backoff, touchedMiBPerPeer=amount,
+    return dict(**profile, **({"envelope": bounds} if meter.envelope else {}), lanes=n, sharedPool=shared, cooldownProbe=backoff, touchedMiBPerPeer=amount,
                 memoryMode="host" if host_memory else "injected", workerPrivateLowerBoundMiB=private,
                 logicalCapacityMiB=None if host_memory else 8192, logicalAvailableMiB=initial, elastic=policy, duringLaunchReadMs=warming,
                 simultaneousPrompts=len(reached), receipts=len(receipts), waitingReview=n,
@@ -252,7 +280,9 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lanes", type=int, choices=(4,8,16,20,24,32,40,48,50), default=16)
-    parser.add_argument("--touch-mib", type=int, choices=range(0, 21), default=8)
+    parser.add_argument("--touch-mib", type=int, default=8, help="Real private payload per local ACP process")
+    parser.add_argument("--bounded-8g", action="store_true",
+                        help="Limit all test processes together to <=6144 MiB of user address space")
     parser.add_argument("--host-memory", action="store_true", help="Use real Linux pressure and headroom")
     parser.add_argument("--worker-mib", type=int, default=192, help="Per-worker reservation (64 to 65536 MiB)")
     parser.add_argument("--shared-pool", action="store_true",
@@ -260,17 +290,25 @@ def main():
     args = parser.parse_args()
     if not 64 <= args.worker_mib <= 65536:
         parser.error("--worker-mib must be in [64,65536]")
-    if os.environ.get("MALLOC_ARENA_MAX") != "2":
-        os.execve(sys.executable, [sys.executable, *sys.argv], {"PATH": os.defpath, "MALLOC_ARENA_MAX": "2"})
+    if not 0 <= args.touch_mib <= (384 if args.bounded_8g else 20):
+        parser.error("payload must be 0–20 MiB or 0–384 MiB with --bounded-8g")
+    arenas = "1" if args.bounded_8g else "2"
+    if os.environ.get("MALLOC_ARENA_MAX") != arenas:
+        os.execve(sys.executable, [sys.executable, *sys.argv], {"PATH": os.defpath, "MALLOC_ARENA_MAX": arenas})
     os.environ.clear()
     os.environ["PATH"] = os.defpath
     cores = sorted(os.sched_getaffinity(0))[:4]
     os.sched_setaffinity(0, cores)
-    threading.stack_size(1024*1024)
+    threading.stack_size((512 if args.bounded_8g else 1024) * 1024)
     soft, hard = resource.getrlimit(resource.RLIMIT_AS)
     if soft == resource.RLIM_INFINITY or soft > 512 << 20:
         resource.setrlimit(resource.RLIMIT_AS, (512 << 20, hard))
     meter = Meter()
+    if args.bounded_8g:
+        import signal
+        signal.alarm(90)
+        from muse_memory_envelope import Envelope
+        meter.envelope = Envelope(args.lanes, args.touch_mib, args.worker_mib)
     sys.addaudithook(meter.audit)
     meter.thread.start()
     try:
@@ -282,7 +320,15 @@ def main():
         batch = sys.modules.get("console_batch_check")
         if batch:
             batch._stream.close()
-        metrics = meter.finish()
+        failed = sys.exc_info()[0] is not None
+        try:
+            metrics = meter.finish()
+        except RuntimeError:
+            if not failed:
+                raise
+    metrics["sampledHostThreadsPeak"] = meter.host_threads
+    if meter.envelope:
+        result["envelope"].update(meter.envelope.finish(meter))
     print(json.dumps(dict(result, affinity=cores, **metrics), indent=2))
 
 

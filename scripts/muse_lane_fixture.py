@@ -9,11 +9,16 @@ import time
 
 
 def serve(root, model, amount):
-    resource.setrlimit(resource.RLIMIT_AS, (64 << 20, 64 << 20))
+    if not 0 <= amount <= 384:
+        raise ValueError("invalid local peer payload")
+    limit = max(64, amount + 48) << 20
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     signal.alarm(75)
+    begin = time.monotonic_ns()
     payload = bytearray(amount << 20)
     for offset in range(0, len(payload), 4096):
         payload[offset] = 1
+    ready = time.monotonic_ns()
     session = f"lane-{os.getpid()}"
     options = [
         dict(id="model", category="model", type="select", currentValue="default",
@@ -41,7 +46,7 @@ def serve(root, model, amount):
             with open(root + "/gate", "rb") as gate:
                 # One atomic arrival record per process, after receiving the prompt.
                 with open(root + "/arrivals", "wb", buffering=0) as fifo:
-                    fifo.write(f"{os.getpid()} {time.monotonic_ns()}\n".encode())
+                    fifo.write(f"{os.getpid()} {begin} {ready} {time.monotonic_ns()}\n".encode())
                 fcntl.flock(gate, fcntl.LOCK_SH)
             update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=f"{session}:{instruction}"))
             print(json.dumps(dict(jsonrpc="2.0", method="session/update",

@@ -48,6 +48,7 @@ import worker_memory
 import argparse
 import contextlib
 from durable_files import atomic_json, lock
+import capacity_slots
 import hashlib
 import json
 import os
@@ -569,22 +570,7 @@ def agent_capacity(root, agent, limit):
             yield False
             return
         with lock(directory / ".allocate.lock"):
-            busy = 0
-            candidate = None
-            for i in range(50):
-                probe = contextlib.ExitStack()
-                try:
-                    probe.enter_context(lock(directory / ("slot-" + str(i) + ".lock"), nonblocking=True))
-                except BlockingIOError:
-                    busy += 1
-                    probe.close()
-                    continue
-                if candidate is None:
-                    candidate = probe
-                    held.callback(candidate.close)
-                else:
-                    probe.close()
-            allowed = candidate is not None and busy < limit
+            allowed = capacity_slots.claim(directory, held, limit)
         yield allowed
 
 
@@ -990,10 +976,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                             protocol_cancel_error=getattr(client, "cancel_error", None),
                                             state_check_failed=(state_check_failed or
                                                 bool(getattr(client, "cancel_check_failed", False))))
-                                    if external and getattr(client, "failure", None):
+                                    failure = getattr(client, "failure", None) if external else None
+                                    if not isinstance(reply, dict) or failure or getattr(client, "_reader_error", None) or getattr(client, "config_violation", False):
                                         attempt["state"] = "uncertain"
                                         rec["state"] = "needs_review"
-                                        rec["recoveryReason"] = client.failure
+                                        rec["recoveryReason"] = failure or "transport_response_unverified"
+                                        if isinstance(reply, dict) and not failure:
+                                            rec["output"] = ""
                                         atomic_json(receipt_path, rec)
                                         observe(False)
                                         return rec

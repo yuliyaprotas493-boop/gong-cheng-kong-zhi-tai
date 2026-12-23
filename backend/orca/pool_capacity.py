@@ -6,6 +6,7 @@ import math
 import os
 
 from durable_files import atomic_json, lock
+import capacity_slots
 
 
 def cooling_until(path):
@@ -51,29 +52,8 @@ def acquire(path, width=1):
     slots = path.with_suffix(".slots")
     with _shared(original), ExitStack() as held:
         with lock(slots / ".allocate.lock"):
-            busy, limit, selected = 0, width, None
-            # Never infer an extra slot from a changed policy. Count older
-            # occupants above a lowered limit as well, up to the host cap.
-            for i in range(50):
-                entry = slots / str(i)
-                if selected is not None and not entry.exists():
-                    continue
-                with ExitStack() as probe:
-                    try:
-                        probe.enter_context(lock(entry, nonblocking=True))
-                    except BlockingIOError:
-                        active = int(entry.read_text())
-                        if not 1 <= active <= 50:
-                            raise ValueError("invalid active pool lease")
-                        limit = min(limit, active)
-                        busy += 1
-                    else:
-                        if selected is None and i < width:
-                            selected = entry
-                            held.enter_context(probe.pop_all())
-            if selected is None or busy >= limit:
+            if not capacity_slots.claim(slots, held, width, pool=True):
                 raise BlockingIOError("quota pool full")
-            selected.write_text(str(width))
         yield
 
 
