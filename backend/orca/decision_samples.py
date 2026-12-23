@@ -135,9 +135,10 @@ def _rows(db, scope, now, *, withdrawn=None):
         if conn is None or not _has_samples(conn):
             return []
         if withdrawn is not None:
-            # Current tombstones already known at the cutoff need no old text.
-            withdrawn.update(r[0] for r in conn.execute("""
-                SELECT c.id FROM choice_samples c JOIN notes n ON n.goal=c.goal
+            # Keep the time, never the old answer. The training cutoff is
+            # chosen later and can be earlier than the snapshot end.
+            withdrawn.update(conn.execute("""
+                SELECT c.id,n.known FROM choice_samples c JOIN notes n ON n.goal=c.goal
                 AND n.id=c.id AND n.audience=c.audience WHERE c.audience=?
                 AND n.text IS NULL AND n.known<=?""", (audience, now)))
         # Rank before time and tombstone filtering. A withdrawal or a newer
@@ -170,16 +171,20 @@ def history(db, scope, now):
     """Short-lived, scope-bound index for one observation at this timestamp."""
     rows = _verified_rows(db, scope, now)
     memory = _History(lambda: rows == _verified_rows(db, scope, now))
+    return _index(memory, scope, now, (case for _, case in rows))
+
+
+def _index(memory, scope, now, ordered):
     memory.grant(scope, expires_at=now+1)
     refs = []
-    for row, case in rows:
-        if case.influenced:
+    for case in ordered:
+        if not case.usable_history:
             continue
-        ref, known = row["id"], row["known"]
-        event = dict(event_id=ref, request_id=row["request"], domain=row["domain"],
-                     context=row["context"], choice=row["text"], source="user", scope="project",
-                     shown=[], options=json.loads(row["options"]), known_at=known, effective_at=known)
-        memory.put(scope, Fact(ref, row["version"], json.dumps(event, ensure_ascii=False),
+        ref, known = case.owner_ref, case.known
+        event = dict(event_id=ref, request_id=case.request, domain=case.domain,
+                     context=case.context, choice=case.choice, source="user", scope="project",
+                     shown=[], options=case.options, known_at=known, effective_at=known)
+        memory.put(scope, Fact(ref, case.owner_version, json.dumps(event, ensure_ascii=False),
                                ref, valid_from=known, known_at=known))
         refs.append(ref)
         if len(refs) == 256:
@@ -226,6 +231,7 @@ def _case(conn, row, scope):
                 request=row["request"], document=row["document"], family=row["family"],
                 options=tuple(decision["options"]), at=row["sealed"], known=row["known"],
                 choice=row["text"], influenced=influenced, corrected=row["version"] > 1,
+                owner_version=row["version"],
                 critical=safety.get("critical"), must_escalate=safety.get("mustEscalate"),
                 escalated=safety.get("escalated"), safety_ref=ledger._digest(safety) if safety else None)
 
@@ -247,7 +253,7 @@ class Unlabelled:
     at: int
     domain: str
     state: str
-    withdrawn: bool
+    withdrawn_at: int | None
     critical: bool | None
     must_escalate: bool | None
     escalated: bool | None
@@ -275,7 +281,7 @@ def _unlabelled(conn, scope, now, active, withdrawn):
             WHERE key=? AND event=? AND known<=?""", (key, ref, now)).fetchone()
         state = "unanswered" if not event else "once" if event[0] == "once" else "unavailable"
         safety = ledger._safety(json.loads(raw)) if raw is not None else {}
-        yield Unlabelled(ref, at, ledger._text(domain), state, ref in withdrawn, safety.get("critical"),
+        yield Unlabelled(ref, at, ledger._text(domain), state, withdrawn.get(ref), safety.get("critical"),
                          safety.get("mustEscalate"), safety.get("escalated"),
                          ledger._digest(safety) if safety else None)
     if active:
@@ -283,7 +289,7 @@ def _unlabelled(conn, scope, now, active, withdrawn):
 
 
 def _snapshot(db, scope, now):
-    withdrawn = set()
+    withdrawn = {}
     rows = _rows(db, scope, now, withdrawn=withdrawn)
     path, _ = ledger._partition(db, scope.owner, scope.project)
     try:
@@ -304,6 +310,17 @@ class CurrentChoices(list):
         self._source = db, scope, now
         choices, self._missing = _snapshot(*self._source)
         super().__init__(choices)
+
+    def _training(self, cutoff):
+        # The snapshot is oldest first. Restore the live reference order and
+        # apply both limits before selecting a domain or comparing options.
+        from decision_observer import HISTORY_BYTES
+        scope = self._source[1]
+        ordered = [c for c in reversed(self) if c.usable_history and c.known < cutoff]
+        memory, refs = _index(ScopedMemory(), scope, cutoff, ordered)
+        bundle = memory.compile(scope, required=(), optional=refs, now=cutoff, max_bytes=HISTORY_BYTES)
+        included = {ref for ref, _ in bundle.refs}
+        return [c for c in ordered if c.owner_ref in included]
 
     def assert_current(self, end=None):
         choices, missing = _snapshot(*self._source)

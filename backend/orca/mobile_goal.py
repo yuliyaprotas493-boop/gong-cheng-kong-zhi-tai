@@ -111,6 +111,7 @@ def _status(config, row, store, loaded, owner):
     status = {"phase": report["phase"], "revision": root["revision"],
             "departments": departments, "dispatchCount": report["dispatchCount"],
             "remoteStopVerified": False}
+    proof = None
     if "delegation" in row and report["phase"] in ("waiting_user_acceptance", "user_accepted"):
         proof = _proof(config, row, root)
         if report["phase"] == "waiting_user_acceptance" and not proof["canAccept"]:
@@ -122,14 +123,18 @@ def _status(config, row, store, loaded, owner):
         usage = spend_account.goal_usage(config["dataDir"], config["db"], goal["contract"])
         if usage is not None:
             status["budget"] = usage
-    return status, report
+    return status, report, proof
 
 
-def confirm_read(path, config, row, store, loaded, proof=None):
+def confirm_read(path, config, row, store, loaded, proof=None, *, phase=None):
     """Close the interval spent fetching a private result before its release."""
     root, goal, _ = loaded
     if proof is not None and _proof(config, row, root) != proof:
         raise ValueError("delivery evidence changed during read")
+    if "delegation" not in row and phase == "waiting_user_acceptance":
+        from step_proof import current
+        if not current(store, config["dataDir"], loaded[2]):
+            raise ValueError("delivery evidence changed during read")
     if "intentMaterials" in goal or "delegationBinding" in goal or proof is not None:
         current, _, latest, fresh = _access(path, root["id"], row["authorizationDigest"], readonly=True)
         if runner.gc.plan_snapshot(latest, fresh[0]) != runner.gc.plan_snapshot(store, root):
@@ -145,12 +150,12 @@ def owner_sync(path, goal_id, digest, cursor=None):
     config, row, store, loaded = _access(path, goal_id, digest, readonly=True)
     events = store.mobile_events_since(goal_id, cursor)
     inbox = _inbox(store, loaded, digest)
-    status, report = _status(config, row, store, loaded, True)
-    confirm_read(path, config, row, store, loaded)
+    status, report, proof = _status(config, row, store, loaded, True)
+    confirm_read(path, config, row, store, loaded, proof, phase=status["phase"])
     sync = {"status": status, "inbox": inbox, "planRevision": report["planRevision"],
             "expiresAt": report["expiresAt"], "maxDispatches": report["maxDispatches"],
             "events": events}
-    return sync, store, loaded, report
+    return sync, store, loaded, report, proof
 
 
 def execute(path, goal_id, digest, command, *, owner=False):
@@ -292,8 +297,9 @@ def execute(path, goal_id, digest, command, *, owner=False):
         else:
             raise ValueError
         root, goal, children = runner.load_goal(store, goal_id)
-    status = _status(config, row, store, (root, goal, children), owner)[0]
-    confirm_read(path, config, row, store, (root, goal, children))
+    loaded = root, goal, children
+    status, _, proof = _status(config, row, store, loaded, owner)
+    confirm_read(path, config, row, store, loaded, proof, phase=status["phase"])
     return status
 
 

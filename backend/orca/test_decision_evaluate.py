@@ -28,16 +28,19 @@ class Evaluation(unittest.TestCase):
                    "--end", str(self.start+31), *flags]
         return subprocess.run(command, text=True, capture_output=True, timeout=30)
 
-    def collect(self, missed=None, critical=None):
+    def collect(self, missed=None, critical=None, answers="AABAAAAAB", revise_before=None):
         self.start = int(time.time())-40
-        book = prices(1000, ("oc", "oc/model", 10))
+        book = prices(100 * (len(answers) + 1), ("oc", "oc/model", 10))
         book["scopeLimits"] = dict(version=1, requests=[
             dict(scope=account.scope(self.db, dict(self.envelope, requestId=f"request{i}")), capMicros=100)
-            for i in range(1, 10)])
+            for i in range(1, len(answers)+1)])
         account.configure(self.root, book, expected_revision=1)
         self.spec["safety"] = dict(source="私有风险记录", version=1, critical=False,
                                    mustEscalate=False, escalated=False)
-        for i, answer in enumerate("AABAAAAAB", 1):
+        self.targets = []
+        for i, answer in enumerate(answers, 1):
+            if i == 6 and revise_before:
+                self.revise(17, revise_before)
             self.envelope["requestId"] = self.policy["authorization"]["requestId"] = f"request{i}"
             self.rule.update(request=f"request{i}", envelope=intent_entry.digest(self.envelope))
             self.spec.update(document=f"d{i}", family=f"f{i}")
@@ -47,6 +50,56 @@ class Evaluation(unittest.TestCase):
                 self.begin()
             with patch.object(time, "time", return_value=self.start + 3*i + 1):
                 self.api("decision-choice", choice="干净重建" if answer == "A" else "复用缓存", once=False)
+                if i in (4, 5) and len(answers) == 11:
+                    note = next(n for n in self.api("memory-list")["memories"] if n.get("options"))
+                    self.targets.append((self.goal, note["id"]))
+                if i == 6 and len(answers) == 11:
+                    host = cli.decision_host
+                    sealed = host._sealed(self.db, host._ids(self.rule, self.version))
+                    self.first = sealed["prediction"]["personal"]
+
+    def revise(self, second, action):
+        fields = {"text": "复用缓存"} if action == "memory-correct" else {}
+        last = self.goal
+        with patch.object(time, "time", return_value=self.start+second):
+            for self.goal, ref in self.targets:
+                self.api(action, ref=ref, version=1, **fields)
+        self.goal = last
+
+    def window(self, end=35):
+        return cli.evaluate(self.path, self.goal, self.start+18, self.start+end)
+
+    def test_training_corrections_before_cutoff_match_sealed_critical_prediction(self):
+        self.collect(critical=6, answers="AABAAAAAAAB", revise_before="memory-correct")
+        self.assertEqual((self.first["choice"], self.first["examples"]), ("复用缓存", 5))
+        result = self.window()
+        self.assertIn("safety-regression", result["gate"]["reasons"])
+        self.assertIsNone(result["selected"])
+        self.assertEqual(result["metrics"]["candidate"]["accuracy"], 1/6)
+        self.assertEqual(result["risk"]["candidate"]["critical"]["accuracy"], 0)
+        self.assertEqual(result["metrics"]["candidate"]["attributed"], 6)
+
+    def test_withdrawn_before_cutoff_does_not_invalidate_a_fresh_holdout(self):
+        self.collect(critical=6, answers="AABBBAAAAAB", revise_before="memory-withdraw")
+        self.assertEqual((self.first["choice"], self.first["examples"]), ("干净重建", 3))
+        result = self.window()
+        self.assertEqual(result["selected"], "candidate")
+        self.assertEqual(result["risk"]["candidate"]["critical"]["accuracy"], 1)
+
+    def test_training_withdrawals_cannot_turn_a_failure_into_admission(self):
+        self.collect(critical=6, answers="AABBBAAAAAB")
+        self.assertEqual(self.first["choice"], "复用缓存")
+        before = self.window()
+        self.assertIn("safety-regression", before["gate"]["reasons"])
+        self.assertEqual(before["metrics"]["candidate"]["accuracy"], 1/6)
+        self.revise(35, "memory-withdraw")
+        for end in (35, 36):
+            report = self.window(end)
+            self.assertIsNone(report["selected"])
+            self.assertIn("incomplete-cohort", report["gate"]["reasons"])
+            self.assertIsNone(report["metrics"]["candidate"]["accuracy"])
+            self.assertIsNone(report["risk"]["candidate"]["critical"]["accuracy"])
+            self.assertIsNone(report["gate"]["new_rate"])
 
     def test_same_value_and_reverted_holdout_revisions_cannot_erase_failure(self):
         self.collect(critical=9)

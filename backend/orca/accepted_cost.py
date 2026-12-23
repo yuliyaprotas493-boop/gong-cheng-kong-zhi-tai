@@ -41,11 +41,11 @@ def _cohort(config, store):
             raise ValueError("ambiguous request identity")
         return key
 
-    def expect(scope, run, stage, seat):
+    def expect(scope, run, stage, seat, step=None):
         invocation = run["invocation"]
         if not mr.identifier(invocation) or run["scope"] != resource or invocation in calls:
             raise ValueError("conflicting invocation or account")
-        calls[invocation] = (scope, stage, seat)
+        calls[invocation] = (scope, stage, seat, step)
 
     for key, plan in data.get("goalPlanning", {}).items():
         if key != plan["envelope"]["requestId"]:
@@ -74,9 +74,10 @@ def _cohort(config, store):
             runs.append(task["textExecution"])
         for i, run in enumerate(runs):
             stage = "repair" if i else spend.stages.step_phase(task["goalStep"]["key"])
-            expect(scope, run, stage, run["seat"])
+            step = task["goalStep"]["key"]
+            expect(scope, run, stage, run["seat"], step)
             if run.get("autoReview"):
-                expect(scope, run["autoReview"], "review", run["autoReview"]["reviewer"])
+                expect(scope, run["autoReview"], "review", run["autoReview"]["reviewer"], step)
     return scopes, goals, calls
 
 
@@ -193,6 +194,28 @@ def _active_calls(db, root, contract, keys=None):
     return calls, plan
 
 
+def _detailed_scopes(db, scopes):
+    # A v2 request may coexist with a v3 policy for a different request.
+    if not spend.limits.detailed(db):
+        return set()
+    detailed = set()
+    for scope in scopes:
+        row = db.execute("SELECT rules FROM requests WHERE scope=?", (scope,)).fetchone()
+        if row and row["rules"]:
+            try:
+                spend.stages.require_attribution(db, scope, json.loads(row["rules"])["groups"])
+            except spend.BudgetError:
+                raise ValueError("account attribution changed") from None
+            detailed.add(scope)
+    return detailed
+
+
+def _attributed(charge, stage, step, detailed):
+    allocation = charge.get("stage"), charge.get("step")
+    return (allocation == (stage, step)
+            or allocation == (None, None) and charge["scope"] not in detailed)
+
+
 def receipts_match(db, root, contract, invocations, *, unit=None, keys=None):
     """Check published charges against completed receipts in one account snapshot.
 
@@ -214,6 +237,7 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None):
             if (not spend.reconciled(connection, balance) or not spend.limits.enabled(connection)
                     or unit is not None and balance["unit"] != unit):
                 return False
+            detailed = _detailed_scopes(connection, (scope,))
             for name, (stage, step, seat, action, sealed) in calls.items():
                 raw = connection.execute("SELECT * FROM charges WHERE invocation=? AND scope=? AND published=1",
                                          (name, scope)).fetchone()
@@ -221,7 +245,7 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None):
                     return False
                 charge = dict(raw)
                 if (type(invocations) is dict and invocations.get(name, stage) != stage
-                        or charge.get("stage") not in (None, stage) or charge.get("step") not in (None, step)):
+                        or not _attributed(charge, stage, step, detailed)):
                     return False
                 receipt = _receipt(Path(root), name)
                 actual_attempt(receipt)
@@ -248,6 +272,7 @@ def _charges(connection, root, scopes, calls, unit):
     totals, phases, external = Counter(), {}, Counter()
     missing = set(calls)
     seen = set()
+    detailed = _detailed_scopes(connection, scopes)
     for raw in connection.execute("SELECT * FROM charges"):
         charge = dict(raw)
         invocation, scope = charge["invocation"], charge["scope"]
@@ -263,7 +288,7 @@ def _charges(connection, root, scopes, calls, unit):
         stage = charge.get("stage") or (label[1] if label else "unknown")
         if stage not in spend.stages.PHASES:
             stage = "unknown"
-        if label and (scope, stage) != label[:2]:
+        if label and (scope != label[0] or not _attributed(charge, label[1], label[3], detailed)):
             raise ValueError("account attribution changed")
         missing.discard(invocation)
         receipt = _receipt(root, invocation)

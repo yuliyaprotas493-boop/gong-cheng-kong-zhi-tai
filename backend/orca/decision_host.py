@@ -85,8 +85,19 @@ def _attach(db, row, decision, spec, prepared, path):
         bind_source(conn, goal, rule, path, materials)
         old = conn.execute("SELECT * FROM rooms WHERE goal=?", (goal,)).fetchone()
         if old:
-            if tuple(old)[:-1] != fields:
+            if tuple(old)[2:-1] != fields[2:]:
                 raise ValueError("decision enrollment changed")
+            if old["enrollment"] != row["enrollmentId"]:
+                # The original observation, exposure, corrections and tombstones
+                # all survive. Never move a room back to a superseded enrollment.
+                conn.execute("""CREATE TABLE IF NOT EXISTS retired_rooms(
+                    goal TEXT NOT NULL, enrollment TEXT NOT NULL,
+                    PRIMARY KEY(goal,enrollment)) STRICT""")
+                if conn.execute("SELECT 1 FROM retired_rooms WHERE goal=? AND enrollment=?",
+                                (goal, row["enrollmentId"])).fetchone():
+                    raise ValueError("retired enrollment")
+                conn.execute("INSERT INTO retired_rooms VALUES(?,?)", (goal, old["enrollment"]))
+                conn.execute("UPDATE rooms SET enrollment=? WHERE goal=?", (row["enrollmentId"], goal))
             return
         count = conn.execute("SELECT count(*) FROM notes WHERE goal=? AND version=1", (goal,)).fetchone()[0]
         if count + len(materials) > 128:
@@ -100,7 +111,8 @@ def _attach(db, row, decision, spec, prepared, path):
 
 def intake(path, policy, config, command, envelope, factory):
     """Only an explicit commission command can spend. Never parse authority from user text."""
-    from goal_wakeup import read_config
+    import mobile_goal
+    from task_snapshot import JsonSnapshot
     if policy["source"] not in ("mobile", "local"):
         raise ValueError("unsupported decision source")
     if command.startswith("activate ") and policy["source"] == "mobile":
@@ -170,10 +182,14 @@ def intake(path, policy, config, command, envelope, factory):
         # Enrollment and the private projection are separate durable stores.
         # A retry repairs a missing projection without reissuing the plan.
         try:
-            row = next(r for r in read_config(policy["config"])["goals"] if r["id"] == result["goalId"])
-            if row["delegation"] != current():
-                raise ValueError("delegation changed")
-            _attach(db, row, decision, spec, prepared, path)
+            wake = policy["config"]
+            with mobile_goal.runner.mr.lock(JsonSnapshot(wake).lock_path):
+                row = next(r for r in mobile_goal.wake.read_config(wake)["goals"] if r["id"] == result["goalId"])
+                live, _, _, _ = mobile_goal._access(wake, row["id"], row["authorizationDigest"], readonly=True)
+                if (not mobile_goal.wake.enrollment_matches(live, config, row)
+                        or row["delegation"] != current()):
+                    raise ValueError("delegation changed")
+                _attach(db, row, decision, spec, prepared, path)
         except (OSError, sqlite3.Error, StopIteration, KeyError, ValueError):
             return dict(result, decisionProjection="requires_recheck")
     return result
@@ -191,14 +207,17 @@ def _binding(db, row):
         if (record["enrollment"] != row.get("enrollmentId")
                 or record["mandate"] != intent_entry.digest(row.get("delegation"))):
             raise ValueError("decision enrollment changed")
-        return dict(record)
+        # Older clients already hold the original sealed version. Rotate
+        # their response token on re-enrollment without re-keying the ledger.
+        token = record["version"]
+        if (conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_rooms'").fetchone()
+                and conn.execute("SELECT 1 FROM retired_rooms WHERE goal=?", (goal,)).fetchone()):
+            token = "rooms:" + ledger._digest(token, goal, record["enrollment"])
+        return dict(record, response_token=token)
 
 
-def project(db, row, brief, steps=()):
-    from decision_culture import views, filter_notes
-    record = _binding(db, row)
-    if not record:
-        return None
+def _advice(db, row, record):
+    """Share the visibility check across reads, feedback and cultural corrections."""
     rule = row["delegation"]
     ids = _ids(rule, record["version"])
     decision = _sealed(db, ids)
@@ -207,9 +226,19 @@ def project(db, row, brief, steps=()):
     state = decision_samples.response_state(db, row["id"], _scope(rule), decision,
                                             document=record["document"], family=record["family"])
     responded = state in ("once", "project", "withdrawn")
-    result = dict(options=decision["options"], version=decision["version"],
-                  responseState=state, responded=responded)
     visible = bool(record["shown"] or responded or ledger.advice_seen(db, **ids))
+    return decision, state, responded, visible
+
+
+def project(db, row, brief, steps=()):
+    from decision_culture import views, filter_notes
+    record = _binding(db, row)
+    if not record:
+        return None
+    rule = row["delegation"]
+    decision, state, responded, visible = _advice(db, row, record)
+    result = dict(options=decision["options"], version=record["response_token"],
+                  responseState=state, responded=responded)
     materials = list(views(db, row, record)) if visible else []
     brief["memories"] = filter_notes(brief["memories"], record, materials, allow_withdraw=True)
     if not visible:
@@ -236,7 +265,7 @@ def respond(path, config, row, body):
         # The comparison uses integer seconds. Wait outside the enrollment
         # lock, then revalidate authority and the sealed version in full.
         pre = _binding(db, row)
-        if pre and pre["version"] == body.get("version"):
+        if pre and pre["response_token"] == body.get("version"):
             obs = _sealed(db, _ids(row["delegation"], pre["version"]))
             wait = obs["sealed_at"] + 1 - time.time() if obs else 0
             if 0 < wait <= 1:
@@ -246,7 +275,7 @@ def respond(path, config, row, body):
         if not mobile_goal.wake.enrollment_matches(live, config, row):
             raise ValueError("enrollment changed")
         record = _binding(db, row)
-        if not record or body["version"] != record["version"]:
+        if not record or body["version"] != record["response_token"]:
             raise ValueError("stale decision")
         action, rule = body["action"], row["delegation"]
         extra = set(body) - {"action", "id", "version"}
@@ -274,10 +303,12 @@ def respond(path, config, row, body):
                                               family=record["family"], once=body["once"])
         elif action == "decision-feedback" and extra == {"track", "source", "sourceVersion", "outcome"}:
             from decision_culture import views
-            if not record["shown"] and not ledger.advice_seen(db, **ids) and not ledger.outcomes(db, **ids):
+            decision, _, _, visible = _advice(db, row, record)
+            if not visible:
                 raise ValueError("advice not viewed")
-            refs = {("professional", "professional", 1)}
-            refs.update(("culture", v["source"], v["version"]) for v in views(db, row, record))
+            refs = {("culture", v["source"], v["version"]) for v in views(db, row, record)}
+            if decision["prediction"]["professional"]["recommendation"]:
+                refs.add(("professional", "professional", 1))
             key = (body["track"], body["source"], ledger._time(body["sourceVersion"]))
             if key not in refs:
                 raise ValueError("feedback source changed")

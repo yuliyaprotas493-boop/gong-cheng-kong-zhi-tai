@@ -8,6 +8,8 @@ from decision_record import _digest, _identity, _open, _strings, _text, _time, s
 from scoped_memory import Fact
 from decision_rooms import research
 
+HISTORY_BYTES = 32768
+
 
 def predict(bundle, *, options, domain, context, as_of, request_id):
     """Binary choices only. Same context receives twice the weight. Older
@@ -120,7 +122,7 @@ def observe(db, *, subject, project, request_id, version, input_version, policy_
         as_of = previous.get("as_of", now)
     cutoff = as_of
     bundle = memory.compile(scope, required=(), optional=refs, now=now, as_of=cutoff,
-                            max_bytes=32768)
+                            max_bytes=HISTORY_BYTES)
     # No personal data or first-round opinions are passed into compare().
     room = research(candidates=candidates, weights=weights, inquiry=inquiry,
                    budget=budget, authorized=authorized,

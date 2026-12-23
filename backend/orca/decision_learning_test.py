@@ -136,6 +136,26 @@ class Learning(TestCase):
             self.assertEqual(result["forecasts"]["recent"]["4"][0], "A")
             self.assertEqual(result["forecasts"]["candidate"]["4"], ("A", 0.9))
 
+    def test_only_pre_cutoff_edits_can_replace_training_preferences(self):
+        for timestamp in (39, 40, 41, 199):
+            rows = self.rows[:]
+            rows[2] = replace(rows[2], corrected=True, known=timestamp)
+            result = replay(rows, freeze(rows, **self.params))
+            self.assertEqual(result["totals"]["candidate"]["attributed"], 6)
+            if timestamp < 40:
+                self.assertTrue(result["gate"]["admit"])
+                self.assertEqual(result["forecasts"]["recent"]["4"][0], "B")
+            else:
+                self.assertFalse(result["gate"]["admit"])
+                self.assertIn("incomplete-cohort", result["gate"]["reasons"])
+                self.assertIsNone(result["totals"]["candidate"]["accuracy"])
+                self.assertEqual(result["delayed"], ["3"])
+        for flag in ("influenced", "refused"):
+            rows[2] = replace(self.rows[2], corrected=True, known=39, **{flag: True})
+            result = replay(rows, freeze(rows, **self.params))
+            self.assertEqual(result["forecasts"]["candidate"]["4"], ("A", 0.9))
+            self.assertEqual(result["forecasts"]["recent"]["4"][0], "A")
+
     def test_personal_event_is_idempotent(self):
         with tempfile.TemporaryDirectory() as path:
             db = Path(path) / "ledger"

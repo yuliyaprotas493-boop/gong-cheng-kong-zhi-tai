@@ -55,3 +55,45 @@ def publish(root, path, rec, hold, expected, persist, *, scope=None):
         rec["state"] = "in_flight"
         persist(path, rec)
         return True
+
+
+def _current(root, path, rec, hold, scope, binding, source):
+    """Read the committed reservation after publication and the last authorization check.
+
+    A restored database can have the same identity, revision and prices but
+    predate this invocation. No DB locks are kept around network operations.
+    """
+    import json
+    try:
+        if rec["state"] != "in_flight" or json.loads(path.read_bytes()) != rec:
+            return False
+        if hold is None:
+            return "budget" not in rec and not account._active(root)
+        if rec["budget"] != hold:
+            return False
+        with account._connection(root) as db:
+            row = account._balance(db)
+            available = row["cap"] - row["spent"] - row["held"]
+            if (row["unit"] != hold["unit"] or row["revision"] != hold["revision"]
+                    or not account.reconciled(db, row) or available < 0):
+                return False
+            route, price = account._price(db, binding, source)
+            charge = db.execute("SELECT * FROM charges WHERE invocation=? AND actual IS NULL",
+                                (rec["invocation"],)).fetchone()
+            key, stage, step = account.stages.parts(scope)
+            if (not charge or charge["scope"] != key or charge["fingerprint"] != rec["fingerprint"]
+                    or charge["revision"] != row["revision"] or charge["route"] != route
+                    or price != charge["reserved"] or price != hold["reservedMicros"]
+                    or account.limits.enabled(db) and charge["published"] != 1
+                    or account.limits.detailed(db) and (charge["stage"], charge["step"]) != (stage, step)):
+                return False
+            return account.limits.remaining(db, scope, available, publishing=True) >= 0
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return False
+
+
+def require_current(root, path, rec, hold, scope, binding, source, blocker):
+    reason = blocker()
+    if reason or not _current(root, path, rec, hold, scope, binding, source):
+        rec["recoveryReason"] = reason or "publication_changed"
+        raise account.BudgetError("publication changed")

@@ -66,17 +66,9 @@ def run(control, channel, seat):
             return latest == job and current == permit and digest(target.private(permit_path)) == digest(permit)
 
         def connect(selected, cwd):
-            agent = target.client(permit, selected, cwd)
-            send = agent.send
-
-            def send_once(prompt, timeout):
-                # The reservation and crash marker may themselves take time.
-                if not authorized():
-                    raise PermissionError("handoff revoked before send")
-                return send(prompt, timeout)
-
-            agent.send = send_once
-            return agent
+            # run_bound rechecks before_prompt after the durable publication,
+            # then verifies that the on-disk receipt still has its own hold.
+            return target.client(permit, selected, cwd)
 
         if checkpoint.exists():
             previous = target.private(checkpoint)

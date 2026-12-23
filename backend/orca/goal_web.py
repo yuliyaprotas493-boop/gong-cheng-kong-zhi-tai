@@ -763,7 +763,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
     if action == "command":
         return invoke(body["command"])
     if action == "detail":
-        sync, store, loaded, report = mobile.owner_sync(path, gid, row["authorizationDigest"])
+        sync, store, loaded, report, proof = mobile.owner_sync(path, gid, row["authorizationDigest"])
     else:
         sync = invoke("sync")
     if action == "advance":
@@ -782,7 +782,6 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                           and contract["expiresAt"] > mobile.time.time()
                           and goal.get("digest") == goal_planner.gc.digest(contract)
                           and goal.get("channelBriefDigest") == goal_planner.gc.digest(channel["instructions"]))
-        handoff_snapshot = report["planSnapshot"]
         states = {s["id"]: s["state"] for s in report["steps"]}
         positions = {t["id"]: i for i, t in enumerate(children, 1)}
         steps = []
@@ -806,8 +805,8 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 item.update(reviewPending=False, handoffEligible=False, manualRepairEligible=False)
         from owner_brief import project
         brief = project(cfg, row, loaded, sync)
-        mobile.confirm_read(path, cfg, row, store, loaded)
-        return dict(**sync, brain=brief, delegated="delegation" in row, steps=steps, handoffSnapshot=handoff_snapshot,
+        mobile.confirm_read(path, cfg, row, store, loaded, proof, phase=report["phase"])
+        return dict(**sync, brain=brief, delegated="delegation" in row, steps=steps, handoffSnapshot=report["planSnapshot"],
                     title=contract["objective"], bounds=contract["boundaries"],
                     acceptance=contract["acceptance"], autoReview=row["autoReview"], repairLimit=row["repairLimit"],
                     replanLimit=row.get("replanLimit",0), lanes=cfg.get("stepParallelism",1),

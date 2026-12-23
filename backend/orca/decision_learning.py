@@ -77,6 +77,7 @@ class Case:
     owner_ref: str | None = None
     safety_ref: str | None = None
     corrected: bool = False
+    owner_version: int | None = None
 
     @property
     def assessed(self):
@@ -109,8 +110,12 @@ class Case:
             raise ValueError("invalid feedback chronology")
 
     @property
+    def usable_history(self):
+        return self.choice is not None and not (self.refused or self.influenced)
+
+    @property
     def attributed(self):
-        return self.choice is not None and not (self.refused or self.influenced or self.corrected)
+        return self.usable_history and not self.corrected
 
 
 @dataclass(frozen=True)
@@ -130,9 +135,12 @@ _POLICIES = {"explicit": "explicit only", "recent": "last matched request",
 
 
 def _versions():
+    from decision_samples import CurrentChoices, _index, ScopedMemory
+    from decision_observer import HISTORY_BYTES
     implementation = [inspect.getsource(f) for f in (
-        Case, predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge)]
-    implementation += [subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
+        Case, predict, _forecast, _report, replay, evaluate_candidate, subtraction_gate.judge,
+        CurrentChoices._training, _index, ScopedMemory.compile)]
+    implementation += [HISTORY_BYTES, subtraction_gate.MAX_GROWTH, subtraction_gate.MIN_GAIN]
     return tuple(learning_loop.fingerprint([name, text, implementation])
                  for name, text in _POLICIES.items())
 
@@ -251,8 +259,11 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     frozen, missing = _freeze(cases, manifest.project, manifest.cutoff, manifest.end, manifest.candidate)
     if frozen != manifest:
         raise ValueError("frozen cohort changed")
-    history = [c for c in cases if c.at < manifest.cutoff and c.attributed
-               and c.known < manifest.cutoff]
+    # An edit known before the holdout replaces the training preference for
+    # both policies. It never supplies an independent evaluation label.
+    from decision_samples import CurrentChoices
+    history = (CurrentChoices._training(cases, manifest.cutoff) if type(cases) is CurrentChoices
+               else [c for c in cases if c.usable_history and c.known < manifest.cutoff])
     delayed = [c.event for c in cases if c.at < manifest.cutoff and c.known is not None
                and c.known >= manifest.cutoff]
     holdout = [c for c in cases if c.at >= manifest.cutoff]
@@ -317,8 +328,11 @@ def replay(cases, manifest, *, old_text=None, new_text=None, candidate=None):
     # Missing holdout labels or later edits invalidate the comparison. A
     # tombstone already in the development period cannot train the policy,
     # but it must not prevent every future comparison on fresh holdouts.
-    if revised or any(c.state == "unavailable" and (c.at >= manifest.cutoff or not c.withdrawn)
-                      for c in missing):
+    late_edit = any(c.corrected and c.usable_history and c.at < manifest.cutoff <= c.known
+                    for c in cases)
+    if revised or late_edit or any(c.state == "unavailable" and (
+            c.at >= manifest.cutoff or c.withdrawn_at is None or c.withdrawn_at >= manifest.cutoff)
+            for c in missing):
         reasons.append("incomplete-cohort")
     if any(not c.assessed for c in observations):
         reasons.append("unknown-safety")

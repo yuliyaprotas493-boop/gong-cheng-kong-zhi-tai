@@ -684,6 +684,20 @@ def transport_candidates(bindings, index, effort, native_only=False, review=Fals
         yield binding, None
 
 
+def _send(client, external, session, prompt, prompt_blocks, attempt):
+    started = time.monotonic()
+    if external:
+        reply = client.send(prompt, 180)
+        attempt["modelVerified"] = client.model_confirmed
+        if getattr(client, "failure", None):
+            attempt["reason"] = client.failure
+    else:
+        reply = client.call("session/prompt", {"sessionId": session.sid,
+            "prompt": prompt_blocks}, 180)
+    attempt["elapsedMs"] = int((time.monotonic() - started) * 1000)
+    return reply
+
+
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
@@ -957,16 +971,9 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                     prompt_started = True
                                     prompt_blocks = [{"type": "text", "text": prompt}]
                                     prompt_blocks.extend(image.prompt_block() for image in images)
-                                    started = time.monotonic()
-                                    if external:
-                                        reply = client.send(prompt, 180)
-                                        attempt["modelVerified"] = client.model_confirmed
-                                        if getattr(client, "failure", None):
-                                            attempt["reason"] = client.failure
-                                    else:
-                                        reply = client.call("session/prompt", {"sessionId": session.sid,
-                                            "prompt": prompt_blocks}, 180)
-                                    attempt["elapsedMs"] = int((time.monotonic() - started) * 1000)
+                                    spend_intent.require_current(root, receipt_path, rec, hold, spend_scope,
+                                                                 binding, source, blocker)
+                                    reply = _send(client, external, session, prompt, prompt_blocks, attempt)
                                     error = reply.get("error") if isinstance(reply, dict) else None
                                     delay = quota_delay(error)
                                     if delay is not None:

@@ -113,6 +113,12 @@ def dispatchable(config, row, root):
     if not live(config, row, root):
         return False
     if "delegation" not in row:
+        if "intentMaterials" in root["goalContract"]:
+            from intent_materials import require_current
+            try:
+                require_current(config["db"], root["goalContract"])
+            except ValueError:
+                return False
         return True
     from accepted_cost import receipts_match
     goal = root["goalContract"]

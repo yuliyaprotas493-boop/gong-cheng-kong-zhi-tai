@@ -59,13 +59,11 @@ def manage(path, config, row, body):
         record = _access(path, config, row)
         if record and correct:
             from decision_culture import views
-            from decision_host import _ids, ledger
+            from decision_host import _advice
             import json
             if body["ref"] in {v["ref"] for v in json.loads(record["materials"])}:
-                ids = _ids(row["delegation"], record["version"])
-                if (not (record["shown"] or ledger.advice_seen(config["db"], **ids)
-                         or ledger.outcomes(config["db"], **ids))
-                        or body["ref"] not in {v["ref"] for v in views(config["db"], row, record)}):
+                _, _, _, visible = _advice(config["db"], row, record)
+                if not visible or body["ref"] not in {v["ref"] for v in views(config["db"], row, record)}:
                     raise ValueError("cultural source not visible")
         owner_memory.change(config["db"], row["id"], body["ref"], body["version"], body.get("text"))
     return {"updated": True}

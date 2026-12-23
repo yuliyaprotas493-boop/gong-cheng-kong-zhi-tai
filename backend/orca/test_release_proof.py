@@ -11,6 +11,8 @@ import delegated_materials
 import goal_planner
 import goal_web
 import goal_wakeup as wake
+import mobile_goal
+import owner_brief
 import plan_proof
 import seat_files
 import task_text
@@ -36,6 +38,50 @@ class ReleaseProof(unittest.TestCase):
         path = c.root / "wake.json"
         path.write_text(json.dumps(dict(version=1, db=str(c.db), dataDir=str(c.root), goals=[row])))
         return c, path, lambda cmd: goal_web.dispatch(path, None, dict(action="command", id=c.id, command=cmd))
+
+    def test_fixed_inspection_rechecks_live_materials(self):
+        c = self.prepare(fixed.MaterialLifecycle)
+        root = ChannelTasks(c.db).get_task(c.id)
+        row = dict(id=c.id, authorizationDigest=wake.authorization_digest(c.db, root), autoReview=True, repairLimit=0)
+        path = c.root / "wake.json"
+        cfg = dict(version=1, db=str(c.db), dataDir=str(c.root), goals=[row])
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(wake.inspect_goal(cfg, row), "ready")
+        c.memory.withdraw(c.scope, "task")
+        before = c.db.read_bytes()
+        self.assertEqual(wake.inspect_goal(cfg, row), "authorization_changed")
+        with patch.object(wake, "advance_goal") as advance:
+            self.assertEqual(wake.cycle(path, advance=advance)["state"], "idle")
+            advance.assert_not_called()
+        self.assertEqual(c.db.read_bytes(), before)
+
+    def test_receipt_changed_while_projecting_owner_views(self):
+        c = self.prepare(proof.OwnerEvidence)
+        c.finish()
+        store = ChannelTasks(c.db)
+        step = store.get_task(c.goal)["goalContract"]["stepIds"]["a"]
+        run = store.get_task(step)["textExecution"]
+        for marker in (run, run["autoReview"]):
+            path = goal_planner.receipt_path(c.root, marker)
+            saved = path.read_bytes()
+            for action in ("detail", "status", "sync"):
+                with self.subTest(action=action, receipt=marker["invocation"]):
+                    target, attr = (owner_brief, "project") if action == "detail" else (mobile_goal, "_status")
+                    original = getattr(target, attr)
+                    def change(*args, **kwargs):
+                        result = original(*args, **kwargs)
+                        path.write_text(json.dumps(dict(json.loads(saved), output="changed")))
+                        return result
+                    try:
+                        with patch.object(target, attr, side_effect=change), self.assertRaisesRegex(ValueError, "evidence changed"):
+                            if action == "detail":
+                                c.api(action)
+                            else:
+                                c.command(action)
+                        c.check_views("blocked", False)
+                    finally:
+                        path.write_bytes(saved)
+                    self.assertTrue(c.api("detail")["status"]["canAccept"])
 
     def test_revoke_before_return_or_curated_snapshot_publication(self):
         for command in ("results", "files", "remember"):
@@ -116,6 +162,15 @@ class ReleaseProof(unittest.TestCase):
             self.assertEqual(run("sync")["status"]["phase"], phase)
             self.assertEqual(goal_web.dispatch(config, None, dict(action="detail", id=c.id))["status"]["phase"], phase)
             self.assertEqual(len(run("results")["results"]), 0 if changed else 2)
+
+        original = owner_brief.project
+        def change(*args):
+            result = original(*args)
+            path.write_text(json.dumps(dict(receipt, output="changed")))
+            return result
+        with patch.object(owner_brief, "project", side_effect=change), self.assertRaisesRegex(ValueError, "evidence changed"):
+            goal_web.dispatch(config, None, dict(action="detail", id=c.id))
+        self.assertEqual(run("status")["phase"], "blocked")
 
     def test_account_totals_must_reconcile_before_signoff(self):
         import spend_account

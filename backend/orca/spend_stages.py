@@ -102,6 +102,15 @@ def preserve(previous, replacement):
             raise BudgetError("group membership changed")
 
 
+def require_attribution(db, scope, groups):
+    # Missing or unknown keys must never silently disappear from a group sum.
+    assigned = {key for rule in groups.values() for key in rule["steps"]}
+    for name, key in db.execute("SELECT DISTINCT stage,step FROM charges WHERE scope=?", (scope,)):
+        Allocation(scope, name, key)
+        if groups and key is not None and key not in assigned:
+            raise BudgetError("unattributed step")
+
+
 def remaining(db, request, allocation, available, publishing):
     if not request["rules"]:
         return available
@@ -110,8 +119,7 @@ def remaining(db, request, allocation, available, publishing):
     stages, groups = rules["stages"], rules["groups"]
     if not stage or stages and stage not in stages:
         raise BudgetError("stage not authorized")
-    if db.execute("SELECT 1 FROM charges WHERE scope=? AND stage IS NULL LIMIT 1", (scope,)).fetchone():
-        raise BudgetError("unattributed stage")
+    require_attribution(db, scope, groups)
 
     def slack(rule, spent, count):
         if rule.get("maxCalls") is not None and count + int(not publishing) > rule["maxCalls"]:

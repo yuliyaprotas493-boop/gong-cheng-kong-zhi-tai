@@ -321,9 +321,11 @@ class Samples(TestCase):
         self.save(self.observe(10, 103, safety=safe), "A", 104)
         with patch("owner_memory.time.time", return_value=105):
             notes.change(self.db, "goal", prior[2].owner_ref, 2)
-        for end, stale in ((105, True), (106, False)):
+        self.save(self.observe(11, 106, safety=safe), "A", 107)
+        for cutoff, end, stale in ((103, 105, True), (103, 106, True),
+                                   (105, 108, True), (106, 108, False)):
             window = cases(self.db, self.scope, end-1)
-            result = replay(window, freeze(window, project="p", cutoff=103, end=end))
+            result = replay(window, freeze(window, project="p", cutoff=cutoff, end=end))
             self.assertEqual("incomplete-cohort" in result["gate"]["reasons"], stale)
             self.assertNotIn(prior[2].owner_ref, [c.owner_ref for c in window])
 
@@ -344,8 +346,35 @@ class Samples(TestCase):
             self.save(self.observe(i, 10*i, safety=safe), answer, 10*i+1)
         fresh = cases(self.db, self.scope, 109)
         result = replay(fresh, freeze(fresh, project="p", cutoff=50, end=110))
+        # The last corrected preference is also the recent baseline.
+        self.assertIn("no-improvement", result["gate"]["reasons"])
+        self.assertEqual(result["totals"]["recent"]["accuracy"], 5/6)
+        self.assertEqual(result["totals"]["candidate"]["accuracy"], 5/6)
+        for i, answer in enumerate("AAAAAB", 11):
+            self.save(self.observe(i, 10*i, safety=safe), answer, 10*i+1)
+        fresh = cases(self.db, self.scope, 169)
+        result = replay(fresh, freeze(fresh, project="p", cutoff=110, end=170))
         self.assertTrue(result["gate"]["admit"])
         self.assertEqual(result["totals"]["candidate"]["accuracy"], 5/6)
+
+    def test_frozen_preferences_share_the_observer_history_budget(self):
+        safe = dict(source="private", version=1, critical=False, mustEscalate=False, escalated=False)
+        for i, answer in enumerate("AAB", 1):
+            self.save(self.observe(i, 10*i, safety=safe), answer, 10*i+1)
+        memory, refs = history(self.db, self.scope, 40)
+        budget = memory.compile(self.scope, required=refs[:2], now=40).used_bytes
+        with patch("decision_observer.HISTORY_BYTES", budget):
+            d = self.observe(4, 40, safety=safe)
+            personal = d["prediction"]["personal"]
+            self.assertEqual((personal["examples"], personal["choice"]), (2, None))
+            self.save(d, "A", 41)
+            cohort = cases(self.db, self.scope, 49)
+            frozen = freeze(cohort, project="p", cutoff=40, end=50)
+            result = replay(cohort, frozen)
+            forecast = result["forecasts"]["candidate"][cohort[-1].event]
+            self.assertEqual(forecast, (personal["choice"], personal["probability"]))
+        with self.assertRaises(ValueError):
+            replay(cohort, frozen)
 
     def test_ordinary_notes_are_not_choices(self):
         notes.import_item(self.db, "goal", "ordinary", authorized=True,
