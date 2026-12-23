@@ -77,19 +77,12 @@ def _access(db, root, grant):
     """A handoff grant may narrow, but never substitute for, the source grant."""
     goal = root["goalContract"]
     from channels import goal_origin
-    if not goal_origin.recognized(db, goal):
-        raise PermissionError("handoff origin requires review")
-    if "intentOwner" not in goal and ("intentGeneration" in goal or "intentBinding" in goal):
-        raise PermissionError("handoff source changed")
+    if not goal_origin.recognized(db, goal, channel=root["channel_id"]):
+        raise PermissionError("handoff source changed" if "intentOwner" in goal else "handoff origin requires review")
     if "intentOwner" in goal:
         from intent_entry import digest
-        from channel_tasks_goal import fixed_binding
-        generation = goal.get("intentGeneration")
-        if (type(generation) is not int or generation != grant.generation
-                or digest([grant.source.owner, grant.source.project]) != goal["intentOwner"]
-                or goal.get("intentBinding") != fixed_binding(
-                    db, root["channel_id"], gc.digest(goal["contract"]), goal["intentOwner"],
-                    generation, goal.get("intentMaterials"))):
+        if (goal.get("intentGeneration") != grant.generation
+                or digest([grant.source.owner, grant.source.project]) != goal["intentOwner"]):
             raise PermissionError("handoff source changed")
     if "intentMaterials" in goal:
         from intent_materials import require_current

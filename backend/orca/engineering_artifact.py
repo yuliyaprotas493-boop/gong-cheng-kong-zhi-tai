@@ -325,7 +325,7 @@ def from_task(db, data_dir, task_id, revision, digest, repo, destination, base, 
                     or gr.step_state(store, task) != 'accepted'):
                 raise ValueError('current accepted task and active goal required')
             store._require_unblocked_ancestry(task)
-            output = tt.read_output(data_dir, task)
+            output = tt.read_output(data_dir, task, store)
             if output != task['result'] or sha(output.encode()) != digest:
                 raise ValueError('exact reviewed output required')
             return output, {'goalId': root_id, 'taskId': task_id, 'taskRevision': revision,

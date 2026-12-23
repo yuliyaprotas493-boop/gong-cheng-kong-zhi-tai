@@ -1,4 +1,5 @@
 """One independent model review. Claims, I/O and evidence have separate lifetimes."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -55,7 +56,7 @@ def check_task(store, root, task):
     prompt_input = store.text_input(task["id"])
     if hashlib.sha256(prompt_input.encode()).hexdigest() != run.get("inputDigest"):
         raise BlockedError("task input changed")
-    output = tt.read_output(root, task)
+    output = tt.read_output(root, task, store)
     author_receipt = json.loads((Path(root) / "resource-receipts" / (run["invocation"] + ".json")).read_text())
     if "receiptDigest" in run and gc.digest(author_receipt) != run["receiptDigest"]:
         raise BlockedError("author receipt changed")
@@ -189,6 +190,7 @@ def finish(store, valid, *, root, task_id, claim, rec):
             or run.get("autoReview") != marker or run.get("invocation") != marker["authorInvocation"]
             or hashlib.sha256(store.text_input(task_id).encode()).hexdigest() != claim.input_digest):
         raise BlockedError("review result is stale")
+    rec = tt.spend_intent.replay(root, rec, task=task, store=store, review=True, adopting=True)
     if rec.get("state") == "resource_waiting":
         marker.update(status="resource_waiting", retryAfter=time.time() + active["goalContract"]["contract"]["retryDelaySec"])
     elif rec.get("state") != "completed" or not valid or gc.launch_blocker(store, task, claiming=False):
@@ -289,21 +291,38 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
         return result
 
 
-def verify_evidence(store, root, task, output):
+def check_recorded_charge(root, task, store, proof):
+    from accepted_cost import _receipt
+    run = task["textExecution"]
+    marker = run["autoReview"]
+    evidence = run["review"]["modelEvidence"]
+    receipt = _receipt(Path(root), marker["invocation"])
+    if (receipt.get("state") != "completed" or marker.get("scope") != tt.scope_of(root)
+            or marker.get("status") != "recorded" or marker.get("authorInvocation") != run["invocation"]
+            or marker["invocation"] != evidence["invocation"]
+            or "receiptDigest" in evidence and gc.digest(receipt) != evidence["receiptDigest"]
+            or tt.spend_intent.replay(root, receipt, task=task, store=store, review=True, proof=proof) is not receipt):
+        raise BlockedError("unverified reviewer budget history")
+    return receipt
+
+
+def verify_evidence(store, root, task, output, proof=None):
     """The reviewer must attest this exact output and the stored decision."""
     run = task["textExecution"]
     marker = run["autoReview"]
     result = run["review"]
     evidence = result["modelEvidence"]
     task_id = task["id"]
-    if not mr.identifier(marker["invocation"]) or marker.get("scope") != tt.scope_of(root):
-        raise BlockedError("review receipt directory or identity changed")
-    receipt = json.loads((root / "resource-receipts" / (marker["invocation"] + ".json")).read_text())
     active = store.get_task(task["root"])
     contract = active["goalContract"]["contract"]
     prompt = prompt_for(store.text_input(task_id), output, run, contract_files=contract.get("contextFiles"))
     expected = fingerprint(marker, run["seat"], prompt, gc.allows_subscription(contract))
-    author_receipt = json.loads((root / "resource-receipts" / (run["invocation"] + ".json")).read_text())
+    from accepted_cost import _receipt
+    author_receipt = _receipt(Path(root), run["invocation"])
+    with nullcontext(proof) if proof is not None else tt.spend_intent.Evidence(root) as snapshot:
+        receipt = check_recorded_charge(root, task, store, snapshot)
+        if tt.spend_intent.replay(root, author_receipt, task=task, store=store, proof=snapshot) is not author_receipt:
+            raise BlockedError("unverified author budget history")
     author = review.actual_attempt(author_receipt)
     actual = review.actual_attempt(receipt)
     verdict = review.decision(receipt.get("output"))
@@ -311,12 +330,10 @@ def verify_evidence(store, root, task, output):
             or (marker.get("reviewer"), marker.get("action")) not in review.REVIEWERS
             or not mr.org.permits(marker["reviewer"], marker["action"], author_seat=run["seat"])
             or marker.get("promptDigest") != hashlib.sha256(prompt.encode()).hexdigest()
-            or evidence.get("invocation") != marker.get("invocation") or marker.get("status") != "recorded"
-            or marker.get("outputDigest") != run.get("outputDigest") or marker.get("authorInvocation") != run.get("invocation")
-            or receipt.get("invocation") != marker["invocation"] or receipt.get("seat") != marker["reviewer"]
+            or marker.get("outputDigest") != run.get("outputDigest")
+            or receipt.get("seat") != marker["reviewer"]
             or receipt.get("action") != marker["action"] or author_receipt.get("action") != run.get("action")
             or receipt.get("dispatchGeneration") != marker.get("dispatchGeneration")
-            or "receiptDigest" in evidence and gc.digest(receipt) != evidence["receiptDigest"]
             or "receiptDigest" in run and gc.digest(author_receipt) != run["receiptDigest"]
             or receipt.get("fingerprint") != expected or evidence.get("authorModel") != author
             or evidence.get("actualModel") != actual or review.model_id(actual["model"]) == review.model_id(author["model"])

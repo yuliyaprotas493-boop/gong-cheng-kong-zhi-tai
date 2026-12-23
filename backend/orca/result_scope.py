@@ -1,6 +1,10 @@
 """Literal quotation checks on outgoing text. Never modify the reviewed artifact."""
-from channel_tasks import BlockedError
+from channel_tasks import BlockedError, ChannelTaskError
 from channels import goal_contract as gc
+
+
+class RestrictedQuote(BlockedError):
+    """A deterministic local refusal, before any invocation or reservation."""
 
 
 def _strings(value):
@@ -44,4 +48,31 @@ def require_scope(files, recipient, *payload):
         if name in allowed:
             continue
         if any(quote in field for quote in _quotes(name, text) for field in fields):
-            raise BlockedError("restricted context quoted outside recipient scope")
+            raise RestrictedQuote("restricted context quoted outside recipient scope")
+
+
+def dispatch_state(store, task, goal, state, directory):
+    """Exclude known refusals from scheduling. Never authorize a send here."""
+    files = goal["contract"].get("contextFiles")
+    if not files or state not in ("ready", "review_required"):
+        return state
+    recipient = (task["owner"] if state == "ready" else
+                 (task["textExecution"].get("autoReview") or {}).get("reviewer", "menxia.1"))
+    if isinstance(recipient, str) and len(gc.scoped_files(files, recipient)) == len(files):
+        return state
+    try:
+        if state == "ready":
+            import json
+            require_scope(files, task["owner"], json.loads(store.text_input(task["id"])))
+        elif directory is not None:
+            from task_text import read_output
+            from review_execution import prompt_for
+            run = task["textExecution"]
+            # Legacy prompts are only reconstructed locally for recovery.
+            prompt_for(store.text_input(task["id"]), read_output(directory, task, store), run, contract_files=files)
+    except RestrictedQuote:
+        return "requires_recheck"
+    except (ChannelTaskError, ValueError, KeyError, OSError, TypeError):
+        # Other failures still belong to the regular claim/reconciliation path.
+        pass
+    return state

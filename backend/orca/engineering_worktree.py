@@ -1,4 +1,4 @@
-"""Persistent, task-bound Git worktrees for already-reviewed engineering deliveries.
+"""Task-bound Git worktrees for reviewed engineering deliveries.
 
 Worktrees contain only an exact approved patch over its recorded base. This
 module never executes project code, commits, publishes, or accepts a delivery.
@@ -569,7 +569,7 @@ def _context(config_path, goal_id, delivery_id):
             or proof.get("evidence", {}).get("planDigest") != goal["digest"]
             or proof.get("outputDigest") != (task.get("textExecution") or {}).get("outputDigest")):
         raise ValueError("delivery evidence does not match current task")
-    output = tt.read_output(cfg["dataDir"], task)
+    output = tt.read_output(cfg["dataDir"], task, store)
     files = ea.parse(output, policy["baseCommit"], spec["allowedPaths"])
     destination = Path(spec["destination"])
     if (destination.is_symlink() or not destination.is_dir()
@@ -602,7 +602,7 @@ def _context(config_path, goal_id, delivery_id):
                     and current_goal["digest"] == goal["digest"]
                     and gr.step_state(fresh, current_task) == "accepted"
                     and current_task.get("engineeringDelivery") == proof
-                    and tt.read_output(current["dataDir"], current_task) == output)
+                    and tt.read_output(current["dataDir"], current_task, fresh) == output)
         except Exception:
             return False
     return cfg, row, task, proof, files, patch, guard, spec

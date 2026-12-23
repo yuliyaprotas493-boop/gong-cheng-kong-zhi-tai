@@ -241,12 +241,12 @@ class DispatchWave:
         self._perform(group, "finalize", generation)
         return [item.result if item.error is None else None for item in group]
 
-    @staticmethod
-    def _record(task, receipt, valid, store):
+    def _record(self, task, receipt, valid, store):
         generation = task["textExecution"].get("dispatchGeneration")
         if receipt.get("state") == "completed" and (
                 not valid or not generation or receipt.get("dispatchGeneration") != generation):
             receipt = {**receipt, "state": "authority_changed"}
+        receipt = tt.spend_intent.replay(self.root, receipt, task=task, store=store, adopting=True)
         return store.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
 
     def recover(self, evidence, contract_digest):

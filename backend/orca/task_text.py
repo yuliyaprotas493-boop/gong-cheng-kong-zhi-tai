@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import pool_capacity
 import spend_intent
 import dispatch_fence as fence
@@ -34,7 +34,7 @@ def task_lock(db, task_id):
     return db.parent / (db.name + ".text-locks") / (hashlib.sha256(task_id.encode()).hexdigest() + ".lock")
 
 
-def read_output(root, task):
+def read_output(root, task, store=None, proof=None):
     run = task.get("textExecution", {})
     if run.get("scope") != scope_of(root) or not mr.identifier(run.get("invocation")):
         raise BlockedError("resource receipt directory changed or invocation missing")
@@ -50,6 +50,13 @@ def read_output(root, task):
             or receipt.get("state") != "completed" or not isinstance(output, str)
             or hashlib.sha256(output.encode()).hexdigest() != run.get("outputDigest")):
         raise BlockedError("receipt output changed or is unverified")
+    with nullcontext(proof) if proof is not None else spend_intent.Evidence(root) as snapshot:
+        if spend_intent.replay(root, receipt, task=task, store=store, proof=snapshot) is not receipt:
+            raise BlockedError("unverified author budget history")
+        if proof is None and (run.get("review") or {}).get("method") == "model":
+            # Standalone readers do not necessarily call verify_model_review.
+            from review_execution import check_recorded_charge
+            check_recorded_charge(root, task, store, snapshot)
     return output
 
 
@@ -63,22 +70,23 @@ def ledger_write(db):
 def apply_receipt(db, task, receipt, *, root, authorization_guard=None):
     with ledger_write(db):
         if receipt.get("state") != "completed":
-            return _apply_receipt(db, task, receipt)
+            return _apply_receipt(db, task, receipt, root)
         generation = task["textExecution"].get("dispatchGeneration")
         with fence.commit(root, mr, cfg, generation, authorization_guard) as valid:
             if not valid or generation != receipt.get("dispatchGeneration"):
                 # Retain the original receipt as evidence, never adopt a revoked result.
                 receipt = {**receipt, "state": "authority_changed"}
-            return _apply_receipt(db, task, receipt)
+            return _apply_receipt(db, task, receipt, root)
 
 
-def _apply_receipt(db, task, receipt):
+def _apply_receipt(db, task, receipt, root):
     """Retry only the same CAS write after unrelated ledger changes."""
     run = task["textExecution"]
     for attempt in range(3):
         try:
             fresh = ChannelTasks(db)
-            return fresh.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
+            checked = spend_intent.replay(root, receipt, task=task, store=fresh, adopting=True)
+            return fresh.apply_text_receipt(task["id"], checked, expected_revision=task["revision"])
         except RevisionConflictError:
             # Recheck exact claim, original input and ancestry on every retry.
             if attempt == 2:
@@ -106,7 +114,7 @@ def claim_evidence(store, root, current, expected_revision, seat, action, effort
     store._text_guard(current, seat)
     try:
         receipt = recover_claim(root, current, store.text_input(current["id"]), seat=seat, action=action,
-            effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images)
+            effort=effort, allow_subscription=allow_subscription, scope=scope_of(root), resources=mr, images=images, store=store)
     except ValueError as exc:
         raise BlockedError(str(exc)) from exc
     if receipt.get("state") == "resource_waiting" and not retry_safe(
@@ -303,7 +311,7 @@ def review_task(db, root, task_id, *, reviewer, output_digest, approved, evidenc
         author = task.get("textExecution", {}).get("seat")
         if not mr.org.permits(reviewer, "review", author_seat=author):
             raise BlockedError("reviewer is not an independent review seat")
-        read_output(root, task)
+        read_output(root, task, store)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("goal enrollment changed")
         return store.record_text_review(task_id, reviewer=reviewer, output_digest=output_digest,
@@ -319,8 +327,9 @@ def finalize_reviewed(store, root, task_id, expected_revision, generation):
             or not generation or run["autoReview"].get("dispatchGeneration") != generation
             or goal_review.gc.launch_blocker(store, task, claiming=False)):
         raise BlockedError("review authority changed or expired before delivery")
-    output = read_output(root, task)
-    goal_review.verify_model_review(store, Path(root), task, output)
+    with spend_intent.Evidence(root) as proof:
+        output = read_output(root, task, store, proof)
+        goal_review.verify_model_review(store, Path(root), task, output, proof)
     return store.finalize_text(task_id, output, expected_revision=expected_revision)
 
 
@@ -339,7 +348,7 @@ def finalize_task(db, root, task_id, *, expected_revision, authorization_guard=N
                 return finalize_reviewed(store, root, task_id, expected_revision, generation)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
-        return store.finalize_text(task_id, read_output(root, task), expected_revision=expected_revision)
+        return store.finalize_text(task_id, read_output(root, task, store), expected_revision=expected_revision)
 
 
 def main(argv=None):

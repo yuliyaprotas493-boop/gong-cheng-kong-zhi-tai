@@ -62,6 +62,8 @@ def project(config, row, loaded, sync):
     status = sync["status"]
     states = {s for values in status["departments"].values() for s in values}
     waiting = _PHASE.get(status["phase"]) or " ".join(msg for k, msg in _WAIT.items() if k in states)
+    if "requires_recheck" in states:
+        waiting = "有步骤引用了接收方无权查看的资料，请核对资料范围。"
     decisions = ["已登记自动复核。" if row["autoReview"] else "复核由人工确认。"]
     if "delegation" in row:
         from delegated_goal import live

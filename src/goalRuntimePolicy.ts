@@ -1,6 +1,6 @@
 // Redacted goal status from the existing organization snapshot, never a live-agent claim.
 const phases = ["ready", "waiting", "blocked", "deadline_reached", "waiting_user_acceptance", "user_accepted", "completed", "cancelled", "failed", "paused", "authorization_changed"] as const;
-const states = ["ready", "ready_finalize", "ready_recover", "accepted", "review_required", "review_rejected", "reconciliation_required", "approval_or_ancestor", "resource_backoff", "goal_expired", "goal_dispatch_limit", "goal_not_active", "goal_or_dependency_unverified", "failed", "paused", "cancelled"] as const;
+const states = ["ready", "ready_finalize", "ready_recover", "accepted", "review_required", "review_rejected", "requires_recheck", "reconciliation_required", "approval_or_ancestor", "resource_backoff", "goal_expired", "goal_dispatch_limit", "goal_not_active", "goal_or_dependency_unverified", "failed", "paused", "cancelled"] as const;
 export type GoalPhase = typeof phases[number];
 export type StepState = typeof states[number];
 export type GoalRuntime = { state: "loaded" | "unconfigured" | "missing" | "invalid" | "unknown" | "stale"; goals: {

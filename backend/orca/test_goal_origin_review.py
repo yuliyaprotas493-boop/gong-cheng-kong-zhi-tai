@@ -91,7 +91,9 @@ class Inventory(unittest.TestCase):
     def test_ambiguous_ordinary_and_fixed_controls(self):
         self.add("unplanned")
         self.add("fixed", intentOwner="a"*64)
-        self.add("fixed-current", intentOwner="b"*64, originKind="fixed")
+        _, goal = self.add("fixed-current", intentOwner="b"*64, originKind="fixed", intentChannel=self.private,
+                           intentGeneration=1)
+        goal["intentBinding"] = review._digest([str(self.db), self.private, goal["digest"], "b"*64, 1, None])
         self.add("materials", intentOwner="c"*64, intentMaterials=dict(token="f"*64))
         key, _ = self.add("old")
         self.data["goalPlanning"][key] = {}

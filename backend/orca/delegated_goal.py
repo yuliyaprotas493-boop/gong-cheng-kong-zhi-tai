@@ -75,8 +75,8 @@ def authorize_apply(record, rule, guard, path, contract):
     return identity
 
 
-def tick_allowed(db, goal, guard):
-    if not goal_origin.recognized(db, goal):
+def tick_allowed(db, goal, guard, *, channel=None):
+    if not goal_origin.recognized(db, goal, channel=channel):
         return False
     if "delegationBinding" not in goal:
         return True
@@ -92,7 +92,7 @@ def matches_plan(rule, contract):
 
 
 def live(config, row, root, *, readonly=False):
-    if not goal_origin.recognized(config["db"], root["goalContract"]):
+    if not goal_origin.recognized(config["db"], root["goalContract"], channel=root.get("channel_id", "")):
         return False
     bound = root["goalContract"].get("delegationBinding")
     if "delegation" not in row or not bound:
@@ -214,7 +214,7 @@ def delivery_status(db, root, report, *, store=None, children=None, data_dir=Non
         return report
     goal = root["goalContract"]
     try:
-        if not goal_origin.recognized(db, goal):
+        if not goal_origin.recognized(db, goal, channel=root.get("channel_id", "")):
             return dict(report, phase="blocked")
         if "delegationBinding" not in goal:
             from step_proof import current

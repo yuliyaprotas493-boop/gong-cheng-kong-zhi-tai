@@ -16,6 +16,7 @@ from pathlib import Path
 import model_resources as mr
 import task_text as tt
 import goal_review
+from result_scope import dispatch_state
 import elastic_schedule
 import goal_response
 import dispatch_fence
@@ -78,9 +79,7 @@ def _step_state(store, task, ancestry):
         except (ChannelTaskError, KeyError, TypeError, ValueError):
             return "reconciliation_required"
         return leases_api.recovery_state(store, task)
-    if run and run.get("status") not in ("claimed", "resource_waiting"):
-        return "reconciliation_required"
-    if task["state"] == "running" and not run:
+    if (run and run.get("status") not in ("claimed", "resource_waiting")) or (not run and task["state"] == "running"):
         return "reconciliation_required"
     return gc.launch_blocker(store, task) or "ready"
 
@@ -94,7 +93,7 @@ def snapshot_status(store, goal_id, loaded, *, db=None, data_dir=None, check_pro
     root, goal, children = loaded
     states = snapshot_states(store, children)
     steps = [{"id": t["id"], "key": t.get("goalStep", {}).get("key"), "seat": t["owner"],
-              "state": states[t["id"]], "revision": t["revision"],
+              "state": dispatch_state(store, t, goal, states[t["id"]], data_dir), "revision": t["revision"],
               "autoReviewState": ((t.get("textExecution") or {}).get("autoReview") or {}).get("status"),
               "repairCount": len(t.get("textAttemptHistory", [])),
               "repairEligible": t["state"] == "paused" and gc.repair_blocker(store, t, 3) is None} for t in children]
@@ -116,17 +115,15 @@ def next_action(store, task, goal, auto_review, repair_limit, manual_repair_disp
 
 
 def parallel_construction(store, loaded, *, limit, parallelism, auto_review, repair_limit, pooled=False,
-                          manual_repair_dispatch=False, allowed=None):
+                          manual_repair_dispatch=False, allowed=None, excluded=()):
     """Select only independent ready work, shared workers may serve one seat concurrently."""
     root, goal, children = loaded
-    if parallelism == 1 or root["state"] not in ("queued", "waiting"):
-        return []
     capacity = min(limit, parallelism, goal["contract"]["maxDispatches"] - goal["dispatchCount"])
-    if capacity < 2:
+    if capacity < 2 or root["state"] not in ("queued", "waiting"):
         return []
     chosen, seats = [], set()
     for task in children:
-        if allowed is not None and task["id"] not in allowed:
+        if task["id"] in excluded or (allowed is not None and task["id"] not in allowed):
             continue
         action = next_action(store, task, goal, auto_review, repair_limit, manual_repair_dispatch)
         if action is not None and action != "ready":
@@ -234,10 +231,14 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
         loaded = load_goal(store, goal_id)
         view = snapshot_status(store, goal_id, loaded, db=db, data_dir=data_dir)
         from delegated_goal import tick_allowed
-        if not tick_allowed(db, loaded[1], authorization_guard) or not dispatch_fence.granted(authorization_guard, store):
+        if not tick_allowed(db, loaded[1], authorization_guard, channel=loaded[0].get("channel_id", "")) or not dispatch_fence.granted(authorization_guard, store):
             return {**view, "actions": [{"action": "authorization_check", "state": "requires_recheck"}]}
+        excluded = {s["id"] for s in view["steps"] if s["state"] == "requires_recheck"}
         if view["phase"] not in ("ready", "waiting") and not repair_available(view, repair_limit):
-            return leases_api.inactive(view, loaded[1], graph, groups)
+            report = leases_api.inactive(view, loaded[1], graph, groups)
+            if excluded and view["phase"] == "blocked" and not report["actions"]:
+                report["actions"].append(dict(action="context_check", state="requires_recheck"))
+            return report
         allowed = allocate = None
         from organization_policy import prepare
         try:
@@ -256,7 +257,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                 pool_revision = None
         batch = parallel_construction(store, loaded, limit=limit, parallelism=parallelism,
                                       auto_review=auto_review, repair_limit=repair_limit, pooled=bool(pool_revision),
-                                      manual_repair_dispatch=manual_repair_dispatch, allowed=allowed)
+                                      manual_repair_dispatch=manual_repair_dispatch, allowed=allowed, excluded=excluded)
         if batch:
             allow_subscription = gc.allows_subscription(loaded[1]["contract"])
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
@@ -264,9 +265,7 @@ def tick(db, data_dir, goal_id, *, limit=4, factory=mr.open_client, auto_review=
                                            allow_subscription, manual_repair_dispatch) for task in batch]
                 actions = [future.result() for future in futures]
             return {**status(db, goal_id, data_dir=data_dir), "actions": actions}
-        entries = view["steps"]
-        if allowed is not None:
-            entries = [s for s in entries if s["id"] in allowed]
+        entries = [s for s in view["steps"] if s["id"] not in excluded and (allowed is None or s["id"] in allowed)]
         common = leases_api.shared_guard(authorization_guard, allowed)
         if elastic is not None and (not allowed or common is not None):
             import elastic_followups

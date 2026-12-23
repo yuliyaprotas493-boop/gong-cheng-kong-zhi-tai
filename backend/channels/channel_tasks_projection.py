@@ -238,7 +238,8 @@ class _GoalView(goal_contract._ReadOnlyContracts):
         "_require_unblocked_ancestry",
     })
 
-    def __init__(self, cls, data):
+    def __init__(self, cls, data, path=None):
+        self.path = Path(path).absolute() if path is not None else None
         self._reader = cls()
         self._reader._data = data
         self._lock = self._reader._lock
@@ -277,7 +278,7 @@ class _GoalView(goal_contract._ReadOnlyContracts):
 class _ProjectionMixin:
     @classmethod
     def goal_view(cls, path, goal_id):
-        return _GoalView(cls, _goal_data(cls, Path(path).absolute(), goal_id))
+        return _GoalView(cls, _goal_data(cls, Path(path).absolute(), goal_id), path)
 
     @classmethod
     def goal_proof(cls, path, goal_id, request):
@@ -300,7 +301,7 @@ class _ProjectionMixin:
         data["tasks"] = {k: t for k, t in data["tasks"].items() if k == goal_id or t.get("parent") == goal_id}
         _check_tree(data, goal_id)
         data["goalPlanning"] = {request: plans[request]}
-        view = _GoalView(cls, data)
+        view = _GoalView(cls, data, path)
         view.goal_id = goal_id
         view._data["goalPlanning"] = data["goalPlanning"]
         return view
@@ -326,7 +327,7 @@ class _ProjectionMixin:
                 for dep in (task.get("goalStep") or {}).get("dependencyIds", []):
                     if tasks[dep]["root"] != root:
                         raise ValueError("nonlocal dependency")
-            return _GoalView(cls, data)
+            return _GoalView(cls, data, path)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, StoreCorruptError):
             return cls(path)
 

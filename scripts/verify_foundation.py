@@ -62,9 +62,11 @@ def commands(stress, upgrade=False):
         yield "origin-upgrade", [py, "scripts/check_goal_origin_upgrade.py"]
         yield "decision-upgrade", [py, "scripts/check_decision_upgrade.py"]
         yield "organization-upgrade", [py, "scripts/check_organization_upgrade.py"]
+        yield "spend-upgrade", [py, "-IB", "scripts/check_spend_upgrade.py"]
     yield "rules", [py, "scripts/context_compiler.py", "check"]
     yield "push-scan-selftest", [py, "scripts/gate-push-scan.py", "--selftest"]
     yield "owner-journey", [py, "-IB", "scripts/check_owner_journey.py"]
+    yield "decision-evidence", [py, "-m", "unittest", "discover", "-s", "backend/orca", "-p", "*_test.py", "-v"]
     yield "goal-chain", ["bash", "scripts/verify-goal-chain.sh"]
     yield "context", [py, "-m", "unittest", "backend.context_compiler.test_context_compiler",
                       "backend.context_compiler.test_dispatch_prompt_hook", "backend.evolution.test_evolution_wave3"]
@@ -113,7 +115,7 @@ def require(condition, error):
         raise ValueError(error)
 
 
-_UNITTEST = {"decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
+_UNITTEST = {"decision-evidence", "decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
              "cutover4_runners", "envelope", "acceptance-tests"}
 
 
@@ -124,6 +126,11 @@ def verify(name, log):
                 "missing Python test suite")
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
+        if name == "decision-evidence":
+            modules = {"decision_learning_test", "decision_observer_test", "decision_record_test", "delivery_evidence_test"}
+            seen = re.findall(r"^test_\w+ \((\w+)\.[^)]+\) \.\.\. ok$", log, re.MULTILINE)
+            require(modules <= set(seen) and len(seen) == int(counts[0]) >= 29,
+                    "missing decision or delivery evidence suite")
         if name == "decision-upgrade":
             require(int(counts[0]) >= 2 and all("test_" + case + " (" in log for case in (
                 "choice_order", "legacy_culture")), "missing private data upgrade coverage")
@@ -135,6 +142,13 @@ def verify(name, log):
                 "inventory", "unbound", "accept", "bound", "signed", "manual", "materials", "replan", "revise")),
                 "missing legacy upgrade coverage")
         return dict(pythonTests=sum(map(int, counts)))
+    if name == "spend-upgrade":
+        record = json.loads(log)
+        require(record.get("baseline") == "d6f9120" and record.get("offline") is True
+                and record.get("versions") == [1, 2, 3] and all(type(n) is int for n in record["versions"])
+                and record.get("stages") == ["seed", "migrate", "reject_old", "resume"],
+                "incomplete account upgrade")
+        return record
     if name == "owner-journey":
         record = json.loads(log)
         transfer = record.get("handoff", {})

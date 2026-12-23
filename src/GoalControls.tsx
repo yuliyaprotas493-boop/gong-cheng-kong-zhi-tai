@@ -598,7 +598,7 @@ export default function GoalControls({resources=false,focus="任务"}:{resources
     const url=URL.createObjectURL(blob)
     const a=document.createElement("a");a.href=url;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
   }
-  const attentionStates=["review_required","review_rejected","reconciliation_required","approval_or_ancestor","goal_dependency_unverified","goal_expired","goal_dispatch_limit","failed"]
+  const attentionStates=["requires_recheck","review_required","review_rejected","reconciliation_required","approval_or_ancestor","goal_dependency_unverified","goal_or_dependency_unverified","goal_expired","goal_dispatch_limit","failed"]
   const stepGroup=(state:string)=>state==="accepted"?"accepted":attentionStates.includes(state)?"attention":"pending"
   function navKeys(e:KeyboardEvent<HTMLElement>){
     if(!["ArrowRight","ArrowDown","ArrowLeft","ArrowUp","Home","End"].includes(e.key))return

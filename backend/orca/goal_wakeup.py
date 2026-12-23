@@ -86,7 +86,7 @@ def inspect_goal(config, row, *, store=None):
             return "inspection_error"
         if manual_pending:
             continue
-        state = gr.step_state(store, task)
+        state = gr.dispatch_state(store, task, goal, gr.step_state(store, task), config.get("dataDir"))
         if state in ("ready", "ready_finalize", "ready_recover"):
             return "ready"
         if row["autoReview"] and state == "review_required" and time.time() < goal["contract"]["expiresAt"] and goal_review.due(task):

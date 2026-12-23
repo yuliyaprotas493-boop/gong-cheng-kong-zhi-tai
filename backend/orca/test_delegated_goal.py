@@ -134,7 +134,7 @@ class Mandate(unittest.TestCase):
     def test_fixed_grant_cannot_authorize_a_different_plan(self):
         import goal_planner as gp
         store = ChannelTasks(self.db)
-        root = store.create_goal("work", dict(self.envelope, steps=self.steps), intent_owner="f"*64)
+        root = store.create_goal("work", dict(self.envelope, steps=self.steps), intent_owner="f"*64, intent_generation=1)
         with self.assertRaisesRegex(BlockedError, "approved plan"):
             gp.replan(self.db, self.root, root["id"], "replace", factory=self.factory)
         with self.assertRaisesRegex(BlockedError, "approved plan"):

@@ -138,7 +138,7 @@ def _worker(wave, item, policy, factory):
         return _recheck(task, "auto_review")
 
 
-def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
+def _plan_reviews(wave, store, loaded, tasks, limit, policy, contenders):
     """Only opt in when an independent review binding belongs to both the
     department and an explicitly expanded pool. Recovery stays serialized.
     """
@@ -161,7 +161,7 @@ def _plan_reviews(wave, loaded, tasks, limit, policy, contenders):
         # count a different source name as an independent model.
         run = task["textExecution"]
         try:
-            tt.read_output(wave.root, task)
+            tt.read_output(wave.root, task, store)
             receipt = wave.root / "resource-receipts" / (run["invocation"] + ".json")
             author = review_families.route_key(families, review.actual_attempt(json.loads(receipt.read_text())))
         except _RECHECK:
@@ -240,7 +240,7 @@ def _batch(db, root, store, loaded, entries, limit, auto_review, policy, factory
         return [action for group in evidence_groups(wave.root, tasks[:limit], mr, review=True)
                 for action in recover(wave, group)]
     try:
-        plan = _plan_reviews(wave, loaded, tasks, limit, policy, contenders)
+        plan = _plan_reviews(wave, store, loaded, tasks, limit, policy, contenders)
     except _RECHECK:
         # A malformed allocation must not turn into implicit serial grants.
         return [_recheck(t, "auto_review") for t in tasks[:limit]]

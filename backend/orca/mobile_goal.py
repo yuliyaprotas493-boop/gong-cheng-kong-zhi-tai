@@ -59,7 +59,7 @@ def _access(path, goal_id, digest, *, readonly, observe_only=False):
     if wake.authorization_digest(config["db"], loaded[0]) != digest:
         raise ValueError
     from channels import goal_origin
-    if not goal_origin.recognized(config["db"], loaded[1]):
+    if not goal_origin.recognized(config["db"], loaded[1], channel=loaded[0]["channel_id"]):
         raise ValueError("goal origin requires review")
     if "intentMaterials" in loaded[1]:
         from intent_materials import require_current
@@ -112,7 +112,7 @@ def _read_proof(config, row, store, loaded):
 def _status(config, row, store, loaded, owner):
     root, goal, children = loaded
     goal_id = root["id"]
-    report = runner.snapshot_status(store, goal_id, (root, goal, children), check_proof=False)
+    report = runner.snapshot_status(store, goal_id, (root, goal, children), data_dir=config["dataDir"], check_proof=False)
     if "delegation" not in row and report["phase"] == "waiting_user_acceptance":
         from step_proof import current
         if not current(store, config["dataDir"], children):
@@ -209,7 +209,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
             accepted = {t["goalStep"]["key"]: t for t in children if runner.step_state(store, t) == "accepted"}
             if command.startswith("remember "):
                 _, key, expected = command.split(" ")
-                return seat_files.remember(config, root, accepted[key], expected, guard=guard)
+                return seat_files.remember(config, root, accepted[key], expected, store=store, guard=guard)
             result = seat_files.download(row.get("attachments", {}), accepted, command,
                                          seat_files.artifact_root(config["dataDir"]))
             guard()
@@ -245,7 +245,7 @@ def execute(path, goal_id, digest, command, *, owner=False):
                 if proof is None or proof["verified"]:
                     results.append({"step": task["goalStep"]["key"],
                                     "sha256": task["textExecution"]["outputDigest"],
-                                    "output": runner.tt.read_output(Path(config["dataDir"]), task)})
+                                    "output": runner.tt.read_output(Path(config["dataDir"]), task, store)})
             view = {"results": results}
             if engineering:
                 view["deliveries"] = deliveries

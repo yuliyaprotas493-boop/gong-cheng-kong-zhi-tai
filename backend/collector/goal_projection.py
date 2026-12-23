@@ -23,7 +23,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 
 STATES = frozenset({'ready', 'ready_finalize', 'ready_recover', 'accepted', 'review_required',
-    'review_rejected', 'reconciliation_required', 'approval_or_ancestor', 'resource_backoff',
+    'review_rejected', 'requires_recheck', 'reconciliation_required', 'approval_or_ancestor', 'resource_backoff',
     'goal_expired', 'goal_dispatch_limit', 'goal_not_active', 'goal_or_dependency_unverified',
     'failed', 'paused', 'cancelled'})
 PHASES = frozenset({'ready', 'waiting', 'blocked', 'deadline_reached', 'waiting_user_acceptance',

@@ -29,7 +29,7 @@ class _LifecycleMixin:
         root = self._task_ref(task["root"])
         goal = root["goalContract"]
         from channels import goal_origin
-        goal_origin.require(self.path, goal)
+        goal_origin.require(self.path, goal, channel=root["channel_id"])
         if "organizationPolicy" in goal:
             from organization_policy import require_step
             require_step(goal, task)

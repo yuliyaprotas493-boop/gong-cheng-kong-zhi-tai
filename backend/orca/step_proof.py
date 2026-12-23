@@ -6,7 +6,7 @@ from channel_tasks import BlockedError, ChannelTaskError
 from channels import goal_contract as gc
 
 
-def _check(store, directory, task):
+def _check(store, directory, task, proof):
     import goal_review
     import task_text
     run = task["textExecution"]
@@ -15,11 +15,11 @@ def _check(store, directory, task):
             or run["action"] != task["goalStep"]["action"]
             or hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest() != run["inputDigest"]):
         raise ValueError("current accepted step required")
-    output = task_text.read_output(directory, task)
+    output = task_text.read_output(directory, task, store, proof)
     if output != task["result"]:
         raise ValueError("result changed")
     if review.get("method") == "model":
-        goal_review.verify_model_review(store, directory, task, output)
+        goal_review.verify_model_review(store, directory, task, output, proof)
     elif review.get("method") != "operator" or "autoReview" in run or "modelEvidence" in review:
         raise ValueError("unsupported review method")
 
@@ -28,8 +28,10 @@ def require(store, directory, tasks):
     """Use the caller's snapshot. Each receipt must match its original data directory."""
     try:
         location = Path(directory).resolve()
-        for task in tasks:
-            _check(store, location, task)
+        from spend_intent import Evidence
+        with Evidence(location) as proof:
+            for task in tasks:
+                _check(store, location, task, proof)
     except (ChannelTaskError, OSError, TypeError, KeyError, ValueError, RecursionError):
         raise BlockedError("accepted step receipt or review changed") from None
 

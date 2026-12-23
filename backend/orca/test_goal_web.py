@@ -1469,7 +1469,7 @@ class ManualReviewControls(unittest.TestCase):
             if action == "review_step":
                 request.update(reviewer="menxia.1", decision="approve", evidence="符合验收要求。")
 
-            def revoke_enrollment(_root, _task):
+            def revoke_enrollment(*args):
                 current = json.loads(config.read_text())
                 current["goals"][0]["authorizationDigest"] = "0" * 64
                 config.write_text(json.dumps(current))

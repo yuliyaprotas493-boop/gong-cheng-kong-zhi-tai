@@ -35,8 +35,8 @@ class _GoalMixin:
             contract = deepcopy(contract)
             if intent_owner is not None and (type(intent_owner) is not str or not re.fullmatch("[0-9a-f]{64}", intent_owner)):
                 raise ValidationError("invalid intent owner")
-            if intent_generation is not None and (intent_owner is None or self.path is None
-                    or type(intent_generation) is not int or intent_generation < 1):
+            if ((intent_owner is None) != (intent_generation is None) or intent_generation is not None
+                    and (self.path is None or type(intent_generation) is not int or intent_generation < 1)):
                 raise ValidationError("invalid intent generation")
             planning = self._data.get("goalPlanning", {}).get(contract["requestId"], {})
             if (planning and not goal_origin.known_plan(planning)
@@ -57,6 +57,7 @@ class _GoalMixin:
                                     and "intentBinding" not in existing)
                     if (existing.get("intentOwner") != intent_owner
                             or not legacy_lease and (existing.get("intentBinding") != binding
+                                or intent_owner is not None and not goal_origin.recognized(self.path, existing, channel=channel_id)
                                 or type(existing.get("intentGeneration")) is not type(intent_generation)
                                 or existing.get("intentGeneration") != intent_generation)
                             or existing.get("intentMaterials") != intent_materials
@@ -89,7 +90,7 @@ class _GoalMixin:
             if intent_owner is not None:
                 root["goalContract"]["intentOwner"] = intent_owner
             if intent_generation is not None:
-                root["goalContract"].update(intentGeneration=intent_generation, intentBinding=binding)
+                root["goalContract"].update(intentGeneration=intent_generation, intentBinding=binding, intentChannel=channel_id)
             for step in contract["steps"]:
                 nodes[step["key"]]["goalStep"] = {"goalVersion": 1, "key": step["key"], "action": step["action"],
                     "effort": step["effort"], "dependencyIds": [ids[k] for k in step["dependsOn"]]}
@@ -105,7 +106,7 @@ class _GoalMixin:
             if (not goal or root["state"] not in ("queued", "waiting")
                     or goal.get("digest") != goal_contract.digest(goal.get("contract"))):
                 raise BlockedError("active authorized goal required")
-            goal_origin.require(self.path, goal)
+            goal_origin.require(self.path, goal, channel=root["channel_id"])
             if (type(expected_plan_revision) is not int or expected_plan_revision < 1
                     or goal.get("planRevision", 1) != expected_plan_revision):
                 raise RevisionConflictError("goal plan revision changed")
@@ -169,7 +170,7 @@ class _GoalMixin:
                     or goal.get("digest") != goal_contract.digest(goal.get("contract"))
                     or not isinstance(evidence, str) or not evidence.strip()):
                 raise BlockedError("active authorized goal and revision evidence required")
-            goal_origin.require(self.path, goal)
+            goal_origin.require(self.path, goal, channel=root["channel_id"])
             if "delegationBinding" in goal or "intentOwner" in goal:
                 raise BlockedError("authorization applies only to the approved plan")
             if goal_contract.plan_snapshot(self, root) != expected_snapshot:
@@ -253,7 +254,7 @@ class _GoalMixin:
             if (not goal or root["state"] not in ("queued", "waiting") or not isinstance(evidence, str) or not evidence.strip()
                     or goal["digest"] != goal_contract.digest(goal["contract"])):
                 raise BlockedError("current goal and explicit acceptance evidence required")
-            goal_origin.require(self.path, goal)
+            goal_origin.require(self.path, goal, channel=root["channel_id"])
             self._require_unblocked_ancestry(root)
             goal_contract.active_plan_children(self, root)
             for tid in goal["stepIds"].values():

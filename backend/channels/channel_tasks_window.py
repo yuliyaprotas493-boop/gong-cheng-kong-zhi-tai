@@ -207,7 +207,7 @@ def _verified_view(cls, db, goal_id):
             index = Ranges()
             index.rows = rows
             index.remember(window.key, digest, data, complete=True)
-        return _GoalView(cls, data)
+        return _GoalView(cls, data, db)
     except _UNSUITABLE:
         return None
 

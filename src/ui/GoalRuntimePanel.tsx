@@ -10,7 +10,7 @@ export const phaseLabel: Record<GoalPhase, string> = {
 export const stepLabel: Record<StepState, string> = {
   ready:"待执行", ready_finalize:"待提交审查成果", ready_recover:"待核对",
   accepted:"文本成果已接受", review_required:"待独立审查", review_rejected:"审查未通过",
-  reconciliation_required:"需核对", approval_or_ancestor:"待审批或上级解除阻塞",
+  requires_recheck:"需核对资料范围", reconciliation_required:"需核对", approval_or_ancestor:"待审批或上级解除阻塞",
   resource_backoff:"资源等待", goal_expired:"期限已到", goal_dispatch_limit:"调用上限",
   goal_not_active:"目标未激活", goal_or_dependency_unverified:"等待条件",
   failed:"失败", paused:"暂停", cancelled:"取消",

@@ -28,9 +28,10 @@ HERE = Path(__file__).resolve().parent
 if str(HERE.parent / "collector") not in sys.path:
     sys.path.insert(0, str(HERE.parent / "collector"))
 import core_decisions
+import spend_intent
 
 
-def recover_claim_python(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=()):
+def recover_claim_python(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=(), store=None):
     """Caller holds task lock. Receipt lock also fences direct resource callers.
 
     A completed or uncertain receipt is only evidence, never fresh permission.
@@ -63,7 +64,7 @@ def recover_claim_python(root, task, prompt, *, seat, action, effort, allow_subs
                 or receipt.get("seat") != seat or receipt.get("fingerprint") != fingerprint):
             return fallback
         if receipt.get("state") in ("completed", "resource_waiting"):
-            return receipt
+            return spend_intent.replay(root, receipt, task=task, store=store)
         return fallback
 
 
@@ -190,7 +191,7 @@ def _receipt_case(receipt, invocation, seat, fingerprint):
     return case
 
 
-def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=()):
+def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscription, scope, resources, images=(), store=None):
     """Caller holds task lock. Receipt lock also fences direct resource callers.
 
     A completed or uncertain receipt is only evidence, never fresh permission.
@@ -204,7 +205,7 @@ def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscriptio
     if _rust_disabled():
         return recover_claim_python(root, task, prompt, seat=seat, action=action,
                                     effort=effort, allow_subscription=allow_subscription,
-                                    scope=scope, resources=resources, images=images)
+                                    scope=scope, resources=resources, images=images, store=store)
     global LAST_RUST_ERROR
     run = task.get("textExecution") or {}
     identity = {"seat": seat, "action": action, "effort": effort,
@@ -237,7 +238,7 @@ def recover_claim(root, task, prompt, *, seat, action, effort, allow_subscriptio
             LAST_RUST_ERROR = str(exc)
             return fallback
         if verdict["outcome"] == "return_receipt":
-            return receipt
+            return spend_intent.replay(root, receipt, task=task, store=store)
         return fallback
 
 

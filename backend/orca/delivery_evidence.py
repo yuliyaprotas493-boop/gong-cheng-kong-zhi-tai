@@ -39,7 +39,7 @@ def _check(store, root, task, families, specification, engineering, required):
             or evidence["conditions"] != [] or run["invocation"] == evidence["invocation"]
             or hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest() != run["inputDigest"]):
         raise ValueError("unreviewed or changed step")
-    output = task_text.read_output(root, task)
+    output = task_text.read_output(root, task, store)
     goal_review.verify_model_review(store, root, task, output)
     author = _family(families, evidence["authorModel"])
     reviewer = _family(families, evidence["actualModel"])

@@ -142,6 +142,12 @@ def _inspect(db, wake, config, row, root, tasks, plan, now):
         if not _hex(goal.get("planningReceiptDigest")) or (plan or {}).get("planningReceiptDigest") != goal["planningReceiptDigest"]:
             reasons.append("planning_receipt_unproven")
     elif fixed:
+        if not legacy:
+            generation = goal.get("intentGeneration")
+            if (type(generation) is not int or generation < 1 or goal.get("intentChannel") != root["channel_id"]
+                    or goal.get("intentBinding") != _digest([str(db), root["channel_id"], goal["digest"],
+                                                            goal["intentOwner"], generation, goal.get("intentMaterials")])):
+                reasons.append("inconsistent")
         if "intentMaterials" in goal:
             reasons.append("fixed_materials")
         else:

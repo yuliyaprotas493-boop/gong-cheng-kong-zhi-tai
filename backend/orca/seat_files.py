@@ -212,11 +212,11 @@ def save_curated_memory(config, channel, seat, content, expected_digest, expecte
             "bytes": len(encoded), "changed": True}
 
 
-def remember(config, root, task, expected, *, guard):
+def remember(config, root, task, expected, *, store, guard):
     import task_text
     if root["state"] != "completed" or not root["goalContract"].get("acceptanceEvidence"):
         raise ValueError("user acceptance required")
-    content = task_text.read_output(Path(config["dataDir"]), task).encode()
+    content = task_text.read_output(config["dataDir"], task, store).encode()
     if (len(content) > 65536 or not content.strip() or content != task["result"].encode()
             or hashlib.sha256(content).hexdigest() != expected):
         raise ValueError("accepted text changed or too large")

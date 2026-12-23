@@ -351,9 +351,9 @@ def review_step(db, root, task_id, *, expected_revision, factory=mr.open_client,
     return execute(db, root, task_id, expected_revision, factory, authorization_guard, wave, allocation)
 
 
-def verify_model_review(store, root, task, output):
+def verify_model_review(store, root, task, output, proof=None):
     from review_execution import verify_evidence
-    return verify_evidence(store, root, task, output)
+    return verify_evidence(store, root, task, output, proof)
 
 
 def prepare_repair(db, root, task_id, *, expected_revision, limit, authorization_guard=None):
@@ -366,7 +366,7 @@ def prepare_repair(db, root, task_id, *, expected_revision, limit, authorization
         blocker = gc.repair_blocker(store, task, limit)
         if blocker:
             raise BlockedError(blocker)
-        output = tt.read_output(root, task)
+        output = tt.read_output(root, task, store)
         verify_model_review(store, root, task, output)
         if authorization_guard is not None and authorization_guard() is not True:
             raise BlockedError("automatic enrollment changed")
@@ -389,7 +389,7 @@ def request_manual_repair(db, root, task_id, *, expected_revision, output_digest
         if blocker:
             raise BlockedError(blocker)
         run = task["textExecution"]
-        output = tt.read_output(root, task)
+        output = tt.read_output(root, task, store)
         if hashlib.sha256(output.encode()).hexdigest() != output_digest:
             raise BlockedError("rejected artifact digest changed")
         if run["inputDigest"] != hashlib.sha256(store.text_input(task_id).encode()).hexdigest():

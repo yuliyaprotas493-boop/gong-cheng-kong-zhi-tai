@@ -250,7 +250,7 @@ def load_mobile_intake_policy(path, policy):
     return p
 
 
-def active_goal_status(store, db, registrations, channel, request_id):
+def active_goal_status(store, db, registrations, channel, request_id, data_dir=None):
     if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{64}", request_id):
         return None
     goal = goal_planner.existing_goal(store, request_id)
@@ -263,7 +263,7 @@ def active_goal_status(store, db, registrations, channel, request_id):
         if mobile.wake.authorization_digest(db, goal) != row.get("authorizationDigest"):
             return None
         status = mobile.runner.snapshot_status(store, goal["id"],
-                                              mobile.runner.load_goal(store, goal["id"]))
+                                              mobile.runner.load_goal(store, goal["id"]), db=db, data_dir=data_dir)
     except (KeyError, OSError, TypeError, ValueError):
         return None
     phase = status.get("phase")
@@ -384,7 +384,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 for item in visible:
                     linked = active_goal_status(store, db, cfg.get("goals", []), channel,
                                                 item.get("proposalRequest") or
-                                                item.get("relatedProposalRequest"))
+                                                item.get("relatedProposalRequest"), cfg["dataDir"])
                     if linked is not None:
                         item["activeGoal"] = linked
         return {"enabled": True, "items": visible,
@@ -703,12 +703,13 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
             with mr.lock(task_text.task_lock(db, task["id"])):
                 if not review_guard():
                     raise ValueError("goal authorization changed")
-                current = mobile.ChannelTasks(db).get_task(task["id"])
+                live = mobile.ChannelTasks(db)
+                current = live.get_task(task["id"])
                 if (current["revision"] != body["revision"]
                         or current.get("textExecution", {}).get("status") != "review_required"
                         or current["textExecution"].get("outputDigest") != body["digest"]):
                     raise ValueError("step review is stale or unavailable")
-                output = task_text.read_output(data, current)
+                output = task_text.read_output(data, current, live)
                 if not review_guard():
                     raise ValueError("goal authorization changed")
             return {"goalId": gid, "step": body["step"], "revision": body["revision"],

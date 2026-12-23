@@ -22,6 +22,20 @@ class Acceptance(unittest.TestCase):
                           "Authenticated loopback decision and cultural feedback persisted\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
+    def test_extra_decision_suites_and_each_legacy_account_stage_are_required(self):
+        self.assertIn("decision-evidence", dict(verify.commands(False)))
+        self.assertNotIn("spend-upgrade", dict(verify.commands(False)))
+        self.assertIn("spend-upgrade", dict(verify.commands(False, upgrade=True)))
+        log = "test_only (decision_learning_test.Learning.test_only) ... ok\n"*29 + "Ran 29 tests in 1s\nOK\n"
+        with self.assertRaisesRegex(ValueError, "decision or delivery"):
+            verify.verify("decision-evidence", log)
+        stages = ["seed", "migrate", "reject_old", "resume"]
+        proof = dict(baseline="d6f9120", offline=True, versions=[1, 2, 3], stages=stages)
+        self.assertEqual(verify.verify("spend-upgrade", json.dumps(proof)), proof)
+        for change in (dict(stages=stages[:2] + ["resume"]), dict(versions=[1, 2]), dict(versions=[True, 2, 3])):
+            with self.assertRaisesRegex(ValueError, "account upgrade"):
+                verify.verify("spend-upgrade", json.dumps(dict(proof, **change)))
+
     def test_reject_incomplete_journey_and_missing_legacy_checks(self):
         self.assertIn("owner-journey", dict(verify.commands(False)))
         self.assertIn("decision-upgrade", dict(verify.commands(False, upgrade=True)))
