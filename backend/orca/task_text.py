@@ -71,13 +71,14 @@ def apply_receipt(db, task, receipt, *, root, authorization_guard=None):
 def _apply_receipt(db, task, receipt):
     """Retry only the same CAS write after unrelated ledger changes."""
     run = task["textExecution"]
-    for _ in range(3):
+    for attempt in range(3):
         try:
             fresh = ChannelTasks(db)
             return fresh.apply_text_receipt(task["id"], receipt, expected_revision=task["revision"])
         except RevisionConflictError:
             # Recheck exact claim, original input and ancestry on every retry.
-            continue
+            if attempt == 2:
+                break
         except ChannelTaskError:
             break
     return {"id": task["id"], "state": "stale_receipt", "invocation": run["invocation"], "receiptState": receipt.get("state")}

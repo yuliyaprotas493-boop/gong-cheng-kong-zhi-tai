@@ -1,7 +1,9 @@
 """Bounded lifecycle and verified no-op publishing for the snapshot loop."""
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -25,20 +27,19 @@ class Stopped(Exception):
     """End this watch cycle without running any further stages."""
 
 
-def _cancel(proc):
-    # Each subprocess owns a separate session. Include descendants that may
-    # still hold stdout/stderr open after a producer times out.
+def _signal_group(pid, sig):
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(pid, sig)
     except ProcessLookupError:
-        pass
+        return  # Group exited. Caller still reaps the child and closes pipes.
+
+
+def _cancel(proc):
+    _signal_group(proc.pid, signal.SIGTERM)
     try:
         proc.communicate(timeout=0.5)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _signal_group(proc.pid, signal.SIGKILL)
         proc.wait(timeout=1)
     finally:
         proc.stdout.close()
@@ -52,8 +53,8 @@ def run(cmd, timeout, env=None):
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=env, start_new_session=True)
+        remaining = timeout - (time.monotonic() - start)
         while True:
-            remaining = timeout - (time.monotonic() - start)
             if _STOP.is_set() or remaining <= 0:
                 _cancel(proc)
                 if _STOP.is_set():
@@ -64,7 +65,7 @@ def run(cmd, timeout, env=None):
                 out, err = proc.communicate(timeout=min(remaining, 0.5))
                 break
             except subprocess.TimeoutExpired:
-                continue
+                remaining = timeout - (time.monotonic() - start)
         if _STOP.is_set():
             raise Stopped
         return dict(ok=proc.returncode == 0, rc=proc.returncode,
@@ -81,7 +82,6 @@ def watch_cycles(cycle, state, interval, max_backoff):
 
     def halt(*_):
         _STOP.set()
-
     handlers = {sig: signal.signal(sig, halt) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         while not _STOP.is_set():
@@ -91,7 +91,7 @@ def watch_cycles(cycle, state, interval, max_backoff):
             delay = interval if result["ok"] else min(interval * (2 ** min(state["failures"], 4)), max_backoff)
             _STOP.wait(delay)
     except Stopped:
-        pass
+        return
     finally:
         for sig, previous in handlers.items():
             signal.signal(sig, previous)
@@ -99,10 +99,9 @@ def watch_cycles(cycle, state, interval, max_backoff):
 
 
 def defer_advisory(script):
-    """Shed only the built-in optional diagnostic on a constrained Linux host."""
-    if script != BACKEND.parent / "scripts/advisory_live.py":
-        return False
-    if not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+    """Defer only the built-in diagnostic."""
+    if (script != BACKEND.parent / "scripts/advisory_live.py"
+            or not Path("/sys/fs/cgroup/cgroup.controllers").is_file()):
         return False
     from elastic_host import available_mib
     return available_mib() < 512
@@ -119,8 +118,7 @@ def digest(path):
 def expected_digest(writer, src):
     if writer != WRITER or src.name != REALTIME:
         return digest(src)
-    # Never compare the public summary to private raw bytes. Use the exact
-    # projection used by publish_web and fail closed if it cannot be loaded.
+    # Compare only the public projection, never private raw bytes.
     spec = importlib.util.spec_from_file_location("realtime_public", PROJECTOR)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -142,9 +140,13 @@ def _inputs(src, outs):
     return tuple(map(_stamp, dependencies)), tuple(o.resolve() for o in (*outs, *boundary))
 
 
-class PublicationCache:
-    """One verified stamp per eligible file. Neither data nor verdicts are cached."""
+@lru_cache(maxsize=2)
+def _warn_once(message):
+    logging.getLogger(__name__).warning(message)
 
+
+class PublicationCache:
+    """Only verified stamps, never contents or verdicts."""
     def __init__(self):
         self.last = {}
 
@@ -161,7 +163,7 @@ class PublicationCache:
                         self.last[name] = previous
                         return dict(ok=True, skipped=True, unchanged=True, rc=None, err="", sec=0)
             except (OSError, ValueError, RuntimeError):
-                pass
+                _warn_once("Snapshot stamp unavailable, publishing normally")
         cmd = [sys.executable, str(writer)]
         for out in outs:
             cmd += ["--out", str(out)]
@@ -175,7 +177,5 @@ class PublicationCache:
                         and outputs == tuple(map(_stamp, paths)) and before == _inputs(src, outs)):
                     self.last[name] = (before, outputs, time.monotonic() + 300)
             except Exception:
-                # The caller always validates the current files and freshness,
-                # including after a cache hit. Never retain a failed proof.
-                pass
+                _warn_once("Snapshot verification failed, leaving result uncached")
         return step

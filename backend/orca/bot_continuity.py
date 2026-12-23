@@ -18,7 +18,9 @@ rust-unavailable 拒绝排序/配置变更，记 LAST_RUST_ERROR），
 coverage/councils/deliberate/checkout/duty_status、
 observe/record_duty 落盘留 Python 明标未迁。
 """
+from functools import lru_cache
 import hashlib
+import logging
 import json
 import os
 from pathlib import Path
@@ -30,6 +32,12 @@ HERE = Path(__file__).resolve().parent
 if str(HERE.parent / "collector") not in sys.path:
     sys.path.insert(0, str(HERE.parent / "collector"))
 import core_decisions
+
+
+@lru_cache(maxsize=8)
+def warn_evidence_once(operation):
+    """Only fixed operation names. Never include receipt contents or paths."""
+    logging.getLogger(__name__).warning("Seat evidence unavailable during %s", operation)
 
 
 def workspace(root, seat):
@@ -97,8 +105,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)  # Decimal conversion exceeded Python's digit limit. Encode in chunks.
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""
@@ -329,7 +336,9 @@ def coverage(root, runtime, registry, index, now=time.time):
                         continue
                     if runtime.goal_quota_wait(root, index, [b], True):
                         continue
-                except (OSError, ValueError, TypeError, KeyError):
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        warn_evidence_once("coverage check")
                     continue
                 recent.append(seat)
                 break
@@ -475,8 +484,9 @@ def duty_status(root, runtime, registry, index, now=time.time):
                                  "model":actual["model"],"at":item["at"]}
                     if latest is None or candidate["at"] > latest["at"]:
                         latest = candidate
-                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
-                    continue
+                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        warn_evidence_once("duty check")
             duties.append(latest or {"action":action,"state":"unverified"})
         result.append({"seat":seat,"configured":bool(routes),"duties":duties})
     return result

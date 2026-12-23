@@ -28,9 +28,9 @@ def run(path=BINARY, case=COUNTS, timeout=2):
                            {"route-attention"}, {}, timeout)[0]
 
 
-@unittest.skipUnless(hasattr(select, "poll"), "requires pollable pipes")
 class StreamTest(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(hasattr(select, "poll"), "requires pollable pipes")
         env = patch.dict(os.environ, CONSOLE_CORE_STREAM="1", CONSOLE_CORE_BIN="",
                          CHANNEL_TASK_RUST_CHECK="", ROUTE_ATTENTION_RUST_CHECK="",
                          BATCH_RUST_CHECK="")

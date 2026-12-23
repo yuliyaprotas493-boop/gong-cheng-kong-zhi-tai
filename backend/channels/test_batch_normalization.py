@@ -12,9 +12,9 @@ from channel_tasks_judge import _batch_check as batch
 CORE = Path(__file__).resolve().parents[1] / "core-rust/target/release/console-core"
 
 
-@unittest.skipUnless(hasattr(select, "poll"), "requires pollable pipes")
 class WireReuse(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(hasattr(select, "poll"), "requires pollable pipes")
         self.enterContext(patch.dict(os.environ, CONSOLE_CORE_STREAM="1", CONSOLE_CORE_BIN="",
                                     BATCH_RUST_CHECK=""))
         self.stream = batch._BatchStream()

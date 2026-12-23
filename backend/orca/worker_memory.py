@@ -89,7 +89,8 @@ def resident_mib(live, proc=Path("/proc")):
             continue
         seen.add(process.pid)
         try:
-            total += min(limit, _private_mib(process, own_group, proc))
+            credit = min(limit, _private_mib(process, own_group, proc))
         except (OSError, ValueError, KeyError, IndexError):
-            continue  # Missing or inconsistent observation keeps the full hold.
+            credit = 0  # Missing or inconsistent observation keeps the full hold.
+        total += credit
     return total

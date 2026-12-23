@@ -1,12 +1,27 @@
 """Bounded opt-in ACP transport reuse; never reuse a task session."""
 import atexit
 import contextlib
+from functools import cache
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
 import threading
 import time
+
+
+@cache
+def _warn_close():
+    logging.getLogger(__name__).warning("ACP cleanup failed; discarded connection")
+
+
+def close_discarded(t):
+    """Cleanup must never replace a prompt outcome or mask the original error."""
+    try:
+        t.close()
+    except Exception:
+        _warn_close()
 
 
 class Transport:
@@ -141,12 +156,7 @@ class TransportPool:
             self.lock.notify_all()
             return [item for item in (old, evicted) if item is not None]
 
-    @staticmethod
-    def dispose(t):
-        try:
-            t.close()
-        except Exception:
-            pass
+    dispose = staticmethod(close_discarded)
 
     @contextlib.contextmanager
     def lease(self, key, source, factory, directory_root=None):
@@ -226,10 +236,7 @@ def connect(source, factory, *, key=None, directory_root=None, working_directory
         try:
             yield client, str(cwd)
         finally:
-            try:
-                client.close()
-            except Exception:
-                pass
+            close_discarded(client)
         return
     if key is not None:
         with POOL.lease(key, source, factory, directory_root) as pair:
@@ -240,7 +247,4 @@ def connect(source, factory, *, key=None, directory_root=None, working_directory
             try:
                 yield client, cwd
             finally:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+                close_discarded(client)

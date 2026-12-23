@@ -188,6 +188,24 @@ class TestShapeAndJournal(unittest.TestCase):
         self.assertEqual((result, replayed), ("done", False))
         self.assertEqual(seen, [key])
 
+    def test_heartbeat_reports_only_first_failure_and_retries_without_disclosing_data(self):
+        from unittest.mock import Mock, patch
+
+        beat = dj._LeaseHeartbeat(self.jconn, "secret-run", "secret-step", "secret-owner", 0.3)
+        beat._stop = Mock()
+        beat._stop.wait.side_effect = [False, False, False, True]
+        busy = sqlite3.OperationalError("private SQL text")
+        connection = Mock()
+        connection.execute.side_effect = [None, busy, busy, None]
+        with patch.object(dj.sqlite3, "connect", return_value=connection), self.assertLogs(dj.__name__) as logs:
+            beat._run()
+        self.assertEqual(connection.execute.call_count, 4)
+        connection.close.assert_called_once()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("OperationalError", logs.output[0])
+        self.assertNotIn("secret", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+
     def test_heartbeat_keeps_long_step_from_reclaim_and_zero_arg_fn(self) -> None:
         # Zero-argument fn keeps working (pure/local steps).
         result, replayed = dj.run_durable_step(

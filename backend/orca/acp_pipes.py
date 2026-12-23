@@ -13,6 +13,11 @@ import threading
 import time
 
 
+# The hub holds _lock in both cases. Count backpressure in memory only:
+# even a one-off log write could block readers for unrelated clients.
+_backpressure = {"eof_event_only": 0, "wake_coalesced": 0}
+
+
 class FrameQueue(queue.Queue):
     """Bound both small bursts and in-memory text, including wide Unicode."""
     def __init__(self, messages, max_bytes):
@@ -100,7 +105,8 @@ class _Pipe:
             try:
                 self.client.q.put_nowait(None)
             except queue.Full:
-                pass  # The event is also checked after the queue drains.
+                # The reader checks _reader_done after the queue drains.
+                _backpressure["eof_event_only"] += 1
 
 
 _lock = threading.Lock()
@@ -131,7 +137,8 @@ class _Hub:
         try:
             os.write(self.wake[1], b"+")
         except BlockingIOError:
-            pass  # A wake is already pending.
+            # A wake is already pending. Retrying here could deadlock.
+            _backpressure["wake_coalesced"] += 1
 
     def _drop(self, pipe):
         if self.pipes.get(pipe.fd) is not pipe:

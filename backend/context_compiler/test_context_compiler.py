@@ -288,6 +288,31 @@ class TestPinHardening(unittest.TestCase):
             self.assertNotIsInstance(ctx.exception, sqlite3.OperationalError)
             self.assertEqual(_cols(), cols_before)  # untouched for the operator
 
+    def test_pin_startup_retries_only_transient_wal_contention(self):
+        import sqlite3
+        from unittest.mock import Mock, patch
+        from backend.context_compiler import prefix_freezer as freezer
+
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY | (1 << 8)
+        corrupt = sqlite3.DatabaseError("not a database")
+        corrupt.sqlite_errorcode = sqlite3.SQLITE_NOTADB
+        with patch.object(freezer.time, "sleep") as delay:
+            conn = Mock()
+            conn.execute.side_effect = [busy, Mock()]
+            freezer._enable_wal(conn)
+            self.assertEqual(conn.execute.call_count, 2)
+            delay.assert_called_once()
+            for exc, attempts in ((busy, 5), (corrupt, 1)):
+                conn = Mock()
+                conn.execute.side_effect = exc
+                with self.assertRaises(sqlite3.DatabaseError) as raised:
+                    freezer._enable_wal(conn)
+                self.assertIs(raised.exception, exc)
+                self.assertEqual(conn.execute.call_count, attempts)
+                self.assertTrue(all(call.args[0] == "PRAGMA journal_mode=WAL;"
+                                    for call in conn.execute.call_args_list))
+
     def test_concurrent_pin_single_winner(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 

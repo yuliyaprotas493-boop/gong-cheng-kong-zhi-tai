@@ -59,11 +59,13 @@ def measure(path):
             shutil.copyfileobj(src, out)
             out.write(b" ")
         replacement.replace(path)
+        stale_revision = store._storage_revision
         store._data["tasks"]["t-1"]["result"]["items"][0] = -1
         try:
             store.save()
         except RevisionConflictError:
-            pass
+            if store._storage_revision == stale_revision:
+                raise RuntimeError("conflict did not refresh stale revision")
         else:
             raise RuntimeError("stale writer replaced a newer revision")
     else:

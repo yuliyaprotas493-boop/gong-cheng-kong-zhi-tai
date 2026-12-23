@@ -322,8 +322,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""

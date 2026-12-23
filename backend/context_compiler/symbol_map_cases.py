@@ -136,11 +136,12 @@ class TestBudgetContract(unittest.TestCase):
     def test_budget_invariant_sweep(self) -> None:
         self._write_padded("x.py", 3000)
         (self.root / "y.py").write_text("def y():\n    return 2\n", encoding="utf-8")
-        for budget in (5, 15, 25, 40, 80, 160, 500, 5000):
-            try:
-                res = compile_repo_map(self.root, token_budget=budget, cache_db=self.cache_db)
-            except BudgetExceededError:
-                continue
+        with self.assertRaises(BudgetExceededError) as ctx:
+            compile_repo_map(self.root, token_budget=5, cache_db=self.cache_db)
+        self.assertEqual(ctx.exception.token_budget, 5)
+        self.assertEqual(ctx.exception.total_scanned_files, 2)
+        for budget in (15, 25, 40, 80, 160, 500, 5000):
+            res = compile_repo_map(self.root, token_budget=budget, cache_db=self.cache_db)
             self.assertLessEqual(res["map_tokens"], budget, f"budget={budget}")
             self.assertTrue(res["selected_files"], f"budget={budget} silent empty")
 

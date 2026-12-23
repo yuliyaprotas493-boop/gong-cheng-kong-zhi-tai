@@ -7,6 +7,7 @@ write per-task files. A separate verifier reads every file after timing.
 No real model, provider, credentials, network route, dispatch or budget logic.
 """
 import ast
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -170,7 +171,7 @@ def run_arm(legacy, lanes, faults, helpers):
                     goodputPerSec=round(len(accepted) / wall, 2))
 
 
-def sample_tree(root, helpers):
+def sample_tree(root, helpers, misses=None):
     # The benchmark and fixture share a process. Helpers create no descendants.
     rss = pss = processes = 0
     for pid in [root, *helpers]:
@@ -179,6 +180,8 @@ def sample_tree(root, helpers):
         try:
             stats = Path(f"/proc/{pid}/smaps_rollup").read_text()
         except (FileNotFoundError, ProcessLookupError):
+            if misses is not None:
+                misses["smaps_rollup"] += 1
             continue
         for line in stats.splitlines():
             if line.startswith("Rss:"):
@@ -206,19 +209,20 @@ def measure(legacy, lanes, faults):
         os._exit(0)
     os.close(write_fd)
     peak = (0, 0, 0)
+    misses = Counter()
     samples = 0
     with os.fdopen(read_fd) as pipe:
         while True:
             done, status = os.waitpid(pid, os.WNOHANG)
             if done:
                 break
-            peak = tuple(map(max, peak, sample_tree(pid, helpers)))
+            peak = tuple(map(max, peak, sample_tree(pid, helpers, misses)))
             samples += 1
             time.sleep(.01)
         if status or not peak[1] or (legacy and peak[2] < 2):
             raise RuntimeError("benchmark or memory sampling failed")
         return dict(json.load(pipe), treePeakRssKiB=peak[0], treePeakPssKiB=peak[1],
-                    peakProcesses=peak[2], samples=samples)
+                    peakProcesses=peak[2], samples=samples, procReadMisses=misses["smaps_rollup"])
 
 
 def main():

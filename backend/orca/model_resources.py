@@ -59,7 +59,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from acp_reuse import connect, reuse_key
+from acp_reuse import close_discarded, connect, reuse_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "collector"))
@@ -543,10 +543,7 @@ def discover(index, factory=open_client):
             row["status"] = "adapter_error"
         finally:
             if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+                close_discarded(client)
         rows.append(row)
     return {"schema": "console-model-resources/v1", "generatedAt": time.time(), "sources": rows,
             "billingVerified": False, "promptVerified": False}
@@ -676,12 +673,14 @@ def transport_candidates(bindings, index, effort, native_only=False, review=Fals
                 order = source["models"][binding["model"]]["effortOrder"]
                 lo, hi = order.index(binding["minEffort"]), order.index(binding["maxEffort"])
                 level = order[lo] if effort == "min" else order[hi] if effort == "max" else effort
-                if level in order[lo:hi+1]:
+                eligible = level in order[lo:hi+1]
+                if eligible:
                     route = ag_ui.host_route(source, binding["model"], level)
-                    if not review or route.get("reportsModel") is True:
-                        yield binding, level
+                    eligible = not review or route.get("reportsModel") is True
             except (OSError, KeyError, ValueError, TypeError, RecursionError):
-                pass
+                eligible = False  # Bridge unavailable. Keep the authorized native route.
+            if eligible:
+                yield binding, level
         yield binding, None
 
 
@@ -833,11 +832,13 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                     continue
                 pool = source["quotaPool"]
                 pool_path = root / "resource-pools" / (pool + ".json")
+                entered = False
                 try:
                     width = admission.width if admission is not None else 1
                     if admission is not None and (not worker_id or admission.pool != pool or len(bindings) != 1):
                         raise ValueError("worker pool changed")
                     with pool_capacity.slot(pool_path, admission):
+                        entered = True
                         if pool_capacity.cooling_until(pool_path) > now():
                             continue
                         # Opt-in only: an explicitly associated account must have
@@ -858,7 +859,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 try:
                                     continuity.observe(sys.modules[__name__], root, seat, binding, source, ok, action=None if probe else action, invocation=invocation)
                                 except OSError:
-                                    pass  # Never replay a prompt after a health write fails.
+                                    continuity.warn_evidence_once("health write")
                         prompt_started = False
                         try:
                             session_context = (conversation_store.Conversation(
@@ -1043,7 +1044,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                                 rec["waitingReason"] = "adapter_error"
                             atomic_json(receipt_path, rec)
                 except BlockingIOError:
-                    continue
+                    if entered:  # A failed receipt write after sending is not pool contention.
+                        raise
         atomic_json(receipt_path, rec)
         return rec
 

@@ -177,7 +177,7 @@ def record_duty(root, registry, index, marker, actual, verdict):
                     mr.continuity.record_duty(mr, root, reviewer, binding, index[binding["sourceId"]],
                                               duty, marker["invocation"], True, verdict)
             except OSError:
-                pass  # The ledger is already committed. Never replay a review.
+                mr.continuity.warn_evidence_once("duty write")  # Review already committed.
             break
 
 

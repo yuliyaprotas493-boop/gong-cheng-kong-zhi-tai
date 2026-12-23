@@ -189,6 +189,12 @@ def _check_tree(data, goal_id):
 
 
 def _goal_data(cls, path, goal_id):
+    data = _try_projection(cls, path, goal_id)
+    # Release any failed projection and its traceback before a full read.
+    return cls._load(path) if data is None else data
+
+
+def _try_projection(cls, path, goal_id):
     try:
         if path.stat().st_size >= 262144 and isinstance(goal_id, str) and len(goal_id) <= 128:
             cache_key = path, goal_id
@@ -209,8 +215,8 @@ def _goal_data(cls, path, goal_id):
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, StoreCorruptError):
         # Ambiguous structure, unsupported relationships or a concurrent
         # replace: let the canonical reader validate the current document.
-        pass
-    return cls._load(path)
+        return None
+    return None
 
 
 class _GoalView(goal_contract._ReadOnlyContracts):

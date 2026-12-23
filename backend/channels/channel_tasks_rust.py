@@ -80,8 +80,7 @@ def _int_repr(v):
     try:
         return str(v)
     except ValueError:
-        pass
-    n = int(v)
+        n = int(v)
     if n == 0:
         return "0"
     sign = "-" if n < 0 else ""
@@ -164,7 +163,8 @@ def _capture(exc):
             fact["errorKey"] = _encode(exc.args[0])
             fact["hasErrorKey"] = True
         except (RecursionError, ValueError):
-            pass
+            # The error is still reportable even when its key cannot be encoded.
+            return fact
     return fact
 
 

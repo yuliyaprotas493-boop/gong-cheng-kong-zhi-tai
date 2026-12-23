@@ -21,9 +21,9 @@ for line in sys.stdin:
 """
 
 
-@unittest.skipUnless(os.name == "posix", "selectable anonymous pipes")
 class SelectorTests(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(os.name == "posix", "selectable anonymous pipes")
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, CONSOLE_ACP_SELECTOR="1"))

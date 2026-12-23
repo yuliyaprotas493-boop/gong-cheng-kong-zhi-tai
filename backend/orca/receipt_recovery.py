@@ -256,12 +256,13 @@ def evidence_groups(root, tasks, resources, *, review=False):
         run = task["textExecution"]
         marker = run["autoReview"] if review else run
         key = marker.get("invocation")
-        size = 0
         if resources.identifier(key):
             try:
                 size = (Path(root) / "resource-receipts" / (key + ".json")).stat().st_size
             except OSError:
-                pass
+                size = 0  # No allocation hint. Recovery still checks under the receipt lock.
+        else:
+            size = 0
         if group and size + total > _RECOVERY_GROUP_BYTES:
             yield group
             group, total = [], 0

@@ -48,13 +48,15 @@ class MemoryEnvelopeTests(unittest.TestCase):
         sync = threading.Barrier(4)
         def try_start(_):
             sync.wait(3)
-            started = False
             try:
                 budget.reserve(meter)
+            except RuntimeError as exc:
+                self.assertEqual(str(exc), "offline child-process budget exceeded")
+                started = False
+            else:
                 started = True
-            except RuntimeError:
-                pass
-            sync.wait(3)
+            finally:
+                sync.wait(3)
             if started:
                 budget.require_ticket()
                 budget.release(meter, None)  # failed Popen also returns the ticket
@@ -79,6 +81,17 @@ class MemoryEnvelopeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not resident"):
                 budget.report([peer], 8)
 
+    def test_sampler_counts_departed_peers_but_propagates_permission_errors(self):
+        meter = Meter()
+        meter.children = [SimpleNamespace(pid=pid, returncode=None) for pid in (10, 11)]
+        reads = ["VmRSS: 128 kB\nThreads: 2", FileNotFoundError(), ProcessLookupError()]
+        with patch.object(Path, "read_text", side_effect=reads):
+            self.assertEqual(meter.snapshot(), 128)
+        self.assertEqual((meter.samples, meter.proc_read_misses, meter.peak_children), (1, 2, 0))
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                meter.snapshot()
+
     def test_unregistered_subprocess_cannot_enter_meter(self):
         meter = Meter()
         meter.envelope = Envelope(4, 8, 64)
@@ -93,6 +106,7 @@ class MemoryEnvelopeTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
+        self.assertGreaterEqual(data["procReadMisses"], 0)
         self.assertEqual(data["simultaneousPrompts"], 4)
         self.assertEqual(data["receipts"], 4)
         self.assertEqual(data["cooldownProbe"]["sent"], 0)

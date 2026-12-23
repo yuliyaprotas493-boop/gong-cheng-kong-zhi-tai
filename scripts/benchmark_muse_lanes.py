@@ -71,7 +71,7 @@ class Meter(Monitor):
                     self.host_threads = max(self.host_threads, int(fields["Threads"]))
                 count += 1
             except (FileNotFoundError, ProcessLookupError):
-                pass
+                self.proc_read_misses += 1
         self.samples += 1
         self.peak_children = max(self.peak_children, count - 1)
         self.peak_threads = max(self.peak_threads, threads)
@@ -226,8 +226,9 @@ def run(root, n, amount, meter, shared, host_memory, worker_mib):
                 try:
                     with pool_capacity.acquire(pool_path, n):
                         raise RuntimeError("overflow acquired an extra slot")
-                except BlockingIOError:
-                    pass
+                except BlockingIOError as exc:
+                    if exc.args != ("quota pool full",):
+                        raise
         finally:
             release = time.monotonic_ns()
             fcntl.flock(gate, fcntl.LOCK_UN)

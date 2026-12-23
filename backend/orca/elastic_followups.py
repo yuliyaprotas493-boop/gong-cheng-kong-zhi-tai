@@ -59,9 +59,10 @@ def _recover(wave, tasks, contract):
                     continue
                 receipt = tt.claim_evidence(store, wave.root, task, task["revision"], task["owner"],
                                             step["action"], step["effort"], subscription, images)
-                evidence.append((task, receipt))
             except _RECHECK:
-                continue
+                receipt = None  # Omit this claim so its action becomes requires_recheck.
+            if receipt is not None:
+                evidence.append((task, receipt))
         return evidence
 
     try:

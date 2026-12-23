@@ -194,18 +194,22 @@ def inspect_for_tick(cls, db, goal_id):
     candidate scan performs the full structural validation. Later opens
     still hash all ledger bytes, verify the ranges and recheck the grant.
     """
-    if _eligible(db, goal_id):
-        try:
-            window = _Window(db, goal_id, cls)
-            data, digest, rows, cacheable = window.verified_data()
-            if cacheable:
-                index = Ranges()
-                index.rows = rows
-                index.remember(window.key, digest, data, complete=True)
-            return _GoalView(cls, data)
-        except _UNSUITABLE:
-            pass
-    return cls.goal_view(db, goal_id)
+    view = _verified_view(cls, db, goal_id) if _eligible(db, goal_id) else None
+    return cls.goal_view(db, goal_id) if view is None else view
+
+
+def _verified_view(cls, db, goal_id):
+    """Release failed window state before entering the canonical read path."""
+    try:
+        window = _Window(db, goal_id, cls)
+        data, digest, rows, cacheable = window.verified_data()
+        if cacheable:
+            index = Ranges()
+            index.rows = rows
+            index.remember(window.key, digest, data, complete=True)
+        return _GoalView(cls, data)
+    except _UNSUITABLE:
+        return None
 
 
 def open_for_tick(cls, db, goal_id):

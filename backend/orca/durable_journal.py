@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -121,8 +122,10 @@ class _LeaseHeartbeat:
         interval = max(0.05, self._lease / 3.0)
         try:
             hb = sqlite3.connect(str(self._path), timeout=10.0, isolation_level=None)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            logging.getLogger(__name__).warning("lease connection failed (%s)", type(exc).__name__)
             return
+        warned = False
         try:
             hb.execute("PRAGMA busy_timeout=5000;")
             while not self._stop.wait(interval):
@@ -136,8 +139,12 @@ class _LeaseHeartbeat:
                         (time.time() + self._lease, _utc_now(),
                          self._run_id, self._step_key, self._owner),
                     )
-                except sqlite3.Error:
-                    pass
+                except sqlite3.Error as exc:
+                    # One warning per lease, without user input, SQL or file paths.
+                    # Retry on the next beat. Commit still requires the same owner.
+                    if not warned:
+                        logging.getLogger(__name__).warning("lease renewal failed (%s)", type(exc).__name__)
+                        warned = True
         finally:
             hb.close()
 

@@ -60,9 +60,11 @@ from __future__ import annotations
 
 import argparse
 import errno
+from functools import lru_cache
 import hashlib
 from itertools import islice
 import json
+import logging
 import os
 import re
 import secrets
@@ -76,6 +78,13 @@ else:
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
+
+
+@lru_cache(maxsize=5)
+def _warn_once(message: str):
+    """仅传固定消息，每种故障只记首次，不带路径、令牌或载荷。"""
+    logging.getLogger(__name__).warning(message)
+
 
 # AG-UI 事件词表（用到的子集，命名照搬其语义）
 EV_SNAPSHOT = "STATE_SNAPSHOT"   # 通道全量状态
@@ -339,15 +348,16 @@ def load_or_create_token(path: str) -> str:
             try:
                 os.fsync(dir_fd)
             except OSError:
-                pass  # 目录 fsync 只为耐久性，失败不否定已落盘 token
+                _warn_once("令牌已替换，目录同步失败，无法确认断电后持久性")
         finally:
             if fd is not None:
                 os.close(fd)
             if tmp is not None:
                 try:
                     os.unlink(tmp, dir_fd=dir_fd)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        _warn_once("令牌临时文件清理失败")
         return tok
     finally:
         os.close(dir_fd)
@@ -644,7 +654,8 @@ class ChannelStore:
                 try:
                     data = json.loads(raw)
                 except (ValueError, UnicodeDecodeError):
-                    continue  # retry partial writes
+                    _warn_once("通道 JSON 尚不可读，保留上次状态，下轮重试")
+                    continue
                 self.set_state(channel, data)
                 self._hash[channel] = h
             self._fingerprints[channel] = after
@@ -657,7 +668,7 @@ class ChannelStore:
                 try:
                     self._scan_once()
                 except Exception:
-                    pass  # 盯守线程永不死；单轮失败下轮重试
+                    _warn_once("通道扫描失败，下轮重试")
         self._thread = threading.Thread(target=loop, daemon=True,
                                         name="sse-file-watcher")
         self._thread.start()
@@ -823,8 +834,10 @@ class _Handler(BaseHTTPRequestHandler):
                     cursor = frame.seq
                 w.flush()
                 del frames, frame
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass  # 客户端断了是常态，等它带 Last-Event-ID 回来
+        except (ConnectionError, TimeoutError):
+            return  # 客户端断开或写超时，等它带 Last-Event-ID 回来
+        except OSError:
+            _warn_once("SSE 写入失败，结束当前事件流")
 
 
 class SSEServer:

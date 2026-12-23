@@ -25,13 +25,14 @@ incompatibility (other required columns missing, an extra NOT NULL column
 without a default, a non-table object with the pin table's name, ...) or an
 unreadable/corrupt file raises :class:`PinStoreCorruptedError`; a raw
 ``sqlite3.OperationalError`` never leaks for a schema problem. Transient
-lock contention (SQLITE_BUSY/LOCKED) is *not* corruption and propagates as
-the original sqlite error so callers can retry.
+lock contention during WAL setup gets bounded retries before any mutation.
+Persistent contention propagates as the original SQLite error.
 """
 from __future__ import annotations
 
 import hashlib
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -142,7 +143,8 @@ def assemble_prompt_blocks(
 
 def _is_lock_error(exc: sqlite3.DatabaseError) -> bool:
     """SQLITE_BUSY (5) / SQLITE_LOCKED (6): transient, not corruption."""
-    return getattr(exc, "sqlite_errorcode", None) in (5, 6)
+    code = getattr(exc, "sqlite_errorcode", 0) or 0
+    return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _pin_corrupted(p: Path, detail: str) -> PinStoreCorruptedError:
@@ -198,14 +200,30 @@ def _ensure_pin_schema(conn: sqlite3.Connection, p: Path) -> None:
             )
 
 
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    # Concurrent first openers can race the journal-mode upgrade. SQLite
+    # may return BUSY immediately, without invoking its busy handler. Retry
+    # only this idempotent operation, before a migration or a pin is begun.
+    deadline = time.monotonic() + 1
+    for delay in (0.01, 0.03, 0.09, 0.27, None):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;").fetchone()
+            return
+        except sqlite3.DatabaseError as exc:
+            if not _is_lock_error(exc) or delay is None or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+
+
 def _open_pin_db(db_path: str | Path) -> sqlite3.Connection:
     p = Path(db_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(str(p), timeout=30.0, isolation_level=None)
+        # Keep WAL negotiation below a second even when SQLite also waits.
+        conn = sqlite3.connect(str(p), timeout=0.1, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        _enable_wal(conn)
         conn.execute("PRAGMA busy_timeout=5000;")
         # Probe: a non-SQLite/corrupt file raises DatabaseError here.
         conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()

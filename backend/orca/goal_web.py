@@ -1,5 +1,6 @@
 """Loopback-only owner console. No public listener or anonymous control API."""
 import argparse
+from functools import cache
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,6 +28,10 @@ import github_issue_queue
 
 mr = mobile.runner.mr
 log = logging.getLogger(__name__)
+
+@cache
+def _warn_refresh():
+    log.warning("Public model refresh failed; ranking may be unavailable")
 
 
 def plan_view(result):
@@ -522,7 +527,7 @@ def dispatch(path, policy, body, repository=None, *, github_issue_queue_path=Non
                 try:
                     public_model_data.refresh(data)
                 except Exception:
-                    pass  # ranking remains unknown when fresh data are unavailable
+                    _warn_refresh()
         proposal = seat_selection.recommend(data, body["seat"], body["minimum"])
         if action == "route_order":
             if proposal["revision"] != body["revision"]:

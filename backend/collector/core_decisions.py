@@ -55,5 +55,5 @@ def judge(binary, check, case, errors, timeout, unavailable):
                 and isinstance(doc["results"][0], dict)):
             return doc["results"][0]
     except (ValueError, RecursionError):
-        pass
+        raise unavailable(f"malformed_output: {check} rc={proc.returncode}") from None
     raise unavailable(f"malformed_output: {check} rc={proc.returncode}")

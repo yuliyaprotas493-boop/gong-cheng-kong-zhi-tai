@@ -50,11 +50,11 @@ def _step_state(store, task, ancestry):
     run = task.get("textExecution") or {}
     if task["state"] == "completed":
         try:
-            if gc.accepted(task) and run["inputDigest"] == hashlib.sha256(store.text_input(task["id"]).encode()).hexdigest():
-                return "accepted"
+            valid = gc.accepted(task) and run["inputDigest"] == hashlib.sha256(
+                store.text_input(task["id"]).encode()).hexdigest()
         except (KeyError, TypeError, ValueError):
-            pass
-        return "reconciliation_required"
+            return "reconciliation_required"
+        return "accepted" if valid else "reconciliation_required"
     if task["state"] in ("failed", "paused", "cancelled"):
         return task["state"]
     try:

@@ -34,6 +34,7 @@ class Monitor:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run)
         self.samples = self.peak_children = self.peak_threads = self.peak_rss = 0
+        self.proc_read_misses = 0
         self.spawns = Counter()
         self.errors = []
         self.children = []
@@ -80,9 +81,9 @@ class Monitor:
                     try:
                         todo.extend(map(int, path.read_text().split()))
                     except (FileNotFoundError, ProcessLookupError):
-                        continue
+                        self.proc_read_misses += 1
             except (FileNotFoundError, ProcessLookupError):
-                continue
+                self.proc_read_misses += 1
         self.samples += 1
         self.peak_children = max(self.peak_children, len(seen) - 1)
         self.peak_threads = max(self.peak_threads, threads)
@@ -106,7 +107,7 @@ class Monitor:
         check(self.peak_children >= 1 and not self.children, "invalid worker observation")
         if self.errors:
             raise self.errors[0]
-        return dict(samplePeriodPlusWorkMs=5, samples=self.samples,
+        return dict(samplePeriodPlusWorkMs=5, samples=self.samples, procReadMisses=self.proc_read_misses,
                     sampledSumRssPeakKiB=self.peak_rss,
                     sampledChildrenPeak=self.peak_children, sampledThreadsPeak=self.peak_threads,
                     hostMaxRssKiB=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -259,11 +260,11 @@ def run(root):
         # Simulate interruption between the review receipt and the ledger update.
         class Interrupted(Exception):
             pass
-        with patch.object(ChannelTasks, "record_text_review", side_effect=Interrupted):
+        with patch.object(ChannelTasks, "record_text_review", side_effect=Interrupted) as record:
             try:
                 tick(small, True)
             except Interrupted:
-                pass
+                record.assert_called_once()
             else:
                 raise RuntimeError("review interruption not exercised")
         check(clients.counts["review"] == 1, clients.counts)

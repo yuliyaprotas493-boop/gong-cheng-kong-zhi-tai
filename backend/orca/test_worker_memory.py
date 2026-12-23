@@ -45,8 +45,7 @@ class ReservedMemory(unittest.TestCase):
                 self.assertEqual(es._headroom(live, POLICY), 0)
 
     def test_actual_child_local_only_and_cleaned_when_lease_exits(self):
-        if not Path("/proc/self/smaps_rollup").is_file():
-            self.skipTest("requires Linux smaps_rollup")
+        self.assertTrue(Path("/proc/self/smaps_rollup").is_file(), "requires Linux smaps_rollup")
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(es, "available_mib", return_value=8192))
         with child() as proc:
