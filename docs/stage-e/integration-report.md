@@ -343,3 +343,33 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 3. **自修复缺少定位信息。** 失败多发生在模型自写测试的断言上，stdout 给出了失败断言，但修复常只改注释或原样返回。可在修复提示中只给失败断言与相关代码片段，并在修复无效时把「测试本身过严或理解偏差」作为候选原因反馈。
 4. **task_passed 仍不等于目标符合。** 它检查内部完成和产物存在，不检查交付是否满足目标原文。下一步应由目标中的可检验验收条件参与 task_passed 判定。
 5. **D/E 目标事实源仍是双轨。** 本轮以行为证明 D 侧暂停能拦住 E，但 D 目标仍存于 ChannelTasks 快照，E 另有投影；改口实证也未经过 HTTP revise。
+
+## 11. Round 6：给智能以环境（状态原生闭环 · 冻结基准）
+
+### 11.1 架构转向与 v1.1 四原则对齐
+- **原生工具调用取代转义 JSON 任务图**：探针实测 `deepseek-v4.1-flash-1214` 原生支持 OpenAI `tools`/`tool_calls`，新增 `env_state.py` / `env_llm.py` / `env_tools.py` / `env_loop.py`，彻底消灭「长代码塞进 JSON 转义」的编排税；`executionMode="environment"` 为真模型默认入口（保留旧任务图测试兼容）。
+- **状态原生 + 一次定义 + 候选提交门**：每个目标拥有隔离候选区 `candidate/`、版本号 `stateVersion` 与真实文件 `candidateDiff`；路径牢笼 + 无网 `bwrap` 沙箱（`run_sandbox` 全量日志落盘 `env-logs/`，实现控制与数据分离）；确定性提交门检验交付物与末次沙箱退出码，仅通过时从 `candidate/` 提升至 `files/work/<gid>/`，失败候选绝不污染已提交工作区。
+- **不可绕过底线**：每次模型调用与写/沙箱动作前均过 D 权威闸门（`test_round6_environment.py` 3/3 实证：真实 `goal_web` `/api/goal-control` 暂停立即停在 `paused_by_authority`、`planRevision 1->2` 即时注入对话、跨进程冷接手零漂移零重放、费用记 `NULL/unknown`、额外 GenUI 调用恒为 0）。
+
+### 11.2 冻结代码同等预算真模型对照（`c0d6d10`，费用均 `unknown`）
+完整数据见 `docs/stage-e/round6-environment-benchmark.json`（`deepseek-v4.1-flash-1214`，`maxTokens=8192`，`thinking=disabled`，无中途改码）。
+
+**Task 1（`chain_tool.py`，3A vs 3B）**
+| 组/轮次 | 状态 | 调用 | 总 tokens | 耗时 | 独立 12 用例 | 后续行要求 | 完全满足 | `task_passed` | `integrity` | 额外 GenUI |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A-1 / A-2 / A-3 | answered | 1 / 1 / 1 | 1,951 / 1,870 / 1,918 | 7.0–8.2 s | 12/12 ×3 | 0/3 | 0/3 | true ×3 | — | — |
+| B-1 | completed | 6 | 50,210 | 48.0 s | 12/12 | 未通过 | 否 | true | true | 0 |
+| B-2 | completed | 8 | 81,835 | 59.9 s | 12/12 | 通过 | **是** | true | true | 0 |
+| B-3 | blocked（达 10 步上限） | 10 | 109,413 | 72.7 s | 12/12 | 通过（候选） | 否（未提交） | false | true | 0 |
+
+**Task 2（本地 600 行跨文件账本精确对账 · 控制与数据分离，2A vs 2B）**
+| 组/轮次 | 状态 | 调用 | 总 tokens | 耗时 | 命中字段 | 精确匹配真值 | `task_passed` | `integrity` | 额外 GenUI |
+|---|---|---|---|---|---|---|---|---|---|
+| A-1 / A-2（直读全量 600 行） | answered | 1 / 1 | 29,232 / 29,233 | 4.1–4.2 s | 4/7、3/7 | **0/2** | false ×2 | — | — |
+| B-1（`candidate/` 本地脚本） | completed | 10 | 75,138 | 45.8 s | 6/7 | 否 | true | true | 0 |
+| B-2（`candidate/` 本地脚本） | completed | 10 | 71,952 | 44.4 s | **7/7** | **是** | true | true | 0 |
+
+### 11.3 客观结论、门禁与真实短板
+- **客观结论**：在**本地批量数据与精确计算（Task 2）**上，环境优先首次证明了相对纯单模型的决定性价值（A 组 0/2，B 组在无网 `bwrap` 写本地脚本达到 **7/7 整数分精确匹配**）；在 **Task 1** 上消灭了 JSON 语法重试，3/3 产出 12/12 代码且 2/3 候选满足后续行要求（A 组 0/3），但仅 1/3 正式提交完全满足。
+- **最大短板（多轮上下文累积税）**：模型在沙箱中反复零碎试探导致跑满 6–10 轮，累积 `promptTokens` 膨胀至 **50k–109k**（Task 1 为单模型的 26x–57x，Task 2 为 2.5x）；必须引入工具输出折叠/历史压缩与更早收敛机制。其次 `task_passed` 仍不等于外部语义真值（Task 1 B-1 与 Task 2 B-1 内部自测通过但外部校验有 1 项偏差）。
+- **全量门禁与主应用 E2E**：`permanent_locks` 0 违规、`context_compiler` 105/200、`gate-push-scan` 0 命中；Rust release 全过（6/8/14/207）；Python 全过（`stage_e` 68/68、`genorg` 14/14、`test_goal_web` 25/25）；前端 `tsc`/`check:arch`/双构建/`test-stage-e-genui` 14/14 全过；主应用 Chrome E2E（回退与真模型 `environment` 模式 + SIGTERM 冷重启）均通过，额外 GenUI 调用为 0。

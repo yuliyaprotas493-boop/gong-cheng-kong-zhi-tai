@@ -88,10 +88,12 @@ try {
   let gid = (await api("GET", "/api/stage-e/workspaces")).body.workspaces[0].id;
   let v = (await api("GET", "/api/stage-e/workspaces/" + gid)).body;
   if (liveModel) {
+    assert.equal(v.executionMode, "environment", "真模型默认应进入 environment 模式：" + v.executionMode);
     assert.equal(v.provenance.planning.origin, "model", "真模型模式下规划必须来自 model：" + JSON.stringify(v.provenance.planning));
-    assert.equal(v.provenance.declaration.origin, "model", "真模型模式下 GenUI 必须来自 model：" + JSON.stringify(v.provenance.declaration));
-    t = await waitFor(/deepseek-v4\.1-flash-1214|真实模型/, 30000);
-    assert.match(t, /deepseek-v4\.1-flash-1214|真实模型/);
+    assert.equal(v.provenance.declaration.extraModelCalls ?? 0, 0, "额外 GenUI 模型调用必须为 0：" + JSON.stringify(v.provenance.declaration));
+    const badge = await evaluate("(() => { const el = document.querySelector('.g-verdicts'); return el ? { tp: el.getAttribute('data-task-passed'), ip: el.getAttribute('data-integrity-passed'), mode: el.getAttribute('data-execution-mode'), sv: el.getAttribute('data-state-version') } : null; })()");
+    assert.ok(badge && badge.mode === "environment" && Number(badge.sv) >= 0, "页面应渲染 task_passed/integrity_passed/executionMode/stateVersion：" + JSON.stringify(badge));
+    t = await waitFor(/deepseek-v4\.1-flash-1214|真实模型|environment-first/, 30000);
   } else {
     for (const re of [/内核编译：拓扑波次与单元/, /动态组织：工位、属主锁与共享看板/, /执行环境：bwrap 沙箱真实回执/, /bwrap/, /本地确定性回退/]) assert.match(t, re);
   }
@@ -110,7 +112,7 @@ try {
     await waitFor(/比较结果/);
   } else {
     assert.ok(["completed", "blocked"].includes(v.status), "终态应为 completed 或如实 blocked：" + v.status);
-    assert.ok(v.artifacts.length > 0, "应产出真实磁盘产物");
+    assert.ok(v.artifacts.length > 0 || (v.envSummary && v.envSummary.length > 0), "应产出真实磁盘产物或结构化摘要");
   }
   step("[6] 审批「同意」后跑完剩余波次，状态 completed，交付物已展示");
 
@@ -138,8 +140,9 @@ try {
   const metaAfter = JSON.parse(readFileSync(join(data, "stage-e", gid, "meta.json"), "utf8")).attempts;
   assert.deepEqual(metaAfter, metaBefore);
   if (liveModel) {
+    assert.equal(v.executionMode, "environment");
     assert.equal(v.provenance.planning.origin, "model");
-    assert.equal(v.provenance.declaration.origin, "model");
+    assert.equal(v.provenance.declaration.extraModelCalls ?? 0, 0);
   }
   await shot(liveModel ? "live-model-2-after-restart.png" : "main-2-after-restart.png");
   step("[7] 真实跨进程重启：goal_web PID A=" + pidA + " 收到 SIGTERM 退出（" + exitA + "），新进程 PID B=" + pidB + " 仅凭磁盘接手；刷新重连后单元状态、产物哈希与 attempts 完全一致，无需重新解释");
