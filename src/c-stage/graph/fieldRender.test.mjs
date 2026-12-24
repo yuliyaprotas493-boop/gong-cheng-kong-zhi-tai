@@ -10,6 +10,7 @@ const server = await createServer({
 })
 const {DependencyGraph} = await server.ssrLoadModule('/src/c-stage/graph/DependencyGraph.tsx')
 const {ComparisonTable} = await server.ssrLoadModule('/src/c-stage/comparison/ComparisonTable.tsx')
+const {AdvicePanel} = await server.ssrLoadModule('/src/ui/DecisionRooms.tsx')
 await server.close()
 
 const html = (component, props) => renderToStaticMarkup(createElement(component, props))
@@ -49,4 +50,24 @@ test('前后评测的百分比和零基线分别处理', () => {
   ]})
   assert.match(out, /12 个百分点.*基线为零/)
   assert.match(out, /10 个百分点.*20\.0%/)
+})
+
+test('AdvicePanel 将各方案近期和长期分数放入对应列并保留排除状态', () => {
+  const out = html(AdvicePanel, {advice:{
+    personal:null, consultation:{reason:'stable'},
+    professional:{
+      reason:'stable', recommendation:'甲', feasible:['甲'], weights:[100,9000], boundaries:[],
+      assessments:[
+        {name:'甲',short:2,long:9,reversible:true,evidence:['试验']},
+        {name:'乙',short:7,long:3,reversible:false,evidence:['试验'],veto:'超预算'},
+      ],
+    },
+  }})
+  const rows = Array.from(out.matchAll(/<tr>(.*?)<\/tr>/gs), row =>
+    Array.from(row[1].matchAll(/<t[hd]\b[^>]*>(.*?)<\/t[hd]>/gs), cell => cell[1].replace(/<[^>]*>/g, '')))
+  assert.deepEqual(rows, [
+    ['方案', '近期', '长期'],
+    ['甲', '2 分', '9 分'],
+    ['乙（已排除）', '7 分', '3 分'],
+  ])
 })
