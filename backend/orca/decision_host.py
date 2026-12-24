@@ -137,6 +137,8 @@ def intake(path, policy, config, command, envelope, factory):
     mode = spec["mode"]
     if mode not in ("suggest", "discuss", "execute") or rule["mode"] == "pause":
         return {"state": "needs_decision"}
+    from decision_culture import require_separate_evidence
+    require_separate_evidence(spec)
     grant = None
     if mode == "execute":
         if envelope.get("contextFiles"):

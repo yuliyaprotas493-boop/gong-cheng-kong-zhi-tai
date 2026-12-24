@@ -151,3 +151,47 @@ def filter_notes(items, record, materials, *, allow_withdraw=False):
             result.append(dict(id=item["id"], version=item["version"], withdrawOnly=True,
                                source="已隐藏的文化资料", scope="仅本目标", text=""))
     return result
+
+
+def require_separate_evidence(spec):
+    """Reject direct reuse of declared cultural sources or interpretations as proof.
+
+    Matching an option is allowed. An advice label cannot serve as an
+    assessment, veto, independent opinion's evidence or safety attestation.
+    This detects exact normalized reuse only, not paraphrases or provenance.
+    """
+    import unicodedata
+
+    def identity(value):
+        if isinstance(value, str):
+            return unicodedata.normalize("NFKC", value).strip().casefold()
+
+    # Disabling display must not turn a known cultural source into evidence.
+    culture = spec.get("culture", {})
+    materials = culture.get("materials") if isinstance(culture, dict) else None
+    if not isinstance(materials, (list, tuple)):
+        return
+    reserved = {identity(m.get(k)) for m in materials if isinstance(m, dict)
+                for k in ("source", "interpretation")}
+    reserved -= {None, ""}
+    if not reserved:
+        return
+
+    def check(value):
+        if identity(value) in reserved:
+            raise ValueError("cultural material cannot serve as professional evidence")
+
+    def rows(field):
+        values = spec.get(field, ())
+        if type(values) not in (list, tuple) or any(type(v) is not dict for v in values):
+            raise ValueError("invalid professional assessments")
+        return values
+
+    for candidate in rows("candidates"):
+        for evidence in ledger._strings(candidate.get("evidence")):
+            check(evidence)
+        check(candidate.get("veto"))
+    for opinion in rows("opinions"):
+        check(opinion.get("evidence"))
+    if spec.get("safety") is not None:
+        check(ledger._safety(spec["safety"])["source"])
