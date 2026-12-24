@@ -701,13 +701,8 @@ def _send(client, external, session, prompt, prompt_blocks, attempt):
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
-              images=(), dispatch_generation=None, spend_scope=None, admission=None):
-    """Cross-source preflight fallback; one potentially side-effecting prompt.
-
-    Receipts identify a model invocation, not a separate task ledger. The caller
-    owns task/agent/session identity and must reconcile uncertain attempts with
-    the existing task/outbox state before issuing a new invocation ID.
-    """
+              images=(), dispatch_generation=None, spend_scope=None, admission=None, require_receipt=False):
+    """One prompt. For retries require a receipt under lock. Reconcile before changing IDs."""
     if not identifier(invocation) or not string(prompt) or not org.permits(seat, action, author_seat=author):
         raise ValueError("invalid invocation or role action")
     if temporary is not None:
@@ -758,6 +753,8 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
                 rec.update(state="needs_review", recoveryReason="prior_send_unverified")
                 atomic_json(receipt_path, rec)
                 return rec
+        elif require_receipt:
+            return {"invocation": invocation, "seat": seat, "state": "missing_receipt"}
         else:
             rec = {"invocation": invocation, "fingerprint": fingerprint, "seat": seat,
                    "state": "resource_waiting", "action": action, "attempts": []}

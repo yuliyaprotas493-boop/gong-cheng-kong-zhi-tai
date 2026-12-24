@@ -197,7 +197,7 @@ def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
                      spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "plan"),
-                     dispatch_generation=generation)
+                     dispatch_generation=generation, require_receipt=previous is not None)
         if not authorized():
             return {"requestId": request_id, "state": "stale_proposal"}
         record = plan_proof.publish(db, root, record, receipt, generation, families)
@@ -322,7 +322,7 @@ def replan(db, root, goal_id, reason, *, factory=mr.open_client, automatic_guard
                      seat="muse.1", action="strategy", effort="max",
                      allow_subscription=gc.allows_subscription(record["envelope"]), factory=factory, before_prompt=authorized,
                      spend_scope=mr.spend_account.stages.Allocation(mr.spend_account.scope(db, record["envelope"]), "replan"),
-                     dispatch_generation=generation)
+                     dispatch_generation=generation, require_receipt=previous is not None)
         fresh = ChannelTasks(db)
         if gc.plan_snapshot(fresh, fresh.get_task(goal_id)) != snapshot or goal["contract"]["expiresAt"] <= time.time():
             return {"goalId": goal_id, "planRevision": version, "state": "stale_proposal"}

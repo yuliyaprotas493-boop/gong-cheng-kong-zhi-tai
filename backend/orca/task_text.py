@@ -284,19 +284,14 @@ def run_task(db, root, task_id, *, seat, action, expected_revision, effort="min"
                     and matches(ChannelTasks(db))
                     and fence.matches(root, mr, cfg, generation, authorization_guard))
 
-        receipt_path = root / "resource-receipts" / (run["invocation"] + ".json")
-        if previous is not None and not receipt_path.exists():
-            # Absence after a prior claim does not prove that no prompt was sent.
-            receipt = {"invocation": run["invocation"], "seat": seat, "state": "missing_receipt"}
-        else:
-            if task.get("goalStep") is not None:
-                bindings = mr.goal_bindings(bindings, index, allow_subscription)
-            receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
-                seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
-                factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
-                spend_scope=spend_scope,
-                worker_id=worker[0] if worker else None, admission=admission,
-                images=images, required=("text", "image") if images else ("text",))
+        if task.get("goalStep") is not None:
+            bindings = mr.goal_bindings(bindings, index, allow_subscription)
+        receipt = mr.run_bound(root, index, bindings, run["invocation"], prompt,
+            seat=seat, action=action, effort=effort, allow_subscription=allow_subscription,
+            factory=factory, before_prompt=authorized, cancel_check=cancellation_requested, dispatch_generation=generation,
+            spend_scope=spend_scope, require_receipt=previous is not None,
+            worker_id=worker[0] if worker else None, admission=admission,
+            images=images, required=("text", "image") if images else ("text",))
         if wave is not None:
             return wave.receive(task, receipt)
         return apply_receipt(db, task, receipt, root=root, authorization_guard=authorization_guard)

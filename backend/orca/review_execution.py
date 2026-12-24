@@ -257,7 +257,6 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
         marker = claim.marker
         if claim.slot and claim.slot.binding:
             claim.slot.publish()
-        receipt_path = root / "resource-receipts" / (marker["invocation"] + ".json")
 
         def authorized():
             def matches(store):
@@ -272,13 +271,12 @@ def execute(db, root, task_id, expected, factory, guard, wave, allocation):
             rec = _read(root, marker)
             if rec.get("state") != "completed":
                 rec = {"state": "unverified_legacy_receipt"}
-        elif claim.previous and not receipt_path.exists():
-            rec = {"state": "missing_receipt"}
         else:
             rec = mr.run_bound(root, index, claim.bindings, marker["invocation"], claim.prompt,
                 seat=marker["reviewer"], action=marker["action"], author=claim.author, effort="max",
                 allow_subscription=claim.subscription, factory=factory, before_prompt=authorized,
                 cancel_check=claim.cancel, spend_scope=claim.spend_scope, dispatch_generation=generation,
+                require_receipt=bool(claim.previous),
                 **({"worker_id": allocation[1], "admission": allocation[2]} if allocation else {}))
 
         def record(store, valid):
