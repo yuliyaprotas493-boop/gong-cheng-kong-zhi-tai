@@ -1,0 +1,10 @@
+[package]
+name = "gen-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "Stage E track 3: generative runtime - unified capability abstraction over real local execution (zero dependencies)"
+
+[profile.release]
+opt-level = 2
+overflow-checks = true
+strip = true
