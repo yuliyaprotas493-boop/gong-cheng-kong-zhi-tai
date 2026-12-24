@@ -6,6 +6,8 @@
 线路字段：id, baseUrl, model, funding(free|subscription|metered), apiKeyEnv(可选，只读环境变量名，不落盘密钥),
 allowLoopback(本机回环测试/本地模型), timeoutSec。
 $0 红线：funding 为 metered/subscription 时，除非 STAGE_E_MODEL_ALLOW_PAID=1 显式授权，否则拒绝调用。
+funding 为 user_authorized_test（用户明确授权的第三方测试/中转线路）时允许调用，但其费用未知：
+costKnown 恒为 False，费用一律记 NULL/unknown，绝不按 0 计。
 未配置任何线路时返回 None，调用方如实回退本地确定性规划器并标明 fallback。
 """
 from __future__ import annotations
@@ -65,8 +67,11 @@ def resolve_route() -> tuple[dict | None, dict]:
             route = {"id": str(s.get("id", "model")), "baseUrl": base.rstrip("/"), "model": str(s.get("model", "")),
                      "funding": funding, "apiKeyEnv": s.get("apiKeyEnv"), "loopback": loop,
                      "timeoutSec": float(s.get("timeoutSec", 60)), "configFile": str(f),
-                     "protocolTestHarness": bool(s.get("protocolTestHarness", False))}
-            if funding != "free" and os.environ.get("STAGE_E_MODEL_ALLOW_PAID") != "1":
+                     "protocolTestHarness": bool(s.get("protocolTestHarness", False)),
+                     "maxTokens": int(s.get("maxTokens", 2048)),
+                     "costKnown": funding == "free",
+                     "callCap": s.get("callCap"), "callLedger": s.get("callLedger")}
+            if funding not in ("free", "user_authorized_test") and os.environ.get("STAGE_E_MODEL_ALLOW_PAID") != "1":
                 diag["reason"] = "paid_route_not_authorized_zero_spend_rule"
                 diag["route"] = route["id"]
                 return None, diag

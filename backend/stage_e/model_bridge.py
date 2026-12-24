@@ -19,6 +19,8 @@ import urllib.request
 from pathlib import Path
 
 from .planner import kernel_request, run_kernel
+from .model_prompt import (GENUI_SYSTEM, PLAN_SYSTEM, SEATS, compact_view, fact_paths,
+                           normalize_proposal, primitive_catalog, runtime_catalog_text, structural_errors)
 
 REPO = Path(__file__).resolve().parents[2]
 MAX_REPAIRS = 2
@@ -29,30 +31,56 @@ class ModelError(Exception):
     pass
 
 
-def chat(route: dict, messages: list[dict], timeout: float | None = None) -> dict:
-    body = json.dumps({"model": route["model"], "messages": messages, "temperature": 0.2}).encode()
+def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kind: str = "chat",
+         goal_id: str = "", attempt: int = 1) -> dict:
+    from . import ledger
+    body = json.dumps({"model": route["model"], "messages": messages, "temperature": 0.2,
+                       "max_tokens": int(route.get("maxTokens") or 2048)}).encode()
     req = urllib.request.Request(route["baseUrl"] + "/chat/completions", data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "Accept": "application/json",
+                                          # 部分中转站的 Cloudflare 规则会拒绝 Python-urllib 默认 UA（403/1010）
+                                          "User-Agent": "curl/8.5.0"})
     if route.get("apiKeyEnv") and os.environ.get(route["apiKeyEnv"]):
         req.add_header("Authorization", "Bearer " + os.environ[route["apiKeyEnv"]])
+    try:
+        call_no = ledger.reserve_call(route)
+    except ledger.CallCapExceeded as e:
+        raise ModelError(str(e)) from None  # 超出授权调用上限：不发出请求，也不记账
     t0 = time.monotonic()
+    res, outcome, err = None, "ok", ""
     try:
-        with urllib.request.urlopen(req, timeout=timeout or route.get("timeoutSec", 60)) as r:
-            data = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raise ModelError("http_%d" % e.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise ModelError("transport_" + type(e).__name__) from None
-    except json.JSONDecodeError:
-        raise ModelError("bad_json_response") from None
-    try:
-        text = data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        raise ModelError("missing_choices") from None
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    return {"text": text or "", "elapsedMs": int((time.monotonic() - t0) * 1000),
-            "usage": {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")} if usage else None,
-            "responseModel": data.get("model")}
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or route.get("timeoutSec", 60)) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise ModelError("http_%d" % e.code) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise ModelError("transport_" + type(e).__name__) from None
+        except json.JSONDecodeError:
+            raise ModelError("bad_json_response") from None
+        try:
+            choice = data["choices"][0]
+            text = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise ModelError("missing_choices") from None
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        res = {"text": text or "", "elapsedMs": int((time.monotonic() - t0) * 1000),
+               "usage": {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")} if usage else None,
+               "responseModel": data.get("model"), "finishReason": choice.get("finish_reason"), "callNo": call_no}
+        return res
+    except ModelError as e:
+        outcome, err = ("timeout" if "Timeout" in str(e) else "error"), str(e)
+        raise
+    finally:
+        ms = int((time.monotonic() - t0) * 1000)
+        # 本机协议桩的调用也如实入账，但 meta.protocolTestHarness=true，绝不冒充真实模型
+        rec = ledger.record_model_call(route, kind, goal_id, res, ms, outcome, err, attempt)
+        CALLS.append({"kind": kind, "goalId": goal_id, "attempt": attempt, "elapsedMs": ms, "outcome": outcome,
+                      "error": err or None, "usage": (res or {}).get("usage"), "callNo": call_no,
+                      "finishReason": (res or {}).get("finishReason"), "ledger": rec})
+
+
+CALLS: list[dict] = []
 
 
 def extract_json(text: str):
@@ -76,26 +104,27 @@ def origin_label(route: dict) -> str:
     return "protocol_test_harness" if route.get("protocolTestHarness") else "model"
 
 
-def runtime_catalog_text() -> str:
-    from . import execution
-    rows = execution.catalog()
-    return json.dumps([{k: c.get(k) for k in ("id", "tier", "effect", "availability", "available")} for c in rows],
-                      ensure_ascii=False)
+def _sum(calls: list[dict], key: str):
+    vals = [(c.get("usage") or {}).get(key) for c in calls]
+    return sum(vals) if vals and all(isinstance(v, int) for v in vals) else None
 
 
-PLAN_SYSTEM = """你是工程工作台的规划内核前端。根据用户目标与实时能力目录，生成工作结构提案。
-只输出一个 JSON 对象：{"proposal": {"participants": [...], "units": [...], "relations": [...]}, "stations": [...]}。
-- participants: [{"id","form":"temporary_executor"}]；units: [{"id","kind","purpose","capability","participant","dependsOn":[],"produces":[],"acceptance":[],"reviews"?(被审查单元id),
-  "run": {"capabilityId", "input", "outputs":[相对路径]} 或 {"kind":"decision","decisionType":"approval"|"question","prompt","outputs":[...]}}]
-- 文件路径必须位于 work/<goalId>/ 之下；stations: [{"key": 参与者id, "seat": 授权席位之一, "actions": [...], "owns": [路径前缀], "reviewOf"?: 被审查参与者}]
-- 交付物必须由某单元 produces，并列入 goal 验收；结构由你按目标决定，不要套固定模板。
-- 提案不得包含 authority / authorizationRef 字段。"""
-
-
-def trace(route, attempts, total_ms, res) -> dict:
+def trace(route, attempts, total_ms, res, calls: list[dict] | None = None) -> dict:
+    calls = calls or []
+    usage = {"prompt_tokens": _sum(calls, "prompt_tokens"), "completion_tokens": _sum(calls, "completion_tokens"),
+             "total_tokens": _sum(calls, "total_tokens")} if calls else res.get("usage")
+    free = route.get("funding") == "free"
     return {"origin": origin_label(route), "route": route["id"], "model": res.get("responseModel") or route["model"],
-            "funding": route["funding"], "elapsedMs": total_ms, "usage": res.get("usage"),
+            "funding": route["funding"], "elapsedMs": total_ms, "usage": usage, "modelCalls": len(calls) or None,
+            "costMicros": 0 if free else None, "costKnown": free,
             "attempts": attempts, "configFile": route.get("configFile")}
+
+
+def call_records(calls: list[dict]) -> list[dict]:
+    return [{"kind": c["kind"], "attempt": c["attempt"], "elapsedMs": c["elapsedMs"], "outcome": c["outcome"],
+             "promptTokens": (c.get("usage") or {}).get("prompt_tokens"),
+             "completionTokens": (c.get("usage") or {}).get("completion_tokens"),
+             "usageKnown": bool(c.get("usage")), "spanId": (c.get("ledger") or {}).get("spanId")} for c in calls]
 
 
 def derive_stations(proposal: dict, gid: str) -> list[dict]:
@@ -113,64 +142,79 @@ def derive_stations(proposal: dict, gid: str) -> list[dict]:
 
 
 def plan_with_model(text: str, gid: str, route: dict) -> dict:
+    catalog = json.loads(runtime_catalog_text())
     user = json.dumps({"goalId": gid, "goal": text, "workRoot": "work/" + gid,
-                       "runtimeCatalog": json.loads(runtime_catalog_text()),
-                       "authorizedSeats": ["bing.1", "gong.1", "xing.1", "menxia.1", "li_ritual.1", "zhongshu.1"]},
-                      ensure_ascii=False)
+                       "runtimeCatalog": [c for c in catalog if c.get("available")],
+                       "authorizedSeats": SEATS}, ensure_ascii=False)
     messages = [{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": user}]
     attempts: list = []
     total_ms = 0
     res: dict = {}
+    mark = len(CALLS)
     for i in range(MAX_REPAIRS + 1):
-        res = chat(route, messages)
+        try:
+            res = chat(route, messages, kind="plan", goal_id=gid, attempt=i + 1)
+        except ModelError as e:
+            e.trace = trace(route, attempts, total_ms, res, CALLS[mark:])  # type: ignore[attr-defined]
+            e.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
+            raise
         total_ms += res["elapsedMs"]
         doc = extract_json(res["text"])
         plan = None
+        notes: list = []
         if not isinstance(doc, dict) or not isinstance(doc.get("proposal"), dict):
-            errs = [{"code": "malformed_output", "detail": "输出必须是含 proposal 对象的 JSON"}]
+            errs = [{"code": "malformed_output", "detail": "输出必须是含 proposal 对象的 JSON"
+                     + ("（输出因 max_tokens 被截断）" if res.get("finishReason") == "length" else "")}]
         else:
             proposal = dict(doc["proposal"])
+            notes = normalize_proposal(proposal, gid)
             stations = doc.get("stations") if isinstance(doc.get("stations"), list) else derive_stations(proposal, gid)
-            _, plan = run_kernel("compile", kernel_request(gid, text, 1, proposal))
-            errs = list(plan.get("errors") or []) + list(plan.get("userDecisions") or [])
-            if plan.get("verdict") == "admitted":
+            errs = structural_errors(proposal, stations, gid)
+            if not errs:
+                _, plan = run_kernel("compile", kernel_request(gid, text, 1, proposal))
+                errs = list(plan.get("errors") or []) + list(plan.get("userDecisions") or [])
+            if plan is not None and plan.get("verdict") == "admitted" and not errs:
                 attempts.append({"attempt": i + 1, "verdict": "admitted"})
                 deliver = [u["produces"][0] for u in proposal.get("units", []) if u.get("produces")]
+                calls = CALLS[mark:]
                 return {"shape": "model-generated", "proposal": proposal, "stations": stations,
                         "ui": {"shape": "model-generated", "emphasis": "deliverable"},
                         "deliverable": ("work/" + gid + "/" + deliver[-1]) if deliver else "",
-                        "modelTrace": trace(route, attempts, total_ms, res)}
-        attempts.append({"attempt": i + 1, "verdict": (plan or {}).get("verdict", "malformed"), "errors": errs[:8]})
-        messages = messages + [{"role": "assistant", "content": res["text"][:6000]},
-                               {"role": "user", "content": "上一次提案未通过内核准入。精确错误："
+                        "normalizations": notes,
+                        "modelTrace": trace(route, attempts, total_ms, res, calls), "modelCalls": call_records(calls)}
+        attempts.append({"attempt": i + 1, "verdict": (plan or {}).get("verdict", "rejected"), "errors": errs[:8]})
+        messages = messages + [{"role": "assistant", "content": res["text"][:12000]},
+                               {"role": "user", "content": "上一次提案未通过准入。精确错误："
                                 + json.dumps(errs[:8], ensure_ascii=False) + "。请只输出修正后的 JSON。"}]
     err = ModelError("kernel_rejected_after_repairs")
-    err.trace = trace(route, attempts, total_ms, res)  # type: ignore[attr-defined]
+    err.trace = trace(route, attempts, total_ms, res, CALLS[mark:])  # type: ignore[attr-defined]
+    err.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
     raise err
 
 
-GENUI_SYSTEM = """你为工程工作台生成界面声明。只输出一个 stage-e.genui/1 JSON 对象：
-{"protocol":"stage-e.genui/1","basedOn":"server","origin":"model","title":"...","root": <节点>}。
-节点：{"type": <原语>, "id"?: ..., "props"?: {...}, "children"?: [...], "action"?: {"$action": <动作id>}, "when"?: {...}}。
-只能使用给出的原语目录中的原语与属性；展示的数据只能通过 {"$fact": "<事实路径>"} 绑定给出的事实路径；
-按钮动作只能引用给出的可用动作 id。不得伪造事实或发明动作。根据目标与现场状态决定结构。"""
-
-
 def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
-    catalog = (REPO / "src" / "stage-e-genui" / "protocol.ts").read_text("utf-8")[:12000]
-    user = json.dumps({"goal": view.get("text"), "status": view.get("status"), "view": view,
-                       "actionIds": action_ids, "primitiveCatalogSource": catalog}, ensure_ascii=False, default=str)
+    gid = str(view.get("id") or view.get("goalId") or "")
+    user = json.dumps({"goal": view.get("text"), "status": view.get("status"), "view": compact_view(view),
+                       "factPaths": fact_paths(view), "actionIds": action_ids,
+                       "primitiveCatalog": primitive_catalog()}, ensure_ascii=False, default=str)
     messages = [{"role": "system", "content": GENUI_SYSTEM}, {"role": "user", "content": user}]
     rejections: list = []
     total = 0
     res: dict = {}
+    mark = len(CALLS)
     for i in range(MAX_REPAIRS + 1):
-        res = chat(route, messages)
+        try:
+            res = chat(route, messages, kind="genui", goal_id=gid, attempt=i + 1)
+        except ModelError as e:
+            e.rejections = rejections  # type: ignore[attr-defined]
+            e.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
+            raise
         total += res["elapsedMs"]
         decl = extract_json(res["text"])
         if isinstance(decl, dict):
             decl["origin"] = "model"
             decl.setdefault("basedOn", "server")
+            decl.setdefault("protocol", "stage-e.genui/1")
         verdict = validate_declaration(decl, action_ids, view)
         if verdict.get("ok"):
             missing = missing_required_actions(decl, action_ids)
@@ -178,14 +222,17 @@ def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
                 verdict = {"ok": False, "issues": [{"path": "$", "code": "missing_required_action",
                                                     "message": "声明遗漏了当前必须可用的人工操作：" + ", ".join(missing)}]}
         if verdict["ok"]:
-            return {"declaration": decl, "trace": trace(route, [{"attempt": i + 1, "valid": True}], total, res),
-                    "rejections": rejections}
+            calls = CALLS[mark:]
+            return {"declaration": decl, "trace": trace(route, [{"attempt": i + 1, "valid": True}] + [
+                {"attempt": r["attempt"], "valid": False} for r in rejections], total, res, calls),
+                    "rejections": rejections, "calls": call_records(calls)}
         rejections.append({"attempt": i + 1, "issues": verdict["issues"][:8]})
-        messages = messages + [{"role": "assistant", "content": res["text"][:6000]},
+        messages = messages + [{"role": "assistant", "content": res["text"][:12000]},
                                {"role": "user", "content": "声明未通过校验：" + json.dumps(verdict["issues"][:8], ensure_ascii=False)
                                 + "。请只输出修正后的 JSON。"}]
     err = ModelError("declaration_rejected_after_repairs")
     err.rejections = rejections  # type: ignore[attr-defined]
+    err.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
     raise err
 
 
@@ -195,7 +242,14 @@ REQUIRED_PREFIXES = ("decision.", "unit.reconcile.")
 def missing_required_actions(decl, action_ids: list[str]) -> list[str]:
     """待决定与结果不明核对属于必须保留的人工入口；模型声明不得把它们从现场移除。"""
     text = json.dumps(decl, ensure_ascii=False)
-    return [a for a in action_ids if a.startswith(REQUIRED_PREFIXES) and ('"' + a + '"') not in text]
+    out = []
+    for a in action_ids:
+        if not a.startswith(REQUIRED_PREFIXES):
+            continue
+        template = a.rsplit(":", 1)[0] + ":$item.id"
+        if ('"' + a + '"') not in text and ('"' + template + '"') not in text:
+            out.append(a)
+    return out
 
 
 def validate_declaration(decl, action_ids: list[str], facts: dict | None = None) -> dict:

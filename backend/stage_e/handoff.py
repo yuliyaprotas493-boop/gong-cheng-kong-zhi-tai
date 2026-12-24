@@ -190,7 +190,8 @@ def local_free(receipt: dict) -> bool:
 
 def cost_facts(m: dict) -> dict:
     planning = (m.get("provenance") or {})
-    model_used = planning.get("origin") in ("model", "protocol_test_harness")
+    # 只要发生过非 free 线路的真实模型调用（即使最终回退到本地规划器），费用就是未知
+    model_used = planning.get("origin") in ("model", "protocol_test_harness") or bool(m.get("modelCalls"))
     unknown_units = [k for k, r in m.get("receipts", {}).items() if not local_free(r)]
     if model_used and planning.get("funding") != "free":
         return {"spentMicros": None, "known": False, "source": "模型线路费用未知，不按 0 计"}

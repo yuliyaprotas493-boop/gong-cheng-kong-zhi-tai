@@ -22,12 +22,15 @@ def plan_goal(wb, text: str, gid: str) -> tuple[dict, str, dict]:
     try:
         planned = plan_with_model(text, gid, route)
         trace = planned.pop("modelTrace")
+        planned["modelCalls"] = planned.pop("modelCalls", [])
         return planned, "model:" + str(trace["model"]), trace
     except ModelError as e:
         planned = local_planner(text, gid)
         tr = getattr(e, "trace", None)
         return planned, "local-generative-planner", {"origin": "local_deterministic", "fallbackReason": str(e),
-                                                     "route": route["id"], "modelTrace": tr}
+                                                     "route": route["id"], "model": route["model"],
+                                                     "funding": route["funding"], "modelTrace": tr,
+                                                     "modelCalls": getattr(e, "calls", [])}
     except Exception as e:  # noqa: BLE001
         planned = local_planner(text, gid)
         return planned, "local-generative-planner", {"origin": "local_deterministic",
@@ -38,23 +41,42 @@ def declaration_for(wb, gid: str, view: dict, fallback: dict, actions: list[str]
     route, diag = resolve_route()
     if route is None:
         return fallback, {"origin": "local_deterministic", "fallbackReason": diag["reason"]}
+    # 额度保护：同一目标的模型界面声明只生成一次并落盘复用（声明以 $fact 绑定实时事实，状态变化不需要重新生成）；
+    # 仅当缓存声明缺少当前必须保留的人工入口（待决定/结果不明核对）时才重新向模型请求。
     cache = wb.gdir(gid) / "model-declaration.json"
-    key = json.dumps({"status": view.get("status"), "rev": view.get("revision"), "units": [
-        (u.get("id"), u.get("state")) for u in view.get("kernel", {}).get("units", [])],
-        "decisions": view.get("pendingDecisionCount")}, sort_keys=True, ensure_ascii=False)
+    from .model_bridge import missing_required_actions
     try:
         cached = json.loads(cache.read_text("utf-8"))
-        if cached.get("key") == key:
-            return cached["declaration"], cached["provenance"]
+        if cached.get("route") == route["id"] and cached["provenance"].get("origin") != "local_deterministic"                 and not missing_required_actions(cached["declaration"], actions):
+            return cached["declaration"], dict(cached["provenance"], cached=True)
+        if cached.get("route") == route["id"] and cached["provenance"].get("origin") == "local_deterministic":
+            return fallback, dict(cached["provenance"], cached=True)
     except (OSError, ValueError, KeyError):
         pass
     try:
         r = declare_with_model(view, actions, route)
         prov = dict(r["trace"], rejections=r["rejections"])
-        cache.write_text(json.dumps({"key": key, "declaration": r["declaration"], "provenance": prov}, ensure_ascii=False), "utf-8")
+        cache.write_text(json.dumps({"route": route["id"], "declaration": r["declaration"], "provenance": prov,
+                                     "calls": r.get("calls", [])}, ensure_ascii=False), "utf-8")
+        _note_calls(wb, gid, r.get("calls", []))
         return r["declaration"], prov
     except ModelError as e:
         prov = {"origin": "local_deterministic", "fallbackReason": str(e), "route": route["id"],
                 "rejections": getattr(e, "rejections", [])}
-        cache.write_text(json.dumps({"key": key, "declaration": fallback, "provenance": prov}, ensure_ascii=False), "utf-8")
+        calls = getattr(e, "calls", [])
+        prov["modelCalls"] = len(calls)
+        cache.write_text(json.dumps({"route": route["id"], "declaration": fallback, "provenance": prov,
+                                     "calls": calls}, ensure_ascii=False), "utf-8")
+        _note_calls(wb, gid, calls)
         return fallback, prov
+
+
+def _note_calls(wb, gid: str, calls: list) -> None:
+    if not calls:
+        return
+    try:
+        m = wb.meta(gid)
+        m.setdefault("modelCalls", []).extend(calls)
+        wb.save(m)
+    except (KeyError, OSError):
+        pass

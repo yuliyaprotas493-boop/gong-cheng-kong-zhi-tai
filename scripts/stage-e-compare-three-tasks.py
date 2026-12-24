@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Stage E Round 2 · 三类真实任务等预算对比（可复验）。
+"""Stage E · 三类真实任务等预算对比（可复验）。
 
-三类任务：比较选型 / 工程脚本并独立复核 / 写作并请用户审批。预算口径一致：额外付费 $0，只用本机零费用能力。
+三类任务：比较选型 / 工程脚本并独立复核 / 写作并请用户审批。
 三个维度：
-  1. Stage E 生成式工作台（当前候选，真实 goal 提交→执行→审批→独立核验）；
+  1. Stage E 生成式工作台（目标提交→规划→内核→工位→bwrap 执行→审批→独立核验）；
   2. 旧 D 阶段工作台 goal_runner（create + tick）；
-  3. 强单模型：需要一条已授权模型线路；没有线路时如实记为 not_runnable_here，不填任何数字。
-配置真实模型线路后，可用 --model-route <route.json> 让第 3 维度走同一 OpenAI-compatible 线路（本脚本不绕过 $0 规则）。
-输出 JSON 到 --out。
+  3. 强单模型：同一线路、同一模型、同一 max_tokens，每个任务只调用一次直接作答。
+--live-model-route <route.json>：使用用户授权的测试线路真实调用模型（Stage E 由模型生成工作结构与界面声明）。
+线路文件只写 apiKeyEnv（环境变量名），不写密钥。没有线路时第 3 维度如实记为 not_runnable_here，不填任何数字。
+费用：线路 funding 不是 free 时一律记 unknown/null，绝不记 0。输出 JSON 到 --out。
 """
 from __future__ import annotations
 
@@ -49,27 +50,93 @@ def settle(wb, v):
     return v, approvals
 
 
+def primitives(node, out):
+    if isinstance(node, dict):
+        if isinstance(node.get("type"), str):
+            out.append(node["type"])
+        for v in node.values():
+            primitives(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            primitives(v, out)
+    return out
+
+
 def run_stage_e(root: Path):
     from stage_e.orchestrator import Workbench
     from stage_e.handoff import independent_verify
+    from stage_e import ledger
     rows = []
     for kind, text in TASKS:
-        wb = Workbench(root / ("stage-e-" + kind))
+        ws = root / ("stage-e-" + kind)
+        wb = Workbench(ws)
         t0 = time.monotonic()
         v = wb.submit(text)
         v, approvals = settle(wb, v)
-        ver = independent_verify(wb, v["id"])
         wall = int((time.monotonic() - t0) * 1000)
+        ver = independent_verify(wb, v["id"])
         g = wb.gdir(v["id"])
+        m = wb.meta(v["id"])
         arts = sorted(str(p.relative_to(g / "files")) for p in (g / "files").rglob("*") if p.is_file())
-        rows.append({"task": kind, "goal": text, "status": v["status"], "approvals": approvals,
+        deliver = v["deliverable"].get("path") or ""
+        dtext = (g / "files" / deliver).read_text("utf-8")[:3000] if deliver and (g / "files" / deliver).is_file() else ""
+        units = m["proposal"]["units"]
+        decl = v.get("declaration") or {}
+        prims = primitives(decl.get("root"), [])
+        rows.append({"task": kind, "goal": text, "goalId": v["id"], "workspace": str(ws), "status": v["status"],
+                     "approvals": approvals,
                      "planningOrigin": v["provenance"]["planning"]["origin"],
+                     "planningModel": v["provenance"]["planning"].get("model"),
+                     "planningAttempts": v["provenance"]["planning"].get("attempts"),
+                     "planningFallbackReason": v["provenance"]["planning"].get("fallbackReason"),
                      "declarationOrigin": v["provenance"]["declaration"]["origin"],
-                     "shape": v["shape"], "units": [u["id"] for u in v["kernel"]["units"]],
+                     "declarationModel": v["provenance"]["declaration"].get("model"),
+                     "declarationRejections": v["provenance"]["declaration"].get("rejections"),
+                     "declarationFallbackReason": v["provenance"]["declaration"].get("fallbackReason"),
+                     "shape": v["shape"],
+                     "participants": [p.get("id") for p in m["proposal"].get("participants", [])],
+                     "units": [{"id": u["id"], "participant": u.get("participant"), "dependsOn": u.get("dependsOn"),
+                                "capability": (u.get("run") or {}).get("capabilityId") or (u.get("run") or {}).get("kind"),
+                                "reviews": u.get("reviews")} for u in units],
+                     "stations": [{"key": s["key"], "seat": s["seat"]} for s in m["stationSpecs"]],
+                     "modelCalls": m.get("modelCalls", []),
+                     "declarationPrimitives": prims,
+                     "declarationPrimitiveCounts": {p: prims.count(p) for p in sorted(set(prims))},
                      "wallMs": wall, "maxUnitPeakTreeRssKb": ver["workbench"]["maxUnitPeakTreeRssKb"],
                      "sandboxes": ver["workbench"]["sandboxes"], "verifyVerdict": ver.get("verdict"),
-                     "cost": ver["workbench"]["cost"], "artifacts": arts,
-                     "deliverable": v["deliverable"].get("path")})
+                     "cost": ver["workbench"]["cost"], "artifacts": arts, "deliverable": deliver,
+                     "deliverableText": dtext,
+                     "ledgerGoalRow": ledger.read_goal(v["id"]), "ledgerCalls": ledger.calls_for(v["id"])})
+    return rows
+
+
+def run_single_model(route: dict, root: Path):
+    from stage_e.model_bridge import ModelError, chat
+    rows = []
+    out_dir = root / "single-model"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for kind, text in TASKS:
+        t0 = time.monotonic()
+        row = {"task": kind, "goal": text, "model": route["model"], "maxTokens": route.get("maxTokens")}
+        try:
+            res = chat(route, [{"role": "system", "content": "你是一个能力很强的助手。请直接完成用户的任务，给出完整、可用的最终交付内容。"},
+                               {"role": "user", "content": text}], kind="single_model_baseline", goal_id="single-" + kind)
+            answer = res["text"]
+            f = out_dir / (kind + ".md")
+            f.write_text(answer, encoding="utf-8")
+            row.update({"status": "answered", "usage": res["usage"], "finishReason": res.get("finishReason"),
+                        "responseModel": res.get("responseModel"), "answerChars": len(answer),
+                        "answerFile": str(f), "answer": answer[:3000]})
+        except ModelError as e:
+            row.update({"status": "error", "error": str(e)})
+        row["wallMs"] = int((time.monotonic() - t0) * 1000)
+        row["capabilities"] = {"sandboxExecution": False, "reviewableArtifactsWithReceipts": False,
+                               "interactiveControls": False, "crossProcessResume": False,
+                               "independentVerification": False,
+                               "userApprovalGate": "审批" in text or "确认" in text}
+        row["cost"] = {"costMicros": None, "known": False, "note": "中转站测试线路费用未知，不按 0 计"} \
+            if route.get("funding") != "free" else {"costMicros": 0, "known": True}
+        rows.append(row)
     return rows
 
 
@@ -113,28 +180,42 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(REPO / "docs" / "stage-e" / "three-task-comparison.json"))
     ap.add_argument("--model-route", default=None, help="已授权且零额外费用的模型线路文件（可选）")
+    ap.add_argument("--live-model-route", default=None, help="用户授权的测试模型线路文件（费用未知，按 unknown 记）")
+    ap.add_argument("--scratch", default=None, help="保留工作区的目录（默认临时目录）")
     a = ap.parse_args()
-    if a.model_route:
-        os.environ["STAGE_E_MODEL_ROUTE_FILE"] = a.model_route
-    root = Path(tempfile.mkdtemp(prefix="stage-e-compare-"))
-    os.environ["CONSOLE_DATA_DIR"] = str(root / "console-data")
-    (root / "console-data").mkdir()
+    route_file = a.live_model_route or a.model_route
+    if route_file:
+        os.environ["STAGE_E_MODEL_ROUTE_FILE"] = route_file
+    root = Path(a.scratch) if a.scratch else Path(tempfile.mkdtemp(prefix="stage-e-compare-"))
+    root.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("CONSOLE_DATA_DIR", str(root / "console-data"))
+    Path(os.environ["CONSOLE_DATA_DIR"]).mkdir(parents=True, exist_ok=True)
     from stage_e.model_config import resolve_route
     route, diag = resolve_route()
-    out = {"schema": "stage-e.three-task-comparison/1", "budget": "额外付费 $0；仅本机零费用能力", "scratch": str(root),
-           "stageE": run_stage_e(root), "oldD": run_d(root)}
+    live = bool(a.live_model_route) and route is not None
+    budget = ("用户授权的第三方中转站测试线路；费用未知（unknown），不按 0 计；同一模型、同一 max_tokens"
+              if live else "额外付费 $0；仅本机零费用能力")
+    out = {"schema": "stage-e.three-task-comparison/1", "budget": budget, "scratch": str(root),
+           "route": ({"id": route["id"], "model": route["model"], "funding": route["funding"],
+                      "maxTokens": route.get("maxTokens"), "callCap": route.get("callCap"),
+                      "protocolTestHarness": route["protocolTestHarness"]} if route else None)}
+    if live:
+        out["stageE"] = run_stage_e(root)
+        out["strongSingleModel"] = {"status": "executed", "rows": run_single_model(route, root)}
+    else:
+        out["stageE"] = run_stage_e(root)
+    out["oldD"] = run_d(root)
     if route is None:
         out["strongSingleModel"] = {"status": "not_runnable_here", "reason": diag["reason"],
                                      "checked": diag["checked"],
-                                     "note": "本机没有已授权模型线路（无本地模型服务、无 ACP 命令行、无线路配置），未调用任何模型，也没有任何对比数字。",
-                                     "rerun": "配置线路文件后运行：python3 scripts/stage-e-compare-three-tasks.py --model-route <route.json>"}
-    else:
+                                     "note": "本机没有已授权模型线路，未调用任何模型，也没有任何对比数字。"}
+    elif not live:
         out["strongSingleModel"] = {"status": "route_configured_not_executed_by_this_script",
-                                     "route": route["id"], "protocolTestHarness": route["protocolTestHarness"],
-                                     "note": "线路已配置；Stage E 维度会经该线路规划。强单模型基线需要单独定义同预算调用口径后再执行。"}
+                                     "route": route["id"], "protocolTestHarness": route["protocolTestHarness"]}
     out["childPeakRssKb"] = peak_kb()
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=2))
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    print(json.dumps({k: (v if k != "stageE" else [{kk: r[kk] for kk in ("task", "status", "planningOrigin", "declarationOrigin")} for r in v])
+                      for k, v in out.items()}, ensure_ascii=False, indent=1)[:6000])
 
 
 if __name__ == "__main__":

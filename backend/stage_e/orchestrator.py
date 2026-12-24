@@ -73,6 +73,8 @@ class Workbench:
     def save(self, m: dict) -> None:
         m["updatedAt"] = int(time.time())
         write_json(self.gdir(m["goalId"]) / "meta.json", m)
+        from .ledger import sync_goal
+        sync_goal(m)  # D/E 共用 SQLite 账本：目标状态、来源、模型调用与费用口径
 
     def org(self, gid: str) -> GenerativeOrganization:
         o = GenerativeOrganization(self.gdir(gid) / "org")
@@ -121,6 +123,7 @@ class Workbench:
              "provenance": locals().get("provenance") or {"origin": "external" if proposal is not None or self.adapter is not None else "local_deterministic"},
              "proposal": planned["proposal"], "stationSpecs": planned["stations"], "ui": planned["ui"],
              "deliverable": planned.get("deliverable", ""), "status": "running", "paused": False,
+             "modelCalls": planned.get("modelCalls") or (locals().get("provenance") or {}).get("modelCalls", []),
              "decisions": {}, "receipts": {}, "attempts": {}, "kernelPlan": None, "kernelState": None,
              "sessions": [{"session": self.session, "event": "created", "at": int(time.time())}],
              "handoffs": [], "log": [], "createdAt": int(time.time())}

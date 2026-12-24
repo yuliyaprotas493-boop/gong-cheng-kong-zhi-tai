@@ -115,6 +115,8 @@ def build_view(wb: Workbench, gid: str) -> dict:
     view["planner"] = m["planner"] + " · 规划来源 " + origin_text(view["provenance"]["planning"]) \
         + " · 界面声明来源 " + origin_text(view["provenance"]["declaration"])
     write_json(wb.gdir(gid) / "presentation.json", view["declaration"])
+    from .ledger import sync_goal
+    sync_goal(wb.meta(gid), view["provenance"]["declaration"].get("origin"))
     return view
 
 
