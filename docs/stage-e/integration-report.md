@@ -123,3 +123,20 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 | `scripts/test-stage-e-workbench-browser.mjs` | 通过 |
 | `scripts/test-stage-e-main-app-browser.mjs` | MAIN APP BROWSER E2E OK（底栏五项不变、懒加载、错误密钥拒绝、审批、SIGTERM 后新进程接手一致、独立核验 PASS、goal-control 200） |
 | `scripts/verify_foundation.py` | 退出码 1：在 `goal-chain` 的 `test_unicode_version_drift_guard` 失败，期望 Unicode 15.0.0，本机 Python 为 15.1.0。在基线 `7709819` 的独立 worktree 中运行同一 `verify-goal-chain.sh`，失败相同（channels 84、orca 1540 通过，collector 85 项中仅此项失败），属于本机环境差异，不是 E 阶段引入的回归。未修改该 D 阶段期望。 |
+
+## 7. 三类真实任务等预算对比
+
+复验脚本：`python3 scripts/stage-e-compare-three-tasks.py --out docs/stage-e/three-task-comparison.json`（可选 `--model-route <route.json>`）。
+预算口径：额外付费 $0，只用本机零费用能力。原始结果见 `docs/stage-e/three-task-comparison.json`。
+
+| 任务 | Stage E 状态 | Stage E 墙钟 ms | Stage E 单元峰值 RSS KB | 独立核验 | 规划来源 | 旧 D goal_runner |
+|---|---|---|---|---|---|---|
+| compare | completed | 526 | 19108 | PASS | local_deterministic | create rc=0，dispatchCount=0，原因 no_authorized_route，phase=ready |
+| engineering | completed | 336 | 19172 | PASS | local_deterministic | create rc=0，dispatchCount=0，原因 no_authorized_route，phase=ready |
+| writing | completed | 246 | 18708 | PASS | local_deterministic | create rc=0，dispatchCount=0，原因 no_authorized_route，phase=ready |
+
+如实说明：
+- Stage E 三个任务都在本机零费用能力下完成并通过独立核验，费用为 0（仅本机零费用能力，known）。但规划来源是 `local_deterministic` 回退（关键词形态规划器），不是模型生成的结构；交付物是结构化整理与可复核数据，不是模型撰写的内容。
+- 旧 D 阶段 goal_runner 能创建目标，但 tick 没有派发（`no_authorized_route`），因为本机没有 D 阶段可用的模型线路。它没有产出交付物，所以这里不能比较交付质量，只能记录它在本机的实际状态。
+- 强单模型维度：**本机无法实测**，原因 `no_model_route_configured`。没有调用任何模型，也没有编造任何对比数字。配置一条已授权且零额外费用的线路后，可用上面的复验命令重跑；强单模型基线的同预算调用口径仍需单独定义。
+- 因此本轮不能得出 Stage E 优于或劣于强单模型、旧 D 工作台的质量结论。

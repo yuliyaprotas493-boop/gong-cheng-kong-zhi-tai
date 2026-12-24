@@ -1,0 +1,189 @@
+{
+  "schema": "stage-e.three-task-comparison/1",
+  "budget": "额外付费 $0；仅本机零费用能力",
+  "scratch": "/tmp/stage-e-compare-ilk_noi1",
+  "stageE": [
+    {
+      "task": "compare",
+      "goal": "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认",
+      "status": "completed",
+      "approvals": 1,
+      "planningOrigin": "local_deterministic",
+      "declarationOrigin": "local_deterministic",
+      "shape": "compare",
+      "units": [
+        "intake",
+        "probe-1",
+        "probe-2",
+        "probe-3",
+        "decide",
+        "deliver",
+        "review"
+      ],
+      "wallMs": 526,
+      "maxUnitPeakTreeRssKb": 19108,
+      "sandboxes": [
+        "bwrap",
+        "in_process_confined"
+      ],
+      "verifyVerdict": "PASS",
+      "cost": {
+        "spentMicros": 0,
+        "known": true,
+        "source": "仅本机零费用能力"
+      },
+      "artifacts": [
+        "work/g-31a9d11150/decision.json",
+        "work/g-31a9d11150/goal.txt",
+        "work/g-31a9d11150/probes/probe-1.json",
+        "work/g-31a9d11150/probes/probe-2.json",
+        "work/g-31a9d11150/probes/probe-3.json",
+        "work/g-31a9d11150/review.json",
+        "work/g-31a9d11150/比较结论.md"
+      ],
+      "deliverable": "work/g-31a9d11150/比较结论.md"
+    },
+    {
+      "task": "engineering",
+      "goal": "实现一个脚本并测试，然后独立复核",
+      "status": "completed",
+      "approvals": 0,
+      "planningOrigin": "local_deterministic",
+      "declarationOrigin": "local_deterministic",
+      "shape": "engineering",
+      "units": [
+        "intake",
+        "baseline",
+        "check",
+        "deliver",
+        "review"
+      ],
+      "wallMs": 336,
+      "maxUnitPeakTreeRssKb": 19172,
+      "sandboxes": [
+        "bwrap",
+        "in_process_confined"
+      ],
+      "verifyVerdict": "PASS",
+      "cost": {
+        "spentMicros": 0,
+        "known": true,
+        "source": "仅本机零费用能力"
+      },
+      "artifacts": [
+        "work/g-ac5c72ea27/baseline.json",
+        "work/g-ac5c72ea27/checks.json",
+        "work/g-ac5c72ea27/goal.txt",
+        "work/g-ac5c72ea27/review.json",
+        "work/g-ac5c72ea27/修复说明.md"
+      ],
+      "deliverable": "work/g-ac5c72ea27/修复说明.md"
+    },
+    {
+      "task": "writing",
+      "goal": "写一份本周工作总结说明，定稿前请我审批",
+      "status": "completed",
+      "approvals": 1,
+      "planningOrigin": "local_deterministic",
+      "declarationOrigin": "local_deterministic",
+      "shape": "deliver",
+      "units": [
+        "intake",
+        "analyze",
+        "decide",
+        "deliver"
+      ],
+      "wallMs": 246,
+      "maxUnitPeakTreeRssKb": 18708,
+      "sandboxes": [
+        "bwrap",
+        "in_process_confined"
+      ],
+      "verifyVerdict": "PASS",
+      "cost": {
+        "spentMicros": 0,
+        "known": true,
+        "source": "仅本机零费用能力"
+      },
+      "artifacts": [
+        "work/g-3d8a164f7e/analysis.json",
+        "work/g-3d8a164f7e/decision.json",
+        "work/g-3d8a164f7e/goal.txt",
+        "work/g-3d8a164f7e/交付说明.md"
+      ],
+      "deliverable": "work/g-3d8a164f7e/交付说明.md"
+    }
+  ],
+  "oldD": [
+    {
+      "task": "compare",
+      "goal": "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认",
+      "createRc": 0,
+      "goalId": "t-0001",
+      "dispatchCount": 0,
+      "reasons": [
+        "no_authorized_route"
+      ],
+      "phase": "ready",
+      "wallMs": 386,
+      "artifacts": [
+        "data/.organization.lock",
+        "db.sqlite",
+        "db.sqlite.lock",
+        "db.sqlite.text-locks/b623394bf9cd87a237b3a2ae2e7bad687238e6651564f1a2fdcc897b1fa7d760.lock",
+        "db.sqlite.text-locks/e8bc47fc4e9f1cab97a1d4377ad7538094423f575b8591abda86b60f206b1f1b.lock",
+        "goal.json"
+      ]
+    },
+    {
+      "task": "engineering",
+      "goal": "实现一个脚本并测试，然后独立复核",
+      "createRc": 0,
+      "goalId": "t-0001",
+      "dispatchCount": 0,
+      "reasons": [
+        "no_authorized_route"
+      ],
+      "phase": "ready",
+      "wallMs": 349,
+      "artifacts": [
+        "data/.organization.lock",
+        "db.sqlite",
+        "db.sqlite.lock",
+        "db.sqlite.text-locks/b623394bf9cd87a237b3a2ae2e7bad687238e6651564f1a2fdcc897b1fa7d760.lock",
+        "db.sqlite.text-locks/e8bc47fc4e9f1cab97a1d4377ad7538094423f575b8591abda86b60f206b1f1b.lock",
+        "goal.json"
+      ]
+    },
+    {
+      "task": "writing",
+      "goal": "写一份本周工作总结说明，定稿前请我审批",
+      "createRc": 0,
+      "goalId": "t-0001",
+      "dispatchCount": 0,
+      "reasons": [
+        "no_authorized_route"
+      ],
+      "phase": "ready",
+      "wallMs": 347,
+      "artifacts": [
+        "data/.organization.lock",
+        "db.sqlite",
+        "db.sqlite.lock",
+        "db.sqlite.text-locks/b623394bf9cd87a237b3a2ae2e7bad687238e6651564f1a2fdcc897b1fa7d760.lock",
+        "db.sqlite.text-locks/e8bc47fc4e9f1cab97a1d4377ad7538094423f575b8591abda86b60f206b1f1b.lock",
+        "goal.json"
+      ]
+    }
+  ],
+  "strongSingleModel": {
+    "status": "not_runnable_here",
+    "reason": "no_model_route_configured",
+    "checked": [
+      "/tmp/stage-e-compare-ilk_noi1/console-data/model-sources.json"
+    ],
+    "note": "本机没有已授权模型线路（无本地模型服务、无 ACP 命令行、无线路配置），未调用任何模型，也没有任何对比数字。",
+    "rerun": "配置线路文件后运行：python3 scripts/stage-e-compare-three-tasks.py --model-route <route.json>"
+  },
+  "childPeakRssKb": 29868
+}
