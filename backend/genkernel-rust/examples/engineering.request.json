@@ -1,0 +1,12 @@
+{
+ "schema":"genkernel.workspace.v1",
+ "goal":{"goalId":"eng-1","objective":"修复 CLI 在空输入时崩溃","acceptance":"新增回归测试通过且原有测试不退化",
+   "deliverables":["patch"]},
+ "authority":{"authorizationRef":"auth-e","allowedEffects":["compute","write_worktree","run_tests"],"maxParallel":1},
+ "capabilities":[{"id":"local.cargo","carrier":"function","effects":["compute","run_tests"],"memoryMb":800},
+                 {"id":"local.edit","carrier":"function","effects":["write_worktree"],"memoryMb":20}],
+ "proposal":{"participants":[{"id":"solo","form":"single_model"}],
+   "units":[
+    {"id":"repro","purpose":"复现崩溃","capability":"local.cargo","participant":"solo"},
+    {"id":"fix","purpose":"最小修复","dependsOn":["repro"],"capability":"local.edit","participant":"solo","produces":["patch"]},
+    {"id":"verify","purpose":"跑回归","dependsOn":["fix"],"capability":"local.cargo","participant":"solo","acceptance":["acceptance"]}]}}
