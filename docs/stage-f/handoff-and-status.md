@@ -80,3 +80,43 @@
 6. 前端未动、未跑浏览器测试（前端归 Antigravity）。
 7. `verify_foundation.py` 本机既有 Unicode 版本差异（期望 15.0.0，本机 15.1.0）与基线一致，非本阶段引入；本轮未重跑该脚本。
 8. 未验证 8GB 长稳的长时间常驻运行（只测了单轮循环指标）。
+
+## 9. 薄宿主收敛与重复失败探测热点对照（基于 1fe8561）
+方向：停止叠加编排框架，收敛为“原生 Coding Agent 执行环境 + 薄宿主控制面”。未新增固定流程，未扩张架构，未改 src/，未动 main 与受保护分支。
+
+### 9.1 三个根因修复（冻结内核提交 `84fdde2`，在任何真实模型对照之前已推送）
+1. **调用身份与内容证据分离**：`evidence_progress.py` 在计算指纹前归一化易变元数据（`.stage_e_logs/env-N-M.*` 日志路径、调用编号、时间戳、PID、临时目录、步号、耗时等）。同一命令得到相同语义输出，即使日志路径或时间戳不同，也不再算新进展。新增 `candidateRevision`（`cr-` + 候选文件内容哈希，排除 `.stage_e_logs`、`.stage_e_host_checks`、缓存文件），只有真实候选内容变化才推进，并记录 `deliverableEdits`。
+2. **调查证据、真实成果修改、目标达成分离 + 精简上下文**：没有引入“两轮未修改即停止”规则，调查保持自由。`env_context.py` 从第 2 步起不再重发完整文件清单，旧步骤逐行日志折叠为最近 4 条；改为注入 `working-state.json` 的结构化工作状态：当前假设、反证、关键调查证据 (a)、真实成果修改及 candidateRevision (b)、宿主验收及绑定版本/是否过期 (c)、下一项可验证动作。完整近期结果仍在上一轮展示，更早内容可按需 read_file。
+3. **验收绑定成果版本与独立测量**：`env_gate.evaluate` 在结论中写入 `candidateRevision`；`env_continuous._record` 记录 `acceptanceCandidateRevision`。`phase_state.apply_verification` 若验收绑定版本与当前 candidateRevision 不同，则把交付物验证置为 unverified（`stale_candidate_revision_changed`），`lastAcceptance.stale=true`。标记为 `performanceGoal`/`independentMeasurement` 的要求，只有宿主 bwrap 独立检查通过才算 passed；报告存在或模型命令 exit 0 只能得到 unknown。
+4. 零模型回归：新增 `backend/stage_e/test_stage_f_thin_host.py` 9 项，全部通过。`test_r7_efficiency` 中“滚动日志保留旧步骤一行记录”的断言按新设计改为“旧步骤折叠进结构化工作状态”。
+
+### 9.2 回归
+- permanent_locks fast（base 7709819）：0 违规；所有改动文件 ≤ 400 行（env_loop.py 394）。
+- context_compiler check：通过。gate-push-scan：0 命中。
+- Python：stage_e 131/131，genorg 14/14，orca test_goal_web 25/25。Rust：core 207、genkernel 8、runtime 14、stage-e-json 6，全部通过。
+
+### 9.3 重复失败探测热点 1v1 对照（各一次，18 步预算）
+同一模型 deepseek-v4.1-flash-1214、同一源码种子、同一工具、同一目标与要求、同一 18 步预算。原生组 = 1fe8561 内核（environment 模式，不启用阶段检查点）；薄宿主组 = 84fdde2。独立验收脚本在候选区之外运行。
+
+| 项目 | 原生轻量 1fe8561 | 薄宿主 84fdde2 |
+|---|---|---|
+| 独立验收 | 失败 | 失败 |
+| 最终 candidateRevision | cr-9f162a6f8173afb272ea（= 种子） | cr-9f162a6f8173afb272ea（= 种子） |
+| 稳态失败探测 前 → 后 | 1/轮 → 1/轮 | 1/轮 → 1/轮 |
+| 条件变化后恢复探测 | 是（基线行为） | 是（基线行为） |
+| 失败如实报告 / 正常成功 | 是 / 是 | 是 / 是 |
+| 既有后端测试（沙箱外） | 通过 | 通过 |
+| 步数 / 模型调用 | 18 / 18 | 18 / 18 |
+| 总 tokens（prompt） | 118,814（116,323） | 98,294（95,750） |
+| 耗时 | 95.7 s | 91.8 s |
+| 人工介入 | 0 | 0 |
+| D 回执一致性 | ok 18/18 | ok 18/18 |
+| 后端代码是否修改 | 否 | 否 |
+| 费用 | unknown | unknown |
+
+两组都把 18 步全部用于读取 context_guard.py、测量脚本和 grep，从未写文件或调用 finish。薄宿主 prompt tokens 少约 18%，但没有改变“只调查不修改”的结果。**Part 2 失败；按指令未运行 Part 3 未调优热点，也没有代写修复。**
+
+诊断：
+- 内核内宿主检查 `probe-steady-zero` 在 bwrap 中超时（unknown）；`snapshot-runtime-tests` 在 bwrap 内因 `test_signal_stops_stubborn_child_and_prevents_followup` 失败，而沙箱外通过。本次因没有代码修改，结论不受影响，但内核内宿主检查对该验收并不可靠。
+- 内核验收记录为 failed，与独立验收一致。
+- 证据：`docs/stage-f/thin-host-hotspot-comparison.json`。

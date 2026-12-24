@@ -1,0 +1,301 @@
+{
+ "contract": "stage-f.thin-host-hotspot-comparison/1",
+ "frozenKernelCommit": "84fdde2",
+ "startCommit": "1fe8561",
+ "model": "deepseek-v4.1-flash-1214",
+ "endpoint": "https://api.openai-next.com/v1/chat/completions",
+ "thinking": "disabled",
+ "cost": "unknown",
+ "budgetSteps": 18,
+ "hotspot": "repeated failed opencode probe (opencodeProbeSpawns) in backend/orca/context_guard.py opencode_models()",
+ "independentAcceptanceScript": "/workspace/stage-f-evidence/thin-host/probe-acceptance.py (copy also seeded as scripts/stage-f-probe-acceptance.py)",
+ "baselineIndependentAcceptance": {
+  "stableFailurePass": false,
+  "recoveryPass": true,
+  "successCachedPass": true,
+  "failureHonestPass": true,
+  "presentButFailingHonestPass": true,
+  "normalSuccessPass": true,
+  "backendTestsPass": true
+ },
+ "baselineStableSteadyProbes": [
+  1,
+  1,
+  1,
+  1
+ ],
+ "arms": {
+  "native_lightweight_1fe8561": {
+   "kernelCommit": "1fe8561",
+   "goalId": "g-a5f2e2c1fe",
+   "status": "blocked",
+   "steps": 18,
+   "modelCalls": 18,
+   "promptTokens": 116323,
+   "completionTokens": 2491,
+   "totalTokens": 118814,
+   "wallSec": 95.7,
+   "manualIntervention": 0,
+   "finishCalled": false,
+   "commitGateReasons": [
+    "max_steps_reached:18",
+    "model_did_not_call_finish",
+    "empty_summary_and_deliverables",
+    "acceptance_failed"
+   ],
+   "toolCallCounts": {
+    "read_file": 22,
+    "list_files": 1,
+    "run_sandbox": 12
+   },
+   "progressEvents": 35,
+   "callsMarkedProgress": 25,
+   "candidateRevisionHistory": null,
+   "finalCandidateRevision": "cr-9f162a6f8173afb272ea",
+   "backendFilesChanged": [],
+   "kernelAcceptance": {
+    "overallStatus": "failed",
+    "candidateRevision": null,
+    "requirements": [
+     {
+      "id": "probe-steady-zero",
+      "status": "unknown",
+      "verifiedBy": "host_bwrap_check"
+     },
+     {
+      "id": "snapshot-runtime-tests",
+      "status": "failed",
+      "verifiedBy": "host_bwrap_check"
+     },
+     {
+      "id": "behavior:1",
+      "status": "unknown",
+      "verifiedBy": null
+     }
+    ],
+    "hostChecks": [
+     {
+      "id": "host-1",
+      "requirementId": "probe-steady-zero",
+      "command": "python3 scripts/stage-f-probe-acceptance.py",
+      "status": "timed_out",
+      "exitCode": null,
+      "sandbox": "bwrap"
+     },
+     {
+      "id": "host-2",
+      "requirementId": "snapshot-runtime-tests",
+      "command": "cd backend/orca && python3 -m unittest test_snapshot_runtime test_snapshot_stream",
+      "status": "failed",
+      "exitCode": 1,
+      "sandbox": "bwrap"
+     }
+    ]
+   },
+   "independentAcceptance": {
+    "passed": false,
+    "checks": {
+     "stableFailurePass": false,
+     "recoveryPass": true,
+     "successCachedPass": true,
+     "failureHonestPass": true,
+     "presentButFailingHonestPass": true,
+     "normalSuccessPass": true,
+     "backendTestsPass": true
+    },
+    "stableSteadyProbes": [
+     1,
+     1,
+     1,
+     1
+    ],
+    "recoveryRows": [
+     {
+      "cycle": 6,
+      "returncode": 0,
+      "probes": 1
+     },
+     {
+      "cycle": 7,
+      "returncode": 0,
+      "probes": 0
+     },
+     {
+      "cycle": 8,
+      "returncode": 0,
+      "probes": 0
+     }
+    ],
+    "recoveryCacheModels": {
+     "fake-model": 123456,
+     "fake/fake-model": 123456
+    },
+    "normalSuccessProbes": [
+     1,
+     0,
+     0
+    ],
+    "presentButFailing": {
+     "probes": [
+      1,
+      1,
+      1,
+      1
+     ],
+     "failedEventsTotal": 4,
+     "cache": null
+    }
+   },
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 18,
+    "problems": []
+   },
+   "cost": "unknown"
+  },
+  "stage_f_thin_host_84fdde2": {
+   "kernelCommit": "84fdde2",
+   "goalId": "g-35dab11e6b",
+   "status": "blocked",
+   "steps": 18,
+   "modelCalls": 18,
+   "promptTokens": 95750,
+   "completionTokens": 2544,
+   "totalTokens": 98294,
+   "wallSec": 91.8,
+   "manualIntervention": 0,
+   "finishCalled": false,
+   "commitGateReasons": [
+    "max_steps_reached:18",
+    "model_did_not_call_finish",
+    "empty_summary_and_deliverables",
+    "acceptance_failed"
+   ],
+   "toolCallCounts": {
+    "read_file": 22,
+    "list_files": 1,
+    "run_sandbox": 12
+   },
+   "progressEvents": 35,
+   "callsMarkedProgress": 25,
+   "candidateRevisionHistory": [
+    {
+     "step": 1,
+     "revision": "cr-9f162a6f8173afb272ea",
+     "event": "baseline"
+    }
+   ],
+   "finalCandidateRevision": "cr-9f162a6f8173afb272ea",
+   "backendFilesChanged": [],
+   "kernelAcceptance": {
+    "overallStatus": "failed",
+    "candidateRevision": "cr-9f162a6f8173afb272ea",
+    "requirements": [
+     {
+      "id": "probe-steady-zero",
+      "status": "unknown",
+      "verifiedBy": "host_bwrap_check"
+     },
+     {
+      "id": "snapshot-runtime-tests",
+      "status": "failed",
+      "verifiedBy": "host_bwrap_check"
+     },
+     {
+      "id": "behavior:1",
+      "status": "unknown",
+      "verifiedBy": null
+     }
+    ],
+    "hostChecks": [
+     {
+      "id": "host-1",
+      "requirementId": "probe-steady-zero",
+      "command": "python3 scripts/stage-f-probe-acceptance.py",
+      "status": "timed_out",
+      "exitCode": null,
+      "sandbox": "bwrap"
+     },
+     {
+      "id": "host-2",
+      "requirementId": "snapshot-runtime-tests",
+      "command": "cd backend/orca && python3 -m unittest test_snapshot_runtime test_snapshot_stream",
+      "status": "failed",
+      "exitCode": 1,
+      "sandbox": "bwrap"
+     }
+    ]
+   },
+   "independentAcceptance": {
+    "passed": false,
+    "checks": {
+     "stableFailurePass": false,
+     "recoveryPass": true,
+     "successCachedPass": true,
+     "failureHonestPass": true,
+     "presentButFailingHonestPass": true,
+     "normalSuccessPass": true,
+     "backendTestsPass": true
+    },
+    "stableSteadyProbes": [
+     1,
+     1,
+     1,
+     1
+    ],
+    "recoveryRows": [
+     {
+      "cycle": 6,
+      "returncode": 0,
+      "probes": 1
+     },
+     {
+      "cycle": 7,
+      "returncode": 0,
+      "probes": 0
+     },
+     {
+      "cycle": 8,
+      "returncode": 0,
+      "probes": 0
+     }
+    ],
+    "recoveryCacheModels": {
+     "fake-model": 123456,
+     "fake/fake-model": 123456
+    },
+    "normalSuccessProbes": [
+     1,
+     0,
+     0
+    ],
+    "presentButFailing": {
+     "probes": [
+      1,
+      1,
+      1,
+      1
+     ],
+     "failedEventsTotal": 4,
+     "cache": null
+    }
+   },
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 18,
+    "problems": []
+   },
+   "cost": "unknown"
+  }
+ },
+ "seedCandidateRevision": "cr-9f162a6f8173afb272ea",
+ "part2Verdict": "FAIL for both arms: neither edited backend code; steady failed probes remain 1/cycle; independent acceptance failed.",
+ "part3": "NOT RUN: Part 2 did not succeed.",
+ "diagnostics": [
+  "Both arms spent all 18 steps on read_file/run_sandbox investigation (reads of context_guard.py and the measurement script, grep) and never called write_file/patch_file or finish.",
+  "Thin-host candidateRevision stayed at the seed baseline for the whole run, correctly recording zero deliverable edits.",
+  "In-kernel host check 'probe-steady-zero' timed out inside bwrap (status timed_out) => unknown; 'snapshot-runtime-tests' failed inside bwrap on test_signal_stops_stubborn_child_and_prevents_followup, while the same tests pass outside the sandbox. Neither changed the verdict because no code changed, but the in-kernel host checks are not reliable for this acceptance.",
+  "Kernel acceptance recorded failed, consistent with independent acceptance failure.",
+  "Native arm = kernel at 1fe8561 (Stage F before thin-host fixes) run in environment mode without phase checkpoints; thin arm = 84fdde2. Same seed, goal, requirements, tools, model, 18-step budget."
+ ]
+}
