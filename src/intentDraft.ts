@@ -1,6 +1,6 @@
 // Local hints only. A draft is never an execution grant or a replacement for the original input.
 type Mode = "discuss" | "suggest" | "execute" | "unknown"
-const stop = /^(?:请|我|还是|那就|先|暂时|都){0,4}(?:算了|停下|停一下|等等|取消(?!按钮|功能|订单|订阅)|撤销|撤回|作废|暂停|停止|暂缓|反悔|不要了|不干了|不搞了|停手|停工|停(?:了|吧)?$|不做了|不改了|不对$|别做了|不用了)|^(?:上面|刚才|之前|前面).*(?:作废|撤回|取消|不算)/
+const stop = /^(?:请|我|还是|那就|先|暂时|都|现在|明确|只){0,4}(?:算了|停下|停一下|等等|取消(?!按钮|功能|订单|订阅)|撤销|撤回|作废|暂停|停止|暂缓|反悔|不要了|不干了|不搞了|停手|停工|停(?:了|吧)?$|不做了|不改了|不对$|别做了|不用了)|^(?:上面|刚才|之前|前面).*(?:作废|撤回|取消|不算)/
 const replace = /^(?:还是|现在|那就)?(?:改成|改为|换成|更正|重新来|我的意思是|而是)/
 const supplement = /^(?:再加|还要|另外|补充|还有|顺便|同时|再补)/
 const negative = /(?<!要)不要|勿|不用|不准|不许|禁止|不得|(?<!能)不能|不允许|不可以|未授权|没授权|不对外|(?<!特|区|分|级|类|识)别(?!的|人|名)|不(?:再)?(?=做|改|动|碰|发|推|删|上线|部署|执行|付费|写|提交|公开|授权|开工|实施|落地|派发|干|启动|开始|继续|操作|运行|要了)/
@@ -9,12 +9,14 @@ const negative = /(?<!要)不要|勿|不用|不准|不许|禁止|不得|(?<!能)
 const halt = /(?:(?<!特|区|分|级|类|识)别|(?<!要)不要|勿|不用|不许|不准|禁止|不得|(?<!能)不能|不允许|不可以|不必|未授权|没授权|不授权|不)(?:再|去|直接|真的|真正|实际|正式|自动|开始|继续|帮我|进行|擅自|做任何|做任何实际){0,3}(?:执行|动手|开工|实施|落地|派发|派活|委托|运行$|启动任务|创建任务|登记任务|运行任务|操作|施工|采取行动|(?:做|干|办|处理|继续|改|动)(?:这|那)(?:件事|个事|个任务|项工作|个(?:了|吧)?(?=$|[,，。;；!！]))|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|(?:做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)/
 const confirmation = /(?:等(?:待|到)?|待|先让|先问|未经|只(?:有|在)|须经|需经|经我).{0,12}(?:确认|同意|批准|审批|授权|审核|许可|点头|答复|回复|通知|指示|发话|说可以|说行|说好|放行|批准通过)|(?:确认|同意|批准|审批|授权|审核|许可|点头|答复|回复|通知|指示|发话|说可以|说行|说好|放行|批准通过)(?:完毕|完|通过|好|了)?(?:[以之]?后|才|再)|先(?:问我|确认)/
 const inspection = /^(?:请|帮我|请帮我|麻烦|麻烦你)?(?:检查|测试|验证|核实|核对)(?:(?!是否).){1,32}是否(?:有效|正常|可用|生效|正确|一致|完整|可访问|可点击|通过)$/
+const ambiguous = /(?:把|将)(?:那个|这个|之前那个|照旧的那个)(?:也|一起|再|就|先|给我){0,3}(?:弄|处理|改|删|提交|发)|按(?:照)?(?:刚才说的|之前那样|老规则|旧规则)(?:来|办|处理)|(?:后面|之后|回头|以后|晚点)再说|(?:你看|你自己|你来)(?:着办|着定|怎么合适)|还没定|没说清|对象未定|(?:不行|失败)就删(?:一个|一条)|(?:先不|先别|不用|不要).{1,24}(?:了吧|行不行|好不好)$/
+const pendingAction = /(?:要是|一旦|只要|除非).{1,48}(?:就|再|才|执行|开工|否则)|等我说$/
 const conditionalPause = /^(?:如果|假如|若).+(?:停下|暂停|停止|停工|先问我|先确认)$/
 const productNoun = /建议反馈|推荐(?:系统|算法|引擎|模块|页面|功能|组件)/g
 const hard = /必须|务必|一定|至少|最多|不超过|不得|不低于|不高于|保证|保留|确保|兼容|验收|硬要求|需要|要求|以内|之前完成|截止|预算/
 const boundary = /只(?:能|限|读|看|在|改|做|动|允许|讨论|聊|给|要|用)|限于|范围|边界|授权|预算|上限|经我|确认后|先问|审批/
-const discuss = /讨论|聊聊|聊一下|先聊|只聊|只想聊|只看一下|只(?:做|进行)?分析|仅(?:做|进行)?分析|只读检查|聊一聊|为什么|为啥|怎么回事|解释|分析一下|探讨|有没有可能|先看看|只看看|只问|先沟通|聊下|只想知道|想问|你觉得|怎么看|可行吗|能不能|要不要|是否|如果|假如|比如|[吗呢？?]$/
-const suggest = /建议|(?:比较|对比|评估).{0,16}(?:方案|选项|做法)|给.{0,8}(?:方案|思路|意见|办法)|出个?方案|想个?方案|提个?方案|怎么(?:做|改|办|设计|优化)|如何|推荐|帮我想/
+const discuss = /差在哪|各指什么|行不行|讨论|聊聊|聊一下|先聊|只聊|只想聊|只看一下|只(?:做|进行)?分析|仅(?:做|进行)?分析|只读检查|聊一聊|为什么|为啥|怎么回事|解释|分析一下|探讨|有没有可能|先看看|只看看|只问|先沟通|聊下|只想知道|想问|你觉得|怎么看|可行吗|能不能|要不要|是否|如果|假如|比如|[吗呢？?]$/
+const suggest = /(?:把|列|说|给|讲|分析|比较).{0,12}(?:利弊|优缺点|几种做法|个可能做法|个可选说法)|给.{0,3}主意|拿个主意|(?:你觉得|你看).{1,28}还是.{1,24}(?:更好|更合适|更稳妥)|建议|(?:比较|对比|评估).{0,16}(?:方案|选项|做法)|给.{0,8}(?:方案|思路|意见|办法)|出个?方案|想个?方案|提个?方案|怎么(?:做|改|办|设计|优化)|如何|推荐|帮我想/
 const execute = /^(?:请|麻烦|帮忙|帮我|给我|你|现在|直接|马上|立即|开始|先|就|按.{1,16}方案|继续|只|去|再|顺便|还要|我想要?|我要){0,4}(?:把|将|做|改|修|重构|实现|开发|执行|开工|落地|运行|部署|上线|发布|推送|提交|删除|清理|写|生成|创建|新建|推进|新增|添加|增加|加上|优化|调整|更新|替换|完成|接入|设计|导出|检查|测试|排查|整理|总结|翻译|搭建|迁移|交付|跑|处理|补上|补齐)/
 const impacts: [RegExp,string][] = [
   [/前端|界面|页面|首页|按钮|交互|手机|样式|布局|登录页/, "界面"],
@@ -33,7 +35,7 @@ function extract(parts:string[]) {
   let mode:Mode = "unknown"
   let revised = false
   const awaitingConfirmation = confirmation.test(parts.join("").replace(/\s+/g,""))
-  let blocked = awaitingConfirmation
+  let blocked = awaitingConfirmation || pendingAction.test(parts.join("").replace(/\s+/g,""))
   const excluded = new Set<string>()
   const goals:string[] = [], requirements:string[] = [], boundaries:string[] = [], retracted:string[] = []
   for (const part of parts) {
@@ -41,6 +43,7 @@ function extract(parts:string[]) {
       boundaries.push(part)
       continue
     }
+    if (ambiguous.test(part.replace(/\s+/g,""))) blocked = true
     const cancelled = stop.test(part)
     const globalStop = halt.test(part.replace(/\s+/g,""))
     if (cancelled || globalStop) blocked = true
@@ -97,7 +100,7 @@ function extract(parts:string[]) {
   }
   if (mode === "execute" && [...excluded].some(target=>goals.some(item=>item.includes(target)))) blocked = true
   if (blocked && mode === "execute") mode = "unknown"
-  const mandateBlocked = blocked || (!goals.length && boundaries.some(item=>negative.test(item) && !execute.test(item))) || retracted.length > 0 || mode === "discuss" || mode === "suggest"
+  const mandateBlocked = blocked || (goals.every(g=>/^我(?:先|自己)?(?:去|来|负责)/.test(g)) && boundaries.some(item=>negative.test(item) && !execute.test(item))) || retracted.length > 0 || mode === "discuss" || mode === "suggest"
   return {mode,mandateBlocked,awaitingConfirmation,goal:goals.join("，"),requirements,boundaries,retracted:[...new Set(retracted)],revised}
 }
 
