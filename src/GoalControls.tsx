@@ -161,7 +161,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
     let response:Response
     try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
-    catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw e}
+    catch(e){if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw Error(action==="list"?"连接中断，请检查工作主机后重新连接或刷新。":"连接中断，操作结果未知。请先刷新核对，避免重复提交。")}
     if(!index&&action==="list"&&[401,403].includes(response.status)){key.current="";throw Error("连接密钥不匹配，请重新连接。")}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}

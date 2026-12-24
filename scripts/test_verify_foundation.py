@@ -114,10 +114,15 @@ class Acceptance(unittest.TestCase):
         proof = dict(ok=True, simulated=True, mobileConfirmation=True, privacyChecks=True, tasks=4,
                      reviews=4, organizationGroups=4, reviewPromptsChecked=4, acceptanceChecks=2,
                      restrictedWorkerPrompts=2, verifiedSignoffs=1, blindSamples=1, corrections=1,
-                     withdrawals=2, sourcePerAcceptedMicros="11", sourceSettledMicros="11",
+                     withdrawals=2, sourcePerAcceptedMicros=None, sourceSettledPart="11",
+                     unknownCharges=2, unknownInvocations=2, completeAccounting=False, sourceSettledMicros="11",
                      sourceStageCalls=dict(plan=1, consult=2, construction=4, review=4),
                      includedRouteWarmups=2, tokens=None, handoff=transfer)
         self.assertEqual(verify.verify("owner-journey", json.dumps(proof)), proof)
+        for change in (dict(sourcePerAcceptedMicros="11"), dict(unknownCharges=0), dict(unknownInvocations=0),
+                       dict(completeAccounting=True), dict(sourceSettledPart="9")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "incomplete owner"):
+                verify.verify("owner-journey", json.dumps(dict(proof, **change)))
         failures = [{k: v for k, v in transfer.items() if k != missing} for missing in transfer]
         failures.extend(dict(transfer, **change) for change in (
             dict(advice="private"), dict(httpRequests=True), dict(httpRequests=2), dict(replayRequests=1),

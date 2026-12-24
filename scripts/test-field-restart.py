@@ -78,6 +78,22 @@ def check(browser, folder, width):
         connect()
         expect(page.get_by_role("textbox").first).to_have_value(draft)
         private()
+    # The first process has exited. A failed read must preserve the draft
+    # without implying the user should repeat a possibly committed action.
+    refresh = page.get_by_role("button", name="刷新", exact=True)
+    refresh.focus()
+    page.keyboard.press("Enter")
+    alert = page.locator(".gc-banner[role=alert]")
+    expect(alert).to_contain_text("连接中断")
+    expect(page.get_by_role("textbox").first).to_have_value(draft)
+    expect(refresh).to_be_enabled()
+    for element in (alert, nav, page.locator("html")):
+        if element.evaluate("el => el.scrollWidth > el.clientWidth + 1"):
+            raise AssertionError("offline banner or navigation overflow")
+    if output := os.getenv("GOAL_SCREEN_DIR"):
+        Path(output).mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(Path(output)/f"offline-{width}.png"), full_page=True)
+    private()
     with host(folder, urlsplit(url).port) as restarted:
         assert restarted == url
         with page.expect_response(listing) as reply:

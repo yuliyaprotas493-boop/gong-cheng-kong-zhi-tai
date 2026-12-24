@@ -293,13 +293,18 @@ def run(case, home):
     require(settle(case.root) == 11, "source_settlement")
     report = accepted_cost.report(case.path, "CNY", cohort=pending["cohort"])
     stages = {k: v["settledCount"] for k, v in report["stages"].items()}
-    require(report["accepted"] == 1 and report["costPerAcceptedMicros"] == "11"
+    require(report["accepted"] == 1 and report["costPerAcceptedMicros"] is None
+            and report["completeAccounting"] is False and report["settledPartPerAcceptedMicros"] == "11"
+            and report["unknownCharges"] == report["unknownInvocations"] == 2
+            and report["unverifiedReceipts"] == report["pendingCount"] == 0
             and stages == dict(plan=1, consult=2, construction=4, review=4), "source_cost")
     return dict(ok=True, simulated=True, mobileConfirmation=True, blindSamples=1, corrections=1, withdrawals=2,
                 restrictedWorkerPrompts=len(protected), organizationGroups=len(groups), cycles=cycle, tasks=len(work),
                 reviews=len(items), acceptanceChecks=len(result["checks"]), verifiedSignoffs=report["accepted"],
                 privacyChecks=True, reviewPromptsChecked=len(reviews), handoff=session, sourceSettledMicros=report["settledMicros"],
                 sourceStageCalls=stages, sourcePerAcceptedMicros=report["costPerAcceptedMicros"],
+                sourceSettledPart=report["settledPartPerAcceptedMicros"], completeAccounting=report["completeAccounting"],
+                unknownCharges=report["unknownCharges"], unknownInvocations=report["unknownInvocations"],
                 includedRouteWarmups=2, unit=report["unit"], tokens=report["tokens"])
 
 

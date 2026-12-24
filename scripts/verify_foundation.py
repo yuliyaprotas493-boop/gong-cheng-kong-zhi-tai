@@ -171,7 +171,9 @@ def verify(name, log):
                 and record.get("reviewPromptsChecked") == 4 and record.get("sourceSettledMicros") == "11"
                 and record.get("acceptanceChecks") == record.get("restrictedWorkerPrompts") == 2
                 and record.get("verifiedSignoffs") == record.get("blindSamples") == record.get("corrections") == 1
-                and record.get("withdrawals") == 2 and record.get("sourcePerAcceptedMicros") == "11"
+                and record.get("withdrawals") == 2 and record.get("sourcePerAcceptedMicros", 0) is None
+                and record.get("sourceSettledPart") == "11" and record.get("completeAccounting") is False
+                and record.get("unknownCharges") == record.get("unknownInvocations") == 2
                 and record.get("sourceStageCalls") == dict(plan=1, consult=2, construction=4, review=4)
                 and record.get("includedRouteWarmups") == 2 and record.get("tokens", 0) is None
                 and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
