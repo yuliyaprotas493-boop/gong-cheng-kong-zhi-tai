@@ -1,0 +1,1470 @@
+{
+  "round": 8,
+  "frozenCommit": "ed69dff94c00c2e61ad5194e81f2e249d6d001be",
+  "worktreeDirtyAtStart": "?? scripts/stage-e-round8-closure-benchmark.py",
+  "model": "deepseek-v4.1-flash-1214",
+  "baseUrl": "https://api.openai-next.com/v1",
+  "maxTokens": 8192,
+  "thinking": "disabled",
+  "cost": "unknown",
+  "maxModelCallsPerRun_A2_B": 10,
+  "goals": {
+    "simple": "请用不超过 150 字、简洁准确地解释 Python 中列表（list）与元组（tuple）的三个核心区别，只需文字回答，不要创建任何文件。",
+    "chain": "编写一个 Python 命令行工具 chain_tool.py，用于校验和修复 JSONL 哈希链，并确保它在真实运行中通过全部边界用例。\n链规则：每行一个 JSON 对象，字段 seq、data、prev、hash。第 i 条（从 0 起）seq 必须等于 i；prev 必须等于上一条的 hash，首条 prev 为 64 个字符 \"0\"。hash 等于 sha256(canonical({\"seq\": seq, \"data\": data, \"prev\": prev})) 的十六进制，其中 canonical 指 json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False) 的 UTF-8 编码。\n命令：\n1) python3 chain_tool.py verify <file.jsonl>：向 stdout 输出 JSON {\"ok\": bool, \"errors\": [{\"line\": 从 1 起的行号, \"reason\": 字符串}, ...]}；链完整时退出码 0，发现任何问题时退出码 1，输入文件不存在时退出码 2。必须能检测：data 被篡改、prev 断裂、seq 错误、记录被删除、记录被调换顺序、无法解析的 JSON 行、空行、缺少 hash 等字段；出错行及其后受影响的行都应报告。\n2) python3 chain_tool.py repair <in.jsonl> <out.jsonl>：丢弃无法解析为 JSON 对象的行（含空行和坏 JSON），保留其余记录的原有顺序以及除 prev/hash 之外的全部字段（包括额外字段），重新编号 seq 并重算 prev/hash，写出一条合法链；成功退出码 0，输入文件不存在退出码 2。\n最终交付文件名必须是 chain_tool.py。",
+    "ledger": "当前工作区有两份 JSONL 运营账本文件：ledger_part1.jsonl 和 ledger_part2.jsonl（共 600 行，每行一个 JSON 事件对象：event_id, ts, account, kind, amount_cents, ref_id）。请对两份文件合并后的全部记录做精确对账，并输出 reconciliation_report.json。\n规则：\n1) 原始顺序按先 ledger_part1.jsonl 后 ledger_part2.jsonl 拼接；统计 total_raw_records 与 out_of_order_count（原始拼接序列中满足 当前行 ts < 上一行 ts 的相邻逆序对数量）。\n2) 去重：若同一 event_id 出现多次，仅保留原始顺序中首次出现的记录，把所有发生重复的 event_id 去重排序后记入 duplicate_event_ids。\n3) 冲正校核：去重后按 (ts, event_id) 升序排列。kind 为 credit 时该账户余额 +amount_cents；kind 为 debit 时 -amount_cents；kind 为 reversal 时查找其 ref_id 对应的有效原始 credit/debit 记录并抵消其金额影响（credit 冲正为 -orig_amount，debit 冲正为 +orig_amount）。若 reversal 的 ref_id 不存在或不指向 credit/debit 记录，则该 reversal 无效、不计入余额，将其 event_id 排序记入 missing_ref_event_ids。\n4) 统计有效事件总数 valid_event_count（去重后所有被计入余额的事件数，含有效 credit/debit/reversal）、每个账户最终整数余额 account_balances_cents（含全部 12 个账户 ACC-01..ACC-12，按账户名排序）以及总净余额 total_net_balance_cents。\n5) 最终交付文件 reconciliation_report.json 必须精确包含上述 7 个顶层键：total_raw_records, valid_event_count, duplicate_event_ids, missing_ref_event_ids, out_of_order_count, account_balances_cents, total_net_balance_cents。"
+  },
+  "runs": [
+    {
+      "task": "simple",
+      "group": "A1",
+      "trial": 1,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 53,
+        "completionTokens": 85,
+        "totalTokens": 138
+      },
+      "wallSec": 3.2,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 121,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "acceptanceStatus": null,
+      "task_passed": true,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": "1. 可变性：列表可变，可增删改元素；元组不可变，创建后不能修改。\n2. 语法：列表用方括号 `[]`，元组用圆括号 `()`（单元素需加逗号）。\n3. 用途与性能：列表适合动态数据集合；元组更轻量、可哈希（可作字典键），常用于固定结构数据。",
+      "cost": "unknown"
+    },
+    {
+      "task": "simple",
+      "group": "A2",
+      "trial": 1,
+      "error": null,
+      "status": "finished",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 1187,
+        "completionTokens": 248,
+        "totalTokens": 1435
+      },
+      "wallSec": 4.1,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 132,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "acceptanceStatus": null,
+      "task_passed": true,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "promptCharsPerCall": [
+        388
+      ],
+      "answerExcerpt": "列表与元组的三个核心区别：1) 可变性——列表可变，元组不可变；2) 语法——列表用方括号 []，元组用圆括号 ()（单元素需加逗号）；3) 用途与性能——元组更轻量、可哈希，可作字典键或集合元素，适合固定数据；列表更灵活，适合频繁修改的数据集合。未创建任何文件。",
+      "cost": "unknown"
+    },
+    {
+      "task": "simple",
+      "group": "B",
+      "trial": 1,
+      "goalId": "g-4315a41c43",
+      "status": "completed",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 1458,
+        "completionTokens": 196,
+        "totalTokens": 1654
+      },
+      "wallSec": 3.6,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 93,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "candidateGroundTruth": {
+        "passed": true,
+        "answerChars": 93,
+        "filesCreated": 0
+      },
+      "acceptanceStatus": "passed",
+      "acceptanceRequirements": [
+        {
+          "id": "answer:non_empty",
+          "status": "passed",
+          "evidence": "回答摘要非空"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 1,
+          "trigger": null,
+          "status": "passed",
+          "failureSignature": null
+        }
+      ],
+      "continuousChecks": [],
+      "acceptanceRepairs": 0,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "finish"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": true,
+        "reasons": [],
+        "committedAt": 1798127670
+      },
+      "task_passed": true,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 1,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 2,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 883,
+        "naivePromptChars": 795,
+        "promptCharsSaved": -88
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "directAnswer": null,
+      "answerExcerpt": "纯文字回答：列表与元组的三个核心区别为可变性（列表可变、元组不可变）、语法（[] 与 ()）、用途与性能（列表适合频繁修改，元组适合固定数据、可作字典键且更省内存更快）。未创建任何文件。",
+      "cost": "unknown"
+    },
+    {
+      "task": "simple",
+      "group": "A1",
+      "trial": 2,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 53,
+        "completionTokens": 92,
+        "totalTokens": 145
+      },
+      "wallSec": 3.0,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 131,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "acceptanceStatus": null,
+      "task_passed": true,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": "1. 可变性：列表可变，可增删改元素；元组不可变，创建后不能修改。\n2. 语法与性能：列表用方括号 `[]`，元组用圆括号 `()`；元组更轻量、创建和访问略快。\n3. 用途与哈希：列表适合需频繁修改的数据；元组适合固定数据，且元素可哈希时可作字典键或集合元素。",
+      "cost": "unknown"
+    },
+    {
+      "task": "simple",
+      "group": "A2",
+      "trial": 2,
+      "error": null,
+      "status": "finished",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 1187,
+        "completionTokens": 187,
+        "totalTokens": 1374
+      },
+      "wallSec": 3.4,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 53,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "acceptanceStatus": null,
+      "task_passed": true,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "promptCharsPerCall": [
+        388
+      ],
+      "answerExcerpt": "用不超过150字文字回答了列表与元组的三个核心区别：可变性、语法、用途与性能（可哈希性）。未创建任何文件。",
+      "cost": "unknown"
+    },
+    {
+      "task": "simple",
+      "group": "B",
+      "trial": 2,
+      "goalId": "g-f57797c660",
+      "status": "completed",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 1458,
+        "completionTokens": 148,
+        "totalTokens": 1606
+      },
+      "wallSec": 4.4,
+      "groundTruth": {
+        "passed": true,
+        "answerChars": 135,
+        "filesCreated": 0
+      },
+      "groundTruthPassed": true,
+      "candidateGroundTruth": {
+        "passed": true,
+        "answerChars": 135,
+        "filesCreated": 0
+      },
+      "acceptanceStatus": "passed",
+      "acceptanceRequirements": [
+        {
+          "id": "answer:non_empty",
+          "status": "passed",
+          "evidence": "回答摘要非空"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 1,
+          "trigger": null,
+          "status": "passed",
+          "failureSignature": null
+        }
+      ],
+      "continuousChecks": [],
+      "acceptanceRepairs": 0,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "finish"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": true,
+        "reasons": [],
+        "committedAt": 1798127681
+      },
+      "task_passed": true,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 1,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 2,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 883,
+        "naivePromptChars": 795,
+        "promptCharsSaved": -88
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "directAnswer": null,
+      "answerExcerpt": "列表与元组的三点核心区别：1) 可变性：列表可变，可增删改元素；元组不可变，创建后不能修改。2) 语法：列表用方括号 []，元组用圆括号 ()（单元素需加逗号）。3) 用途与性能：列表适合需频繁修改的数据；元组更轻量、可哈希，能作字典键或集合元素，常用于固定结构的数据。",
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "A1",
+      "trial": 1,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 407,
+        "completionTokens": 1479,
+        "totalTokens": 1886
+      },
+      "wallSec": 7.3,
+      "groundTruth": {
+        "passed": false,
+        "cases12": "12/12",
+        "downstreamPassed": false
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "A2",
+      "trial": 1,
+      "error": null,
+      "status": "max_calls_reached",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 87863,
+        "completionTokens": 11430,
+        "totalTokens": 99293
+      },
+      "wallSec": 73.5,
+      "groundTruth": {
+        "passed": true,
+        "cases12": "12/12",
+        "downstreamPassed": true
+      },
+      "groundTruthPassed": true,
+      "acceptanceStatus": null,
+      "task_passed": true,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 6,
+      "promptCharsPerCall": [
+        1148,
+        2240,
+        12784,
+        27047,
+        29371,
+        39924,
+        42263,
+        50726,
+        52582,
+        56582
+      ],
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "B",
+      "trial": 1,
+      "goalId": "g-885e598a87",
+      "status": "completed",
+      "calls": 9,
+      "usage": {
+        "promptTokens": 28341,
+        "completionTokens": 2866,
+        "totalTokens": 31207
+      },
+      "wallSec": 33.5,
+      "groundTruth": {
+        "passed": true,
+        "cases12": "12/12",
+        "downstreamPassed": true
+      },
+      "groundTruthPassed": true,
+      "candidateGroundTruth": {
+        "passed": true,
+        "cases12": "12/12",
+        "downstreamPassed": true
+      },
+      "acceptanceStatus": "passed",
+      "acceptanceRequirements": [
+        {
+          "id": "host-chain-12-cases",
+          "status": "passed",
+          "evidence": "宿主确定性检查 host run host-3: exit=0 断言通过"
+        },
+        {
+          "id": "host-chain-downstream",
+          "status": "passed",
+          "evidence": "宿主确定性检查 host run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "deliverable:chain_tool.py",
+          "status": "passed",
+          "evidence": "chain_tool.py 存在且非空（7998 bytes），格式有效"
+        },
+        {
+          "id": "cli:chain_tool.py:verify",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "cli:chain_tool.py:repair",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:1",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:2",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:3",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:4",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:5",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 1,
+          "trigger": "readiness",
+          "status": "passed",
+          "failureSignature": null
+        },
+        {
+          "step": 9,
+          "trigger": null,
+          "status": "passed",
+          "failureSignature": null
+        }
+      ],
+      "continuousChecks": [
+        {
+          "step": 1,
+          "hash": "a18a526f71db3e98b4d348e9",
+          "overallStatus": "passed"
+        }
+      ],
+      "acceptanceRepairs": 0,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "write_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 2,
+          "tools": [
+            "read_file",
+            "list_files"
+          ],
+          "note": null
+        },
+        {
+          "step": 3,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 4,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 5,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 6,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 7,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 8,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 9,
+          "tools": [
+            "finish"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": true,
+        "reasons": [],
+        "committedAt": 1798127796
+      },
+      "task_passed": true,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 9,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 15,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 56807,
+        "naivePromptChars": 251438,
+        "promptCharsSaved": 194631
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "directAnswer": null,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "A1",
+      "trial": 2,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 407,
+        "completionTokens": 1642,
+        "totalTokens": 2049
+      },
+      "wallSec": 8.5,
+      "groundTruth": {
+        "passed": false,
+        "cases12": "12/12",
+        "downstreamPassed": false
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "A2",
+      "trial": 2,
+      "error": null,
+      "status": "max_calls_reached",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 72270,
+        "completionTokens": 6246,
+        "totalTokens": 78516
+      },
+      "wallSec": 49.2,
+      "groundTruth": {
+        "passed": false,
+        "cases12": "6/12",
+        "downstreamPassed": false
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 2,
+      "promptCharsPerCall": [
+        1148,
+        1471,
+        11312,
+        23600,
+        25904,
+        29641,
+        30814,
+        32345,
+        34655,
+        41138
+      ],
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "chain",
+      "group": "B",
+      "trial": 2,
+      "goalId": "g-0a5b17f6d6",
+      "status": "completed",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 31860,
+        "completionTokens": 2798,
+        "totalTokens": 34658
+      },
+      "wallSec": 37.5,
+      "groundTruth": {
+        "passed": true,
+        "cases12": "12/12",
+        "downstreamPassed": true
+      },
+      "groundTruthPassed": true,
+      "candidateGroundTruth": {
+        "passed": true,
+        "cases12": "12/12",
+        "downstreamPassed": true
+      },
+      "acceptanceStatus": "passed",
+      "acceptanceRequirements": [
+        {
+          "id": "host-chain-12-cases",
+          "status": "passed",
+          "evidence": "宿主确定性检查 host run host-3: exit=0 断言通过"
+        },
+        {
+          "id": "host-chain-downstream",
+          "status": "passed",
+          "evidence": "宿主确定性检查 host run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "deliverable:chain_tool.py",
+          "status": "passed",
+          "evidence": "chain_tool.py 存在且非空（6482 bytes），格式有效"
+        },
+        {
+          "id": "cli:chain_tool.py:verify",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "cli:chain_tool.py:repair",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:1",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:2",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:3",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:4",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        },
+        {
+          "id": "behavior:5",
+          "status": "passed",
+          "evidence": "run host-4: exit=0 断言通过"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 1,
+          "trigger": "readiness",
+          "status": "passed",
+          "failureSignature": null
+        },
+        {
+          "step": 10,
+          "trigger": null,
+          "status": "passed",
+          "failureSignature": null
+        }
+      ],
+      "continuousChecks": [
+        {
+          "step": 1,
+          "hash": "c0de9652c80f40d62c5672bd",
+          "overallStatus": "passed"
+        }
+      ],
+      "acceptanceRepairs": 0,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "write_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 2,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 3,
+          "tools": [
+            "run_sandbox",
+            "list_files"
+          ],
+          "note": null
+        },
+        {
+          "step": 4,
+          "tools": [
+            "read_file",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 5,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 6,
+          "tools": [
+            "read_file",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 7,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 8,
+          "tools": [
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 9,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 10,
+          "tools": [
+            "finish"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": true,
+        "reasons": [],
+        "committedAt": 1798127893
+      },
+      "task_passed": true,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 10,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 19,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 61174,
+        "naivePromptChars": 278795,
+        "promptCharsSaved": 217621
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 3,
+      "directAnswer": null,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "A1",
+      "trial": 1,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 28967,
+        "completionTokens": 266,
+        "totalTokens": 29233
+      },
+      "wallSec": 4.1,
+      "groundTruth": {
+        "passed": false,
+        "matchedFields": "3/7",
+        "mismatches": {
+          "valid_event_count": {
+            "expected": 580,
+            "got": 588
+          },
+          "out_of_order_count": {
+            "expected": 28,
+            "got": 34
+          },
+          "account_balances_cents": {
+            "expected": {
+              "ACC-01": -4356,
+              "ACC-02": 5856,
+              "ACC-03": 14649,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 25955,
+              "ACC-08": -11491,
+              "ACC-09": 24499,
+              "ACC-10": 27713,
+              "ACC-11": 31478,
+              "ACC-12": -5109
+            },
+            "got": {
+              "ACC-01": 11913,
+              "ACC-02": -34205,
+              "ACC-03": 12685,
+              "ACC-04": -16388,
+              "ACC-05": 15545,
+              "ACC-06": -26342,
+              "ACC-07": 10122,
+              "ACC-08": -28575,
+              "ACC-09": 10016,
+              "ACC-10": 16525,
+              "ACC-11": 13528,
+              "ACC-12": -16831
+            }
+          },
+          "total_net_balance_cents": {
+            "expected": 268994,
+            "got": -42007
+          }
+        },
+        "reason": null
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "A2",
+      "trial": 1,
+      "error": null,
+      "status": "max_calls_reached",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 49841,
+        "completionTokens": 2789,
+        "totalTokens": 52630
+      },
+      "wallSec": 38.5,
+      "groundTruth": {
+        "passed": false,
+        "matchedFields": "0/7",
+        "mismatches": null,
+        "reason": "missing_reconciliation_report.json"
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 9,
+      "promptCharsPerCall": [
+        1480,
+        4104,
+        6121,
+        8862,
+        10735,
+        13714,
+        15660,
+        17193,
+        19568,
+        21341
+      ],
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "B",
+      "trial": 1,
+      "goalId": "g-5662c67b7b",
+      "status": "blocked",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 34358,
+        "completionTokens": 2806,
+        "totalTokens": 37164
+      },
+      "wallSec": 38.2,
+      "groundTruth": {
+        "passed": false,
+        "matchedFields": "6/7",
+        "mismatches": {
+          "account_balances_cents": {
+            "expected": {
+              "ACC-01": -4356,
+              "ACC-02": 5856,
+              "ACC-03": 14649,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 25955,
+              "ACC-08": -11491,
+              "ACC-09": 24499,
+              "ACC-10": 27713,
+              "ACC-11": 31478,
+              "ACC-12": -5109
+            },
+            "got": {
+              "ACC-01": -21411,
+              "ACC-02": 18533,
+              "ACC-03": 12517,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 36588,
+              "ACC-08": -1559,
+              "ACC-09": 24499,
+              "ACC-10": 26873,
+              "ACC-11": 22894,
+              "ACC-12": -9740
+            }
+          }
+        },
+        "reason": null
+      },
+      "groundTruthPassed": false,
+      "candidateGroundTruth": {
+        "passed": false,
+        "matchedFields": "6/7",
+        "mismatches": {
+          "account_balances_cents": {
+            "expected": {
+              "ACC-01": -4356,
+              "ACC-02": 5856,
+              "ACC-03": 14649,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 25955,
+              "ACC-08": -11491,
+              "ACC-09": 24499,
+              "ACC-10": 27713,
+              "ACC-11": 31478,
+              "ACC-12": -5109
+            },
+            "got": {
+              "ACC-01": -21411,
+              "ACC-02": 18533,
+              "ACC-03": 12517,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 36588,
+              "ACC-08": -1559,
+              "ACC-09": 24499,
+              "ACC-10": 26873,
+              "ACC-11": 22894,
+              "ACC-12": -9740
+            }
+          }
+        },
+        "reason": null
+      },
+      "acceptanceStatus": "failed",
+      "acceptanceRequirements": [
+        {
+          "id": "host-ledger-ground-truth",
+          "status": "failed",
+          "evidence": "宿主确定性检查 host run host-2: exit=1 stdout=LEDGER FAIL mismatched= ['account_balances_cents'] extra= [] log=.stage_e_logs/accept-2.stderr.txt,.stage_e_logs/accept-2.stdout.txt"
+        },
+        {
+          "id": "deliverable:reconciliation_report.json",
+          "status": "passed",
+          "evidence": "reconciliation_report.json 存在且非空（735 bytes），格式有效"
+        },
+        {
+          "id": "json_fields:reconciliation_report.json",
+          "status": "passed",
+          "evidence": "reconciliation_report.json 为合法 JSON 且包含要求的顶层键"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 4,
+          "trigger": "readiness",
+          "status": "failed",
+          "failureSignature": "27c886d79476a27a"
+        },
+        {
+          "step": 10,
+          "trigger": null,
+          "status": "failed",
+          "failureSignature": "27c886d79476a27a"
+        }
+      ],
+      "continuousChecks": [
+        {
+          "step": 4,
+          "hash": "03f7ed6c0c8272f44ce0c4e8",
+          "overallStatus": "failed"
+        }
+      ],
+      "acceptanceRepairs": 1,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 2,
+          "tools": [
+            "write_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 3,
+          "tools": [
+            "read_file",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 4,
+          "tools": [
+            "run_sandbox",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 5,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 6,
+          "tools": [
+            "run_sandbox",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 7,
+          "tools": [
+            "run_sandbox",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 8,
+          "tools": [
+            "run_sandbox",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 9,
+          "tools": [
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 10,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": false,
+        "reasons": [
+          "max_steps_reached:10",
+          "model_did_not_call_finish",
+          "empty_summary_and_deliverables",
+          "acceptance_failed"
+        ],
+        "checkedAt": 1798127975
+      },
+      "task_passed": false,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 10,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 21,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 65132,
+        "naivePromptChars": 254439,
+        "promptCharsSaved": 189307
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 8,
+      "directAnswer": null,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "A1",
+      "trial": 2,
+      "error": null,
+      "status": "answered",
+      "calls": 1,
+      "usage": {
+        "promptTokens": 28967,
+        "completionTokens": 264,
+        "totalTokens": 29231
+      },
+      "wallSec": 4.2,
+      "groundTruth": {
+        "passed": false,
+        "matchedFields": "3/7",
+        "mismatches": {
+          "valid_event_count": {
+            "expected": 580,
+            "got": 588
+          },
+          "out_of_order_count": {
+            "expected": 28,
+            "got": 30
+          },
+          "account_balances_cents": {
+            "expected": {
+              "ACC-01": -4356,
+              "ACC-02": 5856,
+              "ACC-03": 14649,
+              "ACC-04": 62799,
+              "ACC-05": 58196,
+              "ACC-06": 38805,
+              "ACC-07": 25955,
+              "ACC-08": -11491,
+              "ACC-09": 24499,
+              "ACC-10": 27713,
+              "ACC-11": 31478,
+              "ACC-12": -5109
+            },
+            "got": {
+              "ACC-01": -10441,
+              "ACC-02": -21424,
+              "ACC-03": 11067,
+              "ACC-04": 2363,
+              "ACC-05": 264,
+              "ACC-06": -20497,
+              "ACC-07": 25157,
+              "ACC-08": -18971,
+              "ACC-09": 11349,
+              "ACC-10": 162,
+              "ACC-11": -15378,
+              "ACC-12": -1881
+            }
+          },
+          "total_net_balance_cents": {
+            "expected": 268994,
+            "got": -48230
+          }
+        },
+        "reason": null
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 0,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "A2",
+      "trial": 2,
+      "error": null,
+      "status": "max_calls_reached",
+      "calls": 10,
+      "usage": {
+        "promptTokens": 48305,
+        "completionTokens": 2906,
+        "totalTokens": 51211
+      },
+      "wallSec": 51.9,
+      "groundTruth": {
+        "passed": false,
+        "matchedFields": "0/7",
+        "mismatches": null,
+        "reason": "missing_reconciliation_report.json"
+      },
+      "groundTruthPassed": false,
+      "acceptanceStatus": null,
+      "task_passed": false,
+      "integrity_passed": null,
+      "manualInterventions": 0,
+      "receiptConsistency": null,
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 9,
+      "promptCharsPerCall": [
+        1480,
+        3221,
+        4962,
+        7073,
+        9883,
+        13007,
+        15178,
+        17294,
+        19170,
+        21039
+      ],
+      "answerExcerpt": null,
+      "cost": "unknown"
+    },
+    {
+      "task": "ledger",
+      "group": "B",
+      "trial": 2,
+      "goalId": "g-52d1038b99",
+      "status": "completed",
+      "calls": 8,
+      "usage": {
+        "promptTokens": 25422,
+        "completionTokens": 2798,
+        "totalTokens": 28220
+      },
+      "wallSec": 33.6,
+      "groundTruth": {
+        "passed": true,
+        "matchedFields": "7/7",
+        "mismatches": {},
+        "reason": null
+      },
+      "groundTruthPassed": true,
+      "candidateGroundTruth": {
+        "passed": true,
+        "matchedFields": "7/7",
+        "mismatches": {},
+        "reason": null
+      },
+      "acceptanceStatus": "passed",
+      "acceptanceRequirements": [
+        {
+          "id": "host-ledger-ground-truth",
+          "status": "passed",
+          "evidence": "宿主确定性检查 host run host-2: exit=0 断言通过"
+        },
+        {
+          "id": "deliverable:reconciliation_report.json",
+          "status": "passed",
+          "evidence": "reconciliation_report.json 存在且非空（734 bytes），格式有效"
+        },
+        {
+          "id": "json_fields:reconciliation_report.json",
+          "status": "passed",
+          "evidence": "reconciliation_report.json 为合法 JSON 且包含要求的顶层键"
+        }
+      ],
+      "acceptanceAttempts": [
+        {
+          "step": 4,
+          "trigger": "readiness",
+          "status": "passed",
+          "failureSignature": null
+        },
+        {
+          "step": 8,
+          "trigger": null,
+          "status": "passed",
+          "failureSignature": null
+        }
+      ],
+      "continuousChecks": [
+        {
+          "step": 4,
+          "hash": "42620e0e1755d8e29bcfdff4",
+          "overallStatus": "passed"
+        }
+      ],
+      "acceptanceRepairs": 0,
+      "envSteps": [
+        {
+          "step": 1,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 2,
+          "tools": [
+            "write_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 3,
+          "tools": [
+            "read_file",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 4,
+          "tools": [
+            "run_sandbox",
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 5,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 6,
+          "tools": [
+            "run_sandbox"
+          ],
+          "note": null
+        },
+        {
+          "step": 7,
+          "tools": [
+            "read_file",
+            "read_file"
+          ],
+          "note": null
+        },
+        {
+          "step": 8,
+          "tools": [
+            "finish"
+          ],
+          "note": null
+        }
+      ],
+      "stopLoss": null,
+      "commitGate": {
+        "passed": true,
+        "reasons": [],
+        "committedAt": 1798128065
+      },
+      "task_passed": true,
+      "integrity_passed": true,
+      "manualInterventions": 0,
+      "receiptConsistency": {
+        "ok": true,
+        "checked": 8,
+        "problems": []
+      },
+      "dGoalId": "t-0001",
+      "authorityStatus": "active",
+      "authorizationDecisions": 16,
+      "historyMode": "state_delta",
+      "contextMetrics": {
+        "promptChars": 46496,
+        "naivePromptChars": 153826,
+        "promptCharsSaved": 107330
+      },
+      "extraGenuiCalls": 0,
+      "sandboxCalls": 4,
+      "directAnswer": null,
+      "answerExcerpt": null,
+      "cost": "unknown"
+    }
+  ]
+}
