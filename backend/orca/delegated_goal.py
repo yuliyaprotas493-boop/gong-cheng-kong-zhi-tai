@@ -134,7 +134,7 @@ def dispatchable(config, row, root):
     from accepted_cost import receipts_match
     return bool(goal.get("planningReceiptDigest") and receipts_match(
         config["db"], config["dataDir"], goal["contract"], [], unit=row["delegation"]["unit"], keys=set(),
-        goal_id=root["id"]))
+        goal_id=root["id"], ledger_replans=True))
 
 
 def commission(path, channel, envelope, *, current, factory, consultation=None):
@@ -193,7 +193,7 @@ def evidence(config, row, root, *, readonly=False):
         calls = [entry[field] for entry in proof["items"].values()
                  for field in ("invocation", "reviewInvocation")]
         if not receipts_match(config["db"], config["dataDir"], root["goalContract"]["contract"],
-                              calls, unit=row["delegation"]["unit"], goal_id=root["id"]):
+                              calls, unit=row["delegation"]["unit"], goal_id=root["id"], ledger_replans=True):
             return dict(proof, ready=False, phase="unverified_cost_receipt", snapshot=None,
                         checks=[dict(check, verified=False) for check in proof["checks"]])
         proof["snapshot"] = digest([proof["snapshot"], authority_row(row), root["goalContract"].get("planningReceiptDigest")])

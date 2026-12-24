@@ -141,3 +141,19 @@ class RepairEvidence(TestCase):
         self.assertFalse(match())
         self.assertFalse(self.verify())
         self.assertEqual(len(self.case.prompts()), 5)
+
+    def test_historical_self_review_cannot_fund_current_delivery(self):
+        self.run_cycles(2, "reject")
+        self.run_cycles(7)
+        args = self.case.db, self.case.root, self.root()["goalContract"]["contract"]
+        _, _, ids = accepted_cost._active_calls(*args)
+        self.assertTrue(accepted_cost.receipts_match(*args, ids))
+        store = ChannelTasks(self.case.db)
+        child = store._task_ref(self.ids["a"])
+        prior = child["textAttemptHistory"][0]["execution"]
+        self.assertNotEqual(prior["invocation"], prior["autoReview"]["invocation"])
+        prior["autoReview"]["reviewer"] = prior["seat"]
+        store.save()
+        with self.assertRaisesRegex(ValueError, "self review"):
+            accepted_cost._active_calls(*args)
+        self.assertFalse(accepted_cost.receipts_match(*args, ids))

@@ -83,3 +83,64 @@ class ReplanCost(unittest.TestCase):
         store._data["tasks"][self.goal]["goalContract"]["planRevision"] = 2
         store.save()
         self.check_proof(False)
+
+    def test_proposal_identity_is_bound_to_goal_and_prompt(self):
+        self.finish()
+        self.check_proof(True)
+        store = ChannelTasks(self.db)
+        key, = store._data["goalReplanning"]
+        original = store._data["goalReplanning"][key]
+        for field, value in [
+                ("goalId", "other"), ("channelId", "other"), ("scope", "other"),
+                ("envelope", dict(original["envelope"], requestId="other")),
+                ("replanContext", {}), ("replanContext", dict(original["replanContext"], reason="other")),
+                ("planRevision", 2), ("planRevision", True), ("invocation", "replan-" + "0"*64),
+                ("key", "other:1")]:
+            with self.subTest(field=field, value=value):
+                store._data["goalReplanning"] = ({value: original} if field == "key" else
+                                                  {key: dict(original, **{field: value})})
+                store.save()
+                self.check_proof(False)
+        store._data["goalReplanning"] = {key: original}
+        store.save()
+        self.check_proof(True)
+
+    def test_explicit_ids_and_pending_accounting(self):
+        import test_accepted_cost
+        from unittest.mock import patch
+
+        self.finish()
+        contract = ChannelTasks(self.db).get_task(self.goal)["goalContract"]["contract"]
+        args = self.db, self.root, contract
+        calls, plan, ids = accepted_cost._active_calls(*args)
+        work = ids - {self.name}
+        match = accepted_cost.receipts_match
+        self.assertTrue(match(*args, ids))
+        self.assertFalse(match(*args, work))
+        self.assertTrue(match(*args, work, ledger_replans=True))
+        self.assertFalse(match(*args, work, ledger_replans=1))
+        self.assertFalse(match(*args, work | {"replan-" + "0"*64}))
+        self.assertFalse(match(*args, [], keys=set()))
+        self.assertTrue(match(*args, [self.name], keys=set()))
+        # Delegation permits a single proposal. Isolate the partial-set rule
+        # with two IDs so it must reject before reading the second receipt.
+        second = "replan-" + "1"*64
+        with patch.object(accepted_cost, "_active_calls", return_value=(
+                {**calls, second: calls[self.name]}, plan, ids | {second})), patch.object(
+                spend_account, "_connection", side_effect=AssertionError("partial IDs accepted")):
+            self.assertFalse(match(*args, ids))
+            self.assertFalse(match(*args, ids, ledger_replans=True))
+        for row in spend_account.status(self.root, pending=100)["pending"]:
+            name = row["invocation"]
+            if name != self.name:
+                spend_account.settle(self.root, name, 3, accepted_cost.digest(["simulated", name]))
+        report = accepted_cost.report(self.path, "CNY")
+        self.assertEqual(report["pendingCount"], 1)
+        self.assertEqual(report["stages"]["replan"]["pendingCount"], 1)
+        self.assertFalse(report["completeAccounting"])
+        self.assertTrue(match(*args, ids))
+        test_accepted_cost.settle(self.root, amount=3)
+        paid = accepted_cost.report(self.path, "CNY")
+        self.assertTrue(paid["completeAccounting"])
+        self.assertEqual(paid["stages"]["replan"]["settledMicros"], "3")
+        self.assertEqual(int(paid["settledMicros"]), int(report["settledMicros"]) + 3)

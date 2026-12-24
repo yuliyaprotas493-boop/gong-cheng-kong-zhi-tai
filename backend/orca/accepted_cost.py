@@ -26,7 +26,6 @@ from task_snapshot import SnapshotCorrupt
 _ERRORS = (ChannelTaskError, KeyError, TypeError, ValueError, StopIteration, OSError,
            AttributeError, RuntimeError, sqlite3.Error, SnapshotCorrupt)
 
-
 def _cohort(config, store):
     """No cherry picking. A failed plan counts even if no goal was registered."""
     db, root = config["db"], config["dataDir"]
@@ -80,7 +79,6 @@ def _cohort(config, store):
                 expect(scope, run["autoReview"], "review", run["autoReview"]["reviewer"], step)
     return scopes, goals, calls
 
-
 def _accepted(path, config, store, goals):
     import delegated_goal
     rows = {row["id"]: row for row in config["goals"]}
@@ -106,7 +104,6 @@ def _accepted(path, config, store, goals):
                 pass
         withheld += 1
     return accepted, withheld
-
 
 def _receipt(root, invocation):
     if not mr.identifier(invocation):
@@ -233,11 +230,11 @@ def _attributed(charge, stage, step, detailed):
     return allocation == (stage, step)
 
 
-def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goal_id=None):
-    """Check published charges against completed receipts in one account snapshot.
-
-    Matching a hold does not certify settlement. The caller provides the
-    independently verified author and review invocation IDs for this request.
+def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goal_id=None,
+                   ledger_replans=False):
+    """Require all current IDs. With ledger_replans=True supply only work and review
+    IDs and derive all replans from the ledger. Always verify every published
+    charge and receipt. A valid hold does not certify settlement.
     """
     from goal_review import actual_attempt
     try:
@@ -246,7 +243,8 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goa
         if len(set(invocations)) != len(invocations):
             return False
         calls, plan, current = _active_calls(db, Path(root), contract, keys, goal_id)
-        if set(invocations) - {plan} not in (current, {n for n in current if calls[n][0] != "replan"}):
+        expected = {n for n in current if calls[n][0] != "replan"} if ledger_replans is True else current
+        if set(invocations) - {plan} != expected:
             return False
         scope = spend.scope(db, contract)
         with spend._connection(root) as connection:
@@ -303,7 +301,8 @@ def _charges(connection, root, scopes, calls, unit):
         seen.add(scope)
         label = calls.get(invocation)
         if label is None:  # charges.invocation is the primary key
-            totals.update(unknownInvocations=1, unknownCharges=1)
+            totals["unknownInvocations"] += 1
+            totals["unknownCharges"] += 1
         stage = charge.get("stage") or (label[1] if label else "unknown")
         if stage not in spend.stages.PHASES:
             stage = "unknown"
@@ -360,7 +359,8 @@ def report(path, unit, *, cohort=None):
                 or mobile_goal.wake.read_config(path) != config or spend._identity(root) != identity):
             raise ValueError("source changed during measurement")
     complete = bool(scopes and not (totals["missing"] or totals["withoutCharges"] or
-                    totals["pending"] or totals["unknownCharges"] or totals["unverifiedReceipts"] or external))
+                    totals["pending"] or totals["unknownInvocations"] or totals["unknownCharges"] or
+                    totals["unverifiedReceipts"] or external))
     per = str(Fraction(totals["spent"], accepted)) if accepted and totals["settled"] else None
     return dict(cohort=signature, unit=unit, requests=len(scopes), goals=len(goals),
                 requestsWithoutGoal=len(scopes)-len(goals), accepted=accepted,
@@ -375,7 +375,7 @@ def report(path, unit, *, cohort=None):
                 basis="同账本全部规划及合同请求的已核微单位金额 ÷ 当前委托和逐项证据复验通过的用户签收目标数。"
                       "未签收、失败和返工均计入开销。比例以精确分数表示，分母为零时无值。",
                 limits="结算依据为宿主核验账单后登记的金额，不代表本工具核实了付款。待核只列预留，在途是其中一部分。"
-                       "账外或未归属费用不计入，核账不全只列已核部分。订阅按完成回执计数，token 未知。")
+                       "范围外费用不计入。范围内未归属费用计入汇总并单列笔数，核账不全不报完整单价。订阅按完成回执计数，token 未知。")
 
 
 def main():

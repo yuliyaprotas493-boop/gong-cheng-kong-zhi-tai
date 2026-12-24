@@ -104,7 +104,7 @@ def delegated(config, row, root, required, *, handoff=False):
     for left, right in opinion_pairs(goal["contract"]["steps"]):
         if left in authors and right in authors and authors[left] == authors[right]:
             raise BlockedError("correlated dependency opinions")
-    if not receipts_match(db, directory, goal["contract"], calls, unit=rule["unit"], keys=keys, goal_id=root["id"]):
+    if not receipts_match(db, directory, goal["contract"], calls, unit=rule["unit"], keys=keys, goal_id=root["id"], ledger_replans=True):
         raise BlockedError("dependent or planning charge unverified")
     # require() has already checked the immutable output against task.result.
     # Keep intermediate dispatch subject to the same literal checks as signing.

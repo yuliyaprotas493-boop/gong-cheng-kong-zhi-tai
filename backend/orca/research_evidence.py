@@ -97,7 +97,7 @@ def project(config, row, planned):
         if (planned != len(pairs) * 2 or not live(config, row, root, readonly=True)
                 or not goal_wakeup.enrollment_matches(goal_wakeup.read_config(path), config, row)
                 or not accepted_cost.receipts_match(db, directory, contract, [],
-                    unit=row["delegation"]["unit"], keys=set(), goal_id=root["id"])):
+                    unit=row["delegation"]["unit"], keys=set(), goal_id=root["id"], ledger_replans=True)):
             return unknown
         counts = dict(unknown, unknown=0)
         for keys in pairs:
