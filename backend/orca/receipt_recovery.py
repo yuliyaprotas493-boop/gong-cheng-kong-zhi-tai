@@ -273,15 +273,28 @@ def evidence_groups(root, tasks, resources, *, review=False):
         yield group
 
 
+_ROUTE_FIELDS = {"protocol", "sourceId", "platform", "model", "quotaPool"}
+_FAILURE_FIELDS = _ROUTE_FIELDS | {"reason", "state", "runId", "modelVerified"}
+_SESSION_FIELDS = {"sessionId", "effort", "requestedEffort", "observedEffort"}
+
+
 def _unsent_attempt(row):
-    if not isinstance(row, dict) or any(k in row for k in ("stopReason", "elapsedMs", "cancellation")):
+    if not isinstance(row, dict):
         return False
     if row.get("state") == "preflight_failed":
-        return True
-    # Exact preflight shape persisted before opening an adapter. No more
-    # fields can appear until after the preflight or the durable intent.
-    return (set(row) == {"protocol", "sourceId", "platform", "model", "quotaPool"}
-            and row["protocol"] in ("acp", "ag-ui"))
+        reason = row.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return False
+        # AG-UI writes a run ID before connecting, but confirms a model
+        # only on receipt. Cancellation and response fields are never safe.
+        if row.get("modelVerified", False) is not False:
+            return False
+        # A rejected spend_intent.publish leaves a prepared session on
+        # disk. Other preflight failures must precede that session marker.
+        allowed = _FAILURE_FIELDS | _SESSION_FIELDS if reason == "budget_changed" else _FAILURE_FIELDS
+        return row.keys() <= allowed
+    # Exact preflight shape persisted before opening an adapter.
+    return row.keys() == _ROUTE_FIELDS and row["protocol"] in ("acp", "ag-ui")
 
 
 def retry_safe(receipt, invocation, seat):
@@ -292,7 +305,7 @@ def retry_safe(receipt, invocation, seat):
     facts = dict(kind="retry",
                  identityMatches=(receipt.get("state") == "resource_waiting" and
                                   receipt.get("invocation") == invocation and receipt.get("seat") == seat),
-                 noDelivery=not any(k in receipt for k in ("output", "cancellation", "recoveryReason")),
+                 noDelivery=not any(k in receipt for k in ("output", "cancellation", "recoveryReason", "budget")),
                  attemptsKnown=known,
                  preflightOnly=known and all(_unsent_attempt(row) for row in attempts))
     if _rust_disabled():

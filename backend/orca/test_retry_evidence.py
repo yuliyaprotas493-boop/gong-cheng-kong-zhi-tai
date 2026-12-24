@@ -72,3 +72,40 @@ class RetryProofTests(unittest.TestCase):
         facts = rpc.call_args.args[2]
         self.assertEqual(facts, dict(kind="retry", identityMatches=True, noDelivery=True,
                                      attemptsKnown=True, preflightOnly=True))
+
+    def test_switched_route_must_not_retry_after_publication_or_cancel(self):
+        # A stale waiting label cannot invalidate stronger evidence left on
+        # disk. Use a different provider for re-entry and count actual sends.
+        ready = self.prepare_receipt()
+        del ready["output"]
+        self.bindings = self.bindings[1:]
+        failed = dict(state="preflight_failed", reason="adapter_error")
+        for note in (dict(budget={"reservedMicros": 2}, attempts=[]),
+                     dict(attempts=[dict(failed, protocolCancelSent=True)]),
+                     dict(attempts=[dict(failed, providerStopVerified=False)]),
+                     dict(attempts=[dict(failed, sessionId="sent")]),
+                     dict(attempts=[dict(failed, modelVerified=True)]),
+                     dict(attempts=[dict(failed, output="reply")]),
+                     dict(attempts=[dict(state="preflight_failed")])):
+            with self.subTest(note=note):
+                self.path.write_text(json.dumps(dict(ready, **note)))
+                result = self.run_job()
+                self.assertEqual(result["state"], "needs_review")
+                self.assertEqual(result["recoveryReason"], "prior_send_unverified")
+                self.assertEqual(self.run_job(), result)
+                self.assertEqual(len(self.clients), 1)
+                self.assertEqual(len(self.prompts()), 1)
+
+    def test_switched_route_can_resume_before_publication(self):
+        # A generation change can block publication after ACP opened a
+        # session. Its preflight failure is safe to redirect once.
+        with patch("model_resources.spend_intent.publish", return_value=False):
+            waiting = self.run_job()
+        self.assertEqual(waiting["state"], "resource_waiting")
+        self.assertEqual(waiting["attempts"][0]["reason"], "budget_changed")
+        self.assertEqual(self.prompts(), [])
+        self.bindings = self.bindings[1:]
+        done = self.run_job()
+        self.assertEqual(done["state"], "completed")
+        self.assertEqual(self.run_job(), done)
+        self.assertEqual([route for route, _ in self.prompts()], ["cx"])
