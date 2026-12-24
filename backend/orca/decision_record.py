@@ -207,7 +207,11 @@ def feedback(db, *, subject, project, request_id, version, event_id, source, cho
         raise ValueError("feedback requires prior seal") from None
 
 
-def _learnable(conn, event, request_id, key):
+def _learnable(conn, event, request_id, key, version):
+    # Rooms are learned only through decision_samples and the live owner note.
+    # Legacy events cannot prove consent or exposure after a choice reveals advice.
+    if version.startswith("rooms:"):
+        return False
     if (event.get("owner_binding") or event["source"] != "user"
             or event["scope"] != "project" or event["shown"]):
         return False
@@ -225,7 +229,7 @@ def outcomes(db, *, subject, project, request_id, version, learnable=False):
             rows = conn.execute("SELECT body,known FROM events WHERE key=? ORDER BY rowid", (key,))
             events = [dict(json.loads(body), known_at=known) for body, known in rows]
             if learnable:
-                return [e for e in events if _learnable(conn, e, request_id, key)]
+                return [e for e in events if _learnable(conn, e, request_id, key, version)]
     except FileNotFoundError:
         return []
     return events

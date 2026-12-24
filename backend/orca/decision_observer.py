@@ -99,7 +99,7 @@ def import_choice(db, *, memory, scope, subject, project, request_id, version, e
         if not row or row[2] > now:
             raise ValueError("missing choice")
         decision, event = json.loads(row[0]), json.loads(row[1])
-        if not _learnable(conn, event, request_id, key):
+        if not _learnable(conn, event, request_id, key, version):
             return None
     prediction = decision.get("prediction") or {}
     if (prediction.get("audience") != _digest(asdict(scope))

@@ -66,3 +66,29 @@ class DecisionSeparation(unittest.TestCase):
         self.assertTrue(case.influenced)
         self.assertFalse(case.usable_history)
         self.assertFalse(decision_samples.history(self.db, scope, now + 1)[1])
+
+    def _reject_second_import(self, once):
+        from decision_observer import import_choice
+        from scoped_memory import ScopedMemory
+
+        self.begin()
+        now = int(time.time()) + 2
+        with patch("time.time", return_value=now):
+            self.api("decision-choice", once=once, choice="干净重建")
+            self.assertIn("professional", self.api("detail")["brain"]["rooms"])
+        ids = host._ids(self.rule, self.version)
+        host.ledger.feedback(self.db, **ids, event_id="another", choice="复用缓存", source="user",
+                             scope="project", now=now)
+        memory, scope = ScopedMemory(), host._scope(self.rule)
+        memory.grant(scope, expires_at=now+60)
+        self.assertIsNone(import_choice(self.db, **ids, event_id="another", memory=memory,
+                                        scope=scope, now=now+1))
+        self.assertEqual(host.ledger.outcomes(self.db, **ids, learnable=True), [])
+        choices = decision_samples.cases(self.db, scope, now+1)
+        self.assertEqual([c.choice for c in choices], [] if once else ["干净重建"])
+
+    def test_once_cannot_be_relabelled_by_legacy_import(self):
+        self._reject_second_import(True)
+
+    def test_project_choice_cannot_be_duplicated_by_legacy_import(self):
+        self._reject_second_import(False)
