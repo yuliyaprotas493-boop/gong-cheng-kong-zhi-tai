@@ -6,7 +6,9 @@ const supplement = /^(?:再加|还要|另外|补充|还有|顺便|同时|再补)
 const negative = /(?<!要)不要|勿|不用|不准|不许|禁止|不得|(?<!能)不能|不允许|不可以|未授权|没授权|不对外|(?<!特|区|分|级|类|识)别(?!的|人|名)|不(?:再)?(?=做|改|动|碰|发|推|删|上线|部署|执行|付费|写|提交|公开|授权|开工|实施|落地|派发|干|启动|开始|继续|操作|运行|要了)/
 // Never infer permission from a classification. A global stop closes the registration
 // path even when an imperative appears elsewhere in the same sentence.
-const halt = /(?:(?<!特|区|分|级|类|识)别|(?<!要)不要|勿|不用|不许|不准|禁止|不得|(?<!能)不能|不允许|不可以|不必|未授权|没授权|不授权|不)(?:再|去|直接|真的|真正|实际|正式|自动|开始|继续|帮我|进行|擅自|做任何|做任何实际){0,3}(?:执行|动手|开工|实施|落地|派发|派活|委托|运行$|启动任务|创建任务|登记任务|运行任务|操作|施工|采取行动|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|(?:做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)/
+const halt = /(?:(?<!特|区|分|级|类|识)别|(?<!要)不要|勿|不用|不许|不准|禁止|不得|(?<!能)不能|不允许|不可以|不必|未授权|没授权|不授权|不)(?:再|去|直接|真的|真正|实际|正式|自动|开始|继续|帮我|进行|擅自|做任何|做任何实际){0,3}(?:执行|动手|开工|实施|落地|派发|派活|委托|运行$|启动任务|创建任务|登记任务|运行任务|操作|施工|采取行动|(?:做|干|办|处理|继续)(?:这|那)(?:件事|个事|个任务|项工作|个了)|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|(?:做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)/
+const confirmation = /(?:确认|同意|批准|点头|答复|回复)(?:[以之]?后|了)?(?:才|再)|(?:等|待|经|未经)我(?:的|再|来)?(?:确认|同意|批准|点头|答复|回复)/
+const inspection = /^(?:请|帮我|请帮我|麻烦|麻烦你)?(?:检查|测试|验证|核实|核对)(?:(?!是否).){1,32}是否(?:有效|正常|可用|生效|正确|一致|完整|可访问|可点击|通过)$/
 const conditionalPause = /^(?:如果|假如|若).+(?:停下|暂停|停止|停工|先问我|先确认)$/
 const productNoun = /建议反馈|推荐(?:系统|算法|引擎|模块|页面|功能|组件)/g
 const hard = /必须|务必|一定|至少|最多|不超过|不得|不低于|不高于|保证|保留|确保|兼容|验收|硬要求|需要|要求|以内|之前完成|截止|预算/
@@ -30,7 +32,7 @@ function clauses(text:string) {
 function extract(parts:string[]) {
   let mode:Mode = "unknown"
   let revised = false
-  let blocked = false
+  let blocked = confirmation.test(parts.join("").replace(/\s+/g,""))
   const excluded = new Set<string>()
   const goals:string[] = [], requirements:string[] = [], boundaries:string[] = [], retracted:string[] = []
   for (const part of parts) {
@@ -83,9 +85,10 @@ function extract(parts:string[]) {
       continue
     }
     const content = part.replace(supplement,"").replace(/^目标[：:]/,"").replace(/^[：:]\s*/,"")
-    const imperative = execute.test(content)
+    const check = inspection.test(content)
+    const imperative = check || execute.test(content)
     const request = imperative ? part.replace(productNoun,"") : part
-    const hint = suggest.test(request) ? "suggest" : discuss.test(request) ? "discuss"
+    const hint = suggest.test(request) ? "suggest" : discuss.test(check ? request.replace("是否","") : request) ? "discuss"
       : imperative ? "execute" : "unknown"
     if (hint !== "unknown" || (!required && !constrained)) goals.push(part)
     // A question or a request for options takes precedence over action words.

@@ -123,3 +123,14 @@ test("时间、成本、优先顺序、建议和禁止按原文展示，撤回�
   }
   assert.match(renderToStaticMarkup(createElement(IntentPreview,{text:"这个嘛"})),/待澄清/)
 })
+
+test("确认以后、并列否定及指代撤销不能登记，检查命令仍需授权",()=>{
+  for(const text of ["等我确认以后再执行","先别发布，也别改首页","帮我改首页，先别做这件事",
+    "请检查登录按钮是否有效？","请检查是否执行","等我批准之后再改"]) {
+    assert.equal(blocksMandate(text),true,text)
+  }
+  const check="请检查登录按钮是否有效"
+  assert.equal(blocksMandate(check),false)
+  assert.equal(analyzeIntent(check).mode,"execute")
+  assert.equal(analyzeIntent(check).actionAllowed,false)
+})
