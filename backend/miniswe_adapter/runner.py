@@ -20,6 +20,7 @@ from minisweagent.config import builtin_config_dir, get_config_from_spec  # noqa
 from minisweagent.exceptions import InterruptAgentFlow  # noqa: E402
 from minisweagent.models.litellm_model import LitellmModel  # noqa: E402
 
+from miniswe_adapter.budget_proxy import PLACEHOLDER_KEY, BudgetProxy  # noqa: E402
 from miniswe_adapter.host_control import GatedModel, HostControl, atomic_write_json  # noqa: E402
 from miniswe_adapter.sandbox_env import BwrapCandidateEnvironment  # noqa: E402
 
@@ -85,12 +86,23 @@ def build(run_dir: Path, candidate: Path):
                           d_goal_id=os.environ.get("MINISWE_D_GOAL_ID") or None,
                           d_config=os.environ.get("MINISWE_D_CONFIG") or None,
                           max_total_tokens=int(os.environ.get("MINISWE_MAX_TOKENS", "300000")),
-                          max_steps=int(os.environ.get("MINISWE_MAX_STEPS", "18")))
+                          max_steps=int(os.environ.get("MINISWE_MAX_STEPS", "18")),
+                          pause_after_calls=int(os.environ.get("MINISWE_PAUSE_AFTER_CALLS", "0") or 0))
+    control.state["requireKnownCost"] = os.environ.get("MINISWE_REQUIRE_KNOWN_COST") == "1" or bool(os.environ.get("MINISWE_COST_CAP_USD"))
+    control.state["costCapUsd"] = float(os.environ["MINISWE_COST_CAP_USD"]) if os.environ.get("MINISWE_COST_CAP_USD") else None
+    control.save_state()
     cfg = get_config_from_spec(builtin_config_dir / "mini.yaml")
-    base = os.environ.get("MINISWE_API_BASE", "https://api.openai-next.com/v1")
+    upstream = os.environ.get("MINISWE_API_BASE", "https://api.openai-next.com/v1")
+    key_env = os.environ.get("MINISWE_KEY_ENV", "STAGE_E_TEST_API_KEY")
+    cost_cap = os.environ.get("MINISWE_COST_CAP_USD")
+    proxy = BudgetProxy(control, upstream, lambda: os.environ.get(key_env, ""),
+                        cost_cap_usd=float(cost_cap) if cost_cap else None,
+                        require_known_cost=os.environ.get("MINISWE_REQUIRE_KNOWN_COST") == "1").start()
+    control.proxy = proxy
+    # mini-swe-agent / litellm only receive a non-secret placeholder; the proxy injects the real key in memory.
     inner = LitellmModel(model_name="openai/deepseek-v4.1-flash-1214", cost_tracking="ignore_errors",
                          context_window=128000,
-                         model_kwargs={"api_base": base, "api_key": os.environ.get("STAGE_E_TEST_API_KEY", ""),
+                         model_kwargs={"api_base": proxy.base_url, "api_key": PLACEHOLDER_KEY,
                                        "max_tokens": 8192, "drop_params": False,
                                        "extra_headers": {"User-Agent": "curl/8.5.0"},
                                        "extra_body": {"thinking": {"type": "disabled"}}})
@@ -105,6 +117,7 @@ def build(run_dir: Path, candidate: Path):
 def main() -> None:
     run_dir, candidate, task_file = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
     resume = "--resume" in sys.argv[4:]
+    pause_after = int(os.environ.get("MINISWE_PAUSE_AFTER_CALLS", "0") or 0)
     run_dir.mkdir(parents=True, exist_ok=True)
     control, agent = build(run_dir, candidate)
     task = task_file.read_text(encoding="utf-8")
@@ -117,6 +130,8 @@ def main() -> None:
     else:
         agent.extra_template_vars |= {}
         result = agent.run(task)
+    if getattr(control, "proxy", None) is not None:
+        control.proxy.stop()
     info = {"pid": os.getpid(), "resume": resume, "exitStatus": result.get("exit_status"),
             "wallSec": round(time.monotonic() - t0, 1), "usage": control.usage(),
             "sandboxActions": control.state["sandboxActions"], "stops": control.state["stops"]}

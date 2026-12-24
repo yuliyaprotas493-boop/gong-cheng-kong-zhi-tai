@@ -40,11 +40,13 @@ class HostControl:
 
     def __init__(self, run_dir: str | Path, *, e_goal_id: str, d_goal_id: str | None = None,
                  d_config: str | None = None, max_total_tokens: int = 300_000, max_steps: int = 18,
-                 route: dict | None = None):
+                 route: dict | None = None, pause_after_calls: int = 0):
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.e_goal_id, self.d_goal_id, self.d_config = e_goal_id, d_goal_id, d_config
         self.max_total_tokens, self.max_steps = int(max_total_tokens), int(max_steps)
+        self.pause_after_calls = int(pause_after_calls or 0)
+        self.session_calls_at_start: int | None = None
         self.route = route or {"id": "openai-next-miniswe", "model": "deepseek-v4.1-flash-1214",
                                "funding": "user_authorized_test"}
         self.spans_db = self.run_dir / "genai-spans.sqlite3"
@@ -76,6 +78,13 @@ class HostControl:
         allowed, reason = bool(auth["allowed"]), auth.get("reason")
         if allowed and auth.get("control") == "revised":
             allowed, reason = False, "d_authority_revised_requires_host_review"
+        if allowed and action == "model_call" and self.pause_after_calls:
+            if self.session_calls_at_start is None:
+                self.session_calls_at_start = self.state["modelCalls"]
+            if self.state["modelCalls"] - self.session_calls_at_start >= self.pause_after_calls:
+                allowed, reason = False, f"host_pause_after_calls:{self.pause_after_calls}"
+        if allowed and action == "model_call" and self.state.get("costUnknownCalls")                 and (self.state.get("requireKnownCost") or self.state.get("costCapUsd") is not None):
+            allowed, reason = False, "unknown_cost_fail_closed"
         if allowed and action == "model_call":
             if self.state["modelCalls"] >= self.max_steps:
                 allowed, reason = False, f"step_budget_exhausted:{self.state['modelCalls']}/{self.max_steps}"

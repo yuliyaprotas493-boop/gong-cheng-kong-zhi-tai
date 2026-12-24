@@ -1,0 +1,168 @@
+"""Host-side in-memory credential proxy and pre-call budget reservation.
+
+mini-swe-agent / litellm only ever see a non-secret placeholder and talk to this local proxy. The proxy
+injects the real Authorization header on outbound requests, reserves estimated prompt tokens + max_tokens
+against the remaining total-token budget BEFORE forwarding (fail closed), commits actual usage afterwards,
+and applies fail-closed handling for unknown cost. It never writes the secret to disk.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PLACEHOLDER_KEY = "proxy-managed-placeholder"
+AUTH_HEADER_NAMES = {"authorization", "api-key", "x-api-key", "proxy-authorization"}
+
+
+def estimate_prompt_tokens(body: dict) -> int:
+    """Conservative estimate: UTF-8 bytes of messages/tools divided by 3, plus per-message overhead."""
+    msgs = body.get("messages") or body.get("input") or []
+    raw = json.dumps({"m": msgs, "t": body.get("tools")}, ensure_ascii=False).encode("utf-8")
+    return len(raw) // 3 + 8 * (len(msgs) if isinstance(msgs, list) else 1) + 16
+
+
+def extract_cost(resp: dict):
+    for k in ("cost_usd", "cost"):
+        v = resp.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+    u = resp.get("usage") or {}
+    for k in ("cost_usd", "cost"):
+        v = u.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+    return None
+
+
+class BudgetProxy:
+    def __init__(self, control, upstream_base: str, secret_getter, *, max_tokens_default: int = 8192,
+                 cost_cap_usd: float | None = None, require_known_cost: bool = False):
+        self.control = control
+        self.upstream = upstream_base.rstrip("/")
+        self._secret = secret_getter  # callable returning the real key; kept only in memory
+        self.max_tokens_default = max_tokens_default
+        self.cost_cap_usd = cost_cap_usd
+        self.require_known_cost = require_known_cost or cost_cap_usd is not None
+        self.lock = threading.Lock()
+        self.reserved = 0
+        self.forwarded = 0
+        self.blocked = 0
+        st = control.state
+        st.setdefault("knownCostUsd", 0.0)
+        st.setdefault("costUnknownCalls", 0)
+        st.setdefault("proxyEvents", [])
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _event(self, kind: str, **kw):
+        ev = {"kind": kind, "at": round(time.time(), 3), **kw}
+        self.control.state["proxyEvents"].append(ev)
+        self.control.state["proxyEvents"] = self.control.state["proxyEvents"][-200:]
+        self.control.save_state()
+
+    def reserve(self, body: dict) -> tuple[bool, dict]:
+        est = estimate_prompt_tokens(body)
+        mt = body.get("max_tokens") or body.get("max_completion_tokens") or self.max_tokens_default
+        need = est + int(mt)
+        with self.lock:
+            st = self.control.state
+            if self.require_known_cost and st.get("costUnknownCalls"):
+                return False, {"reason": "unknown_cost_fail_closed", "reservedTokens": need}
+            if self.cost_cap_usd is not None and st.get("knownCostUsd", 0.0) >= self.cost_cap_usd:
+                return False, {"reason": f"cost_budget_exhausted:{st.get('knownCostUsd')}/{self.cost_cap_usd}"}
+            used = int(st.get("totalTokens") or 0)
+            if used + self.reserved + need > self.control.max_total_tokens:
+                return False, {"reason": "pre_call_token_reservation_exceeds_budget", "usedTokens": used,
+                               "alreadyReserved": self.reserved, "reservedTokens": need,
+                               "maxTotalTokens": self.control.max_total_tokens}
+            self.reserved += need
+            return True, {"reservedTokens": need, "estimatedPromptTokens": est, "maxTokensReserve": int(mt)}
+
+    def release(self, need: int, usage: dict | None, cost) -> None:
+        with self.lock:
+            self.reserved = max(0, self.reserved - need)
+            st = self.control.state
+            if cost is None:
+                if usage is not None:
+                    st["costUnknownCalls"] = int(st.get("costUnknownCalls", 0)) + 1
+            else:
+                st["knownCostUsd"] = float(st.get("knownCostUsd", 0.0)) + float(cost)
+            self.control.save_state()
+
+    def _handler(proxy):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _reply(self, status: int, payload: bytes):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n)
+                try:
+                    body = json.loads(raw or b"{}")
+                except ValueError:
+                    body = {}
+                ok, info = proxy.reserve(body)
+                if not ok:
+                    proxy.blocked += 1
+                    proxy._event("blocked_before_forward", **info)
+                    return self._reply(403, json.dumps({"error": {"message": info["reason"], "type": "host_budget_gate",
+                                                                  **info}}).encode())
+                need = info["reservedTokens"]
+                path = self.path[3:] if self.path.startswith("/v1/") else self.path
+                headers = {k: v for k, v in self.headers.items()
+                           if k.lower() not in AUTH_HEADER_NAMES | {"host", "content-length", "connection",
+                                                                      "accept-encoding"}}
+                headers["User-Agent"] = "curl/8.5.0"
+                headers["Content-Type"] = "application/json"
+                secret = proxy._secret()
+                if secret:
+                    headers["Authorization"] = "Bearer " + secret
+                req = urllib.request.Request(proxy.upstream + path, data=raw, method="POST", headers=headers)
+                proxy.forwarded += 1
+                usage, cost = None, None
+                try:
+                    with urllib.request.urlopen(req, timeout=600) as r:
+                        status, resp = r.status, r.read()
+                except urllib.error.HTTPError as e:
+                    status, resp = e.code, e.read()
+                except Exception as e:  # noqa: BLE001 timeout / connection error
+                    status, resp = 599, json.dumps({"error": {"message": "proxy_upstream_error: " + type(e).__name__}}).encode()
+                try:
+                    parsed = json.loads(resp)
+                    if isinstance(parsed, dict):
+                        usage = parsed.get("usage") if status == 200 else None
+                        cost = extract_cost(parsed) if status == 200 else None
+                except ValueError:
+                    pass
+                proxy.release(need, usage if status == 200 else None, cost)
+                if status == 200 and usage is None:
+                    proxy._event("usage_missing_in_response")
+                proxy._event("forwarded", status=status, reservedTokens=need,
+                             totalTokens=(usage or {}).get("total_tokens"), costUsd=cost,
+                             costKnown=cost is not None)
+                return self._reply(status, resp)
+        return H

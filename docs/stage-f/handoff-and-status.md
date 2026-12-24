@@ -210,3 +210,26 @@
 - 上次独立基线之所以成功，是在未隔离环境中进行的，并且能读到验收脚本；这次在隔离条件下、换了任务，不能直接比较成功率。
 - 未验证真实的跨进程 kill 后续跑；恢复只在零模型测试中验证。
 - **凭据记录问题**：上游 mini 会把 model_kwargs 序列化进 trajectory，因此本次真实运行的 trajectory.json（在仓库之外的宿主目录）包含了 API key。事后已脱敏；仓库提交历史中没有任何 key。后续提交让适配层在保存检查点前脱敏 api_key 字段。
+
+## 12. 适配层加固与候选版冻结（基于 b45aff1）
+本轮**没有发起任何真实模型调用**（没有访问 api.openai-next.com 或任何外部 LLM API）。所有验证都使用本地 mock 的 OpenAI 兼容服务和脚本化替身。
+
+### 12.1 四项加固（零模型）
+1. **密钥不落盘**：新增 `budget_proxy.py`，即宿主侧内存中的透明代理。mini-swe-agent / litellm 只拿到非秘密占位符 `proxy-managed-placeholder`，并且只连接本地代理；真实 key 只在代理进程内存中，由代理在出站请求上注入 `Authorization`。代理不记录任何请求头。金丝雀测试跑完整适配流程，递归扫描 run/candidate/trajectory/checkpoint/receipt 下的全部文件，金丝雀密钥出现 **0** 次；同时确认上游 mock 收到了注入的真实鉴权头。
+2. **调用前预算预留**：代理在转发前估算 `estimated_prompt_tokens + max_tokens`，若 `used + reserved + 本次预留 > max_total_tokens`，就在发送前失败关闭（返回 403，不触发 litellm 重试）。响应返回、HTTP 错误或超时后释放预留；实际用量由宿主记账。测试证明：超预算请求没有到达 mock 上游，实际 total tokens 始终 ≤ 上限。
+3. **未知成本失败关闭**：设置了 `MINISWE_REQUIRE_KNOWN_COST=1` 或 `MINISWE_COST_CAP_USD` 时，一旦出现成本未知的响应，后续模型调用以 `unknown_cost_fail_closed` 停止。宿主 gate 在代理之前就会拦截，因此请求不会发出。成本明确且在上限内时正常完成。D 回执中的成本仍如实记为 NULL/unknown，不记 0。
+4. **真实跨进程恢复**：测试启动 OS 进程 A，通过适配层在 bwrap 沙箱中对接本地 mock；进程 A 在 2 次调用后由宿主暂停并完全退出。然后启动全新的 OS 进程 B，只凭磁盘 trajectory 恢复。结果：
+   - mock 总共只收到 4 次请求，进程 B 从第 3 步继续，没有重放；
+   - A+B 的统一回执 invocationId 无重复，模型调用回执共 4 条，spans 全部匹配且成本为 NULL；
+   - 两个进程的金丝雀密钥在磁盘上出现 0 次；
+   - 最终候选修改通过了绑定 `candidateRevision` 的独立验收和大小门禁。
+
+### 12.2 回归
+- 适配层零模型测试：原有 9 项 + 新增加固 4 项 = **13/13 通过**。
+- stage_e 131/131，genorg 14/14，test_goal_web 25/25；Rust：core 207、genkernel 8、runtime 14、stage-e-json 6，全部通过。
+- permanent_locks 0 违规（所有适配层文件 ≤ 400 行）；context_compiler 通过；gate-push-scan 0 命中。
+
+### 12.3 候选版结论
+- 产品依据：总纲 v1.2（`6a0bf1f`）。Stage E 仍未正式验收。旧 `context_guard.py` 补丁仍未合入；旧 F 执行循环只作对照。
+- 按指令，在完成四项加固后**停在 Stage F 候选版**：除 `STAGE_E_TEST_API_KEY`（仅授权 `deepseek-v4.1-flash-1214`）外，没有可用且已授权的强模型路线。因此没有做强模型对照，也没有增加轮次、框架或费用。
+- 仍未解决：上一轮未知任务（context-log 有上限）交付失败；token 开销主要来自上游累积的历史；跨进程恢复只在 mock 服务上验证。
