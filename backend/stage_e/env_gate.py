@@ -215,6 +215,16 @@ def evaluate(wb, m: dict, route: dict | None, finish_args: dict | None) -> tuple
         elif res["status"] == "passed" and req.get("kind") in ("behavior", "command_exit_zero"):
             res["verifiedBy"] = "model_run_or_static"
         results.append(res)
+    from . import evidence_progress as _ep
+    for req, res in zip(reqs, results):
+        if not (req.get("independentMeasurement") or req.get("performanceGoal")):
+            continue
+        host_ok = res.get("verifiedBy") == "host_bwrap_check" and req["id"] in host_ids
+        if res.get("status") == "passed" and not host_ok:
+            res["status"] = "unknown"
+            res["evidence"] = "性能/行为目标必须由宿主独立测量验证；报告存在或命令 exit 0 本身不算达成。原证据: " + str(res.get("evidence"))[:300]
+        res["requiresIndependentMeasurement"] = True
+    counts = {s_: sum(1 for x in results if x["status"] == s_) for s_ in ("passed", "failed", "unknown")}
     # 宿主检查覆盖的抽取要求：只有宿主检查自身通过才能算通过
     host_failed = [h for h in host_runs if acceptance._exit_ok(h, h.get("expectExitCode")) is False]
     host_unknown = [h for h in host_runs if acceptance._exit_ok(h, h.get("expectExitCode")) is None]
@@ -232,6 +242,7 @@ def evaluate(wb, m: dict, route: dict | None, finish_args: dict | None) -> tuple
                    {k: h.get(k) for k in ("id", "requirementId", "command", "status", "exitCode", "sandbox")}
                    for h in host_runs],
                recommendedStatus={"passed": "completed", "failed": "blocked", "unknown": "needs_reconcile"}[overall])
+    out["candidateRevision"] = _ep.candidate_revision(candidate_dir)
     if overall != "passed":
         # 稳定失败签名：只看要求 id 与三态，不含每次变化的运行编号，便于识别「同一失败重复出现、无进展」
         import hashlib

@@ -129,12 +129,17 @@ def render_latest(latest: dict | None) -> list[str]:
 def build_messages(*, goal_text: str, candidate_dir: Path, state_version: int, candidate_diff: dict | None,
                    revisions: list[dict], journal: list[dict], latest: dict | None, step: int,
                    max_steps: int, acceptance_pin: str | None = None,
-                   phase_note: str | None = None) -> list[dict]:
+                   phase_note: str | None = None, working_state: str | None = None) -> list[dict]:
     """构造本步发送给模型的紧凑消息（system + 单个 user），与历史长度无关地保持有界。"""
     parts = [f"目标：\n{goal_text}", "",
              f"【当前状态快照】stateVersion={state_version}；当前为第 {step} 步，总步数上限 {max_steps}，剩余 {max_steps - step + 1} 步。"]
-    parts += manifest_lines(candidate_dir)
+    if step <= 1 or not working_state:
+        parts += manifest_lines(candidate_dir)
+    else:
+        parts.append("文件清单未重发；需要时调用 list_files 按需查看。")
     parts.append(diff_line(candidate_diff))
+    if working_state:
+        parts.append(str(working_state))
     if phase_note:
         parts.append(str(phase_note))
     for rev in revisions or []:
@@ -150,13 +155,17 @@ def build_messages(*, goal_text: str, candidate_dir: Path, state_version: int, c
             seg.append("修订依据: " + "; ".join(str(e) for e in rev["evidence"]))
         seg.append("请按最新权威修订调整候选实现并重新验证后再调用 finish。")
         parts.append("\n".join(seg))
-    if journal:
+    if journal and not working_state:
         parts.append("")
         parts.append("【旧步骤动作日志（每步一行；详情在磁盘引用中）】")
         shown = journal[-MAX_ROLLING_LINES:]
         if len(journal) > len(shown):
             parts.append(f"...（更早 {len(journal) - len(shown)} 条已省略，产物与日志仍在磁盘）")
         parts += [action_line(e) for e in shown]
+    elif journal:
+        recent = journal[-4:]
+        parts.append("近期动作（仅最近 %d 条，更早动作已折叠进结构化工作状态）: " % len(recent)
+                     + " | ".join(action_line(e) for e in recent))
     if acceptance_pin:
         # 最近一次贯穿式验收的逐项结论：失败证据在修复前一直钉在工作状态摘要中，不会被旧步骤日志折叠掉。
         parts.append("")

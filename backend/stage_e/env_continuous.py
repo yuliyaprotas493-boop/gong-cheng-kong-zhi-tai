@@ -94,9 +94,13 @@ def surgical_feedback(acc: dict, budget: str) -> str:
 
 
 def _record(wb, m: dict, acc: dict, step: int, h: str, trigger: str) -> None:
+    from . import evidence_progress
+    rev = evidence_progress.candidate_revision(wb.gdir(m["goalId"]) / "candidate")
+    acc = dict(acc, candidateRevision=rev, stale=False)
     m.setdefault("acceptanceAttempts", []).append(dict(acc, step=step, at=int(time.time()), trigger=trigger,
                                                      candidateHash=h))
     m["acceptanceStatus"], m["acceptance"] = acc["overallStatus"], acc
+    m["acceptanceCandidateRevision"] = rev
     m["lastAcceptanceHash"] = h
     wb.save(m)
     wb.event(m["goalId"], "acceptance_evaluated", overallStatus=acc["overallStatus"], counts=acc["counts"],

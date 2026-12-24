@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from .orchestrator import read_json, write_json
+from .evidence_progress import candidate_revision
 
 FILE = "phase-checkpoint.json"
 CONTRACT = "stage-f.dynamic-checkpoint-graph/2"
@@ -202,8 +203,19 @@ def apply_verification(gdir: Path, acceptance: dict | None, candidate_hash_now: 
     if not cp or not isinstance(acceptance, dict):
         return cp
     now = int(time.time())
+    current_rev = candidate_revision(Path(gdir) / "candidate")
+    bound_rev = acceptance.get("candidateRevision")
+    if bound_rev is not None and bound_rev != current_rev:
+        for d in cp["deliverables"].values():
+            d["verification"] = {"status": "unverified", "reason": "stale_candidate_revision_changed",
+                                 "boundCandidateRevision": bound_rev, "currentCandidateRevision": current_rev}
+        cp["lastAcceptance"] = {"overallStatus": acceptance.get("overallStatus"), "at": now, "stale": True,
+                                "candidateRevision": bound_rev, "currentCandidateRevision": current_rev}
+        write_json(_path(gdir), cp)
+        return cp
     reqs = acceptance.get("requirements") or []
-    real_checks = [r for r in reqs if r.get("kind") not in ("file_exists", "non_empty_answer")]
+    real_checks = [r for r in reqs if r.get("kind") not in ("file_exists", "non_empty_answer")
+                   and not (r.get("requiresIndependentMeasurement") and r.get("verifiedBy") != "host_bwrap_check")]
     for name, d in cp["deliverables"].items():
         related = [r for r in real_checks if name in str(r.get("id")) or name in str((r.get("checkSpec") or {}).get("path", ""))
                    or name in json_text(r.get("checkSpec"))]
@@ -213,9 +225,10 @@ def apply_verification(gdir: Path, acceptance: dict | None, candidate_hash_now: 
             continue
         st = _combine([r.get("status") for r in related])
         d["verification"] = {"status": st, "at": now, "checks": [r.get("id") for r in related],
-                             "acceptanceCandidateHash": candidate_hash_now}
+                             "acceptanceCandidateHash": candidate_hash_now, "candidateRevision": bound_rev}
     overall = acceptance.get("overallStatus")
     cp["lastAcceptance"] = {"overallStatus": overall, "at": now, "candidateHash": candidate_hash_now,
+                            "candidateRevision": bound_rev or current_rev, "stale": False,
                             "realChecks": len(real_checks)}
     write_json(_path(gdir), cp)
     return cp

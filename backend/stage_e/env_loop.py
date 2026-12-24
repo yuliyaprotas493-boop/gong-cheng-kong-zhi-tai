@@ -115,8 +115,8 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 state_version=int(m.get("stateVersion", 0)), candidate_diff=m.get("candidateDiff"),
                 revisions=revisions, journal=list(mem.get("journal") or []), latest=mem.get("latest"),
                 step=step, max_steps=max_steps, acceptance_pin=m.get("acceptancePin"),
-                phase_note="\n\n".join(x for x in (phase_state.prompt_block(gdir),
-                                                    evidence_progress.excerpt_block(gdir)) if x) or None,
+                phase_note=phase_state.prompt_block(gdir),
+                working_state=evidence_progress.working_state_block(gdir),
             )
         finally:
             env_context.restore_internal_logs(candidate_dir, stash)
@@ -259,6 +259,9 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             latest["notices"].append(f"[环境预算提醒] 仅剩 {remaining} 步，请立刻写出/确认最终交付物并调用 finish。")
         mem["latest"] = latest
         write_json(gdir / "env-memory.json", mem)
+        evidence_progress.note_candidate_revision(prog, evidence_progress.candidate_revision(candidate_dir), step)
+        evidence_progress.update_working_state(gdir, step, latest.get("assistantText") or "", latest.get("observedCalls") or [],
+                                               prog, m.get("acceptance"), prog.get("candidateRevision"))
         write_json(gdir / "evidence-progress.json", prog)
         wb.save(m)
         phase_state.touch_step(gdir, wb.session, step, int(m.get("stateVersion", 0)))
@@ -315,6 +318,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
 def _add_call(latest: dict, step: int, name: str, args: dict, out: dict, tc: dict,
               candidate_dir: Path, naive: list[dict]) -> None:
     rendered = env_tools.compact_tool_result(out)
+    latest.setdefault("observedCalls", []).append({"tool": name, "args": args, "out": out})
     latest["calls"].append({
         "tool": name,
         "argsBrief": env_context.args_brief(name, args),

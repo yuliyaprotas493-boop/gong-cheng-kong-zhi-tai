@@ -176,9 +176,11 @@ class R7EfficiencyTests(unittest.TestCase):
         self.assertNotIn(WRITE_MARK + "_9 ", seen["patch"].split("上一轮")[-1])
         self.assertIn("\"total\": 1", seen["list"])
         self.assertNotIn('.stage_e_logs/env-1-1.stdout.txt", "bytes"', seen['list'])
-        # 滚动日志保留旧步骤一行记录与引用
-        self.assertIn("#1 write_file data.txt ok", seen["list"])
+        # 旧步骤不再逐行重发；折叠进结构化工作状态，并保留动作与引用，文件内容仍可按需读取
+        self.assertNotIn("#1 write_file data.txt ok", seen["list"])
+        self.assertIn("【结构化工作状态", seen["list"])
         self.assertIn("#1 run_sandbox", seen["list"])
+        self.assertIn("#1 ", seen["list"].split("【结构化工作状态")[1].split("(b)")[0] + seen["list"])
 
 
 if __name__ == "__main__":
