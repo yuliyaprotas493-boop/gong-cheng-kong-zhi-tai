@@ -373,3 +373,79 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 - **客观结论**：在**本地批量数据与精确计算（Task 2）**上，环境优先首次证明了相对纯单模型的决定性价值（A 组 0/2，B 组在无网 `bwrap` 写本地脚本达到 **7/7 整数分精确匹配**）；在 **Task 1** 上消灭了 JSON 语法重试，3/3 产出 12/12 代码且 2/3 候选满足后续行要求（A 组 0/3），但仅 1/3 正式提交完全满足。
 - **最大短板（多轮上下文累积税）**：模型在沙箱中反复零碎试探导致跑满 6–10 轮，累积 `promptTokens` 膨胀至 **50k–109k**（Task 1 为单模型的 26x–57x，Task 2 为 2.5x）；必须引入工具输出折叠/历史压缩与更早收敛机制。其次 `task_passed` 仍不等于外部语义真值（Task 1 B-1 与 Task 2 B-1 内部自测通过但外部校验有 1 项偏差）。
 - **全量门禁与主应用 E2E**：`permanent_locks` 0 违规、`context_compiler` 105/200、`gate-push-scan` 0 命中；Rust release 全过（6/8/14/207）；Python 全过（`stage_e` 68/68、`genorg` 14/14、`test_goal_web` 25/25）；前端 `tsc`/`check:arch`/双构建/`test-stage-e-genui` 14/14 全过；主应用 Chrome E2E（回退与真模型 `environment` 模式 + SIGTERM 冷重启）均通过，额外 GenUI 调用为 0。
+
+## 12. Stage E 收官验收与独立审查（Round 7）
+
+### 12.1 版本与提交
+- 基线：`f6aef53`（Round 6）。三路并行分支已合并：`stage-e/r7-efficiency`（`b6ee4e3`）、`stage-e/r7-acceptance`（`6a2db9c`）、`stage-e/r7-unified-base`（`93b06cc`）；三个临时 worktree 已移除并 prune。
+- **冻结提交：`3e7889845669a03e1fa3ce5d459f027029dc4725`**（`stage-e(r7-freeze): integrate efficiency, tri-state acceptance, and unified D/E authority/receipts`），已推送 `origin/stage-e/generative-workspace`。
+- 冻结后的基准期间产品代码零改动；基准脚本 `scripts/stage-e-round7-closure-benchmark.py` 在冻结后新增，只是测量工具，不属于被测产品代码。
+- 受保护分支未动：`main` `7262b00`、`task/d3-muse-validation` `7709819`、`docs/genorg-product-spec` `bdb992f`；无强推。API key 未进入任何文件或提交。
+
+### 12.2 三路集成
+- 新增 `env_gate.py`（统一授权/回执 + 宿主验收执行 + 三态评估）与 `env_commit.py`（提交门 + finish 时验收 + 终止门），`env_loop.py` 保持 327 行。
+- 统一底座：每次模型调用、文件写入、沙箱运行、候选提交之前生成确定性 `invocationId` 并 `authorize_invocation`；`paused_by_authority` 立即停、`revoked_by_authority` 终态停并禁止提交、`revised` 采纳新版本并把 `revisedInstruction` 注入下一步状态增量上下文；每次模型调用后以同一 `invocationId` 写 D `genai_spans`，费用未知为 SQL NULL。绑定 D 目标时以绑定时刻的 planRevision 为已知版本，因此绑定后的改口才会判为 revised。
+- 真实验收：`POST /api/stage-e/goals` 接受 `acceptanceRequirements` 与 `acceptanceFiles`；要求 = 显式宿主要求 + `extract_goal_requirements`。宿主检查命令由宿主在真实 bwrap 中执行；模型沙箱回执上的 `covers` 自贴标签一律剥除；宿主检查的结论只取宿主自己那次运行。finish 时 failed 且仍有步数/修复额度且未触发止损 → 把逐项失败证据回喂模型做有界修复；否则止损并保留候选与证据，`blocked`。unknown → `needs_reconcile`，绝不 completed。
+- 视图/前端：`views.py` 与 `WorkbenchApp.tsx` 展示 `acceptanceStatus`、逐项 `acceptanceRequirements`、`authorityStatus`、`invocationReceiptCount`、回执一致性与 `historyMode`。
+- 集成测试 `backend/stage_e/test_r7_closure_integration.py`：直接作答 + 状态增量 + 回执一致；失败验收 → 有界修复 → 通过并提交；模型自写脚本不能绕过失败的宿主检查，重复失败签名触发止损；unknown 不完成；真实 goal_web 上 D 撤销终态且不再调用模型、D 暂停阻止写入、恢复后完成且回执一致。
+
+### 12.3 冻结版本同等预算 / 同模型 / 同等工具对照
+模型 `deepseek-v4.1-flash-1214`，`https://api.openai-next.com`，`maxTokens=8192`，thinking=disabled，费用 unknown。A2 与 B 每次运行最多 10 次模型调用。完整数据（含失败证据）见 `docs/stage-e/round7-closure-benchmark.json`。
+
+| 任务 | 组 | 次数 | 独立基准通过 | 三态验收 | task_passed | integrity_passed | 调用 | 总 tokens | 耗时 | 人工介入 | 回执一致 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 简单直答 | A1 | 1 | 通过 | — | true | — | 1 | 145 | 4.4 s | 0 | — |
+| 简单直答 | A1 | 2 | 通过 | — | true | — | 1 | 145 | 3.4 s | 0 | — |
+| 简单直答 | A2 | 1 | 通过 | — | true | — | 1 | 1,434 | 4.3 s | 0 | — |
+| 简单直答 | A2 | 2 | 通过 | — | true | — | 1 | 1,436 | 4.1 s | 0 | — |
+| 简单直答 | B | 1 | 通过 | passed | true | true | 1 | 1,652 | 3.2 s | 0 | 是（1/1） |
+| 简单直答 | B | 2 | 通过 | passed | true | true | 1 | 1,663 | 4.1 s | 0 | 是（1/1） |
+| chain_tool | A1 | 1 | 未通过（12/12，后续行要求未过） | — | false | — | 1 | 1,780 | 7.6 s | 0 | — |
+| chain_tool | A1 | 2 | 通过（12/12 + 后续行） | — | true | — | 1 | 2,003 | 8.3 s | 0 | — |
+| chain_tool | A2 | 1 | 通过（候选区，未调用 finish，用满 10 次） | — | true | — | 10 | 71,343 | 49.3 s | 0 | — |
+| chain_tool | A2 | 2 | 通过（候选区，未调用 finish，用满 10 次） | — | true | — | 10 | 75,988 | 54.3 s | 0 | — |
+| chain_tool | B | 1 | 未通过（12/12，后续行要求未过） | failed | false | true | 10 | 34,585 | 38.2 s | 0 | 是（10/10） |
+| chain_tool | B | 2 | 未通过（12/12，后续行要求未过） | failed | false | true | 10 | 35,441 | 47.3 s | 0 | 是（10/10） |
+| 600 行账本 | A1 | 1 | 未通过（3/7 字段） | — | false | — | 1 | 29,232 | 4.6 s | 0 | — |
+| 600 行账本 | A1 | 2 | 未通过（3/7 字段） | — | false | — | 1 | 29,233 | 4.8 s | 0 | — |
+| 600 行账本 | A2 | 1 | 未通过（未产出 reconciliation_report.json） | — | false | — | 10 | 60,533 | 39.4 s | 0 | — |
+| 600 行账本 | A2 | 2 | 未通过（未产出 reconciliation_report.json） | — | false | — | 10 | 85,394 | 79.3 s | 0 | — |
+| 600 行账本 | B | 1 | 未通过（6/7，account_balances_cents 错） | failed | false | true | 10 | 38,926 | 39.1 s | 0 | 是（10/10） |
+| 600 行账本 | B | 2 | 未通过（6/7，account_balances_cents 错，与第 1 次相同） | failed | false | true | 10 | 37,694 | 41.1 s | 0 | 是（10/10） |
+
+汇总（独立基准通过次数）：简单直答 A1 2/2、A2 2/2、B 2/2；chain_tool A1 1/2、A2 2/2、B 0/2；账本 A1 0/2、A2 0/2、B 0/2。额外 GenUI 调用全部为 0。
+
+**token 对比 Round 6**：Round 6 环境模式 B 组 chain_tool 为 50,210 / 81,835 / 109,413，账本为 75,138 / 71,952。Round 7 B 组 chain_tool 34,585 / 35,441（约降 30%–68%），账本 38,926 / 37,694（约降 46%–50%）。状态增量相对「朴素全量历史重放」估算节省提示字符约 76%–79%（chain 244,629/308,860、214,643/273,773；账本 221,244/288,932、205,612/268,033）。相对同等工具的 A2，B 的 token 约少一半（chain 约 35k 对 71k–76k）。但 B 仍约为直接单模型 A1 的 17–19 倍（chain）。简单任务 B 为 1 次调用，但 1,652 tokens，高于 A1 的 145（工具定义本身占用）。
+
+### 12.4 保留的真实失败证据与原因
+1. **B 组 chain_tool 与账本 4 次全部用满 10 次调用、从未调用 finish**，终止门记录 `max_steps_reached:10, model_did_not_call_finish`。因为模型没有 finish，**有界修复回喂从未触发**（`acceptanceAttempts` 只有终止时的一次 failed，`stopLoss` 为空）：验收失败证据没有机会回到模型。这是集成层的真实缺口：步数耗尽前应在接近上限时执行宿主验收并把证据回喂。
+2. chain_tool：B 两次 12/12 通过，但「出错行及其后受影响的行都应报告」未满足；宿主下游检查如实判 failed，因此 `blocked`、`task_passed=false`。A2 两次候选满足该要求，A1 一次满足。
+3. 账本：B 两次 6/7，`account_balances_cents` 错误（如 ACC-01 期望 -4356，得到 -21411）；A1 3/7；A2 未产出报告。Round 6 B 组曾 1/2 精确命中，本轮 0/2，样本小，不能说明退步或进步，但说明没有稳定优势。
+4. 宿主检查把失败的下游检查通过 `covers` 传播到所有抽取的行为要求，逐项证据因此不够精确（多项显示同一 run 失败）；结论方向正确，但诊断粒度有待改进。
+5. 宿主检查的失败输出 stderr 为空，回喂给模型的证据只有 exit code（本轮因未 finish 实际也未回喂）。
+
+### 12.5 回执一致性
+B 组 6 次运行 `verify_receipt_consistency` 全部 ok：简单任务各 1/1，chain 与账本各 10/10；B 绑定真实 D 权威目标，`authorityStatus=active`。费用均为 unknown / SQL NULL。
+
+### 12.6 全量门禁
+| 门禁 | 结果 |
+|---|---|
+| `permanent_locks.py fast --base-ref 7709819` | 125 文件，0 违规 |
+| `context_compiler.py check` | 通过（105/200） |
+| `gate-push-scan.py .` | 0 命中 |
+| Rust release | stage-e-json 6、genkernel 8、runtime 14、core 207，全过 |
+| Python `stage_e` | 101/101（含 R7 三路测试与收官集成测试） |
+| Python `genorg` | 14/14 |
+| D `test_goal_web` | 25/25 |
+| 前端 | `tsc --noEmit`、`check:arch`、`npm run build`、genui vite build、`test-stage-e-genui.mjs` 14/14 全过 |
+| 真模型主应用 Chrome E2E + SIGTERM 冷重启 | 通过；重启后页面显示「真实验收通过 · 统一调用回执 1 条（与 D 账本一致）· 上下文模式 state_delta」及逐项要求 `answer:non_empty passed`；额外 GenUI 调用 0；独立核验 PASS |
+| `verify_foundation.py` | 退出码 1，唯一失败仍是本机既有 `test_unicode_version_drift_guard`（期望 Unicode 15.0.0，本机 15.1.0），与基线一致 |
+
+### 12.7 收官结论：**Stage E 不宣告收官**
+- 统一 D/E 授权与回执：通过（暂停、撤销、改口约束在集成测试中实证；基准 B 组回执全部一致）。
+- 真实验收：部分通过。未满足目标的候选从未被标为完成，unknown 不完成，失败证据保留；但真实运行中模型未 finish 时验收反馈与有界修复没有生效，止损只在反复 finish 失败时才起作用。
+- 效率：token 比 Round 6 明显下降，比同等工具 A2 少约一半，但 chain_tool 仍约为直接单模型的 17–19 倍。
+- 实际成果：冻结版本 B 在 chain_tool 0/2、账本 0/2，没有超过 A1（chain 1/2、账本 0/2）或同等工具 A2（chain 2/2、账本 0/2）。
+- 回归：全部通过（仅本机既有 Unicode 差异）。
+
+因此收官标准未达标。后续若继续，应先解决「未 finish 即耗尽步数时的验收回喂与有界修复」，再在冻结版本上重做同等对照；不应以本轮结果宣告收官。
