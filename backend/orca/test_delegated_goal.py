@@ -73,6 +73,22 @@ class Mandate(unittest.TestCase):
         with self.assertRaises(BlockedError):
             host.goal_planner.proposal(self.root, record)
 
+    def test_revoked_intent_materials_block_even_live_delegation(self):
+        from unittest.mock import patch
+        result = self.commission()
+        config = wake.read_config(self.path)
+        row = config["goals"][0]
+        root = ChannelTasks(self.db).get_task(result["goalId"])
+        self.assertIn("delegation", row)
+        self.assertTrue(host.dispatchable(config, row, root))
+        # Origin checks currently reject mixed bindings. Isolate the dispatch guard.
+        goal = root["goalContract"]
+        goal["intentMaterials"] = {"token": "f"*64}
+        with patch.object(host, "live", return_value=True), patch(
+                "intent_materials.require_current", side_effect=ValueError("current material grant required")) as check:
+            self.assertFalse(host.dispatchable(config, row, root))
+            check.assert_called_once_with(config["db"], goal)
+
     def test_replay_and_recovery(self):
         first = self.commission()
         self.assertEqual(first["state"], "enrolled")

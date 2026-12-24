@@ -113,22 +113,25 @@ def live(config, row, root, *, readonly=False):
 
 
 def dispatchable(config, row, root):
-    """A live owner can still inspect old records, but unproven plans cannot incur more cost."""
+    """Check origin and any intent materials for every row before dispatch.
+
+    Rows without delegation need no delegated repair or planning receipt checks.
+    """
     if not live(config, row, root):
         return False
+    goal = root["goalContract"]
+    if "intentMaterials" in goal:
+        from intent_materials import require_current
+        try:
+            require_current(config["db"], goal)
+        except ValueError:
+            return False
     if "delegation" not in row:
-        if "intentMaterials" in root["goalContract"]:
-            from intent_materials import require_current
-            try:
-                require_current(config["db"], root["goalContract"])
-            except ValueError:
-                return False
         return True
     from repair_evidence import verify as verified
     if not verified(config, row, root):
         return False
     from accepted_cost import receipts_match
-    goal = root["goalContract"]
     return bool(goal.get("planningReceiptDigest") and receipts_match(
         config["db"], config["dataDir"], goal["contract"], [], unit=row["delegation"]["unit"], keys=set(),
         goal_id=root["id"]))
