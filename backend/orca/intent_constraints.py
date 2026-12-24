@@ -36,14 +36,21 @@ def execution_conflict(text):
     normalized = unicodedata.normalize("NFKC", text)
     normalized = "".join(ch for ch in normalized if unicodedata.category(ch) != "Cf")
     normalized = re.sub(r"[^\S\n\r]+", "", normalized)
+    # Conditions may cross a comma. A line break inside a prohibition does
+    # not cancel it, but still separates independent clauses for scope checks.
+    compact = normalized.replace("\n", "").replace("\r", "")
+    if _CONFIRM.search(compact):
+        return "confirmation_required"
+    if any(_HALT.match(compact, hit.end()) for hit in _NEGATIVE.finditer(compact)):
+        return "retracted"
     positive, denied = [], set()
     for part in re.split(r"[,。;!、\r\n]|但是|但(?=不|别)", normalized):
         if not part:
             continue
-        if _STOP.search(part):
-            return "retracted"
         if _CONFIRM.search(part):
             return "confirmation_required"
+        if _STOP.search(part):
+            return "retracted"
         if _ADVICE.search(part):
             return "advice_only"
         negative = _NEGATIVE.search(part)

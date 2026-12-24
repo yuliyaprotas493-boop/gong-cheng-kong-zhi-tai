@@ -68,3 +68,30 @@ class PlanIntent(unittest.TestCase):
         self.assertFalse(self.clients)
         with self.assertRaisesRegex(BlockedError, "intent"):
             delegated_goal.authorize_apply({}, None, None, None, self.envelope)
+
+
+class LanguageBoundaries(unittest.TestCase):
+    def test_withdrawals_conditions_and_conflicts(self):
+        from intent_constraints import execution_conflict
+        for text in (
+            "改首页，算了", "写文案。先别做了", "做网站，改为做海报", "先执行，不，还是不要了",
+            "撤回刚才的安排", "先把首页改完，之前的作废", "别执行，直接做",
+            "帮我改首页但是不要改首页", "不要上线，直接上线", "先别\u200b执 行",
+            "不要派发任务", "修复首页，别发布也别执行", "暂时不要花钱", "只给建议不要执行", "能不能改一下首页？",
+            "先讨论一下", "请仅进行分析", "给我两个方案", "等我回复再执行",
+            "如果预算足够，再执行", "只有评审通过，才开始开发", "先别执行，等确认",
+            "等我确认后再改", "请先\n别\n执行", "修改首页，未获我批准不得动手",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNotNone(execution_conflict(text))
+
+    def test_local_boundaries_product_names_and_conditional_stops(self):
+        from intent_constraints import execution_conflict
+        for text in (
+            "帮我改首页但不要上线", "别动后端，修改首页", "改首页不要发布",
+            "修复登录页，如果预算不够先停下", "请帮我开发一个建议反馈页面",
+            "创建一个识别执行状态的程序", "给我做一个产品推荐系统", "取消按钮需要放在右侧",
+            "改首页，不对外发布", "请直接开发", "这个嘛",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(execution_conflict(text))
