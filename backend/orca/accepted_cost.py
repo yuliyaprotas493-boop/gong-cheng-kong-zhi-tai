@@ -187,6 +187,8 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
         runs = [item["execution"] for item in child.get("textAttemptHistory", [])] + [child["textExecution"]]
         for i, run in enumerate(runs):
             marker = run["autoReview"]
+            if marker["reviewer"] in (step["seat"], run["seat"]):
+                raise ValueError("self review cannot prove independent spending")
             if (marker["status"] != "recorded" or marker["authorInvocation"] != run["invocation"]
                     or marker["invocation"] != run["review"]["modelEvidence"]["invocation"]
                     or run["invocation"] == marker["invocation"]
