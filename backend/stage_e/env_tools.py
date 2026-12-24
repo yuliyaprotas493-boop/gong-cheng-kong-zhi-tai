@@ -140,10 +140,19 @@ TOOL_SCHEMAS: list[dict] = [
 ]
 
 
-def _tail(text: str, limit: int = 2400) -> tuple[str, bool]:
-    if len(text) <= limit:
-        return text, False
-    return "...[earlier output saved to log]\n" + text[-limit:], True
+def _tail(text: str, ref: str | None = None) -> tuple[str, bool]:
+    """Round 7：>1500 字符的输出只返回头部+尾部诊断摘录与日志引用（完整输出已落盘）。"""
+    from .env_context import head_tail
+    return head_tail(text, ref)
+
+
+def mirror_internal_log(candidate_dir: Path, name: str, text: str) -> str:
+    """完整日志同步镜像到 candidate/.stage_e_logs/（计算差异/提交前由 env_loop 暂时移出，避免污染候选差异）。"""
+    from .env_context import INTERNAL_LOG_DIR
+    d = candidate_dir / INTERNAL_LOG_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return f"{INTERNAL_LOG_DIR}/{name}"
 
 
 def run_in_bwrap(candidate_dir: Path, state_dir: Path, logs_dir: Path, invocation_id: str,
@@ -164,8 +173,10 @@ def run_in_bwrap(candidate_dir: Path, state_dir: Path, logs_dir: Path, invocatio
     err_log = logs_dir / f"{invocation_id}.stderr.txt"
     out_log.write_text(stdout_full, encoding="utf-8")
     err_log.write_text(stderr_full, encoding="utf-8")
-    out_tail, out_trunc = _tail(stdout_full)
-    err_tail, err_trunc = _tail(stderr_full)
+    out_ref = mirror_internal_log(candidate_dir, out_log.name, stdout_full)
+    err_ref = mirror_internal_log(candidate_dir, err_log.name, stderr_full)
+    out_tail, out_trunc = _tail(stdout_full, out_ref)
+    err_tail, err_trunc = _tail(stderr_full, err_ref)
     summary = execution.summarize(receipt)
     tool_result = {
         "ok": receipt.get("status") == "succeeded" and receipt.get("exitCode") in (0, None),
@@ -177,8 +188,10 @@ def run_in_bwrap(candidate_dir: Path, state_dir: Path, logs_dir: Path, invocatio
         "stderr": err_tail,
         "stdoutTruncated": out_trunc,
         "stderrTruncated": err_trunc,
-        "stdoutLog": f"env-logs/{out_log.name}",
-        "stderrLog": f"env-logs/{err_log.name}",
+        "stdoutLog": out_ref,
+        "stderrLog": err_ref,
+        "stdoutChars": len(stdout_full),
+        "stderrChars": len(stderr_full),
     }
     return tool_result, summary
 
@@ -205,22 +218,22 @@ def execute_tool(name: str, args: dict, *, candidate_dir: Path, state_dir: Path,
     """返回 (tool_result_dict, optional_runtime_receipt_summary, is_mutating)。"""
     try:
         if name == "list_files":
-            return env_state.list_files(candidate_dir, str(args.get("subdir") or "")), None, False
+            return _without_internal_logs(env_state.list_files(candidate_dir, str(args.get("subdir") or ""))), None, False
         if name == "read_file":
             return env_state.read_file_slice(
                 candidate_dir, logs_dir, str(args.get("path") or ""),
                 int(args.get("offset") or 1), int(args.get("limit") or 120),
             ), None, False
         if name == "write_file":
-            return env_state.write_candidate_file(
+            return _receipt(env_state.write_candidate_file(
                 candidate_dir, str(args.get("path") or ""), str(args.get("content") or ""),
-            ), None, True
+            )), None, True
         if name == "patch_file":
-            return env_state.patch_candidate_file(
+            return _receipt(env_state.patch_candidate_file(
                 candidate_dir, str(args.get("path") or ""),
                 str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                 bool(args.get("replace_all", False)),
-            ), None, True
+            )), None, True
         if name == "run_sandbox":
             res, summary = run_in_bwrap(
                 candidate_dir, state_dir, logs_dir, invocation_id,
@@ -234,6 +247,24 @@ def execute_tool(name: str, args: dict, *, candidate_dir: Path, state_dir: Path,
         return {"ok": False, "error": f"未知工具: {name}"}, None, False
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}, None, False
+
+
+def _receipt(res: dict) -> dict:
+    """写入/修补回执：只含路径、字节、行数与 sha256 前缀，绝不回显写入内容。"""
+    if isinstance(res, dict) and "sha256" in res:
+        res = dict(res)
+        res["sha256Prefix"] = str(res.pop("sha256"))[:12]
+    return res
+
+
+def _without_internal_logs(listing: dict) -> dict:
+    """list_files 不把内部日志镜像 .stage_e_logs/ 当作工作区文件列出（日志仍可按引用路径 read_file）。"""
+    from .env_context import INTERNAL_LOG_DIR
+    files = listing.get("files") or []
+    kept = [f for f in files if not str(f.get("path", "")).startswith(INTERNAL_LOG_DIR + "/")]
+    if len(kept) != len(files):
+        listing = dict(listing, files=kept, total=max(0, int(listing.get("total") or 0) - (len(files) - len(kept))))
+    return listing
 
 
 def compact_tool_result(obj: dict) -> str:

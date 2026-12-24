@@ -9,7 +9,7 @@ import json
 import time
 from pathlib import Path
 
-from . import authority, env_state, env_tools, handoff
+from . import authority, env_context, env_state, env_tools, handoff
 from .env_llm import chat_tools
 from .model_bridge import ModelError, origin_label
 from .model_config import resolve_route
@@ -17,18 +17,7 @@ from .orchestrator import read_json, write_json
 
 DEFAULT_MAX_STEPS = 12
 
-ENV_SYSTEM_PROMPT = """你是运行在真实受控沙箱工作环境中的资深工程师。
-工作目录是隔离候选工作区（candidate/），可用工具：
-- list_files / read_file：查看目录与按行切片读取文件或 env-logs/ 日志
-- write_file / patch_file：写入或精确修补工作区文件
-- run_sandbox：在无网 bwrap 沙箱内运行命令与测试（完整输出存盘在 env-logs/）
-- spawn_helper：仅在明确需要独立复核或子分析时按需调用，默认直接独立求解
-- finish：全部验证通过后提交成果摘要、交付物路径列表（以及可选 stage-e.genui/1 界面声明）
-
-原则：
-1. 状态原生：先看已有文件，再写/修补代码并用 run_sandbox 跑真实测试验证所有边界条件与题目逐字要求。
-2. 控制与数据分离：遇到大文件只用 read_file 读小样本看结构，写 Python 脚本在 run_sandbox 本地全量计算与校核不变量。
-3. 精简步数：尽量在 2~4 步内完成——先一次性写出完整实现（或对账脚本）与综合自测，在 run_sandbox 跑通并核对结果后立刻调用 finish(summary, deliverables, ui?)，不要做无休止的零碎试探。"""
+ENV_SYSTEM_PROMPT = env_context.ENV_SYSTEM_PROMPT
 
 
 def _snapshot_context(candidate_dir: Path) -> str:
@@ -60,24 +49,13 @@ def _record_call(m: dict, res: dict, step: int, kind: str) -> None:
     })
 
 
-def _inject_revisions_if_any(m: dict, messages: list[dict]) -> None:
+def _mark_revisions_seen(m: dict) -> None:
     seen = set(m.get("envSeenRevisions") or [])
     for rev in authority.revision_context(m):
         pr = rev.get("planRevision")
         if pr in seen:
             continue
         seen.add(pr)
-        parts = [f"[D 阶段权威目标修订 planRevision={pr}]"]
-        if rev.get("objective"):
-            parts.append("修订后目标: " + str(rev["objective"]))
-        if rev.get("boundaries"):
-            parts.append("边界约束: " + json.dumps(rev["boundaries"], ensure_ascii=False))
-        if rev.get("acceptance"):
-            parts.append("验收条件: " + json.dumps(rev["acceptance"], ensure_ascii=False))
-        if rev.get("evidence"):
-            parts.append("修订依据: " + "; ".join(str(e) for e in rev["evidence"]))
-        parts.append("请按最新权威修订调整候选实现并重新验证后再调用 finish。")
-        messages.append({"role": "user", "content": "\n".join(parts)})
         for r in (m.get("authority") or {}).get("revisions", []):
             if r.get("planRevision") == pr:
                 r.setdefault("appliedToPendingUnits", []).append("env-loop")
@@ -166,13 +144,21 @@ def _commit_gate(wb, m: dict, finish_args: dict | None, *, aborted_reason: str |
     return m
 
 
-def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -> dict:
+def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps: int) -> dict:
     gdir = wb.gdir(gid)
     candidate_dir, state_dir, logs_dir = gdir / "candidate", gdir / "runtime", gdir / "env-logs"
     base_manifest = env_state.load_base_manifest(gdir)
     finish_args: dict | None = None
     aborted_reason: str | None = None
     start_step = len(wb.meta(gid).get("envSteps") or []) + 1
+    env_context.restore_internal_logs(candidate_dir, gdir / (env_context.INTERNAL_LOG_DIR + "_stash"))  # 崩溃遗留的暂存日志归位
+    mem = env_context.load_memory(gdir)
+    legacy_messages = messages if (messages and not mem.get("journal") and not mem.get("latest")
+                                   and (gdir / "env-messages.json").is_file() and not (gdir / "env-memory.json").is_file()) else None
+    naive_base = env_context.messages_chars([
+        {"role": "system", "content": ENV_SYSTEM_PROMPT},
+        {"role": "user", "content": f"目标：\n{wb.meta(gid).get('text', '')}\n\n{_snapshot_context(candidate_dir)}"},
+    ])
 
     for step in range(start_step, max_steps + 1):
         m = wb.meta(gid)
@@ -183,47 +169,86 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -
             return m
         if not _check_authority(wb, m, f"env_step:{step}"):
             return wb.meta(gid)
-        _inject_revisions_if_any(m, messages)
-        _save_messages(gdir, messages)
+        _mark_revisions_seen(m)
+        revisions = authority.revision_context(m)
+        stash = env_context.stash_internal_logs(candidate_dir)
         try:
-            res = chat_tools(route, messages, tools=env_tools.TOOL_SCHEMAS, kind="env_step", goal_id=gid, attempt=step)
+            payload = env_context.build_messages(
+                goal_text=str(m.get("text") or ""), candidate_dir=candidate_dir,
+                state_version=int(m.get("stateVersion", 0)), candidate_diff=m.get("candidateDiff"),
+                revisions=revisions, journal=list(mem.get("journal") or []), latest=mem.get("latest"),
+                step=step, max_steps=max_steps,
+            )
+        finally:
+            env_context.restore_internal_logs(candidate_dir, stash)
+        if legacy_messages is not None and step == start_step:
+            payload = legacy_messages  # 兼容 Round 6 旧现场：仅首次恢复沿用旧消息，之后切换为状态增量
+        write_json(gdir / "env-memory.json", mem)
+        _save_messages(gdir, payload)
+        prompt_chars = env_context.messages_chars(payload)
+        naive_chars = env_context.naive_chars(mem.get("naiveMessages") or [], naive_base)
+        try:
+            res = chat_tools(route, payload, tools=env_tools.TOOL_SCHEMAS, kind="env_step", goal_id=gid, attempt=step)
         except ModelError as e:
             aborted_reason = f"model_error:{e}"
             break
 
         _record_call(m, res, step, "env_step")
+        metrics = m.setdefault("contextMetrics", {"historyMode": env_context.HISTORY_MODE, "steps": [],
+                                                  "promptChars": 0, "naivePromptChars": 0, "promptCharsSaved": 0})
+        metrics["steps"].append({"step": step, "promptChars": prompt_chars, "naivePromptChars": naive_chars})
+        metrics["promptChars"] += prompt_chars
+        metrics["naivePromptChars"] += naive_chars
+        metrics["promptCharsSaved"] = metrics["naivePromptChars"] - metrics["promptChars"]
+        m["historyMode"] = env_context.HISTORY_MODE
+
         tcs = res.get("toolCalls") or []
+        naive = mem.setdefault("naiveMessages", [])
         assistant_msg: dict = {"role": "assistant", "content": res.get("content") or ""}
         if res.get("rawToolCalls"):
             assistant_msg["tool_calls"] = res["rawToolCalls"]
-        messages.append(assistant_msg)
+        naive.append(assistant_msg)
         step_rec = {"step": step, "at": int(time.time()), "tools": [], "usage": res.get("usage"),
                     "elapsedMs": res.get("elapsedMs"), "finishReason": res.get("finishReason")}
+        prev_latest = mem.get("latest")
+        if prev_latest:
+            for c in prev_latest.get("calls") or []:
+                mem.setdefault("journal", []).append(c["logEntry"])
+            if not prev_latest.get("calls"):
+                mem.setdefault("journal", []).append({"step": prev_latest.get("step"), "tool": "assistant_text",
+                                                      "ok": True})
+        latest: dict = {"step": step, "assistantText": res.get("content") or "", "calls": [], "notices": []}
 
         if not tcs:
             text = (res.get("content") or "").strip()
             step_rec["note"] = "text_only_response"
             m.setdefault("envSteps", []).append(step_rec)
             wb.save(m)
-            _save_messages(gdir, messages)
-            if text and step >= 2:
+            if text:
+                # 直接作答快速通道：纯文字回答且本轮无工具调用即作为最终回答提交，无需额外沙箱或确认轮次。
                 finish_args = {"summary": text, "deliverables": []}
+                step_rec["note"] = "direct_answer" if step == start_step and start_step == 1 else "text_only_answer"
+                m["directAnswer"] = step_rec["note"] == "direct_answer"
+                wb.save(m)
+                mem["latest"] = latest
+                write_json(gdir / "env-memory.json", mem)
                 break
-            messages.append({"role": "user", "content": "请使用工具在候选工作区完成并验证；若无需文件交付请调用 finish(summary, deliverables=[])。"})
+            latest["notices"].append("上一轮回复为空。请使用工具完成并验证；若无需文件交付请直接调用 finish(summary, deliverables=[])。")
+            mem["latest"] = latest
+            write_json(gdir / "env-memory.json", mem)
             continue
 
         halted_by_auth = False
         for idx, tc in enumerate(tcs):
             name = tc["name"]
+            args = tc["arguments"] if isinstance(tc["arguments"], dict) else {}
             if name == "finish":
                 if tc.get("parseError"):
-                    messages.append({"role": "tool", "tool_call_id": tc["id"],
-                                     "content": env_tools.compact_tool_result({"ok": False, "error": tc["parseError"]})})
+                    out = {"ok": False, "error": tc["parseError"]}
+                    _add_call(latest, step, name, args, out, tc, candidate_dir, naive)
                     step_rec["tools"].append({"name": name, "ok": False, "error": tc["parseError"]})
                     continue
-                finish_args = tc["arguments"]
-                messages.append({"role": "tool", "tool_call_id": tc["id"],
-                                 "content": json.dumps({"ok": True, "status": "submitted_to_commit_gate"})})
+                finish_args = args
                 step_rec["tools"].append({"name": name, "ok": True})
                 break
 
@@ -237,20 +262,19 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -
             else:
                 inv_id = f"env-{step}-{idx}"
                 tool_out, receipt_sum, mutated = env_tools.execute_tool(
-                    name, tc["arguments"], candidate_dir=candidate_dir, state_dir=state_dir,
+                    name, args, candidate_dir=candidate_dir, state_dir=state_dir,
                     logs_dir=logs_dir, invocation_id=inv_id, route=route, goal_id=gid, attempt=step,
                 )
                 if receipt_sum is not None:
                     m.setdefault("receipts", {})[inv_id] = receipt_sum
                 if mutated:
                     m["stateVersion"] = int(m.get("stateVersion", 0)) + 1
-                    m["candidateDiff"] = env_state.compute_diff(base_manifest, candidate_dir)
+                    m["candidateDiff"] = env_context.candidate_diff(gdir, candidate_dir, base_manifest)
 
-            messages.append({"role": "tool", "tool_call_id": tc["id"],
-                             "content": env_tools.compact_tool_result(tool_out)})
+            _add_call(latest, step, name, args, tool_out, tc, candidate_dir, naive)
             step_rec["tools"].append({
                 "name": name, "ok": bool(tool_out.get("ok")),
-                "path": tc["arguments"].get("path") if isinstance(tc["arguments"], dict) else None,
+                "path": args.get("path"),
                 "exitCode": tool_out.get("exitCode"),
             })
             wb.event(gid, "env_tool", step=step, tool=name, ok=bool(tool_out.get("ok")),
@@ -259,8 +283,9 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -
         m.setdefault("envSteps", []).append(step_rec)
         remaining = max_steps - step
         if not halted_by_auth and finish_args is None and remaining in (1, 2):
-            messages.append({"role": "user", "content": f"[环境预算提醒] 仅剩 {remaining} 步，请立刻写出/确认最终交付物并调用 finish。"})
-        _save_messages(gdir, messages)
+            latest["notices"].append(f"[环境预算提醒] 仅剩 {remaining} 步，请立刻写出/确认最终交付物并调用 finish。")
+        mem["latest"] = latest
+        write_json(gdir / "env-memory.json", mem)
         wb.save(m)
         if halted_by_auth:
             return wb.meta(gid)
@@ -270,7 +295,28 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -
         if finish_args is None and aborted_reason is None:
             aborted_reason = f"max_steps_reached:{max_steps}"
 
-    return _commit_gate(wb, wb.meta(gid), finish_args, aborted_reason=aborted_reason)
+    m = wb.meta(gid)
+    stash = env_context.stash_internal_logs(candidate_dir)
+    try:
+        return _commit_gate(wb, m, finish_args, aborted_reason=aborted_reason)
+    finally:
+        env_context.restore_internal_logs(candidate_dir, stash)
+
+
+def _add_call(latest: dict, step: int, name: str, args: dict, out: dict, tc: dict,
+              candidate_dir: Path, naive: list[dict]) -> None:
+    rendered = env_tools.compact_tool_result(out)
+    latest["calls"].append({
+        "tool": name,
+        "argsBrief": env_context.args_brief(name, args),
+        "result": rendered,
+        "logEntry": {"step": step, "tool": name, "target": env_context.action_target(name, args),
+                      "ok": bool(out.get("ok")), "exitCode": out.get("exitCode"),
+                      "ref": env_context.result_ref(name, out),
+                      "error": None if out.get("ok") else (out.get("error") or None)},
+    })
+    naive.append({"role": "tool", "tool_call_id": tc.get("id"),
+                  "content": env_tools.compact_tool_result(env_context.full_naive_result(candidate_dir, out))})
 
 
 def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = None,
@@ -305,12 +351,9 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
         if not cfg:
             raise ValueError("绑定 D 权威目标需要 goal_web 宿主")
         authority.bind(wb, gid, d_goal_id, cfg)
-    messages = [
-        {"role": "system", "content": ENV_SYSTEM_PROMPT},
-        {"role": "user", "content": f"目标：\n{text}\n\n{_snapshot_context(candidate_dir)}\n（总步数上限：{max_steps} 步；请尽量在 2~4 步内完成验证并调用 finish。）"},
-    ]
-    _save_messages(gdir, messages)
-    _run_loop(wb, gid, route, messages, max_steps=max_steps)
+    (gdir / "env-messages.json").unlink(missing_ok=True)
+    (gdir / "env-memory.json").unlink(missing_ok=True)
+    _run_loop(wb, gid, route, None, max_steps=max_steps)
     return wb.view(gid)
 
 
@@ -324,8 +367,4 @@ def resume_environment_goal(wb, gid: str) -> dict:
     m["paused"], m["status"] = False, "running"
     m.pop("authorityBlock", None)
     wb.save(m)
-    messages = _load_messages(wb.gdir(gid)) or [
-        {"role": "system", "content": ENV_SYSTEM_PROMPT},
-        {"role": "user", "content": f"目标：\n{m['text']}\n\n{_snapshot_context(wb.gdir(gid) / 'candidate')}"},
-    ]
-    return _run_loop(wb, gid, route, messages, max_steps=int(m.get("maxSteps") or DEFAULT_MAX_STEPS))
+    return _run_loop(wb, gid, route, _load_messages(wb.gdir(gid)), max_steps=int(m.get("maxSteps") or DEFAULT_MAX_STEPS))
