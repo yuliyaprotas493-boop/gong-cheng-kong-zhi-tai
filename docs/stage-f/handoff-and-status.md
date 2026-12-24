@@ -167,3 +167,45 @@
 - 补丁违反大小上限，尚未压缩。
 - 尚未实现 bwrap 隔离、D 权威门、回执接入和跨会话接手。
 - 原始回执、trajectory 与补丁 diff 保存在仓库外：`/workspace/stage-f-evidence/indep/`。机器可读证据：`docs/stage-f/independent-executor-baseline.json`。
+
+## 11. mini-swe-agent 3.1.0 薄适配层与未知任务验证（基于 dcd3c6e）
+**产品依据更新为总纲 v1.2（`6a0bf1f`）**。只吸收两条原则：
+- **轻量状态**：当前工作状态保持最小，可从真实状态重新读取的事实按需回查；不新增记忆框架。
+- **独立质量**：验收绑定候选实际版本，执行现有安全与大小门禁；模型自述不算验收。
+
+旧 Stage F 执行循环（`backend/stage_e/*`）保持不动，只作对照，不再继续研发第二套循环。旧的 `context_guard.py` 补丁仍未合入（仍超过大小上限）。
+
+### 11.1 适配层（冻结提交 `646147c`，在真实运行之前已推送）
+- `backend/miniswe_adapter/miniswe_requirements.lock` 固定 `mini-swe-agent==3.1.0` 及全部依赖版本。上游执行循环未修改。
+- `sandbox_env.py`：实现 mini 的 Environment 接口。每条命令在 `bwrap --unshare-all --clearenv` 中运行，只绑定候选区到 `/work`，无网络；返回给模型的输出截为头尾各 2500 字符。
+- `host_control.py`：每次模型调用和每条沙箱命令之前检查 D 权威（暂停/撤销/修订都停止），以及步数预算和总 token 预算；每次调用和动作写入统一 D 回执与 genai_spans，费用记 NULL/unknown。
+- `runner.py`：组装上游 DefaultAgent；每步之后原子保存 trajectory；`--resume` 从磁盘继续，不重放已完成步骤。GateStopped 属于可恢复暂停。
+- `host_acceptance.py`：在沙箱外验收，绑定 `candidateRevision`，同时要求功能检查通过和大小/安全门禁通过（旧文件大小上限、新文件 ≤400 行、不改 src/、密钥形态扫描）。
+- 零模型测试 `test_miniswe_adapter.py`：9/9 通过。回归：permanent_locks 0 违规，context_compiler 通过，gate-push-scan 0 命中；stage_e 131/131，genorg 14/14，test_goal_web 25/25；Rust 全部通过。
+
+### 11.2 未知真实任务（一次运行）
+任务：只运行 `snapshot_loop.py` 时，让 `context-log.jsonl` 保持有上限（现有轮转只由 watchdog 调用）。候选区已去掉 .git、Stage F/E 文档和 Stage F 脚本，验收脚本放在候选区之外。预算：18 步，总 token ≤ 300,000。
+
+| 项目 | 结果 |
+|---|---|
+| 结束原因 | GateStopped：总 token 321,994 超过 300,000 |
+| 模型调用 / 沙箱命令 | 17 / 36 |
+| prompt / completion / total tokens | 319,335 / 2,659 / **321,994** |
+| 上次独立基线 total tokens | 578,951（本次少约 44%） |
+| 耗时 | 57.5 s |
+| 人工介入 | 0 |
+| D 权威 | 已绑定，全部 allowed/active |
+| 回执 | 53 条，genai_spans 全部匹配，费用均为 NULL |
+| candidateRevision 前 → 后 | cr-29e7af50182d88e37b12 → cr-29e7af50182d88e37b12（**没有修改任何文件**） |
+| 功能验收 | **失败**：日志仍超过 512 KiB（3 轮后 528,866 / 528,990 / 529,114 字节），没有轮转文件 |
+| 大小/安全门禁 | 通过（无改动） |
+| 费用 | unknown |
+
+运行后的隔离探针：沙箱内看不到 `STAGE_E_TEST_API_KEY`，看不到 `/workspace/stage-f-evidence`、验收脚本和 Stage F 文档；无网络；无法写到 /work 之外。
+
+### 11.3 结论与风险
+- 适配层的隔离、授权、预算、回执、验收和恢复机制在零模型测试中成立。
+- **未知任务交付失败**：17 次调用全部用于调查，没有进入修改。token 上限在下一次调用前检查，因此实际用量会超出上限一次调用的量（321,994 > 300,000）。
+- 上游 mini 默认上下文会累积历史，单次 prompt 从 1,341 增长到 32,135。输出截断只省下 8,126 字符，token 开销主要来自累积的历史。
+- 上次独立基线之所以成功，是在未隔离环境中进行的，并且能读到验收脚本；这次在隔离条件下、换了任务，不能直接比较成功率。
+- 未验证真实的跨进程 kill 后续跑；恢复只在零模型测试中验证。

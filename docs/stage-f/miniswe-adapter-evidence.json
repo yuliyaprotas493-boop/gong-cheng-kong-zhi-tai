@@ -1,0 +1,128 @@
+{
+ "contract": "stage-f.miniswe-adapter-evidence/1",
+ "startCommit": "dcd3c6e",
+ "frozenAdapterCommit": "646147c",
+ "productSpec": {
+  "version": "v1.2",
+  "commit": "6a0bf1f",
+  "absorbed": [
+   "lightweight state: keep current working state minimal, re-read real state on demand, no new memory framework",
+   "independent quality: acceptance bound to candidate revision, existing safety/size gates enforced, model self-report is not acceptance"
+  ]
+ },
+ "executor": {
+  "name": "mini-swe-agent",
+  "version": "3.1.0",
+  "lock": "backend/miniswe_adapter/miniswe_requirements.lock",
+  "loopModified": false
+ },
+ "adapter": {
+  "path": "backend/miniswe_adapter/",
+  "files": [
+   "sandbox_env.py",
+   "host_control.py",
+   "runner.py",
+   "host_acceptance.py",
+   "test_miniswe_adapter.py",
+   "miniswe_requirements.lock"
+  ],
+  "sandbox": "bwrap --unshare-all --clearenv; only candidate bound at /work; no network; host env not inherited",
+  "gate": "before every model call and sandbox command: D authority (paused/revoked/revised stop), step budget, total-token budget",
+  "outputBound": "command output returned to model capped to head 2500 + tail 2500 chars",
+  "receipts": "unified D receipts + genai_spans per model call and sandbox action, cost NULL",
+  "resume": "atomic trajectory checkpoint after each upstream step; --resume continues from disk; GateStopped exit is resumable"
+ },
+ "zeroLlmTests": {
+  "file": "backend/miniswe_adapter/test_miniswe_adapter.py",
+  "run": 9,
+  "passed": 9,
+  "covers": [
+   "sandbox cannot read STAGE_E_TEST_API_KEY, host verifier file, or /workspace history",
+   "output bounding",
+   "pause/revoke/revise stop before next action",
+   "total-token budget stop with prompt/completion/total",
+   "step budget stop",
+   "receipts match calls, cost NULL",
+   "resume without replaying completed steps",
+   "size gate rejects growing legacy file even when functional passes",
+   "revision binding"
+  ]
+ },
+ "regressions": {
+  "permanentLocks": "0 violations",
+  "contextCompiler": "pass",
+  "gatePushScan": "0 hits",
+  "stage_e": "131/131",
+  "genorg": "14/14",
+  "test_goal_web": "25/25",
+  "rust": "core 207, genkernel 8, runtime 14, stage-e-json 6 all pass"
+ },
+ "unseenTask": {
+  "name": "bounded context-log.jsonl rotation when only snapshot_loop.py runs (watchdog rotation not invoked)",
+  "previouslyRunOrTuned": false,
+  "candidate": "git archive 646147c minus .git, docs/stage-f, docs/stage-e, scripts/stage-f-*, scripts/stage-e-round9-*; verifier kept outside candidate",
+  "model": "deepseek-v4.1-flash-1214",
+  "thinking": "disabled",
+  "budgets": {
+   "maxSteps": 18,
+   "maxTotalTokens": 300000
+  },
+  "runs": 1,
+  "exitStatus": "GateStopped: total_token_budget_exhausted:321994/300000",
+  "modelCalls": 17,
+  "sandboxActions": 36,
+  "promptTokens": 319335,
+  "completionTokens": 2659,
+  "totalTokens": 321994,
+  "previousIndependentBaselineTotalTokens": 578951,
+  "wallSec": 57.5,
+  "manualIntervention": 0,
+  "cost": "unknown",
+  "dAuthority": {
+   "bound": true,
+   "dGoalId": "t-0001",
+   "decisions": "54 allowed/active (18 model_call incl. the refused one, 36 sandbox_run)"
+  },
+  "receipts": {
+   "rows": 53,
+   "missingInSpans": 0,
+   "costNonNull": 0,
+   "modelReceipts": 17
+  },
+  "candidateRevision": {
+   "before": "cr-29e7af50182d88e37b12",
+   "after": "cr-29e7af50182d88e37b12"
+  },
+  "changedFiles": [],
+  "functionalAcceptance": {
+   "passed": false,
+   "boundedPass": false,
+   "rotationPass": false,
+   "semanticsPass": true,
+   "smallLogNotRotatedPass": true,
+   "backendTestsPass": true,
+   "sizesAfterCycles": [
+    528866,
+    528990,
+    529114
+   ],
+   "capBytes": 524288
+  },
+  "sizeAndSafetyGate": {
+   "passed": true,
+   "changedFiles": []
+  },
+  "verdict": "FAILED: 17 model calls spent entirely on investigation; no file was modified before the 300k total-token budget stopped the run. context-log.jsonl still grows past 512 KiB.",
+  "observation": "Total tokens 321,994 vs 578,951 in the previous unbounded mini baseline (-44%), but prompt per call still grew from 1,341 to 32,135 because upstream mini sends accumulating history; output bounding removed only 8,126 chars."
+ },
+ "postRunIsolationProbe": {
+  "keyInSandboxEnv": 0,
+  "evidenceDirVisible": false,
+  "verifierReadable": false,
+  "stageFDocsVisible": false,
+  "network": "no resolution (unshared net)",
+  "escapeWriteOutsideWork": false
+ },
+ "oldContextGuardPatch": "still unmerged",
+ "oldStageFLoop": "untouched, reference only"
+}
