@@ -41,7 +41,7 @@ export type Thought={consultation?:Consultations;cognition:{name:string;basis:st
 export function DeskPanels({d,view,change,pending}:{d:Detail;view:View;change:(view:View)=>void;pending:number}){
   const {direction,thought,spend}=d.brain??{}
   const completed=d.steps.filter(s=>s.state==="accepted").length
-  const next=pending?"待办":d.status.canAccept?"成果":"进度"
+  const next=pending?"待办":d.status.phase==="waiting_user_acceptance"&&(d.delegated?d.status.canAccept===true:d.status.canAccept!==false)?"成果":"进度"
   const money=(value:number|string|null)=>spend&&value!=null&&!(typeof value==="number"&&!Number.isSafeInteger(value))?formatMicros(String(value),spend.unit)??"待核对":"待核对"
   const consult=thought?.consultation
   if(view==="进度")return <section aria-label="任务依赖"><h3>任务依赖</h3>
@@ -62,7 +62,7 @@ export function DeskPanels({d,view,change,pending}:{d:Detail;view:View;change:(v
       <h2>{d.title}</h2>
       <p>{direction?.blocker||d.brain?.waiting||"等待核对最新状态"}</p>
       {direction&&<p>下一步 · {direction.next}</p>}
-      <button onClick={()=>change(next)}>{pending?"处理 "+pending+" 项待办":d.status.canAccept?"核对交付证据":"查看任务进度"} →</button>
+      <button onClick={()=>change(next)}>{pending?"处理 "+pending+" 项待办":next==="成果"?"核对交付证据":"查看任务进度"} →</button>
     </div>
     <div className="cd-stats">
       <button onClick={()=>change("进度")}>步骤已审<strong>{completed} / {d.steps.length}</strong></button>

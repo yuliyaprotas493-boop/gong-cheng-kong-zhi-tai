@@ -120,6 +120,8 @@ def commands(stress, upgrade=False):
             py, "scripts/benchmark_muse_lanes.py", "--bounded-8g", "--shared-pool",
             "--lanes", str(count), "--touch-mib", str(amount), "--worker-mib", str(reserve)]
 
+    yield "field-delivery", [py, "scripts/test-field-delivery.py"]
+
 
 def require(condition, error):
     if not condition:
@@ -188,6 +190,11 @@ def verify(name, log):
                 and json.dumps(record.get("handoff"), sort_keys=True) == json.dumps(transfer, sort_keys=True),
                 "incomplete owner journey")
         return record
+    if name == "field-delivery":
+        marks = [f"{w} real loopback reject/repair/review/replan/sign-off passed (synthetic provider)"
+                 for w in (390, 1440)]
+        require(all(log.splitlines().count(mark) == 1 for mark in marks), "missing or duplicate delivery loop")
+        return dict(viewports=2, syntheticSignoffs=2)
     if name == "field-restart":
         expected = [f"{width} {case}" for width in (390, 1440) for case in
                     ("reply draft recovered and isolated", "restart 412, cleared, reconnected")]

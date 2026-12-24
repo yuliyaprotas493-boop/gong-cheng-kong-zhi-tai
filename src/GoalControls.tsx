@@ -64,7 +64,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   const [notice,say]=useState("")
   const [busy,setBusy]=useState(false)
   const [revisionReason,setRevisionReason]=useState("")
-  const [acceptanceEvidence,setAcceptanceEvidence]=useState("")
+  const [acceptanceDraft,setAcceptanceDraft]=useState<{token:string,text:string}>()
   const [plan,setPlan]=useState<Plan>()
   const [files,setFiles]=useState<Attachment[]>([])
   const [result,setResult]=useState<Results>()
@@ -164,7 +164,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     if(!index&&action==="list"&&[401,403].includes(response.status)){key.current="";throw Error("连接密钥不匹配，请重新连接。")}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}
-      if(response.status===409&&action==="detail")setInboxEpoch(v=>v+1)
+      if(response.status===409){if(action==="detail")setInboxEpoch(v=>v+1);if(action==="detail"||(action==="command"&&args.command==="results"))setAcceptanceDraft(undefined)}
       if(response.status===409&&action==="memory_save"){
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
@@ -180,7 +180,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     try{await job()}catch(e){if(view==="成果")clearArtifacts();fail(e instanceof Error?e.message:"连接中断，请刷新核对。");follow(false)}
     finally{setBusy(false);pending.current=false}
   }
-  function clearGoalDrafts(){setRevisionReason("");setAcceptanceEvidence("")}
+  function clearGoalDrafts(){setRevisionReason("");setAcceptanceDraft(undefined)}
   function clearArtifacts(){setResult(undefined);setFiles([]);setPreview(undefined);setDiffs({});setCommits({});setDraftUrls({});setWorktrees({})}
   function clear(){
     clearArtifacts();setEntry("");setExisting(undefined);setDismissed(undefined);setProposalSource(undefined);setIntakeInbox(undefined);setTicketHistories({});setTicketHistoryLoading({});setTicketHistoryErrors({});show(undefined);setPersonal(undefined);display(undefined);follow(false);setPlan(undefined);setImageOptIn(false);setImageFiles([]);imageIds.current=[];packet.current="";upload({});setOriginal("");setReviewArtifact(undefined);setReviewerChoice({});setReviewEvidence({});setHandoffSeat({});setHandoffEvidence({});setStepFilter("all");setOpenSteps({});setDragSlot("");say("");fail("")
@@ -210,8 +210,8 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
       setResult(undefined)
       const delivered=await command("results",goal)
       setFiles([])
-      if(!evidenceReady(d,delivered)){clearArtifacts();setResult({...delivered,verified:false,results:[],deliveries:[],deliveryId:undefined});return}
-      setResult(delivered)
+      if(!evidenceReady(d,delivered)){setAcceptanceDraft(undefined);clearArtifacts();setResult({...delivered,verified:false,results:[],deliveries:[],deliveryId:undefined});return}
+      setResult(delivered);setAcceptanceDraft(current=>current?.token===delivered.token?current:undefined)
       const rows:Delivery[]=Array.isArray(delivered.deliveries)?delivered.deliveries:delivered.deliveryId?[{step:delivered.results[0]?.step||"交付",taskId:"",deliveryId:delivered.deliveryId,state:"delivery_recorded",patchSha256:null,baseCommit:""}]:[]
       const statuses:Record<string,Worktree>={}
       for(const row of rows)if(row.deliveryId)statuses[row.deliveryId]=await api("worktree",{delivery:row.deliveryId,operation:"list"},goal)
@@ -455,7 +455,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   }
   function act(cmd:string,question:string){
     if(!window.confirm(question))return
-    run(async()=>{await command(cmd);if(cmd.startsWith("accept "))setAcceptanceEvidence("");await refresh();say("已记录，状态已刷新。")})
+    run(async()=>{await command(cmd);if(cmd.startsWith("accept "))setAcceptanceDraft(undefined);await refresh();say("已记录，状态已刷新。")})
   }
   function worktreeAction(deliveryId:string,operation:"create"|"remove"){
     const worktree=worktrees[deliveryId]
@@ -615,7 +615,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   const brief=briefFocus(view),active=usePending(detail?.inbox)
   useGoalRefresh(index&&(brief||view==="待办"||view==="成果")?id:"",busy,()=>run(()=>refresh()))
   const d=detail,accepted=d?.steps.filter(s=>s.state==="accepted").length||0
-  const proofMissing=!d||!result||!evidenceReady(d,result)
+  const proofMissing=!d||!result||!evidenceReady(d,result),acceptanceEvidence=result?.token===acceptanceDraft?.token?(acceptanceDraft?.text??""):""
   const saveOwner=(action:string,args:Record<string,unknown>)=>run(async()=>{
     let saved:boolean|undefined
     try{saved=(await api(action,args)).updated!==false}
@@ -752,7 +752,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
               </>}
               {!d.engineering&&result.deliveryId&&<p>旧版单交付 ID：<code>{result.deliveryId}</code></p>}
               {!proofMissing&&d.status.phase==="waiting_user_acceptance"&&(!d.engineering||allRecorded)&&<>
-                <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={acceptanceEvidence} onChange={e=>setAcceptanceEvidence(e.target.value)}/>
+                <p>验收要求 · {d.acceptance}</p><textarea maxLength={2048} placeholder="写下核对结果与验收依据" value={acceptanceEvidence} onChange={e=>setAcceptanceDraft({token:result.token,text:e.target.value})}/>
                 <button type="button" className="primary" disabled={!acceptanceEvidence.trim()||(d.engineering&&!allRecorded)} onClick={()=>act("accept "+result.token+" "+acceptanceEvidence.trim(),"确认所有步骤符合要求并结束目标？")}>确认最终验收</button>
               </>}
               {d.status.phase==="waiting_user_acceptance"&&d.engineering&&!allRecorded&&<button type="button" className="primary" disabled title="尚缺交付登记，补齐后才能验收">确认最终验收</button>}

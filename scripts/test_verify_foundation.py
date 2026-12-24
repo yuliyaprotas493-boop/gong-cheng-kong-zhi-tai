@@ -33,6 +33,16 @@ class Acceptance(unittest.TestCase):
                           "Owner feedback recovered, expired memory withdrawn, signed evidence rechecked\n"
                           "390×844: all five goal views\n1440×900: all five goal views")
 
+    def test_delivery_requires_both_clean_signoff_loops(self):
+        name = "field-delivery"
+        self.assertEqual(list(verify.commands(True, upgrade=True))[-1][0], name)
+        marks = [f"{w} real loopback reject/repair/review/replan/sign-off passed (synthetic provider)"
+                 for w in (390, 1440)]
+        self.assertEqual(verify.verify(name, "\n".join(marks))["syntheticSignoffs"], 2)
+        for rows in ([], marks[:1], marks[1:], marks + marks[:1], [marks[0],marks[0]]):
+            with self.assertRaisesRegex(ValueError, "delivery loop"):
+                verify.verify(name, "\n".join(rows))
+
     def test_real_restart_needs_both_sessions(self):
         name = "field-restart"
         self.assertIn(name, dict(verify.commands(False)))
