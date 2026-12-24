@@ -1,6 +1,8 @@
 # AGENTS.md — 给接手这个仓库的 AI 助手（Muse 等）
 
-你拉取的是「工程控制台」：手机上指挥多 Agent 干活的工作台。
+> **主分支冻结研发（2026-12-24）：** 本分支 `main` 仅作保留基线与发布参考，禁止直接在此开发、修复、提交研发代码或自动合入候选。所有研发从[当前侧边分支 task/d3-muse-validation](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/tree/task/d3-muse-validation) 接续，在明确分工的隔离分支施工与复验。新的产品目标见[生成式组织研发总纲](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/blob/task/d3-muse-validation/docs/生成式组织研发总纲.md)。下文仅记录本分支历史/现行实现，不作为下一阶段研发指令。未经用户确认不得合并或上线。
+
+你拉取的是「工程控制台」的冻结主线基线。新研发方向与当前任务一律以侧边分支为准。
 本文件封顶二百行（Context Compiler 第一刀，2026-12-20）：
 全文守则已逐字归档 `docs/AGENTS-全文归档-20261220.md`
 （sha256 88d0ff928992c3b4…，与瘦身前逐字节一致，裁决原文不丢），
@@ -15,8 +17,7 @@
 在已授权范围内连续推进，别让用户充当调度员、测试员或反复说“继续”。
 新对话先看 `git status -sb`、`git log -3 --oneline` 与
 [底层重构交接](docs/底层重构交接.md)，以实际代码和当前用户指令校正历史记录。
-本轮重构在独立分支 `refactor/elastic-organization`，不要自动合入主线或上线。
-遇到分支不符先核对已有改动，保留用户工作。没有新指示时按交接里的下一项推进。
+原 `refactor/elastic-organization` 为前序研发历史。当前研发接续唯一入口为 `task/d3-muse-validation` 或经授权从其派生的隔离工位分支。`main` 不得施工，切换前先核对并保留已有未提交工作，不擅自丢弃、合并、发布。
 
 - **底层先行。** 计算优先 Rust，调度管授权与生命周期，响应层投影账本状态，
   前端 React/TypeScript 只做交互展示。每个事实有唯一权威来源，界面不猜进度。

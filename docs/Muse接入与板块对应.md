@@ -1,5 +1,7 @@
 # Muse 接入与板块对应 — 拉取后让你的 Muse 学会这个控制台
 
+> **主分支冻结研发（2026-12-24）：** 本分支 `main` 仅作保留基线与发布参考，禁止直接在此开发、修复、提交研发代码或自动合入候选。所有研发从[当前侧边分支 task/d3-muse-validation](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/tree/task/d3-muse-validation) 接续，在明确分工的隔离分支施工与复验。新的产品目标见[生成式组织研发总纲](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/blob/task/d3-muse-validation/docs/生成式组织研发总纲.md)。下文仅记录本分支历史/现行实现，不作为下一阶段研发指令。未经用户确认不得合并或上线。
+
 这份是给「拉取这个仓库的人 + 他的 Muse」看的。
 目标：clone 下来之后，你的 Muse 不用你逐项教，自己读完就能
 把控制台每个板块对应到它自己的能力上，知道哪些能直接用、
@@ -9,7 +11,7 @@
 
 1. 把仓库拉下来，打开你的 Muse，把下面这段话发给它：
 
-   > 这是工程控制台仓库。先读根目录 AGENTS.md、
+   > 这是冻结主线的工程控制台仓库。禁止在 main 开发；先读取侧边分支 task/d3-muse-validation 的生成式组织研发总纲与现行交接，再读根目录 AGENTS.md、
    > docs/Muse接入与板块对应.md 和功能与真通状态.md，
    > 把 skills/engineering-console 注册成你的技能（不支持就当手册），
    > 然后逐项核对每个板块你能接什么、缺什么，用大白话报我，

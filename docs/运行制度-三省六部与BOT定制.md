@@ -1,5 +1,7 @@
 # 运行制度 — 三省六部、BOT 定制与上下文注入
 
+> **主分支冻结研发（2026-12-24）：** 本分支 `main` 仅作保留基线与发布参考，禁止直接在此开发、修复、提交研发代码或自动合入候选。所有研发从[当前侧边分支 task/d3-muse-validation](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/tree/task/d3-muse-validation) 接续，在明确分工的隔离分支施工与复验。新的产品目标见[生成式组织研发总纲](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/blob/task/d3-muse-validation/docs/生成式组织研发总纲.md)。下文仅记录本分支历史/现行实现，不作为下一阶段研发指令。未经用户确认不得合并或上线。
+
 这份是整套运行制度的公开版：组织怎么分工、每个 BOT 怎么定制、
 派活时注入什么上下文、职责边界在哪。拉取者的 Muse 读完这份，
 就能按同一套制度把控制台跑起来，而不是只有一个空壳界面。

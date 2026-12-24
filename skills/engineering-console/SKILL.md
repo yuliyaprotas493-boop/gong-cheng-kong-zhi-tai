@@ -5,6 +5,8 @@ description: 管理工程控制台仓库：接手部署、改界面、接数据�
 
 # engineering-console — 工程控制台操作技能
 
+> **主分支冻结研发（2026-12-24）：** 本分支 `main` 仅作保留基线与发布参考，禁止直接在此开发、修复、提交研发代码或自动合入候选。所有研发从[当前侧边分支 task/d3-muse-validation](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/tree/task/d3-muse-validation) 接续，在明确分工的隔离分支施工与复验。新的产品目标见[生成式组织研发总纲](https://github.com/yuliyaprotas493-boop/gong-cheng-kong-zhi-tai/blob/task/d3-muse-validation/docs/生成式组织研发总纲.md)。下文仅记录本分支历史/现行实现，不作为下一阶段研发指令。未经用户确认不得合并或上线。
+
 本技能只定触发条件与操作顺序，不复述制度。唯一权威出处：
 
 - 守则与红线：仓库根目录 `AGENTS.md`
