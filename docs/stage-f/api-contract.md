@@ -52,13 +52,23 @@
   客户端可据 `changedDomains` 只重新拉取受影响部分；`delta` 不携带正文，弱网下可用于判断是否需要刷新。
 - 事件不重放历史；断线重连后应重新 GET 视图。
 
-## 5. 阶段检查点（Stage F 长目标）
-- 阶段顺序固定为 `investigate -> implement -> verify -> handoff`，完成后 `currentPhase = "done"`。
-- 清单 `phase-checkpoint.json`（目标目录内）字段：`contract: "stage-f.phase-checkpoint/1"`, `currentPhase`, `completedPhases[]`,
-  `phaseHistory[]`（entered/completed、时间、会话、证据引用）, `evidenceRefs[]`, `deliverables{name: {status: pending|drafted|verified|failed, evidenceRefs}}`,
-  `resumePointer{phase, step, stateVersion, candidateHash, session}`, `sessions[]`（含接手时的 `resumedFrom` 与 `completedPhasesAtResume`）。
-- 阶段完成必须附至少一个真实存在的证据引用；乱序完成被拒绝；重复完成已完成阶段返回 `alreadyCompleted`，不会重做。
-- 跨进程恢复：新进程只读磁盘状态，从 `resumePointer` 与 `currentPhase` 继续；上下文明确告知“已完成阶段不要重做”。
+## 5. 动态检查点图（Stage F 长目标）
+- **架构修正**：宿主不预设阶段名称、顺序、分支或线性流水线（5757405 中曾内置 `investigate -> implement -> verify -> handoff`，已移除）。
+  阶段/分支、顺序、依赖（分支或并行路径）、重新打开均由模型按目标通过 `checkpoint_phase` 工具自主声明与更新；
+  宿主只存储、校验结构完整性（引用的节点与依赖必须已声明、id 合法）并恢复模型创建的图。
+- 清单 `phase-checkpoint.json`（目标目录内），`contract: "stage-f.dynamic-checkpoint-graph/2"`，字段：
+  - `declaredBy: "model"`，`nodes{id: {id, recordStatus, dependsOn[], branch, evidence[], verification, declaredAt, reopenCount}}`，`nodeOrder[]`；
+  - `history[]`：每次 declare/activate/record/reopen/deliverable/note 的时间、会话与备注；
+  - `deliverables{name: {recordStatus, evidence[], verification}}`；
+  - `resumePointer{activeNodes[], recordedNodes[], step, stateVersion, candidateHash, session}`；
+  - `sessions[]`（含接手时的 `resumedFrom` 与 `recordedNodesAtResume`）；`lastAcceptance`。
+- 节点记录状态 `recordStatus`：`declared` / `active` / `recorded` / `reopened`。
+- **证据文件存在 ≠ 验收/验证通过**：每个节点与成果另有独立的 `verification.status`：`unverified` / `verified` / `failed` / `unknown`。
+  模型记录证据后只会是 `recorded` + `unverified`；`verified`/`failed` 只能由宿主根据真实验收检查写入，
+  且仅有 `file_exists` 类检查通过不算验证（保持 `unverified`）。重新记录证据或 reopen 会把验证状态重置为 `unverified`。
+- 证据引用记录真实状态：`{ref, exists, sha256, bytes, recordedAt}`。
+- 跨进程恢复：新进程只读磁盘状态，从 `resumePointer` 与检查点图继续；上下文告知已记录且未重新打开的工作不要重做。
+- `GET /api/stage-e/workspaces/<goalId>/phases` 返回上述清单；未启用时 `404`。视图中可选字段 `phaseCheckpoint` 同结构。
 
 ## 6. D 权威状态
 - E 目标可绑定 D 权威目标（`dGoalId`）。每次模型调用、写文件、沙箱运行、提交前都经过 D 权威闸门。

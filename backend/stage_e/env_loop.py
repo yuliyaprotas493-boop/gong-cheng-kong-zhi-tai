@@ -194,11 +194,10 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 step_rec["tools"].append({"name": name, "ok": bool(out.get("ok"))})
                 evidence_progress.observe_call(prog, step, name, args, out)
                 wb.event(gid, "phase_checkpoint", step=step, ok=bool(out.get("ok")),
-                         currentPhase=out.get("currentPhase"))
+                         action=args.get("action"), phase=args.get("phase"))
                 import os
-                stop_after = os.environ.get("STAGE_F_STOP_AFTER_PHASE", "")
-                if out.get("ok") and out.get("completed") and out.get("completed") == stop_after:
-                    phase_boundary_stop = out.get("completed")
+                if out.get("ok") and os.environ.get("STAGE_F_PAUSE_AT_CHECKPOINT") == "1":
+                    phase_boundary_stop = str(args.get("phase") or args.get("deliverable") or args.get("action"))
                 continue
 
             if name == "finish":
@@ -265,9 +264,9 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         if phase_boundary_stop and finish_args is None:
             m = wb.meta(gid)
             m["status"], m["paused"] = "paused", True
-            m["phaseBoundaryPause"] = {"afterPhase": phase_boundary_stop, "step": step, "session": wb.session}
+            m["phaseBoundaryPause"] = {"atCheckpoint": phase_boundary_stop, "step": step, "session": wb.session}
             wb.save(m)
-            wb.event(gid, "phase_boundary_pause", afterPhase=phase_boundary_stop, step=step)
+            wb.event(gid, "phase_boundary_pause", atCheckpoint=phase_boundary_stop, step=step)
             handoff.seal(wb, m, "phase-boundary-pause")
             return m
         if halted_by_auth:
@@ -304,6 +303,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
     out["evidenceProgress"] = evidence_progress.summary(prog)
     out["stationMode"] = evidence_progress.station_mode(prog)
     if phase_state.load(gdir):
+        phase_state.apply_verification(gdir, out.get("acceptance"), phase_state.candidate_hash(gdir / "candidate"))
         out["phaseCheckpoint"] = phase_state.public_view(gdir)
     wb.save(out)
     return out

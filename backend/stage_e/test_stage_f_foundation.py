@@ -58,30 +58,71 @@ def stub_port(srv) -> int:
 
 
 class PhaseCheckpointUnit(unittest.TestCase):
-    def test_phase_order_and_deliverables(self):
+    def test_dynamic_names_branching_parallel_and_reopen(self):
         with tempfile.TemporaryDirectory() as d:
             g = Path(d)
             (g / "candidate").mkdir()
             (g / "candidate" / "audit.md").write_text("root cause")
-            phase_state.init(g, "g1", "s1", ["audit.md", "patch"])
-            bad = phase_state.apply_tool(g, "s1", {"action": "complete", "phase": "implement", "evidence_refs": ["audit.md"]})
-            self.assertFalse(bad["ok"])
-            noref = phase_state.apply_tool(g, "s1", {"action": "complete", "phase": "investigate"})
-            self.assertFalse(noref["ok"])
-            ok = phase_state.apply_tool(g, "s1", {"action": "complete", "phase": "investigate", "evidence_refs": ["audit.md"]})
-            self.assertEqual(ok["currentPhase"], "implement")
-            dv = phase_state.apply_tool(g, "s1", {"action": "deliverable", "deliverable": "audit.md", "status": "verified",
-                                                  "evidence_refs": ["audit.md"]})
-            self.assertTrue(dv["ok"])
-            again = phase_state.apply_tool(g, "s2", {"action": "complete", "phase": "investigate", "evidence_refs": ["audit.md"]})
-            self.assertTrue(again.get("alreadyCompleted"))
+            cp0 = phase_state.init(g, "g1", "s1", ["audit.md", "patch"])
+            self.assertEqual(cp0["nodes"], {})  # 宿主不预置任何阶段
+            src = Path(phase_state.__file__).read_text(encoding="utf-8")
+            for fixed in ("investigate", "implement", "handoff", "PHASES"):
+                self.assertNotIn(fixed, src)
+            T = phase_state.apply_tool
+            self.assertTrue(T(g, "s1", {"action": "declare", "phase": "摸底-基线测量"})["ok"])
+            self.assertFalse(T(g, "s1", {"action": "declare", "phase": "x", "depends_on": ["未声明"]})["ok"])
+            # 分支：两个并行分支依赖同一自定义节点
+            self.assertTrue(T(g, "s1", {"action": "declare", "phase": "branch/log-fix", "depends_on": ["摸底-基线测量"],
+                                        "branch": "logs"})["ok"])
+            self.assertTrue(T(g, "s1", {"action": "declare", "phase": "branch/spawn-fix", "depends_on": ["摸底-基线测量"],
+                                        "branch": "spawns"})["ok"])
+            T(g, "s1", {"action": "activate", "phase": "branch/log-fix"})
+            T(g, "s1", {"action": "activate", "phase": "branch/spawn-fix"})
+            cp = phase_state.load(g)
+            self.assertEqual(phase_state.active_nodes(cp), ["branch/log-fix", "branch/spawn-fix"])
+            # 非线性：先记录后声明的依赖节点也可以，之后重新打开
+            rec = T(g, "s1", {"action": "record", "phase": "branch/log-fix", "evidence_refs": ["audit.md"]})
+            self.assertTrue(rec["ok"])
+            self.assertEqual(rec["verification"], "unverified")
+            T(g, "s1", {"action": "record", "phase": "摸底-基线测量", "evidence_refs": ["audit.md"]})
+            ro = T(g, "s1", {"action": "reopen", "phase": "branch/log-fix", "note": "发现新证据"})
+            self.assertEqual(ro["reopenCount"], 1)
+            cp = phase_state.load(g)
+            self.assertEqual(cp["nodes"]["branch/log-fix"]["recordStatus"], "reopened")
+            self.assertEqual(cp["nodes"]["branch/log-fix"]["dependsOn"], ["摸底-基线测量"])
             phase_state.touch_step(g, "s1", 4, 2)
             ptr = phase_state.note_session(g, "s2", "resumed")
             self.assertEqual(ptr["step"], 4)
             self.assertIsNone(phase_state.note_session(g, "s2", "resumed"))
+            self.assertIn("branch/spawn-fix", phase_state.prompt_block(g))
+
+    def test_evidence_file_existence_is_not_verification(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = Path(d)
+            (g / "candidate").mkdir()
+            (g / "candidate" / "report.json").write_text("{}")
+            phase_state.init(g, "g1", "s1", ["report.json"])
+            T = phase_state.apply_tool
+            T(g, "s1", {"action": "declare", "phase": "自定义阶段"})
+            T(g, "s1", {"action": "record", "phase": "自定义阶段", "evidence_refs": ["report.json"]})
+            # 模型不能通过工具把成果标为 verified
+            T(g, "s1", {"action": "deliverable", "deliverable": "report.json", "status": "verified"})
             cp = phase_state.load(g)
-            self.assertEqual(cp["completedPhases"], ["investigate"])
-            self.assertIn("investigate", phase_state.prompt_block(g))
+            self.assertTrue(cp["deliverables"]["report.json"]["evidence"][-1]["exists"])
+            self.assertEqual(cp["deliverables"]["report.json"]["recordStatus"], "recorded")
+            self.assertEqual(cp["deliverables"]["report.json"]["verification"]["status"], "unverified")
+            self.assertEqual(cp["nodes"]["自定义阶段"]["verification"]["status"], "unverified")
+            # 只有文件存在类检查通过，也不算验证
+            phase_state.apply_verification(g, {"overallStatus": "passed", "requirements": [
+                {"id": "deliverable:report.json", "kind": "file_exists", "status": "passed"}]})
+            self.assertEqual(phase_state.load(g)["deliverables"]["report.json"]["verification"]["status"], "unverified")
+            # 真实验收命令失败 -> failed；通过 -> verified
+            phase_state.apply_verification(g, {"overallStatus": "failed", "requirements": [
+                {"id": "check-report.json", "kind": "command_exit_zero", "status": "failed"}]})
+            self.assertEqual(phase_state.load(g)["deliverables"]["report.json"]["verification"]["status"], "failed")
+            phase_state.apply_verification(g, {"overallStatus": "passed", "requirements": [
+                {"id": "check-report.json", "kind": "command_exit_zero", "status": "passed"}]})
+            self.assertEqual(phase_state.load(g)["deliverables"]["report.json"]["verification"]["status"], "verified")
 
 
 class EvidenceProgressUnit(unittest.TestCase):
@@ -116,7 +157,7 @@ class LoopIntegration(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.old = {k: os.environ.get(k) for k in ("STAGE_E_MODEL_ROUTE_FILE", "STAGE_F_PHASE_CHECKPOINT",
-                                                   "STAGE_F_PHASE_DELIVERABLES", "STAGE_F_STOP_AFTER_PHASE")}
+                                                   "STAGE_F_PHASE_DELIVERABLES", "STAGE_F_PAUSE_AT_CHECKPOINT")}
 
     def tearDown(self):
         for k, v in self.old.items():
@@ -168,14 +209,15 @@ class LoopIntegration(unittest.TestCase):
     def test_phase_boundary_pause_then_new_process_resume(self):
         s1 = [reply([tc("read_file", {"path": "data.txt"}),
                      tc("write_file", {"path": "audit.md", "content": "# audit\nfound\n"}, 1)]),
-              reply([tc("checkpoint_phase", {"action": "complete", "phase": "investigate", "evidence_refs": ["audit.md"]})])]
+              reply([tc("checkpoint_phase", {"action": "declare", "phase": "基线摸底"}),
+                     tc("checkpoint_phase", {"action": "record", "phase": "基线摸底", "evidence_refs": ["audit.md"]}, 1)])]
         srv = ToolStubServer(lambda idx, body: s1[min(idx, len(s1) - 1)])
         ws = self.root / "ws"
         try:
             self.route(srv.port)
             os.environ["STAGE_F_PHASE_CHECKPOINT"] = "1"
             os.environ["STAGE_F_PHASE_DELIVERABLES"] = "audit.md,out.txt"
-            os.environ["STAGE_F_STOP_AFTER_PHASE"] = "investigate"
+            os.environ["STAGE_F_PAUSE_AT_CHECKPOINT"] = "1"
             wb = Workbench(ws)
             v = wb.submit("长目标：调查并交付 audit.md 与 out.txt", execution_mode="environment",
                           seed_files={"data.txt": "a\n"}, max_steps=8)
@@ -183,20 +225,21 @@ class LoopIntegration(unittest.TestCase):
             m = wb.meta(gid)
             self.assertEqual(m["status"], "paused")
             cp = phase_state.load(wb.gdir(gid))
-            self.assertEqual(cp["completedPhases"], ["investigate"])
-            self.assertEqual(cp["currentPhase"], "implement")
+            self.assertEqual(cp["nodes"]["基线摸底"]["recordStatus"], "recorded")
+            self.assertEqual(cp["nodes"]["基线摸底"]["verification"]["status"], "unverified")
             steps_before = len(m["envSteps"])
         finally:
             srv.close()
         # 全新 OS 进程接手：只读磁盘状态
         s2 = [reply([tc("write_file", {"path": "out.txt", "content": "fixed\n"}),
-                     tc("checkpoint_phase", {"action": "complete", "phase": "implement", "evidence_refs": ["out.txt"]}, 1)]),
-              reply([tc("checkpoint_phase", {"action": "complete", "phase": "verify", "evidence_refs": ["out.txt"]})]),
+                     tc("checkpoint_phase", {"action": "declare", "phase": "并行修复-B", "depends_on": ["基线摸底"]}, 1)]),
+              reply([tc("checkpoint_phase", {"action": "record", "phase": "并行修复-B", "evidence_refs": ["out.txt"]}),
+                     tc("checkpoint_phase", {"action": "deliverable", "deliverable": "out.txt"}, 1)]),
               reply([tc("finish", {"summary": "done", "deliverables": ["audit.md", "out.txt"]})])]
         srv2 = ToolStubServer(lambda idx, body: s2[min(idx, len(s2) - 1)])
         try:
             self.route(srv2.port)
-            os.environ.pop("STAGE_F_STOP_AFTER_PHASE", None)
+            os.environ.pop("STAGE_F_PAUSE_AT_CHECKPOINT", None)
             code = ("import sys, json; sys.path.insert(0, %r); from stage_e.orchestrator import Workbench; "
                     "wb = Workbench(%r); from stage_e.env_loop import resume_environment_goal; "
                     "resume_environment_goal(wb, %r); print(json.dumps({'session': wb.session}))") % (
@@ -207,15 +250,18 @@ class LoopIntegration(unittest.TestCase):
             wb2 = Workbench(ws)
             m2 = wb2.meta(gid)
             cp2 = phase_state.load(wb2.gdir(gid))
-            self.assertEqual(cp2["completedPhases"][:2], ["investigate", "implement"])
+            self.assertEqual(cp2["nodes"]["并行修复-B"]["recordStatus"], "recorded")
+            self.assertEqual(cp2["nodes"]["并行修复-B"]["dependsOn"], ["基线摸底"])
+            self.assertEqual(cp2["nodes"]["基线摸底"]["recordStatus"], "recorded")
             resumed = [s for s in cp2["sessions"] if s["event"] == "resumed"]
             self.assertEqual(len(resumed), 1)
-            self.assertEqual(resumed[0]["completedPhasesAtResume"], ["investigate"])
+            self.assertEqual(resumed[0]["recordedNodesAtResume"], ["基线摸底"])
             self.assertGreaterEqual(len(m2["envSteps"]), steps_before)
             first_prompt = json.dumps(srv2.calls[0], ensure_ascii=False)
-            self.assertIn("已完成阶段: investigate", first_prompt)
+            self.assertIn("基线摸底: 记录状态=recorded", first_prompt)
             view = wb2.view(gid)
-            self.assertEqual(view["phaseCheckpoint"]["currentPhase"], cp2["currentPhase"])
+            self.assertEqual(view["phaseCheckpoint"]["nodeOrder"], cp2["nodeOrder"])
+            self.assertEqual(view["phaseCheckpoint"]["contract"], "stage-f.dynamic-checkpoint-graph/2")
         finally:
             srv2.close()
 
