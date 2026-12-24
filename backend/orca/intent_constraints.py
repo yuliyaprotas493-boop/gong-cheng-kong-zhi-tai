@@ -20,15 +20,22 @@ _HALT = re.compile(
     r"(?:再|去|直接|真的|真正|实际|正式|自动|开始|继续|帮我|进行|擅自){0,3}"
     r"(?:执行|动手|开工|实施|落地|派发|派活|委托|启动任务|创建任务|登记任务|运行任务|操作|施工|"
     r"采取行动|改代码|动代码|修改代码|改动任何|修改任何|做任何|动任何|行动|"
+    r"(?:做|干|办|处理|继续)(?:这|那)(?:件事|个事|个任务|项工作|个了)|"
     r"(?:运行|做|改|动|开始|启动|继续|干|跑)(?:了|吧|啊|代码)?$)")
 _CONFIRM = re.compile(
-    r"(?:等|待|经|先问|先让|未经)我(?:的|再|来)?(?:确认|同意|批准|点头|答复|回复)?(?:再|后|$)|"
-    r"(?:确认|同意|批准)(?:之?后|了)?(?:才|再)|先(?:问我|确认)|"
+    r"(?:等|待|经|先问|先让|未经)我(?:的|再|来)?(?:确认|同意|批准|点头|答复|回复)?(?:再|[以之]?后|$)|"
+    r"(?:确认|同意|批准)(?:[以之]?后|了)?(?:才|再)|先(?:问我|确认)|"
     r"(?:如果|假如|若|只有).{1,48}(?:就|再|才|执行|开工)|(?:不要|禁止|不许|不得|别|不)(?:花钱|付费|扣费|付款|产生费用)")
 _ADVICE = re.compile(
     r"讨论|聊聊|先聊|只聊|只问|只想知道|(?:先|只|仅)(?:做|进行)?分析|你觉得|怎么看|能不能|要不要|"
-    r"是否|[吗呢][?]?$|[\u4e00-\u9fff]\?$|(?:比较|对比|评估).{0,16}(?:方案|选项|做法)|给.{0,8}(?:方案|思路|意见|办法)|"
+    r"[吗呢][?]?$|[\u4e00-\u9fff]\?$|(?:比较|对比|评估).{0,16}(?:方案|选项|做法)|给.{0,8}(?:方案|思路|意见|办法)|"
     r"建议(?!反馈)|怎么(?:做|改|办|设计|优化)|如何|帮我想")
+
+
+_INSPECTION = re.compile(
+    r"(?:请|帮我|请帮我|麻烦|麻烦你)?(?:检查|测试|验证|核实|核对).{1,32}是否"
+    r"(?:有效|正常|可用|生效|正确|一致|完整|可访问|可点击|通过)")
+_FILLER = re.compile(r"(?:请|先|也|同时|还|暂时|另外|而且|并且|再|都|那就|还是|麻烦|现在)*")
 
 
 def execution_conflict(text):
@@ -51,7 +58,7 @@ def execution_conflict(text):
             return "confirmation_required"
         if _STOP.search(part):
             return "retracted"
-        if _ADVICE.search(part):
+        if _ADVICE.search(part) or ("是否" in part and (part.count("是否") != 1 or not _INSPECTION.fullmatch(part))):
             return "advice_only"
         negative = _NEGATIVE.search(part)
         if not negative:
@@ -60,7 +67,7 @@ def execution_conflict(text):
         prefix, target = part[:negative.start()], part[negative.end():]
         if _HALT.match(target):
             return "retracted"
-        if prefix and prefix not in ("请", "先", "请先", "暂时"):
+        if not _FILLER.fullmatch(prefix):
             positive.append(prefix)
         denied.add(re.sub(r"^(?:再|直接)|[了吧]$", "", target))
         if len(denied) > 64:

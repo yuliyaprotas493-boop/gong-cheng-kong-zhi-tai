@@ -31,6 +31,26 @@ class MobileIntent(unittest.TestCase):
         self.assertFalse(goal_wakeup.read_config(self.path)["goals"])
         self.assertEqual(spend_account.status(self.root)["heldMicros"], 0)
 
+    def test_recheck_spoken_limits_before_dispatch(self):
+        before = self.db.read_bytes()
+        for text in ("等我确认以后再执行", "先别发布，也别改首页", "帮我改首页，先别做这件事"):
+            self.envelope["originalInput"] = text
+            self.rule["envelope"] = intent_entry.digest(self.envelope)
+            with self.subTest(text=text):
+                self.assertEqual(self.intake()["state"], "needs_decision")
+                self.assertEqual(self.db.read_bytes(), before)
+                self.assertFalse(self.clients)
+                self.assertEqual(spend_account.status(self.root)["heldMicros"], 0)
+
+    def test_inspection_needs_matching_grant(self):
+        self.envelope["originalInput"] = "请检查登录按钮是否有效"
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            self.intake()
+        self.assertFalse(self.clients)
+        self.rule["envelope"] = intent_entry.digest(self.envelope)
+        self.assertEqual(self.intake()["state"], "enrolled")
+        self.assertEqual(len(self.prompts()), 1)
+
     def test_advice_does_not_need_execution(self):
         self.spec["mode"] = "suggest"
         self.envelope["originalInput"] = "先给我两个方案，别执行"
@@ -74,6 +94,8 @@ class LanguageBoundaries(unittest.TestCase):
     def test_withdrawals_conditions_and_conflicts(self):
         from intent_constraints import execution_conflict
         for text in (
+            "请检查登录按钮是否有效？", "先别发布也别改首页", "请检查是否执行",
+            "等我同意之后再做", "帮我改首页，别干这件事", "先别发布，同时不要改首页",
             "改首页，算了", "写文案。先别做了", "做网站，改为做海报", "先执行，不，还是不要了",
             "撤回刚才的安排", "先把首页改完，之前的作废", "别执行，直接做",
             "帮我改首页但是不要改首页", "不要上线，直接上线", "先别\u200b执 行",
