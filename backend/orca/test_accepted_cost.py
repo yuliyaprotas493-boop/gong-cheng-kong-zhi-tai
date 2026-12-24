@@ -335,7 +335,11 @@ class Consultation(unittest.TestCase):
         settle(self.root, 1)
         report = cost.report(self.path, "CNY")
         self.assertEqual(report["stages"]["consult"]["settledMicros"], "2")
-        self.assertEqual(report["costPerAcceptedMicros"], "11")
+        # Councils.configure seeded two paid work-bing probes without task records.
+        self.assertEqual(report["settledPartPerAcceptedMicros"], "11")
+        self.assertEqual((report["unknownInvocations"], report["unknownCharges"]), (2, 2))
+        self.assertFalse(report["completeAccounting"])
+        self.assertIsNone(report["costPerAcceptedMicros"])
 
 
 class ReadOnlyMaterials(unittest.TestCase):
