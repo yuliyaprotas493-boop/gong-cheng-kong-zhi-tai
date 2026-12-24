@@ -84,6 +84,8 @@ class Workbench:
 
     def event(self, gid: str, kind: str, **fields) -> None:
         rec = {"at": int(time.time()), "goalId": gid, "kind": kind, "session": self.session, **fields}
+        from .views import event_delta
+        rec["delta"] = event_delta(self, gid, kind, fields)
         with open(self.gdir(gid) / "events.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         for q in list(self.listeners):

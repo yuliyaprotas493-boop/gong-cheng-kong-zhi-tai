@@ -35,6 +35,11 @@ def get(wb, path: str, static_built: bool = False):
             if len(parts) == 5 and parts[4] == "reconcile-audit":
                 f = wb.gdir(gid) / "reconcile-audit.jsonl"
                 return 200, (f.read_bytes() if f.is_file() else b""), "text/plain; charset=utf-8"
+            if len(parts) == 5 and parts[4] == "phases":
+                from .phase_state import public_view
+                wb.meta(gid)
+                cp = public_view(wb.gdir(gid))
+                return (200, cp, "json") if cp else (404, {"error": "phase checkpoint not enabled"}, "json")
             if len(parts) == 5 and parts[4] == "brief":
                 f = wb.gdir(gid) / "handoff-brief.md"
                 return 200, (f.read_bytes() if f.is_file() else b""), "text/plain; charset=utf-8"

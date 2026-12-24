@@ -68,7 +68,9 @@ def build_view(wb: Workbench, gid: str) -> dict:
                           "pending": d["state"] == "pending", "approval": d["type"] == "approval",
                           "question": d["type"] == "question", "answer": d.get("answer") or "",
                           "answerKey": "answer:" + d["id"],
-                          "stateLabel": {"pending": "待你决定", "approved": "已同意", "rejected": "已拒绝", "answered": "已回复"}.get(d["state"], d["state"])})
+                          "stateLabel": {"pending": "待你决定", "approved": "已同意", "rejected": "已拒绝", "answered": "已回复"}.get(d["state"], d["state"]),
+                          **{k: d[k] for k in ("recommendation", "reason", "consequence")
+                             if isinstance(d.get(k), str) and d.get(k).strip()}})
     artifacts = []
     for r in m["receipts"].values():
         artifacts += [{"path": a["path"], "sha256": a["sha256"], "bytes": a["bytes"], "unitId": r.get("unitId", r.get("invocationId", ""))} for a in r.get("artifacts", [])]
@@ -164,6 +166,13 @@ def build_view(wb: Workbench, gid: str) -> dict:
                                   + ("（与 D 账本一致）" if (view.get("receiptConsistency") or {}).get("ok") else "（回执一致性未确认）")
                                   + (f" · 上下文模式 {view['historyMode']}" if view.get("historyMode") else ""))
     view["executionMode"] = m.get("executionMode", "task_graph")
+    view["stateVersion"] = int(m.get("stateVersion", 0))
+    from .phase_state import public_view as _phase_view
+    _cp = _phase_view(wb.gdir(gid))
+    if _cp is not None:
+        view["phaseCheckpoint"] = _cp
+    if m.get("evidenceProgress") is not None:
+        view["evidenceProgress"] = m.get("evidenceProgress")
     view["stateVersion"] = m.get("stateVersion", 0)
     view["committedStateVersion"] = m.get("committedStateVersion")
     view["candidateDiff"] = m.get("candidateDiff")
@@ -311,3 +320,22 @@ def origin_text(p: dict) -> str:
     if p and p.get("fallbackReason"):
         label += "，原因 " + str(p["fallbackReason"])
     return label
+
+
+_DELTA_DOMAINS = (
+    ("decision", "decisions"), ("authority", "authority"), ("paused", "authority"), ("revision", "authority"),
+    ("acceptance", "acceptance"), ("phase", "phases"), ("commit", "deliverables"), ("handoff", "continuity"),
+    ("env_tool", "candidate"), ("env_started", "status"), ("evidence", "progress"), ("receipt", "receipts"),
+)
+
+
+def event_delta(wb, gid: str, kind: str, fields: dict | None = None) -> dict:
+    """SSE change 事件的轻量增量元数据：goalId、stateVersion、changedDomains。只描述变化域，不携带正文。"""
+    domains = sorted({dom for token, dom in _DELTA_DOMAINS if token in str(kind)}) or ["status"]
+    sv = (fields or {}).get("stateVersion")
+    if sv is None:
+        try:
+            sv = int((read_json(wb.gdir(gid) / "meta.json", {}) or {}).get("stateVersion", 0))
+        except Exception:  # noqa: BLE001
+            sv = 0
+    return {"goalId": gid, "stateVersion": int(sv or 0), "changedDomains": domains, "kind": kind}

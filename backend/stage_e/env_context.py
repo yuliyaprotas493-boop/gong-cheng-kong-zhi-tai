@@ -128,12 +128,15 @@ def render_latest(latest: dict | None) -> list[str]:
 
 def build_messages(*, goal_text: str, candidate_dir: Path, state_version: int, candidate_diff: dict | None,
                    revisions: list[dict], journal: list[dict], latest: dict | None, step: int,
-                   max_steps: int, acceptance_pin: str | None = None) -> list[dict]:
+                   max_steps: int, acceptance_pin: str | None = None,
+                   phase_note: str | None = None) -> list[dict]:
     """构造本步发送给模型的紧凑消息（system + 单个 user），与历史长度无关地保持有界。"""
     parts = [f"目标：\n{goal_text}", "",
              f"【当前状态快照】stateVersion={state_version}；当前为第 {step} 步，总步数上限 {max_steps}，剩余 {max_steps - step + 1} 步。"]
     parts += manifest_lines(candidate_dir)
     parts.append(diff_line(candidate_diff))
+    if phase_note:
+        parts.append(str(phase_note))
     for rev in revisions or []:
         pr = rev.get("planRevision")
         seg = [f"[D 阶段权威目标修订 planRevision={pr}]"]

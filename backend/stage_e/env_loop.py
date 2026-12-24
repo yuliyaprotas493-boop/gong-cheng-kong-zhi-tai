@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import authority, env_commit, env_context, env_continuous, env_gate, env_state, env_tools, handoff
+from . import evidence_progress, phase_state
 from . import acceptance as acceptance_mod
 from .env_llm import chat_tools
 from .model_bridge import ModelError, origin_label
@@ -86,6 +87,8 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
     mem = env_context.load_memory(gdir)
     legacy_messages = messages if (messages and not mem.get("journal") and not mem.get("latest")
                                    and (gdir / "env-messages.json").is_file() and not (gdir / "env-memory.json").is_file()) else None
+    phase_state.note_session(gdir, wb.session, "resumed")
+    prog = read_json(gdir / "evidence-progress.json", None) or evidence_progress.new_state()
     naive_base = env_context.messages_chars([
         {"role": "system", "content": ENV_SYSTEM_PROMPT},
         {"role": "user", "content": f"目标：\n{wb.meta(gid).get('text', '')}\n\n{_snapshot_context(candidate_dir)}"},
@@ -112,6 +115,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 state_version=int(m.get("stateVersion", 0)), candidate_diff=m.get("candidateDiff"),
                 revisions=revisions, journal=list(mem.get("journal") or []), latest=mem.get("latest"),
                 step=step, max_steps=max_steps, acceptance_pin=m.get("acceptancePin"),
+                phase_note=phase_state.prompt_block(gdir),
             )
         finally:
             env_context.restore_internal_logs(candidate_dir, stash)
@@ -121,8 +125,9 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         _save_messages(gdir, payload)
         prompt_chars = env_context.messages_chars(payload)
         naive_chars = env_context.naive_chars(mem.get("naiveMessages") or [], naive_base)
+        tools = env_tools.TOOL_SCHEMAS + ([phase_state.PHASE_TOOL_SCHEMA] if phase_state.load(gdir) else [])
         try:
-            res = chat_tools(route, payload, tools=env_tools.TOOL_SCHEMAS, kind="env_step", goal_id=gid, attempt=step)
+            res = chat_tools(route, payload, tools=tools, kind="env_step", goal_id=gid, attempt=step)
         except ModelError as e:
             env_gate.receipt_model_call(wb, m, model_iid, route, None, error=str(e)[:200])
             m = wb.meta(gid)
@@ -178,9 +183,24 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             continue
 
         halted_by_auth = False
+        phase_boundary_stop = None
         for idx, tc in enumerate(tcs):
             name = tc["name"]
             args = tc["arguments"] if isinstance(tc["arguments"], dict) else {}
+            if name == "checkpoint_phase":
+                out = phase_state.apply_tool(gdir, wb.session, args) if not tc.get("parseError") else \
+                    {"ok": False, "error": tc["parseError"]}
+                _add_call(latest, step, name, args, out, tc, candidate_dir, naive)
+                step_rec["tools"].append({"name": name, "ok": bool(out.get("ok"))})
+                evidence_progress.observe_call(prog, step, name, args, out)
+                wb.event(gid, "phase_checkpoint", step=step, ok=bool(out.get("ok")),
+                         currentPhase=out.get("currentPhase"))
+                import os
+                stop_after = os.environ.get("STAGE_F_STOP_AFTER_PHASE", "")
+                if out.get("ok") and out.get("completed") and out.get("completed") == stop_after:
+                    phase_boundary_stop = out.get("completed")
+                continue
+
             if name == "finish":
                 if tc.get("parseError"):
                     out = {"ok": False, "error": tc["parseError"]}
@@ -229,6 +249,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             })
             wb.event(gid, "env_tool", step=step, tool=name, ok=bool(tool_out.get("ok")),
                      stateVersion=m.get("stateVersion", 0))
+            evidence_progress.observe_call(prog, step, name, args, tool_out)
 
         m.setdefault("envSteps", []).append(step_rec)
         remaining = max_steps - step
@@ -236,7 +257,19 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             latest["notices"].append(f"[环境预算提醒] 仅剩 {remaining} 步，请立刻写出/确认最终交付物并调用 finish。")
         mem["latest"] = latest
         write_json(gdir / "env-memory.json", mem)
+        write_json(gdir / "evidence-progress.json", prog)
         wb.save(m)
+        phase_state.touch_step(gdir, wb.session, step, int(m.get("stateVersion", 0)))
+        if halted_by_auth:
+            return wb.meta(gid)
+        if phase_boundary_stop and finish_args is None:
+            m = wb.meta(gid)
+            m["status"], m["paused"] = "paused", True
+            m["phaseBoundaryPause"] = {"afterPhase": phase_boundary_stop, "step": step, "session": wb.session}
+            wb.save(m)
+            wb.event(gid, "phase_boundary_pause", afterPhase=phase_boundary_stop, step=step)
+            handoff.seal(wb, m, "phase-boundary-pause")
+            return m
         if halted_by_auth:
             return wb.meta(gid)
         if finish_args is None:
@@ -245,6 +278,15 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 return wb.meta(gid)
             if verdict == "stop_loss":
                 aborted_reason = "acceptance_stop_loss"
+                break
+            stuck = evidence_progress.stuck(prog)
+            if stuck["stop_loss"] and wb.meta(gid).get("acceptanceStatus") != "passed":
+                m = wb.meta(gid)
+                m["stopLoss"] = dict(stuck, at=int(time.time()), trigger="evidence_progress")
+                m["evidenceProgress"] = evidence_progress.summary(prog)
+                wb.save(m)
+                wb.event(gid, "evidence_stop_loss", reason=stuck["reason"])
+                aborted_reason = "evidence_stop_loss:" + stuck["reason"]
                 break
         if finish_args is not None:
             verdict = env_commit.acceptance_on_finish(wb, gid, route, finish_args, step, max_steps, latest, mem)
@@ -258,7 +300,13 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         if finish_args is None and aborted_reason is None:
             aborted_reason = f"max_steps_reached:{max_steps}"
 
-    return env_commit.final_gate(wb, gid, route, finish_args, aborted_reason)
+    out = env_commit.final_gate(wb, gid, route, finish_args, aborted_reason)
+    out["evidenceProgress"] = evidence_progress.summary(prog)
+    out["stationMode"] = evidence_progress.station_mode(prog)
+    if phase_state.load(gdir):
+        out["phaseCheckpoint"] = phase_state.public_view(gdir)
+    wb.save(out)
+    return out
 
 
 def _add_call(latest: dict, step: int, name: str, args: dict, out: dict, tc: dict,
@@ -282,7 +330,8 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
                          max_steps: int = DEFAULT_MAX_STEPS,
                          acceptance_requirements: list | None = None,
                          acceptance_files: dict | None = None,
-                         max_repairs: int | None = None) -> dict:
+                         max_repairs: int | None = None, phase_deliverables: list | None = None,
+                         enable_phases: bool = False) -> dict:
     route, diag = resolve_route()
     if route is None:
         raise ValueError("environment 模式需要可用的模型线路: " + str(diag.get("reason")))
@@ -317,6 +366,10 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
         authority.bind(wb, gid, d_goal_id, cfg)
     (gdir / "env-messages.json").unlink(missing_ok=True)
     (gdir / "env-memory.json").unlink(missing_ok=True)
+    import os
+    env_dels = [x for x in os.environ.get("STAGE_F_PHASE_DELIVERABLES", "").split(",") if x.strip()]
+    if enable_phases or phase_deliverables or os.environ.get("STAGE_F_PHASE_CHECKPOINT") == "1" or env_dels:
+        phase_state.init(gdir, gid, wb.session, list(phase_deliverables or env_dels))
     _run_loop(wb, gid, route, None, max_steps=max_steps)
     return wb.view(gid)
 
