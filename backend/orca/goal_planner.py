@@ -8,6 +8,7 @@ from pathlib import Path
 
 import model_resources as mr
 import decision_rooms
+from intent_constraints import execution_conflict
 import plan_proof
 from plan_proof import current, existing_goal, read_record
 from result_scope import require_scope
@@ -134,6 +135,8 @@ def proposal(root, record):
 def plan(db, root, channel_id, envelope, *, factory=mr.open_client,
          delegation_guard=None, binding=None, consultation=None, families=None, delivery_constraints=None):
     validate_request(envelope)
+    if execution_conflict(envelope["originalInput"]):
+        raise BlockedError("intent requires confirmation")
     if binding is not None and (delegation_guard is None or delegation_guard() is not True):
         raise BlockedError("planning delegation missing or changed")
     root = Path(root).resolve()

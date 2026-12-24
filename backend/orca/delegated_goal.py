@@ -12,6 +12,7 @@ from channels import goal_origin
 from task_snapshot import JsonSnapshot
 from delivery_evidence import mapped, verify
 from intent_entry import digest
+from intent_constraints import execution_conflict
 
 
 def validate(rule):
@@ -40,7 +41,7 @@ def validate(rule):
 
 def permitted(config, rule, channel, envelope, *, readonly=False):
     validate(rule)
-    if (envelope.get("images") or "imageScope" in envelope
+    if (execution_conflict(envelope["originalInput"]) or envelope.get("images") or "imageScope" in envelope
             or not mapped(envelope["acceptance"], rule.get("criteria"))
             or any(not goal_planner.gc.KEY.fullmatch(c["step"]) for c in rule["criteria"])
             or rule["mode"] != "execute" or rule["channel"] != channel
@@ -69,6 +70,8 @@ def binding(rule, path):
 
 
 def authorize_apply(record, rule, guard, path, contract):
+    if execution_conflict(contract["originalInput"]):
+        raise BlockedError("intent requires confirmation")
     identity = binding(rule, path)
     if (not goal_origin.known_plan(record) or record.get("delegationBinding") != identity or (rule is not None and
             (guard is None or guard() is not True or not matches_plan(rule, contract)

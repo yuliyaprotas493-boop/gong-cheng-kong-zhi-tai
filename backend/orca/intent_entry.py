@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 import decision_record
+from intent_constraints import execution_conflict
 from channel_tasks import ChannelTasks
 
 
@@ -51,7 +52,7 @@ def decide(db, channel, contract, *, subject, project, mode, generation, grant,
                 # Never register a longer-lived authority than the host gave us.
                 reason = "grant_too_short"
             else:
-                reason = "authorized"
+                reason = execution_conflict(contract["originalInput"]) or "authorized"
     allowed = reason == "authorized"
     refs = ()
     material_digest = None
