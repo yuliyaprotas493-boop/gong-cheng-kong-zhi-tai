@@ -140,3 +140,46 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 - 旧 D 阶段 goal_runner 能创建目标，但 tick 没有派发（`no_authorized_route`），因为本机没有 D 阶段可用的模型线路。它没有产出交付物，所以这里不能比较交付质量，只能记录它在本机的实际状态。
 - 强单模型维度：**本机无法实测**，原因 `no_model_route_configured`。没有调用任何模型，也没有编造任何对比数字。配置一条已授权且零额外费用的线路后，可用上面的复验命令重跑；强单模型基线的同预算调用口径仍需单独定义。
 - 因此本轮不能得出 Stage E 优于或劣于强单模型、旧 D 工作台的质量结论。
+
+
+## 8. Round 3：接入用户授权的真实模型测试线路（如实记录：本轮真实模型输出未通过，已用尽调用上限）
+
+线路：第三方中转站 `https://api.openai-next.com/v1`，模型 `deepseek-v4.1-flash-1214`，funding `user_authorized_test`。密钥只从环境变量 `STAGE_E_TEST_API_KEY` 读取，线路文件放在 /tmp，未入库。费用未知，全部记为 unknown/NULL，不按 0 计。
+
+### 8.1 真实调用账单（硬上限 15 次，已全部用完）
+
+| # | 用途 | 结果 | prompt | completion | 延迟 ms |
+|---|---|---|---|---|---|
+| 1 | 连通性探测（Python urllib） | HTTP 403，Cloudflare 1010 拒绝 Python-urllib 默认 UA | 无 usage | 无 usage | 124 |
+| 2 | 连通性探测（curl） | HTTP 200，返回 OK | 33 | 2 | 2396 |
+| 3–8 | 任务 1 比较：规划 3 次 + 界面声明 3 次 | 6 次全部 finish=length，completion 恰好 2048，输出被截断 | 1214 / 1268 / 1322 / 6340 / 6380 / 6420 | 2048 × 6 | 14755 / 14682 / 14942 / 15582 / 15775 / 15705 |
+| 9–14 | 任务 2 工程：规划 3 次 + 界面声明 3 次 | 同上，6 次全部截断 | 1200 / 1254 / 1308 / 6350 / 6390 / 6430 | 2048 × 6 | 13076 / 12980 / 12287 / 15143 / 13927 / 12799 |
+| 15 | 任务 3 写作：规划第 1 次 | 截断；之后的规划纠错与界面声明被调用上限拦截（model_call_cap_reached:15），没有发出请求 | 1203 | 2048 | 17762 |
+
+合计：HTTP 请求 15 次；prompt 47112，completion 26626，total 73738（探测 1 无 usage，未计入）。工作台 13 次调用的延迟在 12.3–17.8 秒之间，平均约 14.6 秒。
+
+### 8.2 核心发现
+- **模型生成的 genkernel 提案与 stage-e.genui/1 声明：0 次通过。** 13 次工作台调用的 completion_tokens 每次都恰好等于 max_tokens=2048，规划侧记录为“输出因 max_tokens 被截断”，界面声明侧记录为“声明必须是 JSON 对象”。自纠错按设计执行了（每个环节最多 2 次），但截断在同样的上限下重复出现，纠错没有效果，只消耗了额度。
+- 因此三个任务的规划来源与界面声明来源都如实标为 `local_deterministic`（回退原因分别是 kernel_rejected_after_repairs、declaration_rejected_after_repairs、model_call_cap_reached:15）。**本轮没有得到任何真实模型生成的工作结构或界面声明**，不能宣称真实模型驱动的生成已经成立。
+- 三个任务最终都 completed，独立核验 PASS，但这是本地确定性规划器加 bwrap 沙箱的结果（墙钟 91948 / 80498 / 17971 ms，其中大部分是等待模型响应；单元峰值树 RSS 约 19 MB），交付物内容是本地模板生成的，不是模型写的。
+- 三个任务的界面原语统计完全相同，因为用的都是本地回退声明。**本轮无法证明真实模型会让不同目标产生实质不同的界面。**
+- 截断原因尚未查明：模型原文当时没有落盘。可能是推理内容占用了 completion 额度，也可能是模型输出本身超过 2048 tokens 或没有按 JSON 输出。已补上诊断开关 `STAGE_E_MODEL_TRACE_DIR`（保存模型原文、finish_reason、reasoning 字符数，不含密钥与请求头），并改为遇到 finish=length 时不再重试，避免重复消耗额度。这两处修改尚未经过真实调用验证。
+- 模型桥已加 `User-Agent: curl/8.5.0`，因为中转站的 Cloudflare 规则拒绝 Python 默认 UA。
+
+### 8.3 等预算对比
+- Stage E（真模型驱动）：没有成功。模型被调用了，但输出全部截断，实际执行的是回退路径。
+- 强单模型基线（同一线路、同一模型）：**没有执行**。轮到它时调用上限已经用完，3 个任务都记为 error=model_call_cap_reached:15，没有任何单模型数字。因此本轮**无法判定胜负**。
+- 旧 D 工作台 goal_runner：三个任务都停在 phase=ready，dispatchCount=0，原因 no_authorized_route，没有交付物。
+
+### 8.4 D/E 账本融合
+- 新增 `backend/stage_e/ledger.py`：Stage E 的每次模型调用通过 D 阶段 `genai_spans.record_span` 写入 D 阶段 SQLite span 账本（默认 `backend/orca/genai-spans.sqlite3`，设置了 CONSOLE_DATA_DIR 时写到该目录下）。未知费用时 actual_cost_usd 与 estimated_cost_usd 都是 NULL，cost_source=unpriced。本轮 13 条 span 全部如此。
+- 同一个 SQLite 文件里新增附加表 `stage_e_goals`，记录目标状态、来源、调用次数、token 与费用口径。本轮 3 个目标的 cost_micros 都是 NULL，cost_known=0。
+- 边界（如实说明）：D 阶段的目标账本本身是 ChannelTasks 的 JSON 快照存储（goal_web 配置里的 `db`），不是 SQLite。本轮**没有**把 Stage E 目标写进这份 D 目标存储，因为私自加字段或伪造 D 目标可能影响 D 的派发语义。Stage E 的执行状态仍以各目标目录下的 meta.json 与连续性胶囊为准。所以“目标状态共用 D 权威账本”只做到了共用 SQLite 调用/费用账本，目标状态这一层还没有合一。
+
+### 8.5 主应用浏览器实测
+- `scripts/test-stage-e-main-app-browser.mjs` 回归通过（MAIN APP BROWSER E2E OK，含跨进程重启接手与独立核验 PASS），但这是在没有模型线路的情况下跑的，界面来源是本地回退。
+- **真模型驱动的主应用浏览器实测没有进行**：没有成功的模型声明，调用额度也已用完。
+
+### 8.6 剩余边界与下一步前提
+1. 需要先弄清截断原因（打开 STAGE_E_MODEL_TRACE_DIR 后再做 1 次小规模真实调用），然后决定是提高 max_tokens、关闭推理，还是改用 JSON 输出模式。这需要用户同意追加调用额度，目前 15 次上限已经用完。
+2. 强单模型对比、真模型 GenUI 差异、真模型浏览器实测都要等模型输出能通过校验之后再做。

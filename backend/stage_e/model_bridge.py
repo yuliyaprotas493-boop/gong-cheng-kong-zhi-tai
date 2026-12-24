@@ -64,7 +64,12 @@ def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kin
         except (KeyError, IndexError, TypeError):
             raise ModelError("missing_choices") from None
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        msg = choice.get("message") or {}
+        reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
         res = {"text": text or "", "elapsedMs": int((time.monotonic() - t0) * 1000),
+               "reasoningChars": len(reasoning) if isinstance(reasoning, str) else 0,
+               "reasoningTokens": ((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                                   if isinstance(usage.get("completion_tokens_details"), dict) else None),
                "usage": {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")} if usage else None,
                "responseModel": data.get("model"), "finishReason": choice.get("finish_reason"), "callNo": call_no}
         return res
@@ -75,7 +80,20 @@ def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kin
         ms = int((time.monotonic() - t0) * 1000)
         # 本机协议桩的调用也如实入账，但 meta.protocolTestHarness=true，绝不冒充真实模型
         rec = ledger.record_model_call(route, kind, goal_id, res, ms, outcome, err, attempt)
+        trace_dir = os.environ.get("STAGE_E_MODEL_TRACE_DIR", "").strip()
+        if trace_dir and res is not None:  # 诊断用：保存模型原文（不含密钥、不含请求头），默认关闭
+            try:
+                td = Path(trace_dir)
+                td.mkdir(parents=True, exist_ok=True)
+                n = len(list(td.glob("*.json")))
+                (td / ("%03d-%s-%s-a%d.json" % (n + 1, kind, goal_id or "none", attempt))).write_text(json.dumps(
+                    {"kind": kind, "goalId": goal_id, "attempt": attempt, "finishReason": res.get("finishReason"),
+                     "usage": res.get("usage"), "reasoningChars": res.get("reasoningChars"),
+                     "content": res.get("text")}, ensure_ascii=False, indent=1), encoding="utf-8")
+            except OSError:
+                pass
         CALLS.append({"kind": kind, "goalId": goal_id, "attempt": attempt, "elapsedMs": ms, "outcome": outcome,
+                      "reasoningChars": (res or {}).get("reasoningChars"), "contentChars": len((res or {}).get("text") or ""),
                       "error": err or None, "usage": (res or {}).get("usage"), "callNo": call_no,
                       "finishReason": (res or {}).get("finishReason"), "ledger": rec})
 
@@ -124,7 +142,9 @@ def call_records(calls: list[dict]) -> list[dict]:
     return [{"kind": c["kind"], "attempt": c["attempt"], "elapsedMs": c["elapsedMs"], "outcome": c["outcome"],
              "promptTokens": (c.get("usage") or {}).get("prompt_tokens"),
              "completionTokens": (c.get("usage") or {}).get("completion_tokens"),
-             "usageKnown": bool(c.get("usage")), "spanId": (c.get("ledger") or {}).get("spanId")} for c in calls]
+             "usageKnown": bool(c.get("usage")), "spanId": (c.get("ledger") or {}).get("spanId"),
+             "finishReason": c.get("finishReason"), "contentChars": c.get("contentChars"),
+             "reasoningChars": c.get("reasoningChars")} for c in calls]
 
 
 def derive_stations(proposal: dict, gid: str) -> list[dict]:
@@ -183,10 +203,13 @@ def plan_with_model(text: str, gid: str, route: dict) -> dict:
                         "normalizations": notes,
                         "modelTrace": trace(route, attempts, total_ms, res, calls), "modelCalls": call_records(calls)}
         attempts.append({"attempt": i + 1, "verdict": (plan or {}).get("verdict", "rejected"), "errors": errs[:8]})
+        if res.get("finishReason") == "length":
+            break  # 被 max_tokens 截断时原样重试只会再次截断，停止纠错以节省额度
         messages = messages + [{"role": "assistant", "content": res["text"][:12000]},
                                {"role": "user", "content": "上一次提案未通过准入。精确错误："
                                 + json.dumps(errs[:8], ensure_ascii=False) + "。请只输出修正后的 JSON。"}]
-    err = ModelError("kernel_rejected_after_repairs")
+    err = ModelError("output_truncated_by_max_tokens" if res.get("finishReason") == "length"
+                     else "kernel_rejected_after_repairs")
     err.trace = trace(route, attempts, total_ms, res, CALLS[mark:])  # type: ignore[attr-defined]
     err.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
     raise err
@@ -226,11 +249,15 @@ def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
             return {"declaration": decl, "trace": trace(route, [{"attempt": i + 1, "valid": True}] + [
                 {"attempt": r["attempt"], "valid": False} for r in rejections], total, res, calls),
                     "rejections": rejections, "calls": call_records(calls)}
-        rejections.append({"attempt": i + 1, "issues": verdict["issues"][:8]})
+        rejections.append({"attempt": i + 1, "issues": verdict["issues"][:8], "finishReason": res.get("finishReason"),
+                           "contentChars": len(res.get("text") or ""), "reasoningChars": res.get("reasoningChars")})
+        if res.get("finishReason") == "length":
+            break  # 截断的声明重试仍会截断，停止纠错以节省额度
         messages = messages + [{"role": "assistant", "content": res["text"][:12000]},
                                {"role": "user", "content": "声明未通过校验：" + json.dumps(verdict["issues"][:8], ensure_ascii=False)
                                 + "。请只输出修正后的 JSON。"}]
-    err = ModelError("declaration_rejected_after_repairs")
+    err = ModelError("declaration_truncated_by_max_tokens" if res.get("finishReason") == "length"
+                     else "declaration_rejected_after_repairs")
     err.rejections = rejections  # type: ignore[attr-defined]
     err.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
     raise err

@@ -1,119 +1,1161 @@
 {
   "schema": "stage-e.three-task-comparison/1",
-  "budget": "额外付费 $0；仅本机零费用能力",
-  "scratch": "/tmp/stage-e-compare-ilk_noi1",
+  "budget": "用户授权的第三方中转站测试线路；费用未知（unknown），不按 0 计；同一模型、同一 max_tokens",
+  "scratch": "/workspace/stage-e-live/compare",
+  "route": {
+    "id": "openai-next-test",
+    "model": "deepseek-v4.1-flash-1214",
+    "funding": "user_authorized_test",
+    "maxTokens": 2048,
+    "callCap": 15,
+    "protocolTestHarness": false
+  },
   "stageE": [
     {
       "task": "compare",
       "goal": "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认",
+      "goalId": "g-82d69e9528",
+      "workspace": "/workspace/stage-e-live/compare/stage-e-compare",
       "status": "completed",
       "approvals": 1,
       "planningOrigin": "local_deterministic",
+      "planningModel": "deepseek-v4.1-flash-1214",
+      "planningAttempts": null,
+      "planningFallbackReason": "kernel_rejected_after_repairs",
       "declarationOrigin": "local_deterministic",
-      "shape": "compare",
-      "units": [
-        "intake",
-        "probe-1",
-        "probe-2",
-        "probe-3",
-        "decide",
-        "deliver",
-        "review"
+      "declarationModel": null,
+      "declarationRejections": [
+        {
+          "attempt": 1,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        },
+        {
+          "attempt": 2,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        },
+        {
+          "attempt": 3,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        }
       ],
-      "wallMs": 526,
-      "maxUnitPeakTreeRssKb": 19108,
+      "declarationFallbackReason": "declaration_rejected_after_repairs",
+      "shape": "compare",
+      "participants": [
+        "执笔者",
+        "比较者",
+        "复核者"
+      ],
+      "units": [
+        {
+          "id": "intake",
+          "participant": "执笔者",
+          "dependsOn": [],
+          "capability": "fn.fs.write",
+          "reviews": null
+        },
+        {
+          "id": "probe-1",
+          "participant": "比较者",
+          "dependsOn": [
+            "intake"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "probe-2",
+          "participant": "比较者",
+          "dependsOn": [
+            "intake"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "probe-3",
+          "participant": "比较者",
+          "dependsOn": [
+            "intake"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "decide",
+          "participant": "执笔者",
+          "dependsOn": [
+            "probe-1",
+            "probe-2",
+            "probe-3"
+          ],
+          "capability": "decision",
+          "reviews": null
+        },
+        {
+          "id": "deliver",
+          "participant": "执笔者",
+          "dependsOn": [
+            "decide"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "review",
+          "participant": "复核者",
+          "dependsOn": [
+            "deliver"
+          ],
+          "capability": "cmd.python3",
+          "reviews": "deliver"
+        }
+      ],
+      "stations": [
+        {
+          "key": "执笔者",
+          "seat": "gong.1"
+        },
+        {
+          "key": "比较者",
+          "seat": "bing.1"
+        },
+        {
+          "key": "复核者",
+          "seat": "xing.1"
+        }
+      ],
+      "modelCalls": [
+        {
+          "kind": "plan",
+          "attempt": 1,
+          "elapsedMs": 14755,
+          "outcome": "ok",
+          "promptTokens": 1214,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "507f47c1e05744a1"
+        },
+        {
+          "kind": "plan",
+          "attempt": 2,
+          "elapsedMs": 14682,
+          "outcome": "ok",
+          "promptTokens": 1268,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "0e2ecb8b6af644f3"
+        },
+        {
+          "kind": "plan",
+          "attempt": 3,
+          "elapsedMs": 14942,
+          "outcome": "ok",
+          "promptTokens": 1322,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "45c2c2fa4e604809"
+        },
+        {
+          "kind": "genui",
+          "attempt": 1,
+          "elapsedMs": 15582,
+          "outcome": "ok",
+          "promptTokens": 6340,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "057f6793b42b4f5b"
+        },
+        {
+          "kind": "genui",
+          "attempt": 2,
+          "elapsedMs": 15775,
+          "outcome": "ok",
+          "promptTokens": 6380,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "27bce664fcd74aef"
+        },
+        {
+          "kind": "genui",
+          "attempt": 3,
+          "elapsedMs": 15705,
+          "outcome": "ok",
+          "promptTokens": 6420,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "a6388ebee1d744b8"
+        }
+      ],
+      "declarationPrimitives": [
+        "Stack",
+        "Row",
+        "Button",
+        "Button",
+        "Heading",
+        "Row",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Row",
+        "Metric",
+        "Field",
+        "Repeat",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Progress",
+        "Repeat",
+        "Field",
+        "Repeat",
+        "Stack",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Text",
+        "Text",
+        "Section",
+        "Repeat",
+        "Row",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Disclosure",
+        "Repeat",
+        "Text",
+        "Section",
+        "Field",
+        "Code",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Field",
+        "Text",
+        "Button"
+      ],
+      "declarationPrimitiveCounts": {
+        "Button": 3,
+        "Code": 1,
+        "Disclosure": 1,
+        "Field": 15,
+        "Heading": 1,
+        "Metric": 1,
+        "Progress": 1,
+        "Repeat": 5,
+        "Row": 8,
+        "Section": 5,
+        "Stack": 2,
+        "Status": 4,
+        "Text": 9
+      },
+      "wallMs": 91948,
+      "maxUnitPeakTreeRssKb": 19308,
       "sandboxes": [
         "bwrap",
         "in_process_confined"
       ],
       "verifyVerdict": "PASS",
       "cost": {
-        "spentMicros": 0,
-        "known": true,
-        "source": "仅本机零费用能力"
+        "spentMicros": null,
+        "known": false,
+        "source": "模型线路费用未知，不按 0 计"
       },
       "artifacts": [
-        "work/g-31a9d11150/decision.json",
-        "work/g-31a9d11150/goal.txt",
-        "work/g-31a9d11150/probes/probe-1.json",
-        "work/g-31a9d11150/probes/probe-2.json",
-        "work/g-31a9d11150/probes/probe-3.json",
-        "work/g-31a9d11150/review.json",
-        "work/g-31a9d11150/比较结论.md"
+        "work/g-82d69e9528/decision.json",
+        "work/g-82d69e9528/goal.txt",
+        "work/g-82d69e9528/probes/probe-1.json",
+        "work/g-82d69e9528/probes/probe-2.json",
+        "work/g-82d69e9528/probes/probe-3.json",
+        "work/g-82d69e9528/review.json",
+        "work/g-82d69e9528/比较结论.md"
       ],
-      "deliverable": "work/g-31a9d11150/比较结论.md"
+      "deliverable": "work/g-82d69e9528/比较结论.md",
+      "deliverableText": "# 交付物\n\n## 目标原文\n\n比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认\n\n## 比较结果\n\n- 方案C的本地检索效果：提及得分 11，长度 10\n- 方案A：提及得分 4，长度 3\n- 方案B：提及得分 4，长度 3\n\n排序首位：方案C的本地检索效果\n\n## decision.json\n\n\"\"\"json\n{\n \"decisionId\": \"d-decide\",\n \"type\": \"approval\",\n \"state\": \"approved\",\n \"answer\": \"同意\",\n \"by\": \"user\",\n \"at\": 1798116451\n}\n\"\"\"\n\n## 生成方式\n\n本地确定性能力在 bwrap 沙箱中执行；形态：compare\n",
+      "ledgerGoalRow": {
+        "goal_id": "g-82d69e9528",
+        "goal_text": "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认",
+        "status": "completed",
+        "shape": "compare",
+        "planning_origin": "local_deterministic",
+        "planning_model": "deepseek-v4.1-flash-1214",
+        "funding": "user_authorized_test",
+        "declaration_origin": "local_deterministic",
+        "model_calls": 6,
+        "prompt_tokens": 22944,
+        "completion_tokens": 12288,
+        "cost_micros": null,
+        "cost_known": 0,
+        "updated_at": 1798116451
+      },
+      "ledgerCalls": [
+        {
+          "spanId": "507f47c1e05744a1",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1214,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 14755,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 1,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3262,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "0e2ecb8b6af644f3",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1268,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 14682,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 2,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3316,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "45c2c2fa4e604809",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1322,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 14942,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 3,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3370,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "057f6793b42b4f5b",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6340,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 15582,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 1,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8388,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "27bce664fcd74aef",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6380,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 15775,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 2,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8428,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "a6388ebee1d744b8",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6420,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 15705,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 3,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8468,
+            "usageKnown": true
+          }
+        }
+      ]
     },
     {
       "task": "engineering",
       "goal": "实现一个脚本并测试，然后独立复核",
+      "goalId": "g-a2b0e3ee07",
+      "workspace": "/workspace/stage-e-live/compare/stage-e-engineering",
       "status": "completed",
       "approvals": 0,
       "planningOrigin": "local_deterministic",
+      "planningModel": "deepseek-v4.1-flash-1214",
+      "planningAttempts": null,
+      "planningFallbackReason": "kernel_rejected_after_repairs",
       "declarationOrigin": "local_deterministic",
-      "shape": "engineering",
-      "units": [
-        "intake",
-        "baseline",
-        "check",
-        "deliver",
-        "review"
+      "declarationModel": null,
+      "declarationRejections": [
+        {
+          "attempt": 1,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        },
+        {
+          "attempt": 2,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        },
+        {
+          "attempt": 3,
+          "issues": [
+            {
+              "path": "$",
+              "code": "type",
+              "message": "声明必须是 JSON 对象"
+            }
+          ]
+        }
       ],
-      "wallMs": 336,
-      "maxUnitPeakTreeRssKb": 19172,
+      "declarationFallbackReason": "declaration_rejected_after_repairs",
+      "shape": "engineering",
+      "participants": [
+        "执笔者",
+        "复核者"
+      ],
+      "units": [
+        {
+          "id": "intake",
+          "participant": "执笔者",
+          "dependsOn": [],
+          "capability": "fn.fs.write",
+          "reviews": null
+        },
+        {
+          "id": "baseline",
+          "participant": "执笔者",
+          "dependsOn": [
+            "intake"
+          ],
+          "capability": "fn.text.stats",
+          "reviews": null
+        },
+        {
+          "id": "check",
+          "participant": "执笔者",
+          "dependsOn": [
+            "baseline"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "deliver",
+          "participant": "执笔者",
+          "dependsOn": [
+            "check"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        },
+        {
+          "id": "review",
+          "participant": "复核者",
+          "dependsOn": [
+            "deliver"
+          ],
+          "capability": "cmd.python3",
+          "reviews": "deliver"
+        }
+      ],
+      "stations": [
+        {
+          "key": "执笔者",
+          "seat": "gong.1"
+        },
+        {
+          "key": "复核者",
+          "seat": "xing.1"
+        }
+      ],
+      "modelCalls": [
+        {
+          "kind": "plan",
+          "attempt": 1,
+          "elapsedMs": 13076,
+          "outcome": "ok",
+          "promptTokens": 1200,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "800647fb50054c1d"
+        },
+        {
+          "kind": "plan",
+          "attempt": 2,
+          "elapsedMs": 12980,
+          "outcome": "ok",
+          "promptTokens": 1254,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "9afb1240ac874cbe"
+        },
+        {
+          "kind": "plan",
+          "attempt": 3,
+          "elapsedMs": 12287,
+          "outcome": "ok",
+          "promptTokens": 1308,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "81b924e7e20b4b8a"
+        },
+        {
+          "kind": "genui",
+          "attempt": 1,
+          "elapsedMs": 15143,
+          "outcome": "ok",
+          "promptTokens": 6350,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "0956bcc8b43d45a0"
+        },
+        {
+          "kind": "genui",
+          "attempt": 2,
+          "elapsedMs": 13927,
+          "outcome": "ok",
+          "promptTokens": 6390,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "b2bd7cd3120d488b"
+        },
+        {
+          "kind": "genui",
+          "attempt": 3,
+          "elapsedMs": 12799,
+          "outcome": "ok",
+          "promptTokens": 6430,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "7f8b94a4e1b048c9"
+        }
+      ],
+      "declarationPrimitives": [
+        "Stack",
+        "Row",
+        "Button",
+        "Button",
+        "Heading",
+        "Row",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Progress",
+        "Repeat",
+        "Field",
+        "Repeat",
+        "Stack",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Text",
+        "Text",
+        "Section",
+        "Row",
+        "Metric",
+        "Field",
+        "Repeat",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Repeat",
+        "Row",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Disclosure",
+        "Repeat",
+        "Text",
+        "Section",
+        "Field",
+        "Code",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Field",
+        "Text",
+        "Button"
+      ],
+      "declarationPrimitiveCounts": {
+        "Button": 3,
+        "Code": 1,
+        "Disclosure": 1,
+        "Field": 15,
+        "Heading": 1,
+        "Metric": 1,
+        "Progress": 1,
+        "Repeat": 5,
+        "Row": 8,
+        "Section": 5,
+        "Stack": 2,
+        "Status": 4,
+        "Text": 9
+      },
+      "wallMs": 80498,
+      "maxUnitPeakTreeRssKb": 19232,
       "sandboxes": [
         "bwrap",
         "in_process_confined"
       ],
       "verifyVerdict": "PASS",
       "cost": {
-        "spentMicros": 0,
-        "known": true,
-        "source": "仅本机零费用能力"
+        "spentMicros": null,
+        "known": false,
+        "source": "模型线路费用未知，不按 0 计"
       },
       "artifacts": [
-        "work/g-ac5c72ea27/baseline.json",
-        "work/g-ac5c72ea27/checks.json",
-        "work/g-ac5c72ea27/goal.txt",
-        "work/g-ac5c72ea27/review.json",
-        "work/g-ac5c72ea27/修复说明.md"
+        "work/g-a2b0e3ee07/baseline.json",
+        "work/g-a2b0e3ee07/checks.json",
+        "work/g-a2b0e3ee07/goal.txt",
+        "work/g-a2b0e3ee07/review.json",
+        "work/g-a2b0e3ee07/修复说明.md"
       ],
-      "deliverable": "work/g-ac5c72ea27/修复说明.md"
+      "deliverable": "work/g-a2b0e3ee07/修复说明.md",
+      "deliverableText": "# 交付物\n\n## 目标原文\n\n实现一个脚本并测试，然后独立复核\n\n## baseline.json\n\n\"\"\"json\n{\n \"bytes\": 48,\n \"chars\": 16,\n \"lines\": 1,\n \"words\": 1\n}\n\"\"\"\n\n## checks.json\n\n\"\"\"json\n{\n \"goal_recorded\": true,\n \"baseline_has_counts\": true\n}\n\"\"\"\n\n## 生成方式\n\n本地确定性能力在 bwrap 沙箱中执行；形态：engineering\n",
+      "ledgerGoalRow": {
+        "goal_id": "g-a2b0e3ee07",
+        "goal_text": "实现一个脚本并测试，然后独立复核",
+        "status": "completed",
+        "shape": "engineering",
+        "planning_origin": "local_deterministic",
+        "planning_model": "deepseek-v4.1-flash-1214",
+        "funding": "user_authorized_test",
+        "declaration_origin": "local_deterministic",
+        "model_calls": 6,
+        "prompt_tokens": 22932,
+        "completion_tokens": 12288,
+        "cost_micros": null,
+        "cost_known": 0,
+        "updated_at": 1798116532
+      },
+      "ledgerCalls": [
+        {
+          "spanId": "800647fb50054c1d",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1200,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 13076,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 1,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3248,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "9afb1240ac874cbe",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1254,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 12980,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 2,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3302,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "81b924e7e20b4b8a",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1308,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 12287,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 3,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3356,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "0956bcc8b43d45a0",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6350,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 15143,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 1,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8398,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "b2bd7cd3120d488b",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6390,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 13927,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 2,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8438,
+            "usageKnown": true
+          }
+        },
+        {
+          "spanId": "7f8b94a4e1b048c9",
+          "operation": "chat.genui",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 6430,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 12799,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 3,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "genui",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 8478,
+            "usageKnown": true
+          }
+        }
+      ]
     },
     {
       "task": "writing",
       "goal": "写一份本周工作总结说明，定稿前请我审批",
+      "goalId": "g-f7bb9ad6d9",
+      "workspace": "/workspace/stage-e-live/compare/stage-e-writing",
       "status": "completed",
       "approvals": 1,
       "planningOrigin": "local_deterministic",
+      "planningModel": "deepseek-v4.1-flash-1214",
+      "planningAttempts": null,
+      "planningFallbackReason": "model_call_cap_reached:15",
       "declarationOrigin": "local_deterministic",
+      "declarationModel": null,
+      "declarationRejections": [],
+      "declarationFallbackReason": "model_call_cap_reached:15",
       "shape": "deliver",
-      "units": [
-        "intake",
-        "analyze",
-        "decide",
-        "deliver"
+      "participants": [
+        "执笔者"
       ],
-      "wallMs": 246,
-      "maxUnitPeakTreeRssKb": 18708,
+      "units": [
+        {
+          "id": "intake",
+          "participant": "执笔者",
+          "dependsOn": [],
+          "capability": "fn.fs.write",
+          "reviews": null
+        },
+        {
+          "id": "analyze",
+          "participant": "执笔者",
+          "dependsOn": [
+            "intake"
+          ],
+          "capability": "fn.text.stats",
+          "reviews": null
+        },
+        {
+          "id": "decide",
+          "participant": "执笔者",
+          "dependsOn": [
+            "analyze"
+          ],
+          "capability": "decision",
+          "reviews": null
+        },
+        {
+          "id": "deliver",
+          "participant": "执笔者",
+          "dependsOn": [
+            "decide"
+          ],
+          "capability": "cmd.python3",
+          "reviews": null
+        }
+      ],
+      "stations": [
+        {
+          "key": "执笔者",
+          "seat": "gong.1"
+        }
+      ],
+      "modelCalls": [
+        {
+          "kind": "plan",
+          "attempt": 1,
+          "elapsedMs": 17762,
+          "outcome": "ok",
+          "promptTokens": 1203,
+          "completionTokens": 2048,
+          "usageKnown": true,
+          "spanId": "fc66dd284ded4a47"
+        }
+      ],
+      "declarationPrimitives": [
+        "Stack",
+        "Row",
+        "Button",
+        "Button",
+        "Heading",
+        "Row",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Progress",
+        "Repeat",
+        "Field",
+        "Repeat",
+        "Stack",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Text",
+        "Text",
+        "Section",
+        "Row",
+        "Metric",
+        "Field",
+        "Repeat",
+        "Row",
+        "Text",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Field",
+        "Section",
+        "Repeat",
+        "Row",
+        "Text",
+        "Status",
+        "Field",
+        "Field",
+        "Disclosure",
+        "Repeat",
+        "Text",
+        "Section",
+        "Field",
+        "Code",
+        "Field",
+        "Section",
+        "Row",
+        "Field",
+        "Field",
+        "Text",
+        "Button"
+      ],
+      "declarationPrimitiveCounts": {
+        "Button": 3,
+        "Code": 1,
+        "Disclosure": 1,
+        "Field": 15,
+        "Heading": 1,
+        "Metric": 1,
+        "Progress": 1,
+        "Repeat": 5,
+        "Row": 8,
+        "Section": 5,
+        "Stack": 2,
+        "Status": 4,
+        "Text": 9
+      },
+      "wallMs": 17971,
+      "maxUnitPeakTreeRssKb": 19076,
       "sandboxes": [
         "bwrap",
         "in_process_confined"
       ],
       "verifyVerdict": "PASS",
       "cost": {
-        "spentMicros": 0,
-        "known": true,
-        "source": "仅本机零费用能力"
+        "spentMicros": null,
+        "known": false,
+        "source": "模型线路费用未知，不按 0 计"
       },
       "artifacts": [
-        "work/g-3d8a164f7e/analysis.json",
-        "work/g-3d8a164f7e/decision.json",
-        "work/g-3d8a164f7e/goal.txt",
-        "work/g-3d8a164f7e/交付说明.md"
+        "work/g-f7bb9ad6d9/analysis.json",
+        "work/g-f7bb9ad6d9/decision.json",
+        "work/g-f7bb9ad6d9/goal.txt",
+        "work/g-f7bb9ad6d9/交付说明.md"
       ],
-      "deliverable": "work/g-3d8a164f7e/交付说明.md"
+      "deliverable": "work/g-f7bb9ad6d9/交付说明.md",
+      "deliverableText": "# 交付物\n\n## 目标原文\n\n写一份本周工作总结说明，定稿前请我审批\n\n## analysis.json\n\n\"\"\"json\n{\n \"bytes\": 57,\n \"chars\": 19,\n \"lines\": 1,\n \"words\": 1\n}\n\"\"\"\n\n## decision.json\n\n\"\"\"json\n{\n \"decisionId\": \"d-decide\",\n \"type\": \"approval\",\n \"state\": \"approved\",\n \"answer\": \"同意\",\n \"by\": \"user\",\n \"at\": 1798116550\n}\n\"\"\"\n\n## 生成方式\n\n本地确定性能力在 bwrap 沙箱中执行；形态：deliver\n",
+      "ledgerGoalRow": {
+        "goal_id": "g-f7bb9ad6d9",
+        "goal_text": "写一份本周工作总结说明，定稿前请我审批",
+        "status": "completed",
+        "shape": "deliver",
+        "planning_origin": "local_deterministic",
+        "planning_model": "deepseek-v4.1-flash-1214",
+        "funding": "user_authorized_test",
+        "declaration_origin": "local_deterministic",
+        "model_calls": 1,
+        "prompt_tokens": 1203,
+        "completion_tokens": 2048,
+        "cost_micros": null,
+        "cost_known": 0,
+        "updated_at": 1798116550
+      },
+      "ledgerCalls": [
+        {
+          "spanId": "fc66dd284ded4a47",
+          "operation": "chat.plan",
+          "model": "deepseek-v4.1-flash-1214",
+          "inputTokens": 1203,
+          "outputTokens": 2048,
+          "actualCostUsd": null,
+          "costSource": "unpriced",
+          "latencyMs": 17762,
+          "outcome": "ok",
+          "meta": {
+            "attempt": 1,
+            "costKnown": false,
+            "costNote": "费用未知，不按 0 计",
+            "funding": "user_authorized_test",
+            "kind": "plan",
+            "protocolTestHarness": false,
+            "route": "openai-next-test",
+            "stage": "E",
+            "totalTokens": 3251,
+            "usageKnown": true
+          }
+        }
+      ]
     }
   ],
+  "strongSingleModel": {
+    "status": "executed",
+    "rows": [
+      {
+        "task": "compare",
+        "goal": "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认",
+        "model": "deepseek-v4.1-flash-1214",
+        "maxTokens": 2048,
+        "status": "error",
+        "error": "model_call_cap_reached:15",
+        "wallMs": 0,
+        "capabilities": {
+          "sandboxExecution": false,
+          "reviewableArtifactsWithReceipts": false,
+          "interactiveControls": false,
+          "crossProcessResume": false,
+          "independentVerification": false,
+          "userApprovalGate": true
+        },
+        "cost": {
+          "costMicros": null,
+          "known": false,
+          "note": "中转站测试线路费用未知，不按 0 计"
+        }
+      },
+      {
+        "task": "engineering",
+        "goal": "实现一个脚本并测试，然后独立复核",
+        "model": "deepseek-v4.1-flash-1214",
+        "maxTokens": 2048,
+        "status": "error",
+        "error": "model_call_cap_reached:15",
+        "wallMs": 0,
+        "capabilities": {
+          "sandboxExecution": false,
+          "reviewableArtifactsWithReceipts": false,
+          "interactiveControls": false,
+          "crossProcessResume": false,
+          "independentVerification": false,
+          "userApprovalGate": false
+        },
+        "cost": {
+          "costMicros": null,
+          "known": false,
+          "note": "中转站测试线路费用未知，不按 0 计"
+        }
+      },
+      {
+        "task": "writing",
+        "goal": "写一份本周工作总结说明，定稿前请我审批",
+        "model": "deepseek-v4.1-flash-1214",
+        "maxTokens": 2048,
+        "status": "error",
+        "error": "model_call_cap_reached:15",
+        "wallMs": 0,
+        "capabilities": {
+          "sandboxExecution": false,
+          "reviewableArtifactsWithReceipts": false,
+          "interactiveControls": false,
+          "crossProcessResume": false,
+          "independentVerification": false,
+          "userApprovalGate": true
+        },
+        "cost": {
+          "costMicros": null,
+          "known": false,
+          "note": "中转站测试线路费用未知，不按 0 计"
+        }
+      }
+    ]
+  },
   "oldD": [
     {
       "task": "compare",
@@ -125,7 +1167,7 @@
         "no_authorized_route"
       ],
       "phase": "ready",
-      "wallMs": 386,
+      "wallMs": 348,
       "artifacts": [
         "data/.organization.lock",
         "db.sqlite",
@@ -145,7 +1187,7 @@
         "no_authorized_route"
       ],
       "phase": "ready",
-      "wallMs": 349,
+      "wallMs": 351,
       "artifacts": [
         "data/.organization.lock",
         "db.sqlite",
@@ -165,7 +1207,7 @@
         "no_authorized_route"
       ],
       "phase": "ready",
-      "wallMs": 347,
+      "wallMs": 359,
       "artifacts": [
         "data/.organization.lock",
         "db.sqlite",
@@ -176,14 +1218,43 @@
       ]
     }
   ],
-  "strongSingleModel": {
-    "status": "not_runnable_here",
-    "reason": "no_model_route_configured",
-    "checked": [
-      "/tmp/stage-e-compare-ilk_noi1/console-data/model-sources.json"
+  "childPeakRssKb": 30392,
+  "liveCallAccounting": {
+    "route": "https://api.openai-next.com/v1 (第三方中转站测试线路)",
+    "model": "deepseek-v4.1-flash-1214",
+    "hardCap": 15,
+    "probes": [
+      {
+        "kind": "probe",
+        "client": "python urllib",
+        "http": 403,
+        "note": "Cloudflare 1010 拒绝 Python-urllib 默认 UA，未产生 usage",
+        "latencyMs": 124
+      },
+      {
+        "kind": "probe",
+        "client": "curl",
+        "http": 200,
+        "usage": {
+          "prompt_tokens": 33,
+          "completion_tokens": 2,
+          "total_tokens": 35
+        },
+        "latencyMs": 2396
+      }
     ],
-    "note": "本机没有已授权模型线路（无本地模型服务、无 ACP 命令行、无线路配置），未调用任何模型，也没有任何对比数字。",
-    "rerun": "配置线路文件后运行：python3 scripts/stage-e-compare-three-tasks.py --model-route <route.json>"
-  },
-  "childPeakRssKb": 29868
+    "workbenchCalls": 13,
+    "workbenchPromptTokens": 47079,
+    "workbenchCompletionTokens": 26624,
+    "totalHttpCalls": 15,
+    "totalPromptTokens": 47112,
+    "totalCompletionTokens": 26626,
+    "totalTokens": 73738,
+    "cost": {
+      "known": false,
+      "costMicros": null,
+      "note": "中转站费用未知，不按 0 计"
+    },
+    "outcome": "13 次工作台调用全部 finish=length 截断（completion_tokens 每次恰好 2048），规划与界面声明均未得到可解析 JSON，Stage E 如实回退本地确定性规划器；调用上限 15 用尽，强单模型基线 3 次未能发出请求。"
+  }
 }
