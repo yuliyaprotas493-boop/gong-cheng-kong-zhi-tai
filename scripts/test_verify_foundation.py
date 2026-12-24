@@ -12,6 +12,16 @@ import verify_foundation as verify
 
 
 class Acceptance(unittest.TestCase):
+    def test_field_checks_reject_partial_runs(self):
+        commands = dict(verify.commands(False))
+        for name, output in (("field-cases", "Ran 6 tests in 0.1s\nOK\n"),
+                             ("field-handoff", "Ran 3 tests in 0.1s\nOK\n"),
+                             ("field-ui", "ℹ pass 31\n"),
+                             ("field-copy", "02 structure only: 46 checks; 09 current copy: 40 source matches")):
+            self.assertIn(name, commands)
+            with self.assertRaisesRegex(ValueError, "incomplete field"):
+                verify.verify(name, output)
+
     def test_upgrade_and_owner_checks_are_not_implicit_or_skippable(self):
         self.assertNotIn("origin-upgrade", dict(verify.commands(False)))
         self.assertIn("origin-upgrade", dict(verify.commands(False, upgrade=True)))

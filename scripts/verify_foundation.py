@@ -65,6 +65,8 @@ def commands(stress, upgrade=False):
         yield "spend-upgrade", [py, "-IB", "scripts/check_spend_upgrade.py"]
     yield "rules", [py, "scripts/context_compiler.py", "check"]
     yield "push-scan-selftest", [py, "scripts/gate-push-scan.py", "--selftest"]
+    yield "field-cases", [py, "scripts/test_field_cases.py", "-v"]
+    yield "field-handoff", [py, "scripts/test_field_handoff.py", "-v"]
     yield "company-tests", [py, "scripts/test_company_scenarios.py", "-v"]
     yield "company-scenarios", [py, "scripts/check_company_scenarios.py"]
     yield "owner-journey", [py, "-IB", "scripts/check_owner_journey.py"]
@@ -78,6 +80,10 @@ def commands(stress, upgrade=False):
     tests = sorted(str(p.relative_to(ROOT)) for p in (ROOT/"scripts").glob("test-*-ui.mjs"))
     tests.extend("scripts/test-" + part + ".mjs" for part in (
         "sse-refresh", "goal-spend", "web-distribution", "tasks-live-behavior"))
+    yield "field-ui", ["node", "--test", "scripts/test-field-intent.mjs",
+                       "src/c-stage/comparison/comparisonLogic.test.mjs",
+                       "src/c-stage/graph/graphLogic.test.mjs", "src/c-stage/graph/fieldRender.test.mjs"]
+    yield "field-copy", [py, "scripts/check_field_copy.py", "--browser"]
     yield "ui", ["node", "--test", *tests]
     yield "distribution", ["node", "scripts/verify-pages-build.mjs"]
     yield "goal-brief", [py, "scripts/test-goal-brief-browser.py"]
@@ -120,7 +126,7 @@ def require(condition, error):
         raise ValueError(error)
 
 
-_UNITTEST = {"company-tests", "decision-evidence", "decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
+_UNITTEST = {"field-cases", "field-handoff", "company-tests", "decision-evidence", "decision-upgrade", "organization-upgrade", "origin-upgrade", "goal-chain", "context", "dispatch", "trusted_verifier", "cutover3_gate_verifier",
              "cutover4_runners", "envelope", "acceptance-tests"}
 
 
@@ -131,6 +137,9 @@ def verify(name, log):
                 "missing Python test suite")
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
+        if name in ("field-cases", "field-handoff"):
+            minimum = 9 if name == "field-cases" else 4
+            require(int(counts[0]) >= minimum, "incomplete field suite")
         if name == "company-tests":
             expected = {"test_end_to_end", "test_partial_or_failed_cannot_pass", "test_changed_candidate_never_executes",
                         "test_project_monopoly_is_detected", "test_replay_regression_is_detected"}
@@ -215,11 +224,18 @@ def verify(name, log):
         require(not re.search(r"\b[1-9]\d* (?:ignored|filtered out|failed)\b", log),
                 "incomplete Rust tests")
         return dict(rustTests=sum(map(int, matches)))
-    if name in ("ui", "test-institution-check"):
+    if name == "field-copy":
+        require("02 structure only: 46 checks; 09 current copy: 40 source matches" in log.splitlines()
+                and "02 keyboard replay: 50 focus transitions in 10 views" in log.splitlines(),
+                "incomplete field copy or keyboard checks")
+        return dict(copy=40, checklist=46, focusTransitions=50)
+    if name in ("ui", "test-institution-check", "field-ui"):
         tests = re.search(r"^(?:ℹ|#) pass (\d+)$", log, re.MULTILINE)
         require(tests and int(tests[1]), "missing Node tests")
         require(not re.search(r"^(?:ℹ|#) (?:fail|cancelled|skipped|todo) [1-9]", log, re.MULTILINE),
                 "incomplete Node tests")
+        if name == "field-ui":
+            require(int(tests[1]) >= 32, "incomplete field UI")
         return dict(passed=int(tests[1]))
     if name.startswith("matrix-"):
         cases = re.search(r"\b(?:pool|sum)=\s*(\d+)|\b(\d+) cases\b", log)

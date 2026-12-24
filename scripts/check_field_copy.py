@@ -42,6 +42,12 @@ def check_copy():
         for i, row in enumerate(data, (batch-1)*20):
             code, page, state, location, _, phrase = row[:6]
             check([code, page, state] == [f'C{i+1:02}', pages[i], categories[i]], code)
+            if code in ("C02", "C24"):
+                check("异常夹具" in row[4], code)
+            if code == "C20":
+                check(phrase == "外部是否停止尚未核实。" and
+                      "remoteStopped=False" in (ROOT/"backend/orca/owner_brief.py").read_text(),
+                      "recheck actual remote stop evidence")
             path, symbol = location.split(':')
             check(symbol in SOURCES.get(path, set()), f'{code} unexpected source')
             current = None

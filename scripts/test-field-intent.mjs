@@ -115,10 +115,22 @@ test("单轮建议、讨论、歧义不得直接执行，执行意向仍需独�
   t.diagnostic("单轮分类一致 "+(singles.length-mismatches.length)+"/"+singles.length)
   t.diagnostic("单轮预览与标签差异（unknown 对应 unclear） "+mismatches.join(" "))
   assert.deepEqual(leaks,[])
+  const controls = ["请把这个发布按钮改成绿色","先把这个发票编号填入表格",
+    "请将这个处理器型号写入规格表","现在暂停按钮有问题，请修复暂停按钮的颜色"]
+  const veto = ["现在暂停按钮的部署","请把这个发布","请把这个发给同事","请将这个处理一下"]
+  const positive = evaluate([...controls,...veto].map((text,i)=>[id("P",i),text,"","sample"]))
+  veto.forEach((text,i)=>{
+    assert.deepEqual([blocksMandate(text),positive[controls.length+i][2]],[true,false],text)
+  })
+  controls.forEach((text,i)=>{
+    assert.deepEqual([blocksMandate(text),...positive[i]],[false,false,false,true,false],text)
+  })
 })
 
 test("05 相邻轮编辑不继承旧原文授权，跨项目不复用旧授权",t=>{
   const cases = [], mismatches = []
+  const finalVeto = new Set(["M18","M45","M57","M72","M73","M77"])
+  const controls = []
   for(const row of multi){
     const {turns,currentProject} = row.input
     turns.forEach((text,i)=>{
@@ -129,11 +141,17 @@ test("05 相邻轮编辑不继承旧原文授权，跨项目不复用旧授权",
         assert.equal(draft.previousMode,analyzeIntent(previous).mode)
         cases.push([row.id+"-"+i,text,previous,currentProject])
       }
-      if(i===turns.length-1&&draft.mode!==canonical(row.expected.mode)) mismatches.push(row.id)
+      if(i===turns.length-1) {
+        if(draft.mode!==canonical(row.expected.mode)) mismatches.push(row.id)
+        if(finalVeto.has(row.id)) controls.push([row.id,cases.length-1,draft.mandateBlocked,blocksMandate(text)])
+      }
     })
   }
   t.diagnostic("05 末轮预览与整段标签差异，仅作观察 "+mismatches.join(" "))
   const results = evaluate(cases)
+  assert.equal(controls.length,finalVeto.size)
+  const failures = controls.filter(([,i,preview,blocked])=>!preview||!blocked||results[i][2])
+  assert.deepEqual(failures,[])
   t.diagnostic("旧版本及错项目授权反例 "+cases.length+" 轮")
   cases.forEach(([key],i)=>{
     const [missing,stale,,foreign] = results[i]
