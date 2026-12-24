@@ -1,0 +1,566 @@
+{
+ "title": "Stage E Round 5 · 单任务同等预算正面价值对照（JSONL 哈希链校验与修复工具）",
+ "model": "deepseek-v4.1-flash-1214",
+ "endpoint": "https://api.openai-next.com/v1（用户提供的中转站测试线路）",
+ "maxTokens": 8192,
+ "thinking": {
+  "policy": "auto",
+  "thinkingStarvesOutput": true,
+  "effective": "disabled（该中转线路第四轮实测思考 token 会占满输出）"
+ },
+ "funding": "user_authorized_test",
+ "cost": "unknown",
+ "costNote": "中转线路费用未知，记 unknown/NULL，不按 0 计",
+ "goal": "编写一个 Python 命令行工具 chain_tool.py，用于校验和修复 JSONL 哈希链，并确保它在真实运行中通过全部边界用例。\n链规则：每行一个 JSON 对象，字段 seq、data、prev、hash。第 i 条（从 0 起）seq 必须等于 i；prev 必须等于上一条的 hash，首条 prev 为 64 个字符 \"0\"。hash 等于 sha256(canonical({\"seq\": seq, \"data\": data, \"prev\": prev})) 的十六进制，其中 canonical 指 json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False) 的 UTF-8 编码。\n命令：\n1) python3 chain_tool.py verify <file.jsonl>：向 stdout 输出 JSON {\"ok\": bool, \"errors\": [{\"line\": 从 1 起的行号, \"reason\": 字符串}, ...]}；链完整时退出码 0，发现任何问题时退出码 1，输入文件不存在时退出码 2。必须能检测：data 被篡改、prev 断裂、seq 错误、记录被删除、记录被调换顺序、无法解析的 JSON 行、空行、缺少 hash 等字段；出错行及其后受影响的行都应报告。\n2) python3 chain_tool.py repair <in.jsonl> <out.jsonl>：丢弃无法解析为 JSON 对象的行（含空行和坏 JSON），保留其余记录的原有顺序以及除 prev/hash 之外的全部字段（包括额外字段），重新编号 seq 并重算 prev/hash，写出一条合法链；成功退出码 0，输入文件不存在退出码 2。\n最终交付文件名必须是 chain_tool.py。",
+ "independentSuite": "scripts/stage-e-chain-acceptance.py（12 用例，对两组一视同仁）+ goalDownstreamReporting（目标原文要求：出错行及其后受影响的行都应报告）",
+ "runs": [
+  {
+   "run": "run1A",
+   "arm": "A_strong_single_model",
+   "note": "直接强单模型，第 1 次",
+   "status": null,
+   "planningOrigin": null,
+   "calls": 1,
+   "usage": {
+    "promptTokens": 408,
+    "completionTokens": 1385,
+    "totalTokens": 1793
+   },
+   "wallMs": 7257,
+   "modelCalls": null,
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": true,
+    "reportedLines": [
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "goalFullyMet": true,
+   "task_passed_internal": true,
+   "integrity_passed": null,
+   "repairs": null,
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": null,
+   "cost": "unknown"
+  },
+  {
+   "run": "run1B",
+   "arm": "B_stage_e",
+   "note": "Stage E：模型 3 次规划被内核拒绝后回退 local_deterministic，交付物不是 chain_tool.py；task_passed 当时为 true（暴露 task_passed 只看内部完成、不看目标符合性）",
+   "status": "completed",
+   "planningOrigin": "local_deterministic",
+   "calls": 5,
+   "usage": {
+    "promptTokens": 23269,
+    "completionTokens": 18821,
+    "totalTokens": 42090
+   },
+   "wallMs": 79413,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1561,
+     "completionTokens": 5027,
+     "finishReason": "stop",
+     "elapsedMs": 20325
+    },
+    {
+     "kind": "plan",
+     "attempt": 2,
+     "promptTokens": 5442,
+     "completionTokens": 5823,
+     "finishReason": "stop",
+     "elapsedMs": 23587
+    },
+    {
+     "kind": "plan",
+     "attempt": 3,
+     "promptTokens": 9475,
+     "completionTokens": 5677,
+     "finishReason": "stop",
+     "elapsedMs": 22768
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2787,
+     "completionTokens": 1145,
+     "finishReason": "stop",
+     "elapsedMs": 6311
+    },
+    {
+     "kind": "genui",
+     "attempt": 2,
+     "promptTokens": 4004,
+     "completionTokens": 1149,
+     "finishReason": "stop",
+     "elapsedMs": 5796
+    }
+   ],
+   "independentAcceptance": "0/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": []
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": true,
+   "integrity_passed": true,
+   "repairs": [],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 19304,
+   "cost": "unknown"
+  },
+  {
+   "run": "run2B",
+   "arm": "B_stage_e",
+   "note": "Stage E：测试单元 bwrap 失败（未报告后续受影响行），2 次修复未能改依赖产物 → blocked",
+   "status": "blocked",
+   "planningOrigin": "model",
+   "calls": 6,
+   "usage": {
+    "promptTokens": 18401,
+    "completionTokens": 19233,
+    "totalTokens": 37634
+   },
+   "wallMs": 88352,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1561,
+     "completionTokens": 6029,
+     "finishReason": "stop",
+     "elapsedMs": 25450
+    },
+    {
+     "kind": "plan",
+     "attempt": 2,
+     "promptTokens": 5275,
+     "completionTokens": 6517,
+     "finishReason": "stop",
+     "elapsedMs": 26498
+    },
+    {
+     "kind": "plan",
+     "attempt": 3,
+     "promptTokens": 9101,
+     "completionTokens": 5702,
+     "finishReason": "stop",
+     "elapsedMs": 23557
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2464,
+     "completionTokens": 985,
+     "finishReason": "stop",
+     "elapsedMs": 5749
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": false,
+   "integrity_passed": true,
+   "repairs": [
+    {
+     "unitId": "u3",
+     "repair": 1,
+     "result": "failed_again",
+     "failedExitCode": 1,
+     "stderrTail": "TEST FAILED: downstream line 3 not reported: {'ok': False, 'errors': [{'line': 2, 'reason': 'hash mismatch: expected f99b86e9d78eb89cf323a532e592c51dd34283634d90e03877e14a48afd5f1e5, got 7f4a8137397442c016012add208dbfeb4f0594644730ebe0f4b9436e049b8cc6'}]}\n\n",
+     "rerunExitCode": 1
+    },
+    {
+     "unitId": "u3",
+     "repair": 2,
+     "result": "failed_again",
+     "failedExitCode": 1,
+     "stderrTail": "TEST FAILED: downstream line 3 not reported: {'ok': False, 'errors': [{'line': 2, 'reason': 'hash mismatch: expected f99b86e9d78eb89cf323a532e592c51dd34283634d90e03877e14a48afd5f1e5, got 7f4a8137397442c016012add208dbfeb4f0594644730ebe0f4b9436e049b8cc6'}]}\n\n",
+     "rerunExitCode": 1
+    }
+   ],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 46144,
+   "cost": "unknown"
+  },
+  {
+   "run": "run3B",
+   "arm": "B_stage_e",
+   "note": "Stage E：修复改为可改目标产物，但第 1 次只加注释、第 2 次内容未变 → blocked",
+   "status": "blocked",
+   "planningOrigin": "model",
+   "calls": 6,
+   "usage": {
+    "promptTokens": 13029,
+    "completionTokens": 13359,
+    "totalTokens": 26388
+   },
+   "wallMs": 73740,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1565,
+     "completionTokens": 5801,
+     "finishReason": "stop",
+     "elapsedMs": 22652
+    },
+    {
+     "kind": "plan",
+     "attempt": 2,
+     "promptTokens": 5516,
+     "completionTokens": 5744,
+     "finishReason": "stop",
+     "elapsedMs": 20344
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2467,
+     "completionTokens": 910,
+     "finishReason": "stop",
+     "elapsedMs": 5990
+    },
+    {
+     "kind": "genui",
+     "attempt": 2,
+     "promptTokens": 3481,
+     "completionTokens": 904,
+     "finishReason": "stop",
+     "elapsedMs": 5094
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": false,
+   "integrity_passed": true,
+   "repairs": [
+    {
+     "unitId": "u3",
+     "repair": 1,
+     "result": "failed_again",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": 1
+    },
+    {
+     "unitId": "u3",
+     "repair": 2,
+     "result": "repair_rejected: repair_files_unchanged",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": null
+    }
+   ],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 47000,
+   "cost": "unknown"
+  },
+  {
+   "run": "run4B",
+   "arm": "B_stage_e",
+   "note": "Stage E：completed，但模型自测未要求后续受影响行；task_passed=false 因未声明 produces（之后修正为按真实非空产物判定）",
+   "status": "completed",
+   "planningOrigin": "model",
+   "calls": 4,
+   "usage": {
+    "promptTokens": 11499,
+    "completionTokens": 6821,
+    "totalTokens": 18320
+   },
+   "wallMs": 35853,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1573,
+     "completionTokens": 4417,
+     "finishReason": "stop",
+     "elapsedMs": 18243
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2423,
+     "completionTokens": 804,
+     "finishReason": "stop",
+     "elapsedMs": 5394
+    },
+    {
+     "kind": "genui",
+     "attempt": 2,
+     "promptTokens": 3323,
+     "completionTokens": 800,
+     "finishReason": "stop",
+     "elapsedMs": 6253
+    },
+    {
+     "kind": "genui",
+     "attempt": 3,
+     "promptTokens": 4180,
+     "completionTokens": 800,
+     "finishReason": "stop",
+     "elapsedMs": 4994
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": false,
+   "integrity_passed": true,
+   "repairs": [],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 36504,
+   "cost": "unknown"
+  },
+  {
+   "run": "run5B",
+   "arm": "B_stage_e",
+   "note": "Stage E：规划 1 次 JSON 语法错误、1 次输出路径重叠后准入；bwrap 抓出未报告后续行，2 次修复失败 → blocked",
+   "status": "blocked",
+   "planningOrigin": "model",
+   "calls": 6,
+   "usage": {
+    "promptTokens": 19103,
+    "completionTokens": 17915,
+    "totalTokens": 37018
+   },
+   "wallMs": 81817,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1575,
+     "completionTokens": 6371,
+     "finishReason": "stop",
+     "elapsedMs": 22999
+    },
+    {
+     "kind": "plan",
+     "attempt": 2,
+     "promptTokens": 5531,
+     "completionTokens": 5079,
+     "finishReason": "stop",
+     "elapsedMs": 17518
+    },
+    {
+     "kind": "plan",
+     "attempt": 3,
+     "promptTokens": 9525,
+     "completionTokens": 5307,
+     "finishReason": "stop",
+     "elapsedMs": 18099
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2472,
+     "completionTokens": 1158,
+     "finishReason": "stop",
+     "elapsedMs": 6516
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": false,
+   "integrity_passed": true,
+   "repairs": [
+    {
+     "unitId": "run-tests",
+     "repair": 1,
+     "result": "failed_again",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": 1
+    },
+    {
+     "unitId": "run-tests",
+     "repair": 2,
+     "result": "repair_rejected: repair_files_unchanged",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": null
+    }
+   ],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 48384,
+   "cost": "unknown"
+  },
+  {
+   "run": "run6B",
+   "arm": "B_stage_e",
+   "note": "Stage E（加入原文文件块语法后）：规划 1 次准入，bwrap 抓出失败，1 次 stderr 自修复成功 → completed；但修复后多发了 1 次 GenUI 调用（之后改为修复后先复用同一份界面意图）",
+   "status": "completed",
+   "planningOrigin": "model",
+   "calls": 3,
+   "usage": {
+    "promptTokens": 4263,
+    "completionTokens": 6087,
+    "totalTokens": 10350
+   },
+   "wallMs": 35729,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1640,
+     "completionTokens": 5338,
+     "finishReason": "stop",
+     "elapsedMs": 19492
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2623,
+     "completionTokens": 749,
+     "finishReason": "stop",
+     "elapsedMs": 4945
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": true,
+    "reportedLines": [
+     2,
+     3
+    ]
+   },
+   "goalFullyMet": true,
+   "task_passed_internal": true,
+   "integrity_passed": true,
+   "repairs": [
+    {
+     "unitId": "u3",
+     "repair": 1,
+     "result": "passed",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": 0
+    }
+   ],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 47876,
+   "cost": "unknown"
+  },
+  {
+   "run": "run7A",
+   "arm": "A_strong_single_model",
+   "note": "直接强单模型，第 2 次",
+   "status": null,
+   "planningOrigin": null,
+   "calls": 1,
+   "usage": {
+    "promptTokens": 408,
+    "completionTokens": 1594,
+    "totalTokens": 2002
+   },
+   "wallMs": 8293,
+   "modelCalls": null,
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": true,
+   "integrity_passed": null,
+   "repairs": null,
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": null,
+   "cost": "unknown"
+  },
+  {
+   "run": "run7B",
+   "arm": "B_stage_e",
+   "note": "Stage E（最终代码）：规划 1 次准入，bwrap 抓出未报告后续行，修复 2 次未解决 → blocked，task_passed=false",
+   "status": "blocked",
+   "planningOrigin": "model",
+   "calls": 4,
+   "usage": {
+    "promptTokens": 3956,
+    "completionTokens": 6087,
+    "totalTokens": 10043
+   },
+   "wallMs": 44495,
+   "modelCalls": [
+    {
+     "kind": "plan",
+     "attempt": 1,
+     "promptTokens": 1642,
+     "completionTokens": 5209,
+     "finishReason": "stop",
+     "elapsedMs": 18852
+    },
+    {
+     "kind": "genui",
+     "attempt": 1,
+     "promptTokens": 2314,
+     "completionTokens": 878,
+     "finishReason": "stop",
+     "elapsedMs": 6134
+    }
+   ],
+   "independentAcceptance": "12/12",
+   "goalDownstreamReporting": {
+    "passed": false,
+    "reportedLines": [
+     2
+    ]
+   },
+   "goalFullyMet": false,
+   "task_passed_internal": false,
+   "integrity_passed": true,
+   "repairs": [
+    {
+     "unitId": "u2",
+     "repair": 1,
+     "result": "failed_again",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": 1
+    },
+    {
+     "unitId": "u2",
+     "repair": 2,
+     "result": "repair_rejected: repair_files_unchanged",
+     "failedExitCode": 1,
+     "stderrTail": "",
+     "rerunExitCode": null
+    }
+   ],
+   "declarationSource": null,
+   "maxUnitPeakTreeRssKb": 36848,
+   "cost": "unknown"
+  }
+ ],
+ "conclusion": "未能证明收敛后的 Stage E 比直接用强单模型更有价值。直接强单模型 2 次：独立 12/12 均通过，目标后续行要求 1/2 满足，每次 1 次调用、1793/2002 tokens、7.3/8.3 s。Stage E 共 7 次：只有 run6 同时满足 12/12 与后续行要求且内部 task_passed=true（1/7），该次 3 次调用、10350 tokens、35.7 s；最终代码的 run7 被自身 bwrap 测试拦下并诚实 blocked。Stage E 的真实价值体现在 bwrap 能抓出模型自测/交付不满足目标的情况并诚实标 blocked，但有界自修复在 5 次触发中只成功 1 次，且 token 仍约为单模型的 5 倍以上。"
+}

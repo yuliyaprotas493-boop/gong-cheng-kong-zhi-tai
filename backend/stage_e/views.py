@@ -110,12 +110,18 @@ def build_view(wb: Workbench, gid: str) -> dict:
     view["cost"] = cost_facts(m)
     view["costLabel"] = ("0（仅本机零费用能力）" if view["cost"]["known"] else "unknown（费用未知，不按 0 计）")
     from .handoff import split_verdicts
-    sv = split_verdicts(wb, m, {"verdict": (m.get("capsule") or {}).get("integrity") and "PASS" or None})
+    from .handoff import integrity_report
+    sv = split_verdicts(wb, m, integrity_report(wb, m))
     view["task_passed"] = sv["task_passed"]
     view["taskVerdict"] = sv["taskVerdict"]
     view["taskVerdictLabel"] = ("真实任务通过" if sv["task_passed"] else "真实任务未通过：" + "；".join(sv["taskVerdict"]["reasons"]))
     integ = (m.get("capsule") or {}).get("integrity")
     view["capsuleIntegrity"] = integ
+    view["integrity_passed"] = sv["integrity_passed"]
+    view["integrityVerdict"] = sv["integrityVerdict"]
+    view["overall"] = sv["overall"]
+    view["verdictLabel"] = (("真实任务通过" if sv["task_passed"] else "真实任务未通过")
+                            + " · " + ("现场完整性通过" if sv["integrity_passed"] else "现场完整性未通过/未核验"))
     view["authority"] = ({"dGoalId": m["authority"].get("dGoalId"),
                           "revisions": [{k: r.get(k) for k in ("planRevision", "digest", "evidence", "appliedToPendingUnits")}
                                         for r in m["authority"].get("revisions", [])],

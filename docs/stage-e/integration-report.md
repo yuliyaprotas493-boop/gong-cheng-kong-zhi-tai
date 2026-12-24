@@ -283,3 +283,63 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 4. **「同一份模型表达同时驱动工作与界面」的评估（待验证假设）**：当前规划与 GenUI 是两次独立调用，界面生成需要把现场状态再送一遍。若在初始提交时允许模型用同一份紧凑表达同时给出工作结构与初始界面意图，并**仅在执行产生新状态/新交互价值（如审批、冲突、复杂产物对比）时才追加界面调用**，有望减少一次完整上下文重传与首屏延迟；但风险在于单次输出变长可能拉低一次通过率，且规划期尚无执行回执。该方向列为下一阶段 **A/B 实测候选**（在未实测前不做任何百分比节省宣称）。
 5. **D/E 单一权威账本彻底合一**：目前调用 span、token、`NULL` 费用与 `stage_e_goals` 已共用 D 阶段 SQLite，但 D 阶段自身目标派发仍依赖 `ChannelTasks` JSON 快照，目标事实源仍存在双轨。更优路径是将 `goal_web` 与 `goal_runner` 的目标表直接迁入同一 SQLite 事务库（统一 `goals` / `spans` / `receipts`），把原 JSON 快照降级为只读导出视图，彻底消除两套账本。
 6. **多复核工位边界修复（实测 bug）**：`writing` 任务暴露出同一参与者既写普通单元又承担跨作者复核（或多个 `reviews` 指向不同作者）时，`derive_stations` 仅取 `rev_units[0]` 导致 `genorg` 拒绝激活（`station not activatable`）。应在组织派发层按 `(participant, reviewOf)` 拆分独立复核工位，或在预检期明确禁止单工位身兼作者与跨作者复核。
+
+## 10. Round 5：整体架构收敛（以《生成式组织研发总纲》为方向）
+
+方向依据：远端 `origin/docs/genorg-product-spec` 上的 `docs/生成式组织研发总纲.md`（当前 tip `bdb992f`）。本轮不再在旧框架上堆功能，而是按总纲做整体收敛：纯文字、单模型、单函数都可构成完整工作；组织规模不是绩效指标；暂停、改口影响后续真实动作；未知费用不当零；以实际成果验收。
+
+### 10.1 里程碑提交
+- `e7b447c` 里程碑 1：移除业务定额；单一工作语义同时驱动执行与 GenUI；思考策略可配置；长内容以产物引用保存。
+- `f519c8f` 里程碑 2：D 权威闸门约束 E 派发（暂停/恢复/改口）；bwrap 失败后的有界 stderr 自修复；多复核工位按 (participant, reviewOf) 拆分；`task_passed` 与 `integrity_passed` 拆分。
+- 里程碑 3（本节所在提交）：独立验收测试集、单任务对照脚本与结果、对照中暴露问题的修正、Round 5 报告。
+
+### 10.2 对照总纲的收敛核对
+| 收敛项 | 落地 | 证据 |
+|---|---|---|
+| 1. 移除强制工位/节点数/字数定额 | 已做 | `model_prompt.py` 去掉「3–6 单元」「300–800 字」「25–60 节点」「必须保留控件」；`structural_errors` 不再要求交付物；`independentReview` 只在模型显式要求时开启。`mode:"answer"` 纯文字回答展开为 1 个写入单元，单工位、无复核结构正常准入。`test_work_semantics.py` 覆盖。 |
+| 2. 单一工作语义驱动执行与 GenUI | 部分达成 | 规划输出同时带 units/answer 与 ui 意图；界面意图通过同源校验时 `source: same_work_semantics`、额外调用 0。真模型主应用浏览器 E2E 实测：规划 2 次（第 1 次 JSON 语法错误）、GenUI 0 次额外调用。但模型 JSON 语法错误仍导致规划重试；修复后界面复用是在 run6 之后才修正的，未再做真模型复跑。 |
+| 2b. 长内容不反复嵌入 | 部分达成 | 超过 1200 字符的内容落盘到 `.semantics/`，以产物引用保存；新增原文文件块语法，避免代码在 JSON 字符串中转义。但模型很少主动使用文件块，JSON 语法错误仍是主要重试来源。 |
+| 2c. 不永久关闭思考 | 已做 | `thinkingPolicy: auto/enabled/disabled`，默认 auto。本轮线路显式配置 `thinkingStarvesOutput: true`（第四轮实测该中转线路思考 token 占满输出），因此实际仍关闭思考，并在 trace 与结果 JSON 中如实记录。 |
+| 3. D 权威入口约束 E | 行为实证通过 | `authority.py` 在 advance 入口及每个单元派发前读取 D 侧 ChannelTasks 状态与 planRevision；读不到时失败关闭。`test_d_authority_constrains_e.py` 2/2：经真实 goal_web `/api/goal-control` 暂停后，E 进入 `paused_by_authority`，后续产物未生成；恢复后继续完成。改口用例直接写入 D 账本的 `revise_goal_plan`（HTTP revise 需要 Muse 规划器，未走 HTTP），E 记录 planRevision 2 并据此重生成待执行单元。 |
+| 4a. 有界自修复 | 已实现，效果有限 | `repair.py`：最多 2 次，回传 exitCode/stdout/stderr，可修改本目标已产出的文件并备份旧版本，重新在 bwrap 验证。真模型对照中触发 5 次，仅 1 次修复成功（run6）。 |
+| 4b. 多复核工位 | 已修 | `station_plan.py` 按 (participant, reviewOf) 拆分复核工位；`test_round5_repair_review.py` 覆盖。 |
+| 4c. 拆分真实任务通过与现场完整性 | 已做 | verify()、API 视图与前端同时给出 `task_passed` 与 `integrity_passed`；视图的完整性改用与独立核验相同的 verify（按胶囊序号缓存），不再只看胶囊哈希是否存在。blocked 任务显示「真实任务未通过 · 现场完整性通过」。局限：`task_passed` 只检查内部完成与产物非空，不检查交付是否符合目标（run1B 回退产物不是 chain_tool.py，当时 `task_passed` 仍为 true）。 |
+| 5. 同等预算单任务对照 | 已做，结论为未胜出 | 见 10.3。 |
+
+### 10.3 单任务同等预算正面价值对照
+任务：编写 JSONL 哈希链校验与修复工具 chain_tool.py（verify/repair，含边界与异常输入；目标原文要求「出错行及其后受影响的行都应报告」）。同一模型 deepseek-v4.1-flash-1214，同一中转线路，maxTokens=8192，同一思考设置。独立测试集 `scripts/stage-e-chain-acceptance.py`（12 用例）对两组一视同仁；「后续受影响行」要求单列为 goalDownstreamReporting。费用均为 unknown。完整数据见 `docs/stage-e/single-task-value-benchmark.json`。
+
+| 运行 | 组 | 状态 | 调用 | 总 tokens | 墙钟 | 独立 12 用例 | 后续行要求 | 目标完全满足 | 内部 task_passed | integrity_passed |
+|---|---|---|---|---|---|---|---|---|---|---|
+| run1 | A 直接强单模型 | answered | 1 | 1,793 | 7.3 s | 12/12 | 通过 | 是 | true | — |
+| run7 | A 直接强单模型 | answered | 1 | 2,002 | 8.3 s | 12/12 | 未通过（只报告第 2 行） | 否 | true | — |
+| run1 | B Stage E | completed（回退 local_deterministic） | 5 | 42,090 | 79.4 s | 0/12（无 chain_tool.py） | 未通过 | 否 | true（口径缺陷） | true |
+| run2 | B | blocked | 6 | 37,634 | 88.4 s | 12/12 | 未通过 | 否 | false | true |
+| run3 | B | blocked | 6 | 26,388 | 73.7 s | 12/12 | 未通过 | 否 | false | true |
+| run4 | B | completed | 4 | 18,320 | 35.9 s | 12/12 | 未通过 | 否 | false（未声明 produces，后已修正） | true |
+| run5 | B | blocked | 6 | 37,018 | 81.8 s | 12/12 | 未通过 | 否 | false | true |
+| run6 | B（加入文件块语法后） | completed | 3 | 10,350 | 35.7 s | 12/12 | 通过 | 是 | true | true |
+| run7 | B（最终代码） | blocked | 4 | 10,043 | 44.5 s | 12/12 | 未通过 | 否 | false | true |
+
+**客观结论：本轮没有证明收敛后的 Stage E 比直接使用强单模型更有价值。**
+- 直接强单模型：2 次均 1 次调用、约 1.8k–2.0k tokens、约 8 秒；目标完全满足 1/2。
+- Stage E：7 次中目标完全满足 1 次（run6，3 次调用、10,350 tokens、35.7 s，约为单模型 tokens 的 5 倍、耗时的 4–5 倍）。最终代码的 run7 被自身 bwrap 测试发现未报告后续受影响行，两次修复未解决，诚实 blocked。
+- Stage E 的真实价值：bwrap 真实执行了模型自己写的测试，抓出了独立 12 用例看不出的目标缺口（后续受影响行），并在未解决时标为 blocked，而不是报完成。代价是 token 与耗时明显更高，自修复成功率低（5 次触发只成功 1 次）。
+- 样本量小（A 2 次、B 7 次，且 B 中途有修正），只能说明当前状态，不能外推。
+
+### 10.4 主应用真模型浏览器 E2E
+第一次：规划来自 model，但界面意图在 Repeat 内写了 `artifacts[].path`、`decisions[].prompt`，被判 unknown_fact；随后 3 次 GenUI 调用均 JSON 语法错误，回退 local_deterministic，断言失败。修正为对同一 source 的 `source[].字段` 做无歧义归一化后，第二次通过（MAIN APP BROWSER E2E OK）：规划 model、界面 model（same_work_semantics，额外 GenUI 调用 0），审批后 completed，SIGTERM 杀掉 goal_web（PID 340251）后新进程（PID 341050）仅凭磁盘接手，现场一致；task_passed true、integrity_passed true；费用 unknown；/api/goal-control 200。该目标全部单元为进程内受限执行，没有 bwrap 单元。规划仍有 1 次 JSON 语法错误重试。
+
+### 10.5 全量门禁
+- `permanent_locks.py fast --base-ref 7709819`：106 文件，0 违规。`context_compiler.py check` 通过（105/200）。`gate-push-scan.py .` 0 命中。
+- Rust release：stage-e-json 6、genkernel 8、runtime 14、core 207，全部通过。
+- Python：stage_e 65/65（含 `test_d_authority_constrains_e` 2/2）、genorg 14/14、D `test_goal_web` 25/25。
+- 前端：tsc --noEmit 通过，check:arch 通过，npm run build 与 genui vite build 通过，test-stage-e-genui.mjs 14/14，主应用浏览器 E2E（回退路径）OK。
+- `verify_foundation.py` 退出码 1，唯一失败仍是 `test_unicode_version_drift_guard`（期望 Unicode 15.0.0，本机 15.1.0），与前几轮相同的本机环境差异。
+
+## 架构反思与更优路径建议（Round 5）
+1. **本轮未证明 Stage E 优于直接单模型。** 对这类单文件工程任务，直接单模型更快、更省。Stage E 应优先用于确实需要真实执行、审批、恢复的任务，简单任务应允许直接回答（已合法化）。
+2. **JSON 语法错误是主要 token 浪费来源。** 模型把长代码和界面嵌进 JSON 字符串时经常转义出错，导致整轮重试。文件块语法已提供，但模型使用率低。更优做法可能是让结构与正文彻底分通道（例如结构与文件内容分开提交），而不是继续加长提示词。
+3. **自修复缺少定位信息。** 失败多发生在模型自写测试的断言上，stdout 给出了失败断言，但修复常只改注释或原样返回。可在修复提示中只给失败断言与相关代码片段，并在修复无效时把「测试本身过严或理解偏差」作为候选原因反馈。
+4. **task_passed 仍不等于目标符合。** 它检查内部完成和产物存在，不检查交付是否满足目标原文。下一步应由目标中的可检验验收条件参与 task_passed 判定。
+5. **D/E 目标事实源仍是双轨。** 本轮以行为证明 D 侧暂停能拦住 E，但 D 目标仍存于 ChannelTasks 快照，E 另有投影；改口实证也未经过 HTTP revise。

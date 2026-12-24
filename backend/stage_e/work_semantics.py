@@ -189,3 +189,105 @@ def attach_host_controls(decl: dict, view: dict, missing: list[str]) -> dict:
     else:
         d["root"] = {"type": "Stack", "props": {"gap": 2}, "children": [section, root]}
     return d
+
+
+def normalize_repeat_item_refs(decl):
+    """无歧义语法归一化：Repeat 的 item 模板内，把指向条目字段的引用归一为 {"$fact": "$item.字段"}。
+    处理两类写法：相对字段名（不以 $ 开头、首段不是已知顶层事实名），以及 "<该 Repeat 的 source>[].字段"。
+    不改变模型选择的结构与内容。"""
+    top = ("status", "statusLabel", "deliverable", "kernel", "runtime", "artifacts", "decisions", "organization",
+           "continuity", "cost", "costLabel", "text", "task_passed", "taskVerdict", "taskVerdictLabel",
+           "integrity_passed", "unknownUnits", "pendingDecisionCount", "id", "goalId", "shape", "authority", "repairs")
+    fixed = []
+
+    def rel(f):
+        return isinstance(f, str) and not f.startswith("$") and f.split(".")[0].split("[")[0] not in top
+
+    def item_ref(f, source):
+        if not isinstance(f, str):
+            return None
+        if source and f.startswith(source + "[]."):
+            return "$item." + f[len(source) + 3:]
+        if rel(f):
+            return "$item." + f
+        return None
+
+    def walk(node, source):
+        if isinstance(node, list):
+            return [walk(x, source) for x in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for k, v in node.items():
+            if source is not None and isinstance(v, dict) and isinstance(v.get("$fact"), str):
+                nv = item_ref(v["$fact"], source)
+                if nv:
+                    fixed.append(v["$fact"])
+                    v = dict(v, **{"$fact": nv})
+                out[k] = v
+            elif k == "item" and node.get("type") == "Repeat":
+                src = (node.get("props") or {}).get("source")
+                out[k] = walk(v, src if isinstance(src, str) else "")
+            else:
+                out[k] = walk(v, source)
+        w = out.get("when")
+        if source is not None and isinstance(w, dict):
+            nv = item_ref(w.get("fact"), source)
+            if nv:
+                fixed.append(w["fact"])
+                out["when"] = dict(w, fact=nv)
+        return out
+    return walk(decl, None), fixed
+
+
+FILE_BLOCK_OPEN = "<<<FILE "
+FILE_BLOCK_CLOSE = ">>>FILE"
+
+
+def parse_model_output(text: str, extract_json):
+    """解析模型输出：纯 JSON，或「JSON 结构 + 原文文件块」。
+
+    文件块格式：单独一行 <<<FILE 名称 ，随后是未经转义的原文，再单独一行 >>>FILE 。
+    JSON 中任意字符串位置可用 {"$block": "名称"} 引用该原文。只做语法替换，不改写模型的内容、组织或界面。
+    返回 (doc 或 None, 说明列表)。
+    """
+    text = text or ""
+    if FILE_BLOCK_OPEN not in text:
+        return extract_json(text), []
+    blocks: dict[str, str] = {}
+    rest: list[str] = []
+    lines = text.split(chr(10))
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip().startswith(FILE_BLOCK_OPEN):
+            name = line.strip()[len(FILE_BLOCK_OPEN):].strip().rstrip(">").strip()
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != FILE_BLOCK_CLOSE:
+                body.append(lines[i])
+                i += 1
+            blocks[name] = chr(10).join(body)
+        else:
+            rest.append(line)
+        i += 1
+    doc = extract_json(chr(10).join(rest))
+    notes = [{"fileBlocks": sorted(blocks)}]
+    missing: list[str] = []
+
+    def sub(v):
+        if isinstance(v, list):
+            return [sub(x) for x in v]
+        if isinstance(v, dict):
+            if set(v) == {"$block"} and isinstance(v["$block"], str):
+                if v["$block"] in blocks:
+                    return blocks[v["$block"]]
+                missing.append(v["$block"])
+                return v
+            return {k: sub(x) for k, x in v.items()}
+        return v
+    doc = sub(doc)
+    if missing:
+        notes.append({"missingFileBlocks": missing})
+        return None, notes
+    return doc, notes

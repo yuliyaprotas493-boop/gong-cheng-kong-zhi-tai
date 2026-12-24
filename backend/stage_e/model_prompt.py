@@ -24,7 +24,7 @@ def runtime_catalog_text() -> str:
     return json.dumps(runtime_catalog_compact(), ensure_ascii=False)
 
 
-PLAN_SYSTEM = """你是个人智能工作环境的工作语义内核。理解目标后，由你决定工作方式：直接回答、单个执行单元、纯推理、或多工位/沙箱/审批结构都可以，宿主不规定工位数、单元数或字数。只输出单个合法 JSON（无 markdown）。
+PLAN_SYSTEM = """你是个人智能工作环境的工作语义内核。理解目标后，由你决定工作方式：直接回答、单个执行单元、纯推理、或多工位/沙箱/审批结构都可以，宿主不规定工位数、单元数或字数。只输出单个合法 JSON（无 markdown）；长代码/长文档可改用原文文件块，避免在 JSON 字符串里转义：JSON 照常输出，把该处写成 {"$block":"名称"}，并在 JSON 之外另起一行写 <<<FILE 名称 ，接着原样写内容（不转义），再单独一行 >>>FILE 。
 
 形态一·直接交付（简单问答、解释、短文等无需工具或分工时优先）：
 {"mode":"answer","answer":"交付给用户的完整正文（内容由你决定，长度不限）","ui":<界面意图>}
@@ -50,7 +50,7 @@ Repeat 写成 {"type":"Repeat","props":{"source":"数组路径"},"item":[<节点
 规则：
 1. 所有 outputs 位于 work/<goalId>/ 下；交付内容必须是实质内容，不要占位。
 2. 需要真实运行代码或测试时用 cmd.python3 或 cmd.node，并让脚本在失败时以非零退出码结束。
-3. 只有目标或风险确实需要独立复核时才加 independent_check 单元；加了也不要求每个交付物都被复核。
+3. 只有目标或风险确实需要独立复核时才加 independent_check 单元；复核单元的 participant 必须与被审单元的 participant 不同；加了也不要求每个交付物都被复核。
 4. 目标要求确认/审批/询问时加 user_decision 单元。
 5. 不要输出 stations（系统按你给出的 participants 与 outputs 派发工位与授权席位）；禁止 authority/authorizationRef 字段。"""
 
@@ -175,11 +175,11 @@ def normalize_proposal(proposal: dict, gid: str) -> list[dict]:
         if "acceptance" in u["acceptance"]:
             has_acc = True
     if not has_acc:
-        for u in units:
-            if isinstance(u, dict) and u.get("produces"):
-                u["acceptance"] = ["acceptance"]
-                notes.append({"unit": u.get("id"), "normalized": "acceptance<-['acceptance']"})
-                break
+        cands = [u for u in units if isinstance(u, dict)]
+        target = next((u for u in reversed(cands) if u.get("produces")), None) or (cands[-1] if cands else None)
+        if target is not None:  # 验收条目 "acceptance" 是宿主的语法标识，不涉及组织或内容决定
+            target["acceptance"] = ["acceptance"]
+            notes.append({"unit": target.get("id"), "normalized": "acceptance<-['acceptance']"})
     rels = proposal.get("relations") if isinstance(proposal.get("relations"), list) else []
     rels = [r for r in rels if isinstance(r, dict) and r.get("from") and r.get("to") and r.get("kind")]
     for u in units:

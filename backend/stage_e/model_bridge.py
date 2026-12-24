@@ -196,7 +196,8 @@ def plan_with_model(text: str, gid: str, route: dict, files_root: Path | None = 
             e.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
             raise
         total_ms += res["elapsedMs"]
-        doc = extract_json(res["text"])
+        from .work_semantics import parse_model_output
+        doc, block_notes = parse_model_output(res["text"], extract_json)
         proposal, ui, mode = split_output(doc)
         plan = None
         notes: list = []
@@ -211,13 +212,20 @@ def plan_with_model(text: str, gid: str, route: dict, files_root: Path | None = 
             if stations_in is None and isinstance(doc, dict):
                 stations_in = doc.get("stations")
             notes = normalize_proposal(proposal, gid)
-            stations = stations_in if isinstance(stations_in, list) else derive_stations(proposal, gid)
+            parts_ids = {p.get("id") for p in proposal.get("participants", []) if isinstance(p, dict)}
+            covered = {s.get("key") for s in stations_in or [] if isinstance(s, dict)}
+            if isinstance(stations_in, list) and parts_ids <= covered:
+                stations = stations_in
+            else:  # 模型给出的 stations 漏掉参与者时，按模型决定的 participants/units 确定性派发工位
+                stations = derive_stations(proposal, gid)
+                if isinstance(stations_in, list):
+                    notes.append({"normalized": "stations<-derived(model stations missed participants)"})
             errs = structural_errors(proposal, stations, gid)
             if not errs:
                 _, plan = run_kernel("compile", kernel_request(gid, text, 1, proposal))
                 errs = list(plan.get("errors") or []) + list(plan.get("userDecisions") or [])
             if plan is not None and plan.get("verdict") == "admitted" and not errs:
-                attempts.append({"attempt": i + 1, "verdict": "admitted"})
+                attempts.append({"attempt": i + 1, "verdict": "admitted", **({"outputSyntax": block_notes} if block_notes else {})})
                 refs = spill_long_content(proposal, gid, files_root) if files_root is not None else []
                 deliver = [u["produces"][0] for u in proposal.get("units", []) if u.get("produces")]
                 calls = CALLS[mark:]

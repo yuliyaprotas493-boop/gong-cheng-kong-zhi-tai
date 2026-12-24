@@ -63,7 +63,8 @@ def declaration_for(wb, gid: str, view: dict, fallback: dict, actions: list[str]
         pass
     intent = m.get("uiIntent")
     intent_invalid = False
-    if intent and trigger is None:
+    # 修复成功或目标修订后，同一份语义里的界面意图若仍通过同源校验（绑定的是当前事实），就不为画界面再调用模型
+    if intent and (trigger is None or trigger in ("repaired_after_failure", "goal_revised")):
         got = _use_intent(wb, gid, m, view, intent, actions, route)
         intent_invalid = got is None
         if got:
@@ -112,14 +113,21 @@ def _use_intent(wb, gid, m, view, intent, actions, route):
     if missing:
         decl = attach_host_controls(decl, view, missing)
         missing = missing_required_actions(decl, actions)
+    from .work_semantics import normalize_repeat_item_refs
+    decl, fixed = normalize_repeat_item_refs(decl)
     verdict = validate_declaration(decl, actions, view)
     if not verdict.get("ok") or missing:
-        m.setdefault("log", []).append({"uiIntentRejected": (verdict.get("issues") or missing)[:4]})
+        try:
+            mm = wb.meta(gid)
+            mm.setdefault("log", []).append({"uiIntentRejected": (verdict.get("issues") or missing)[:4]})
+            wb.save(mm)
+        except (KeyError, OSError):
+            pass
         return None
     origin = origin_label(route) if route else (m.get("provenance") or {}).get("origin", "model")
     prov = {"origin": origin, "source": "same_work_semantics", "extraModelCalls": 0,
             "route": (route or {}).get("id"), "model": (m.get("provenance") or {}).get("model"),
-            "hostControlsAttached": bool(decl is not intent and missing == [])}
+            "repeatItemRefsNormalized": fixed}
     return decl, prov
 
 

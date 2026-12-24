@@ -219,7 +219,12 @@ def split_verdicts(wb: Workbench, m: dict, report: dict) -> dict:
         if not f.is_file() or not f.read_text("utf-8", errors="replace").strip():
             missing.append(m["deliverable"])
     elif not deliverables:
-        missing.append("(no deliverable declared)")
+        # 模型未声明 produces 时，以真实落盘且非空的执行产物作为交付证据（仍要求 completed 与回执成功）
+        arts = [a for r in m.get("receipts", {}).values() for a in r.get("artifacts", []) or []]
+        real = [a for a in arts if (wb.gdir(m["goalId"]) / "files" / a["path"]).is_file()
+                and (wb.gdir(m["goalId"]) / "files" / a["path"]).stat().st_size > 0]
+        if not real:
+            missing.append("(no deliverable declared and no non-empty artifact)")
     if missing:
         reasons.append("deliverable_missing_or_empty=" + ",".join(sorted(set(missing))))
     if any(d["state"] == "pending" for d in m.get("decisions", {}).values()):
@@ -250,3 +255,32 @@ def cost_facts(m: dict) -> dict:
     if unknown_units:
         return {"spentMicros": None, "known": False, "source": "存在费用未知的能力调用，不按 0 计: " + ", ".join(unknown_units)}
     return {"spentMicros": 0, "known": True, "source": "仅本机零费用能力" + ("；模型线路声明为 free" if model_used else "")}
+
+
+def integrity_report(wb: Workbench, m: dict) -> dict:
+    """视图用的现场完整性结论：与独立核验同一套 verify，按最新胶囊序号缓存，避免每次刷新重复全量校验。"""
+    g = wb.gdir(m["goalId"])
+    seq = (m.get("capsule") or {}).get("seq")
+    cache = g / "integrity-view-cache.json"
+    try:
+        c = json.loads(cache.read_text("utf-8"))
+        if c.get("seq") == seq and seq is not None:
+            return {"verdict": c.get("verdict")}
+    except (OSError, ValueError):
+        pass
+    if seq is None:
+        return {"verdict": None}
+    spec = {"repo": str(REPO), "continuity_root": str(g / "continuity"), "artifacts_base": str(g / "files"),
+            "allowed_write_roots": [],
+            "commands": [{"name": "kernel-state-readable", "argv": [sys.executable, "-c",
+                          "import json,sys;json.load(open(sys.argv[1]))", str(g / "kernel-plan.json")]}],
+            "limits": {"memory_target_bytes": 8 * 1024 ** 3}}
+    try:
+        verdict = verify_mod.verify(spec).get("verdict")
+    except Exception:  # noqa: BLE001
+        verdict = None
+    try:
+        cache.write_text(json.dumps({"seq": seq, "verdict": verdict}), "utf-8")
+    except OSError:
+        pass
+    return {"verdict": verdict}

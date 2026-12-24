@@ -22,7 +22,9 @@ REPAIR_SYSTEM = """你是工程修复者。一个执行单元在 bwrap 沙箱中
 只输出单个 JSON（无 markdown）：
 - 若单元是脚本：{"args": ["-c", "修正后的完整代码"]}（保持原解释器参数形式）
 - 若单元是写文件：{"content": "修正后的完整文件内容"}
-约束：不得改变任务目标、输出路径或能力；不得访问网络；代码在自测失败时必须以非零退出码结束。"""
+约束：不得改变任务目标、输出路径或能力；不得访问网络；代码在自测失败时必须以非零退出码结束。
+如果失败根因在本目标此前产出的其他文件（例如测试脚本检查的实现文件），不要削弱测试来通过；
+改为输出 {"files": {"work/<goalId>/文件名": "修正后的完整文件内容"}}，只允许修改下面 workspaceFiles 中列出的本目标产物，宿主写回后会重新在 bwrap 中运行失败单元验证。修正后的文件内容也可用原文文件块给出：值写成 {"$block":"名称"}，JSON 之外另起一行 <<<FILE 名称 ，原样写内容，再单独一行 >>>FILE 。"""
 
 REVISE_SYSTEM = """用户通过权威入口修改了目标或追加了约束。请在新约束下修订这个尚未执行的单元的内容或代码。
 只输出单个 JSON（无 markdown）：脚本单元 {"args": [...]}；写文件单元 {"content": "..."}。
@@ -43,12 +45,78 @@ def _ask(route, system, payload, kind, gid):
                    kind=kind, goal_id=gid, attempt=1)
     except ModelError as e:
         return None, call_records(CALLS[mark:]), str(e)
-    return extract_json(res["text"]), call_records(CALLS[mark:]), None
+    from .work_semantics import parse_model_output
+    return parse_model_output(res["text"], extract_json)[0], call_records(CALLS[mark:]), None
 
 
 def _materialized_input(run, files_root):
     from .work_semantics import materialize_run
     return materialize_run(run, files_root).get("input") or {}
+
+
+MAX_CONTEXT_CHARS = 24000
+
+
+def workspace_files(m: dict, files_root: Path, run: dict) -> dict:
+    """本目标 work/<gid>/ 下已落盘的文本产物（有总量上限），供修复者定位失败根因。"""
+    base = files_root / "work" / m["goalId"]
+    out, total = {}, 0
+    own = set(run.get("outputs") or [])
+    if not base.is_dir():
+        return out
+    for f in sorted(base.rglob("*")):
+        rel = str(f.relative_to(files_root))
+        if not f.is_file() or ".semantics" in f.parts or rel in own:
+            continue
+        try:
+            text = f.read_text("utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        if total + len(text) > MAX_CONTEXT_CHARS:
+            out[rel] = text[: max(0, MAX_CONTEXT_CHARS - total)] + chr(10) + "…(截断)"
+            break
+        out[rel] = text
+        total += len(text)
+    return out
+
+
+def _produced_by_goal(m: dict) -> set[str]:
+    got = set()
+    for r in m.get("receipts", {}).values():
+        for a in r.get("artifacts", []) or []:
+            got.add(a["path"])
+    return got
+
+
+def _apply_files_fix(wb, m: dict, fix: dict, files_root: Path, tag: str) -> tuple[str | None, list[dict]]:
+    """修复失败单元所依赖的本目标产物：仅限本目标已产出、位于 work/<gid>/ 下的文件。"""
+    import hashlib
+    gid = m["goalId"]
+    files = fix.get("files")
+    if not isinstance(files, dict) or not files:
+        return "repair_missing_files", []
+    allowed = _produced_by_goal(m)
+    changed = []
+    for rel, content in files.items():
+        if not isinstance(rel, str) or not isinstance(content, str):
+            return "repair_files_invalid", []
+        if not rel.startswith("work/" + gid + "/") or ".." in rel.split("/") or rel not in allowed:
+            return "repair_file_outside_goal_artifacts: " + str(rel)[:120], []
+    for rel, content in files.items():
+        f = files_root / rel
+        before = f.read_text("utf-8") if f.is_file() else ""
+        if before == content:
+            continue
+        bak = files_root / ".failed-attempts" / ("before-" + tag) / rel
+        bak.parent.mkdir(parents=True, exist_ok=True)
+        if f.is_file():
+            bak.write_text(before, encoding="utf-8")
+        f.write_text(content, encoding="utf-8")
+        changed.append({"path": rel, "beforeSha256": hashlib.sha256(before.encode()).hexdigest(),
+                        "afterSha256": hashlib.sha256(content.encode()).hexdigest()})
+    if not changed:
+        return "repair_files_unchanged", []
+    return None, changed
 
 
 def _apply_fix(unit: dict, fix, gid: str, files_root: Path, tag: str) -> str | None:
@@ -123,7 +191,8 @@ def try_repair(wb, m: dict, uid: str, unit: dict, summ: dict) -> bool:
         used += 1
         failure = _receipt_brief(summ)
         cur = _materialized_input(run, files_root)
-        payload = {"goal": m["text"], "unit": {"id": uid, "purpose": unit.get("purpose"),
+        payload = {"goal": m["text"], "workspaceFiles": workspace_files(m, files_root, run),
+                   "unit": {"id": uid, "purpose": unit.get("purpose"),
                                                "capabilityId": run.get("capabilityId"), "outputs": run.get("outputs")},
                    "currentInput": cur, "failureReceipt": failure, "repairAttempt": used, "maxRepairs": limit}
         from .authority import revision_context
@@ -131,8 +200,12 @@ def try_repair(wb, m: dict, uid: str, unit: dict, summ: dict) -> bool:
             payload["authorityRevisions"] = revision_context(m)
         fix, calls, err = _ask(route, REPAIR_SYSTEM, payload, "repair", gid)
         rec = {"unitId": uid, "repair": used, "at": int(time.time()), "failureReceipt": failure,
-               "modelCalls": calls, "modelError": err}
-        problem = err or _apply_fix(unit, fix, gid, files_root, f"repair{used}")
+               "modelCalls": calls, "modelError": err, "modelOutput": fix if isinstance(fix, dict) else None}
+        if not err and isinstance(fix, dict) and isinstance(fix.get("files"), dict):
+            problem, changed = _apply_files_fix(wb, m, fix, files_root, f"repair{used}")
+            rec["changedFiles"] = changed
+        else:
+            problem = err or _apply_fix(unit, fix, gid, files_root, f"repair{used}")
         if problem:
             rec["result"] = "repair_rejected: " + problem
             repairs.append(rec)
