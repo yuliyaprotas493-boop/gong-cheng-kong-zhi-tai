@@ -67,7 +67,23 @@ test('AdvicePanel 将各方案近期和长期分数放入对应列并保留排�
     Array.from(row[1].matchAll(/<t[hd]\b[^>]*>(.*?)<\/t[hd]>/gs), cell => cell[1].replace(/<[^>]*>/g, '')))
   assert.deepEqual(rows, [
     ['方案', '近期', '长期'],
-    ['甲', '2 分', '9 分'],
-    ['乙（已排除）', '7 分', '3 分'],
+    ['可行 · 甲', '2 分', '9 分'],
+    ['已排除 · 乙', '7 分', '3 分'],
   ])
+})
+
+test('方案名称含已排除字样时也能区分同名的可行项和被否决项', () => {
+  const out = html(AdvicePanel, {advice:{
+    personal:null, consultation:{reason:'stable'},
+    professional:{
+      reason:'stable', recommendation:'甲（已排除）', feasible:['甲（已排除）'], weights:[100,9000], boundaries:[],
+      assessments:[
+        {name:'甲',short:4,long:8,eligible:false,reversible:false,evidence:['试验']},
+        {name:'甲（已排除）',short:10,long:6,eligible:true,reversible:true,evidence:['试验']},
+      ],
+    },
+  }})
+  const labels = Array.from(out.matchAll(/<th scope="row"[^>]*>(.*?)<\/th>/gs), cell =>
+    cell[1].replace(/<[^>]*>/g, ''))
+  assert.deepEqual(labels, ['已排除 · 甲', '可行 · 甲（已排除）'])
 })

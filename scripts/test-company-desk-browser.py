@@ -173,7 +173,7 @@ def exercise(browser, width, height):
         page.keyboard.press("Enter")
         expect(scores).to_be_visible()
         expect(scores.get_by_role("columnheader")).to_have_text(["方案", "近期", "长期"])
-        expect(scores.get_by_role("rowheader")).to_have_text(["复用缓存", "干净重建"])
+        expect(scores.get_by_role("rowheader")).to_have_text(["可行 · 复用缓存", "可行 · 干净重建"])
         expect(scores.get_by_role("cell")).to_have_text(["10 分", "10 分", "5 分", "5 分"])
         scores.focus()
         expect(scores).to_be_focused()

@@ -98,7 +98,7 @@ export function AdvicePanel({advice:rooms,send:save,version,children}:{
         {p.boundaries.map(point=><p key={point.weight}>长期权重跨过 {point.weight} 时，首选从
           {point.before??"并列"}转为{point.after??"并列"}。</p>)}
         <ComparisonTable scores rows={p.assessments.map(option=>({
-          label:option.name+(p.feasible.includes(option.name)?"":"（已排除）"),
+          label:(p.feasible.includes(option.name)?"可行":"已排除")+" · "+option.name,
           before:option.short, after:option.long, unit:"分"
         }))}/>
         {p.assessments.map(option=><div className="gc-evidence" key={option.name}>
