@@ -14,7 +14,6 @@ import {GoalWorkspace,initialView,viewTitle,briefFocus,type View} from "./ui/Goa
 // 本机控制服务写操作超时(刑部审开箱条件4): 15 秒未回应只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
 function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
 function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
-
 import type { Plan, Attachment, Results, Delivery, ArtifactPreview, Index, Detail, ManualReviewArtifact, Resources, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
 import {GoalProgress} from "./ui/GoalProgress"
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
