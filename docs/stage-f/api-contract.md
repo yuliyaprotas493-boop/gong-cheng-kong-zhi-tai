@@ -11,6 +11,7 @@
 - GET：`Authorization: Bearer <token>`；仅 SSE（EventSource 无法带头）允许 `?token=`。
 - POST：必须带 token，且 `Origin`（若有）必须与 `Host` 同源；Host 必须为本机回环。
 - 鉴权失败返回 `403 {"error":"forbidden"}`。后端只监听回环地址，不面向公网。
+- **同源免二次输密钥（Stage F 新增）**：见 §8。
 
 ## 2. 端点
 | 方法 | 路径 | 说明 |
@@ -78,3 +79,35 @@
 ## 7. 统一回执与费用
 - 模型调用、沙箱与提交授权写入统一 `genai_spans` 回执账本；`verify` 与目标结束时给出回执一致性结论 `receiptConsistency`。
 - **费用未知时一律记为 `unknown` / SQL NULL，绝不记 0。**
+
+## 8. 界面声明来源、回退文案与结构化数据（Stage F 后端基础，基于 89cf069）
+### 8.1 `provenance.declaration.origin`
+- 取值只有两种：`"model"` 与 `"fallback"`。
+- `"model"`：**仅当**声明确实由真实模型生成（模型路线未标记为协议测试桩）时出现。
+- `"fallback"`：其余全部情况，包括本地确定性回退、没有配置模型路线、模型调用失败后回退、协议测试桩（`protocol_test_harness`，不是模型）、状态投影。
+- 原有的细分来源保留在 `provenance.declaration.originDetail`（`model` / `local_deterministic` / `protocol_test_harness` / `external` 等），便于审计；前端判断是否采用服务端声明时只看 `origin`。
+- 声明正文内的 `declaration.origin` 仍是协议字段（校验器只接受 `model` / `state-projection`），**不作为**真实来源依据。
+- 前端建议：只有 `provenance.declaration.origin === "model"` 时采用服务端声明，否则使用前端自己的用户视图。
+
+### 8.2 后端回退声明的用户文案
+- 没有模型声明时，服务端 `declare(v)` 生成的回退声明改用普通用户能看懂的说法，例如“任务步骤与进度”“执行记录”“运行环境”“分工与协作记录”“进度保存与跨会话继续”。
+- 回退声明中不再出现 `bwrap`、`in_process_confined`、`拓扑波次`、`胶囊`、`工位`、`看板`、`回执` 等开发者术语；运行环境统一显示为“隔离运行环境”。原始字段 `runtime.receipts[].sandbox` 保持不变，供工程视图使用。
+
+### 8.3 结构化只读数据 `structuredViews`
+- 目标视图新增 `structuredViews`：`{contract: "stage-f.structured-views/1", readOnly: true, items: [Table, Diff, Chart]}`，全部由真实视图状态派生，只含数据。
+  - `Table`：`{type, id, title, columns:[{key,label}], rows:[{id,purpose,stateLabel,depsLabel}]}`，即任务步骤。
+  - `Diff`：`{type, id, title, stateVersion, rows:[{path, change: created|modified|deleted}], summary:{created,modified,deleted}}`，即成果文件变更。
+  - `Chart`：`{type, id, title, chartKind: bar|line, series:[{label,value}]}`，即完成进度。
+- 后端校验函数 `stage_e.view_foundation.validate_structured_item` 只接受这三种只读类型；未知类型、未知字段、事件处理字段（`on*`）、`html` / `script` / `dangerouslySetInnerHTML`、含 HTML 标签的字符串、非 `bar|line` 的 `chartKind` 一律拒绝。
+- 声明正文中的组件目录仍由既有声明校验器决定（其目录位于 `src/`，本分支不修改）。本字段与声明目录相互独立，不包含任何前端代码。
+
+## 9. 同源会话复用（同源免二次输密钥）
+- 新增 `POST /api/stage-e/session`：必须用 `Authorization: Bearer <token/owner key>` 通过鉴权，并满足该宿主原有的 POST 同源规则。成功返回 `200 {"session":"issued"}`，并设置
+  `Set-Cookie: stage_e_session=<随机 256 位会话号>; Path=/api/stage-e; HttpOnly; SameSite=Strict; Max-Age=43200`。
+  会话号只存在于服务端内存，12 小时后过期，进程重启后失效；cookie 中不含 token 或 owner key。
+- 同一请求体带 `{"end": true}` 时，注销当前 cookie 对应的会话并清除 cookie。
+- 之后同源请求可以不带密钥，由浏览器自动携带 cookie：
+  - GET：cookie 有效，且 `Origin` 与 `Host` 同源；或没有 `Origin` 时 `Sec-Fetch-Site` 为 `same-origin` / `none`。
+  - POST：cookie 有效，且必须带 `Origin`，并且 `Origin == "http://" + Host`；另需满足原有 JSON Content-Type 要求（goal_web 宿主）。
+- 仍然返回 `403` 的情况：没有凭据；伪造或过期的 cookie；跨源 `Origin`；带 cookie 的 POST 缺少 `Origin`；带 cookie 的 GET 既没有 `Origin` 也没有同源 `Sec-Fetch-Site`；显式给出了错误的 Bearer 或 `?token=`（不会被有效 cookie 补救）；只用 cookie 调用 `POST /api/stage-e/session` 申请新会话；非回环 Host（goal_web 宿主）。
+- 原有 Bearer / `?token=`（仅 SSE）鉴权行为不变。

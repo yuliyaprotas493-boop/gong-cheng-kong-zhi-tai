@@ -94,7 +94,8 @@ class ModelBridgeTests(unittest.TestCase):
             v = wb.submit("整理本周工作清单")
             self.assertEqual(v["provenance"]["planning"]["origin"], "local_deterministic")
             self.assertEqual(v["provenance"]["planning"]["fallbackReason"], "no_model_route_configured")
-            self.assertEqual(v["provenance"]["declaration"]["origin"], "local_deterministic")
+            self.assertEqual(v["provenance"]["declaration"]["origin"], "fallback")
+            self.assertEqual(v["provenance"]["declaration"]["originDetail"], "local_deterministic")
 
     def test_paid_route_blocked_by_zero_spend_rule(self):
         with ProtocolHarness([{"content": good_plan()}]) as h:
@@ -146,7 +147,8 @@ class ModelBridgeTests(unittest.TestCase):
                 v = wb.submit("整理本周工作清单")
                 self.assertEqual(v["provenance"]["planning"]["origin"], "protocol_test_harness")
                 self.assertTrue(v["planner"].startswith("model:"))
-                self.assertIn(v["provenance"]["declaration"]["origin"], ("protocol_test_harness", "local_deterministic"))
+                self.assertEqual(v["provenance"]["declaration"]["origin"], "fallback")
+                self.assertIn(v["provenance"]["declaration"]["originDetail"], ("protocol_test_harness", "local_deterministic"))
                 self.assertIn(v["status"], ("completed", "awaiting_decision", "blocked"))
 
 

@@ -233,3 +233,13 @@
 - 产品依据：总纲 v1.2（`6a0bf1f`）。Stage E 仍未正式验收。旧 `context_guard.py` 补丁仍未合入；旧 F 执行循环只作对照。
 - 按指令，在完成四项加固后**停在 Stage F 候选版**：除 `STAGE_E_TEST_API_KEY`（仅授权 `deepseek-v4.1-flash-1214`）外，没有可用且已授权的强模型路线。因此没有做强模型对照，也没有增加轮次、框架或费用。
 - 仍未解决：上一轮未知任务（context-log 有上限）交付失败；token 开销主要来自上游累积的历史；跨进程恢复只在 mock 服务上验证。
+
+## 13. 后端基础打磨：回退文案、声明来源、结构化数据、同源会话（基于 89cf069）
+本轮只改后端与文档，`src/` 没有任何改动；没有发起任何真实模型调用，新增费用为 0。
+
+- **回退声明文案**：`backend/stage_e/views.py` 的服务端回退声明改为普通说法，去掉了 `bwrap`、`in_process_confined`、`拓扑波次`、`胶囊`、`工位`、`看板`、`回执`、`席位` 等开发者术语。
+- **声明来源**：`provenance.declaration.origin` 现在只有 `"model"` 或 `"fallback"`。只有真实模型生成的声明才是 `model`；协议测试桩、本地回退等都是 `fallback`。原来的细分来源移到 `originDetail`。原来断言 `local_deterministic` / `protocol_test_harness` 的 3 处测试已改为新约定。
+- **结构化只读数据**：目标视图新增 `structuredViews`（Table / Diff / Chart，只含数据），并提供后端校验，拒绝未知类型、未知字段和不安全内容。声明组件目录仍由 `src/` 中的校验器决定，本轮没有改动。
+- **同源会话复用**：新增 `backend/stage_e/session_reuse.py`，并接入独立服务 `server.py` 与 goal_web 挂载 `stage_e_mount.py`。用 Bearer 完成首次鉴权后，可通过 `POST /api/stage-e/session` 获得 HttpOnly、SameSite=Strict 的会话 cookie，之后同源请求无需再次输入密钥。跨源、未鉴权、缺少 Origin 的写请求、错误的显式密钥，仍然返回 403。契约见 `api-contract.md` §8–§9。
+- 新增零模型测试 `backend/stage_e/test_stage_f_backend_foundation.py`（15 项），覆盖以上各项，并在独立服务和真实 goal_web 两种宿主上验证会话。
+- 产品依据仍为总纲 v1.2（`6a0bf1f`）；**Stage E 仍未正式验收通过**。旧 `context_guard.py` 补丁仍未合入。

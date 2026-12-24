@@ -20,7 +20,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from stage_e import routes  # noqa: E402
+from stage_e import routes, session_reuse  # noqa: E402
 from stage_e.orchestrator import Workbench  # noqa: E402
 
 _LOCK = threading.Lock()
@@ -83,14 +83,32 @@ def _token_ok(handler, query, allow_query: bool) -> bool:
     return bool(auth) and hmac.compare_digest(given.encode(), auth)
 
 
-def _reply(handler, code, payload, ctype="json"):
+def _cookie_ok(handler, allow_query: bool, method: str) -> bool:
+    if not _loopback(handler) or not session_reuse.session_valid(handler.headers):
+        return False
+    if handler.headers.get("Authorization") or (allow_query and "token" in parse_qs(urlsplit(handler.path).query)):
+        return False  # an explicit credential is judged on its own, never rescued by a cookie
+    host = handler.headers.get("Host", "")
+    if method == "POST" and handler.headers.get("Origin") != "http://" + host:
+        return False
+    return session_reuse.same_origin_context(handler.headers, host, method)
+
+
+def _reply(handler, code, payload, ctype="json", cookie=None):
     if ctype == "json":
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         mime = "application/json; charset=utf-8"
     else:
         data = payload if isinstance(payload, bytes) else str(payload).encode("utf-8")
         mime = ctype
-    handler.reply(code, data, mime)
+    if cookie is None:
+        return handler.reply(code, data, mime)
+    handler.send_response(code)
+    for k, v in (("Content-Type", mime), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+                 ("X-Content-Type-Options", "nosniff"), ("Set-Cookie", cookie)):
+        handler.send_header(k, v)
+    handler.end_headers()
+    handler.wfile.write(data)
 
 
 def handle_get(handler) -> bool:
@@ -107,7 +125,8 @@ def handle_get(handler) -> bool:
             return True
         _reply(handler, 200, routes.health(wb, built))
         return True
-    if not _loopback(handler) or not _token_ok(handler, q, allow_query=(u.path == routes.PREFIX + "/events")):
+    ev = u.path == routes.PREFIX + "/events"
+    if not _loopback(handler) or not (_token_ok(handler, q, allow_query=ev) or _cookie_ok(handler, ev, "GET")):
         _reply(handler, 403, {"error": "forbidden"})
         return True
     if u.path == routes.PREFIX + "/events":
@@ -125,9 +144,11 @@ def handle_post(handler) -> bool:
     host = handler.headers.get("Host", "")
     if (not _loopback(handler) or handler.headers.get("Origin") != "http://" + host
             or handler.headers.get_content_type() != "application/json"
-            or not _token_ok(handler, {}, allow_query=False)):
+            or not (_token_ok(handler, {}, allow_query=False) or _cookie_ok(handler, False, "POST"))):
         _reply(handler, 403, {"error": "forbidden"})
         return True
+    if u.path == session_reuse.SESSION_PATH:
+        return _session(handler)
     try:
         n = int(handler.headers.get("Content-Length") or 0)
         if not 0 < n <= 1_000_000:
@@ -186,3 +207,23 @@ def install(handler_cls):
     handler_cls.do_GET = do_GET
     handler_cls.do_POST = do_POST
     handler_cls._stage_e_installed = True
+
+
+def _session(handler) -> bool:
+    """POST /api/stage-e/session (already authenticated, same-origin JSON): issue a cookie only for a Bearer
+    owner key; {"end": true} revokes the presented session cookie."""
+    try:
+        n = int(handler.headers.get("Content-Length") or 0)
+        body = json.loads(handler.rfile.read(n).decode("utf-8")) if 0 < n <= 1_000_000 else {}
+    except (ValueError, OSError):
+        body = {}
+    if isinstance(body, dict) and body.get("end") is True:
+        session_reuse.revoke(session_reuse.cookie_session(handler.headers))
+        _reply(handler, 200, {"ended": True}, cookie=session_reuse.clear_cookie_header())
+        return True
+    if not handler.headers.get("Authorization", "").startswith("Bearer ") or not _token_ok(handler, {}, False):
+        _reply(handler, 403, {"error": "forbidden"})
+        return True
+    _reply(handler, 200, {"session": "issued", "cookie": session_reuse.COOKIE},
+           cookie=session_reuse.set_cookie_header(session_reuse.issue()))
+    return True

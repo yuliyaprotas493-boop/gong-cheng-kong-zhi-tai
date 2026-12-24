@@ -118,7 +118,7 @@ class Diversity(unittest.TestCase):
                 self.assertEqual(v["declaration"].get("origin"), "model", kind)
         print(json.dumps({"origins": origins, "primitives": signatures}, ensure_ascii=False))
         for k in origins:
-            self.assertEqual(origins[k], "protocol_test_harness", k)
+            self.assertEqual(origins[k], "fallback", k)  # protocol test harness is not a model
         kinds = list(signatures)
         for i in range(len(kinds)):
             for j in range(i + 1, len(kinds)):

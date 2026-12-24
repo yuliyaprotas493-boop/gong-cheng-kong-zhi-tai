@@ -22,7 +22,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from stage_e import routes  # noqa: E402
+from stage_e import routes, session_reuse  # noqa: E402
 from stage_e.orchestrator import Workbench  # noqa: E402
 from stage_e.planner import REPO  # noqa: E402
 
@@ -58,13 +58,15 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if extra:
+                self.send_header("Set-Cookie", extra)
             self.end_headers()
             self.wfile.write(data)
 
@@ -75,7 +77,27 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
             host = self.headers.get("Host", "")
             if origin and urlparse(origin).netloc != host:
                 return False
-            return secrets.compare_digest(given, token)
+            if secrets.compare_digest(given, token):
+                return True
+            if given or not session_reuse.session_valid(self.headers):
+                return False
+            method = "POST" if self.command == "POST" else "GET"
+            if method == "POST" and origin != "http://" + host:
+                return False
+            return session_reuse.same_origin_context(self.headers, host, method)
+
+        def _session(self, q, bearer_only):
+            """POST /api/stage-e/session: issue (Bearer required) or, with {end: true}, revoke the session cookie."""
+            if not self._authed(q):
+                return self._send(403, {"error": "forbidden"})
+            if bearer_only and self._body().get("end") is True:
+                session_reuse.revoke(session_reuse.cookie_session(self.headers))
+                return self._send(200, {"ended": True}, extra=session_reuse.clear_cookie_header())
+            auth = self.headers.get("Authorization", "")
+            if not auth.startswith("Bearer ") or not secrets.compare_digest(auth[7:], token):
+                return self._send(403, {"error": "forbidden"})
+            return self._send(200, {"session": "issued", "cookie": session_reuse.COOKIE},
+                              extra=session_reuse.set_cookie_header(session_reuse.issue()))
 
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
@@ -117,6 +139,8 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             p = u.path
+            if p == session_reuse.SESSION_PATH:
+                return self._session(q, True)
             if not self._authed(q):
                 return self._send(403, {"error": "forbidden"})
             body = self._body()

@@ -54,6 +54,7 @@ def build_view(wb: Workbench, gid: str) -> dict:
                       "state": status.get(u["id"], "pending"), "stateLabel": UNIT_LABEL.get(status.get(u["id"], "pending")),
                       "action": pinfo.get(u["id"], {}).get("action", ""),
                       "receiptStatus": r.get("status", ""), "sandbox": str(r.get("sandbox") or ""),
+                      "sandboxLabel": ("隔离运行环境" if str(r.get("sandbox") or "") == "in_process_confined" or "bwrap" in str(r.get("sandbox") or "") else (str(r.get("sandbox")) or "")),
                       "peakTreeRssKb": r.get("peakTreeRssKb") or 0, "durationMs": r.get("durationMs") or 0,
                       "exitCode": r.get("exitCode") if r.get("exitCode") is not None else -1,
                       "artifactsLabel": "；".join(f"{a['path']} ({a['sha256'][:12]})" for a in r.get("artifacts", []))})
@@ -100,7 +101,7 @@ def build_view(wb: Workbench, gid: str) -> dict:
                          "board": board, "relations": snap.get("relations", [])},
         "runtime": {"receipts": list(m["receipts"].values()), "receiptCount": len(m["receipts"]),
                     "maxPeakTreeRssKb": max([r.get("peakTreeRssKb") or 0 for r in m["receipts"].values()] or [0]),
-                    "sandboxes": "、".join(sorted({str(r.get("sandbox")) for r in m["receipts"].values()})) or "尚无"},
+                    "sandboxes": "、".join(sorted({"隔离运行环境" if str(r.get("sandbox") or "") in ("in_process_confined",) or "bwrap" in str(r.get("sandbox")) else str(r.get("sandbox")) for r in m["receipts"].values()})) or "尚无"},
         "decisions": decisions, "pendingDecisionCount": sum(1 for d in decisions if d["pending"]),
         "artifacts": artifacts,
         "deliverable": {"path": m.get("deliverable", ""), "text": deliver_text, "present": bool(deliver_text),
@@ -184,9 +185,12 @@ def build_view(wb: Workbench, gid: str) -> dict:
     if m.get("executionMode") == "environment" and m.get("envSummary") and not view["deliverable"]["present"]:
         view["deliverable"] = {"path": ", ".join(m.get("deliverables") or []), "text": m["envSummary"][:4000], "present": True, "review": ""}
     view["declaration"] = declare(view)
+    from .view_foundation import declaration_origin, structured_views
+    view["structuredViews"] = structured_views(view)
     view["provenance"] = {"planning": m.get("provenance") or {"origin": "local_deterministic"}}
     from .model_select import declaration_for
     view["declaration"], view["provenance"]["declaration"] = declaration_for(wb, gid, view, view["declaration"], action_ids(view))
+    declaration_origin(view["provenance"]["declaration"])
     view["planner"] = m["planner"] + " · 规划来源 " + origin_text(view["provenance"]["planning"]) \
         + " · 界面声明来源 " + origin_text(view["provenance"]["declaration"])
     write_json(wb.gdir(gid) / "presentation.json", view["declaration"])
@@ -203,8 +207,8 @@ def json_text(v) -> str:
 def handoff_label(h) -> str:
     if not h:
         return "尚未发生跨会话接力"
-    return (f"第 {h['capsuleSeq']} 号胶囊接手：resume={h['resumeStatus']}，漂移={'无' if not h['drift'] else '、'.join(h['drift'])}，"
-            f"接手后续跑 {len(h.get('continuedUnits', []))} 个单元，重做已完成单元 {len(h.get('rerunCompletedUnits', []))} 个，"
+    return (f"第 {h['capsuleSeq']} 次保存后接手：恢复状态 {h['resumeStatus']}，与保存时差异：{'无' if not h['drift'] else '、'.join(h['drift'])}，"
+            f"接手后续跑 {len(h.get('continuedUnits', []))} 个步骤，重做已完成步骤 {len(h.get('rerunCompletedUnits', []))} 个，"
             f"需要用户重新解释：{'是' if h.get('userExplanationRequired') else '否'}")
 
 
@@ -222,12 +226,12 @@ def declare(v: dict) -> dict:
                                         _n("Field", {"label": "费用", "value": _f("costLabel")})])]
     if v.get("unknownUnits"):
         kids.append(_n("Section", {"title": "有结果不明的步骤，需要你核对后再继续", "tone": "attention"}, children=[
-            _n("Text", {"text": "这些步骤在执行中被中断，结果未知，系统不会自动重做。请核对磁盘产物与回执后确认实际结果。"}),
+            _n("Text", {"text": "这些步骤在执行中被中断，结果未知，系统不会自动重做。请核对已生成的文件和执行记录后确认实际结果。"}),
             _n("Repeat", {"source": "unknownUnits"}, item=[
                 _n("Stack", {"gap": 1}, children=[
                     _n("Text", {"text": _f("$item.id"), "tone": "strong"}),
                     _n("Text", {"text": _f("$item.purpose")}),
-                    _n("TextInput", {"name": "$item.answerKey", "label": "核对依据（看到了什么产物/回执）", "multiline": True}),
+                    _n("TextInput", {"name": "$item.answerKey", "label": "核对依据（看到了什么文件或执行记录）", "multiline": True}),
                     _n("Row", {"gap": 2}, children=[
                         _n("Button", {"label": "核对为已完成", "tone": "primary"}, action={"$action": "unit.reconcile.done:$item.id"}),
                         _n("Button", {"label": "核对为失败", "tone": "secondary"}, action={"$action": "unit.reconcile.failed:$item.id"})])])])]))
@@ -244,45 +248,45 @@ def declare(v: dict) -> dict:
                         _n("Button", {"label": "提交回复", "tone": "primary"}, action={"$action": "decision.answer:$item.id"})]),
                 ])])]))
     emphasis = v["shape"]
-    kernel_section = _n("Section", {"title": "内核编译：拓扑波次与单元", "tone": "surface"}, children=[
+    kernel_section = _n("Section", {"title": "任务步骤与进度", "tone": "surface"}, children=[
         _n("Row", {"gap": 2}, children=[_n("Field", {"label": "准入结论", "value": _f("kernel.verdict")}),
-                                        _n("Progress", {"label": "已完成单元", "done": _f("kernel.doneCount"), "total": _f("kernel.unitCount")})]),
-        _n("Repeat", {"source": "kernel.waves"}, item=[_n("Field", {"label": "波次", "value": _f("$item.unitsLabel")})]),
+                                        _n("Progress", {"label": "已完成步骤", "done": _f("kernel.doneCount"), "total": _f("kernel.unitCount")})]),
+        _n("Repeat", {"source": "kernel.waves"}, item=[_n("Field", {"label": "同批步骤", "value": _f("$item.unitsLabel")})]),
         _n("Repeat", {"source": "kernel.units"}, item=[_n("Stack", {"gap": 0}, children=[
             _n("Row", {"gap": 2}, children=[_n("Text", {"text": _f("$item.id"), "tone": "strong"}),
                                             _n("Text", {"text": _f("$item.purpose")}),
                                             _n("Status", {"text": _f("$item.stateLabel")})]),
             _n("Text", {"text": _f("$item.depsLabel"), "tone": "muted"}),
             _n("Text", {"text": _f("$item.artifactsLabel"), "tone": "muted"}, when={"fact": "$item.artifactsLabel", "truthy": True})])])])
-    runtime_section = _n("Section", {"title": "执行环境：bwrap 沙箱真实回执", "tone": "surface"}, children=[
-        _n("Row", {"gap": 2}, children=[_n("Metric", {"label": "单元峰值内存", "value": _f("runtime.maxPeakTreeRssKb"), "unit": "KB"}),
-                                        _n("Field", {"label": "沙箱", "value": _f("runtime.sandboxes")})]),
-        _n("Repeat", {"source": "runtime.receipts", "empty": "尚无执行回执"}, item=[_n("Row", {"gap": 2}, children=[
+    runtime_section = _n("Section", {"title": "执行记录", "tone": "surface"}, children=[
+        _n("Row", {"gap": 2}, children=[_n("Metric", {"label": "步骤峰值内存", "value": _f("runtime.maxPeakTreeRssKb"), "unit": "KB"}),
+                                        _n("Field", {"label": "运行环境", "value": _f("runtime.sandboxes")})]),
+        _n("Repeat", {"source": "runtime.receipts", "empty": "尚无执行记录"}, item=[_n("Row", {"gap": 2}, children=[
             _n("Text", {"text": _f("$item.unitId"), "tone": "strong"}), _n("Text", {"text": _f("$item.capabilityId")}),
             _n("Status", {"text": _f("$item.status")}), _n("Field", {"label": "峰值 KB", "value": _f("$item.peakTreeRssKb")}),
             _n("Field", {"label": "耗时 ms", "value": _f("$item.durationMs")}),
-            _n("Field", {"label": "沙箱", "value": _f("$item.sandbox")})])])])
+            _n("Field", {"label": "运行环境", "value": _f("$item.sandboxLabel")})])])])
     if emphasis == "compare":
         kids += [runtime_section, kernel_section]
     else:
         kids += [kernel_section, runtime_section]
-    kids.append(_n("Section", {"title": "动态组织：工位、属主锁与共享看板", "tone": "surface"}, children=[
+    kids.append(_n("Section", {"title": "分工与协作记录", "tone": "surface"}, children=[
         _n("Repeat", {"source": "organization.stations"}, item=[_n("Row", {"gap": 2}, children=[
             _n("Text", {"text": _f("$item.key"), "tone": "strong"}), _n("Status", {"text": _f("$item.state")}),
-            _n("Field", {"label": "授权席位", "value": _f("$item.authoritySeat")}),
-            _n("Field", {"label": "属主范围", "value": _f("$item.ownsLabel")})])]),
-        _n("Disclosure", {"title": "共享看板", "open": False}, children=[
-            _n("Repeat", {"source": "organization.board", "empty": "看板为空"}, item=[_n("Text", {"text": _f("$item.text")})])])]))
+            _n("Field", {"label": "负责角色", "value": _f("$item.authoritySeat")}),
+            _n("Field", {"label": "负责范围", "value": _f("$item.ownsLabel")})])]),
+        _n("Disclosure", {"title": "协作记录", "open": False}, children=[
+            _n("Repeat", {"source": "organization.board", "empty": "暂无协作记录"}, item=[_n("Text", {"text": _f("$item.text")})])])]))
     if v["deliverable"]["present"]:
         kids.append(_n("Section", {"title": "交付物", "tone": "surface"}, children=[
             _n("Field", {"label": "路径", "value": _f("deliverable.path")}),
             _n("Code", {"text": _f("deliverable.text"), "label": "交付物内容"}),
             _n("Field", {"label": "独立复核", "value": _f("deliverable.review")}, when={"fact": "deliverable.review", "truthy": True})]))
-    kids.append(_n("Section", {"title": "连续性：胶囊与跨会话接力", "tone": "surface"}, children=[
-        _n("Row", {"gap": 2}, children=[_n("Field", {"label": "胶囊序号", "value": _f("continuity.capsuleSeq")}),
-                                        _n("Field", {"label": "胶囊完整性", "value": _f("continuity.capsuleIntegrity")})]),
+    kids.append(_n("Section", {"title": "进度保存与跨会话继续", "tone": "surface"}, children=[
+        _n("Row", {"gap": 2}, children=[_n("Field", {"label": "保存序号", "value": _f("continuity.capsuleSeq")}),
+                                        _n("Field", {"label": "保存完整性", "value": _f("continuity.capsuleIntegrity")})]),
         _n("Text", {"text": _f("continuity.lastHandoffLabel")}),
-        _n("Button", {"label": "新会话无损接力", "tone": "secondary"}, action={"$action": "workspace.handoff"})]))
+        _n("Button", {"label": "在新会话中继续", "tone": "secondary"}, action={"$action": "workspace.handoff"})]))
     controls = []
     if v["status"] not in ("completed", "blocked", "rejected"):
         if v["paused"]:
@@ -312,7 +316,7 @@ def action_ids(view: dict) -> list[str]:
 
 
 def origin_text(p: dict) -> str:
-    o = (p or {}).get("origin", "local_deterministic")
+    o = (p or {}).get("originDetail") or (p or {}).get("origin", "local_deterministic")
     label = {"model": "真实模型", "protocol_test_harness": "协议测试桩（非模型）",
              "local_deterministic": "本地确定性回退", "external": "外部提案"}.get(o, o)
     if o == "model" and p.get("model"):
