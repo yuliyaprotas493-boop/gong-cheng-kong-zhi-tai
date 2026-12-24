@@ -9,7 +9,7 @@ import json
 import time
 from pathlib import Path
 
-from . import authority, env_commit, env_context, env_continuous, env_gate, env_state, env_tools, handoff
+from . import authority, env_commit, env_context, env_continuous, env_gate, env_progress, env_state, env_tools, handoff
 from . import acceptance as acceptance_mod
 from .env_llm import chat_tools
 from .model_bridge import ModelError, origin_label
@@ -178,9 +178,13 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             continue
 
         halted_by_auth = False
+        hash_before = env_continuous.candidate_content_hash(candidate_dir)
+        signatures: list[str] = []
         for idx, tc in enumerate(tcs):
             name = tc["name"]
             args = tc["arguments"] if isinstance(tc["arguments"], dict) else {}
+            if name != "finish":
+                signatures.append(env_progress.call_signature(name, args))
             if name == "finish":
                 if tc.get("parseError"):
                     out = {"ok": False, "error": tc["parseError"]}
@@ -245,6 +249,19 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 return wb.meta(gid)
             if verdict == "stop_loss":
                 aborted_reason = "acceptance_stop_loss"
+                break
+            pverdict, notice = env_progress.observe_turn(wb, gid, step, hash_before, signatures)
+            if notice:
+                latest.setdefault("notices", []).append(notice)
+                mem["latest"] = latest
+                write_json(gdir / "env-memory.json", mem)
+            if pverdict == "stop_loss":
+                aborted_reason = "no_progress_after_failure_feedback"
+                break
+            if pverdict == "converge":
+                finish_args, aborted_reason = env_progress.converge(wb, gid, route)
+                if finish_args is None and aborted_reason == "authority_denied_before_convergence":
+                    return wb.meta(gid)
                 break
         if finish_args is not None:
             verdict = env_commit.acceptance_on_finish(wb, gid, route, finish_args, step, max_steps, latest, mem)

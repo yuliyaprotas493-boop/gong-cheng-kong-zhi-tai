@@ -121,8 +121,8 @@ def check_after_turn(wb, gid: str, route: dict, step: int, max_steps: int, lates
     m.setdefault("continuousChecks", []).append({"step": step, "hash": h, "overallStatus": acc["overallStatus"]})
     status = acc["overallStatus"]
     if status == "passed":
-        m["acceptancePin"] = ("[贯穿式真实验收 overallStatus=passed] 当前候选内容已通过全部目标要求。"
-                              "若之后再修改任何文件，提交前会重新验收最终版本。确认无误后调用 finish(summary, deliverables)。")
+        from . import env_progress
+        m["acceptancePin"] = env_progress.PASS_BANNER
         wb.save(m)
         env_gate.save_evidence(wb, m)
         wb.event(gid, "continuous_acceptance_passed", step=step)
