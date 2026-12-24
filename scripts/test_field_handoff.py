@@ -36,6 +36,35 @@ class Inventory(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/fixture", self.base)
         self.assertEqual(self.check(tip), "diverged")
 
+    def test_pinned_delivery_needs_a_live_ref_and_matching_base(self):
+        self.git("commit", "--allow-empty", "-qm", "empty")
+        tip = self.git("rev-parse", "HEAD")[:7]
+        self.assertEqual(inspect(self.root, None, self.base, tip, None)["state"], "empty")
+        (self.root/"sample").write_text("sample")
+        self.git("add", ".")
+        self.git("commit", "-qm", "sample")
+        self.assertEqual(inspect(self.root, None, self.base, tip, None)["state"], "missing")
+        current = self.git("rev-parse", "HEAD")[:7]
+        row = inspect(self.root, None, self.base, current, None)
+        self.assertEqual(row["state"], "review_required")
+        self.assertEqual(row["refs"], ["refs/heads/fixture"])
+
+    def test_pack_preserves_source_refs_and_excludes_other_work(self):
+        from pack_field_delivery import pack
+        (self.root/"sample").write_text("sample")
+        self.git("add", ".")
+        self.git("commit", "-qm", "sample")
+        pin = self.git("rev-parse", "HEAD")[:7]
+        self.git("commit", "--allow-empty", "-qm", "later")
+        before = self.git("show-ref")
+        output = self.root/"delivery.bundle"
+        pack(self.root, output, {"field/05": pin}, {"field/05": self.base})
+        self.assertEqual(self.git("show-ref"), before)
+        self.assertEqual(self.git("bundle", "list-heads", str(output)),
+                         self.git("rev-parse", pin) + " refs/heads/field/05")
+        with self.assertRaises(FileExistsError):
+            pack(self.root, output, {"field/05": pin}, {"field/05": self.base})
+
     def test_unrelated(self):
         self.git("commit", "--allow-empty", "-qm", "later")
         later = self.git("rev-parse", "HEAD")
