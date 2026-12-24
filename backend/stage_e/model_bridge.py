@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -19,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from .planner import kernel_request, run_kernel
-from .model_prompt import (GENUI_SYSTEM, PLAN_SYSTEM, SEATS, compact_view, fact_paths,
+from .model_prompt import (GENUI_SYSTEM, PLAN_SYSTEM, SEATS, compact_view, fact_paths, structured_fact_paths,
                            normalize_proposal, primitive_catalog, runtime_catalog_text, structural_errors)
 
 REPO = Path(__file__).resolve().parents[2]
@@ -34,8 +35,15 @@ class ModelError(Exception):
 def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kind: str = "chat",
          goal_id: str = "", attempt: int = 1) -> dict:
     from . import ledger
-    body = json.dumps({"model": route["model"], "messages": messages, "temperature": 0.2,
-                       "max_tokens": int(route.get("maxTokens") or 2048)}).encode()
+    payload = {"model": route["model"], "messages": messages, "temperature": 0.2,
+               "max_tokens": int(route.get("maxTokens") or 4096)}
+    if route.get("disableThinking"):
+        payload["thinking"] = {"type": "disabled"}
+    if isinstance(route.get("extraBody"), dict):
+        for k, v in route["extraBody"].items():
+            if k not in ("model", "messages"):
+                payload[k] = v
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(route["baseUrl"] + "/chat/completions", data=body, method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "application/json",
                                           # 部分中转站的 Cloudflare 规则会拒绝 Python-urllib 默认 UA（403/1010）
@@ -88,8 +96,9 @@ def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kin
                 n = len(list(td.glob("*.json")))
                 (td / ("%03d-%s-%s-a%d.json" % (n + 1, kind, goal_id or "none", attempt))).write_text(json.dumps(
                     {"kind": kind, "goalId": goal_id, "attempt": attempt, "finishReason": res.get("finishReason"),
+                     "elapsedMs": res.get("elapsedMs"), "responseModel": res.get("responseModel"),
                      "usage": res.get("usage"), "reasoningChars": res.get("reasoningChars"),
-                     "content": res.get("text")}, ensure_ascii=False, indent=1), encoding="utf-8")
+                     "reasoningTokens": res.get("reasoningTokens"), "content": res.get("text")}, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError:
                 pass
         CALLS.append({"kind": kind, "goalId": goal_id, "attempt": attempt, "elapsedMs": ms, "outcome": outcome,
@@ -101,11 +110,26 @@ def chat(route: dict, messages: list[dict], timeout: float | None = None, *, kin
 CALLS: list[dict] = []
 
 
-def extract_json(text: str):
-    s = text.strip()
+def _strip_json_text(text: str) -> str:
+    s = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
     if s.startswith(FENCE):
         s = s.split("\n", 1)[1] if "\n" in s else ""
-        s = s.rsplit(FENCE, 1)[0]
+        s = s.rsplit(FENCE, 1)[0].strip()
+    return s
+
+
+def json_parse_detail(text: str) -> str:
+    s = _strip_json_text(text)
+    try:
+        json.loads(s)
+        return "顶层必须是 JSON 对象"
+    except json.JSONDecodeError as e:
+        snip = s[max(0, e.pos - 50):e.pos + 50]
+        return "JSON 语法错误(%s, 位置 %d 附近: %s)" % (e.msg, e.pos, snip)
+
+
+def extract_json(text: str):
+    s = _strip_json_text(text)
     try:
         return json.loads(s)
     except json.JSONDecodeError:
@@ -151,21 +175,25 @@ def derive_stations(proposal: dict, gid: str) -> list[dict]:
     out = []
     units = proposal.get("units", []) if isinstance(proposal.get("units"), list) else []
     parts = proposal.get("participants", []) if isinstance(proposal.get("participants"), list) else []
+    by_id = {u.get("id"): u for u in units if isinstance(u, dict) and u.get("id")}
     for p in parts:
         pid = p.get("id")
-        owns = sorted({"work/" + gid} | {o for u in units if isinstance(u, dict) and u.get("participant") == pid
-                                          for o in (u.get("run") or {}).get("outputs", [])})
-        reviewer = any(isinstance(u, dict) and u.get("participant") == pid and u.get("reviews") for u in units)
-        out.append({"key": pid, "seat": "xing.1" if reviewer else "gong.1",
-                    "actions": ["verify"] if reviewer else ["build"], "owns": owns})
+        owns = sorted({o for u in units if isinstance(u, dict) and u.get("participant") == pid
+                       for o in (u.get("run") or {}).get("outputs", [])})
+        rev_units = [u for u in units if isinstance(u, dict) and u.get("participant") == pid and u.get("reviews")]
+        target_p = (by_id.get(rev_units[0]["reviews"]) or {}).get("participant") if rev_units else None
+        st = {"key": pid, "seat": "xing.1" if rev_units else "gong.1",
+              "actions": ["verify"] if rev_units else ["build"], "owns": owns}
+        if target_p and target_p != pid:
+            st["reviewOf"] = target_p
+        out.append(st)
     return out
 
 
 def plan_with_model(text: str, gid: str, route: dict) -> dict:
     catalog = json.loads(runtime_catalog_text())
     user = json.dumps({"goalId": gid, "goal": text, "workRoot": "work/" + gid,
-                       "runtimeCatalog": [c for c in catalog if c.get("available")],
-                       "authorizedSeats": SEATS}, ensure_ascii=False)
+                       "capabilities": [c["id"] for c in catalog]}, ensure_ascii=False)
     messages = [{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": user}]
     attempts: list = []
     total_ms = 0
@@ -183,7 +211,7 @@ def plan_with_model(text: str, gid: str, route: dict) -> dict:
         plan = None
         notes: list = []
         if not isinstance(doc, dict) or not isinstance(doc.get("proposal"), dict):
-            errs = [{"code": "malformed_output", "detail": "输出必须是含 proposal 对象的 JSON"
+            errs = [{"code": "malformed_output", "detail": "输出必须是含 proposal 对象的 JSON：" + json_parse_detail(res.get("text", ""))
                      + ("（输出因 max_tokens 被截断）" if res.get("finishReason") == "length" else "")}]
         else:
             proposal = dict(doc["proposal"])
@@ -217,8 +245,9 @@ def plan_with_model(text: str, gid: str, route: dict) -> dict:
 
 def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
     gid = str(view.get("id") or view.get("goalId") or "")
+    fp = structured_fact_paths(view)
     user = json.dumps({"goal": view.get("text"), "status": view.get("status"), "view": compact_view(view),
-                       "factPaths": fact_paths(view), "actionIds": action_ids,
+                       "scalarFacts": fp["scalarFacts"], "arrayFacts": fp["arrayFacts"], "actionIds": action_ids,
                        "primitiveCatalog": primitive_catalog()}, ensure_ascii=False, default=str)
     messages = [{"role": "system", "content": GENUI_SYSTEM}, {"role": "user", "content": user}]
     rejections: list = []
@@ -238,7 +267,8 @@ def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
             decl["origin"] = "model"
             decl.setdefault("basedOn", "server")
             decl.setdefault("protocol", "stage-e.genui/1")
-        verdict = validate_declaration(decl, action_ids, view)
+        verdict = ({"ok": False, "issues": [{"path": "$", "code": "invalid_json", "message": json_parse_detail(res.get("text", ""))}]}
+                   if decl is None else validate_declaration(decl, action_ids, view))
         if verdict.get("ok"):
             missing = missing_required_actions(decl, action_ids)
             if missing:

@@ -75,7 +75,7 @@ class LedgerAndRoute(unittest.TestCase):
                     chat(route, [{"role": "user", "content": "c"}])
                 self.assertIn("model_call_cap_reached", str(cm.exception))
             self.assertEqual(len(h.requests), 2)
-            self.assertEqual(h.requests[0]["body"]["max_tokens"], 2048)
+            self.assertEqual(h.requests[0]["body"]["max_tokens"], 4096)
         self.assertEqual(json.loads(cap_file.read_text())["used"], 2)
 
     def test_declaration_generated_once_per_goal(self):

@@ -67,7 +67,13 @@ def _open():
         goal_id TEXT PRIMARY KEY, goal_text TEXT NOT NULL, status TEXT NOT NULL, shape TEXT,
         planning_origin TEXT, planning_model TEXT, funding TEXT, declaration_origin TEXT,
         model_calls INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER,
-        cost_micros INTEGER, cost_known INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+        cost_micros INTEGER, cost_known INTEGER NOT NULL, deliverable_path TEXT, deliverable_sha256 TEXT,
+        unit_count INTEGER, artifact_count INTEGER, updated_at INTEGER NOT NULL)""")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(stage_e_goals)").fetchall()}
+    for col, typ in (("deliverable_path", "TEXT"), ("deliverable_sha256", "TEXT"),
+                     ("unit_count", "INTEGER"), ("artifact_count", "INTEGER")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE stage_e_goals ADD COLUMN {col} {typ}")
     return conn
 
 
@@ -108,22 +114,30 @@ def sync_goal(m: dict, declaration_origin: str | None = None) -> dict:
     completion = sum(c.get("completionTokens") or 0 for c in calls) if calls and all(c.get("usageKnown") for c in calls) else None
     from .handoff import cost_facts
     cost = cost_facts(m)
+    deliv_path = m.get("deliverable") or ""
+    arts = [a for r in (m.get("receipts") or {}).values() for a in (r.get("artifacts") or [])]
+    deliv_sha = next((a.get("sha256") for a in arts if a.get("path") == deliv_path), None)
+    unit_cnt = len((m.get("proposal") or {}).get("units") or [])
     try:
         conn = _open()
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("""INSERT INTO stage_e_goals(goal_id, goal_text, status, shape, planning_origin, planning_model,
-                funding, declaration_origin, model_calls, prompt_tokens, completion_tokens, cost_micros, cost_known, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                funding, declaration_origin, model_calls, prompt_tokens, completion_tokens, cost_micros, cost_known,
+                deliverable_path, deliverable_sha256, unit_count, artifact_count, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(goal_id) DO UPDATE SET goal_text=excluded.goal_text, status=excluded.status, shape=excluded.shape,
                 planning_origin=excluded.planning_origin, planning_model=excluded.planning_model, funding=excluded.funding,
                 declaration_origin=COALESCE(excluded.declaration_origin, stage_e_goals.declaration_origin),
                 model_calls=excluded.model_calls, prompt_tokens=excluded.prompt_tokens,
                 completion_tokens=excluded.completion_tokens, cost_micros=excluded.cost_micros,
-                cost_known=excluded.cost_known, updated_at=excluded.updated_at""",
+                cost_known=excluded.cost_known, deliverable_path=excluded.deliverable_path,
+                deliverable_sha256=excluded.deliverable_sha256, unit_count=excluded.unit_count,
+                artifact_count=excluded.artifact_count, updated_at=excluded.updated_at""",
                          (m["goalId"], m["text"], m["status"], m.get("shape"), prov.get("origin"), prov.get("model"),
                           prov.get("funding"), declaration_origin, len(calls), prompt, completion,
-                          cost["spentMicros"] if cost["known"] else None, 1 if cost["known"] else 0, int(time.time())))
+                          cost["spentMicros"] if cost["known"] else None, 1 if cost["known"] else 0,
+                          deliv_path, deliv_sha, unit_cnt, len(arts), int(time.time())))
             conn.execute("COMMIT")
         finally:
             conn.close()
@@ -153,3 +167,13 @@ def calls_for(goal_id: str) -> list[dict]:
     finally:
         conn.close()
 
+
+
+def list_goals(limit: int = 50) -> list[dict]:
+    conn = _open()
+    try:
+        cur = conn.execute("SELECT * FROM stage_e_goals ORDER BY updated_at DESC LIMIT ?", (int(limit),))
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()

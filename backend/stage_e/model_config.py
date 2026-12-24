@@ -68,7 +68,9 @@ def resolve_route() -> tuple[dict | None, dict]:
                      "funding": funding, "apiKeyEnv": s.get("apiKeyEnv"), "loopback": loop,
                      "timeoutSec": float(s.get("timeoutSec", 60)), "configFile": str(f),
                      "protocolTestHarness": bool(s.get("protocolTestHarness", False)),
-                     "maxTokens": int(s.get("maxTokens", 2048)),
+                     "maxTokens": int(s.get("maxTokens", 4096)),
+                     "disableThinking": bool(s.get("disableThinking", False)),
+                     "extraBody": s.get("extraBody") if isinstance(s.get("extraBody"), dict) else None,
                      "costKnown": funding == "free",
                      "callCap": s.get("callCap"), "callLedger": s.get("callLedger")}
             if funding not in ("free", "user_authorized_test") and os.environ.get("STAGE_E_MODEL_ALLOW_PAID") != "1":

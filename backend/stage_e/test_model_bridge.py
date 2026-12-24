@@ -150,5 +150,22 @@ class ModelBridgeTests(unittest.TestCase):
                 self.assertIn(v["status"], ("completed", "awaiting_decision", "blocked"))
 
 
+    def test_extract_json_strips_think_tags_and_route_options(self):
+        from stage_e.model_bridge import extract_json
+        from stage_e.model_config import resolve_route
+        self.assertEqual(extract_json("<think>plan</think>{\"a\": 1}"), {"a": 1})
+        self.assertEqual(extract_json("<think>x\ny</think>```json\n{\"b\": 2}\n```"), {"b": 2})
+        f = self.dir / "route-opts.json"
+        f.write_text(json.dumps({"sources": [{
+            "id": "r1", "adapter": "openai-compatible", "baseUrl": "http://127.0.0.1:9999/v1",
+            "model": "m", "funding": "free", "disableThinking": True, "extraBody": {"top_p": 0.9}
+        }]}), encoding="utf-8")
+        with Env(STAGE_E_MODEL_ROUTE_FILE=str(f), CONSOLE_DATA_DIR=str(self.dir)):
+            route, diag = resolve_route()
+            self.assertEqual(diag["reason"], "configured")
+            self.assertEqual(route["maxTokens"], 4096)
+            self.assertTrue(route["disableThinking"])
+            self.assertEqual(route["extraBody"], {"top_p": 0.9})
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -238,7 +238,8 @@ def station_for(wb: Workbench, m, org, unit) -> str:
     spec = next((s for s in m["stationSpecs"] if s["key"] == key), None) or \
         {"key": key, "seat": "gong.1", "actions": ["build"], "owns": [f"work/{m['goalId']}"]}
     apply_stations(wb, m, org, [spec], f"p-reopen-{key}-{len(snap)}-{uuid.uuid4().hex[:4]}")
-    return [s for s in org.snapshot(m["goalId"])["stations"] if s["key"] == key and s["state"] not in TERMINAL_STATIONS][-1]["id"]
+    reopened = [s for s in org.snapshot(m["goalId"])["stations"] if s["key"] == key and s["state"] not in TERMINAL_STATIONS]
+    return reopened[-1]["id"] if reopened else ""
 
 
 def activate(org, sid) -> bool:
@@ -256,7 +257,7 @@ def run_unit(wb: Workbench, m, org, uid, unit) -> bool:
     gid = m["goalId"]
     run = unit["run"]
     sid = station_for(wb, m, org, unit)
-    if not activate(org, sid):
+    if not sid or not activate(org, sid):
         m["log"].append({"unit": uid, "error": "station not activatable"})
         m["status"] = "blocked"
         return False
