@@ -1,0 +1,12 @@
+export { GenerativeWorkspace } from "./GenerativeWorkspace";
+export { projectFacts, lookupFact, seatCn } from "./facts";
+export type { WorkFacts, FactAction, ConnectionState } from "./facts";
+export { projectSurface } from "./compose";
+export { validateSurface } from "./validate";
+export { normalizeSurface } from "./normalize";
+export { resolveSurface } from "./resolve";
+export { reconcile } from "./incremental";
+export { decideIntent, interpretResponse } from "./actions";
+export { buildSurface } from "./engine";
+export { capabilityCatalogText, PROTOCOL, PRIMITIVES } from "./protocol";
+export { createControlClient } from "./transport";
