@@ -147,7 +147,11 @@ def _check_run(run: dict, spec: dict, label: str) -> tuple[str, str]:
     if ok is None:
         return "unknown", f"{label}: 执行结果未知/超时 status={run.get('status')} exit={run.get('exitCode')}"
     if not ok:
-        return "failed", f"{label}: exit={run.get('exitCode')} stderr={str(run.get('stderr') or run.get('stderrTail') or '')[-300:]}"
+        err = str(run.get("stderr") or run.get("stderrTail") or "").strip()
+        out = _stdout(run).strip()
+        diag = (f" stderr={err[-300:]}" if err else "") + (f" stdout={out[-500:]}" if out else "")
+        refs = [str(run[k]) for k in ("stderrLog", "stdoutLog") if run.get(k)]
+        return "failed", f"{label}: exit={run.get('exitCode')}{diag or ' (无输出)'}" + (f" log={','.join(refs)}" if refs else "")
     need = spec.get("stdoutContains")
     if need and str(need) not in _stdout(run):
         return "failed", f"{label}: 退出码符合但 stdout 缺少断言 {need!r}"
@@ -161,6 +165,14 @@ def _covering(runs: list[dict], req: dict) -> list[dict]:
     hits = []
     for r in runs:
         covers = r.get("covers") or r.get("coversRequirementIds") or []
+        if r.get("hostCheck"):
+            # Round 8：宿主检查只把结论归属到它自己的要求 id，以及它显式 covers 的要求；
+            # 失败的宿主检查不把「未通过」扩散给其它要求（其它要求保留各自独立核验的状态与证据）。
+            if rid == str(r.get("requirementId") or ""):
+                hits.append(r)
+            elif rid in covers and _exit_ok(r, r.get("expectExitCode")) is True:
+                hits.append(r)
+            continue
         if rid in covers or (cmd and str(r.get("command") or "").strip() == str(cmd).strip()):
             hits.append(r)
         elif not cmd and toks and all(re.search(r"(?<![\w-])" + re.escape(t) + r"(?![\w-])", str(r.get("command") or "")) for t in toks):

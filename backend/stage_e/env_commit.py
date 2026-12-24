@@ -144,7 +144,16 @@ def final_gate(wb, gid: str, route: dict, finish_args: dict | None, aborted_reas
                                                          finishCalled=finish_args is not None))
         m["acceptanceStatus"], m["acceptance"] = acc["overallStatus"], acc
         wb.save(m)
+    from . import env_continuous
+    denied = env_continuous.reverify_before_commit(wb, gid, route, finish_args)
+    m = wb.meta(gid)
+    if denied is not None:
+        return m
     acc = m.get("acceptance")
+    if acc is not None and acc.get("overallStatus") == "passed":
+        m.pop("acceptancePin", None)
+    elif acc is not None:
+        m["acceptancePin"] = env_continuous.surgical_feedback(acc, "已结束")
     forced = None
     if finish_args is not None or (acc or {}).get("overallStatus") == "passed":
         cdec = env_gate.guard(wb, m, "candidate_commit", "env_commit", route, kind="candidate_commit")

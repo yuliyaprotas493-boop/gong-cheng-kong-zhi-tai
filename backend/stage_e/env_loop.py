@@ -9,7 +9,7 @@ import json
 import time
 from pathlib import Path
 
-from . import authority, env_commit, env_context, env_gate, env_state, env_tools, handoff
+from . import authority, env_commit, env_context, env_continuous, env_gate, env_state, env_tools, handoff
 from . import acceptance as acceptance_mod
 from .env_llm import chat_tools
 from .model_bridge import ModelError, origin_label
@@ -111,7 +111,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 goal_text=str(m.get("text") or ""), candidate_dir=candidate_dir,
                 state_version=int(m.get("stateVersion", 0)), candidate_diff=m.get("candidateDiff"),
                 revisions=revisions, journal=list(mem.get("journal") or []), latest=mem.get("latest"),
-                step=step, max_steps=max_steps,
+                step=step, max_steps=max_steps, acceptance_pin=m.get("acceptancePin"),
             )
         finally:
             env_context.restore_internal_logs(candidate_dir, stash)
@@ -239,6 +239,13 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         wb.save(m)
         if halted_by_auth:
             return wb.meta(gid)
+        if finish_args is None:
+            verdict = env_continuous.check_after_turn(wb, gid, route, step, max_steps, latest, mem)
+            if verdict == "halted":
+                return wb.meta(gid)
+            if verdict == "stop_loss":
+                aborted_reason = "acceptance_stop_loss"
+                break
         if finish_args is not None:
             verdict = env_commit.acceptance_on_finish(wb, gid, route, finish_args, step, max_steps, latest, mem)
             if verdict == "repair":

@@ -128,7 +128,7 @@ def render_latest(latest: dict | None) -> list[str]:
 
 def build_messages(*, goal_text: str, candidate_dir: Path, state_version: int, candidate_diff: dict | None,
                    revisions: list[dict], journal: list[dict], latest: dict | None, step: int,
-                   max_steps: int) -> list[dict]:
+                   max_steps: int, acceptance_pin: str | None = None) -> list[dict]:
     """构造本步发送给模型的紧凑消息（system + 单个 user），与历史长度无关地保持有界。"""
     parts = [f"目标：\n{goal_text}", "",
              f"【当前状态快照】stateVersion={state_version}；当前为第 {step} 步，总步数上限 {max_steps}，剩余 {max_steps - step + 1} 步。"]
@@ -154,6 +154,11 @@ def build_messages(*, goal_text: str, candidate_dir: Path, state_version: int, c
         if len(journal) > len(shown):
             parts.append(f"...（更早 {len(journal) - len(shown)} 条已省略，产物与日志仍在磁盘）")
         parts += [action_line(e) for e in shown]
+    if acceptance_pin:
+        # 最近一次贯穿式验收的逐项结论：失败证据在修复前一直钉在工作状态摘要中，不会被旧步骤日志折叠掉。
+        parts.append("")
+        parts.append("【最近一次自动验收结论（钉住，直到候选内容变化并重新验收）】")
+        parts.append(str(acceptance_pin))
     latest_lines = render_latest(latest)
     if latest_lines:
         parts.append("")

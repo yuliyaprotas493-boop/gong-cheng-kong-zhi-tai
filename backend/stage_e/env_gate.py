@@ -166,7 +166,8 @@ def run_host_checks(wb, m: dict, route: dict | None, reqs: list[dict]) -> tuple[
             run = {"id": f"host-{n}", "requirementId": req["id"], "hostCheck": True, "acceptance": True,
                    "command": cmd, "status": res.get("status"), "exitCode": res.get("exitCode"),
                    "sandbox": res.get("sandbox"), "stdout": res.get("stdout"),
-                   "stderr": res.get("stderr"), "covers": [req["id"]] + [str(c) for c in spec.get("covers") or []],
+                   "stderr": res.get("stderr"),
+                   "stdoutLog": res.get("stdoutLog"), "stderrLog": res.get("stderrLog"), "covers": [req["id"]] + [str(c) for c in spec.get("covers") or []],
                    "expectExitCode": spec.get("expectExitCode")}
             runs.append(run)
             m.setdefault("acceptanceHostRuns", []).append({k: run[k] for k in (
