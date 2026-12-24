@@ -91,7 +91,7 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
                                         for x in execution.catalog()]
     c["authorization"] = {"boundaries": ["local-only", "zero-cost"], "allowed_write_roots": ["backend/data"],
                           "forbidden_branches": ["main", "task/d3-muse-validation"], "source_ref": "stage-e authority"}
-    cost = cost_facts(m)
+    cost = cost_facts(m, g)
     c["budget"] = {"unit": "micros", "cap_micros": 0, "spent_micros": cost["spentMicros"], "held_micros": 0,
                    "extra_paid_api": False, "cost_known": cost["known"], "source_ref": cost["source"]}
     c["sources"] = []  # 现场文件会继续变化，来源指纹记录在 workbench 字段，避免把正常推进误判为漂移
@@ -172,7 +172,7 @@ def cold_handoff(wb: Workbench, gid: str) -> dict:
     return view
 
 
-def independent_verify(wb: Workbench, gid: str) -> dict:
+def independent_verify(wb: Workbench, gid: str, persist: bool = True) -> dict:
     g = wb.gdir(gid)
     m = wb.meta(gid)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
@@ -182,7 +182,7 @@ def independent_verify(wb: Workbench, gid: str) -> dict:
                           "import json,sys;json.load(open(sys.argv[1]))",
                           str(g / ("env-state.json" if (m.get("executionMode") == "environment" and (g / "env-state.json").is_file()) else ("meta.json" if m.get("executionMode") == "environment" else "kernel-plan.json")))]}],
             "limits": {"memory_target_bytes": 8 * 1024 ** 3}}
-    report = verify_mod.verify(spec, report_path=g / "verification-report.json")
+    report = verify_mod.verify(spec, report_path=(g / "verification-report.json") if persist else None)
     peaks = [r.get("peakTreeRssKb") or 0 for r in m["receipts"].values()]
     remote = {}
     for ref in ("origin/main", "origin/task/d3-muse-validation"):
@@ -197,7 +197,7 @@ def independent_verify(wb: Workbench, gid: str) -> dict:
         "sandboxes": sorted({str(r.get("sandbox")) for r in m["receipts"].values()}),
         # 额外付费接口调用被 $0 规则拦截，确定为 0；但总费用在存在未知费用调用时必须为 null
         "extraPaidSpendUsd": 0,
-        "cost": cost_facts(m),
+        "cost": cost_facts(m, g),
     }
     report.update(split_verdicts(wb, m, report))
     return report
@@ -266,10 +266,14 @@ def local_free(receipt: dict) -> bool:
     return str(receipt.get("capabilityId") or "").split(".")[0] in ("fn", "cmd", "svc")
 
 
-def cost_facts(m: dict) -> dict:
+def cost_facts(m: dict, gdir=None) -> dict:
     planning = (m.get("provenance") or {})
     # 只要发生过非 free 线路的真实模型调用（即使最终回退到本地规划器），费用就是未知
-    model_used = planning.get("origin") in ("model", "protocol_test_harness") or bool(m.get("modelCalls"))
+    receipt_calls = False
+    if gdir is not None:
+        from .token_summary import call_summary
+        receipt_calls = call_summary(m, gdir)["modelCalls"] > 0
+    model_used = planning.get("origin") in ("model", "protocol_test_harness") or bool(m.get("modelCalls")) or receipt_calls
     unknown_units = [k for k, r in m.get("receipts", {}).items() if not local_free(r)]
     if model_used and planning.get("funding") != "free":
         return {"spentMicros": None, "known": False, "source": "模型线路费用未知，不按 0 计"}
@@ -278,7 +282,7 @@ def cost_facts(m: dict) -> dict:
     return {"spentMicros": 0, "known": True, "source": "仅本机零费用能力" + ("；模型线路声明为 free" if model_used else "")}
 
 
-def integrity_report(wb: Workbench, m: dict) -> dict:
+def integrity_report(wb: Workbench, m: dict, persist: bool = True) -> dict:
     """视图用的现场完整性结论：与独立核验同一套 verify，按最新胶囊序号缓存，避免每次刷新重复全量校验。"""
     g = wb.gdir(m["goalId"])
     seq = (m.get("capsule") or {}).get("seq")
@@ -301,10 +305,11 @@ def integrity_report(wb: Workbench, m: dict) -> dict:
         verdict = verify_mod.verify(spec).get("verdict")
     except Exception:  # noqa: BLE001
         verdict = None
-    try:
-        cache.write_text(json.dumps({"seq": seq, "verdict": verdict}), "utf-8")
-    except OSError:
-        pass
+    if persist:
+        try:
+            cache.write_text(json.dumps({"seq": seq, "verdict": verdict}), "utf-8")
+        except OSError:
+            pass
     return {"verdict": verdict}
 
 

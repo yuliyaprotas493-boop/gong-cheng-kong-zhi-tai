@@ -107,13 +107,14 @@ def record_model_call(route: dict, kind: str, goal_id: str, res: dict | None, la
         return {"ledgerError": type(e).__name__ + ": " + str(e)[:200]}
 
 
-def sync_goal(m: dict, declaration_origin: str | None = None) -> dict:
+def sync_goal(m: dict, declaration_origin: str | None = None, gdir=None) -> dict:
     prov = m.get("provenance") or {}
+    from .token_summary import call_summary
+    summ = call_summary(m, gdir)  # per-call receipts: modelCalls (flat or nested usage), unified receipts, spans
     calls = m.get("modelCalls") or []
-    prompt = sum(c.get("promptTokens") or 0 for c in calls) if calls and all(c.get("usageKnown") for c in calls) else None
-    completion = sum(c.get("completionTokens") or 0 for c in calls) if calls and all(c.get("usageKnown") for c in calls) else None
+    prompt, completion = summ["promptTokens"], summ["completionTokens"]
     from .handoff import cost_facts
-    cost = cost_facts(m)
+    cost = cost_facts(m, gdir)
     deliv_path = m.get("deliverable") or ""
     arts = [a for r in (m.get("receipts") or {}).values() for a in (r.get("artifacts") or [])]
     deliv_sha = next((a.get("sha256") for a in arts if a.get("path") == deliv_path), None)
@@ -135,7 +136,7 @@ def sync_goal(m: dict, declaration_origin: str | None = None) -> dict:
                 deliverable_sha256=excluded.deliverable_sha256, unit_count=excluded.unit_count,
                 artifact_count=excluded.artifact_count, updated_at=excluded.updated_at""",
                          (m["goalId"], m["text"], m["status"], m.get("shape"), prov.get("origin"), prov.get("model"),
-                          prov.get("funding"), declaration_origin, len(calls), prompt, completion,
+                          prov.get("funding"), declaration_origin, summ["modelCalls"], prompt, completion,
                           cost["spentMicros"] if cost["known"] else None, 1 if cost["known"] else 0,
                           deliv_path, deliv_sha, unit_cnt, len(arts), int(time.time())))
             conn.execute("COMMIT")

@@ -243,3 +243,12 @@
 - **同源会话复用**：新增 `backend/stage_e/session_reuse.py`，并接入独立服务 `server.py` 与 goal_web 挂载 `stage_e_mount.py`。用 Bearer 完成首次鉴权后，可通过 `POST /api/stage-e/session` 获得 HttpOnly、SameSite=Strict 的会话 cookie，之后同源请求无需再次输入密钥。跨源、未鉴权、缺少 Origin 的写请求、错误的显式密钥，仍然返回 403。契约见 `api-contract.md` §8–§9。
 - 新增零模型测试 `backend/stage_e/test_stage_f_backend_foundation.py`（15 项），覆盖以上各项，并在独立服务和真实 goal_web 两种宿主上验证会话。
 - 产品依据仍为总纲 v1.2（`6a0bf1f`）；**Stage E 仍未正式验收通过**。旧 `context_guard.py` 补丁仍未合入。
+
+## 14. 目标 token 汇总修正与 GET 视图只读（基于 e3ae267）
+本轮没有发起任何真实模型调用，新增费用为 0；`src/` 没有改动。
+
+- **token 汇总**：`stage_e_goals` 的 `model_calls` / `prompt_tokens` / `completion_tokens` 改为从已有的逐次调用回执重建（新增 `backend/stage_e/token_summary.py`）。来源包括 `meta.json` 的 `modelCalls`（兼容嵌套 `usage: {prompt_tokens, completion_tokens}` 与扁平 `promptTokens` / `completionTokens` / `usageKnown` 两种写法）、目标目录下的 `unified-receipts.jsonl`，以及 `genai_spans` 中该目标的 span。同一次调用按 invocationId / spanId 去重；环境模式下每次调用在 spans 里会写两份（模型桥一份、统一回执一份），已按回执 id 去掉重复。任何一次调用缺少已知用量时，token 总数记为 NULL，不猜成 0。历史目标无需迁移。
+- **费用**：只要逐次调用回执显示发生过模型调用，且线路未声明 free，费用仍为未知（`cost_known = 0`、`cost_micros = NULL`），绝不记 0。
+- **GET 只读**：`GET` 视图、列表和 verify 不再写盘、不再同步 SQLite 账本、不再调用模型。具体做法：`routes.get` 以 `persist=False` 调用视图；GET 不再写 `presentation.json`、`model-declaration.json`、`integrity-view-cache.json`、`verification-report.json`，不再调用 `sync_goal`，不再记录 ui 意图被拒的日志，组织快照改为直接读取状态文件（不再创建组织锁文件）。GET 只复用已保存的模型声明或同一份工作语义里的界面意图；没有可用的已保存声明时，在内存中生成确定性回退视图（`provenance.declaration.origin == "fallback"`）。声明生成、写盘、账本同步和模型调用只发生在 POST 等授权的状态变更动作中，这些动作的行为不变。
+- 新增零模型测试 `backend/stage_e/test_stage_f_pure_get_ledger.py`（10 项）：在独立服务与 goal_web 两种宿主上，对本地目标和环境目标各连续 GET 6 轮，文件集合、mtime、内容与 SQLite 账本均无变化，模型桩调用数为 0；另有 spy 测试确认删掉已保存声明后 GET 也不会调用模型。
+- 产品依据仍为总纲 v1.2（`6a0bf1f`）；**Stage E 仍未正式验收通过**；符号地图（context_compiler）仍暂缓；Stage F 仍停在候选版；旧 `context_guard.py` 补丁仍未合入。

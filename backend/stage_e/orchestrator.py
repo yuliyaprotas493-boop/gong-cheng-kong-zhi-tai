@@ -74,7 +74,7 @@ class Workbench:
         m["updatedAt"] = int(time.time())
         write_json(self.gdir(m["goalId"]) / "meta.json", m)
         from .ledger import sync_goal
-        sync_goal(m)  # D/E 共用 SQLite 账本：目标状态、来源、模型调用与费用口径
+        sync_goal(m, gdir=self.gdir(m["goalId"]))  # D/E 共用 SQLite 账本：目标状态、来源、模型调用与费用口径
 
     def org(self, gid: str) -> GenerativeOrganization:
         o = GenerativeOrganization(self.gdir(gid) / "org")
@@ -101,9 +101,10 @@ class Workbench:
                             "statusLabel": STATUS_LABEL.get(m["status"], m["status"]), "shape": m["shape"]})
         return out
 
-    def view(self, gid: str) -> dict:
+    def view(self, gid: str, persist: bool = True) -> dict:
+        """persist=False is the read-only path used by GET: no disk writes, no ledger sync, no model calls."""
         from .views import build_view
-        return build_view(self, gid)
+        return build_view(self, gid, persist=persist)
 
     # ------------------------------------------------------------ goal submission
     def submit(self, text: str, proposal: dict | None = None, d_goal_id: str | None = None,

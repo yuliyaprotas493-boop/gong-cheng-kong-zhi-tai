@@ -29,9 +29,9 @@ def get(wb, path: str, static_built: bool = False):
         gid = parts[3]
         try:
             if len(parts) == 4:
-                return 200, wb.view(gid), "json"
+                return 200, wb.view(gid, persist=False), "json"
             if len(parts) == 5 and parts[4] == "verify":
-                return 200, handoff.independent_verify(wb, gid), "json"
+                return 200, handoff.independent_verify(wb, gid, persist=False), "json"
             if len(parts) == 5 and parts[4] == "reconcile-audit":
                 f = wb.gdir(gid) / "reconcile-audit.jsonl"
                 return 200, (f.read_bytes() if f.is_file() else b""), "text/plain; charset=utf-8"
