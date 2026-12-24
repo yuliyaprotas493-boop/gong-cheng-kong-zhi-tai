@@ -78,19 +78,224 @@ export function projectWorkbenchFacts(input: WorkbenchInput): WorkbenchFacts {
   return facts;
 }
 
-/** 没有服务端声明时的宿主投影：按真实状态决定结构。 */
+/** 没有服务端声明时的宿主投影：按真实状态决定结构，手机优先、决策置顶、成果直达、证据分页不堆叠。 */
 export function projectWorkbenchSurface(facts: WorkbenchFacts) {
   const n = (type: string, props?: Record<string, unknown>, extra?: Record<string, unknown>) => ({ id: "", type, ...(props ? { props } : {}), ...(extra ?? {}) });
   const f = (p: string) => ({ $fact: p });
   const kids: Record<string, unknown>[] = [];
   if (facts.connection.state !== "connected") {
-    kids.push(n("Heading", { text: "Stage E 生成式工作台", level: 1 }), n("Notice", { text: f("connection.label"), tone: "info" }));
+    kids.push(
+      n("Heading", { text: "生成式工作环境", level: 1 }),
+      n("Notice", { text: f("connection.label"), tone: facts.connection.state === "disconnected" ? "info" : "warn" }),
+      n("Empty", { text: "连接本机服务后，这里会根据你的目标与真实工作现场自由组合呈现文字、进展、成果与待决定事项。" }),
+    );
   } else if (!facts.kernel) {
-    kids.push(n("Heading", { text: "你想完成什么？", level: 1 }), n("GoalInput", { label: "目标", placeholder: "写下你希望完成的目标", submitLabel: "交给工作台" }, { action: { $action: "goal.submit" } }));
-    if (facts.workspaces.length) kids.push(n("Repeat", { source: "workspaces" }, { item: [n("Row", { gap: 2 }, { children: [n("Text", { text: f("$item.title") }), n("Status", { text: f("$item.statusLabel") }), n("Button", { label: "打开现场", tone: "secondary" }, { action: { $action: "goal.open:$item.id" } })] })] }));
+    kids.push(
+      n("Heading", { text: "你想完成什么？", level: 1 }),
+      n("GoalInput", { label: "目标与边界", placeholder: "写下你想达成的目标、预期成果或限制条件，系统会先生成结构并在关键节点征求你的确认…", submitLabel: "交给工作台" }, { action: { $action: "goal.submit" } }),
+    );
+    if (facts.workspaces.length) {
+      kids.push(n("Section", { title: "近期工作现场", tone: "surface" }, {
+        children: [
+          n("Repeat", { source: "workspaces" }, {
+            item: [
+              n("Row", { gap: 2, align: "center", justify: "between" }, {
+                children: [
+                  n("Stack", { gap: 0 }, {
+                    children: [
+                      n("Text", { text: f("$item.title"), tone: "strong" }),
+                      n("Row", { gap: 2, align: "center" }, {
+                        children: [
+                          n("Status", { text: f("$item.statusLabel") }),
+                          n("Text", { text: f("$item.shape"), tone: "muted" }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  n("Button", { label: "打开现场", tone: "secondary" }, { action: { $action: "goal.open:$item.id" } }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }));
+    } else {
+      kids.push(n("Empty", { text: "当前还没有进行中的目标。写下上面的目标即可开始。" }));
+    }
   } else {
-    kids.push(n("Button", { label: "返回目标列表", tone: "ghost" }, { action: { $action: "goal.close" } }), n("Heading", { text: f("text"), level: 1 }), n("Status", { text: f("statusLabel") }));
-    kids.push(n("Repeat", { source: "kernel.units" }, { item: [n("Row", { gap: 2 }, { children: [n("Text", { text: f("$item.id") }), n("Status", { text: f("$item.stateLabel") })] })] }));
+    kids.push(
+      n("Row", { gap: 2, align: "center", justify: "between" }, {
+        children: [
+          n("Button", { label: "返回目标列表", tone: "ghost" }, { action: { $action: "goal.close" } }),
+          n("Button", { label: "刷新", tone: "ghost" }, { action: { $action: "workspace.refresh" } }),
+        ],
+      }),
+      n("Heading", { text: f("text"), level: 1 }),
+      n("Row", { gap: 2, align: "center" }, {
+        children: [
+          n("Status", { text: f("statusLabel"), tone: facts.status === "completed" ? "good" : facts.status === "awaiting_decision" || facts.status === "needs_reconcile" ? "warn" : facts.status === "blocked" || facts.status === "rejected" ? "bad" : "active" }),
+          n("Text", { text: f("costLabel"), tone: "muted" }),
+        ],
+      }),
+    );
+
+    const unknownUnits = (facts as unknown as { unknownUnits?: unknown[] }).unknownUnits;
+    if (Array.isArray(unknownUnits) && unknownUnits.length > 0) {
+      kids.push(n("Callout", { title: "有结果不明的步骤，需要你核对后再继续", tone: "attention" }, {
+        children: [
+          n("Text", { text: "这些步骤在执行中被中断，系统不会擅自重做。请核对产物与回执后确认实际结果。" }),
+          n("Repeat", { source: "unknownUnits" }, {
+            item: [
+              n("Stack", { gap: 1 }, {
+                children: [
+                  n("Text", { text: f("$item.purpose"), tone: "strong" }),
+                  n("TextInput", { name: "$item.answerKey", label: "核对依据", placeholder: "写明你看到的产物或回执情况", multiline: true }),
+                  n("Row", { gap: 2 }, {
+                    children: [
+                      n("Button", { label: "核对为已完成", tone: "primary" }, { action: { $action: "unit.reconcile.done:$item.id" } }),
+                      n("Button", { label: "核对为失败", tone: "secondary" }, { action: { $action: "unit.reconcile.failed:$item.id" } }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }));
+    }
+
+    const pendingDecisions = (Array.isArray(facts.decisions) ? (facts.decisions as WorkbenchView["decisions"]) : []).filter((d) => d.pending);
+    if (pendingDecisions.length > 0) {
+      kids.push(n("Callout", { title: "需要你决定", tone: "attention" }, {
+        children: [
+          n("Repeat", { source: "decisions" }, {
+            item: [
+              n("Stack", { gap: 2 }, {
+                when: { fact: "$item.pending", truthy: true },
+                children: [
+                  n("Text", { text: f("$item.prompt"), tone: "strong" }),
+                  n("Row", { gap: 2 }, {
+                    when: { fact: "$item.approval", truthy: true },
+                    children: [
+                      n("Button", { label: "同意", tone: "primary" }, { action: { $action: "decision.approve:$item.id" } }),
+                      n("Button", { label: "拒绝", tone: "secondary" }, { action: { $action: "decision.reject:$item.id" } }),
+                    ],
+                  }),
+                  n("Stack", { gap: 1 }, {
+                    when: { fact: "$item.question", truthy: true },
+                    children: [
+                      n("TextInput", { name: "$item.answerKey", label: "你的回复", multiline: true }),
+                      n("Button", { label: "提交回复", tone: "primary" }, { action: { $action: "decision.answer:$item.id" } }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }));
+    }
+
+    const deliverable = (facts as unknown as { deliverable?: { present?: boolean } }).deliverable;
+    if (deliverable?.present) {
+      kids.push(n("Section", { title: "成果与交付", tone: "surface" }, {
+        children: [
+          n("Prose", { text: f("deliverable.text"), tone: "normal", copyable: true }),
+          n("Field", { label: "产物路径", value: f("deliverable.path") }),
+          n("Field", { label: "独立复核", value: f("deliverable.review") }, { when: { fact: "deliverable.review", truthy: true } }),
+        ],
+      }));
+    }
+
+    kids.push(n("Tabs", { name: "workspace-facets", labels: "进展与分工、现场与证据", defaultTab: "进展与分工" }, {
+      children: [
+        n("Stack", { gap: 2 }, {
+          children: [
+            n("Progress", { label: "已完成单元", done: f("kernel.doneCount"), total: f("kernel.unitCount") }),
+            n("Repeat", { source: "kernel.units", empty: "暂无执行单元" }, {
+              item: [
+                n("Stack", { gap: 0 }, {
+                  children: [
+                    n("Row", { gap: 2, align: "center", justify: "between" }, {
+                      children: [
+                        n("Text", { text: f("$item.purpose"), tone: "strong" }),
+                        n("Status", { text: f("$item.stateLabel") }),
+                      ],
+                    }),
+                    n("Text", { text: f("$item.depsLabel"), tone: "muted" }),
+                    n("Text", { text: f("$item.artifactsLabel"), tone: "muted" }, { when: { fact: "$item.artifactsLabel", truthy: true } }),
+                  ],
+                }),
+              ],
+            }),
+            n("Disclosure", { title: "参与工位与分工", open: false }, {
+              children: [
+                n("Repeat", { source: "organization.stations", empty: "当前未展开工位" }, {
+                  item: [
+                    n("Row", { gap: 2, align: "center", justify: "between" }, {
+                      children: [
+                        n("Text", { text: f("$item.key"), tone: "strong" }),
+                        n("Field", { label: "席位", value: f("$item.authoritySeat") }),
+                        n("Status", { text: f("$item.state") }),
+                      ],
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
+        }),
+        n("Stack", { gap: 2 }, {
+          children: [
+            n("Grid", { columns: 2, gap: 2 }, {
+              children: [
+                n("Metric", { label: "峰值内存", value: f("runtime.maxPeakTreeRssKb"), unit: "KB" }),
+                n("Metric", { label: "连续性胶囊", value: f("continuity.capsuleSeq"), unit: "号" }),
+              ],
+            }),
+            n("Field", { label: "执行沙箱", value: f("runtime.sandboxes") }),
+            n("Field", { label: "状态变更", value: f("stateDiffLabel") }),
+            n("Text", { text: f("continuity.lastHandoffLabel"), tone: "muted" }),
+            n("Repeat", { source: "runtime.receipts", empty: "尚无执行回执" }, {
+              item: [
+                n("Row", { gap: 2, align: "center" }, {
+                  children: [
+                    n("Text", { text: f("$item.unitId"), tone: "strong" }),
+                    n("Status", { text: f("$item.status") }),
+                    n("Field", { label: "耗时", value: f("$item.durationMs") }),
+                  ],
+                }),
+              ],
+            }),
+            n("Disclosure", { title: "共享看板动态", open: false }, {
+              children: [
+                n("Repeat", { source: "organization.board", empty: "看板为空" }, {
+                  item: [n("Text", { text: f("$item.text") })],
+                }),
+              ],
+            }),
+            n("Row", { gap: 2 }, {
+              children: [
+                n("Button", { label: "新会话无损接力", tone: "secondary" }, { action: { $action: "workspace.handoff" } }),
+                n("Button", { label: "独立核验", tone: "ghost" }, { action: { $action: "workspace.verify" } }),
+              ],
+            }),
+          ],
+        }),
+      ],
+    }));
+
+    const ended = ["completed", "blocked", "rejected"].includes(String(facts.status ?? ""));
+    if (!ended) {
+      kids.push(n("Row", { gap: 2 }, {
+        children: [
+          facts.paused
+            ? n("Button", { label: "恢复执行", tone: "primary" }, { action: { $action: "goal.resume" } })
+            : n("Button", { label: "暂停", tone: "secondary" }, { action: { $action: "goal.pause" } }),
+          n("Button", { label: "按当前目标重新规划", tone: "ghost" }, { action: { $action: "goal.replan" } }),
+        ],
+      }));
+    }
   }
   const assign = (node: Record<string, unknown>, prefix: string): Record<string, unknown> => {
     node.id = prefix;

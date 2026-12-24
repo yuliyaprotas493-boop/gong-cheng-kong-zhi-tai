@@ -23,22 +23,22 @@ export function StageEMount({ kind }: { kind: string }) {
   if (!open) {
     return (
       <div className="grp mb-3 overflow-hidden">
-        <button type="button" data-testid="stage-e-open" className="flex w-full items-center justify-between px-4 py-3 text-left"
+        <button type="button" data-testid="stage-e-open" className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left"
           onClick={() => setOpen(true)}>
-          <span className="text-sm font-medium">生成式工作台（E 阶段）</span>
-          <span className="text-xs text-[var(--dim)]">目标 · 动态工位 · 生成式界面 · 接手</span>
+          <span className="text-sm font-semibold">生成式工作环境</span>
+          <span className="text-xs text-[var(--dim)]">目标 · 进展 · 成果 · 决策 ↗</span>
         </button>
       </div>
     );
   }
   return (
     <section className="grp mb-3 overflow-hidden" data-testid="stage-e-panel" aria-label="生成式工作台">
-      <div className="flex items-center justify-between px-4 py-2">
-        <span className="text-sm font-medium">生成式工作台（E 阶段）</span>
-        <button type="button" className="text-xs" onClick={() => setOpen(false)}>收起</button>
+      <div className="flex min-h-[48px] items-center justify-between border-b border-[var(--border)] px-4 py-2">
+        <span className="text-sm font-semibold">生成式工作环境</span>
+        <button type="button" className="min-h-[36px] px-2 text-xs font-medium text-[var(--accent)]" onClick={() => setOpen(false)}>收起</button>
       </div>
       <Boundary>
-        <Suspense fallback={<p role="status" className="p-3 text-sm">正在加载生成式工作台…</p>}>
+        <Suspense fallback={<p role="status" className="p-4 text-sm text-[var(--dim)]">正在加载生成式工作环境…</p>}>
           <StageEEntry embedded />
         </Suspense>
       </Boundary>

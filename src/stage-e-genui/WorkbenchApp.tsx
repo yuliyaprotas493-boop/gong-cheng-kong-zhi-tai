@@ -164,23 +164,46 @@ export function WorkbenchApp() {
   const connect = async () => { token.current = keyDraft.trim(); setKeyDraft(""); await refresh(null); };
 
   return <main className="genui-workspace" data-connection={connection} data-surface-source={result.source} data-mode="stage-e-workbench" data-status={view?.status ?? ""}>
-    <header className="g-top"><strong>Stage E 生成式工作台</strong><span className="g-muted">内核 · 组织 · 执行环境 · 连续性 · 生成式界面</span></header>
+    <header className="g-top">
+      <div className="g-top-brand">
+        <strong>生成式工作环境</strong>
+        <span className="g-top-sub">实时现场 · 自主组织 · 可验证交付</span>
+      </div>
+      {connection === "connected" ? (
+        <span className={"g-live-pill " + (sse.state.includes("中断") ? "g-live-warn" : "g-live-ok")} data-sse={sse.state} aria-live="polite">
+          <span className="g-live-dot" aria-hidden="true" />
+          <span>{sse.state}</span>
+        </span>
+      ) : null}
+    </header>
     {connection !== "connected" ? <form className="g-connect" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
       <label htmlFor="g-key">本机连接密钥</label>
-      <input id="g-key" type="password" autoComplete="off" value={keyDraft} onChange={(e) => setKeyDraft(e.currentTarget.value)} />
-      <button type="submit" className="g-btn g-btn-secondary">连接</button>
-    </form> : <p role="status" className="g-muted" data-sse={sse.state}>实时通道：{sse.state} · 收到推送 {sse.updates} 次 · 界面来源：{result.declAccepted ? declarationOriginLabel(view) : "fallback（按真实状态生成）"}</p>}
+      <div className="g-connect-row">
+        <input id="g-key" type="password" autoComplete="off" placeholder="输入本机控制服务密钥" value={keyDraft} onChange={(e) => setKeyDraft(e.currentTarget.value)} />
+        <button type="submit" className="g-btn g-btn-primary">连接</button>
+      </div>
+    </form> : <p role="status" className="g-meta-bar" data-sse={sse.state}>实时通道：{sse.state} · 推送 {sse.updates} 次 · 界面来源：{result.declAccepted ? declarationOriginLabel(view) : "fallback（按真实状态生成）"}</p>}
     {result.rejected.length ? <div role="alert" className="g-notice g-notice-warn">服务端界面声明没有通过校验，已改用按真实状态生成的界面。原因：{result.declReason}</div> : null}
-    {outcome ? <p role="status" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
+    {outcome ? <p role="status" aria-live="polite" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
     {view && typeof (view as unknown as { task_passed?: unknown }).task_passed === "boolean" ? (() => {
       const vv = view as unknown as { task_passed: boolean; integrity_passed?: boolean; taskVerdictLabel?: string; executionMode?: string; stateVersion?: number; stateDiffLabel?: string };
       return <p role="status" className="g-verdicts" data-task-passed={String(vv.task_passed)} data-integrity-passed={String(vv.integrity_passed)} data-execution-mode={vv.executionMode ?? "task_graph"} data-state-version={String(vv.stateVersion ?? 0)}>
-        {vv.taskVerdictLabel} · {vv.integrity_passed === true ? "现场完整性通过" : vv.integrity_passed === false ? "现场完整性未通过/未核验" : "现场完整性未知"}{vv.stateDiffLabel ? " · " + vv.stateDiffLabel : ""}
+        <span className={"g-status " + (vv.task_passed ? "g-status-good" : "g-status-neutral")}>{vv.taskVerdictLabel}</span>
+        <span className={"g-status " + (vv.integrity_passed === true ? "g-status-good" : vv.integrity_passed === false ? "g-status-warn" : "g-status-neutral")}>
+          {vv.integrity_passed === true ? "现场完整性通过" : vv.integrity_passed === false ? "现场完整性未通过/未核验" : "现场完整性未知"}
+        </span>
+        {vv.stateDiffLabel ? <span className="g-muted">{vv.stateDiffLabel}</span> : null}
       </p>;
     })() : null}
     {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">界面生成失败，未显示任何推测内容。</p>}
-    {verifyText ? <pre className="g-code" aria-label="独立核验结果">{verifyText}</pre> : null}
-    {readAt ? <footer className="g-muted g-foot">最近读取：{new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false })} · 状态版本 {facts.revision}</footer> : null}
+    {verifyText ? <section className="g-verify-card" aria-label="独立核验结果">
+      <div className="g-verify-head">
+        <strong>独立核验报告</strong>
+        <button type="button" className="g-btn g-btn-ghost g-copy-btn" onClick={() => setVerifyText("")}>收起</button>
+      </div>
+      <pre className="g-code">{verifyText}</pre>
+    </section> : null}
+    {readAt ? <footer className="g-muted g-foot">最近同步：{new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false })} · 状态版本 {facts.revision}</footer> : null}
   </main>;
 }
 

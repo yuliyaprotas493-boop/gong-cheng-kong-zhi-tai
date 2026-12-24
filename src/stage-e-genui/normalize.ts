@@ -9,6 +9,12 @@ const TYPE_ALIASES: Record<string, string> = {
   HStack: "Row", Horizontal: "Row",
   Title: "Text", Paragraph: "Text", Label: "Text",
   Caption: "Text",
+  Card: "Section", Panel: "Section", Group: "Section",
+  Badge: "Status", Tag: "Status", Pill: "Status",
+  Markdown: "Prose", RichText: "Prose",
+  Accordion: "Disclosure", Collapse: "Disclosure",
+  KV: "Field", KeyValue: "Field",
+  Input: "TextInput",
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
