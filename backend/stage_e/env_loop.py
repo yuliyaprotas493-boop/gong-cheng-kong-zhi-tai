@@ -28,7 +28,7 @@ ENV_SYSTEM_PROMPT = """你是运行在真实受控沙箱工作环境中的资深
 原则：
 1. 状态原生：先看已有文件，再写/修补代码并用 run_sandbox 跑真实测试验证所有边界条件与题目逐字要求。
 2. 控制与数据分离：遇到大文件只用 read_file 读小样本看结构，写 Python 脚本在 run_sandbox 本地全量计算与校核不变量。
-3. 一次到位：失败时依据真实 stderr/stdout 精确修补并重跑；确认全部通过后再调用 finish(summary, deliverables, ui?)。"""
+3. 精简步数：尽量在 2~4 步内完成——先一次性写出完整实现（或对账脚本）与综合自测，在 run_sandbox 跑通并核对结果后立刻调用 finish(summary, deliverables, ui?)，不要做无休止的零碎试探。"""
 
 
 def _snapshot_context(candidate_dir: Path) -> str:
@@ -257,6 +257,9 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict], max_steps: int) -
                      stateVersion=m.get("stateVersion", 0))
 
         m.setdefault("envSteps", []).append(step_rec)
+        remaining = max_steps - step
+        if not halted_by_auth and finish_args is None and remaining in (1, 2):
+            messages.append({"role": "user", "content": f"[环境预算提醒] 仅剩 {remaining} 步，请立刻写出/确认最终交付物并调用 finish。"})
         _save_messages(gdir, messages)
         wb.save(m)
         if halted_by_auth:
@@ -304,7 +307,7 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
         authority.bind(wb, gid, d_goal_id, cfg)
     messages = [
         {"role": "system", "content": ENV_SYSTEM_PROMPT},
-        {"role": "user", "content": f"目标：\n{text}\n\n{_snapshot_context(candidate_dir)}"},
+        {"role": "user", "content": f"目标：\n{text}\n\n{_snapshot_context(candidate_dir)}\n（总步数上限：{max_steps} 步；请尽量在 2~4 步内完成验证并调用 finish。）"},
     ]
     _save_messages(gdir, messages)
     _run_loop(wb, gid, route, messages, max_steps=max_steps)
