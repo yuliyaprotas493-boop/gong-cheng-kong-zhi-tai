@@ -146,3 +146,12 @@ test("等待授权、批准条件和指代暂停均阻断执行意向",()=>{
     "帮我改首页，等我确认完再执行",
   ]) assert.equal(blocksMandate(text),true,text)
 })
+
+test("待审批时解释阻断原因，不混同意图不明或明确撤销",()=>{
+  const html = text=>renderToStaticMarkup(createElement(IntentPreview,{text}))
+  for (const text of ["请改首页，等我审批以后再执行","待批准后执行","等我确认完再执行"]) {
+    assert.match(html(text),/先确认或审批，不能直接登记执行/)
+    assert.doesNotMatch(html(text),/待澄清|意图不明|包含讨论/)
+  }
+  assert.doesNotMatch(html("先别执行"),/先确认或审批/)
+})

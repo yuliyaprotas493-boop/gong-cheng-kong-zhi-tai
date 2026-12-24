@@ -27,10 +27,10 @@ function DraftHistory({text}:{text:string}) {
     select(id)
   }
   return <aside className="gc-intent" aria-label="目标理解预览">
-    <strong>本地预览 · {modes[draft.mode]}</strong>
+    <strong>本地预览 · {draft.awaitingConfirmation?"待确认":modes[draft.mode]}</strong>
     <p>仅供核对。记录草稿不会执行任务或更改现有授权。</p>
-    {draft.mandateBlocked && <p>当前原文包含讨论、建议或停止要求，不能直接登记执行。</p>}
-    {draft.mode==="unknown" && <p>待澄清，请明确要讨论、获取建议还是委托执行。</p>}
+    {draft.awaitingConfirmation ? <p>原文要求先确认或审批，不能直接登记执行。请在获准后重新核对任务和授权。</p> : draft.mandateBlocked && <p>当前原文包含讨论、建议或停止要求，不能直接登记执行。</p>}
+    {draft.mode==="unknown" && !draft.awaitingConfirmation && <p>待澄清，请明确要讨论、获取建议还是委托执行。</p>}
     <dl>
       <dt>目标</dt><dd>{draft.goal || "待明确"}</dd>
       <Row label="硬要求" items={draft.requirements}/>

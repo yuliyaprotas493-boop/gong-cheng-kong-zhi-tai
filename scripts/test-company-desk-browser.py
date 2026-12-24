@@ -77,6 +77,11 @@ def exercise(browser, width, height):
         assert stats["js"] and not any(name.startswith("app-") for name,_ in stats["js"])
         print(width, "draft-ready", stats["ms"], "ms", sum(size for _,size in stats["js"]), "JS bytes", flush=True)
         capture(page, "start")
+        draft.fill("请改首页，等我审批以后再执行")
+        preview = page.get_by_label("目标理解预览")
+        expect(preview).to_contain_text("先确认或审批，不能直接登记执行")
+        expect(preview).not_to_contain_text("待澄清")
+        capture(page, "approval")
         draft.fill("给我两个方案，周末前完成，预算50元，优先手机，不要发布")
         for label in ("建议请求","时间","成本","优先顺序","禁止"):
             expect(page.get_by_label("目标理解预览").get_by_text(label,exact=True)).to_be_visible()

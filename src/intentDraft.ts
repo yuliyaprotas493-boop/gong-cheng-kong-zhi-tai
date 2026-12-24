@@ -32,7 +32,8 @@ function clauses(text:string) {
 function extract(parts:string[]) {
   let mode:Mode = "unknown"
   let revised = false
-  let blocked = confirmation.test(parts.join("").replace(/\s+/g,""))
+  const awaitingConfirmation = confirmation.test(parts.join("").replace(/\s+/g,""))
+  let blocked = awaitingConfirmation
   const excluded = new Set<string>()
   const goals:string[] = [], requirements:string[] = [], boundaries:string[] = [], retracted:string[] = []
   for (const part of parts) {
@@ -97,7 +98,7 @@ function extract(parts:string[]) {
   if (mode === "execute" && [...excluded].some(target=>goals.some(item=>item.includes(target)))) blocked = true
   if (blocked && mode === "execute") mode = "unknown"
   const mandateBlocked = blocked || (!goals.length && boundaries.some(item=>negative.test(item) && !execute.test(item))) || retracted.length > 0 || mode === "discuss" || mode === "suggest"
-  return {mode,mandateBlocked,goal:goals.join("，"),requirements,boundaries,retracted:[...new Set(retracted)],revised}
+  return {mode,mandateBlocked,awaitingConfirmation,goal:goals.join("，"),requirements,boundaries,retracted:[...new Set(retracted)],revised}
 }
 
 /** A UI veto only. False still requires the existing explicit approval and host checks. */
