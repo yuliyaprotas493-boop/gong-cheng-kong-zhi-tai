@@ -36,9 +36,11 @@ class Acceptance(unittest.TestCase):
     def test_real_restart_needs_both_sessions(self):
         name = "field-restart"
         self.assertIn(name, dict(verify.commands(False)))
-        lines = [f"{width} restart 412, cleared, reconnected" for width in (390, 1440)]
+        lines = [f"{w} {case}" for w in (390, 1440) for case in
+                 ("reply draft recovered and isolated", "restart 412, cleared, reconnected")]
         self.assertEqual(verify.verify(name, "\n".join(lines))["restarts"], 2)
-        for rows in (lines[:1], lines[1:] * 2, [line.replace("412","200") for line in lines]):
+        for rows in (lines[:2], lines[::2], lines[1::2], [lines[0], lines[1], lines[0], lines[3]],
+                     [line.replace("412","200") for line in lines]):
             with self.assertRaises(ValueError):
                 verify.verify(name, "\n".join(rows))
 

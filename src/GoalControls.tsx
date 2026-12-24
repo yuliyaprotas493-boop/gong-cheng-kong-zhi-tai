@@ -53,6 +53,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   useEffect(()=>onTitle?.(index?viewTitle[view]:""),[view,index,onTitle])
   const [id,select]=useState("")
   const [detail,show]=useState<Detail>()
+  const [inboxEpoch,setInboxEpoch]=useState(0)
   const [personal,setPersonal]=useState<Brain>()
   const [pool,setPool]=useState<Resources>()
   const [routeProposal,setRouteProposal]=useState<{seat:string;revision:string;evidenceRevision:string;minimum:number;candidates:{binding:{platform:string;model:string};eligible:boolean;recent:boolean;quality:number|null;price:{inputUSD:string;outputUSD:string}|null;provenance:{benchmark:string;release:string;category:string;fetchedAt:number;priceSource:string|null}|null}[]}>()
@@ -163,6 +164,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
     if(!index&&action==="list"&&[401,403].includes(response.status)){key.current="";throw Error("连接密钥不匹配，请重新连接。")}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}
+      if(response.status===409&&action==="detail")setInboxEpoch(v=>v+1)
       if(response.status===409&&action==="memory_save"){
         const failure=await response.clone().json().catch(()=>({}))
         if(failure?.error==="memory_conflict")throw Error((args.document==="SOUL.md"?"当前 SOUL.md":"当前 MEMORY.md")+" 版本已变化，未保存你的修改。请重新加载当前文档后核对，再决定是否重做编辑并保存。")
@@ -712,7 +714,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
           <button type="button" disabled={!revisionReason.trim()} onClick={()=>run(async()=>setPlan(await api("revise",{reason:revisionReason})))}>请 Muse 重排</button>
           {plan&&<Proposal plan={plan} apply={()=>run(async()=>{await api("apply",{revision:plan.revision,digest:plan.digest});setPlan(undefined);await refresh()})}/>}</section>}
       </>}
-      {view==="待办"&&d&&<GoalInbox inbox={d.inbox} active={active} act={act} say={say}/>}
+      {view==="待办"&&id&&<GoalInbox key={JSON.stringify([id,inboxEpoch])} inbox={d?.inbox} active={active} act={act} say={say}/>}
       {view==="成果"&&d&&result&&<>
         <section><GoalEvidence detail={d} result={result} act={act}/>
           {!proofMissing&&(()=>{

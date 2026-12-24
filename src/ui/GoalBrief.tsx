@@ -101,7 +101,8 @@ export function usePending(inbox?:Inbox){
   return new Set(pending.map(item=>item.id))
 }
 
-function Pending({item,token,closed,act,say}:{
+function Pending({item,token,closed,act,say,draft,edit}:{
+  draft:string;edit:(value:string)=>void
   item:Inbox["items"][number];token:string;closed:boolean;act:(command:string,question:string)=>void;say:(message:string)=>void
 }){
   function submit(action:string,question:string,answer=""){
@@ -121,16 +122,30 @@ function Pending({item,token,closed,act,say}:{
       e.preventDefault()
       const answer=String(new FormData(e.currentTarget).get("answer")).trim()
       if(answer)submit("answer","提交这条回复？"," "+answer)
-    }}><textarea name="answer" required maxLength={2048} placeholder="填写回复"/>
+    }}><textarea name="answer" required maxLength={2048} placeholder="填写回复" defaultValue={draft} onChange={e=>edit(e.currentTarget.value)}/>
       <button type="submit" className="primary">提交回复</button></form>}
   </article>
 }
 
-export function GoalInbox({inbox,active,act,say}:{inbox:Inbox;active:Set<string>;act:(command:string,question:string)=>void;say:(message:string)=>void}){
+export function GoalInbox({inbox,active,act,say}:{inbox?:Inbox;active:Set<string>;act:(command:string,question:string)=>void;say:(message:string)=>void}){
+  // Browser memory only. The owner/goal/view remount their own inbox; a failed
+  // read has no verified controls. Never restore text across a changed grant.
+  const drafts=useRef(new Map<string,string>())
+  const keyFor=(item:Inbox["items"][number])=>JSON.stringify([inbox?.token,item.id,item.expiresAt])
+  useEffect(()=>{
+    if(!inbox)return
+    const openKeys=new Set(inbox.items.filter(i=>i.type==="question"&&active.has(i.id)).map(keyFor))
+    for(const k of drafts.current.keys())if(!openKeys.has(k))drafts.current.delete(k)
+  },[inbox,active])
+  if(!inbox)return null
   const items=inbox.items
   return <section><h3>需要你处理 · {active.size}</h3>
     {!items.length&&<p>当前目标没有待审批或待回复的事项。</p>}
-    {items.map(item=><Pending key={JSON.stringify([item.id,item.expiresAt])} item={item} token={inbox.token} closed={!active.has(item.id)} act={act} say={say}/>)}
+    {items.map(item=>{
+      const k=keyFor(item)
+      return <Pending key={k} item={item} token={inbox.token} closed={!active.has(item.id)} act={act} say={say}
+        draft={drafts.current.get(k)??""} edit={value=>{if(value)drafts.current.set(k,value);else drafts.current.delete(k)}}/>
+    })}
   </section>
 }
 

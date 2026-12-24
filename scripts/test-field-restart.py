@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from field_reply_recovery import check_reply
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -130,6 +132,8 @@ if __name__ == "__main__":
         browser = engine.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
         try:
             for width in (390, 1440):
+                check_reply(browser, width)
+                print(f"{width} reply draft recovered and isolated", flush=True)
                 with tempfile.TemporaryDirectory() as temp:
                     check(browser, Path(temp), width)
         finally:

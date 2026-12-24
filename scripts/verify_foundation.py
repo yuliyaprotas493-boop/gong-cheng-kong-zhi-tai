@@ -189,9 +189,10 @@ def verify(name, log):
                 "incomplete owner journey")
         return record
     if name == "field-restart":
-        expected = [f"{width} restart 412, cleared, reconnected" for width in (390, 1440)]
+        expected = [f"{width} {case}" for width in (390, 1440) for case in
+                    ("reply draft recovered and isolated", "restart 412, cleared, reconnected")]
         require(log.splitlines() == expected, "missing real host restart")
-        return dict(viewports=2, restarts=2)
+        return dict(viewports=2, restarts=2, replyRecoveries=2)
     if name == "company-desk":
         marks = [f"{width} 目标工作台及五入口 passed" for width in (390, 1440)]
         require(all(log.splitlines().count(m) == 1 for m in marks), "incomplete company desk")
