@@ -33,7 +33,16 @@ class MobileIntent(unittest.TestCase):
 
     def test_recheck_spoken_limits_before_dispatch(self):
         before = self.db.read_bytes()
-        for text in ("等我确认以后再执行", "先别发布，也别改首页", "帮我改首页，先别做这件事"):
+        for text in (
+            "等我确认以后再执行", "先别发布，也别改首页", "帮我改首页，先别做这件事",
+            "帮我检查登录功能是否正常，等我通知再做",
+            "等我说可以后再执行",
+            "只在我确认后执行",
+            "请改首页，等我审批以后再执行",
+            "帮我改首页，待批准后执行",
+            "帮我改首页，先别做这个",
+            "帮我改首页，等我确认完再执行",
+        ):
             self.envelope["originalInput"] = text
             self.rule["envelope"] = intent_entry.digest(self.envelope)
             with self.subTest(text=text):

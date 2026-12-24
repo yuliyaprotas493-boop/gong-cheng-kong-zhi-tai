@@ -134,3 +134,15 @@ test("确认以后、并列否定及指代撤销不能登记，检查命令仍�
   assert.equal(analyzeIntent(check).mode,"execute")
   assert.equal(analyzeIntent(check).actionAllowed,false)
 })
+
+test("等待授权、批准条件和指代暂停均阻断执行意向",()=>{
+  for(const text of [
+    "帮我检查登录功能是否正常，等我通知再做",
+    "等我说可以后再执行",
+    "只在我确认后执行",
+    "请改首页，等我审批以后再执行",
+    "帮我改首页，待批准后执行",
+    "帮我改首页，先别做这个",
+    "帮我改首页，等我确认完再执行",
+  ]) assert.equal(blocksMandate(text),true,text)
+})
