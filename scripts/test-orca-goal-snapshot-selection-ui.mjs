@@ -3,7 +3,8 @@ import {readFile} from "node:fs/promises"
 import test from "node:test"
 
 const ui=await readFile(new URL("../src/GoalControls.tsx",import.meta.url),"utf8")
-const load=ui.match(/async function load\(tab=view\)\{([\s\S]*?)\n  \}/)?.[1]||""
+const load=ui.match(/async function load\([^)]*\)\{([\s\S]*?)\n  \}/)?.[1]
+assert.ok(load,"找不到目标加载函数，不能验证快照选择")
 
 test("新目标加载不继承 intake policy 的 MEMORY 或 SOUL 快照选择",()=>{
   assert.match(load,/if\(!sameMemoryScope\)return \{\}/)

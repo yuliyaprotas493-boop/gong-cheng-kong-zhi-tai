@@ -92,6 +92,41 @@ class CompanyMetrics(unittest.TestCase):
             self.assertEqual(corrected["independent"], 0)
             self.assertEqual(corrected["eligible"], 1)
 
+    def test_withdrawn_history_invalidates_sealed_prediction(self):
+        self.check_history_change("memory-withdraw")
+
+    def test_same_value_revision_invalidates_sealed_prediction(self):
+        self.check_history_change("memory-correct", text="干净重建")
+
+    def check_history_change(self, action, **fields):
+        from test_decision_evaluate import Evaluation
+
+        def register():
+            fixture.OwnerEvidence.begin(self)
+            if self.rule["request"] == "request3":
+                # Only the new registration belongs to the prospective cohort.
+                config = json.loads(self.path.read_text())
+                self.path.write_text(json.dumps(dict(config, goals=config["goals"][-1:])))
+                self.cohort = metrics.freeze(self.path, minimum_answers=1)
+                self.path.write_text(json.dumps(config))
+
+        with patch.object(self, "begin", side_effect=register):
+            Evaluation.collect(self, answers="AAA")
+        current = self.goal
+        before = self.evaluate()
+        self.assertEqual(before["predictions"]["personal"]["hits"], 1)
+        self.assertTrue(before["predictions"]["sufficient"])
+        self.goal = json.loads(self.path.read_text())["goals"][0]["id"]
+        note = next(n for n in self.api("memory-list")["memories"] if n.get("options"))
+        self.api(action, ref=note["id"], version=1, **fields)
+        self.goal = current
+        self.assertIsNone(self.api("detail")["brain"]["rooms"]["personal"])
+        after = self.evaluate()
+        self.assertEqual(after["completion"], before["completion"])
+        self.assertEqual(after["predictions"]["unavailable"], 1)
+        self.assertIsNone(after["predictions"]["personal"]["accuracy"])
+        self.assertFalse(after["predictions"]["sufficient"])
+
     def test_exposure_is_not_a_blind_choice(self):
         self.begin()
         self.api("decision-reveal")

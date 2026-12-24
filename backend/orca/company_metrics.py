@@ -138,6 +138,10 @@ def _forecast(config, row, member, now):
         raise ValueError("ambiguous prediction sample")
     if not match or not match[0].attributed:
         return None
+    # A sealed forecast cannot rely on withdrawn or superseded personal choices.
+    current = {(c.owner_ref, c.owner_version) for c in cases if c.usable_history}
+    if not current.issuperset(map(tuple, decision["samples"])):
+        raise ValueError("sealed prediction history changed")
     case, = match
     prediction = decision["prediction"]
     personal = prediction["personal"]["choice"]
