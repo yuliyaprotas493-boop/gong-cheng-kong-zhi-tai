@@ -109,3 +109,42 @@ class RetryProofTests(unittest.TestCase):
         self.assertEqual(done["state"], "completed")
         self.assertEqual(self.run_job(), done)
         self.assertEqual([route for route, _ in self.prompts()], ["cx"])
+
+    def test_process_exit_during_prompt_then_restart_with_another_provider(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        # Exit during the simulated transport call, after the locked
+        # publication. SystemExit also lets any local helper process reap.
+        child = """
+import sys
+from pathlib import Path
+import test_model_resources as suite
+case = suite.ResourceTests()
+case.setUp()
+try:
+    case.root = Path(sys.argv[1])
+    class Interrupted(suite.Fake):
+        def call(self, method, params, timeout):
+            if method == "session/prompt":
+                (case.root / "sent").write_text(self.source["id"])
+                raise SystemExit(37)
+            return super().call(method, params, timeout)
+    case.factory = lambda source, cwd: Interrupted(source)
+    case.run_job()
+finally:
+    case.doCleanups()
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", child, str(self.root)],
+                                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertEqual((self.root / "sent").read_text(), "oc")
+        path = self.root / "resource-receipts" / "job.json"
+        self.assertEqual(json.loads(path.read_bytes())["state"], "in_flight")
+        self.bindings = self.bindings[1:]
+        result = self.run_job()
+        self.assertEqual(result["state"], "needs_review")
+        self.assertEqual(result["recoveryReason"], "previous_prompt_outcome_unknown")
+        self.assertEqual(self.run_job(), result)
+        self.assertEqual(self.clients, [])

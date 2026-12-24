@@ -111,6 +111,7 @@ def run(control, channel, seat, *, exchange_action=None):
             return target.client(permit, selected, cwd)
 
         record = None
+        waiting_digest = None
         if os.path.lexists(checkpoint):
             previous = target.private(checkpoint)
             preflight = "waiting" in previous and "receipt" not in previous
@@ -137,6 +138,7 @@ def run(control, channel, seat, *, exchange_action=None):
                         return {"state": "resource_waiting"}
                     approval.require()
                     mr.atomic_json(owner_claim, {"identity": identity})
+                waiting_digest = previous["waiting"]
                 job["session"] = previous["session"]
             else:
                 return {"state": "reconciliation_required"}
@@ -159,11 +161,14 @@ def run(control, channel, seat, *, exchange_action=None):
                                 ensure_ascii=False, sort_keys=True)
             record = mr.run_bound(root, {source["id"]: source}, [binding], invocation, prompt,
                                   seat=seat, action=job["action"], effort="min",
-                                  factory=connect,
+                                  factory=connect, require_receipt=waiting_digest is not None,
+                                  prior_guard=lambda prior: digest(prior) == waiting_digest,
                                   before_prompt=authorized, dispatch_generation=permit["generation"],
                                   spend_scope=scope)
             if not authorized():
                 raise PermissionError("handoff revoked")
+            if record["state"] in ("missing_receipt", "receipt_changed"):
+                return {"state": "reconciliation_required"}
             if digest(target.private(receipt)) != digest(record):
                 raise PermissionError("handoff receipt changed")
             if record["state"] == "resource_waiting" and target.unsent(root, permit, record, invocation, job["action"]):

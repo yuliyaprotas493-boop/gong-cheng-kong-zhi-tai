@@ -315,3 +315,17 @@ def retry_safe(receipt, invocation, seat):
     except _RustUnavailable as exc:
         LAST_RUST_ERROR = str(exc)
         return False
+
+
+def read_prior(receipt_path, fingerprint, prior_guard, atomic_json):
+    """Adapter holds the receipt lock throughout validation and recovery."""
+    rec = json.loads(receipt_path.read_text())
+    if prior_guard is not None and prior_guard(rec) is not True:
+        return {"state": "receipt_changed"}
+    if rec.get("fingerprint") != fingerprint:
+        raise ValueError("invocation ID already used for different input")
+    if rec.get("state") == "in_flight":
+        rec["state"] = "needs_review"
+        rec["recoveryReason"] = "previous_prompt_outcome_unknown"
+        atomic_json(receipt_path, rec)
+    return rec

@@ -47,6 +47,32 @@ class Preflight(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(account.status(self.root)["heldMicros"], 20)
 
+    def test_lost_preflight_under_lock_cannot_spend(self):
+        path = self.waiting()
+        dispatch = mr.run_bound
+
+        def race(*args, **kwargs):
+            path.rename(path.with_suffix(".moved"))
+            return dispatch(*args, **kwargs)
+
+        with patch.object(mr, "run_bound", side_effect=race):
+            self.assertEqual(self.invoke(), {"state": "reconciliation_required"})
+        self.assertFalse(self.calls)
+        self.assertEqual(account.status(self.root)["heldMicros"], 10)
+
+    def test_replaced_preflight_under_lock_cannot_spend(self):
+        path = self.waiting()
+        dispatch = mr.run_bound
+
+        def race(*args, **kwargs):
+            mr.atomic_json(path, dict(json.loads(path.read_bytes()), waitingReason="changed"))
+            return dispatch(*args, **kwargs)
+
+        with patch.object(mr, "run_bound", side_effect=race):
+            self.assertEqual(self.invoke(), {"state": "reconciliation_required"})
+        self.assertFalse(self.calls)
+        self.assertEqual(account.status(self.root)["heldMicros"], 10)
+
     def test_changed_preflight_is_never_retried(self):
         path = self.waiting()
         original = json.loads(path.read_text())

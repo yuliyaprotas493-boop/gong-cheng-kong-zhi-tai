@@ -701,7 +701,8 @@ def _send(client, external, session, prompt, prompt_blocks, attempt):
 def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author=None,
               effort="min", allow_subscription=False, required=("text",), factory=open_client, now=time.time,
               temporary=None, capacity=None, before_prompt=None, cancel_check=None, worker_id=None, conversation_id=None,
-              images=(), dispatch_generation=None, spend_scope=None, admission=None, require_receipt=False):
+              images=(), dispatch_generation=None, spend_scope=None, admission=None, require_receipt=False,
+              prior_guard=None):
     """One prompt. For retries require a receipt under lock. Reconcile before changing IDs."""
     if not identifier(invocation) or not string(prompt) or not org.permits(seat, action, author_seat=author):
         raise ValueError("invalid invocation or role action")
@@ -740,13 +741,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
     fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     with lock(receipt_path.with_suffix(".lock")):
         if receipt_path.exists():
-            rec = json.loads(receipt_path.read_text())
-            if rec.get("fingerprint") != fingerprint:
-                raise ValueError("invocation ID already used for different input")
-            if rec.get("state") == "in_flight":
-                rec["state"] = "needs_review"
-                rec["recoveryReason"] = "previous_prompt_outcome_unknown"
-                atomic_json(receipt_path, rec)
+            rec = receipt_recovery.read_prior(receipt_path, fingerprint, prior_guard, atomic_json)
             if rec.get("state") != "resource_waiting":
                 return spend_intent.replay(root, rec, spend_scope)
             if not receipt_recovery.retry_safe(rec, invocation, seat):
