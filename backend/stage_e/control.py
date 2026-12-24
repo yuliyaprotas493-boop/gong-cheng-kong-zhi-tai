@@ -104,6 +104,12 @@ def resume_goal(wb: Workbench, gid: str) -> dict:
     return wb.view(gid)
 
 
+def sync_authority(wb: Workbench, gid: str) -> dict:
+    """D 权威状态变化后由宿主/用户触发 E 重新读取权威状态：解除则继续，仍受限则保持停止。"""
+    wb.advance(gid)
+    return wb.view(gid)
+
+
 def replan(wb: Workbench, gid: str, new_text: str | None = None, proposal: dict | None = None) -> dict:
     with wb.lock:
         m = wb.meta(gid)

@@ -104,14 +104,21 @@ class Workbench:
         return build_view(self, gid)
 
     # ------------------------------------------------------------ goal submission
-    def submit(self, text: str, proposal: dict | None = None) -> dict:
+    def submit(self, text: str, proposal: dict | None = None, d_goal_id: str | None = None) -> dict:
         text = (text or "").strip()
         if not text:
             raise ValueError("目标不能为空")
         gid = "g-" + uuid.uuid4().hex[:10]
         (self.gdir(gid) / "files" / "work" / gid).mkdir(parents=True, exist_ok=True)
         if proposal is not None:
-            planned = {"shape": "external", "proposal": proposal, "stations": proposal.get("stations", []),
+            proposal = json.loads(json.dumps(proposal, ensure_ascii=False).replace("__GOALID__", gid))
+            from .model_prompt import normalize_proposal
+            normalize_proposal(proposal, gid)  # 外部提案同样补全可省略的语法默认字段（dependsOn 等）
+            specs = proposal.get("stations")
+            if not isinstance(specs, list) or not specs:
+                from .station_plan import derive_stations
+                specs = derive_stations(proposal, gid)
+            planned = {"shape": "external", "proposal": proposal, "stations": specs,
                        "ui": {"shape": "external", "emphasis": "deliverable"}, "deliverable": ""}
             name = "external-proposal"
         elif self.adapter is not None:
@@ -144,6 +151,12 @@ class Workbench:
         org.open_goal(gid, 1, ENVELOPE)
         apply_stations(self, m, org, planned["stations"], "p-initial")
         self.save(m)
+        if d_goal_id:
+            from .authority import bind
+            cfg = getattr(self, "authority_config", None)
+            if not cfg:
+                raise ValueError("绑定 D 权威目标需要 goal_web 宿主")
+            bind(self, gid, d_goal_id, cfg)
         self.advance(gid)
         return self.view(gid)
 
@@ -176,6 +189,19 @@ class Workbench:
             if m["status"] in ("completed", "blocked", "rejected", "needs_reconcile"):
                 return
             org = self.org(gid)
+            if m.get("authority"):
+                from .authority import gate
+                g = gate(self, m, "advance")
+                if not g["allowed"]:
+                    m["status"] = "paused_by_authority"
+                    m["authorityBlock"] = g["reason"]
+                    self.event(gid, "authority_blocked", reason=g["reason"])
+                    self.save(m)
+                    return
+                if m["status"] == "paused_by_authority":
+                    m["status"] = "running"
+                    m.pop("authorityBlock", None)
+                    self.event(gid, "authority_released")
             for _ in range(200):
                 status = self.kstatus(m)
                 if any(v == "unknown" for v in status.values()):
@@ -203,6 +229,16 @@ class Workbench:
                     break
                 uid = ready[0]
                 unit = self.unit(m, uid)
+                if m.get("authority"):
+                    from .authority import gate
+                    g = gate(self, m, "before_unit:" + uid)
+                    if not g["allowed"]:
+                        m["status"] = "paused_by_authority"
+                        m["authorityBlock"] = g["reason"]
+                        self.event(gid, "authority_blocked", reason=g["reason"], nextUnit=uid)
+                        break
+                    from .repair import apply_authority_revision
+                    apply_authority_revision(self, m, uid, unit)
                 run = unit.get("run") or {}
                 if run.get("kind") == "decision":
                     from .control import open_or_settle_decision
@@ -232,7 +268,8 @@ def apply_stations(wb: Workbench, m, org, specs, pid) -> dict:
 
 
 def station_for(wb: Workbench, m, org, unit) -> str:
-    key = unit["participant"]
+    from .station_plan import station_key_for_unit
+    key = station_key_for_unit(m["proposal"], unit)
     snap = org.snapshot(m["goalId"])["stations"]
     live = [s for s in snap if s["key"] == key and s["state"] not in TERMINAL_STATIONS]
     if live:
@@ -290,6 +327,11 @@ def run_unit(wb: Workbench, m, org, uid, unit) -> bool:
         return False
     if receipt.get("status") != "succeeded" or len(summ["artifacts"]) != len(run.get("outputs", [])):
         wb.apply_receipts(m, [{"unitId": uid, "outcome": "failed"}])
+        from .repair import try_repair
+        if try_repair(wb, m, uid, unit, summ):
+            complete_finished_stations(wb, m, org)
+            seal(wb, m, "unit-repaired:" + uid)
+            return True
         org.fail(sid, f"runtime {receipt.get('status')}")
         wb.event(gid, "unit_failed", unitId=uid, status=receipt.get("status"))
         m["status"] = "blocked"
@@ -313,7 +355,8 @@ def complete_finished_stations(wb: Workbench, m, org) -> None:
     for s in org.snapshot(m["goalId"])["stations"]:
         if s["state"] != "active":
             continue
-        units = [u["id"] for u in m["proposal"]["units"] if u["participant"] == s["key"]]
+        from .station_plan import station_key_for_unit
+        units = [u["id"] for u in m["proposal"]["units"] if station_key_for_unit(m["proposal"], u) == s["key"]]
         if not units or not all(status.get(u) == "done" for u in units):
             continue
         arts = [{"path": a["path"]} for u in units for a in m["receipts"].get(u, {}).get("artifacts", [])]

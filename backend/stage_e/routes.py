@@ -46,7 +46,7 @@ def get(wb, path: str, static_built: bool = False):
 def post(wb, path: str, body: dict):
     try:
         if path == PREFIX + "/goals":
-            return 200, wb.submit(str(body.get("text", "")), body.get("proposal")), "json"
+            return 200, wb.submit(str(body.get("text", "")), body.get("proposal"), body.get("dGoalId")), "json"
         parts = path.strip("/").split("/")
         if len(parts) == 5 and parts[:3] == ["api", "stage-e", "workspaces"]:
             gid, op = parts[3], parts[4]
@@ -57,6 +57,13 @@ def post(wb, path: str, body: dict):
                 return 200, handoff.independent_verify(wb, gid), "json"
             if op == "action":
                 return action(wb, gid, body)
+            if op == "authority":
+                from .authority import bind
+                cfg = getattr(wb, "authority_config", None)
+                if not cfg:
+                    return 409, {"error": "authority binding requires the goal_web host"}, "json"
+                snap = bind(wb, gid, str(body.get("dGoalId", "")), cfg)
+                return 200, {"bound": True, "authority": snap, "view": wb.view(gid)}, "json"
             if op == "reconcile":
                 from .reconcile import reconcile_unit
                 return 200, reconcile_unit(wb, gid, str(body.get("unitId", "")), str(body.get("outcome", "")),
@@ -74,6 +81,8 @@ def action(wb, gid: str, body: dict):
     a = body.get("action")
     if a == "pause":
         return 200, control.pause(wb, gid), "json"
+    if a == "authority_sync":
+        return 200, control.sync_authority(wb, gid), "json"
     if a == "resume":
         return 200, control.resume_goal(wb, gid), "json"
     if a in ("approve", "reject", "answer"):

@@ -172,22 +172,8 @@ def call_records(calls: list[dict]) -> list[dict]:
 
 
 def derive_stations(proposal: dict, gid: str) -> list[dict]:
-    out = []
-    units = proposal.get("units", []) if isinstance(proposal.get("units"), list) else []
-    parts = proposal.get("participants", []) if isinstance(proposal.get("participants"), list) else []
-    by_id = {u.get("id"): u for u in units if isinstance(u, dict) and u.get("id")}
-    for p in parts:
-        pid = p.get("id")
-        owns = sorted({o for u in units if isinstance(u, dict) and u.get("participant") == pid
-                       for o in (u.get("run") or {}).get("outputs", [])})
-        rev_units = [u for u in units if isinstance(u, dict) and u.get("participant") == pid and u.get("reviews")]
-        target_p = (by_id.get(rev_units[0]["reviews"]) or {}).get("participant") if rev_units else None
-        st = {"key": pid, "seat": "xing.1" if rev_units else "gong.1",
-              "actions": ["verify"] if rev_units else ["build"], "owns": owns}
-        if target_p and target_p != pid:
-            st["reviewOf"] = target_p
-        out.append(st)
-    return out
+    from .station_plan import derive_stations as _derive
+    return _derive(proposal, gid)
 
 
 def plan_with_model(text: str, gid: str, route: dict, files_root: Path | None = None) -> dict:

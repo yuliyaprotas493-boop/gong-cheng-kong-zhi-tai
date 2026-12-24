@@ -62,6 +62,7 @@ def workbench(server) -> Workbench:
             from stage_e.reconcile import recover_after_restart
             recover_after_restart(wb)  # 上次进程执行中被杀的单元按 unknown 处理，不重放
             wb.host = "goal_web"
+            wb.authority_config = str(server.config)  # D 权威目标登记所在的 goal_web 配置
             hub = Hub()
             wb.listeners.append(hub.publish)
             server.stage_e_hub = hub

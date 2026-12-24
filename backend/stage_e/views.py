@@ -11,7 +11,8 @@ from .orchestrator import Workbench, read_json, write_json
 
 STATUS_LABEL = {"running": "执行中", "awaiting_decision": "等待你决定", "paused": "已暂停", "completed": "已完成",
                 "blocked": "已停止（被拒绝或失败）", "rejected": "方案未通过内核准入",
-                "needs_reconcile": "有结果不明的步骤，需核对"}
+                "needs_reconcile": "有结果不明的步骤，需核对",
+                "paused_by_authority": "已被 D 阶段权威入口暂停/撤销，停止后续派发"}
 UNIT_LABEL = {"pending": "待执行", "running": "执行中", "done": "已完成", "failed": "失败", "unknown": "结果不明",
               "cancelled": "已取消"}
 PROTOCOL = "stage-e.genui/1"
@@ -108,6 +109,22 @@ def build_view(wb: Workbench, gid: str) -> dict:
     from .handoff import cost_facts
     view["cost"] = cost_facts(m)
     view["costLabel"] = ("0（仅本机零费用能力）" if view["cost"]["known"] else "unknown（费用未知，不按 0 计）")
+    from .handoff import split_verdicts
+    sv = split_verdicts(wb, m, {"verdict": (m.get("capsule") or {}).get("integrity") and "PASS" or None})
+    view["task_passed"] = sv["task_passed"]
+    view["taskVerdict"] = sv["taskVerdict"]
+    view["taskVerdictLabel"] = ("真实任务通过" if sv["task_passed"] else "真实任务未通过：" + "；".join(sv["taskVerdict"]["reasons"]))
+    integ = (m.get("capsule") or {}).get("integrity")
+    view["capsuleIntegrity"] = integ
+    view["authority"] = ({"dGoalId": m["authority"].get("dGoalId"),
+                          "revisions": [{k: r.get(k) for k in ("planRevision", "digest", "evidence", "appliedToPendingUnits")}
+                                        for r in m["authority"].get("revisions", [])],
+                          "blocked": m.get("authorityBlock")} if m.get("authority") else None)
+    view["repairs"] = [{k: r.get(k) for k in ("unitId", "repair", "result", "skipped")}
+                       | {"failedExitCode": (r.get("failureReceipt") or {}).get("exitCode"),
+                          "rerunExitCode": (r.get("rerunReceipt") or {}).get("exitCode")}
+                       for r in m.get("repairs", [])]
+    view["workMode"] = m.get("workMode")
     view["declaration"] = declare(view)
     view["provenance"] = {"planning": m.get("provenance") or {"origin": "local_deterministic"}}
     from .model_select import declaration_for
