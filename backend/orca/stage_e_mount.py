@@ -1,0 +1,185 @@
+"""把 Stage E 生成式工作台挂载进既有 D 阶段 goal_web 服务（同一进程、同一 owner key 鉴权边界）。
+
+- 路由实现复用 backend/stage_e/routes.py（与 python3 -m stage_e.server 同一套），不另起分叉代码。
+- 鉴权复用 goal_web 的 owner key（server.auth = b"Bearer <key>"）：POST 要求同源 Origin + JSON，
+  GET 允许 Authorization 头或（仅 SSE EventSource 无法带头时）?token=；Host 必须是本机回环。
+- 工作区落在 goal_web 配置的 dataDir/stage-e 下，不新建独立数据根。
+- 既有 /api/goal-control 与静态资源行为不变：非 /api/stage-e/* 请求一律交回原处理器。
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import queue
+import sys
+import threading
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from stage_e import routes  # noqa: E402
+from stage_e.orchestrator import Workbench  # noqa: E402
+
+_LOCK = threading.Lock()
+
+
+class Hub:
+    def __init__(self):
+        self.subs: list = []
+        self.lock = threading.Lock()
+
+    def publish(self, rec):
+        with self.lock:
+            for q in list(self.subs):
+                q.put(rec)
+
+    def add(self):
+        q = queue.Queue()
+        with self.lock:
+            self.subs.append(q)
+        return q
+
+    def remove(self, q):
+        with self.lock:
+            if q in self.subs:
+                self.subs.remove(q)
+
+
+def workbench(server) -> Workbench:
+    wb = getattr(server, "stage_e", None)
+    if wb is not None:
+        return wb
+    with _LOCK:
+        wb = getattr(server, "stage_e", None)
+        if wb is None:
+            import mobile_goal as mobile
+            cfg = mobile.wake.read_config(server.config)
+            root = Path(cfg["dataDir"]) / "stage-e"
+            wb = Workbench(root)
+            wb.host = "goal_web"
+            hub = Hub()
+            wb.listeners.append(hub.publish)
+            server.stage_e_hub = hub
+            server.stage_e = wb
+    return wb
+
+
+def _loopback(handler) -> bool:
+    return handler.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
+
+
+def _token_ok(handler, query, allow_query: bool) -> bool:
+    auth = getattr(handler.server, "auth", b"") or b""
+    given = handler.headers.get("Authorization", "")
+    if not given and allow_query:
+        tok = query.get("token", [""])[0]
+        given = ("Bearer " + tok) if tok else ""
+    return bool(auth) and hmac.compare_digest(given.encode(), auth)
+
+
+def _reply(handler, code, payload, ctype="json"):
+    if ctype == "json":
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        mime = "application/json; charset=utf-8"
+    else:
+        data = payload if isinstance(payload, bytes) else str(payload).encode("utf-8")
+        mime = ctype
+    handler.reply(code, data, mime)
+
+
+def handle_get(handler) -> bool:
+    u = urlsplit(handler.path)
+    if not routes.is_stage_e(u.path):
+        return False
+    q = parse_qs(u.query)
+    wb = workbench(handler.server)
+    dist = Path(__file__).resolve().parents[2] / "dist"
+    built = (dist / "index.html").is_file()
+    if u.path == routes.PREFIX + "/health":
+        if not _loopback(handler):
+            _reply(handler, 403, {"error": "forbidden"})
+            return True
+        _reply(handler, 200, routes.health(wb, built))
+        return True
+    if not _loopback(handler) or not _token_ok(handler, q, allow_query=(u.path == routes.PREFIX + "/events")):
+        _reply(handler, 403, {"error": "forbidden"})
+        return True
+    if u.path == routes.PREFIX + "/events":
+        _sse(handler)
+        return True
+    code, payload, ctype = routes.get(wb, u.path, built)
+    _reply(handler, code, payload, ctype)
+    return True
+
+
+def handle_post(handler) -> bool:
+    u = urlsplit(handler.path)
+    if not routes.is_stage_e(u.path):
+        return False
+    host = handler.headers.get("Host", "")
+    if (not _loopback(handler) or handler.headers.get("Origin") != "http://" + host
+            or handler.headers.get_content_type() != "application/json"
+            or not _token_ok(handler, {}, allow_query=False)):
+        _reply(handler, 403, {"error": "forbidden"})
+        return True
+    try:
+        n = int(handler.headers.get("Content-Length") or 0)
+        if not 0 < n <= 1_000_000:
+            raise ValueError("bad content length")
+        body = json.loads(handler.rfile.read(n).decode("utf-8"))
+        if not isinstance(body, dict):
+            raise ValueError("body must be object")
+    except (ValueError, TypeError, OSError):
+        _reply(handler, 400, {"error": "invalid_request"})
+        return True
+    wb = workbench(handler.server)
+    code, payload, ctype = routes.post(wb, u.path, body)
+    _reply(handler, code, payload, ctype)
+    return True
+
+
+def _sse(handler):
+    hub = handler.server.stage_e_hub
+    q = hub.add()
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.end_headers()
+        handler.wfile.write(b"event: hello\ndata: {}\n\n")
+        handler.wfile.flush()
+        while True:
+            try:
+                rec = q.get(timeout=15)
+                handler.wfile.write(("event: change\ndata: " + json.dumps(rec, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            except queue.Empty:
+                handler.wfile.write(b": keepalive\n\n")
+            handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        hub.remove(q)
+
+
+def install(handler_cls):
+    if getattr(handler_cls, "_stage_e_installed", False):
+        return
+    orig_get, orig_post = handler_cls.do_GET, handler_cls.do_POST
+
+    def do_GET(self):
+        if handle_get(self):
+            return None
+        return orig_get(self)
+
+    def do_POST(self):
+        if handle_post(self):
+            return None
+        return orig_post(self)
+
+    handler_cls.do_GET = do_GET
+    handler_cls.do_POST = do_POST
+    handler_cls._stage_e_installed = True

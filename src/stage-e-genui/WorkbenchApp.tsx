@@ -31,9 +31,11 @@ async function req(path: string, token: string, body?: unknown): Promise<Res> {
   } catch { return { status: null, body: null }; } finally { clearTimeout(t); }
 }
 
-export function StageEEntry() {
+export function StageEEntry({ embedded = false }: { embedded?: boolean } = {}) {
   const [mode, setMode] = useState<"detect" | "workbench" | "goal-control">("detect");
   useEffect(() => {
+    // 挂在主应用（goal_web）内时，Stage E 路由由同一 goal_web 提供；服务不可用时如实显示，不退回另一套界面。
+    if (embedded) { setMode("workbench"); return; }
     const forced = new URLSearchParams(location.search).get("mode");
     if (forced === "goal-control") { setMode("goal-control"); return; }
     fetch("/api/stage-e/health", { cache: "no-store" }).then((r) => r.json()).then((j) => setMode(j?.service === "stage-e-workbench" ? "workbench" : "goal-control")).catch(() => setMode("goal-control"));

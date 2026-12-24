@@ -3,6 +3,7 @@ import { cleanRecordText, DecisionsContext, MsgActionsContext, PrefsContext } fr
 import { OneScreen } from "./externals";
 import { AppSidebarTop, AppSidebarBottom } from "./app-sidebar";
 import { GoalEntrance } from "./goalEntry";
+import { StageEMount } from "./stageEEntry";
 import { AppSidebarList } from "./app-sidebar-list";
 import { AppMainHeader, AppMainBanners } from "./app-header";
 import { AppView_chat, AppView_agents, AppView_tasks, AppView_task, AppView_orchestration, AppView_decision, AppView_group, AppView_fleet, AppView_room, AppView_bot, AppView_profile } from "./app-views-1";
@@ -79,6 +80,7 @@ export function AppShell({ s: __bag }: { s: any }) {
             } `}
           >
             <GoalEntrance kind={__bag.view.kind} snapshot={__bag.sansheng}/>
+            <StageEMount kind={__bag.view.kind} />
             {!__bag.snap ? (
               <p className="py-16 text-center text-sm text-[var(--dim)]">
                 {__bag.live.isPending ? "读取中…" : "工作区快照暂不可用。目标入口可单独连接工作主机。"}

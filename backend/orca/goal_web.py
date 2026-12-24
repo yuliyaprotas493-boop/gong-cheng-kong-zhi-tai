@@ -1,11 +1,7 @@
 """Loopback-only owner console. No public listener or anonymous control API."""
-import argparse
-from functools import cache
-import hmac
+import argparse; from functools import cache; import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import logging
-import mimetypes
+import json; import logging; import mimetypes
 import os
 from pathlib import Path
 import re
@@ -26,6 +22,7 @@ import goal_intake
 import goal_schedule
 import repository_workspace
 import github_issue_queue
+import stage_e_mount
 
 mr = mobile.runner.mr
 log = logging.getLogger(__name__)
@@ -853,6 +850,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if stage_e_mount.handle_get(self): return
         name = urlsplit(self.path).path
         root = self.server.dist
         file = (root / ("index.html" if name == "/" else name.lstrip("/"))).resolve()
@@ -1018,6 +1016,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @owner_session.bound
     def do_POST(self):
+        if stage_e_mount.handle_post(self): return
         if self.path == "/hooks/github/issues":
             return self.github_event("issue")
         if self.path == "/hooks/github/check-runs":

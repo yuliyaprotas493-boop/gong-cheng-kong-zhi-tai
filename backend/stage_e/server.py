@@ -22,7 +22,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from stage_e import control, handoff  # noqa: E402
+from stage_e import routes  # noqa: E402
 from stage_e.orchestrator import Workbench  # noqa: E402
 from stage_e.planner import REPO  # noqa: E402
 
@@ -100,30 +100,18 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
             q = parse_qs(u.query)
             p = u.path
             if p == "/health" or p == "/api/stage-e/health":
-                return self._send(200, {"ok": True, "service": "stage-e-workbench", "session": wb.session,
-                                        "staticBuilt": (STATIC / "stage-e-genui.html").is_file()})
+                return self._send(200, routes.health(wb, (STATIC / "stage-e-genui.html").is_file()))
             if not p.startswith("/api/"):
                 return self._static(p)
             if not self._authed(q):
                 return self._send(403, {"error": "forbidden"})
+            if p == "/api/stage-e/events":
+                return self._sse()
             try:
-                if p == "/api/stage-e/workspaces":
-                    return self._send(200, {"workspaces": wb.list_goals(), "session": wb.session})
-                if p == "/api/stage-e/events":
-                    return self._sse()
-                parts = p.strip("/").split("/")
-                if len(parts) >= 4 and parts[:3] == ["api", "stage-e", "workspaces"]:
-                    gid = parts[3]
-                    if len(parts) == 4:
-                        return self._send(200, wb.view(gid))
-                    if len(parts) == 5 and parts[4] == "verify":
-                        return self._send(200, handoff.independent_verify(wb, gid))
-                    if len(parts) == 5 and parts[4] == "brief":
-                        f = wb.gdir(gid) / "handoff-brief.md"
-                        return self._send(200, f.read_bytes() if f.is_file() else b"", "text/plain; charset=utf-8")
-                return self._send(404, {"error": "not found"})
+                code, payload, ctype = routes.get(wb, p, (STATIC / "stage-e-genui.html").is_file())
             except KeyError:
                 return self._send(404, {"error": "workspace not found"})
+            return self._send(code, payload, "application/json; charset=utf-8" if ctype == "json" else ctype)
 
         def do_POST(self):
             u = urlparse(self.path)
@@ -132,40 +120,8 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
             if not self._authed(q):
                 return self._send(403, {"error": "forbidden"})
             body = self._body()
-            try:
-                if p == "/api/stage-e/goals":
-                    return self._send(200, wb.submit(str(body.get("text", "")), body.get("proposal")))
-                parts = p.strip("/").split("/")
-                if len(parts) == 5 and parts[:3] == ["api", "stage-e", "workspaces"]:
-                    gid, op = parts[3], parts[4]
-                    wb.meta(gid)
-                    if op == "handoff":
-                        return self._send(200, handoff.cold_handoff(wb, gid))
-                    if op == "verify":
-                        return self._send(200, handoff.independent_verify(wb, gid))
-                    if op == "action":
-                        return self._action(gid, body)
-                return self._send(404, {"error": "not found"})
-            except KeyError:
-                return self._send(404, {"error": "workspace not found"})
-            except ValueError as e:
-                return self._send(409, {"error": str(e)})
-            except Exception as e:  # noqa: BLE001
-                return self._send(500, {"error": type(e).__name__ + ": " + str(e)[:300]})
-
-        def _action(self, gid, body):
-            a = body.get("action")
-            if a == "pause":
-                return self._send(200, control.pause(wb, gid))
-            if a == "resume":
-                return self._send(200, control.resume_goal(wb, gid))
-            if a in ("approve", "reject", "answer"):
-                verdict = {"approve": "approved", "reject": "rejected", "answer": "answered"}[a]
-                return self._send(200, control.decide(wb, gid, str(body.get("decisionId", "")), verdict, body.get("text")))
-            if a == "replan":
-                r = control.replan(wb, gid, body.get("text"), body.get("proposal"))
-                return self._send(200 if r["ok"] else 409, r)
-            return self._send(400, {"error": "unknown action"})
+            code, payload, _ = routes.post(wb, p, body)
+            return self._send(code, payload)
 
         def _sse(self):
             q = hub.add()
