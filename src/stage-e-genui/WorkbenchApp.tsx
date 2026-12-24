@@ -173,9 +173,9 @@ export function WorkbenchApp() {
     {result.rejected.length ? <div role="alert" className="g-notice g-notice-warn">服务端界面声明没有通过校验，已改用按真实状态生成的界面。原因：{result.declReason}</div> : null}
     {outcome ? <p role="status" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
     {view && typeof (view as unknown as { task_passed?: unknown }).task_passed === "boolean" ? (() => {
-      const vv = view as unknown as { task_passed: boolean; integrity_passed?: boolean; taskVerdictLabel?: string };
-      return <p role="status" className="g-verdicts" data-task-passed={String(vv.task_passed)} data-integrity-passed={String(vv.integrity_passed)}>
-        {vv.taskVerdictLabel} · {vv.integrity_passed === true ? "现场完整性通过" : vv.integrity_passed === false ? "现场完整性未通过/未核验" : "现场完整性未知"}
+      const vv = view as unknown as { task_passed: boolean; integrity_passed?: boolean; taskVerdictLabel?: string; executionMode?: string; stateVersion?: number; stateDiffLabel?: string };
+      return <p role="status" className="g-verdicts" data-task-passed={String(vv.task_passed)} data-integrity-passed={String(vv.integrity_passed)} data-execution-mode={vv.executionMode ?? "task_graph"} data-state-version={String(vv.stateVersion ?? 0)}>
+        {vv.taskVerdictLabel} · {vv.integrity_passed === true ? "现场完整性通过" : vv.integrity_passed === false ? "现场完整性未通过/未核验" : "现场完整性未知"}{vv.stateDiffLabel ? " · " + vv.stateDiffLabel : ""}
       </p>;
     })() : null}
     {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">界面生成失败，未显示任何推测内容。</p>}

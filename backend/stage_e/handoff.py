@@ -48,6 +48,10 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
                                          for u in m["proposal"]["units"]]},
                  "generated_by": m["planner"]}
     steps = []
+    if m.get("executionMode") == "environment":
+        for st_rec in m.get("envSteps", []):
+            steps.append({"id": f"env-step-{st_rec['step']}", "title": "env-step-" + str(st_rec["step"]),
+                          "state": "done", "depends_on": [], "evidence": [], "attempts": 1})
     for uid, s in status.items():
         st = STEP_MAP.get(s, "pending")
         d = m["decisions"].get("d-" + uid)
@@ -62,6 +66,12 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
     for r in m["receipts"].values():
         for a in r.get("artifacts", []):
             arts[a["path"]] = {"path": a["path"], "sha256": a["sha256"], "bytes": a["bytes"], "role": "unit-output"}
+    if m.get("executionMode") == "environment" and m["status"] == "completed":
+        for d in m.get("deliverables") or []:
+            rel = f"work/{gid}/{d}"
+            f = g / "files" / rel
+            if f.is_file():
+                arts[rel] = {"path": rel, "sha256": sha256_file(f), "bytes": f.stat().st_size, "role": "env-deliverable"}
     for d in m["decisions"].values():
         if d.get("artifact"):
             f = g / "files" / d["artifact"]
@@ -88,6 +98,8 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
     c["open_questions"] = [d["prompt"] for d in m["decisions"].values() if d["state"] == "pending"]
     c["next_actions"] = [uid for uid, s in status.items() if s == "pending"]
     c["workbench"] = {"status": m["status"], "paused": m["paused"], "reason": reason,
+                      "executionMode": m.get("executionMode", "task_graph"),
+                      "stateVersion": m.get("stateVersion", 0),
                       "kernelStateDigest": (m.get("kernelState") or {}).get("stateDigest"),
                       "sourceFingerprints": _sources(wb, gid),
                       "receipts": {k: {x: v.get(x) for x in ("invocationId", "status", "sandbox", "peakTreeRssKb", "durationMs")}
@@ -111,7 +123,9 @@ def cold_handoff(wb: Workbench, gid: str) -> dict:
     m = fresh.meta(gid)
     report = resume_mod.resume(g / "continuity", artifacts_base=g / "files", repo=REPO)
     chain = cap_mod.verify_chain(g / "continuity")
-    done_before = sorted(u for u, s in fresh.kstatus(m).items() if s == "done")
+    is_env = m.get("executionMode") == "environment"
+    done_before = ([f"env-step-{s['step']}" for s in m.get("envSteps", [])] if is_env
+                   else sorted(u for u, s in fresh.kstatus(m).items() if s == "done"))
     attempts_before = dict(m["attempts"])
     # 零漂移核对：内核现场摘要必须与封存时一致；胶囊所列产物由 resume 重新哈希
     sealed_digest = None
@@ -119,7 +133,10 @@ def cold_handoff(wb: Workbench, gid: str) -> dict:
     sealed_digest = (latest.get("workbench") or {}).get("kernelStateDigest")
     now_digest = (m.get("kernelState") or {}).get("stateDigest")
     drift = []
-    if sealed_digest != now_digest:
+    if is_env:
+        if (latest.get("workbench") or {}).get("stateVersion") != m.get("stateVersion", 0):
+            drift.append("env_state_version_mismatch")
+    elif sealed_digest != now_digest:
         drift.append("kernel_state_digest_mismatch")
     if report["artifacts"]["changed"] or report["artifacts"]["missing"]:
         drift.append("artifact_drift")
@@ -138,11 +155,12 @@ def cold_handoff(wb: Workbench, gid: str) -> dict:
     m["handoffs"].append(entry)
     fresh.save(m)
     fresh.event(gid, "cold_handoff", **{k: entry[k] for k in ("toSession", "resumeStatus", "drift")})
-    if not drift and report["status"] in ("continue", "waiting"):
+    if not drift and (m["status"] in ("running", "paused", "paused_by_authority") if is_env else report["status"] in ("continue", "waiting")):
         fresh.advance(gid)
     m = fresh.meta(gid)
-    done_after = sorted(u for u, s in fresh.kstatus(m).items() if s == "done")
-    rerun = [u for u in done_before if m["attempts"].get(u, 0) != attempts_before.get(u, 0)]
+    done_after = ([f"env-step-{s['step']}" for s in m.get("envSteps", [])] if is_env
+                  else sorted(u for u, s in fresh.kstatus(m).items() if s == "done"))
+    rerun = ([] if is_env else [u for u in done_before if m["attempts"].get(u, 0) != attempts_before.get(u, 0)])
     entry.update({"doneAfter": done_after, "continuedUnits": sorted(set(done_after) - set(done_before)),
                   "rerunCompletedUnits": rerun, "statusAfter": m["status"]})
     m["handoffs"][-1] = entry
@@ -160,8 +178,9 @@ def independent_verify(wb: Workbench, gid: str) -> dict:
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
     spec = {"repo": str(REPO), "continuity_root": str(g / "continuity"), "artifacts_base": str(g / "files"),
             "allowed_write_roots": [],
-            "commands": [{"name": "kernel-state-readable", "argv": [sys.executable, "-c",
-                          "import json,sys;json.load(open(sys.argv[1]))", str(g / "kernel-plan.json")]}],
+            "commands": [{"name": "state-readable", "argv": [sys.executable, "-c",
+                          "import json,sys;json.load(open(sys.argv[1]))",
+                          str(g / ("env-state.json" if (m.get("executionMode") == "environment" and (g / "env-state.json").is_file()) else ("meta.json" if m.get("executionMode") == "environment" else "kernel-plan.json")))]}],
             "limits": {"memory_target_bytes": 8 * 1024 ** 3}}
     report = verify_mod.verify(spec, report_path=g / "verification-report.json")
     peaks = [r.get("peakTreeRssKb") or 0 for r in m["receipts"].values()]
@@ -192,6 +211,8 @@ def split_verdicts(wb: Workbench, m: dict, report: dict) -> dict:
     声明的交付物真实落盘且非空、没有未决审批/阻断/结果不明。任务 blocked 时 task_passed 必为 False。
     """
     integrity = report.get("verdict") == "PASS"
+    if m.get("executionMode") == "environment":
+        return _split_env_verdicts(wb, m, report, integrity)
     status = wb.kstatus(m) if m.get("kernelPlan", {}) and m["kernelPlan"].get("execution") else {}
     reasons = []
     if m["status"] != "completed":
@@ -270,10 +291,11 @@ def integrity_report(wb: Workbench, m: dict) -> dict:
         pass
     if seq is None:
         return {"verdict": None}
+    state_file = g / ("env-state.json" if (m.get("executionMode") == "environment" and (g / "env-state.json").is_file()) else ("meta.json" if m.get("executionMode") == "environment" else "kernel-plan.json"))
     spec = {"repo": str(REPO), "continuity_root": str(g / "continuity"), "artifacts_base": str(g / "files"),
             "allowed_write_roots": [],
-            "commands": [{"name": "kernel-state-readable", "argv": [sys.executable, "-c",
-                          "import json,sys;json.load(open(sys.argv[1]))", str(g / "kernel-plan.json")]}],
+            "commands": [{"name": "state-readable", "argv": [sys.executable, "-c",
+                          "import json,sys;json.load(open(sys.argv[1]))", str(state_file)]}],
             "limits": {"memory_target_bytes": 8 * 1024 ** 3}}
     try:
         verdict = verify_mod.verify(spec).get("verdict")
@@ -284,3 +306,29 @@ def integrity_report(wb: Workbench, m: dict) -> dict:
     except OSError:
         pass
     return {"verdict": verdict}
+
+
+def _split_env_verdicts(wb: Workbench, m: dict, report: dict, integrity: bool) -> dict:
+    reasons = []
+    if m["status"] != "completed":
+        reasons.append("goal_status=" + str(m["status"]))
+    gate = m.get("commitGate") or {}
+    if not gate.get("passed"):
+        reasons.append("commit_gate_failed:" + ",".join(gate.get("reasons") or ["not_passed"]))
+    for d in m.get("deliverables") or []:
+        f = wb.gdir(m["goalId"]) / "files" / "work" / m["goalId"] / d
+        if not f.is_file() or f.stat().st_size == 0:
+            reasons.append("deliverable_missing_or_empty=" + d)
+    sb = [(rid, r) for rid, r in m.get("receipts", {}).items() if str(rid).startswith("env-")]
+    if sb:
+        if any(r.get("status") == "unknown" for _, r in sb):
+            reasons.append("unknown_sandbox_receipt")
+        if sb[-1][1].get("status") != "succeeded" or sb[-1][1].get("exitCode") not in (0, None):
+            reasons.append("last_sandbox_failed=" + sb[-1][0])
+    task = not reasons
+    return {"integrity_passed": integrity,
+            "integrityVerdict": {"passed": integrity, "sourceVerdict": report.get("verdict"), "failing": report.get("failing", [])},
+            "task_passed": task, "taskVerdict": {"passed": task, "status": m["status"], "reasons": reasons},
+            "overall": ("task_and_integrity_passed" if task and integrity else
+                        "integrity_passed_task_not_passed" if integrity else
+                        "task_passed_integrity_failed" if task else "neither_passed")}

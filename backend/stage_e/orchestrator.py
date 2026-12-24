@@ -104,7 +104,8 @@ class Workbench:
         return build_view(self, gid)
 
     # ------------------------------------------------------------ goal submission
-    def submit(self, text: str, proposal: dict | None = None, d_goal_id: str | None = None) -> dict:
+    def submit(self, text: str, proposal: dict | None = None, d_goal_id: str | None = None,
+               execution_mode: str | None = None, seed_files: dict | None = None, max_steps: int | None = None) -> dict:
         text = (text or "").strip()
         if not text:
             raise ValueError("目标不能为空")
@@ -124,6 +125,16 @@ class Workbench:
         elif self.adapter is not None:
             planned, name = self.adapter(text, gid), "external-adapter"
         else:
+            from .model_config import resolve_route
+            _route, _ = resolve_route()
+            use_env = (execution_mode == "environment") or (
+                execution_mode is None and os.environ.get("STAGE_E_LEGACY_TASK_GRAPH") != "1"
+                and bool(_route and not _route.get("protocolTestHarness"))
+            )
+            if use_env:
+                from .env_loop import DEFAULT_MAX_STEPS, run_environment_goal
+                return run_environment_goal(self, gid, text, d_goal_id=d_goal_id, seed_files=seed_files,
+                                            max_steps=int(max_steps or DEFAULT_MAX_STEPS))
             from .model_select import plan_goal
             planned, name, provenance = plan_goal(self, text, gid)
         m = {"goalId": gid, "text": text, "generation": 1, "shape": planned["shape"], "planner": name,
@@ -186,6 +197,10 @@ class Workbench:
     def advance(self, gid: str) -> None:
         with self.lock:
             m = self.meta(gid)
+            if m.get("executionMode") == "environment":
+                from .env_loop import resume_environment_goal
+                resume_environment_goal(self, gid)
+                return
             if m["status"] in ("completed", "blocked", "rejected", "needs_reconcile"):
                 return
             org = self.org(gid)

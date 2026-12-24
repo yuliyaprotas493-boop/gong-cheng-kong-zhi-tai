@@ -71,6 +71,12 @@ def declaration_for(wb, gid: str, view: dict, fallback: dict, actions: list[str]
             cache.write_text(json.dumps({"route": route["id"], "trigger": None, "declaration": got[0],
                                          "provenance": got[1]}, ensure_ascii=False), "utf-8")
             return got
+    if m.get("executionMode") == "environment":
+        prov = {"origin": "local_deterministic", "source": "environment_state_projection",
+                "extraModelCalls": 0, "route": route["id"], "sameSemanticsUi": False}
+        cache.write_text(json.dumps({"route": route["id"], "trigger": trigger, "declaration": fallback,
+                                     "provenance": prov}, ensure_ascii=False), "utf-8")
+        return fallback, prov
     if (m.get("provenance") or {}).get("origin") in ("model", "protocol_test_harness") and trigger is None and not intent_invalid:
         prov = {"origin": "local_deterministic", "fallbackReason": "ui_not_in_work_semantics_no_extra_call",
                 "sameSemanticsUi": False}

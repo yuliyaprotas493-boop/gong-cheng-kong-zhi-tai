@@ -70,7 +70,13 @@ def build_view(wb: Workbench, gid: str) -> dict:
                           "stateLabel": {"pending": "待你决定", "approved": "已同意", "rejected": "已拒绝", "answered": "已回复"}.get(d["state"], d["state"])})
     artifacts = []
     for r in m["receipts"].values():
-        artifacts += [{"path": a["path"], "sha256": a["sha256"], "bytes": a["bytes"], "unitId": r["unitId"]} for a in r.get("artifacts", [])]
+        artifacts += [{"path": a["path"], "sha256": a["sha256"], "bytes": a["bytes"], "unitId": r.get("unitId", r.get("invocationId", ""))} for a in r.get("artifacts", [])]
+    if m.get("executionMode") == "environment" and m["status"] == "completed":
+        from .planner import sha256_file
+        for d in m.get("deliverables") or []:
+            f = wb.gdir(gid) / "files" / "work" / gid / d
+            if f.is_file():
+                artifacts.append({"path": f"work/{gid}/{d}", "sha256": sha256_file(f), "bytes": f.stat().st_size, "unitId": "env-commit"})
     deliver = wb.gdir(gid) / "files" / m.get("deliverable", "")
     deliver_text = deliver.read_text("utf-8")[:4000] if m.get("deliverable") and deliver.is_file() else ""
     review = read_json(wb.gdir(gid) / "files" / "work" / gid / "review.json")
@@ -131,6 +137,17 @@ def build_view(wb: Workbench, gid: str) -> dict:
                           "rerunExitCode": (r.get("rerunReceipt") or {}).get("exitCode")}
                        for r in m.get("repairs", [])]
     view["workMode"] = m.get("workMode")
+    view["executionMode"] = m.get("executionMode", "task_graph")
+    view["stateVersion"] = m.get("stateVersion", 0)
+    view["committedStateVersion"] = m.get("committedStateVersion")
+    view["candidateDiff"] = m.get("candidateDiff")
+    view["commitGate"] = m.get("commitGate")
+    view["envSummary"] = m.get("envSummary", "")
+    view["envStepCount"] = len(m.get("envSteps") or [])
+    diff_sum = (m.get("candidateDiff") or {}).get("summary") or {}
+    view["stateDiffLabel"] = f"v{m.get('stateVersion', 0)} · +{diff_sum.get('created', 0)} / ~{diff_sum.get('modified', 0)} / -{diff_sum.get('deleted', 0)}"
+    if m.get("executionMode") == "environment" and m.get("envSummary") and not view["deliverable"]["present"]:
+        view["deliverable"] = {"path": ", ".join(m.get("deliverables") or []), "text": m["envSummary"][:4000], "present": True, "review": ""}
     view["declaration"] = declare(view)
     view["provenance"] = {"planning": m.get("provenance") or {"origin": "local_deterministic"}}
     from .model_select import declaration_for
@@ -165,6 +182,8 @@ def declare(v: dict) -> dict:
         _n("Row", {"gap": 2}, children=[_n("Status", {"text": _f("statusLabel")}),
                                         _n("Field", {"label": "工作形态", "value": _f("shape")}),
                                         _n("Field", {"label": "规划来源", "value": _f("planner")}),
+                                        _n("Field", {"label": "状态版本与变更", "value": _f("stateDiffLabel")}),
+                                        _n("Field", {"label": "判定口径", "value": _f("verdictLabel")}),
                                         _n("Field", {"label": "费用", "value": _f("costLabel")})])]
     if v.get("unknownUnits"):
         kids.append(_n("Section", {"title": "有结果不明的步骤，需要你核对后再继续", "tone": "attention"}, children=[
