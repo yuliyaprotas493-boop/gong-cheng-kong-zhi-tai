@@ -744,7 +744,7 @@ def run_bound(root, index, bindings, invocation, prompt, *, seat, action, author
             rec = receipt_recovery.read_prior(receipt_path, fingerprint, prior_guard, atomic_json)
             if rec.get("state") != "resource_waiting":
                 return spend_intent.replay(root, rec, spend_scope)
-            if not receipt_recovery.retry_safe(rec, invocation, seat):
+            if rec.get("action", action) != action or not receipt_recovery.retry_safe(rec, invocation, seat):
                 rec.update(state="needs_review", recoveryReason="prior_send_unverified")
                 atomic_json(receipt_path, rec)
                 return rec

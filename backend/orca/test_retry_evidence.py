@@ -81,6 +81,10 @@ class RetryProofTests(unittest.TestCase):
         self.bindings = self.bindings[1:]
         failed = dict(state="preflight_failed", reason="adapter_error")
         for note in (dict(budget={"reservedMicros": 2}, attempts=[]),
+                     dict(action="document", attempts=[]),
+                     dict(attempts=[dict(failed, reason="budget_changed", sessionId="already-sent")]),
+                     dict(attempts=[dict(failed, reason="reply_received", protocol="other", modelVerified=False)]),
+                     dict(attempts=[dict(failed, protocol="acp")]),
                      dict(attempts=[dict(failed, protocolCancelSent=True)]),
                      dict(attempts=[dict(failed, providerStopVerified=False)]),
                      dict(attempts=[dict(failed, sessionId="sent")]),
@@ -148,3 +152,23 @@ finally:
         self.assertEqual(result["recoveryReason"], "previous_prompt_outcome_unknown")
         self.assertEqual(self.run_job(), result)
         self.assertEqual(self.clients, [])
+
+    def test_prepared_session_must_match_protocol_and_effort(self):
+        waiting = dict(state="resource_waiting", invocation="job", seat="bing.1")
+        acp = dict(protocol="acp", sourceId="oc", model="model", platform="code", quotaPool="pool",
+                   state="preflight_failed", reason="budget_changed", sessionId="one",
+                   effort="high", requestedEffort="high", observedEffort="high")
+        external = dict(acp, protocol="ag-ui", observedEffort=None, runId="run", modelVerified=False)
+
+        def safe(row):
+            return rr.retry_safe(dict(waiting, attempts=[row]), "job", "bing.1")
+
+        for row in (acp, external):
+            self.assertTrue(safe(row))
+            for field in row:
+                with self.subTest(protocol=row["protocol"], missing=field):
+                    self.assertFalse(safe({k: v for k, v in row.items() if k != field}))
+            for change in (dict(protocol="other"), dict(requestedEffort="low"), dict(modelVerified=True),
+                           dict(observedEffort="low"), dict(sessionId=""), dict(quotaPool=None)):
+                with self.subTest(protocol=row["protocol"], change=change):
+                    self.assertFalse(safe(dict(row, **change)))

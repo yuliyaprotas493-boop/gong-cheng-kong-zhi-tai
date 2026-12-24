@@ -274,27 +274,43 @@ def evidence_groups(root, tasks, resources, *, review=False):
 
 
 _ROUTE_FIELDS = {"protocol", "sourceId", "platform", "model", "quotaPool"}
-_FAILURE_FIELDS = _ROUTE_FIELDS | {"reason", "state", "runId", "modelVerified"}
+_FAILURE_FIELDS = {"reason", "state"}
+_EXTERNAL_FIELDS = {"runId", "modelVerified"}
 _SESSION_FIELDS = {"sessionId", "effort", "requestedEffort", "observedEffort"}
 
 
 def _unsent_attempt(row):
     if not isinstance(row, dict):
         return False
-    if row.get("state") == "preflight_failed":
-        reason = row.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
+    keys = row.keys()
+    failure = (row.get("state") == "preflight_failed" and isinstance(row.get("reason"), str)
+               and bool(row["reason"].strip()))
+    if keys == _FAILURE_FIELDS:  # Legacy receipts without route metadata.
+        return failure
+    protocol = row.get("protocol")
+    if protocol not in ("acp", "ag-ui") or not all(
+            isinstance(row.get(k), str) and row[k].strip() for k in _ROUTE_FIELDS):
+        return False
+    if keys == _ROUTE_FIELDS:  # Persisted before opening the adapter.
+        return True
+    if not failure:
+        return False
+    expected = _ROUTE_FIELDS | _FAILURE_FIELDS
+    if keys & _EXTERNAL_FIELDS:
+        if (protocol != "ag-ui" or row.get("modelVerified") is not False
+                or not isinstance(row.get("runId"), str) or not row["runId"].strip()):
             return False
-        # AG-UI writes a run ID before connecting, but confirms a model
-        # only on receipt. Cancellation and response fields are never safe.
-        if row.get("modelVerified", False) is not False:
-            return False
-        # A rejected spend_intent.publish leaves a prepared session on
-        # disk. Other preflight failures must precede that session marker.
-        allowed = _FAILURE_FIELDS | _SESSION_FIELDS if reason == "budget_changed" else _FAILURE_FIELDS
-        return row.keys() <= allowed
-    # Exact preflight shape persisted before opening an adapter.
-    return row.keys() == _ROUTE_FIELDS and row["protocol"] in ("acp", "ag-ui")
+        expected |= _EXTERNAL_FIELDS
+    if keys == expected:
+        return True
+    # Only a publication refusal may leave a fully prepared session.
+    if (keys != expected | _SESSION_FIELDS or row["reason"] != "budget_changed"
+            or not all(isinstance(row[k], str) and row[k].strip() for k in ("sessionId", "effort"))
+            or row["requestedEffort"] != row["effort"]):
+        return False
+    if protocol == "ag-ui":
+        return "runId" in row and row["observedEffort"] is None
+    return row["observedEffort"] == row["effort"]
 
 
 def retry_safe(receipt, invocation, seat):
