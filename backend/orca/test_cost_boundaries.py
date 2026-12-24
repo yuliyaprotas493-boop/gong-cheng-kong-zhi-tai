@@ -56,3 +56,19 @@ class CostBoundaries(unittest.TestCase):
         self.assertEqual(after["settledMicros"], before["settledMicros"])
         self.assertIsNone(after["costPerAcceptedMicros"])
         self.assertNotIn(marker["invocation"], str(after))
+
+    def test_two_unlinked_paid_reviews_are_both_counted(self):
+        self.finish()
+        fixture.settle(self.root)
+        store = cost.ChannelTasks(self.db)
+        children = store.get_task(self.goal)["goalContract"]["stepIds"]
+        self.assertEqual(len(children), 2)
+        for child in children.values():
+            store._task_ref(child)["textExecution"].pop("autoReview")
+        store.save()
+        report = cost.report(self.path, "CNY")
+        self.assertEqual(report["unknownCharges"], 2)
+        self.assertEqual(report["unknownInvocations"], 2)
+        self.assertEqual(report["unverifiedReceipts"], 0)
+        self.assertEqual(report["settledMicros"], "15")
+        self.assertFalse(report["completeAccounting"])

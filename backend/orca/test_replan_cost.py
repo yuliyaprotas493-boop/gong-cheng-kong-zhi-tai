@@ -94,7 +94,7 @@ class ReplanCost(unittest.TestCase):
                 ("goalId", "other"), ("channelId", "other"), ("scope", "other"),
                 ("envelope", dict(original["envelope"], requestId="other")),
                 ("replanContext", {}), ("replanContext", dict(original["replanContext"], reason="other")),
-                ("planRevision", 2), ("planRevision", True), ("invocation", "replan-" + "0"*64),
+                ("planRevision", 2), ("planRevision", True),
                 ("key", "other:1")]:
             with self.subTest(field=field, value=value):
                 store._data["goalReplanning"] = ({value: original} if field == "key" else
@@ -107,7 +107,6 @@ class ReplanCost(unittest.TestCase):
 
     def test_explicit_ids_and_pending_accounting(self):
         import test_accepted_cost
-        from unittest.mock import patch
 
         self.finish()
         contract = ChannelTasks(self.db).get_task(self.goal)["goalContract"]["contract"]
@@ -122,14 +121,6 @@ class ReplanCost(unittest.TestCase):
         self.assertFalse(match(*args, work | {"replan-" + "0"*64}))
         self.assertFalse(match(*args, [], keys=set()))
         self.assertTrue(match(*args, [self.name], keys=set()))
-        # Delegation permits a single proposal. Isolate the partial-set rule
-        # with two IDs so it must reject before reading the second receipt.
-        second = "replan-" + "1"*64
-        with patch.object(accepted_cost, "_active_calls", return_value=(
-                {**calls, second: calls[self.name]}, plan, ids | {second})), patch.object(
-                spend_account, "_connection", side_effect=AssertionError("partial IDs accepted")):
-            self.assertFalse(match(*args, ids))
-            self.assertFalse(match(*args, ids, ledger_replans=True))
         for row in spend_account.status(self.root, pending=100)["pending"]:
             name = row["invocation"]
             if name != self.name:
@@ -144,3 +135,43 @@ class ReplanCost(unittest.TestCase):
         self.assertTrue(paid["completeAccounting"])
         self.assertEqual(paid["stages"]["replan"]["settledMicros"], "3")
         self.assertEqual(int(paid["settledMicros"]), int(report["settledMicros"]) + 3)
+
+    def test_substituted_id_with_matching_receipt_rejected_before_charge(self):
+        self.finish()
+        store = ChannelTasks(self.db)
+        contract = store.get_task(self.goal)["goalContract"]["contract"]
+        record, = store._data["goalReplanning"].values()
+        replacement = "replan-" + "0"*64
+        receipt = accepted_cost._receipt(self.root, self.name)
+        path = self.root / "resource-receipts" / (replacement + ".json")
+        path.write_text(json.dumps(dict(receipt, invocation=replacement)))
+        record["invocation"] = replacement
+        store.save()
+        self.assertEqual(accepted_cost._receipt(self.root, replacement)["fingerprint"],
+                         goal_planner.receipt_fingerprint(record))
+        with self.assertRaisesRegex(ValueError, "revision identity changed"):
+            accepted_cost._active_calls(self.db, self.root, contract)
+        self.check_proof(False)
+
+    def test_two_proposals_validate_each_mode_before_reading_charges(self):
+        from unittest.mock import patch
+        # Isolate ID selection from the single-proposal policy and billing.
+        names = {"proposal1", "proposal2"}
+        current = {"author", "review"} | names
+        calls = {name: ("replan" if name in names else "work",) for name in current}
+
+        class ReachedBilling(Exception):
+            pass
+
+        def check(ids, ledger):
+            return accepted_cost.receipts_match("db", ".", {}, ids, ledger_replans=ledger)
+
+        with patch.object(accepted_cost, "_active_calls", return_value=(calls, "plan", current)), patch.object(
+                spend_account, "scope", side_effect=ReachedBilling):
+            for ledger in (True, False):
+                with self.subTest(ledger=ledger):
+                    with self.assertRaises(ReachedBilling):
+                        check(current - names if ledger else current, ledger)
+                    for name in names:
+                        self.assertFalse(check(current - {name}, ledger))
+                    self.assertFalse(check(current if ledger else current - names, ledger))
