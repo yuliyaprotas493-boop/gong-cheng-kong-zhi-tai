@@ -187,6 +187,7 @@ def feedback(db, *, subject, project, request_id, version, event_id, source, cho
             if old:
                 previous = json.loads(old[1])
                 previous.pop("exposure_checked", None)
+                previous.pop("prior_advice", None)
                 if old[0] != key or previous != event:
                     raise ValueError("feedback replay conflict")
                 return False
@@ -196,10 +197,24 @@ def feedback(db, *, subject, project, request_id, version, event_id, source, cho
                 if not shown and _exposed(conn, request_id, key):
                     event["shown"] = json.loads(row[0])["options"]
                 body = _json(dict(event, exposure_checked=True))
+            else:
+                # Non-owner imports must preserve what the host had revealed
+                # at the time of feedback, even when shown was left empty.
+                body = _json(dict(event, prior_advice=_exposed(conn, request_id, key)))
             conn.execute("INSERT INTO events VALUES(?,?,?,?)", (event_id, key, body, now))
             return True
     except FileNotFoundError:
         raise ValueError("feedback requires prior seal") from None
+
+
+def _learnable(conn, event, request_id, key):
+    if (event.get("owner_binding") or event["source"] != "user"
+            or event["scope"] != "project" or event["shown"]):
+        return False
+    if "prior_advice" in event:
+        return event["prior_advice"] is False
+    # Legacy imports have no transaction-time exposure stamp.
+    return not _exposed(conn, request_id, key)
 
 
 def outcomes(db, *, subject, project, request_id, version, learnable=False):
@@ -209,11 +224,10 @@ def outcomes(db, *, subject, project, request_id, version, learnable=False):
         with _open(path) as conn:
             rows = conn.execute("SELECT body,known FROM events WHERE key=? ORDER BY rowid", (key,))
             events = [dict(json.loads(body), known_at=known) for body, known in rows]
+            if learnable:
+                return [e for e in events if _learnable(conn, e, request_id, key)]
     except FileNotFoundError:
         return []
-    if learnable:
-        return [e for e in events if e['scope'] == 'project' and not e['shown']
-                and not e.get('owner_binding')]
     return events
 
 

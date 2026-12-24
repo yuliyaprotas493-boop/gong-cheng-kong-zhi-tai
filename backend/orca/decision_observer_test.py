@@ -58,6 +58,25 @@ class ObserverTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.read(now=125, as_of=100)
 
+    def test_import_respects_original_audience_and_exposure(self):
+        from decision_record import advice_seen
+
+        self.read()
+        feedback(self.db, **self.ids, event_id="user", source="user", choice="B", scope="project", now=101)
+        for change in (dict(seat="other"), dict(generation=2)):
+            with self.subTest(**change):
+                alternate = replace(self.scope, **change)
+                memory = ScopedMemory()
+                memory.grant(alternate, expires_at=1000)
+                self.assertIsNone(import_choice(self.db, **self.ids, event_id="user",
+                                                memory=memory, scope=alternate, now=102))
+        ids = dict(self.ids, request_id="exposed")
+        self.read(request_id=ids["request_id"])
+        advice_seen(self.db, **ids, mark=True)
+        feedback(self.db, **ids, event_id="reply", source="user", choice="A", scope="project", now=101)
+        self.assertIsNone(import_choice(self.db, **ids, event_id="reply", memory=self.memory,
+                                        scope=self.scope, now=102))
+
     def test_granted_feedback_import_and_withdrawal(self):
         refs = []
         for request, scope in (("r1", "project"), ("r2", "project"), ("r3", "once")):

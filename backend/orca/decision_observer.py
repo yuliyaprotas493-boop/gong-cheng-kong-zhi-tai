@@ -4,7 +4,7 @@ Only the host can ingest user events into a granted personal history partition.
 from dataclasses import asdict
 import json
 
-from decision_record import _digest, _identity, _open, _strings, _text, _time, seal
+from decision_record import _digest, _identity, _learnable, _open, _strings, _text, _time, seal
 from scoped_memory import Fact
 from decision_rooms import research
 
@@ -96,11 +96,13 @@ def import_choice(db, *, memory, scope, subject, project, request_id, version, e
         row = conn.execute("SELECT d.body,e.body,e.known FROM decisions d "
                            "JOIN events e ON d.key=e.key WHERE d.key=? AND e.event=?",
                            (key, _text(event_id))).fetchone()
-    if not row or row[2] > now:
-        raise ValueError("missing choice")
-    decision, event = json.loads(row[0]), json.loads(row[1])
+        if not row or row[2] > now:
+            raise ValueError("missing choice")
+        decision, event = json.loads(row[0]), json.loads(row[1])
+        if not _learnable(conn, event, request_id, key):
+            return None
     prediction = decision.get("prediction") or {}
-    if (event.get("owner_binding") or event["source"] != "user" or event["scope"] != "project" or event["shown"]
+    if (prediction.get("audience") != _digest(asdict(scope))
             or "domain" not in prediction or "context" not in prediction):
         return None
     event.update(domain=prediction["domain"], context=prediction["context"],

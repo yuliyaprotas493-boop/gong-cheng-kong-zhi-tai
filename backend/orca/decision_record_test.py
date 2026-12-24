@@ -56,3 +56,16 @@ class DecisionRecord(unittest.TestCase):
         with self.assertRaises(ValueError):
             feedback(self.db, **self.ids, **(event | {'choice': 'A'}))
         self.assertEqual(outcomes(self.db, **self.ids)[0]['shown'], ['A'])
+
+    def test_revealing_advice_only_affects_later_events(self):
+        from decision_record import advice_seen
+        seal(self.db, **self.ids, **self.proposal)
+        before = dict(self.event, scope="project")
+        after = dict(before, event_id="after", now=12)
+        self.assertTrue(feedback(self.db, **self.ids, **before))
+        advice_seen(self.db, **self.ids, mark=True)
+        self.assertTrue(feedback(self.db, **self.ids, **after))
+        for event in (before, after):
+            self.assertFalse(feedback(self.db, **self.ids, **event))
+        independent = outcomes(self.db, **self.ids, learnable=True)
+        self.assertEqual([e["event_id"] for e in independent], ["event"])
