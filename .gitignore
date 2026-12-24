@@ -107,3 +107,6 @@ quota-history.jsonl
 *.tsbuildinfo
 *.write-lock
 .write-lock
+
+# E 阶段第 4 路独立构建产物（不入仓）
+dist-stage-e-genui/
