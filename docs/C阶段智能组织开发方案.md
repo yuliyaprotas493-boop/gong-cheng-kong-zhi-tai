@@ -122,3 +122,26 @@ python3 -B scripts/test_verify_foundation.py
 第二轮的 32,768 条历史记录在审查中断后未重发，恢复时未重开供应商。最高 50 路本机模拟并发、50 份回执，每路实际触碰 64 MiB，8 GiB 是注入的逻辑容量。100 步、256 池的 12 次本机规划中位数为 5.79 毫秒。均不能外推为目标真机性能。
 
 独立复核修复了前置失效仍派发、暂停后重入延迟、误取其他任务回执的测试、清空草稿残留、意图误拦和漏拦、同组重复计分、单侧弃权、报告篡改漏检和弱预算下未预留独审等问题。代码复核由同家族代理完成。未做真实跨家族审查、四核 8 GB 真机验收、真实用户长期评估、跨机并发写入、生产供应商试运行或上线。外部五个工位的交付尚未回收。真实完成率、打扰减少比例和预测准确率仍待冻结样本验证。
+
+## 现场验证入口
+
+使用可信主机的私有目录保存样本。以下命令以尚未执行的登记文件为输入。首次返回的 manifest 要在文件之外独立保存，后续用原值核对。示例的最低答案数为 20，实际观察须事先确定。默认生成离线清单。只有负责人事先确认样本来自真实使用时，才在首次冻结时加 `--attest-live`。该开关是主机声明，无法自行证明来源。
+
+```sh
+umask 077
+python3 -B backend/orca/company_field.py freeze "$CONFIG" "$PRIVATE/cohort.json" --minimum-answers 20
+python3 -B backend/orca/company_field.py evaluate "$PRIVATE/cohort.json" --manifest "$MANIFEST"
+python3 -B backend/orca/company_field.py template "$PRIVATE/cohort.json" "$PRIVATE/review.json" --manifest "$MANIFEST"
+python3 -B backend/orca/company_field.py evaluate "$PRIVATE/cohort.json" --manifest "$MANIFEST" --audit "$PRIVATE/review.json"
+```
+
+- 模板按现场账本生成。逐项填写来源、每次打扰是否必要、同输入基线中非必要打扰的标识数组和五类事故计数。没有依据时保留空值，不据此宣告通过。程序不覆盖已有文件。签收、事件或有效预测变化后须另取文件重新审计。
+- 多条答案来自同一请求、同一文档或同一任务族时，不把它们当作多次独立命中。审计指纹用于核对现场版本，不替代主机访问控制。
+- `afterGoal` 限制登记调度器的执行顺序，委托目标在底层领取时也核对前置。普通手工目标的裸 `tick` 具有独立权限，不会读取任意路径的调度文件。严格前置依赖应写进任务合同，不能只靠调度文件。
+- 运行 `npm run build` 后，用 `python3 -B scripts/test-field-restart.py` 在临时目录启动真实控制服务，强退并原端口重启。检查旧会话收到 412、草稿和密钥清空、重新连接成功。此项无 HTTP 替身，无外部模型调用，使用空登记文件。
+
+### 本轮复核记录
+
+代码 `989e2c0` 在基线 `69a84f4` 上通过 `verify_foundation.py --stress --upgrade` 全部 81 项，耗时 897.59 秒。Rust 207 项、后端联合 1660 项、前端 234 项。首次运行暴露三条快照断言因提取函数签名过时而失败，修正后全量重跑。390 和 1440 宽度实测工作台、独立主机强退重连，32,768 条历史恢复无重放，50 路模拟并发核对 50 份回执。
+
+审计绑定生成时的账本状态与事件，历史选择撤回或版本变化后不再计入原预测。命令正常退出只表示完成核验，是否达标须读取 `passed`。未接入真实用户项目。供应商连接探针在刷新登录凭据时失败，本机缺少 codex-acp 适配器。开发环境为 4 核、16 GiB，真机、真实模型和长期学习指标仍未验收。
