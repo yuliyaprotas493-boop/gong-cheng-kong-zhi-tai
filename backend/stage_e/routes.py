@@ -48,7 +48,9 @@ def post(wb, path: str, body: dict):
         if path == PREFIX + "/goals":
             return 200, wb.submit(str(body.get("text", "")), body.get("proposal"), body.get("dGoalId"),
                                   execution_mode=body.get("executionMode"), seed_files=body.get("seedFiles"),
-                                  max_steps=body.get("maxSteps")), "json"
+                                  max_steps=body.get("maxSteps"),
+                                  acceptance_requirements=body.get("acceptanceRequirements"),
+                                  acceptance_files=body.get("acceptanceFiles")), "json"
         parts = path.strip("/").split("/")
         if len(parts) == 5 and parts[:3] == ["api", "stage-e", "workspaces"]:
             gid, op = parts[3], parts[4]

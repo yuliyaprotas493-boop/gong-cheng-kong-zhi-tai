@@ -12,7 +12,8 @@ from .orchestrator import Workbench, read_json, write_json
 STATUS_LABEL = {"running": "执行中", "awaiting_decision": "等待你决定", "paused": "已暂停", "completed": "已完成",
                 "blocked": "已停止（被拒绝或失败）", "rejected": "方案未通过内核准入",
                 "needs_reconcile": "有结果不明的步骤，需核对",
-                "paused_by_authority": "已被 D 阶段权威入口暂停/撤销，停止后续派发"}
+                "paused_by_authority": "已被 D 阶段权威入口暂停/撤销，停止后续派发",
+                "revoked_by_authority": "已被 D 阶段权威入口撤销，终态停止并禁止提交"}
 UNIT_LABEL = {"pending": "待执行", "running": "执行中", "done": "已完成", "failed": "失败", "unknown": "结果不明",
               "cancelled": "已取消"}
 PROTOCOL = "stage-e.genui/1"
@@ -137,6 +138,31 @@ def build_view(wb: Workbench, gid: str) -> dict:
                           "rerunExitCode": (r.get("rerunReceipt") or {}).get("exitCode")}
                        for r in m.get("repairs", [])]
     view["workMode"] = m.get("workMode")
+    if m.get("executionMode") == "environment":
+        from . import d_authority as _da
+        from . import d_receipts as _dr
+        from . import ledger as _ledger
+        g = wb.gdir(gid)
+        view["acceptanceStatus"] = m.get("acceptanceStatus")
+        view["acceptanceRequirements"] = [{k: r.get(k) for k in ("id", "kind", "description", "status", "evidence")}
+                                         for r in ((m.get("acceptance") or {}).get("requirements") or [])]
+        view["acceptanceHostChecks"] = (m.get("acceptance") or {}).get("hostChecks") or []
+        view["acceptanceAttemptCount"] = len(m.get("acceptanceAttempts") or [])
+        view["stopLoss"] = m.get("stopLoss")
+        view["authorityStatus"] = m.get("authorityStatus") or ("unbound" if not m.get("authority") else None)
+        view["invocationReceiptCount"] = len(_da.read_jsonl(g / _dr.RECEIPTS))
+        try:
+            rc = _dr.verify_receipt_consistency(_ledger.db_path(), g)
+            view["receiptConsistency"] = {"ok": rc.get("ok"), "checked": rc.get("checked"),
+                                        "problems": len(rc.get("problems") or [])}
+        except Exception as e:  # noqa: BLE001
+            view["receiptConsistency"] = {"ok": None, "error": type(e).__name__}
+        view["historyMode"] = m.get("historyMode") or (m.get("contextMetrics") or {}).get("historyMode")
+        _al = {"passed": "真实验收通过", "failed": "真实验收未通过", "unknown": "真实验收结果未知"}
+        view["acceptanceLabel"] = (_al.get(view["acceptanceStatus"], "尚未验收")
+                                  + f" · D 权威状态 {view['authorityStatus']} · 统一调用回执 {view['invocationReceiptCount']} 条"
+                                  + ("（与 D 账本一致）" if (view.get("receiptConsistency") or {}).get("ok") else "（回执一致性未确认）")
+                                  + (f" · 上下文模式 {view['historyMode']}" if view.get("historyMode") else ""))
     view["executionMode"] = m.get("executionMode", "task_graph")
     view["stateVersion"] = m.get("stateVersion", 0)
     view["committedStateVersion"] = m.get("committedStateVersion")

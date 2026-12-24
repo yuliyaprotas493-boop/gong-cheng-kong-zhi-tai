@@ -9,7 +9,8 @@ import json
 import time
 from pathlib import Path
 
-from . import authority, env_context, env_state, env_tools, handoff
+from . import authority, env_commit, env_context, env_gate, env_state, env_tools, handoff
+from . import acceptance as acceptance_mod
 from .env_llm import chat_tools
 from .model_bridge import ModelError, origin_label
 from .model_config import resolve_route
@@ -74,76 +75,6 @@ def _check_authority(wb, m: dict, where: str) -> bool:
     return False
 
 
-def _commit_gate(wb, m: dict, finish_args: dict | None, *, aborted_reason: str | None = None) -> dict:
-    gid = m["goalId"]
-    gdir = wb.gdir(gid)
-    candidate_dir, committed_dir = gdir / "candidate", gdir / "files" / "work" / gid
-    base_manifest = env_state.load_base_manifest(gdir)
-    diff = env_state.compute_diff(base_manifest, candidate_dir)
-    m["candidateDiff"] = diff
-    reasons: list[str] = [aborted_reason] if aborted_reason else []
-    if finish_args is None:
-        reasons.append("model_did_not_call_finish")
-
-    deliverables: list[str] = []
-    summary = str(finish_args.get("summary") or "").strip() if isinstance(finish_args, dict) else ""
-    ui_intent = finish_args.get("ui") if isinstance(finish_args, dict) and isinstance(finish_args.get("ui"), dict) else None
-    if isinstance(finish_args, dict) and isinstance(finish_args.get("deliverables"), list):
-        for d in finish_args["deliverables"]:
-            if isinstance(d, str) and d.strip():
-                try:
-                    deliverables.append(env_state.safe_rel(d))
-                except ValueError:
-                    reasons.append(f"invalid_deliverable_path:{d}")
-
-    if not deliverables and not summary:
-        reasons.append("empty_summary_and_deliverables")
-    for rel in deliverables:
-        _, target = env_state.resolve_in_dir(candidate_dir, rel)
-        if not target.is_file() or target.stat().st_size == 0:
-            reasons.append(f"missing_or_empty_deliverable:{rel}")
-
-    sandbox_receipts = [(rid, r) for rid, r in m.get("receipts", {}).items() if str(rid).startswith("env-")]
-    if sandbox_receipts:
-        unknowns = [rid for rid, r in sandbox_receipts if r.get("status") == "unknown"]
-        if unknowns:
-            reasons.append("unknown_sandbox_receipts:" + ",".join(unknowns))
-        last_id, last_r = sandbox_receipts[-1]
-        if last_r.get("status") != "succeeded" or last_r.get("exitCode") not in (0, None):
-            reasons.append(f"last_sandbox_failed:{last_id}:exit={last_r.get('exitCode')}")
-
-    m["envSummary"], m["deliverables"] = summary, deliverables
-    if ui_intent is not None:
-        ui_intent.setdefault("protocol", "stage-e.genui/1")
-        ui_intent.setdefault("origin", "model")
-        ui_intent["basedOn"] = str(ui_intent.get("basedOn") or f"env-v{int(m.get('stateVersion', 0)) + 1}")
-        m["uiIntent"], m["uiIntentProvided"] = ui_intent, True
-
-    if not reasons:
-        promoted = env_state.promote_candidate(candidate_dir, committed_dir, base_manifest)
-        m["stateVersion"] = int(m.get("stateVersion", 0)) + 1
-        m["committedStateVersion"] = m["stateVersion"]
-        m["candidateDiff"] = promoted
-        m["status"] = "completed"
-        m["workMode"] = "answer" if not deliverables else "deliverable"
-        m["commitGate"] = {"passed": True, "reasons": [], "committedAt": int(time.time())}
-        wb.event(gid, "env_committed", stateVersion=m["stateVersion"], deliverables=deliverables,
-                 diffSummary=promoted["summary"])
-    else:
-        m["status"] = "blocked"
-        m["commitGate"] = {"passed": False, "reasons": reasons, "checkedAt": int(time.time())}
-        wb.event(gid, "env_commit_blocked", reasons=reasons, stateVersion=m.get("stateVersion", 0))
-
-    write_json(gdir / "env-state.json", {
-        "goalId": gid, "executionMode": "environment", "stateVersion": m.get("stateVersion", 0),
-        "committedStateVersion": m.get("committedStateVersion"), "status": m["status"],
-        "commitGate": m["commitGate"], "deliverables": deliverables, "candidateDiff": m["candidateDiff"],
-    })
-    wb.save(m)
-    handoff.seal(wb, m, "env-finish")
-    return m
-
-
 def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps: int) -> dict:
     gdir = wb.gdir(gid)
     candidate_dir, state_dir, logs_dir = gdir / "candidate", gdir / "runtime", gdir / "env-logs"
@@ -167,10 +98,13 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             wb.save(m)
             handoff.seal(wb, m, "env-paused")
             return m
-        if not _check_authority(wb, m, f"env_step:{step}"):
-            return wb.meta(gid)
+        dec = env_gate.guard(wb, m, "model_call", f"env_step:{step}", route, kind="env_step")
+        m = wb.meta(gid)
+        if not dec.get("allowed"):
+            return m
+        model_iid = dec["invocationId"]
         _mark_revisions_seen(m)
-        revisions = authority.revision_context(m)
+        revisions = env_gate.revision_entries(m)
         stash = env_context.stash_internal_logs(candidate_dir)
         try:
             payload = env_context.build_messages(
@@ -190,10 +124,15 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         try:
             res = chat_tools(route, payload, tools=env_tools.TOOL_SCHEMAS, kind="env_step", goal_id=gid, attempt=step)
         except ModelError as e:
+            env_gate.receipt_model_call(wb, m, model_iid, route, None, error=str(e)[:200])
+            m = wb.meta(gid)
             aborted_reason = f"model_error:{e}"
             break
 
+        env_gate.receipt_model_call(wb, m, model_iid, route, res)
+        m = wb.meta(gid)
         _record_call(m, res, step, "env_step")
+        m["modelCalls"][-1]["invocationId"] = model_iid
         metrics = m.setdefault("contextMetrics", {"historyMode": env_context.HISTORY_MODE, "steps": [],
                                                   "promptChars": 0, "naivePromptChars": 0, "promptCharsSaved": 0})
         metrics["steps"].append({"step": step, "promptChars": prompt_chars, "naivePromptChars": naive_chars})
@@ -252,10 +191,17 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 step_rec["tools"].append({"name": name, "ok": True})
                 break
 
-            if name in ("write_file", "patch_file", "run_sandbox", "spawn_helper"):
-                if not _check_authority(wb, m, f"env_tool:{step}:{name}"):
+            tool_action = {"write_file": "file_write", "patch_file": "file_write", "run_sandbox": "sandbox_run",
+                           "spawn_helper": "model_call"}.get(name)
+            tool_iid = None
+            if tool_action:
+                tdec = env_gate.guard(wb, m, tool_action, f"env_tool:{step}:{name}", route,
+                                      kind="env_helper" if name == "spawn_helper" else f"env_tool:{name}")
+                m = wb.meta(gid)
+                if not tdec.get("allowed"):
                     halted_by_auth = True
                     break
+                tool_iid = tdec["invocationId"]
 
             if tc.get("parseError"):
                 tool_out, receipt_sum, mutated = {"ok": False, "error": tc["parseError"]}, None, False
@@ -270,6 +216,10 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 if mutated:
                     m["stateVersion"] = int(m.get("stateVersion", 0)) + 1
                     m["candidateDiff"] = env_context.candidate_diff(gdir, candidate_dir, base_manifest)
+                if name == "spawn_helper":
+                    env_gate.receipt_model_call(wb, m, tool_iid, route, {"usage": tool_out.get("usage")},
+                                                kind="env_helper")
+                    m = wb.meta(gid)
 
             _add_call(latest, step, name, args, tool_out, tc, candidate_dir, naive)
             step_rec["tools"].append({
@@ -290,17 +240,18 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
         if halted_by_auth:
             return wb.meta(gid)
         if finish_args is not None:
+            verdict = env_commit.acceptance_on_finish(wb, gid, route, finish_args, step, max_steps, latest, mem)
+            if verdict == "repair":
+                finish_args = None
+                continue
+            if verdict == "halted":
+                return wb.meta(gid)
             break
     else:
         if finish_args is None and aborted_reason is None:
             aborted_reason = f"max_steps_reached:{max_steps}"
 
-    m = wb.meta(gid)
-    stash = env_context.stash_internal_logs(candidate_dir)
-    try:
-        return _commit_gate(wb, m, finish_args, aborted_reason=aborted_reason)
-    finally:
-        env_context.restore_internal_logs(candidate_dir, stash)
+    return env_commit.final_gate(wb, gid, route, finish_args, aborted_reason)
 
 
 def _add_call(latest: dict, step: int, name: str, args: dict, out: dict, tc: dict,
@@ -321,7 +272,10 @@ def _add_call(latest: dict, step: int, name: str, args: dict, out: dict, tc: dic
 
 def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = None,
                          seed_files: dict[str, str] | None = None,
-                         max_steps: int = DEFAULT_MAX_STEPS) -> dict:
+                         max_steps: int = DEFAULT_MAX_STEPS,
+                         acceptance_requirements: list | None = None,
+                         acceptance_files: dict | None = None,
+                         max_repairs: int | None = None) -> dict:
     route, diag = resolve_route()
     if route is None:
         raise ValueError("environment 模式需要可用的模型线路: " + str(diag.get("reason")))
@@ -341,6 +295,9 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
         "kernelPlan": None, "kernelState": None, "stateVersion": 0, "committedStateVersion": None,
         "candidateDiff": env_state.compute_diff(base_manifest, candidate_dir), "commitGate": None,
         "envSteps": [], "envSeenRevisions": [], "envSummary": "", "maxSteps": max_steps,
+        "acceptanceRequirements": list(acceptance_requirements or []), "acceptanceFiles": dict(acceptance_files or {}),
+        "maxRepairs": env_gate.DEFAULT_MAX_REPAIRS if max_repairs is None else int(max_repairs),
+        "acceptanceAttempts": [], "historyMode": env_context.HISTORY_MODE,
         "sessions": [{"session": wb.session, "event": "created", "at": int(time.time())}],
         "handoffs": [], "log": [], "createdAt": int(time.time()),
     }
@@ -359,7 +316,7 @@ def run_environment_goal(wb, gid: str, text: str, *, d_goal_id: str | None = Non
 
 def resume_environment_goal(wb, gid: str) -> dict:
     m = wb.meta(gid)
-    if m.get("status") in ("completed", "blocked"):
+    if m.get("status") in ("completed", "blocked", "revoked_by_authority", "needs_reconcile"):
         return m
     route, diag = resolve_route()
     if route is None:

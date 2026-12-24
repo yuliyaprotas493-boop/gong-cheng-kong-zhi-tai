@@ -105,7 +105,8 @@ class Workbench:
 
     # ------------------------------------------------------------ goal submission
     def submit(self, text: str, proposal: dict | None = None, d_goal_id: str | None = None,
-               execution_mode: str | None = None, seed_files: dict | None = None, max_steps: int | None = None) -> dict:
+               execution_mode: str | None = None, seed_files: dict | None = None, max_steps: int | None = None,
+               acceptance_requirements: list | None = None, acceptance_files: dict | None = None) -> dict:
         text = (text or "").strip()
         if not text:
             raise ValueError("目标不能为空")
@@ -134,7 +135,9 @@ class Workbench:
             if use_env:
                 from .env_loop import DEFAULT_MAX_STEPS, run_environment_goal
                 return run_environment_goal(self, gid, text, d_goal_id=d_goal_id, seed_files=seed_files,
-                                            max_steps=int(max_steps or DEFAULT_MAX_STEPS))
+                                            max_steps=int(max_steps or DEFAULT_MAX_STEPS),
+                                            acceptance_requirements=acceptance_requirements,
+                                            acceptance_files=acceptance_files)
             from .model_select import plan_goal
             planned, name, provenance = plan_goal(self, text, gid)
         m = {"goalId": gid, "text": text, "generation": 1, "shape": planned["shape"], "planner": name,

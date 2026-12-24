@@ -178,6 +178,13 @@ export function WorkbenchApp() {
         {vv.taskVerdictLabel} · {vv.integrity_passed === true ? "现场完整性通过" : vv.integrity_passed === false ? "现场完整性未通过/未核验" : "现场完整性未知"}{vv.stateDiffLabel ? " · " + vv.stateDiffLabel : ""}
       </p>;
     })() : null}
+    {view && typeof (view as unknown as { acceptanceLabel?: unknown }).acceptanceLabel === "string" ? (() => {
+      const av = view as unknown as { acceptanceLabel: string; acceptanceStatus?: string | null; authorityStatus?: string | null; invocationReceiptCount?: number; historyMode?: string | null; acceptanceRequirements?: { id: string; status: string; description: string }[] };
+      return <div className="g-acceptance" data-acceptance-status={av.acceptanceStatus ?? "not_evaluated"} data-authority-status={av.authorityStatus ?? "unbound"} data-invocation-receipts={String(av.invocationReceiptCount ?? 0)} data-history-mode={av.historyMode ?? ""}>
+        <p role="status">{av.acceptanceLabel}</p>
+        {av.acceptanceRequirements?.length ? <ul aria-label="目标验收要求逐项结论">{av.acceptanceRequirements.map((r) => <li key={r.id} data-requirement-status={r.status}>{r.id} · {r.status} · {r.description}</li>)}</ul> : null}
+      </div>;
+    })() : null}
     {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">界面生成失败，未显示任何推测内容。</p>}
     {verifyText ? <pre className="g-code" aria-label="独立核验结果">{verifyText}</pre> : null}
     {readAt ? <footer className="g-muted g-foot">最近读取：{new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false })} · 状态版本 {facts.revision}</footer> : null}
