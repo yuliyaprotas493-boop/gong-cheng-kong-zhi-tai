@@ -82,6 +82,9 @@ class RetryProofTests(unittest.TestCase):
         failed = dict(state="preflight_failed", reason="adapter_error")
         for note in (dict(budget={"reservedMicros": 2}, attempts=[]),
                      dict(action="document", attempts=[]),
+                     dict(protocolCancelSent=True, attempts=[]),
+                     dict(protocolCancelError="unknown", attempts=[]),
+                     dict(providerStopVerified=False, attempts=[]),
                      dict(attempts=[dict(failed, reason="budget_changed", sessionId="already-sent")]),
                      dict(attempts=[dict(failed, reason="reply_received", protocol="other", modelVerified=False)]),
                      dict(attempts=[dict(failed, protocol="acp")]),

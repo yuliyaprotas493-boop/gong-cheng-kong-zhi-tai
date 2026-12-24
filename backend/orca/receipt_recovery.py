@@ -321,7 +321,8 @@ def retry_safe(receipt, invocation, seat):
     facts = dict(kind="retry",
                  identityMatches=(receipt.get("state") == "resource_waiting" and
                                   receipt.get("invocation") == invocation and receipt.get("seat") == seat),
-                 noDelivery=not any(k in receipt for k in ("output", "cancellation", "recoveryReason", "budget")),
+                 noDelivery=not any(k in receipt for k in ("output", "cancellation", "recoveryReason", "budget",
+                                                          "protocolCancelSent", "protocolCancelError", "providerStopVerified")),
                  attemptsKnown=known,
                  preflightOnly=known and all(_unsent_attempt(row) for row in attempts))
     if _rust_disabled():
