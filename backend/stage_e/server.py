@@ -175,6 +175,8 @@ def main(argv=None):
             tf.write_text(token)
             os.chmod(tf, 0o600)
     wb = Workbench(root)
+    from stage_e.reconcile import recover_after_restart
+    recover_after_restart(wb)  # 上次进程执行中被杀的单元按 unknown 处理，不重放
     hub = Hub()
     wb.listeners.append(hub.publish)
     srv = QuietServer(("127.0.0.1", a.port), make_handler(wb, token, hub))

@@ -137,6 +137,10 @@ export function WorkbenchApp() {
         if (!text) { setOutcome({ state: "refused", message: "先写下目标再提交。" }); return; }
         r = await req("/api/stage-e/goals", token.current, { text });
         if (r.status === 200 && r.body?.id) { setGoalId(r.body.id); setLocal("draft.goal", ""); }
+      } else if (body.op === "reconcile") {
+        const evidence = String(local["reconcile.evidence:" + String(body.unitId)] ?? "").trim();
+        if (!evidence) { setOutcome({ state: "refused", message: "请先写明核对依据再提交。" }); return; }
+        r = await req("/api/stage-e/workspaces/" + goalRef.current + "/reconcile", token.current, { unitId: body.unitId, outcome: body.outcome, evidence });
       } else if (body.op === "handoff") {
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/handoff", token.current, {});
       } else {
@@ -163,13 +167,21 @@ export function WorkbenchApp() {
       <label htmlFor="g-key">本机连接密钥</label>
       <input id="g-key" type="password" autoComplete="off" value={keyDraft} onChange={(e) => setKeyDraft(e.currentTarget.value)} />
       <button type="submit" className="g-btn g-btn-secondary">连接</button>
-    </form> : <p role="status" className="g-muted" data-sse={sse.state}>实时通道：{sse.state} · 收到推送 {sse.updates} 次 · 界面来源：{result.declAccepted ? "服务端声明（本地确定性生成，非真实模型；已通过校验）" : "按真实状态生成"}</p>}
+    </form> : <p role="status" className="g-muted" data-sse={sse.state}>实时通道：{sse.state} · 收到推送 {sse.updates} 次 · 界面来源：{result.declAccepted ? declarationOriginLabel(view) : "fallback（按真实状态生成）"}</p>}
     {result.rejected.length ? <div role="alert" className="g-notice g-notice-warn">服务端界面声明没有通过校验，已改用按真实状态生成的界面。原因：{result.declReason}</div> : null}
     {outcome ? <p role="status" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
     {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">界面生成失败，未显示任何推测内容。</p>}
     {verifyText ? <pre className="g-code" aria-label="独立核验结果">{verifyText}</pre> : null}
     {readAt ? <footer className="g-muted g-foot">最近读取：{new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false })} · 状态版本 {facts.revision}</footer> : null}
   </main>;
+}
+
+function declarationOriginLabel(view: WorkbenchView | null): string {
+  const p = (view as unknown as { provenance?: { declaration?: { origin?: string; model?: string; fallbackReason?: string } } } | null)?.provenance?.declaration;
+  const o = p?.origin ?? "local_deterministic";
+  if (o === "model") return "model（真实模型" + (p?.model ? " " + p.model : "") + "；已通过校验）";
+  if (o === "protocol_test_harness") return "protocol_test_harness（协议测试桩，非模型；已通过校验）";
+  return "fallback（服务端本地确定性生成，非模型；已通过校验" + (p?.fallbackReason ? "，原因 " + p.fallbackReason : "") + "）";
 }
 
 function buildSurfaceFromProjection(facts: WorkbenchFacts, previous: ResolvedNode | null, local: Record<string, string | number | boolean | null>): EngineResult {

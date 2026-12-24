@@ -172,6 +172,11 @@ def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
             decl["origin"] = "model"
             decl.setdefault("basedOn", "server")
         verdict = validate_declaration(decl, action_ids, view)
+        if verdict.get("ok"):
+            missing = missing_required_actions(decl, action_ids)
+            if missing:
+                verdict = {"ok": False, "issues": [{"path": "$", "code": "missing_required_action",
+                                                    "message": "声明遗漏了当前必须可用的人工操作：" + ", ".join(missing)}]}
         if verdict["ok"]:
             return {"declaration": decl, "trace": trace(route, [{"attempt": i + 1, "valid": True}], total, res),
                     "rejections": rejections}
@@ -182,6 +187,15 @@ def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:
     err = ModelError("declaration_rejected_after_repairs")
     err.rejections = rejections  # type: ignore[attr-defined]
     raise err
+
+
+REQUIRED_PREFIXES = ("decision.", "unit.reconcile.")
+
+
+def missing_required_actions(decl, action_ids: list[str]) -> list[str]:
+    """待决定与结果不明核对属于必须保留的人工入口；模型声明不得把它们从现场移除。"""
+    text = json.dumps(decl, ensure_ascii=False)
+    return [a for a in action_ids if a.startswith(REQUIRED_PREFIXES) and ('"' + a + '"') not in text]
 
 
 def validate_declaration(decl, action_ids: list[str], facts: dict | None = None) -> dict:

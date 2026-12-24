@@ -16,6 +16,7 @@ class ProtocolHarness:
     def __init__(self, script: list):
         self.script = list(script)  # 每项: dict(content) | {"status": 500} | {"delay": s, "content": ...}
         self.requests: list = []
+        self.responder = None  # 可选: responder(request_body) -> content；用于按请求内容返回
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -26,7 +27,10 @@ class ProtocolHarness:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
                 outer.requests.append({"path": self.path, "body": body, "auth": self.headers.get("Authorization")})
-                step = outer.script.pop(0) if outer.script else {"content": "{}"}
+                if outer.responder is not None:
+                    step = {"content": outer.responder(body)}
+                else:
+                    step = outer.script.pop(0) if outer.script else {"content": "{}"}
                 if step.get("delay"):
                     time.sleep(step["delay"])
                 if step.get("status", 200) != 200:

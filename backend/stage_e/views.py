@@ -102,6 +102,12 @@ def build_view(wb: Workbench, gid: str) -> dict:
                        "lastHandoffLabel": handoff_label(last)},
         "log": m["log"][-10:],
     }
+    view["unknownUnits"] = [{"id": u["id"], "purpose": u["purpose"], "answerKey": "reconcile.evidence:" + u["id"]}
+                            for u in units if u["state"] == "unknown"]
+    view["reconciliations"] = m.get("reconciliations", [])
+    from .handoff import cost_facts
+    view["cost"] = cost_facts(m)
+    view["costLabel"] = ("0（仅本机零费用能力）" if view["cost"]["known"] else "unknown（费用未知，不按 0 计）")
     view["declaration"] = declare(view)
     view["provenance"] = {"planning": m.get("provenance") or {"origin": "local_deterministic"}}
     from .model_select import declaration_for
@@ -133,7 +139,19 @@ def declare(v: dict) -> dict:
         _n("Heading", {"text": _f("text"), "level": 1}),
         _n("Row", {"gap": 2}, children=[_n("Status", {"text": _f("statusLabel")}),
                                         _n("Field", {"label": "工作形态", "value": _f("shape")}),
-                                        _n("Field", {"label": "规划来源", "value": _f("planner")})])]
+                                        _n("Field", {"label": "规划来源", "value": _f("planner")}),
+                                        _n("Field", {"label": "费用", "value": _f("costLabel")})])]
+    if v.get("unknownUnits"):
+        kids.append(_n("Section", {"title": "有结果不明的步骤，需要你核对后再继续", "tone": "attention"}, children=[
+            _n("Text", {"text": "这些步骤在执行中被中断，结果未知，系统不会自动重做。请核对磁盘产物与回执后确认实际结果。"}),
+            _n("Repeat", {"source": "unknownUnits"}, item=[
+                _n("Stack", {"gap": 1}, children=[
+                    _n("Text", {"text": _f("$item.id"), "tone": "strong"}),
+                    _n("Text", {"text": _f("$item.purpose")}),
+                    _n("TextInput", {"name": "$item.answerKey", "label": "核对依据（看到了什么产物/回执）", "multiline": True}),
+                    _n("Row", {"gap": 2}, children=[
+                        _n("Button", {"label": "核对为已完成", "tone": "primary"}, action={"$action": "unit.reconcile.done:$item.id"}),
+                        _n("Button", {"label": "核对为失败", "tone": "secondary"}, action={"$action": "unit.reconcile.failed:$item.id"})])])])]))
     if v["pendingDecisionCount"]:
         kids.append(_n("Section", {"title": "需要你决定", "tone": "attention"}, children=[
             _n("Repeat", {"source": "decisions"}, item=[
@@ -205,6 +223,8 @@ def action_ids(view: dict) -> list[str]:
     if view["status"] not in ("completed", "blocked", "rejected"):
         ids.append("goal.resume" if view["paused"] else "goal.pause")
         ids.append("goal.replan")
+    for u in view.get("unknownUnits", []):
+        ids += ["unit.reconcile.done:" + u["id"], "unit.reconcile.failed:" + u["id"]]
     for d in view["decisions"]:
         if d["pending"]:
             ids += (["decision.approve:" + d["id"], "decision.reject:" + d["id"]] if d["approval"]

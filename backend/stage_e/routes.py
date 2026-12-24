@@ -32,6 +32,9 @@ def get(wb, path: str, static_built: bool = False):
                 return 200, wb.view(gid), "json"
             if len(parts) == 5 and parts[4] == "verify":
                 return 200, handoff.independent_verify(wb, gid), "json"
+            if len(parts) == 5 and parts[4] == "reconcile-audit":
+                f = wb.gdir(gid) / "reconcile-audit.jsonl"
+                return 200, (f.read_bytes() if f.is_file() else b""), "text/plain; charset=utf-8"
             if len(parts) == 5 and parts[4] == "brief":
                 f = wb.gdir(gid) / "handoff-brief.md"
                 return 200, (f.read_bytes() if f.is_file() else b""), "text/plain; charset=utf-8"
@@ -54,6 +57,10 @@ def post(wb, path: str, body: dict):
                 return 200, handoff.independent_verify(wb, gid), "json"
             if op == "action":
                 return action(wb, gid, body)
+            if op == "reconcile":
+                from .reconcile import reconcile_unit
+                return 200, reconcile_unit(wb, gid, str(body.get("unitId", "")), str(body.get("outcome", "")),
+                                           str(body.get("evidence", ""))), "json"
         return 404, {"error": "not found"}, "json"
     except KeyError:
         return 404, {"error": "workspace not found"}, "json"

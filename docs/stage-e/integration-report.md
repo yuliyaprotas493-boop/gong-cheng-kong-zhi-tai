@@ -78,3 +78,48 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
   收敛后与内核一致：整数精确、非法数字与重复键拒绝。gen-runtime 的 as_u64 不再经 f64。
   内核的规范化摘要逐字节不变（仍输出原始字面量）。
 - 单元测试 6 项：整数精度（2^53+1、u64::MAX）、负数与 i64::MIN、科学计数法、溢出/非法数字拒绝、结构严格性、两个外观的往返。
+
+## 6. Round 2：生产级贯通与验收
+
+提交链（均已推送到 `origin/stage-e/generative-workspace`，未 force push，保留历史）：
+- `909781f` M1：按真实职责拆分四个超长文件（kernel 按编译阶段、runtime 按注册/宿主/沙箱/进程/调用/载体/内建、genorg 按提案/调度/生命周期/接力 mixin、测试按支撑与真实运行用例），与 `185f45f` 二进制差分 102 + 21 例 0 不一致。
+- `1c4f496` M2：`/api/stage-e/*` 挂入真实 D 阶段 `backend/orca/goal_web.py`（复用 owner key、同源 JSON 校验；工作区在 `dataDir/stage-e`），`/api/goal-control/*` 与静态入口不变；主应用在任务/沟通视图经 `React.lazy` 挂载 Stage E 入口，底栏五项不变。
+- `4c0ac02` M3：`model_config.py` / `model_bridge.py` / `model_select.py` 接入模型线路配置；模型生成工作结构经真实 `genkernel compile` 准入、生成 `stage-e.genui/1` 声明经与前端同源的 `validateSurface` 校验，失败时回传精确错误，最多自纠错 2 次。
+- M4（本次提交）：跨进程冷重启恢复、`needs_reconcile` 人工核对 HTTP 与界面回流、费用未知口径统一、协议通道下的界面结构差异契约测试、主应用 Headless Chrome 端到端。
+
+### 6.1 真实模型状态（如实）
+- 本机没有可用的已授权模型线路：未安装 ollama / llama-server 及任何 D 阶段 ACP 命令行（opencode、codex、gemini、claude、qoderclicn、mcode、agy、codex-acp、claude-agent-acp），没有模型 API 密钥环境变量，`backend/data/model-sources.json` 不存在，未设置 `CONSOLE_AG_UI_ROUTES_FILE`。
+- 因此**没有进行任何真实模型调用**。默认规划与界面声明来自本地确定性规划器，界面与回执标为 `fallback` / `local_deterministic`，原因 `no_model_route_configured`。
+- 已就绪：OpenAI-compatible 适配器、内核准入与声明校验的自纠错闭环、付费/订阅线路的 $0 拦截、超时与 HTTP 错误回退。协议测试桩 `protocol_harness.py` 只验证协议，结果标为 `protocol_test_harness`，不是模型。
+- 启用真实模型需要用户提供：一条已授权且零额外费用的线路（例如本机 OpenAI-compatible 服务），写入 `<CONSOLE_DATA_DIR>/model-sources.json` 或 `STAGE_E_MODEL_ROUTE_FILE`，字段 `baseUrl`、`model`、`funding: free`，如需密钥则给出环境变量名 `apiKeyEnv`。
+
+### 6.2 跨进程冷重启与 needs_reconcile
+`PYTHONPATH=backend python3 -m unittest stage_e.test_cold_restart`：
+`{"pidA": 171009, "sigtermExit": -15, "pidB": 171047, "doneBeforeKill": ["baseline", "intake"], "slowUnit": "check", "slowOutputsProduced": true, "reconciledAs": "done", "statusAfterReconcile": "completed", "attemptsBefore": {"intake": 1, "baseline": 1, "check": 1}, "attemptsAfter": {"intake": 1, "baseline": 1, "check": 1, "deliver": 1, "review": 1}, "verifyVerdict": "PASS"}`
+- 新进程启动时把中断时处于 running 的单元标为 unknown，工作区进入 needs_reconcile；unknown 与已完成单元均不重放（attempts 不变）。
+- `POST /api/stage-e/workspaces/<id>/reconcile` 需要 outcome（done|failed）与核对依据，缺少依据返回 409；核对写入 `reconcile-audit.jsonl`。界面在有 unknown 单元时显示核对区，可填写依据并确认已完成或失败。
+
+### 6.3 费用口径
+- 本机 `fn.*` / `cmd.*` / `svc.*` 能力费用确定为 0；其他能力调用，或使用了未声明 free 的模型线路时，费用为未知：胶囊 `budget.spent_micros` 与调用 `cost_micros` 为 `null`，界面显示 `unknown（费用未知，不按 0 计）`，核验报告 `workbench.cost` 给出 `known: false`。
+- 接力差额 `budget_spent_delta_micros` 在任一侧费用未知时同样为 `null`，不再按 0 计算。
+
+### 6.4 生成式界面
+- 模型或协议通道输出的声明可以自由组合 21 个原语；声明若遗漏当前待决定或待核对的人工操作，会被判为 `missing_required_action` 并回传纠错。
+- `stage_e.test_genui_diversity`（协议测试桩，非模型）：三类目标得到的原语组合分别为 Grid/Metric/Progress 并列对照、Code/Disclosure 交付阅读、Section(attention)/Notice 决定置顶，两两存在实质结构差异；来源均标为 `protocol_test_harness`。
+- 前端页脚按 `provenance.declaration.origin` 显示 `model` / `protocol_test_harness` / `fallback`。
+
+### 6.5 验收结果
+| 命令 | 结果 |
+|---|---|
+| `permanent_locks.py fast --base-ref 7709819` | ok，扫描 95 个文件，0 违规 |
+| `context_compiler.py check` | AGENTS.md 105/200 |
+| `gate-push-scan.py .` | 命中 0 |
+| Rust 四 crate debug + release | stage-e-json 6、genkernel 8、runtime 14、core 207，全部通过 |
+| `stage_e` 全部 Python 测试 | 40 通过 |
+| genorg | 14 通过 |
+| D 阶段 `test_goal_web` | 25 通过 |
+| `tsc --noEmit` / `check:arch` / `npm run build` / genui vite 构建 | 全部通过 |
+| `scripts/test-stage-e-genui.mjs` | 14 通过 |
+| `scripts/test-stage-e-workbench-browser.mjs` | 通过 |
+| `scripts/test-stage-e-main-app-browser.mjs` | MAIN APP BROWSER E2E OK（底栏五项不变、懒加载、错误密钥拒绝、审批、SIGTERM 后新进程接手一致、独立核验 PASS、goal-control 200） |
+| `scripts/verify_foundation.py` | 退出码 1：在 `goal-chain` 的 `test_unicode_version_drift_guard` 失败，期望 Unicode 15.0.0，本机 Python 为 15.1.0。在基线 `7709819` 的独立 worktree 中运行同一 `verify-goal-chain.sh`，失败相同（channels 84、orca 1540 通过，collector 85 项中仅此项失败），属于本机环境差异，不是 E 阶段引入的回归。未修改该 D 阶段期望。 |

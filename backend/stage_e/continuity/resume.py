@@ -135,7 +135,9 @@ def diff_capsules(old: dict, new: dict) -> dict:
         "artifacts_changed": sorted(
             a["path"] for a in new["artifacts"]
             if {x["path"]: x.get("sha256") for x in old["artifacts"]}.get(a["path"], "absent") != a.get("sha256")),
-        "budget_spent_delta_micros": (new["budget"].get("spent_micros") or 0) - (old["budget"].get("spent_micros") or 0),
+        # 任一侧费用未知（null）时，差额同样未知，不得按 0 计算
+        "budget_spent_delta_micros": (None if new["budget"].get("spent_micros") is None or old["budget"].get("spent_micros") is None
+                                      else new["budget"]["spent_micros"] - old["budget"]["spent_micros"]),
     }
 
 

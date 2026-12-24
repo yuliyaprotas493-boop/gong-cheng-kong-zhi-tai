@@ -67,6 +67,10 @@ export function projectWorkbenchFacts(input: WorkbenchInput): WorkbenchFacts {
         actions.push({ id: "decision.answer:" + d.id, label: "提交回复", effect: "把你的回复写入现场并继续执行。", kind: "owner-command", enabled: true, tone: "primary", input: d.answerKey, request: { op: "action", action: "answer", decisionId: d.id } });
       }
     }
+    for (const u of ((v as unknown as { unknownUnits?: { id: string }[] }).unknownUnits ?? [])) {
+      actions.push({ id: "unit.reconcile.done:" + u.id, label: "核对为已完成", effect: "人工核对结果不明步骤的实际结果为已完成；该步骤不会被重新执行。", kind: "owner-command", enabled: true, tone: "primary", input: "reconcile.evidence:" + u.id, request: { op: "reconcile", outcome: "done", unitId: u.id } });
+      actions.push({ id: "unit.reconcile.failed:" + u.id, label: "核对为失败", effect: "人工核对结果不明步骤的实际结果为失败。", kind: "owner-command", enabled: true, input: "reconcile.evidence:" + u.id, request: { op: "reconcile", outcome: "failed", unitId: u.id } });
+    }
     actions.push({ id: "workspace.handoff", label: "新会话无损接力", effect: "丢弃服务端内存现场，仅凭磁盘连续性胶囊验真接手并续跑剩余工作。", kind: "owner-command", enabled: true, request: { op: "handoff" } });
     actions.push({ id: "workspace.verify", label: "独立核验", effect: "调用第 5 路独立验证器核验胶囊链、资源与边界。", kind: "read", enabled: true, tone: "ghost" });
   }

@@ -70,7 +70,7 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
     c["artifacts"] = list(arts.values())
     c["calls"] = [{"call_id": r["invocationId"], "kind": r.get("capabilityId"),
                    "state": "completed" if r.get("status") == "succeeded" else ("unknown" if r.get("status") == "unknown" else "completed"),
-                   "cost_micros": 0} for r in m["receipts"].values() if r.get("invocationId")]
+                   "cost_micros": (0 if local_free(r) else None)} for r in m["receipts"].values() if r.get("invocationId")]
     snap = wb.org(gid).snapshot(gid)
     c["organization"] = {"seats": [{"id": s["id"], "key": s["key"], "state": s["state"], "authoritySeat": s["authoritySeat"],
                                     "owns": s["owns"]} for s in snap["stations"]],
@@ -81,8 +81,9 @@ def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
                                         for x in execution.catalog()]
     c["authorization"] = {"boundaries": ["local-only", "zero-cost"], "allowed_write_roots": ["backend/data"],
                           "forbidden_branches": ["main", "task/d3-muse-validation"], "source_ref": "stage-e authority"}
-    c["budget"] = {"unit": "micros", "cap_micros": 0, "spent_micros": 0, "held_micros": 0, "extra_paid_api": False,
-                   "source_ref": "no paid calls"}
+    cost = cost_facts(m)
+    c["budget"] = {"unit": "micros", "cap_micros": 0, "spent_micros": cost["spentMicros"], "held_micros": 0,
+                   "extra_paid_api": False, "cost_known": cost["known"], "source_ref": cost["source"]}
     c["sources"] = []  # 现场文件会继续变化，来源指纹记录在 workbench 字段，避免把正常推进误判为漂移
     c["open_questions"] = [d["prompt"] for d in m["decisions"].values() if d["state"] == "pending"]
     c["next_actions"] = [uid for uid, s in status.items() if s == "pending"]
@@ -175,6 +176,24 @@ def independent_verify(wb: Workbench, gid: str) -> dict:
         "maxUnitPeakTreeRssKb": max(peaks) if peaks else 0,
         "totalUnitDurationMs": sum(r.get("durationMs") or 0 for r in m["receipts"].values()),
         "sandboxes": sorted({str(r.get("sandbox")) for r in m["receipts"].values()}),
+        # 额外付费接口调用被 $0 规则拦截，确定为 0；但总费用在存在未知费用调用时必须为 null
         "extraPaidSpendUsd": 0,
+        "cost": cost_facts(m),
     }
     return report
+
+
+def local_free(receipt: dict) -> bool:
+    """本机零费用能力（fn.*/cmd.*/svc.* 本地执行）费用确定为 0；其余能力费用未知，不得记 0。"""
+    return str(receipt.get("capabilityId") or "").split(".")[0] in ("fn", "cmd", "svc")
+
+
+def cost_facts(m: dict) -> dict:
+    planning = (m.get("provenance") or {})
+    model_used = planning.get("origin") in ("model", "protocol_test_harness")
+    unknown_units = [k for k, r in m.get("receipts", {}).items() if not local_free(r)]
+    if model_used and planning.get("funding") != "free":
+        return {"spentMicros": None, "known": False, "source": "模型线路费用未知，不按 0 计"}
+    if unknown_units:
+        return {"spentMicros": None, "known": False, "source": "存在费用未知的能力调用，不按 0 计: " + ", ".join(unknown_units)}
+    return {"spentMicros": 0, "known": True, "source": "仅本机零费用能力" + ("；模型线路声明为 free" if model_used else "")}

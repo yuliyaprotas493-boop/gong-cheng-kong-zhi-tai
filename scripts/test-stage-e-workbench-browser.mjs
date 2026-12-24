@@ -63,7 +63,7 @@ try {
   assert.equal(await clickText("交给工作台"), true);
   let t = await waitFor(/需要你决定/);
   assert.equal(await attr("data-surface-source"), "state-projection", "应由通过校验的服务端声明渲染");
-  assert.match(t, /服务端声明（本地确定性生成，非真实模型；已通过校验）/);
+  assert.match(t, /fallback（服务端本地确定性生成，非模型；已通过校验，原因 no_model_route_configured）/);
   assert.match(t, /内核编译：拓扑波次与单元/);
   assert.match(t, /动态组织：工位、属主锁与共享看板/);
   assert.match(t, /执行环境：bwrap 沙箱真实回执/);

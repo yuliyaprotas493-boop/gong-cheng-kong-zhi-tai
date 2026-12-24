@@ -59,6 +59,8 @@ def workbench(server) -> Workbench:
             cfg = mobile.wake.read_config(server.config)
             root = Path(cfg["dataDir"]) / "stage-e"
             wb = Workbench(root)
+            from stage_e.reconcile import recover_after_restart
+            recover_after_restart(wb)  # 上次进程执行中被杀的单元按 unknown 处理，不重放
             wb.host = "goal_web"
             hub = Hub()
             wb.listeners.append(hub.publish)
