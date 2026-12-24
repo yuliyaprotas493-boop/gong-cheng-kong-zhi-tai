@@ -120,3 +120,50 @@
 - 内核内宿主检查 `probe-steady-zero` 在 bwrap 中超时（unknown）；`snapshot-runtime-tests` 在 bwrap 内因 `test_signal_stops_stubborn_child_and_prevents_followup` 失败，而沙箱外通过。本次因没有代码修改，结论不受影响，但内核内宿主检查对该验收并不可靠。
 - 内核验收记录为 failed，与独立验收一致。
 - 证据：`docs/stage-f/thin-host-hotspot-comparison.json`。
+
+## 10. 独立成熟执行器基线（基于 57e0da3，诊断指令）
+本轮**没有修改** Stage F 内核：`git diff 57e0da3 -- backend/stage_e/` 为空。也没有复用 F 的循环、上下文重建、进度判定或验收反馈。
+
+### 10.1 执行器
+- 机器上原本没有安装任何 Coding Agent CLI。用 uv 在临时 venv 安装了开源的 **mini-swe-agent 3.1.0**，无额外支出。
+- 调用：`mini -c mini.yaml -c mini-baseline.yaml -m openai/deepseek-v4.1-flash-1214 -t "<任务>" -y --exit-immediately -o trajectory.json`。配置：`step_limit=18`、`mode=yolo`、`max_tokens=8192`、`extra_body.thinking.type=disabled`。
+- 请求经过本机透明日志代理，代理只把 User-Agent 设为 `curl/8.5.0` 并记录原始请求/响应，不改消息，也不记录鉴权头。
+- 同模型、同源码（`57e0da3` 的隔离副本）、同一热点、18 次调用预算，只跑一次。
+
+### 10.2 结果：独立执行器修好了热点（分支 A）
+| 项目 | 结果 |
+|---|---|
+| 独立验收（与 57e0da3 相同的验收脚本） | **通过**，7 项检查全部通过 |
+| 稳态失败探测 前 → 后 | 1/轮 → **0/轮** |
+| 条件变化后恢复探测 | 是（恢复后第 1 轮探测 1 次，随后缓存） |
+| 失败如实记录 / 正常成功不变 | 是 / 是 |
+| 既有后端测试 | 通过 |
+| candidateRevision 前 → 后 | cr-699c543307868dc78bb0 → cr-e0dc171ae42cc863151c |
+| 修改文件 | 仅 `backend/orca/context_guard.py`（2620 → 2661 行） |
+| 模型调用 / 结束原因 | 18 / 步数上限（LimitsExceeded） |
+| tokens（prompt + completion） | 578,951（570,283 + 8,668） |
+| 耗时 | 约 145 s |
+| 人工介入 | 0 |
+| 费用 | unknown（mini 内部显示 0.0 是因为价格未知而忽略计费，不代表真实费用为 0） |
+
+做法：新增探测条件指纹（可执行文件路径/mtime/大小/inode、PATH、相关环境变量，不派生子进程），失败后写入有上限的失败记录（TTL 300 s）。指纹不变时不再重复探测；指纹变化时立即重新探测。
+
+**保留意见：**
+1. **违反大小上限**：`context_guard.py` 从 2620 行增加到 2661 行，超过已记录的上限。模型在第 18 步已发现这一点，正准备压缩，但预算用完了。功能验收通过，但按仓库大小锁，这个补丁原样不能入库。该补丁没有合入本分支。
+2. **隔离不彻底**：mini 用本机 local 环境运行，没有放进 bwrap。它读取了候选区之外的独立验收脚本源码，以及仓库副本中之前的 Stage F 文档和证据，并据此调整了修复。
+3. 之前 F 内核的两组在 18 步内都没有修改任何代码；独立执行器在同样预算下完成了修改并通过功能验收。这说明瓶颈更可能在 F 的交互与上下文组织，而不是模型或线路本身。但这只是一次运行，且有上述隔离差异。
+
+### 10.3 复用与集成方案（不再自研重复的 Agent 循环）
+1. **执行器**：直接调用 mini-swe-agent（或其 Python API），不改它的 agent 逻辑。步数上限用 `step_limit` 设置。
+2. **沙箱隔离**：通过 mini 的环境接口实现一个 bwrap 环境（无网络，只绑定候选区），或者把整个 mini 进程放进 bwrap。验收脚本和历史证据不放进候选区，也不挂载到沙箱外可见路径。
+3. **D 权威门**：启动前由宿主检查 D 目标授权；未授权则不启动执行器。执行期间如授权被撤销，由宿主终止进程。
+4. **D 回执记录**：保留本机日志代理，把每次请求/响应的 usage、finish_reason、tool_calls 写入统一回执（genai_spans）。费用未知时记 unknown/NULL。
+5. **独立宿主验收**：执行器退出后，由宿主对最终 `candidateRevision` 运行独立验收，包括性能测量、条件变化恢复、语义检查、既有测试，以及**大小上限检查**。执行器自己的“完成”声明不算验收。
+6. **跨会话接手**：保存 mini 的 trajectory 与候选区。接手时在新进程中基于 trajectory 消息继续（需要验证 mini 是否支持直接载入 trajectory；否则把 trajectory 摘要作为新任务的上下文），并记录接手前后的 candidateRevision。
+7. **F 内核**：冻结现状作为对照，不再叠加新的循环逻辑。
+
+### 10.4 未完成风险
+- 独立执行器只在一个热点上跑了一次，没有做未调优热点验证。
+- 补丁违反大小上限，尚未压缩。
+- 尚未实现 bwrap 隔离、D 权威门、回执接入和跨会话接手。
+- 原始回执、trajectory 与补丁 diff 保存在仓库外：`/workspace/stage-f-evidence/indep/`。机器可读证据：`docs/stage-f/independent-executor-baseline.json`。

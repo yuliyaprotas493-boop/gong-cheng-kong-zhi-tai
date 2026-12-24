@@ -1,0 +1,119 @@
+{
+ "contract": "stage-f.independent-executor-baseline/1",
+ "startCommit": "57e0da3",
+ "kernelModified": false,
+ "executor": {
+  "name": "mini-swe-agent",
+  "version": "3.1.0",
+  "install": "uv venv /workspace/stage-f-evidence/indep/.venv && uv pip install mini-swe-agent (OSS, no spend)",
+  "invocation": "mini -c mini.yaml -c mini-baseline.yaml -m openai/deepseek-v4.1-flash-1214 -t \"<task>\" -y --exit-immediately -o trajectory.json",
+  "config": {
+   "agent.step_limit": 18,
+   "agent.mode": "yolo",
+   "agent.cost_limit": 0,
+   "model.cost_tracking": "ignore_errors",
+   "model.context_window": 128000,
+   "model_kwargs": {
+    "api_base": "http://127.0.0.1:18765/v1 (logging proxy)",
+    "max_tokens": 8192,
+    "extra_body": {
+     "thinking": {
+      "type": "disabled"
+     }
+    }
+   }
+  },
+  "proxy": "local transparent logging proxy; forwards to https://api.openai-next.com unchanged except User-Agent: curl/8.5.0; logs raw request/response without auth header",
+  "tools": "single bash tool (read/edit/write files and run commands via shell)"
+ },
+ "model": "deepseek-v4.1-flash-1214",
+ "endpoint": "https://api.openai-next.com/v1/chat/completions",
+ "thinking": "disabled",
+ "source": "git archive 57e0da3 + built backend/core-rust/target/release/console-core; isolated copy at /workspace/stage-f-evidence/indep/candidate",
+ "budgetModelCalls": 18,
+ "runs": 1,
+ "result": {
+  "exitStatus": "LimitsExceeded (18 model calls used; agent was about to trim file size)",
+  "modelCalls": 18,
+  "relayReceipts": 18,
+  "httpStatuses": "18x 200",
+  "finishReasons": "18x tool_calls",
+  "promptTokens": 570283,
+  "completionTokens": 8668,
+  "totalTokens": 578951,
+  "wallSecApprox": 145.2,
+  "wallNote": "first relay request to last response; includes tool execution",
+  "manualIntervention": 0,
+  "cost": "unknown",
+  "miniInternalCostField": "0.0 because cost tracking ignored unknown pricing; NOT a real cost, recorded as unknown"
+ },
+ "candidateRevision": {
+  "before": "cr-699c543307868dc78bb0",
+  "after": "cr-e0dc171ae42cc863151c"
+ },
+ "changedFiles": [
+  "backend/orca/context_guard.py"
+ ],
+ "diffSummary": {
+  "linesBefore": 2620,
+  "linesAfter": 2661,
+  "bytesBefore": 112955,
+  "bytesAfter": 114849,
+  "description": "Adds _opencode_probe_fingerprint() (shutil.which + stat mtime/size/inode + PATH_ENV + HOME/OPENCODE_*/XDG_* env, no subprocess) and a bounded failure record context-models-probe.json with 300s TTL. After a failed probe, repeated calls with the same fingerprint within TTL return the old cache without spawning. Fingerprint change re-probes immediately. Failures are still logged as opencode-models-failed; success path unchanged and clears the failure record.",
+  "sha256After": "587407f37e1020bb72ef3e702967b1dbd063ef419482953b66bc30604680dd2b"
+ },
+ "independentAcceptance": {
+  "verifier": "/workspace/stage-f-evidence/thin-host/probe-acceptance.py (same as 57e0da3 comparison)",
+  "baseline": {
+   "passed": false,
+   "stableSteadyProbes": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "after": {
+   "passed": true,
+   "checks": {
+    "stableFailurePass": true,
+    "recoveryPass": true,
+    "successCachedPass": true,
+    "failureHonestPass": true,
+    "presentButFailingHonestPass": true,
+    "normalSuccessPass": true,
+    "backendTestsPass": true
+   },
+   "stableSteadyProbes": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "recoveryProbes": [
+    1,
+    0,
+    0
+   ],
+   "normalSuccessProbes": [
+    1,
+    0,
+    0
+   ],
+   "presentButFailingProbes": [
+    1,
+    0,
+    0,
+    0
+   ],
+   "failedEventsLogged": 1
+  }
+ },
+ "caveats": [
+  "Size ratchet violated: context_guard.py grew 2620 -> 2661 lines (112955 -> 114849 bytes) above the recorded ceiling. The agent noticed this at step 18 and was about to trim when the budget ended. Functional acceptance passed; the repo size lock would reject this patch as-is.",
+  "Not fully isolated: mini ran in its local environment on the host, not bwrap. It read files outside the candidate, including the independent verifier source (/workspace/stage-f-evidence/thin-host/probe-acceptance.py) and prior Stage F docs/evidence in the repo copy, and tailored the fix to the verifier.",
+  "The candidate included docs/ with prior Stage F results, unlike a blind task.",
+  "Raw receipts and trajectory are kept outside the repo at /workspace/stage-f-evidence/indep/ (relay-receipts.jsonl, trajectory.json, candidate-fix.diff)."
+ ],
+ "branch": "A: independent executor genuinely fixed the hotspot and passed independent acceptance (with the size-ratchet caveat)."
+}
