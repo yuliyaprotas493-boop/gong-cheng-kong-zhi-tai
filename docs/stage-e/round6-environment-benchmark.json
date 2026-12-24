@@ -1,0 +1,221 @@
+{
+  "round": 6,
+  "frozenCommit": "c0d6d10",
+  "model": "deepseek-v4.1-flash-1214",
+  "maxTokens": 8192,
+  "thinking": "disabled",
+  "cost": "unknown",
+  "task1_chain_tool": {
+    "groupA": [
+      {
+        "trial": 1,
+        "arm": "A_direct_single",
+        "error": null,
+        "calls": 1,
+        "usage": {
+          "promptTokens": 407,
+          "completionTokens": 1544,
+          "totalTokens": 1951
+        },
+        "wallMs": 6964,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": false,
+        "fullGoalMet": false,
+        "task_passed": true,
+        "cost": "unknown"
+      },
+      {
+        "trial": 2,
+        "arm": "A_direct_single",
+        "error": null,
+        "calls": 1,
+        "usage": {
+          "promptTokens": 407,
+          "completionTokens": 1463,
+          "totalTokens": 1870
+        },
+        "wallMs": 8248,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": false,
+        "fullGoalMet": false,
+        "task_passed": true,
+        "cost": "unknown"
+      },
+      {
+        "trial": 3,
+        "arm": "A_direct_single",
+        "error": null,
+        "calls": 1,
+        "usage": {
+          "promptTokens": 407,
+          "completionTokens": 1511,
+          "totalTokens": 1918
+        },
+        "wallMs": 7657,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": false,
+        "fullGoalMet": false,
+        "task_passed": true,
+        "cost": "unknown"
+      }
+    ],
+    "groupB": [
+      {
+        "trial": 1,
+        "arm": "B_stage_e_environment",
+        "goalId": "g-d2550d86e7",
+        "status": "completed",
+        "stateVersion": 6,
+        "calls": 6,
+        "usage": {
+          "promptTokens": 42667,
+          "completionTokens": 7543,
+          "totalTokens": 50210
+        },
+        "wallMs": 48016,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": false,
+        "fullGoalMet": false,
+        "task_passed": true,
+        "integrity_passed": true,
+        "extraGenuiCalls": 0,
+        "cost": "unknown"
+      },
+      {
+        "trial": 2,
+        "arm": "B_stage_e_environment",
+        "goalId": "g-4cee65e3e7",
+        "status": "completed",
+        "stateVersion": 8,
+        "calls": 8,
+        "usage": {
+          "promptTokens": 72373,
+          "completionTokens": 9462,
+          "totalTokens": 81835
+        },
+        "wallMs": 59919,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": true,
+        "fullGoalMet": true,
+        "task_passed": true,
+        "integrity_passed": true,
+        "extraGenuiCalls": 0,
+        "cost": "unknown"
+      },
+      {
+        "trial": 3,
+        "arm": "B_stage_e_environment",
+        "goalId": "g-1820fd3f4f",
+        "status": "blocked",
+        "stateVersion": 9,
+        "calls": 10,
+        "usage": {
+          "promptTokens": 98699,
+          "completionTokens": 10714,
+          "totalTokens": 109413
+        },
+        "wallMs": 72746,
+        "cases12": "12/12",
+        "cases12Passed": true,
+        "downstreamPassed": true,
+        "fullGoalMet": false,
+        "task_passed": false,
+        "integrity_passed": true,
+        "extraGenuiCalls": 0,
+        "cost": "unknown"
+      }
+    ]
+  },
+  "task2_ledger_reconciliation": {
+    "datasetLines": 600,
+    "groundTruthSummary": {
+      "total_raw_records": 600,
+      "valid_event_count": 580,
+      "duplicates": 12,
+      "missingRefs": 8,
+      "outOfOrder": 28,
+      "totalNetBalanceCents": 268994
+    },
+    "groupA": [
+      {
+        "trial": 1,
+        "arm": "A_direct_single",
+        "error": null,
+        "calls": 1,
+        "usage": {
+          "promptTokens": 28967,
+          "completionTokens": 265,
+          "totalTokens": 29232
+        },
+        "wallMs": 4078,
+        "matchedFields": "4/7",
+        "exactMatch": false,
+        "task_passed": false,
+        "cost": "unknown"
+      },
+      {
+        "trial": 2,
+        "arm": "A_direct_single",
+        "error": null,
+        "calls": 1,
+        "usage": {
+          "promptTokens": 28967,
+          "completionTokens": 266,
+          "totalTokens": 29233
+        },
+        "wallMs": 4219,
+        "matchedFields": "3/7",
+        "exactMatch": false,
+        "task_passed": false,
+        "cost": "unknown"
+      }
+    ],
+    "groupB": [
+      {
+        "trial": 1,
+        "arm": "B_stage_e_environment",
+        "goalId": "g-613232d173",
+        "status": "completed",
+        "stateVersion": 9,
+        "calls": 10,
+        "usage": {
+          "promptTokens": 70633,
+          "completionTokens": 4505,
+          "totalTokens": 75138
+        },
+        "wallMs": 45773,
+        "matchedFields": "6/7",
+        "exactMatch": false,
+        "task_passed": true,
+        "integrity_passed": true,
+        "extraGenuiCalls": 0,
+        "cost": "unknown"
+      },
+      {
+        "trial": 2,
+        "arm": "B_stage_e_environment",
+        "goalId": "g-217ebe9a46",
+        "status": "completed",
+        "stateVersion": 9,
+        "calls": 10,
+        "usage": {
+          "promptTokens": 67713,
+          "completionTokens": 4239,
+          "totalTokens": 71952
+        },
+        "wallMs": 44368,
+        "matchedFields": "7/7",
+        "exactMatch": true,
+        "task_passed": true,
+        "integrity_passed": true,
+        "extraGenuiCalls": 0,
+        "cost": "unknown"
+      }
+    ]
+  }
+}
