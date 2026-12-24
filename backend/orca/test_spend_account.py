@@ -92,6 +92,41 @@ class SharedAccount(unittest.TestCase):
         self.assertEqual(self.run_job()["state"], "needs_review")
         self.assertEqual(len(self.prompts()), 0)
 
+    def test_missing_receipt_and_manual_note_do_not_release_or_replay(self):
+        self.enable()
+        self.behaviors["oc"] = {"raise_after_prompt": True}
+        self.assertEqual(self.run_job()["state"], "needs_review")
+        path = self.root / "resource-receipts/job.json"
+        fingerprint = json.loads(path.read_text())["fingerprint"]
+        with mr.lock(path.with_suffix(".lock")):
+            path.unlink()
+            (self.root / "manual-note.txt").write_text("人工修复完成")
+            with self.assertRaises(FileNotFoundError):
+                account.withdraw_unsent(self.root, "job", fingerprint)
+        self.bindings.reverse()  # Even switching the preferred model is not a new mandate.
+        self.assertEqual(self.run_job()["state"], "needs_review")
+        balance = account.status(self.root, pending=2)
+        self.assertEqual((len(self.prompts()), len(balance["pending"]), balance["heldMicros"],
+                          balance["spentMicros"]), (1, 1, 800_000, 0))
+
+    def test_duplicate_reservation_event_preserves_the_only_hold(self):
+        self.enable()
+        invocation, fingerprint = "field-duplicate", "a" * 64
+        binding = self.bindings[0]
+        receipt = self.root / "resource-receipts" / (invocation + ".json")
+        receipt.parent.mkdir(exist_ok=True)
+        with mr.lock(receipt.with_suffix(".lock")):
+            args = (self.root, binding, self.index[binding["sourceId"]], invocation, fingerprint)
+            hold, reason = account.reserve(*args)
+            self.assertIsNone(reason)
+            self.assertEqual(hold["reservedMicros"], 800_000)
+            before = account.status(self.root, pending=2)
+            self.assertEqual(account.reserve(*args), (None, "reservation_exists"))
+            self.assertEqual(account.status(self.root, pending=2), before)
+        self.assertEqual((len(before["pending"]), before["heldMicros"], before["spentMicros"]),
+                         (1, 800_000, 0))
+        self.assertEqual(self.prompts(), [])
+
     def test_no_charge_on_preflight_and_price_can_change_during_preflight(self):
         self.enable()
         self.behaviors = {s: {"preflight": {"code": "bad"}} for s in ("oc", "cx")}

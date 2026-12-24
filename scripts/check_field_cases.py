@@ -98,7 +98,7 @@ def check_group(name, rows):
         if prefix == "L":
             need(data["callId"] not in calls, key)
             calls.add(data["callId"])
-            if key in {"L05", "L06", "L10", "L13", "L14", "L15", "L19", "L33",
+            if key in {"L05", "L06", "L10", "L13", "L14", "L15", "L19", "L31", "L32", "L33",
                        "L34", "L35", "L36", "L37", "L39", "L40"}:
                 need("未核账不结算" in result["reserveSettlement"] and "待核账" in result["finalState"], key)
             need(result["sendCount"] == int(key in {"L11", "L12"}), key + " unsafe resend")

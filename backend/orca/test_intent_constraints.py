@@ -31,6 +31,26 @@ class MobileIntent(unittest.TestCase):
         self.assertFalse(goal_wakeup.read_config(self.path)["goals"])
         self.assertEqual(spend_account.status(self.root)["heldMicros"], 0)
 
+    def test_existing_preview_cannot_activate_after_owner_puts_request_on_hold(self):
+        before = self.db.read_bytes()
+        preview = self.intake("plan")
+        self.assertEqual(preview["state"], "mandate_ready")
+        old_command = "activate " + preview["digest"]
+        self.envelope["originalInput"] = "先别做了，等我确认"
+        # Same owner/project/request. The previous grant does not cover this input.
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            self.intake(old_command)
+        self.rule["envelope"] = intent_entry.digest(self.envelope)
+        with self.assertRaisesRegex(ValueError, "preview changed"):
+            self.intake(old_command)
+        # Even the new matching policy cannot turn a pending decision into a dispatch.
+        for command in ("plan", "commission", "activate " + intent_entry.digest(self.spec)):
+            self.assertEqual(self.intake(command)["state"], "needs_decision")
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(self.clients, [])
+        self.assertFalse(goal_wakeup.read_config(self.path)["goals"])
+        self.assertEqual(spend_account.status(self.root)["heldMicros"], 0)
+
     def test_recheck_spoken_limits_before_dispatch(self):
         before = self.db.read_bytes()
         for text in (
