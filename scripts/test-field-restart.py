@@ -1,4 +1,4 @@
-"""Exercise built assets and a real restarting loopback host, with no provider or HTTP mocks."""
+"""Exercise built assets and a real restarting loopback host, with a single injected truncated response."""
 from contextlib import contextmanager
 import json
 import os
@@ -79,6 +79,14 @@ def check(browser, folder, width):
         connect()
         expect(page.get_by_role("textbox").first).to_have_value(draft)
         private()
+        page.route("**/api/goal-control", lambda r: r.fulfill(
+            status=200, content_type="application/json", body='{"goals":['), times=1)
+        page.get_by_role("button", name="刷新", exact=True).click()
+        expect(page.locator(".gc-banner[role=alert]")).to_contain_text("连接中断")
+        expect(page.locator(".gw-session")).to_contain_text("连接待核对")
+        expect(page.get_by_role("textbox").first).to_have_value(draft)
+        page.get_by_role("button", name="刷新", exact=True).click()
+        expect(page.locator(".gw-session")).to_contain_text("已连接")
     # The first process has exited. A failed read must preserve the draft
     # without implying the user should repeat a possibly committed action.
     refresh = page.get_by_role("button", name="刷新", exact=True)

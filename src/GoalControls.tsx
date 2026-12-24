@@ -12,8 +12,7 @@ import {evidenceReady, GoalEvidence} from "./ui/GoalEvidence"
 import "./goalControls.css"
 import {GoalWorkspace,initialView,viewTitle,briefFocus,type View} from "./ui/GoalWorkspace"
 // 本机控制服务写操作超时(刑部审开箱条件4): 15 秒未回应只说"未确认", 不冒充已执行/未执行, 刷新核对后再决定是否重做。
-function timeoutSignal(ms:number){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
-function isAbort(e:unknown){return e instanceof DOMException&&e.name==="AbortError"}
+import {timeoutSignal,isAbort,interruptedResponse} from "./goalTransport"
 import type { Plan, Attachment, Results, Delivery, ArtifactPreview, Index, Detail, ManualReviewArtifact, Resources, IssueQueueStatus, CheckRunQueueStatus, ReviewQueueStatus, LinearIssueQueueStatus } from "./goalControlTypes"
 import {GoalProgress} from "./ui/GoalProgress"
 type IntakeEvent={id:string;queue:string;source:"github"|"linear";status:"pending"|"processing"|"processed"|"failed";kind:string;title:string;reference:string;receivedAt:number|null;url:string;ticketStatus?:"open"|"closed";workflowStatus?:string;proposalRequest?:string;relatedProposalRequest?:string;activeGoal?:{id:string;phase:keyof typeof phaseLabel}}
@@ -159,9 +158,8 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
   function disconnect(message=""){key.current="";session.current="";reset(message)}
   async function api(action:string,args:Record<string,unknown>={},goal=id){
     if(!localHost)throw Error("请通过本机控制服务或 SSH 转发打开。")
-    let response:Response
-    try{response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})})}
-    catch(e){setUnreachable(true);if(isAbort(e))throw Error("本机控制服务 15 秒没回应，未确认是否已执行，请刷新核对后再决定。");throw Error(action==="list"?"连接中断，请检查工作主机后重新连接或刷新。":"连接中断，操作结果未知。请先刷新核对，避免重复提交。")}
+    const interrupted=interruptedResponse(action,setUnreachable)
+    const response=await fetch("/api/goal-control",{method:"POST",redirect:"error",cache:"no-store",signal:timeoutSignal(15000),headers:{...ownerHeaders(),"Content-Type":"application/json",Authorization:"Bearer "+key.current},body:JSON.stringify({action,id:goal,...args})}).catch(interrupted)
     if(!index&&action==="list"&&[401,403].includes(response.status)){key.current="";throw Error("连接密钥不匹配，请重新连接。")}
     if(!response.ok||!response.headers.get("content-type")?.includes("application/json")){
       if([401,403,412].includes(response.status)){disconnect(response.status===412?"项目或授权已变更，请重新连接。":"连接密钥不匹配，请重新连接。");throw Error("连接失效。")}
@@ -171,7 +169,7 @@ function OwnerConsole({primary,resources=false,focus="任务",onTitle,initialErr
       }
       throw Error(response.status===409?"未确认，请刷新重试。":action==="proposals"?"提案列表读取失败，请重试。":"未连接。")
     }
-    const data=await response.json();setUnreachable(false);if(action==="list"&&data.ownerSession)session.current=data.ownerSession;return data
+    const data=await response.json().catch(interrupted);setUnreachable(false);if(action==="list"&&data.ownerSession)session.current=data.ownerSession;return data
   }
   const command=(command:string,goal=id)=>api("command",{command},goal)
   const run:Action=async job=>{
