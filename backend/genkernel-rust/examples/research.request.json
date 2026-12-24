@@ -1,0 +1,21 @@
+{
+ "schema":"genkernel.workspace.v1",
+ "goal":{"goalId":"research-1","objective":"比较三种本地向量检索方案并给出选型建议",
+   "acceptance":[{"id":"c1","statement":"有可复核的对比数据"},{"id":"c2","statement":"结论经过独立审查"}],
+   "deliverables":["选型报告"],"independentReview":true},
+ "authority":{"authorizationRef":"auth-r","allowSubscription":true,"allowedEffects":["compute","read_local"],"budgetMicros":0,
+   "maxParallel":2,"memoryBudgetMb":4096,"formalSeats":["xingbu.1"]},
+ "capabilities":[
+   {"id":"local.python","carrier":"module","effects":["compute","read_local"],"billing":"free","memoryMb":300},
+   {"id":"model.subscription","carrier":"service","effects":["compute"],"billing":"subscription","memoryMb":50}],
+ "proposal":{
+   "participants":[{"id":"analyst","form":"single_model"},{"id":"critic","form":"formal_seat","seatRef":"xingbu.1"}],
+   "units":[
+     {"id":"probe-a","kind":"experiment","purpose":"测量方案A","capability":"local.python","participant":"analyst","acceptance":[]},
+     {"id":"probe-b","kind":"experiment","purpose":"测量方案B","capability":"local.python","participant":"analyst"},
+     {"id":"probe-c","kind":"experiment","purpose":"测量方案C","capability":"local.python","participant":"analyst"},
+     {"id":"synth","kind":"synthesis","purpose":"汇总对比并写选型报告","dependsOn":["probe-a","probe-b","probe-c"],
+      "capability":"model.subscription","participant":"analyst","produces":["选型报告"],"acceptance":["c1"]},
+     {"id":"audit","kind":"independent_check","purpose":"独立复核选型报告","dependsOn":["synth"],"reviews":"synth",
+      "capability":"model.subscription","participant":"critic","acceptance":["c2"]}],
+   "relations":[{"from":"critic","to":"analyst","kind":"challenges"},{"from":"probe-a","to":"synth","kind":"feeds_evidence"}]}}

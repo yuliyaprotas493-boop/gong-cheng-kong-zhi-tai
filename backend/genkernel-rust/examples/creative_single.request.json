@@ -1,0 +1,7 @@
+{
+ "schema":"genkernel.workspace.v1",
+ "goal":{"goalId":"art-1","objective":"为一篇短文写三个标题候选","acceptance":"三个候选语气不同"},
+ "authority":{"authorizationRef":"auth-a","allowedEffects":["compute"]},
+ "capabilities":[{"id":"model.free","carrier":"service","effects":["compute"],"billing":"free"}],
+ "proposal":{"participants":[{"id":"writer","form":"single_model"}],
+   "units":[{"id":"draft","kind":"freeform","purpose":"直接写出三个标题","capability":"model.free","participant":"writer","acceptance":["acceptance"]}]}}
