@@ -149,3 +149,7 @@ python3 -B scripts/test-field-delivery.py
 python3 -B scripts/test_verify_foundation.py
 PYTHONPATH=backend/orca:backend/channels:backend python3 -B -m unittest   test_decision_trial_plan test_decision_evaluate test_decision_partitions test_company_field   test_company_metrics decision_learning_test decision_record_test decision_observer_test
 ```
+
+**D3 第三轮检查：候选未发布。** 在 `b124f54` 的真实本机合成建议／讨论入口中，06/I39 的硬预算与文化开关对照保持同一专业建议、零模型调用、零立项；但明确写着「待验证」的候选仍可能产生确定首选，同样来源的反方意见亦可能被计为已覆盖。候选修正仅在隔离环境验证，23项 Python/SQLite 测试通过。同家族独立审查另验证18项，并复现及复验历史稳定首选的未核意见计数由旧1变当前0；原封存记录逐字段未变。不能据此认定整个宿主、浏览器或真实研究已验收。
+
+云机重置后原 Rust 核心缺失，两个新增完整宿主用例均在初始化阶段出错，前端未构建。限时恢复必要工具未成功，已停止该路径；候选代码未推送、未合并，继续保留上一轮 `b124f54` 的代码。恢复锁定工具链后，先复验 `test_decision_host` 的预算／来源及新旧观察用例，再核同一成果界面、反馈边界、构建和永久锁，完成产品验证后才决定是否引入。
