@@ -67,6 +67,7 @@ def check(browser, folder, width):
             raise AssertionError("missing or reused owner session")
         tokens.append(token)
         expect(nav).to_be_visible()
+        expect(page.locator(".gw-session")).to_contain_text("已连接")
     with host(folder) as url:
         page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url+"/")
                    else route.abort())
@@ -87,12 +88,15 @@ def check(browser, folder, width):
     expect(alert).to_contain_text("连接中断")
     expect(page.get_by_role("textbox").first).to_have_value(draft)
     expect(refresh).to_be_enabled()
+    expect(page.locator(".gw-session")).to_contain_text("连接待核对")
     for element in (alert, nav, page.locator("html")):
         if element.evaluate("el => el.scrollWidth > el.clientWidth + 1"):
             raise AssertionError("offline banner or navigation overflow")
     if output := os.getenv("GOAL_SCREEN_DIR"):
         Path(output).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(Path(output)/f"offline-{width}.png"), full_page=True)
+    page.get_by_label("关闭错误提示").click()
+    expect(page.locator(".gw-session")).not_to_contain_text("已连接")
     private()
     with host(folder, urlsplit(url).port) as restarted:
         assert restarted == url

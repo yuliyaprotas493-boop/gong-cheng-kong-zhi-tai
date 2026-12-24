@@ -31,11 +31,11 @@ function navKeys(e:KeyboardEvent<HTMLElement>){
 }
 
 type Workspace = {
-  primary?:boolean;index:Index;id:string;view:View;pending:number
+  unreachable?:boolean;primary?:boolean;index:Index;id:string;view:View;pending:number
   change:(view:View,goal?:string)=>void;refresh:()=>void;disconnect:()=>void
 }
 
-export function GoalWorkspace({primary,index,id,view,pending,change,refresh,disconnect}:Workspace){
+export function GoalWorkspace({unreachable,primary,index,id,view,pending,change,refresh,disconnect}:Workspace){
   const tabs=(items:readonly View[])=>items.map(item=>
     <button key={item} type="button" aria-current={view===item?"page":undefined} onClick={()=>change(item)}>
       {item}{item==="待办"&&pending>0&&<span className="gw-badge"> {pending}</span>}
@@ -45,7 +45,7 @@ export function GoalWorkspace({primary,index,id,view,pending,change,refresh,disc
   const more=(tools as readonly string[]).includes(view)
   return <header className="gw">
     <div className="gw-session">
-      <strong>已连接 · {index.goals.length} 个登记目标</strong>
+      <strong>{unreachable?"连接待核对 · 上次记录":"已连接"} · {index.goals.length} 个登记目标</strong>
       <button type="button" onClick={refresh}>刷新</button>
       <button type="button" onClick={disconnect}>断开</button>
     </div>
