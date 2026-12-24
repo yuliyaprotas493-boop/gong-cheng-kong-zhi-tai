@@ -103,6 +103,11 @@ def build_view(wb: Workbench, gid: str) -> dict:
         "log": m["log"][-10:],
     }
     view["declaration"] = declare(view)
+    view["provenance"] = {"planning": m.get("provenance") or {"origin": "local_deterministic"}}
+    from .model_select import declaration_for
+    view["declaration"], view["provenance"]["declaration"] = declaration_for(wb, gid, view, view["declaration"], action_ids(view))
+    view["planner"] = m["planner"] + " · 规划来源 " + origin_text(view["provenance"]["planning"]) \
+        + " · 界面声明来源 " + origin_text(view["provenance"]["declaration"])
     write_json(wb.gdir(gid) / "presentation.json", view["declaration"])
     return view
 
@@ -192,3 +197,27 @@ def declare(v: dict) -> dict:
         kids.append(_n("Row", {"gap": 2}, children=controls))
     return {"protocol": PROTOCOL, "basedOn": "server", "origin": "state-projection", "title": v["text"][:60],
             "root": _assign(_n("Stack", {"gap": 3}, children=kids))}
+
+
+def action_ids(view: dict) -> list[str]:
+    """与前端 workbenchFacts 生成的动作 id 一致，用于校验模型声明引用的 $action。"""
+    ids = ["workspace.refresh", "goal.submit", "goal.close", "workspace.handoff", "workspace.verify"]
+    if view["status"] not in ("completed", "blocked", "rejected"):
+        ids.append("goal.resume" if view["paused"] else "goal.pause")
+        ids.append("goal.replan")
+    for d in view["decisions"]:
+        if d["pending"]:
+            ids += (["decision.approve:" + d["id"], "decision.reject:" + d["id"]] if d["approval"]
+                    else ["decision.answer:" + d["id"]])
+    return ids
+
+
+def origin_text(p: dict) -> str:
+    o = (p or {}).get("origin", "local_deterministic")
+    label = {"model": "真实模型", "protocol_test_harness": "协议测试桩（非模型）",
+             "local_deterministic": "本地确定性回退", "external": "外部提案"}.get(o, o)
+    if o == "model" and p.get("model"):
+        label += "（" + str(p.get("model")) + "）"
+    if p and p.get("fallbackReason"):
+        label += "，原因 " + str(p["fallbackReason"])
+    return label

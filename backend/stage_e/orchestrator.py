@@ -115,8 +115,10 @@ class Workbench:
         elif self.adapter is not None:
             planned, name = self.adapter(text, gid), "external-adapter"
         else:
-            planned, name = local_planner(text, gid), "local-generative-planner"
+            from .model_select import plan_goal
+            planned, name, provenance = plan_goal(self, text, gid)
         m = {"goalId": gid, "text": text, "generation": 1, "shape": planned["shape"], "planner": name,
+             "provenance": locals().get("provenance") or {"origin": "external" if proposal is not None or self.adapter is not None else "local_deterministic"},
              "proposal": planned["proposal"], "stationSpecs": planned["stations"], "ui": planned["ui"],
              "deliverable": planned.get("deliverable", ""), "status": "running", "paused": False,
              "decisions": {}, "receipts": {}, "attempts": {}, "kernelPlan": None, "kernelState": None,
