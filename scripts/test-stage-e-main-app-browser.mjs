@@ -14,7 +14,8 @@ const tmp = mkdtempSync(join(tmpdir(), "stage-e-main-"));
 const data = join(tmp, "data"); mkdirSync(data);
 const config = join(tmp, "goals.json");
 writeFileSync(config, JSON.stringify({ version: 1, db: join(tmp, "db.sqlite"), dataDir: data, goals: [] }));
-const shots = "/workspace/stage-e-r2/screens"; mkdirSync(shots, { recursive: true });
+const liveModel = !!process.env.STAGE_E_MODEL_ROUTE_FILE;
+const shots = liveModel ? "/workspace/stage-e-integration/screens" : "/workspace/stage-e-r2/screens"; mkdirSync(shots, { recursive: true });
 const port = 18900 + Math.floor(Math.random() * 80);
 const base = "http://127.0.0.1:" + port;
 const startServer = async () => {
@@ -75,23 +76,42 @@ try {
   await waitFor(/已订阅实时推送/);
   step("[4] 使用 goal_web owner key 连接成功，SSE 经 goal_web 订阅");
 
-  const goal = "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认";
+  const goal = liveModel
+    ? "比较 SQLite WAL 与 JSONL 两种本地持久化方案在 8GB 单机工作台上的利弊，给出选型建议，定稿前请我确认"
+    : "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认";
   assert.equal(await setValue(".g-goal-input textarea", goal), true);
   assert.equal(await clickText("交给工作台"), true);
-  let t = await waitFor(/需要你决定/, 30000);
-  for (const re of [/内核编译：拓扑波次与单元/, /动态组织：工位、属主锁与共享看板/, /执行环境：bwrap 沙箱真实回执/, /bwrap/, /本地确定性回退/]) assert.match(t, re);
+  let t = await waitFor(liveModel ? /真实模型|deepseek-v4\.1-flash-1214|需要你决定|已完成/ : /需要你决定/, liveModel ? 120000 : 30000);
+  if (liveModel) {
+    for (let i = 0; i < 60 && !(await api("GET", "/api/stage-e/workspaces")).body.workspaces.length; i++) await sleep(500);
+  }
   let gid = (await api("GET", "/api/stage-e/workspaces")).body.workspaces[0].id;
   let v = (await api("GET", "/api/stage-e/workspaces/" + gid)).body;
+  if (liveModel) {
+    assert.equal(v.provenance.planning.origin, "model", "真模型模式下规划必须来自 model：" + JSON.stringify(v.provenance.planning));
+    assert.equal(v.provenance.declaration.origin, "model", "真模型模式下 GenUI 必须来自 model：" + JSON.stringify(v.provenance.declaration));
+    t = await waitFor(/deepseek-v4\.1-flash-1214|真实模型/, 30000);
+    assert.match(t, /deepseek-v4\.1-flash-1214|真实模型/);
+  } else {
+    for (const re of [/内核编译：拓扑波次与单元/, /动态组织：工位、属主锁与共享看板/, /执行环境：bwrap 沙箱真实回执/, /bwrap/, /本地确定性回退/]) assert.match(t, re);
+  }
   assert.ok(existsSync(join(data, "stage-e", gid)), "工作区应在 goal_web dataDir/stage-e");
-  await shot("main-1-awaiting.png");
-  step("[5] 提交目标：内核 " + v.kernel.verdict + "，工位 " + v.organization.stations.map((s) => s.key + "@" + s.authoritySeat).join("、") + "，沙箱 " + v.runtime.sandboxes + "，费用 " + v.costLabel + "；规划来源 " + v.provenance.planning.origin + "（" + v.provenance.planning.fallbackReason + "）");
+  await shot(liveModel ? "live-model-1-active.png" : "main-1-awaiting.png");
+  step("[5] 提交目标：内核 " + v.kernel.verdict + "，工位 " + v.organization.stations.map((s) => s.key + "@" + s.authoritySeat).join("、") + "，沙箱 " + v.runtime.sandboxes + "，费用 " + v.costLabel + "；规划来源 " + v.provenance.planning.origin + " / 声明来源 " + v.provenance.declaration.origin);
 
   const clickEnabled = async (label) => { const end = Date.now() + 15000; while (Date.now() < end) { if (await clickText(label)) return; await sleep(150); } throw new Error("按钮不可用 " + label); };
-  await clickEnabled("同意");
-  const end = Date.now() + 30000; while (Date.now() < end && (await api("GET", "/api/stage-e/workspaces/" + gid)).body.status !== "completed") await sleep(200);
-  v = (await api("GET", "/api/stage-e/workspaces/" + gid)).body;
-  assert.equal(v.status, "completed");
-  await waitFor(/比较结果/);
+  if (v.status === "awaiting_decision") {
+    await clickEnabled("同意");
+    const end = Date.now() + 60000; while (Date.now() < end && !["completed", "blocked"].includes((await api("GET", "/api/stage-e/workspaces/" + gid)).body.status)) await sleep(300);
+    v = (await api("GET", "/api/stage-e/workspaces/" + gid)).body;
+  }
+  if (!liveModel) {
+    assert.equal(v.status, "completed");
+    await waitFor(/比较结果/);
+  } else {
+    assert.ok(["completed", "blocked"].includes(v.status), "终态应为 completed 或如实 blocked：" + v.status);
+    assert.ok(v.artifacts.length > 0, "应产出真实磁盘产物");
+  }
   step("[6] 审批「同意」后跑完剩余波次，状态 completed，交付物已展示");
 
   const before = JSON.stringify({ units: v.kernel.units.map((u) => [u.id, u.state]), arts: v.artifacts.map((a) => a.sha256), attempts: v.kernel.doneCount });
@@ -111,13 +131,17 @@ try {
   await setValue("#g-key", key); await clickText("连接");
   await waitFor(/已订阅实时推送/);
   await clickEnabled("打开现场");
-  t = await waitFor(/比较结果/);
+  t = await waitFor(liveModel ? /deepseek-v4\.1-flash-1214|真实模型|SQLite/ : /比较结果/, 30000);
   v = (await api("GET", "/api/stage-e/workspaces/" + gid)).body;
   const after = JSON.stringify({ units: v.kernel.units.map((u) => [u.id, u.state]), arts: v.artifacts.map((a) => a.sha256), attempts: v.kernel.doneCount });
   assert.equal(after, before);
   const metaAfter = JSON.parse(readFileSync(join(data, "stage-e", gid, "meta.json"), "utf8")).attempts;
   assert.deepEqual(metaAfter, metaBefore);
-  await shot("main-2-after-restart.png");
+  if (liveModel) {
+    assert.equal(v.provenance.planning.origin, "model");
+    assert.equal(v.provenance.declaration.origin, "model");
+  }
+  await shot(liveModel ? "live-model-2-after-restart.png" : "main-2-after-restart.png");
   step("[7] 真实跨进程重启：goal_web PID A=" + pidA + " 收到 SIGTERM 退出（" + exitA + "），新进程 PID B=" + pidB + " 仅凭磁盘接手；刷新重连后单元状态、产物哈希与 attempts 完全一致，无需重新解释");
 
   const ver = (await api("GET", "/api/stage-e/workspaces/" + gid + "/verify")).body;

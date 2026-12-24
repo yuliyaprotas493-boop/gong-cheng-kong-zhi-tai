@@ -183,3 +183,103 @@ API：`GET /health`、`GET /api/stage-e/workspaces`、`POST /api/stage-e/goals`�
 ### 8.6 剩余边界与下一步前提
 1. 需要先弄清截断原因（打开 STAGE_E_MODEL_TRACE_DIR 后再做 1 次小规模真实调用），然后决定是提高 max_tokens、关闭推理，还是改用 JSON 输出模式。这需要用户同意追加调用额度，目前 15 次上限已经用完。
 2. 强单模型对比、真模型 GenUI 差异、真模型浏览器实测都要等模型输出能通过校验之后再做。
+
+
+## 9. Round 4：截断根因定位、协议载荷压缩、真模型三类任务对比与主应用浏览器 E2E
+
+线路：用户完全授权测试线路 `https://api.openai-next.com/v1`，模型 `deepseek-v4.1-flash-1214`，`funding: "user_authorized_test"`。密钥仅通过环境变量 `STAGE_E_TEST_API_KEY` 读取，临时线路文件与诊断 trace 已在收尾全部删除，未入库。所有模型调用费用均如实记为 `unknown / NULL`，绝不按 `0` 计。
+
+### 9.1 2048 截断根因的量化拆解（`STAGE_E_MODEL_TRACE_DIR` 原文证据）
+
+| 诊断实验 | 请求参数 | prompt_tokens | completion_tokens | reasoning_tokens | content 字符数 | reasoning 字符数 | finish_reason | 延迟 ms | 结论 |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| 复现 Round 3 | `max_tokens=2048`（默认思考开启） | 1,198 | 2,048 | **2,048 (100%)** | **0** | 7,523 | `length` | 11,958 | 100% 输出配额被 `reasoning_content` 耗尽，正文为 0 |
+| 拉大上限试探 | `max_tokens=8192`, `reasoning_effort="low"` | 1,232 | 8,192 | **8,192 (100%)** | **0** | 26,610 | `length` | 44,570 | **证实盲目拉大 `max_tokens` 无效**：模型仍在思考区写完整个脚本与报告草稿 |
+| 关闭思考探测 | `thinking: {"type":"disabled"}`（最小提示） | — | — | **0 (0%)** | 19 | **0** | `stop` | 2,646 | 中转站支持关闭默认思考（`enable_thinking:false` / `reasoning_effort:"none"` 同效） |
+| 叠加 `json_object` | `thinking: disabled` + `response_format: json_object` | 1,207 | 3,704 | 0 | 141 | 0 | `stop` | 19,086 | 中转端异常截断为内层数组（141 字符），故**不启用** `response_format` |
+
+### 9.2 协议载荷与上下文压缩（前后实测对比）
+
+在不放松 Rust `genkernel compile` 与前端同源 `validateSurface` 任何安全/事实绑定校验的前提下：
+- 新增线路级 `disableThinking` 与 `extraBody` 透传，`extract_json` 兼容剥离 `<think>...</think>`，默认 `maxTokens` 合理收口在 `4096`（而非盲目拉大）；
+- 规划协议：精简系统契约与能力列表，将 `outputs` 置于 `input` 之前降低长正文后花括号错配；在进入 Rust 内核前由 `normalize_proposal` / `derive_stations` 仅做**无损确定性默认字段补全**（`participant.form`、空数组默认值、单一 `acceptance`、无重叠文件级工位属主与 `reviewOf`），并增补跨参与者 `outputs` 重叠与临时角色冒用正式席位名的预检；
+- GenUI 协议：从单一事实源 `protocol.ts` 抽取极简原语签名、将 `factPaths` 结构化拆分为 `scalarFacts` / `arrayFacts`（消除 `artifacts[].path` 误绑标量）、明确 `Repeat` 的 `item` 与 `props` 同级、截断传入提示词的 `deliverable.text` 至 240 字（前端仍通过 `{"$fact":"deliverable.text"}` 绑定完整正文）；
+- D/E 账本收口：`backend/stage_e/ledger.py` 在共用 SQLite `stage_e_goals` 表增补 `deliverable_path`、`deliverable_sha256`、`unit_count`、`artifact_count` 与 `list_goals()`（0 新增模型调用）。
+
+**实测压缩前后对比（均基于真实 HTTP usage）**：
+- 规划单次 `prompt_tokens`：**1,238 → 650–689**（实测降低 **44.3%–47.5%**）；
+- 规划单次 `completion_tokens`：**2,823**（压缩前被拒）→ **1,600–2,469**（压缩后首次在 `g-f47029e2f3` 全链路 completed + `verify()` PASS）；
+- GenUI 单次 `prompt_tokens`：**6,340–6,430**（Round 3）→ **1,838–2,061**（实测降低 **67.5%–71.0%**）。
+
+### 9.3 三类真实任务与同模型强单模型等预算对比（`docs/stage-e/three-task-comparison.json`）
+
+三类任务均使用同一线路（`deepseek-v4.1-flash-1214`，`max_tokens=4096`，`disableThinking=true`，费用均标 `unknown / NULL`）：
+
+| 维度 / 任务 | `compare`（SQLite WAL / JSONL / RocksDB 选型 + 确认） | `engineering`（JSONL 哈希链校验脚本 + 沙箱测试 + 复核） | `writing`（D/E 单一账本迁移 ADR + 审批） | 汇总 |
+|---|---|---|---|---|
+| **Stage E 规划来源 / 准入** | `model`（3 次，admitted） | `model`（3 次，admitted） | `model`（2 次，admitted） | **3/3（100%）** |
+| **Stage E 动态结构（工位 / 单元）** | 3 工位 / **7 单元**（含实跑基准 + 3 复核 + 1 审批） | 3 工位 / **3 单元**（实现 + `bwrap` 自测 + 复核） | 3 工位 / **9 单元**（约束 + ADR + 风险 + 复核 + 审批） | **3 种实质不同 DAG** |
+| **Stage E GenUI 来源 / 原语** | `model`（**15 种原语**，含 Grid/Metric/Progress/Notice/Code/TextInput） | `local_deterministic`（3 次校验未过诚实回退） | `model`（**第 1 次即过**，**17 种原语**，含 Disclosure/Divider/Grid/Code×2） | **2/3（66.7%）**，3 种不同原语集 |
+| **Stage E 终态 / 沙箱 / 核验** | **completed**（审批 1 次，9 产物，RSS 17.6 MB，`verify` **PASS**） | **blocked**（`bwrap` 真实捕获自测 `AssertionError` rc=1，RSS 35.4 MB，`verify` **PASS**） | **blocked**（`u3r-review` 触发多复核工位 `station not activatable`，4 产物，`verify` **PASS**） | 完成 1/3，核验 **3/3 PASS** |
+| **Stage E 墙钟 / 调用 / Tokens** | 58,951 ms / 6 次 / 27,898 tok | 60,331 ms / 6 次 / 29,280 tok | 44,336 ms / 3 次 / 18,900 tok | 15 次 / **76,078 tok** |
+| **强单模型（同模型）** | answered（`stop`，14,164 ms，1,938 tok，3,486 字） | answered（**`length` 截断**，15,675 ms，4,154 tok，13,346 字） | answered（`stop`，18,265 ms，3,099 tok，5,272 字） | 3/3 answered / 3 次 / **9,191 tok** |
+| **旧 D `goal_runner`** | `phase=ready`，`dispatchCount=0`（`no_authorized_route`） | `phase=ready`，`dispatchCount=0`（`no_authorized_route`） | `phase=ready`，`dispatchCount=0`（`no_authorized_route`） | 0 交付物 |
+
+**客观胜负与优劣分析（不美化、不回避）**：
+- **强单模型明显胜出的维度**：首屏速度（14–18s vs 44–60s，快 3–4×）与 token 消耗（9,191 vs 76,078，省 **8.3×**），以及一次性长文直出稳定性（`writing` 与 `engineering` 直接给全稿，不因编排/工位边界中断）。
+- **Stage E 真实体现不可替代价值的维度**：
+  1. **真实沙箱执行与防伪回执**：`compare` 在 `bwrap` 中真实建库 `bench.db` / `bench.jsonl` 跑出实测数据；`engineering` 真实运行模型自写脚本并在 `bwrap` 中抓出 `AssertionError`（`exitCode=1`），而强单模型不仅未运行任何代码还在 4096 处被截断。
+  2. **真实人工审批闸门**：`compare` 在 `u5-decision` 真实暂停落盘，等用户点击「同意」后才生成最终 `recommendation.md`；强单模型无法在运行时强制阻断。
+  3. **动态状态绑定 GenUI 与诚实回退**：`compare` 与 `writing` 由真实模型生成实质不同的通用原语组合并绑定真实 `$fact` / `$action`；`engineering` 校验失败时诚实回退 `local_deterministic`，不编造事实。
+  4. **独立核验与跨进程连续性**：3 个任务全部通过 `verify()` PASS，带产物 SHA-256 链与 SQLite `NULL` 费用账本。
+- **Stage E 当前明显短板**：多轮纠错带来 8.3× token 开销；遇到沙箱单测失败（`engineering`）只做诚实阻断、尚无把 `stderr` 回传模型做有界修复的闭环；同一参与者跨作者复核（`writing`）会触发 `derive_stations` 的 `reviewOf` 激活边界问题。
+
+### 9.4 真模型驱动的主应用 Headless Chrome 端到端 + SIGTERM 跨进程冷重启
+
+执行 `STAGE_E_MODEL_ROUTE_FILE=/tmp/stage-e-live-route.json node scripts/test-stage-e-main-app-browser.mjs` 一次全通（`MAIN APP BROWSER E2E OK`）：
+1. 主应用加载，底栏五项零改动（`总览 / 沟通 / 任务 / 动态 / 更多`）；未打开前不加载 Stage E 分包，点击入口后按需懒加载 `WorkbenchApp-*.js/.css`；
+2. 错误 owner key 被 `goal_web` 拒绝，正确 key 连接并订阅 SSE；
+3. 提交真实对比目标 → Rust `genkernel` `admitted` → 动态生成 3 工位（`方案调研员@gong.1`、`基准测试工程师@gong.1`、`独立复核员@xing.1`）+ `bwrap` 沙箱执行 → 浏览器 DOM 实测展示 `origin: model`（规划 `model` + 界面声明 `model`，`deepseek-v4.1-flash-1214`），费用显示 `unknown（费用未知，不按 0 计）`；
+4. 点击「同意」审批按钮后跑完剩余波次，状态 `completed`；
+5. **真实跨 OS 进程冷重启**：向 `goal_web` PID `243442` 发送 `SIGTERM` 退出后，启动全新进程 PID `244315`，纯凭磁盘胶囊与 D 阶段 SQLite 账本接手；浏览器刷新重连并「打开现场」后，单元状态、产物 SHA-256 哈希、`attempts`（零重放）与 `origin: model` 来源标识完全一致；
+6. 独立核验 `verdict=PASS`（`maxUnitPeakTreeRssKb: 30152` ≈ 29.4 MB，单元总耗时 181 ms，`cost: {spentMicros: null, known: false}`），既有 `/api/goal-control list` 返回 200。
+7. 验收截图保存在 `/workspace/stage-e-integration/screens/live-model-1-active.png` 与 `live-model-2-after-restart.png`（未提交进 git）。
+
+### 9.5 全量门禁与回归结果（Round 4 终验）
+
+- `python3 scripts/permanent_locks.py fast --base-ref 7709819`：**0 违规**；
+- `python3 scripts/context_compiler.py check`：**通过**；
+- `python3 scripts/gate-push-scan.py .`：**命中 0 条**（临时线路与 trace 已删除）；
+- Rust 4 个 crate（`--release`）：`stage-e-json` 6/6、`genkernel` 8/8、`runtime` 14/14、`core` 207/207 全部通过；
+- Python 测试：`stage_e` 46/46、`genorg` 14/14、D 阶段 `test_goal_web` 25/25 全部通过；
+- 前端：`tsc --noEmit`、`npm run check:arch`、`npm run build`、`vite build -c vite.stage-e-genui.config.ts`、`node --test scripts/test-stage-e-genui.mjs`（14/14）全部通过；
+- 分支保护：`main`（`7262b00`）与 `origin/task/d3-muse-validation`（`7709819`）零改动，全程未强推。
+
+
+## 架构反思与更优路径建议
+
+本轮在真实模型（`deepseek-v4.1-flash-1214`）上跑完端到端与三类任务硬碰硬对比后，暴露出的不是“提示词再调两句”的浅层问题，而是几个值得直面、甚至下一阶段推翻重来的架构级判断：
+
+### 1. 压缩表达的不可逾越红线（借鉴《种种》GenUI 容错边界）
+
+**核心原则：压缩协议表达绝不能压缩智能的创造空间。** 确定性编译器只允许做**无损的语法样板、默认值与引用展开**，绝不替模型做组织结构、布局编排或内容决定，也绝不做毁坏语义的有损摘要压缩；纯文字输出、单工位、新原语组合、以及在确实需要复杂表达时输出完整声明，都必须是合法的一等公民。
+
+| 类别 | 允许确定性编译器无损展开（语法 / 默认值 / 引用） | 绝不可压缩或替模型代劳（语义 / 组织 / 布局 / 内容） |
+|---|---|---|
+| **规划与组织** | `participant.form` 默认值、空数组 `dependsOn/produces/acceptance/relations`、单一 `acceptance` 关联、从 `run.outputs` 自动派生无重叠文件级 `owns`、`capability <- run.capabilityId` | 任务拆解粒度（单工位或多工位）、角色分工与协作关系、是否需要实验/审批/独立复核、交付物与脚本的实质内容 |
+| **界面声明（GenUI）** | `protocol` / `basedOn` 默认头、`$fact` / `$action` 路径引用绑定、由服务器实时推送的已有事实快照（无需在提示词里重复完整正文） | 选用哪些原语及新原语组合、纯文字 vs 多列对比 vs 审批面板的布局编排、面向不同目标的交互重心与信息层次 |
+| **容错与回退** | 明确区分 JSON 语法错误位置与 schema 违规细节、校验不通过时诚实回退 `local_deterministic` 并明标原因 | 禁止把复杂声明强塞进固定几百 token、禁止静默改写模型语义或伪造事实绑定以“凑过校验” |
+
+### 2. 8.3× Token 税的真实解剖与更优路径（区分实测事实与待验证假设）
+
+本轮实测中，Stage E 在 3 个任务上消耗 **76,078 tokens（15 次调用）**，是同模型强单模型（9,191 tokens，3 次调用）的 **8.3 倍**。拆解调用日志后，真正吃掉额度的并不是“智能思考本身”，而是四处架构摩擦：
+
+1. **把长正文/长代码硬塞进规划 JSON 字符串（实测痛点）**：规划阶段让模型在一个 JSON 里同时输出 DAG 拓扑与数千字 Markdown/Python 代码，不仅导致长字符串末尾频繁出现花括号错配（`compare` 与 `engineering` 的 attempt 1 均死于此），一旦某条规则被拒，整份长 JSON 还要在纠错轮里全文重传 2 遍。
+   - **更优路径（待验证假设）**：将「结构规划（纯 DAG + 角色 + 能力契约，仅数百 token）」与「单元内容产出（按波次在执行阶段写文件/写代码）」解耦，规划层不再内嵌大段正文，彻底消除重传税与字符串转义错配。
+2. **`genkernel` 对中间文件的过度复核要求（实测痛点）**：本轮 3 个任务中，`compare`、`engineering`、`writing` 的 attempt 1/2 全部撞上 `independent_review_missing`，原因都是模型把中间研究/约束文件也写进了 `produces`，而内核要求每个 `produces` 单元都配独立审查。
+   - **更优路径**：区分「最终交付物（强制独立复核）」与「中间工作产物（普通 `outputs`，不强制单独配审查单元）」，既保住独立核验底线，又避免为中间文件凭空膨胀 3–4 个冗余单元与 1–2 轮纠错。
+3. **缺「沙箱失败回执 → 有界自修复」闭环（实测痛点）**：`engineering` 任务中，`bwrap` 沙箱真实抓出了模型自写代码的 `AssertionError`（`exitCode=1`），证明了 Stage E 比强单模型多出的核心工程价值；但当前编排器遇到失败直接 `blocked`，没有把真实 `stderr` 回传模型做 1 次有界修复。
+   - **更优路径**：对 `exitCode != 0` 的可执行单元增加「最多 1–2 次带精确 `stderr` 回执的原地修复」，把“能发现 bug”升级为“能修通 bug 并交付已验代码”，同时保持有界防死循环。
+4. **「同一份模型表达同时驱动工作与界面」的评估（待验证假设）**：当前规划与 GenUI 是两次独立调用，界面生成需要把现场状态再送一遍。若在初始提交时允许模型用同一份紧凑表达同时给出工作结构与初始界面意图，并**仅在执行产生新状态/新交互价值（如审批、冲突、复杂产物对比）时才追加界面调用**，有望减少一次完整上下文重传与首屏延迟；但风险在于单次输出变长可能拉低一次通过率，且规划期尚无执行回执。该方向列为下一阶段 **A/B 实测候选**（在未实测前不做任何百分比节省宣称）。
+5. **D/E 单一权威账本彻底合一**：目前调用 span、token、`NULL` 费用与 `stage_e_goals` 已共用 D 阶段 SQLite，但 D 阶段自身目标派发仍依赖 `ChannelTasks` JSON 快照，目标事实源仍存在双轨。更优路径是将 `goal_web` 与 `goal_runner` 的目标表直接迁入同一 SQLite 事务库（统一 `goals` / `spans` / `receipts`），把原 JSON 快照降级为只读导出视图，彻底消除两套账本。
+6. **多复核工位边界修复（实测 bug）**：`writing` 任务暴露出同一参与者既写普通单元又承担跨作者复核（或多个 `reviews` 指向不同作者）时，`derive_stations` 仅取 `rev_units[0]` 导致 `genorg` 拒绝激活（`station not activatable`）。应在组织派发层按 `(participant, reviewOf)` 拆分独立复核工位，或在预检期明确禁止单工位身兼作者与跨作者复核。
