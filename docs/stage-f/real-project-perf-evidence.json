@@ -1,0 +1,904 @@
+{
+ "stage": "F",
+ "branch": "stage-f/real-project",
+ "baseCommit": "ed69dff",
+ "stageEStatus": "Stage E has NOT formally passed acceptance (E 阶段尚未正式验收通过)",
+ "project": "工作台自身后端性能与 8GB 单机长期运行稳定性改进（dogfooding，真实模型 deepseek-v4.1-flash-1214）",
+ "auditedHotspots": [
+  {
+   "area": "duplicate_process_launches",
+   "evidence": "snapshot_loop --once 每轮直接派生 13 个子进程（publish_web.py 7 次、context_guard、bot_quota、tasks_live、supervisor_liveness_live、console-core snapshot、heartbeat_projection 等），后代派生共 19 次；context_guard.opencode_models() 在 opencode 不可用时每轮重新派生失败探测 1 次且失败不缓存"
+  },
+  {
+   "area": "resident_scanning",
+   "evidence": "每轮所有进程合计 open 审计事件 521 次、listdir 74 次"
+  },
+  {
+   "area": "logging_overhead",
+   "evidence": "context_guard.log_event 每轮向 context-log.jsonl 追加 1 行约 124 字节的重复 opencode-models-failed 事件，文件无上限/无轮转"
+  }
+ ],
+ "measurementScript": "scripts/stage-f-backend-perf-measure.py",
+ "before": {
+  "label": "baseline-before",
+  "steadySummary": {
+   "directChildSpawns": 13.0,
+   "totalDescendantSpawns": 19.0,
+   "opencodeProbeSpawns": 1.0,
+   "openEvents": 521.0,
+   "listdirEvents": 74.0,
+   "scandirEvents": 0.0,
+   "contextLogBytesAdded": 124.0,
+   "contextLogLinesAdded": 1.0,
+   "wallSec": 5.154,
+   "note": "steady = cycles 2..N 平均（首轮含初始化）",
+   "contextLogTotalBytes": 936,
+   "maxChildRssKb": 185984
+  },
+  "rows": [
+   {
+    "cycle": 1,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 14,
+    "totalDescendantSpawns": 22,
+    "pythonProcessesObserved": 15,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "advisory_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 670,
+    "listdirEvents": 86,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 440,
+    "contextLogLinesAdded": 2,
+    "contextLogRepeatedEvents": {},
+    "wallSec": 5.43,
+    "maxChildRssKb": 185880,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 2,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 2
+    },
+    "wallSec": 5.117,
+    "maxChildRssKb": 185896,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 3,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 3
+    },
+    "wallSec": 5.102,
+    "maxChildRssKb": 185896,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 4,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 4
+    },
+    "wallSec": 5.298,
+    "maxChildRssKb": 185896,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 5,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 5
+    },
+    "wallSec": 5.099,
+    "maxChildRssKb": 185984,
+    "stderrTail": ""
+   }
+  ]
+ },
+ "after": {
+  "label": "branch-after-no-patch-applied",
+  "steadySummary": {
+   "directChildSpawns": 13.0,
+   "totalDescendantSpawns": 19.0,
+   "opencodeProbeSpawns": 1.0,
+   "openEvents": 521.0,
+   "listdirEvents": 74.0,
+   "scandirEvents": 0.0,
+   "contextLogBytesAdded": 124.0,
+   "contextLogLinesAdded": 1.0,
+   "wallSec": 4.896,
+   "note": "steady = cycles 2..N 平均（首轮含初始化）",
+   "contextLogTotalBytes": 936,
+   "maxChildRssKb": 185940
+  },
+  "rows": [
+   {
+    "cycle": 1,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 14,
+    "totalDescendantSpawns": 22,
+    "pythonProcessesObserved": 15,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "advisory_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 670,
+    "listdirEvents": 86,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 440,
+    "contextLogLinesAdded": 2,
+    "contextLogRepeatedEvents": {},
+    "wallSec": 4.989,
+    "maxChildRssKb": 185832,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 2,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 2
+    },
+    "wallSec": 4.857,
+    "maxChildRssKb": 185940,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 3,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 3
+    },
+    "wallSec": 4.903,
+    "maxChildRssKb": 185940,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 4,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 4
+    },
+    "wallSec": 4.976,
+    "maxChildRssKb": 185940,
+    "stderrTail": ""
+   },
+   {
+    "cycle": 5,
+    "returncode": 0,
+    "cycleOk": true,
+    "directChildSpawns": 13,
+    "totalDescendantSpawns": 19,
+    "pythonProcessesObserved": 13,
+    "spawnsByCommand": {
+     "context_guard.py": 1,
+     "publish_web.py": 7,
+     "bot_quota.py": 1,
+     "tasks_live.py": 1,
+     "supervisor_liveness_live.py": 1,
+     "console-core snapshot": 1,
+     "heartbeat_projection.py": 1
+    },
+    "opencodeProbeSpawns": 1,
+    "openEvents": 521,
+    "listdirEvents": 74,
+    "scandirEvents": 0,
+    "contextLogBytesAdded": 124,
+    "contextLogLinesAdded": 1,
+    "contextLogRepeatedEvents": {
+     "opencode-models-failed": 5
+    },
+    "wallSec": 4.847,
+    "maxChildRssKb": 185940,
+    "stderrTail": ""
+   }
+  ],
+  "note": "真实模型 dogfooding 未产出任何后端代码修改，分支后端代码与基线一致，因此前后测量相同，没有任何性能改进。"
+ },
+ "improvementApplied": false,
+ "dogfoodRuns": {
+  "run1-aborted-hardcoded-phases": {
+   "goalId": "g-9037848e7a",
+   "status": "running",
+   "steps": 21,
+   "maxSteps": 30,
+   "modelCalls": 21,
+   "usage": {
+    "prompt_tokens": 192712,
+    "completion_tokens": 2494,
+    "total_tokens": 195206
+   },
+   "commitGate": null,
+   "acceptanceStatus": null,
+   "phaseA": null,
+   "phaseB": null,
+   "checkpoint": null,
+   "deliverableFilesPresent": [],
+   "backendFilesChanged": [],
+   "helperCalls": 0,
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 21,
+    "problems": [],
+    "error": null
+   },
+   "authorityStatus": "active",
+   "evidenceProgress": null,
+   "cost": "unknown"
+  },
+  "run2": {
+   "goalId": "g-9a8a315fb3",
+   "status": "blocked",
+   "steps": 1,
+   "maxSteps": 30,
+   "modelCalls": 1,
+   "usage": {
+    "prompt_tokens": 3478,
+    "completion_tokens": 337,
+    "total_tokens": 3815
+   },
+   "commitGate": null,
+   "acceptanceStatus": null,
+   "phaseA": {
+    "pid": 829603,
+    "goalId": "g-9a8a315fb3",
+    "status": "paused",
+    "steps": 1,
+    "wallSec": 4.9,
+    "phaseBoundaryPause": {
+     "atCheckpoint": "report",
+     "step": 1,
+     "session": "8e2d1bb7"
+    }
+   },
+   "phaseB": {
+    "pid": 829675,
+    "session": "2ff90f48",
+    "status": "blocked",
+    "stepsBefore": 1,
+    "stepsAfter": 1,
+    "wallSec": 0.1,
+    "candidateHashBeforeResume": "ec3cc8d82a3d903ed0437317"
+   },
+   "checkpoint": {
+    "contract": "stage-f.dynamic-checkpoint-graph/2",
+    "nodes": {
+     "baseline-measure": {
+      "recordStatus": "declared",
+      "dependsOn": [],
+      "verification": "unverified"
+     },
+     "investigate": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "baseline-measure"
+      ],
+      "verification": "unverified"
+     },
+     "patch": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "investigate"
+      ],
+      "verification": "unverified"
+     },
+     "verify": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "patch"
+      ],
+      "verification": "unverified"
+     },
+     "report": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "verify"
+      ],
+      "verification": "unverified"
+     }
+    },
+    "deliverables": {
+     "audit-report.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "patch-summary.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "verification-evidence.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     }
+    },
+    "sessions": [
+     {
+      "session": "8e2d1bb7",
+      "event": "started",
+      "at": 1798132189
+     },
+     {
+      "session": "2ff90f48",
+      "event": "resumed",
+      "at": 1798132194,
+      "resumedFrom": {
+       "activeNodes": [],
+       "step": 1,
+       "stateVersion": 0,
+       "candidateHash": "ec3cc8d82a3d903ed0437317",
+       "session": "8e2d1bb7",
+       "recordedNodes": []
+      },
+      "recordedNodesAtResume": []
+     }
+    ]
+   },
+   "deliverableFilesPresent": [],
+   "backendFilesChanged": [],
+   "helperCalls": 0,
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 1,
+    "problems": [],
+    "error": null
+   },
+   "authorityStatus": "authority_unreadable",
+   "evidenceProgress": null,
+   "cost": "unknown"
+  },
+  "run3": {
+   "goalId": "g-1d6fa60f16",
+   "status": "blocked",
+   "steps": 30,
+   "maxSteps": 30,
+   "modelCalls": 30,
+   "usage": {
+    "prompt_tokens": 213936,
+    "completion_tokens": 4301,
+    "total_tokens": 218237
+   },
+   "commitGate": {
+    "passed": false,
+    "reasons": [
+     "max_steps_reached:30",
+     "model_did_not_call_finish",
+     "empty_summary_and_deliverables",
+     "acceptance_failed"
+    ],
+    "checkedAt": 1798132406
+   },
+   "acceptanceStatus": "failed",
+   "phaseA": {
+    "pid": 830562,
+    "goalId": "g-1d6fa60f16",
+    "status": "paused",
+    "steps": 17,
+    "wallSec": 100.0,
+    "phaseBoundaryPause": {
+     "atCheckpoint": "baseline-measure",
+     "step": 17,
+     "session": "db7d409f"
+    }
+   },
+   "phaseB": {
+    "pid": 831823,
+    "session": "123a82ed",
+    "status": "blocked",
+    "stepsBefore": 17,
+    "stepsAfter": 30,
+    "wallSec": 57.1,
+    "candidateHashBeforeResume": "ed41804a3e4baa5e7edb0b74"
+   },
+   "checkpoint": {
+    "contract": "stage-f.dynamic-checkpoint-graph/2",
+    "nodes": {
+     "baseline-measure": {
+      "recordStatus": "recorded",
+      "dependsOn": [],
+      "verification": "unverified"
+     },
+     "hotspot-audit": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "baseline-measure"
+      ],
+      "verification": "unverified"
+     },
+     "patch": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "hotspot-audit"
+      ],
+      "verification": "unverified"
+     },
+     "verify": {
+      "recordStatus": "declared",
+      "dependsOn": [
+       "patch"
+      ],
+      "verification": "unverified"
+     }
+    },
+    "deliverables": {
+     "audit-report.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "patch-summary.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "verification-evidence.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     }
+    },
+    "sessions": [
+     {
+      "session": "db7d409f",
+      "event": "started",
+      "at": 1798132249
+     },
+     {
+      "session": "123a82ed",
+      "event": "resumed",
+      "at": 1798132349,
+      "resumedFrom": {
+       "activeNodes": [],
+       "step": 17,
+       "stateVersion": 10,
+       "candidateHash": "ed41804a3e4baa5e7edb0b74",
+       "session": "db7d409f",
+       "recordedNodes": [
+        "baseline-measure"
+       ]
+      },
+      "recordedNodesAtResume": [
+       "baseline-measure"
+      ]
+     }
+    ]
+   },
+   "deliverableFilesPresent": [],
+   "backendFilesChanged": [],
+   "helperCalls": 0,
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 30,
+    "problems": [],
+    "error": null
+   },
+   "authorityStatus": "active",
+   "evidenceProgress": {
+    "calls": 62,
+    "progressCalls": 41,
+    "progressKinds": {
+     "verification_run": 21,
+     "investigation_read": 14,
+     "phase_checkpoint": 6
+    },
+    "investigationTurns": 14,
+    "station": {
+     "mode": "single_strong_model",
+     "helpers": 0,
+     "mandatory": false
+    },
+    "stopLoss": null
+   },
+   "cost": "unknown"
+  },
+  "run4": {
+   "goalId": "g-2a11467a1e",
+   "status": "blocked",
+   "steps": 30,
+   "maxSteps": 30,
+   "modelCalls": 30,
+   "usage": {
+    "prompt_tokens": 241606,
+    "completion_tokens": 6383,
+    "total_tokens": 247989
+   },
+   "commitGate": {
+    "passed": false,
+    "reasons": [
+     "max_steps_reached:30",
+     "model_did_not_call_finish",
+     "empty_summary_and_deliverables",
+     "acceptance_failed"
+    ],
+    "checkedAt": 1798132658
+   },
+   "acceptanceStatus": "failed",
+   "phaseA": {
+    "pid": 840682,
+    "goalId": "g-2a11467a1e",
+    "status": "paused",
+    "steps": 5,
+    "wallSec": 40.3,
+    "phaseBoundaryPause": {
+     "atCheckpoint": "baseline-measure",
+     "step": 5,
+     "session": "ad9d6a88"
+    }
+   },
+   "phaseB": {
+    "pid": 841210,
+    "session": "a434dda6",
+    "status": "blocked",
+    "stepsBefore": 5,
+    "stepsAfter": 30,
+    "wallSec": 133.2,
+    "candidateHashBeforeResume": "90cb400b5782225e3d018b3b"
+   },
+   "checkpoint": {
+    "contract": "stage-f.dynamic-checkpoint-graph/2",
+    "nodes": {
+     "baseline-measure": {
+      "recordStatus": "recorded",
+      "dependsOn": [],
+      "verification": "unverified"
+     }
+    },
+    "deliverables": {
+     "audit-report.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "patch-summary.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "verification-evidence.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     }
+    },
+    "sessions": [
+     {
+      "session": "ad9d6a88",
+      "event": "started",
+      "at": 1798132485
+     },
+     {
+      "session": "a434dda6",
+      "event": "resumed",
+      "at": 1798132525,
+      "resumedFrom": {
+       "activeNodes": [],
+       "step": 5,
+       "stateVersion": 4,
+       "candidateHash": "90cb400b5782225e3d018b3b",
+       "session": "ad9d6a88",
+       "recordedNodes": [
+        "baseline-measure"
+       ]
+      },
+      "recordedNodesAtResume": [
+       "baseline-measure"
+      ]
+     }
+    ]
+   },
+   "deliverableFilesPresent": [
+    "audit-report.md"
+   ],
+   "backendFilesChanged": [],
+   "helperCalls": 0,
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 30,
+    "problems": [],
+    "error": null
+   },
+   "authorityStatus": "active",
+   "evidenceProgress": {
+    "calls": 58,
+    "progressCalls": 56,
+    "progressKinds": {
+     "verification_run": 44,
+     "investigation_read": 7,
+     "phase_checkpoint": 3,
+     "new_failure_observed": 1,
+     "deliverable_edit": 1
+    },
+    "investigationTurns": 7,
+    "station": {
+     "mode": "single_strong_model",
+     "helpers": 0,
+     "mandatory": false
+    },
+    "stopLoss": null
+   },
+   "cost": "unknown"
+  },
+  "run5": {
+   "goalId": "g-a00e858468",
+   "status": "blocked",
+   "steps": 48,
+   "maxSteps": 48,
+   "modelCalls": 48,
+   "usage": {
+    "prompt_tokens": 405284,
+    "completion_tokens": 10785,
+    "total_tokens": 416069
+   },
+   "commitGate": {
+    "passed": false,
+    "reasons": [
+     "max_steps_reached:48",
+     "model_did_not_call_finish",
+     "empty_summary_and_deliverables",
+     "acceptance_failed"
+    ],
+    "checkedAt": 1798132937
+   },
+   "acceptanceStatus": "failed",
+   "phaseA": {
+    "pid": 843275,
+    "goalId": "g-a00e858468",
+    "status": "paused",
+    "steps": 5,
+    "wallSec": 60.0,
+    "phaseBoundaryPause": {
+     "atCheckpoint": "baseline-measure",
+     "step": 5,
+     "session": "f731a781"
+    }
+   },
+   "phaseB": {
+    "pid": 844059,
+    "session": "d8dc2561",
+    "status": "blocked",
+    "stepsBefore": 5,
+    "stepsAfter": 48,
+    "wallSec": 191.2,
+    "candidateHashBeforeResume": "0165b21892f60fc2e234b02a"
+   },
+   "checkpoint": {
+    "contract": "stage-f.dynamic-checkpoint-graph/2",
+    "nodes": {
+     "baseline-measure": {
+      "recordStatus": "recorded",
+      "dependsOn": [],
+      "verification": "unverified"
+     }
+    },
+    "deliverables": {
+     "audit-report.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "patch-summary.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     },
+     "verification-evidence.md": {
+      "recordStatus": "pending",
+      "verification": "unverified"
+     }
+    },
+    "sessions": [
+     {
+      "session": "f731a781",
+      "event": "started",
+      "at": 1798132686
+     },
+     {
+      "session": "d8dc2561",
+      "event": "resumed",
+      "at": 1798132746,
+      "resumedFrom": {
+       "activeNodes": [],
+       "step": 5,
+       "stateVersion": 5,
+       "candidateHash": "0165b21892f60fc2e234b02a",
+       "session": "f731a781",
+       "recordedNodes": [
+        "baseline-measure"
+       ]
+      },
+      "recordedNodesAtResume": [
+       "baseline-measure"
+      ]
+     }
+    ]
+   },
+   "deliverableFilesPresent": [
+    "audit-report.md",
+    "patch-summary.md",
+    "verification-evidence.md"
+   ],
+   "backendFilesChanged": [],
+   "helperCalls": 0,
+   "receiptConsistency": {
+    "ok": true,
+    "checked": 48,
+    "problems": [],
+    "error": null
+   },
+   "authorityStatus": "active",
+   "evidenceProgress": {
+    "calls": 96,
+    "progressCalls": 92,
+    "progressKinds": {
+     "verification_run": 77,
+     "phase_checkpoint": 3,
+     "investigation_read": 5,
+     "new_failure_observed": 4,
+     "deliverable_edit": 3
+    },
+    "investigationTurns": 5,
+    "station": {
+     "mode": "single_strong_model",
+     "helpers": 0,
+     "mandatory": false
+    },
+    "stopLoss": null
+   },
+   "cost": "unknown"
+  }
+ },
+ "dogfoodVerdict": {
+  "delivered": false,
+  "summary": "run5（动态检查点版，48 步预算）跨进程接手成功，写出了三份成果文件，但没有修改任何后端文件，也没有运行修改后测量或回归测试；模型在最后一步才写成果，耗尽步数，提交门判 blocked。run5 的 patch-summary 如实写明未修改代码。",
+  "manualIntervention": 0,
+  "cost": "unknown"
+ },
+ "failureEvidence": [
+  "docs/stage-f/dogfood/run5-patch-summary.md",
+  "docs/stage-f/dogfood/run5-verification-evidence.md",
+  "docs/stage-f/dogfood/run4-audit-report.md",
+  "run1（5757405 硬编码阶段版）在第 21 步被人工中止以落实架构修正，期间反复重读相同文件；run2 因驱动进程未持有 D 权威夹具而 authority_unreadable 被 blocked（驱动缺陷，非模型问题）"
+ ]
+}

@@ -114,3 +114,55 @@ def summary(state: dict) -> dict:
     return {"calls": len(ev), "progressCalls": sum(1 for e in ev if e.get("progress")), "progressKinds": kinds,
             "investigationTurns": (state or {}).get("investigationTurns", 0),
             "station": station_mode(state), "stopLoss": (state or {}).get("stopLoss")}
+
+
+EXCERPT_CHARS = 1400
+MAX_EXCERPTS = 6
+MAX_EXCERPT_TOTAL = 7000
+
+
+def remember_excerpt(gdir, step: int, tool: str, args: dict, out: dict) -> None:
+    """长目标调查的关键事实保留：把读取切片/诊断输出的有界摘录落盘，供后续步骤与接手会话使用。
+
+    只在启用动态检查点的长目标上开启；摘录是磁盘事实的引用副本，不代表验证结论。
+    """
+    from .orchestrator import read_json, write_json
+    from pathlib import Path
+    if not (Path(gdir) / "phase-checkpoint.json").is_file() or not isinstance(out, dict):
+        return
+    args = args if isinstance(args, dict) else {}
+    if tool == "read_file" and out.get("ok"):
+        key = f"read {out.get('path')} L{out.get('offset')}+{out.get('returnedLines')}"
+        text = str(out.get("content") or "")
+    elif tool == "run_sandbox":
+        key = "run " + str(args.get("command") or "")[:120]
+        text = (str(out.get("stdout") or "") + ("\n[stderr] " + str(out.get("stderr")) if out.get("stderr") else ""))
+        key += f" exit={out.get('exitCode')}"
+    else:
+        return
+    if len(text) > EXCERPT_CHARS:
+        text = text[:EXCERPT_CHARS * 2 // 3] + "\n…[摘录截断，完整内容见磁盘引用]…\n" + text[-EXCERPT_CHARS // 3:]
+    path = Path(gdir) / "evidence-excerpts.json"
+    items = [x for x in (read_json(path, []) or []) if x.get("key") != key]
+    items.append({"key": key, "step": step, "text": text})
+    write_json(path, items[-40:])
+
+
+def excerpt_block(gdir) -> str | None:
+    from .orchestrator import read_json
+    from pathlib import Path
+    items = read_json(Path(gdir) / "evidence-excerpts.json", []) or []
+    if not items:
+        return None
+    chosen, total = [], 0
+    for x in reversed(items):
+        size = len(x.get("text") or "")
+        if len(chosen) >= MAX_EXCERPTS or total + size > MAX_EXCERPT_TOTAL:
+            break
+        chosen.append(x)
+        total += size
+    lines = ["【近期调查/诊断摘录（磁盘事实副本，按时间从早到晚；不要重复读取同一内容，请把结论写入工作笔记或继续推进）】"]
+    for x in reversed(chosen):
+        lines.append(f"--- 第 {x.get('step')} 步 {x.get('key')}")
+        lines.append(str(x.get("text") or ""))
+    return "\n".join(lines)

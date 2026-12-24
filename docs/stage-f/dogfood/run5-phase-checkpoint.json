@@ -1,0 +1,127 @@
+{
+ "contract": "stage-f.dynamic-checkpoint-graph/2",
+ "goalId": "g-a00e858468",
+ "declaredBy": "model",
+ "nodes": {
+  "baseline-measure": {
+   "id": "baseline-measure",
+   "recordStatus": "recorded",
+   "dependsOn": [],
+   "branch": null,
+   "evidence": [
+    {
+     "ref": "env-logs/env-4-1.stdout.txt",
+     "exists": true,
+     "recordedAt": 1798132745,
+     "sha256": "c53481e4f79d833f0a386fdac224c5e09ef97d8f14b75ea9328bf1333ad49072",
+     "bytes": 1487
+    }
+   ],
+   "verification": {
+    "status": "unverified",
+    "reason": "recorded_not_verified"
+   },
+   "declaredAt": 1798132690,
+   "reopenCount": 0,
+   "recordedAt": 1798132745,
+   "recordedSession": "f731a781"
+  }
+ },
+ "nodeOrder": [
+  "baseline-measure"
+ ],
+ "history": [
+  {
+   "action": "declare",
+   "phase": "baseline-measure",
+   "deliverable": null,
+   "note": "",
+   "at": 1798132690,
+   "session": "f731a781"
+  },
+  {
+   "action": "activate",
+   "phase": "baseline-measure",
+   "deliverable": null,
+   "note": "",
+   "at": 1798132721,
+   "session": "f731a781"
+  },
+  {
+   "action": "record",
+   "phase": "baseline-measure",
+   "deliverable": null,
+   "note": "",
+   "at": 1798132745,
+   "session": "f731a781"
+  }
+ ],
+ "deliverables": {
+  "audit-report.md": {
+   "recordStatus": "pending",
+   "evidence": [],
+   "verification": {
+    "status": "unverified"
+   },
+   "updatedAt": 1798132686
+  },
+  "patch-summary.md": {
+   "recordStatus": "pending",
+   "evidence": [],
+   "verification": {
+    "status": "unverified"
+   },
+   "updatedAt": 1798132686
+  },
+  "verification-evidence.md": {
+   "recordStatus": "pending",
+   "evidence": [],
+   "verification": {
+    "status": "unverified"
+   },
+   "updatedAt": 1798132686
+  }
+ },
+ "resumePointer": {
+  "activeNodes": [],
+  "step": 48,
+  "stateVersion": 84,
+  "candidateHash": "60b190286d84a63be70dbdf6",
+  "session": "d8dc2561",
+  "recordedNodes": [
+   "baseline-measure"
+  ]
+ },
+ "sessions": [
+  {
+   "session": "f731a781",
+   "event": "started",
+   "at": 1798132686
+  },
+  {
+   "session": "d8dc2561",
+   "event": "resumed",
+   "at": 1798132746,
+   "resumedFrom": {
+    "activeNodes": [],
+    "step": 5,
+    "stateVersion": 5,
+    "candidateHash": "0165b21892f60fc2e234b02a",
+    "session": "f731a781",
+    "recordedNodes": [
+     "baseline-measure"
+    ]
+   },
+   "recordedNodesAtResume": [
+    "baseline-measure"
+   ]
+  }
+ ],
+ "updatedAt": 1798132926,
+ "lastAcceptance": {
+  "overallStatus": "failed",
+  "at": 1798132937,
+  "candidateHash": "60b190286d84a63be70dbdf6",
+  "realChecks": 5
+ }
+}

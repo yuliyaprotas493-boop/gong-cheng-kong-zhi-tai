@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "backend"))
 sys.path.insert(0, str(REPO / "backend" / "orca"))
 
-MAX_STEPS_TOTAL = 30
+MAX_STEPS_TOTAL = 48
 
 GOAL = """你是工作台自身后端性能与 8GB 单机长期运行稳定性改进项目的执行者。候选工作区就是本仓库后端源码的真实副本
 （backend/、scripts/、bots/ 等；backend/core-rust/target/release/console-core 为已构建的 Rust 核心）。
@@ -167,6 +167,7 @@ def main() -> None:
         return phase_b(Path(sys.argv[2]))
     run_dir, seed = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
+    d_goal(run_dir)  # 父驱动进程持有 D 权威夹具，跨子进程保持可读
     t0 = time.monotonic()
     a = subprocess.run([sys.executable, __file__, "--phase-a", str(run_dir), str(seed)], cwd=str(REPO))
     a_info = json.loads((run_dir / "phase-a.json").read_text()) if (run_dir / "phase-a.json").exists() else {}

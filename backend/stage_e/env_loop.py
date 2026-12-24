@@ -115,7 +115,8 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 state_version=int(m.get("stateVersion", 0)), candidate_diff=m.get("candidateDiff"),
                 revisions=revisions, journal=list(mem.get("journal") or []), latest=mem.get("latest"),
                 step=step, max_steps=max_steps, acceptance_pin=m.get("acceptancePin"),
-                phase_note=phase_state.prompt_block(gdir),
+                phase_note="\n\n".join(x for x in (phase_state.prompt_block(gdir),
+                                                    evidence_progress.excerpt_block(gdir)) if x) or None,
             )
         finally:
             env_context.restore_internal_logs(candidate_dir, stash)
@@ -196,7 +197,8 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
                 wb.event(gid, "phase_checkpoint", step=step, ok=bool(out.get("ok")),
                          action=args.get("action"), phase=args.get("phase"))
                 import os
-                if out.get("ok") and os.environ.get("STAGE_F_PAUSE_AT_CHECKPOINT") == "1":
+                if (out.get("ok") and args.get("action") == "record"
+                        and os.environ.get("STAGE_F_PAUSE_AT_CHECKPOINT") == "1"):
                     phase_boundary_stop = str(args.get("phase") or args.get("deliverable") or args.get("action"))
                 continue
 
@@ -249,6 +251,7 @@ def _run_loop(wb, gid: str, route: dict, messages: list[dict] | None, max_steps:
             wb.event(gid, "env_tool", step=step, tool=name, ok=bool(tool_out.get("ok")),
                      stateVersion=m.get("stateVersion", 0))
             evidence_progress.observe_call(prog, step, name, args, tool_out)
+            evidence_progress.remember_excerpt(gdir, step, name, args, tool_out)
 
         m.setdefault("envSteps", []).append(step_rec)
         remaining = max_steps - step
