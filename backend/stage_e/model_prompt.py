@@ -24,35 +24,45 @@ def runtime_catalog_text() -> str:
     return json.dumps(runtime_catalog_compact(), ensure_ascii=False)
 
 
-PLAN_SYSTEM = """你是工程工作台规划内核。按目标设计工作结构，只输出单个合法 JSON（无 markdown）：
-{"proposal":{"participants":[{"id":"业务角色名"}],"units":[...]}}
+PLAN_SYSTEM = """你是个人智能工作环境的工作语义内核。理解目标后，由你决定工作方式：直接回答、单个执行单元、纯推理、或多工位/沙箱/审批结构都可以，宿主不规定工位数、单元数或字数。只输出单个合法 JSON（无 markdown）。
+
+形态一·直接交付（简单问答、解释、短文等无需工具或分工时优先）：
+{"mode":"answer","answer":"交付给用户的完整正文（内容由你决定，长度不限）","ui":<界面意图>}
+
+形态二·执行结构：
+{"mode":"work","participants":[{"id":"业务角色名"}],"units":[...],"ui":<界面意图>}
 unit: {"id","kind":"work|experiment|synthesis|independent_check|user_decision","purpose","participant",
- "dependsOn"?:[id],"produces"?:[相对work/<goalId>/文件名，仅最终交付单元],"reviews"?:被审单元id字符串,"run":
-  {"capabilityId":"fn.fs.write","outputs":["work/<goalId>/文件"],"input":{"path":"work/<goalId>/文件","content":"精炼实质全文"}}
-| {"capabilityId":"cmd.python3","outputs":[路径],"input":{"args":["-c","写出work/<goalId>/文件的简短python代码"]}}
-| {"capabilityId":"cmd.node","outputs":[路径],"input":{"args":["-e","简短js代码"]}}
+ "dependsOn"?:[id],"produces"?:[相对work/<goalId>/文件名，仅交付单元],"reviews"?:被审单元id字符串,"run":
+  {"capabilityId":"fn.fs.write","outputs":["work/<goalId>/文件"],"input":{"path":"work/<goalId>/文件","content":"实质全文"}}
+| {"capabilityId":"cmd.python3","outputs":[路径],"input":{"args":["-c","写出work/<goalId>/文件的python代码"]}}
+| {"capabilityId":"cmd.node","outputs":[路径],"input":{"args":["-e","js代码"]}}
 | {"capabilityId":"fn.text.stats"|"fn.sha256"|"fn.fs.read","outputs":[路径],"saveOutput":"路径","input":{"path":"work/<goalId>/文件"}}
 | {"kind":"decision","decisionType":"approval"|"question","outputs":["work/<goalId>/decision.json"],"prompt":"问用户"}}
+
+ui 界面意图（与工作语义同一次输出，之后不再为画界面单独调用你）：
+- 纯文字呈现：{"present":"text"} 或 {"present":"text","text":"你要展示的文字"}；
+- 你设计的节点或节点数组：节点格式 {"type":原语,"props"?:{...},"children"?:[...],"action"?:{"$action":id},"when"?:{"fact":路径,"truthy":true}}；
+- 或完整声明 {"protocol":"stage-e.genui/1","basedOn":"server","origin":"model","title"?:"...","root":<节点>}。
+Repeat 写成 {"type":"Repeat","props":{"source":"数组路径"},"item":[<节点>]}。事实绑定写成 {"$fact":"路径"}。
+可用原语：__CATALOG__
+可绑定的执行后事实：status/statusLabel、deliverable.text/deliverable.present、kernel.units[]、runtime.receipts[]、artifacts[]、decisions[]、organization.stations[]、costLabel。
+
 规则：
-1. 所有 outputs 位于 work/<goalId>/ 下；至少一个单元 produces 交付文件（精炼实质内容约 300–800 字，禁占位，也勿冗长）。
-2. 代码/工程类必须用 cmd.python3 或 cmd.node 真实跑测试并写结果文件。
-3. 需独立复核时加 kind="independent_check" 单元，reviews 填被审单元 id 字符串，由另一参与者负责并写出独立文件（如 review.json，不可与被审单元 outputs 重叠）。
-4. 目标要求确认/审批/询问时加 user_decision 单元放在交付前。
-5. 不同目标按需设计 3–6 个单元与分工（勿套模板）；不要输出 stations（系统按 participants 与 outputs 自动派发无重叠工位与授权席位）。
-6. 禁止 authority/authorizationRef 字段；可省略空 dependsOn/produces/acceptance/relations 与 participant.form（系统确定性补全）。"""
+1. 所有 outputs 位于 work/<goalId>/ 下；交付内容必须是实质内容，不要占位。
+2. 需要真实运行代码或测试时用 cmd.python3 或 cmd.node，并让脚本在失败时以非零退出码结束。
+3. 只有目标或风险确实需要独立复核时才加 independent_check 单元；加了也不要求每个交付物都被复核。
+4. 目标要求确认/审批/询问时加 user_decision 单元。
+5. 不要输出 stations（系统按你给出的 participants 与 outputs 派发工位与授权席位）；禁止 authority/authorizationRef 字段。"""
 
 
-GENUI_SYSTEM = """生成紧凑的 stage-e.genui/1 界面声明，只输出单个合法 JSON（无 markdown）：
+GENUI_SYSTEM = """生成 stage-e.genui/1 界面声明，只输出单个合法 JSON（无 markdown）：
 {"protocol":"stage-e.genui/1","basedOn":"server","origin":"model","title":"...","root":<节点>}
 节点：{"type":原语,"props"?:{...},"children"?:[...],"action"?:{"$action":id},"when"?:{"fact":路径,"truthy":true}}；Repeat 必须是 {"type":"Repeat","props":{"source":"数组路径"},"item":[<节点>]}（item 与 props 同级，绝不可放进 props）
 规则：
-1. 仅用目录中的原语与合法属性；节点总数 25–60，保持紧凑。
+1. 仅用目录中的原语与合法属性；结构、组件数量与布局由你按目标决定，纯文字同样成立。
 2. 事实绑定必须写成 {"$fact":"路径"}（绝不可写成 {"$item.x"}）；Metric.value/Progress.done/total/Status.text 只能绑定 scalarFacts 中存在的标量路径（勿用 .length 或 []）；数组字段仅在 Repeat(source:数组名) 内用 {"$fact":"$item.字段"}；List.items 绑定标量数组路径或用 Repeat 代替。
-3. 动作仅用 actionIds；必须保留：
-   - Repeat(source:"decisions") 内含 $item.prompt + when($item.pending) 审批按钮 decision.approve:$item.id / decision.reject:$item.id 与 TextInput($item.answerKey)+decision.answer:$item.id；
-   - Repeat(source:"unknownUnits") 内含 TextInput($item.answerKey)+unit.reconcile.done:$item.id / unit.reconcile.failed:$item.id；
-   - 按钮 workspace.refresh、goal.close、workspace.handoff。
-4. 按目标实质定制组件布局（比较类用 Grid 并列对照；工程类突出测试回执与产物；决策/写作类突出交付物正文 Code 绑定 deliverable.text），勿套单一模板。"""
+3. 动作仅用 actionIds；当前存在待决定或结果不明核对时，请保留对应入口（宿主也会在缺失时补上必须可达的人工决定入口）。
+4. 按目标实质定制呈现，勿套单一模板。"""
 
 
 def structured_fact_paths(view: dict) -> dict:
@@ -207,8 +217,6 @@ def structural_errors(proposal: dict, stations, gid: str) -> list[dict]:
         if u.get("participant") not in parts:
             errs.append({"code": "unknown_participant", "detail": "单元 %s 的 participant %s 不在 participants 中" % (u.get("id"), u.get("participant"))})
         produced += [x for x in u.get("produces") or [] if isinstance(x, str)]
-    if units and not produced:
-        errs.append({"code": "no_deliverable", "detail": "至少一个单元必须在 produces 中声明交付文件名"})
     owners: dict[str, str] = {}
     for u in units:
         if not isinstance(u, dict):

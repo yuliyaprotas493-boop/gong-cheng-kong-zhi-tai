@@ -35,6 +35,27 @@ def _sources(doc) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+THINKING_POLICIES = ("auto", "enabled", "disabled")
+
+
+def thinking_policy(s: dict) -> str:
+    """思考策略：auto（默认，允许模型思考）| enabled | disabled。旧字段 disableThinking=true 等价于 disabled。"""
+    p = s.get("thinkingPolicy")
+    if isinstance(p, str) and p in THINKING_POLICIES:
+        return p
+    return "disabled" if s.get("disableThinking") is True else "auto"
+
+
+def thinking_disabled(s: dict) -> bool:
+    """只有线路明确 disabled，或 auto 且该线路已知思考会占满输出（thinkingStarvesOutput）时才关闭思考。"""
+    pol = thinking_policy(s)
+    if pol == "disabled":
+        return True
+    if pol == "enabled":
+        return False
+    return bool(s.get("thinkingStarvesOutput", False))
+
+
 def candidate_files() -> list[Path]:
     out = []
     if os.environ.get("STAGE_E_MODEL_ROUTE_FILE"):
@@ -69,7 +90,9 @@ def resolve_route() -> tuple[dict | None, dict]:
                      "timeoutSec": float(s.get("timeoutSec", 60)), "configFile": str(f),
                      "protocolTestHarness": bool(s.get("protocolTestHarness", False)),
                      "maxTokens": int(s.get("maxTokens", 4096)),
-                     "disableThinking": bool(s.get("disableThinking", False)),
+                     "thinkingPolicy": thinking_policy(s),
+                     "thinkingStarvesOutput": bool(s.get("thinkingStarvesOutput", False)),
+                     "disableThinking": thinking_disabled(s),
                      "extraBody": s.get("extraBody") if isinstance(s.get("extraBody"), dict) else None,
                      "costKnown": funding == "free",
                      "callCap": s.get("callCap"), "callLedger": s.get("callLedger")}

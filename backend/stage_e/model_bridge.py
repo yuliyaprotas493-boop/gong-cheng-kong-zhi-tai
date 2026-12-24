@@ -190,11 +190,14 @@ def derive_stations(proposal: dict, gid: str) -> list[dict]:
     return out
 
 
-def plan_with_model(text: str, gid: str, route: dict) -> dict:
+def plan_with_model(text: str, gid: str, route: dict, files_root: Path | None = None) -> dict:
+    """一次模型调用产出单一工作语义（执行结构或纯文字回答 + 界面意图）。"""
+    from .work_semantics import answer_proposal, expand_ui, spill_long_content, split_output
     catalog = json.loads(runtime_catalog_text())
+    system = PLAN_SYSTEM.replace("__CATALOG__", "、".join(primitive_catalog()))
     user = json.dumps({"goalId": gid, "goal": text, "workRoot": "work/" + gid,
                        "capabilities": [c["id"] for c in catalog]}, ensure_ascii=False)
-    messages = [{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": user}]
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     attempts: list = []
     total_ms = 0
     res: dict = {}
@@ -208,39 +211,55 @@ def plan_with_model(text: str, gid: str, route: dict) -> dict:
             raise
         total_ms += res["elapsedMs"]
         doc = extract_json(res["text"])
+        proposal, ui, mode = split_output(doc)
         plan = None
         notes: list = []
-        if not isinstance(doc, dict) or not isinstance(doc.get("proposal"), dict):
-            errs = [{"code": "malformed_output", "detail": "输出必须是含 proposal 对象的 JSON：" + json_parse_detail(res.get("text", ""))
+        if proposal is None:
+            errs = [{"code": "malformed_output", "detail": "输出必须是工作语义 JSON（mode=answer 含 answer，或含 units/proposal）："
+                     + json_parse_detail(res.get("text", ""))
                      + ("（输出因 max_tokens 被截断）" if res.get("finishReason") == "length" else "")}]
         else:
-            proposal = dict(doc["proposal"])
+            if mode == "answer":
+                proposal = answer_proposal(proposal["answer"], gid)
+            stations_in = proposal.pop("stations", None)
+            if stations_in is None and isinstance(doc, dict):
+                stations_in = doc.get("stations")
             notes = normalize_proposal(proposal, gid)
-            stations = doc.get("stations") if isinstance(doc.get("stations"), list) else derive_stations(proposal, gid)
+            stations = stations_in if isinstance(stations_in, list) else derive_stations(proposal, gid)
             errs = structural_errors(proposal, stations, gid)
             if not errs:
                 _, plan = run_kernel("compile", kernel_request(gid, text, 1, proposal))
                 errs = list(plan.get("errors") or []) + list(plan.get("userDecisions") or [])
             if plan is not None and plan.get("verdict") == "admitted" and not errs:
                 attempts.append({"attempt": i + 1, "verdict": "admitted"})
+                refs = spill_long_content(proposal, gid, files_root) if files_root is not None else []
                 deliver = [u["produces"][0] for u in proposal.get("units", []) if u.get("produces")]
                 calls = CALLS[mark:]
-                return {"shape": "model-generated", "proposal": proposal, "stations": stations,
+                mt = trace(route, attempts, total_ms, res, calls)
+                mt["thinking"] = thinking_record(route)
+                return {"shape": "model-answer" if mode == "answer" else "model-generated",
+                        "proposal": proposal, "stations": stations,
                         "ui": {"shape": "model-generated", "emphasis": "deliverable"},
                         "deliverable": ("work/" + gid + "/" + deliver[-1]) if deliver else "",
-                        "normalizations": notes,
-                        "modelTrace": trace(route, attempts, total_ms, res, calls), "modelCalls": call_records(calls)}
+                        "normalizations": notes, "workMode": mode, "contentRefs": refs,
+                        "uiIntent": expand_ui(ui), "uiIntentProvided": ui is not None,
+                        "modelTrace": mt, "modelCalls": call_records(calls)}
         attempts.append({"attempt": i + 1, "verdict": (plan or {}).get("verdict", "rejected"), "errors": errs[:8]})
         if res.get("finishReason") == "length":
             break  # 被 max_tokens 截断时原样重试只会再次截断，停止纠错以节省额度
         messages = messages + [{"role": "assistant", "content": res["text"][:12000]},
-                               {"role": "user", "content": "上一次提案未通过准入。精确错误："
+                               {"role": "user", "content": "上一次输出未通过准入。精确错误："
                                 + json.dumps(errs[:8], ensure_ascii=False) + "。请只输出修正后的 JSON。"}]
     err = ModelError("output_truncated_by_max_tokens" if res.get("finishReason") == "length"
                      else "kernel_rejected_after_repairs")
     err.trace = trace(route, attempts, total_ms, res, CALLS[mark:])  # type: ignore[attr-defined]
     err.calls = call_records(CALLS[mark:])  # type: ignore[attr-defined]
     raise err
+
+
+def thinking_record(route: dict) -> dict:
+    return {"policy": route.get("thinkingPolicy", "auto"), "disabled": bool(route.get("disableThinking")),
+            "starvesOutput": bool(route.get("thinkingStarvesOutput")), "maxTokens": route.get("maxTokens")}
 
 
 def declare_with_model(view: dict, action_ids: list[str], route: dict) -> dict:

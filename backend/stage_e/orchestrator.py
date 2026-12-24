@@ -123,6 +123,8 @@ class Workbench:
              "provenance": locals().get("provenance") or {"origin": "external" if proposal is not None or self.adapter is not None else "local_deterministic"},
              "proposal": planned["proposal"], "stationSpecs": planned["stations"], "ui": planned["ui"],
              "deliverable": planned.get("deliverable", ""), "status": "running", "paused": False,
+             "workMode": planned.get("workMode"), "contentRefs": planned.get("contentRefs") or [],
+             "uiIntent": planned.get("uiIntent"), "uiIntentProvided": bool(planned.get("uiIntentProvided")),
              "modelCalls": planned.get("modelCalls") or (locals().get("provenance") or {}).get("modelCalls", []),
              "decisions": {}, "receipts": {}, "attempts": {}, "kernelPlan": None, "kernelState": None,
              "sessions": [{"session": self.session, "event": "created", "at": int(time.time())}],
@@ -275,7 +277,9 @@ def run_unit(wb: Workbench, m, org, uid, unit) -> bool:
     inv = f"{gid}.{uid}.a{attempt}"
     wb.apply_receipts(m, [{"unitId": uid, "outcome": "started"}])
     wb.save(m)  # 崩溃时该单元停在 running → 接手时按 unknown 处理，不重放
-    receipt = execution.invoke(inv, run, wb.gdir(gid) / "files", wb.gdir(gid) / "runtime")
+    from .work_semantics import materialize_run
+    receipt = execution.invoke(inv, materialize_run(run, wb.gdir(gid) / "files"), wb.gdir(gid) / "files",
+                               wb.gdir(gid) / "runtime")
     summ = execution.summarize(receipt)
     summ.update({"unitId": uid, "station": sid, "attempt": attempt})
     m["receipts"][uid] = summ

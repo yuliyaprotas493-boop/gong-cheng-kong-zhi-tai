@@ -20,7 +20,7 @@ def plan_goal(wb, text: str, gid: str) -> tuple[dict, str, dict]:
         return planned, "local-generative-planner", {"origin": "local_deterministic", "fallbackReason": diag["reason"],
                                                      "checked": diag["checked"]}
     try:
-        planned = plan_with_model(text, gid, route)
+        planned = plan_with_model(text, gid, route, wb.gdir(gid) / "files")
         trace = planned.pop("modelTrace")
         planned["modelCalls"] = planned.pop("modelCalls", [])
         return planned, "model:" + str(trace["model"]), trace
@@ -38,26 +38,49 @@ def plan_goal(wb, text: str, gid: str) -> tuple[dict, str, dict]:
 
 
 def declaration_for(wb, gid: str, view: dict, fallback: dict, actions: list[str]) -> tuple[dict, dict]:
+    """界面声明优先来自同一份工作语义里的 ui 意图（零额外模型调用）。
+
+    只有出现新信息时才追加模型调用：ui 意图未通过同源校验（校验错误回传纠错），或执行出现失败/阻断/
+    结果不明、用户改口（generation 变化）而同一份语义里的界面不再覆盖现场。刷新与状态推进不触发调用。
+    """
     route, diag = resolve_route()
+    m = wb.meta(gid)
     if route is None:
+        intent = m.get("uiIntent")
+        if intent:
+            got = _use_intent(wb, gid, m, view, intent, actions, None)
+            if got:
+                return got
         return fallback, {"origin": "local_deterministic", "fallbackReason": diag["reason"]}
-    # 额度保护：同一目标的模型界面声明只生成一次并落盘复用（声明以 $fact 绑定实时事实，状态变化不需要重新生成）；
-    # 仅当缓存声明缺少当前必须保留的人工入口（待决定/结果不明核对）时才重新向模型请求。
     cache = wb.gdir(gid) / "model-declaration.json"
     from .model_bridge import missing_required_actions
+    trigger = _new_information(m)
     try:
         cached = json.loads(cache.read_text("utf-8"))
-        if cached.get("route") == route["id"] and cached["provenance"].get("origin") != "local_deterministic"                 and not missing_required_actions(cached["declaration"], actions):
+        if cached.get("route") == route["id"] and cached.get("trigger") == trigger                 and not missing_required_actions(cached["declaration"], actions):
             return cached["declaration"], dict(cached["provenance"], cached=True)
-        if cached.get("route") == route["id"] and cached["provenance"].get("origin") == "local_deterministic":
-            return fallback, dict(cached["provenance"], cached=True)
     except (OSError, ValueError, KeyError):
         pass
+    intent = m.get("uiIntent")
+    intent_invalid = False
+    if intent and trigger is None:
+        got = _use_intent(wb, gid, m, view, intent, actions, route)
+        intent_invalid = got is None
+        if got:
+            cache.write_text(json.dumps({"route": route["id"], "trigger": None, "declaration": got[0],
+                                         "provenance": got[1]}, ensure_ascii=False), "utf-8")
+            return got
+    if (m.get("provenance") or {}).get("origin") in ("model", "protocol_test_harness") and trigger is None and not intent_invalid:
+        prov = {"origin": "local_deterministic", "fallbackReason": "ui_not_in_work_semantics_no_extra_call",
+                "sameSemanticsUi": False}
+        cache.write_text(json.dumps({"route": route["id"], "trigger": None, "declaration": fallback,
+                                     "provenance": prov}, ensure_ascii=False), "utf-8")
+        return fallback, prov
     try:
         r = declare_with_model(view, actions, route)
-        prov = dict(r["trace"], rejections=r["rejections"])
-        cache.write_text(json.dumps({"route": route["id"], "declaration": r["declaration"], "provenance": prov,
-                                     "calls": r.get("calls", [])}, ensure_ascii=False), "utf-8")
+        prov = dict(r["trace"], rejections=r["rejections"], extraCallReason=trigger or ("ui_intent_rejected" if intent_invalid else "no_model_ui_intent"))
+        cache.write_text(json.dumps({"route": route["id"], "trigger": trigger, "declaration": r["declaration"],
+                                     "provenance": prov}, ensure_ascii=False), "utf-8")
         _note_calls(wb, gid, r.get("calls", []))
         return r["declaration"], prov
     except ModelError as e:
@@ -65,10 +88,39 @@ def declaration_for(wb, gid: str, view: dict, fallback: dict, actions: list[str]
                 "rejections": getattr(e, "rejections", [])}
         calls = getattr(e, "calls", [])
         prov["modelCalls"] = len(calls)
-        cache.write_text(json.dumps({"route": route["id"], "declaration": fallback, "provenance": prov,
-                                     "calls": calls}, ensure_ascii=False), "utf-8")
+        cache.write_text(json.dumps({"route": route["id"], "trigger": trigger, "declaration": fallback,
+                                     "provenance": prov}, ensure_ascii=False), "utf-8")
         _note_calls(wb, gid, calls)
         return fallback, prov
+
+
+def _new_information(m: dict) -> str | None:
+    if m.get("status") in ("blocked", "needs_reconcile", "rejected"):
+        return "execution_" + str(m.get("status"))
+    if int(m.get("generation") or 1) > 1 or m.get("authorityRevisions"):
+        return "goal_revised"
+    if m.get("repairs"):
+        return "repaired_after_failure"
+    return None
+
+
+def _use_intent(wb, gid, m, view, intent, actions, route):
+    from .model_bridge import missing_required_actions, origin_label, validate_declaration
+    from .work_semantics import attach_host_controls
+    decl = json.loads(json.dumps(intent, ensure_ascii=False))
+    missing = missing_required_actions(decl, actions)
+    if missing:
+        decl = attach_host_controls(decl, view, missing)
+        missing = missing_required_actions(decl, actions)
+    verdict = validate_declaration(decl, actions, view)
+    if not verdict.get("ok") or missing:
+        m.setdefault("log", []).append({"uiIntentRejected": (verdict.get("issues") or missing)[:4]})
+        return None
+    origin = origin_label(route) if route else (m.get("provenance") or {}).get("origin", "model")
+    prov = {"origin": origin, "source": "same_work_semantics", "extraModelCalls": 0,
+            "route": (route or {}).get("id"), "model": (m.get("provenance") or {}).get("model"),
+            "hostControlsAttached": bool(decl is not intent and missing == [])}
+    return decl, prov
 
 
 def _note_calls(wb, gid: str, calls: list) -> None:

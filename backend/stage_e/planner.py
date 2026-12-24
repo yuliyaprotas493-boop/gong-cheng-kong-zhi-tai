@@ -225,7 +225,7 @@ def kernel_request(goal_id: str, text: str, generation: int, proposal: dict, pri
            "goal": {"goalId": goal_id, "intentGeneration": generation, "objective": text[:2000],
                     "acceptance": "交付物真实落盘、内容忠实于目标原文，并在要求时经过独立复核",
                     "deliverables": [u["produces"][0] for u in proposal["units"] if u.get("produces")],
-                    "independentReview": any(u.get("reviews") for u in proposal["units"])},
+                    "independentReview": proposal.get("independentReview") is True},
            "authority": dict(AUTHORITY), "capabilities": KERNEL_CAPABILITIES, "proposal": proposal}
     if prior is not None:
         req["prior"] = prior
