@@ -152,8 +152,8 @@ test("Workbench 回退投影：决策置顶、成果直达、证据分页（Tabs
   assert.match(t, /是否采用 SQLite WAL 方案/);
   assert.match(t, /成果与交付/);
   assert.match(t, /推荐 SQLite WAL/);
-  assert.match(t, /进展与分工/);
-  assert.match(t, /现场与证据/);
+  assert.match(t, /完成进度/);
+  assert.match(t, /过程与技术细节/);
   assert.ok(t.indexOf("需要你决定") < t.indexOf("成果与交付"), "待决定事项应排在成果之前");
-  assert.ok(t.indexOf("成果与交付") < t.indexOf("进展与分工"), "成果应排在过程细节之前");
+  assert.ok(t.indexOf("成果与交付") < t.indexOf("完成进度"), "成果应排在过程细节之前");
 });

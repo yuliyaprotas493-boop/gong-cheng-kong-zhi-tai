@@ -154,6 +154,8 @@
 /* 布局原语 */
 .g-stack { display: flex; flex-direction: column; min-width: 0; }
 .g-row { display: flex; flex-wrap: wrap; min-width: 0; }
+.g-row > .g-stack { flex: 1; min-width: 0; }
+.g-row > .g-action { flex-shrink: 0; }
 
 .g-grid {
   display: grid;
@@ -180,25 +182,28 @@
 }
 
 .g-section.g-tone-surface {
-  padding: 14px;
+  padding: 16px;
   border-radius: var(--g-radius);
   background: var(--g-surface);
   border: 1px solid var(--g-line);
+  box-shadow: 0 1px 3px rgba(31, 28, 24, 0.04);
 }
 
 .g-section.g-tone-attention {
-  padding: 14px;
+  padding: 16px;
   border-radius: var(--g-radius);
   border: 1px solid color-mix(in srgb, var(--g-warn) 35%, var(--g-line));
   border-left: 4px solid var(--g-warn);
-  background: color-mix(in srgb, var(--g-warn) 6%, var(--g-surface));
+  background: color-mix(in srgb, var(--g-warn) 5%, var(--g-surface));
+  box-shadow: 0 2px 6px rgba(161, 82, 10, 0.06);
 }
 
 .g-callout {
-  padding: 14px;
+  padding: 16px;
   border-radius: var(--g-radius);
   border: 1px solid var(--g-line);
   background: var(--g-surface);
+  box-shadow: 0 1px 3px rgba(31, 28, 24, 0.04);
 }
 
 .g-callout-attention,
@@ -354,6 +359,7 @@
 
 .g-status {
   display: inline-flex;
+  align-self: flex-start;
   align-items: center;
   min-height: 26px;
   padding: 2px 10px;
@@ -565,6 +571,39 @@
   border-bottom: 1px solid var(--g-line);
   background: var(--g-surface-alt);
   font-size: 14px;
+}
+
+.g-tech-drawer {
+  margin-top: 20px;
+  border-top: 1px solid var(--g-line);
+  padding-top: 8px;
+  color: var(--g-dim);
+  font-size: 12.5px;
+}
+
+.g-tech-drawer summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--g-dim);
+  font-size: 12.5px;
+  touch-action: manipulation;
+}
+
+.g-tech-body {
+  padding: 8px 12px 12px;
+  border-radius: 10px;
+  background: var(--g-surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.g-tech-body p {
+  margin: 0;
+  line-height: 1.5;
 }
 
 .g-foot {

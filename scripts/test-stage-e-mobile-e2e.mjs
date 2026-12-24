@@ -208,22 +208,22 @@ try {
 
   // Part A: 真实 stage_e.server 鉴权与 SSE 实时连线
   await send("Page.navigate", { url: base + "/stage-e-genui.html" });
-  await waitFor(/本机连接密钥/);
+  await waitFor(/连接工作台/);
   await checkMobileLayout("real-connect");
   await setValue("#g-key", "wrong");
   await clickText("连接");
   await waitFor(/连接被拒绝/);
   await setValue("#g-key", key);
   await clickText("连接");
-  await waitFor(/已订阅实时推送/);
+  await waitFor(/在线/);
   await checkMobileLayout("real-intake");
 
   // Part B: 390x844 完整交互流（列表 -> 审批置顶 -> 同意 -> Prose 成果 -> Tabs 切换 -> 独立核验）
   await send("Page.navigate", { url: `http://127.0.0.1:${mockPort}/stage-e-genui.html` });
-  await waitFor(/本机连接密钥/);
+  await waitFor(/连接工作台/);
   await setValue("#g-key", "ok");
   await clickText("连接");
-  await waitFor(/近期工作现场/);
+  await waitFor(/我的任务/);
   await checkMobileLayout("mock-list");
   await shot("mobile-list.png");
 
@@ -237,13 +237,13 @@ try {
   await checkMobileLayout("mock-completed");
   await shot("mobile-4-completed.png");
 
-  assert.equal(await clickText("现场与证据"), true);
+  await evaluate("document.querySelector('.g-disclosure summary')?.click()");
   await waitFor(/峰值内存/);
-  await checkMobileLayout("mock-tabs-evidence");
-  await shot("mobile-5-evidence-tab.png");
+  await checkMobileLayout("mock-details");
+  await shot("mobile-5-details.png");
 
   assert.equal(await clickText("独立核验"), true);
-  await waitFor(/独立核验报告/);
+  await waitFor(/核验结果/);
   await checkMobileLayout("mock-verify-card");
 
   console.log("MOBILE E2E & VISUAL VERIFICATION OK; screenshots:", shots);
