@@ -124,5 +124,6 @@
   "escapeWriteOutsideWork": false
  },
  "oldContextGuardPatch": "still unmerged",
- "oldStageFLoop": "untouched, reference only"
+ "oldStageFLoop": "untouched, reference only",
+ "credentialNote": "Upstream mini serializes model_kwargs, so the live run's host-side trajectory.json (outside the repo) contained the API key. It was redacted afterwards; no key was committed. Follow-up commit makes the adapter redact api_key fields before saving checkpoints."
 }

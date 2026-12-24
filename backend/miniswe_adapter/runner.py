@@ -24,11 +24,25 @@ from miniswe_adapter.host_control import GatedModel, HostControl, atomic_write_j
 from miniswe_adapter.sandbox_env import BwrapCandidateEnvironment  # noqa: E402
 
 
+def _redact(o):
+    """Never persist credentials: drop api_key fields from serialized model config."""
+    if isinstance(o, dict):
+        for k in list(o):
+            if k in ("api_key", "apiKey") and o[k]:
+                o[k] = "<redacted>"
+            else:
+                _redact(o[k])
+    elif isinstance(o, list):
+        for v in o:
+            _redact(v)
+
+
 class AtomicCheckpointAgent(DefaultAgent):
     """Upstream DefaultAgent with only save() made atomic and mirrored for host resume."""
 
     def save(self, path, *extra):
         data = self.serialize(*extra)
+        _redact(data)
         if path:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(Path(path), data)
