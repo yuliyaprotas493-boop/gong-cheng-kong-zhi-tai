@@ -26,9 +26,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "backend"))
 
 TASKS = [
-    ("compare", "比较方案A、方案B和方案C的本地检索效果，给出选型建议，定稿前请我确认"),
-    ("engineering", "实现一个脚本并测试，然后独立复核"),
-    ("writing", "写一份本周工作总结说明，定稿前请我审批"),
+    ("compare", "比较 SQLite WAL、JSONL 与 RocksDB 三种本地持久化方案在 8GB 单机工作台上的适用性，给出选型建议，定稿前请我确认"),
+    ("engineering", "实现一个校验 JSONL 哈希链完整性并检测篡改行的 Python 脚本，编写自动化测试在沙箱中真实运行验证，然后独立复核"),
+    ("writing", "撰写一份 8GB 单机工作台 D/E 阶段单一权威账本迁移的架构决策文档（含风险约束与回滚方案），定稿前请我审批"),
 ]
 
 
@@ -133,7 +133,7 @@ def run_single_model(route: dict, root: Path):
         row["capabilities"] = {"sandboxExecution": False, "reviewableArtifactsWithReceipts": False,
                                "interactiveControls": False, "crossProcessResume": False,
                                "independentVerification": False,
-                               "userApprovalGate": "审批" in text or "确认" in text}
+                               "userApprovalGate": False}
         row["cost"] = {"costMicros": None, "known": False, "note": "中转站测试线路费用未知，不按 0 计"} \
             if route.get("funding") != "free" else {"costMicros": 0, "known": True}
         rows.append(row)
@@ -213,6 +213,22 @@ def main():
         out["strongSingleModel"] = {"status": "route_configured_not_executed_by_this_script",
                                      "route": route["id"], "protocolTestHarness": route["protocolTestHarness"]}
     out["childPeakRssKb"] = peak_kb()
+    se_rows = out.get("stageE") or []
+    sm_rows = (out.get("strongSingleModel") or {}).get("rows") or []
+    out["comparisonSummary"] = {
+        "stageEModelPlanPassed": sum(1 for r in se_rows if r.get("planningOrigin") == "model"),
+        "stageEModelGenuiPassed": sum(1 for r in se_rows if r.get("declarationOrigin") == "model"),
+        "stageECompleted": sum(1 for r in se_rows if r.get("status") == "completed"),
+        "stageEVerifyPassed": sum(1 for r in se_rows if r.get("verifyVerdict") == "PASS"),
+        "stageETotalTokens": sum((c.get("promptTokens") or 0) + (c.get("completionTokens") or 0)
+                                 for r in se_rows for c in (r.get("modelCalls") or [])),
+        "stageETotalCalls": sum(len(r.get("modelCalls") or []) for r in se_rows),
+        "singleModelAnswered": sum(1 for r in sm_rows if r.get("status") == "answered"),
+        "singleModelTotalTokens": sum(((r.get("usage") or {}).get("total_tokens") or 0) for r in sm_rows),
+        "singleModelTotalCalls": len(sm_rows),
+        "distinctGenuiPrimitiveSets": len({tuple(sorted((r.get("declarationPrimitiveCounts") or {}).keys())) for r in se_rows}),
+        "distinctUnitStructures": len({tuple((u.get("capability"), bool(u.get("reviews"))) for u in (r.get("units") or [])) for r in se_rows}),
+    }
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=2))
     print(json.dumps({k: (v if k != "stageE" else [{kk: r[kk] for kk in ("task", "status", "planningOrigin", "declarationOrigin")} for r in v])
                       for k, v in out.items()}, ensure_ascii=False, indent=1)[:6000])
