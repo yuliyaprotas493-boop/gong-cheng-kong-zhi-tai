@@ -37,6 +37,11 @@
 
 ### D6　个性学习
 
+个人偏好的本机入口是 `backend/orca/decision_evaluate.py`。用有效 `--config`、`--goal` 和相同的 `--cutoff START --end END`（Unix 秒，左闭右开）分两次执行：
+
+1. **窗口开始前**加 `--preregister PLAN --families FAMILIES --minimum-families N`；FAMILIES 是仅本人可读的任务族名 JSON 列表，至少五个独立族。另行保留返回的原始 `manifest`。拒绝覆盖原计划、回拨时钟后为已观察窗口补登。未返回收据的文件不算登记成功。
+2. **窗口结束后**加 `--plan PLAN --plan-pin MANIFEST`。原主体、项目、代次、任务族、下限及评分/样本方法都要吻合。缺族、多族、未达独立配对下限不取子集计分。只想看历史仍可不传计划；结果明确为回顾。可加 `--rollback` 离线返回基线。计划不写执行账本，指纹由可信本机观察前保管，不是外部时间证明、线上学习或真人长期盲评。
+
 按 C 阶段 company_field 的 freeze、template、evaluate 流程在私有目录预先冻结任务族、基线、样本下限及风险门槛。记录盲选、曝光、纠正、拒答与撤回，按任务族去重，分开训练和留出。运行 decision_observer_test、decision_record_test 和 07。不同项目、代次、错席、已曝光和撤回样本不得冒充独立偏好。比较命中、弃权、漏升级与不必要打扰。未达预登记门槛或出现严重事故不晋级，回退至上一规则版本。
 
 ### D7　五入口与设备
@@ -53,7 +58,7 @@
 
 已派发，不重复下单。详见 [05 多轮](D阶段工位/05-多轮意图变化.md)、[06 取舍](D阶段工位/06-九机构意见冲突与取舍.md)、[07 学习](D阶段工位/07-偏好学习与错误学习.md)、[08 恢复](D阶段工位/08-长任务异常恢复.md)、[09 文案](D阶段工位/09-五入口文案与错误提示.md)、[10 验收](D阶段工位/10-普通用户真实任务验收.md)。
 
-## 首波实测与交接
+## 首波实测与交接（历史快照，不是当前放行状态）
 
 核心代码 `c7d91fd`，从 `109ed2c` 起。使用仓库已安装的工具和离线依赖，在 Linux 上从仓库根目录运行下列命令。交接检查的退出码 1 表示缺件，单列为未完成，不计入综合检查通过数。
 
@@ -114,3 +119,33 @@ python3 -B scripts/gate-push-scan.py .
 1. 有十五路原包的隔离检出：先 `python3 -B scripts/check_field_handoff.py --bundle <本地原包>`（只读 Git 封面和必需基线；逐项列未知、错头、重复和缺项，不导入）。通过后，再将供查阅的登记分支导入隔离库，`python3 -B scripts/check_field_handoff.py`。不得为通过检查把原包、凭据或临时 refs 推到公开仓。
 2. 任何正常检出：`python3 -B scripts/check_field_cases.py` 统计 255 个资料条目（含 C8 的20个），九份模板另计，`executed=0` 指此目录检查本身不执行业务。待验证来源及候选来源由输出单列。运行 `python3 -B scripts/check_field_copy.py` 核 40 条现文与46项清单结构；用已建的 dist 和 Chromium 加 `--browser` 才能形成键盘走查证据。C2/01/05 使用 `node --test scripts/test-field-intent.mjs`，不访问模型。
 3. 运行前述 `verify_foundation.py --upgrade --stress` 等后，按**本次提交和实际环境**另记。首波的 81 项不可挪用。原始用户学习、真机跨日、多家族审核和用户签收必须另验，材料通读、编译或同家族独审不能替代。
+
+
+## 最新分支接续：哪些已经实跑，哪些不能放行
+
+**仅限独立分支，不合主线、不部署。** 本节随实质进展更新，不把资料条数、组数、真实用户数合并计算。复验用右侧远端代码提交。左侧是实测本地提交；制作远端提交时作者/时间不同，已逐项核对 Git 源码树。
+
+| 变更 | 实测本地 → 同树远端 | 源码树 |
+|---|---|---|
+| 首轮 D1 收件 | `8701cd0` → `8fbbd9e` | `45c880c7ffac7d7196b6ee242c174943f0fe0f92` |
+| 首轮 D2/D5 意图及费用 | `d2ad750` → `d2d6133` | `4bc0451b89300d8ece96131d05de4cf641fa4790` |
+| 首轮 D7 恢复，首轮正式被测最终树 | `33a9191cac57b23a8c2dedaf79da0c14f02bcfaf` → `be8c05157ab55dc0b47361a181ef235ba1069b5f` | `a6adf2b8c8021b667c23b841e63b19b73992008a` |
+| 次轮 D6 预登记与方法版本 | `b94c19ebc9a6d944c08ac19913f101b8c235a64f` → `27fcf9cfc20c54e347b53c530f161ee3142c9e51` | `906646d15f4224a20c89830d4e8c0168037bee6e` |
+| 次轮 D4/D8 成果复核与返工签收，次轮被测最终代码 | `af9d24b39a768952c5d588d87378aa8385eec8c1` → `9f852590b96fcc2cc7a501dfcdf5a4985de2d02b` | `e397968f2fa4422de31fd6239edbc57993e70dec` |
+
+**首轮正式总验收未通过。** 在原基线 `64108f5850be23f5711d0c46cb3bc6081014d5a1` 与首轮最终树，原85组均先过14，在第15组 `goal-chain` 停止：服务端基线1526项（6失败、3异常），候选1529项（5失败、2异常），候选7个问题在基线均有。两版原链未执行剩余70组；将其按原命令独立补测，各63/70通过。不能写成总门通过。
+
+- 第15组：`test_real_councils` 三项及 `test_review_families.ReviewBudget` 一项报告资源等待；`test_review_families.Routes` 一项未派出提示，符合容量不足但非性能证明；`test_terminal_session.Terminal` 两项因环境不允许 Unix 域套接字未通过。基线独有 `FixedContract.test_f06` 与 `MultiDeliveryTests.test_policy_rejects_duplicate_or_nested_destinations_and_path_allowlists` 偶发少派一件或缺回执字段；候选当次未见，未证实修复。
+- 补测的7个拒绝为 `envelope` 和6个 `acp-*` 负载：不能在本环境确认真实 cgroup 容量，未放宽。仍需在可核验容量的4核8GB目标机及具备所需本地接口的环境复跑。
+- 原15路均为 `review_required`；目录255条、9种模板，此目录自己执行业务0次。来源仍需核查：主来源41、候选来源26、重叠7，共60条。09是40条现行文案核对、两尺寸50次键盘焦点操作，不是所有业务场景或真机验收。
+
+**次轮只报受影响项，不冒充全量。** D4原来在新增第三项已审成果后仍可能沿用旧两项的验收依据。新版本在390与1440宽的本机构建中均可从总览直达验收，拒绝首件、返工、另席复审、合法增项后旧依据清空；取消确认无写入，重新填写后各只落一次签收。两席独立运行，项目、供应方和操作员为合成，不是用户实签。D6四个产品/方法用例及七个相邻模块53项通过，独立审查确认更换评分或取样方法不能再沿用旧计划。原回顾性比较未改为前瞻成绩。两项修复分别可回退。构建、类型检查、L1、9个代码文件的永久锁和推送扫描通过。综合命令保留原85组并在末尾加 `field-delivery` 为第86组；证据校验自测19项通过，单尺寸或重复标记不算通过。**未在次轮宣告86组全绿**，前述真机、真实费用、跨模型家族和长期实用成效仍未验。
+
+复跑：在指定远端提交安装锁定依赖、准备 Chromium 和本仓 Rust core。运行下列离线项目测试；完成综合验收另按上文 `verify_foundation.py --upgrade --stress`，不能跳过失败。
+
+```sh
+npm run typecheck && npm run build
+python3 -B scripts/test-field-delivery.py
+python3 -B scripts/test_verify_foundation.py
+PYTHONPATH=backend/orca:backend/channels:backend python3 -B -m unittest   test_decision_trial_plan test_decision_evaluate test_decision_partitions test_company_field   test_company_metrics decision_learning_test decision_record_test decision_observer_test
+```
