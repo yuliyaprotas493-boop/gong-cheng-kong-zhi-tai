@@ -82,12 +82,23 @@ class Mandate(unittest.TestCase):
         self.assertIn("delegation", row)
         self.assertTrue(host.dispatchable(config, row, root))
         # Origin checks currently reject mixed bindings. Isolate the dispatch guard.
+        from intent_entry import Grant, digest, submit
+        from scoped_memory import Fact, Scope, ScopedMemory
+        scope = Scope("甲", "研究", "zhongshu.1", "decision", 1)
+        memory = ScopedMemory()
+        expires = int(time.time()) + 600
+        memory.grant(scope, expires_at=expires)
+        memory.put(scope, Fact("task", 1, "private", "request"))
         goal = root["goalContract"]
-        goal["intentMaterials"] = {"token": "f"*64}
-        with patch.object(host, "live", return_value=True), patch(
-                "intent_materials.require_current", side_effect=ValueError("current material grant required")) as check:
+        contract = dict(goal["contract"], requestId="material-test", expiresAt=expires)
+        grant = Grant("甲", "研究", str(self.db.resolve()), "work", digest(contract), 1, expires)
+        _, fixed = submit(self.db, "work", contract, subject="甲", project="研究", mode="execute",
+                          generation=1, grant=grant, materials=(memory, scope, ("task",)))
+        goal["intentMaterials"] = fixed["goalContract"]["intentMaterials"]
+        with patch.object(host, "live", return_value=True):
+            self.assertTrue(host.dispatchable(config, row, root))
+            memory.revoke(scope)
             self.assertFalse(host.dispatchable(config, row, root))
-            check.assert_called_once_with(config["db"], goal)
 
     def test_replay_and_recovery(self):
         first = self.commission()
