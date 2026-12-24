@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {createElement} from 'react'
+import {renderToStaticMarkup} from 'react-dom/server'
+import {createServer} from 'vite'
+
+const server = await createServer({
+  configFile:false, server:{middlewareMode:true,hmr:false,watch:null},
+  optimizeDeps:{noDiscovery:true},
+})
+const {DependencyGraph} = await server.ssrLoadModule('/src/c-stage/graph/DependencyGraph.tsx')
+const {ComparisonTable} = await server.ssrLoadModule('/src/c-stage/comparison/ComparisonTable.tsx')
+await server.close()
+
+const html = (component, props) => renderToStaticMarkup(createElement(component, props))
+
+test('缺失前置不可当作无依赖，告警、节点、标题不泄漏内部 ID', () => {
+  const out = html(DependencyGraph, {nodes:[
+    {id:'private-id',title:'报告',dependsOn:['private-foreign']},
+  ]})
+  assert.match(out, /报告（缺 1 项）/)
+  assert.match(out, /前置步骤缺失/)
+  assert.doesNotMatch(out, /private-|>无</)
+})
+
+test('环节点及受阻下游均保留，只有涉环节点有独立告警', () => {
+  const out = html(DependencyGraph, {nodes:[
+    {id:'a',title:'制表',dependsOn:['b']},
+    {id:'b',title:'审核',dependsOn:['a']},
+    {id:'c',title:'交付',dependsOn:['a']},
+  ]})
+  assert.match(out, /循环与受阻步骤/)
+  assert.match(out, /交付/)
+  assert.equal(out.match(/aria-label="存在循环依赖"/g)?.length, 2)
+})
+
+test('评分并排展示，不把两个预测维度当作效果变化', () => {
+  const rows = [{label:'甲',before:0,after:null,unit:'分'}, {label:'乙',before:1,after:8,unit:'分'}]
+  const out = html(ComparisonTable, {rows, scores:true})
+  assert.match(out, /近期.*长期/)
+  assert.match(out, />0 分<.*>待核对<.*>1 分<.*>8 分</)
+  assert.doesNotMatch(out, /变化|700\.0%|之前|之后/)
+})
+
+test('前后评测的百分比和零基线分别处理', () => {
+  const out = html(ComparisonTable, {rows:[
+    {label:'首轮',before:0,after:12,unit:'%'},
+    {label:'次轮',before:50,after:60,unit:'%'},
+  ]})
+  assert.match(out, /12 个百分点.*基线为零/)
+  assert.match(out, /10 个百分点.*20\.0%/)
+})

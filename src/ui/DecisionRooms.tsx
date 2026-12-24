@@ -1,3 +1,4 @@
+import {ComparisonTable} from "../c-stage/comparison"
 import "./decisionRooms.css"
 
 type Assessment={
@@ -96,9 +97,13 @@ export function AdvicePanel({advice:rooms,send:save,version,children}:{
         <p>长期权重范围 · {p.weights[0]/100}% 至 {p.weights[1]/100}%</p>
         {p.boundaries.map(point=><p key={point.weight}>长期权重跨过 {point.weight} 时，首选从
           {point.before??"并列"}转为{point.after??"并列"}。</p>)}
+        <ComparisonTable scores rows={p.assessments.map(option=>({
+          label:option.name+(p.feasible.includes(option.name)?"":"（已排除）"),
+          before:option.short, after:option.long, unit:"分"
+        }))}/>
         {p.assessments.map(option=><div className="gc-evidence" key={option.name}>
           <strong>{option.name} · {p.feasible.includes(option.name)?"可行":"已排除"}</strong>
-          <p>近期评分 {option.short??"未知"} · 长期评分 {option.long??"未知"} · {option.reversible?"可撤回":"不可撤回"}</p>
+          <p>{option.reversible?"可撤回":"不可撤回"}</p>
           {option.veto&&<p>反例 · {option.veto}</p>}
           <p>风险 · {option.failure}</p><p>改选条件 · {option.reopen}</p>
           <p>依据 · {option.evidence.join("、")}</p>

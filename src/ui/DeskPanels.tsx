@@ -1,3 +1,4 @@
+import {DependencyGraph} from "../c-stage/graph"
 import {useState} from "react"
 import type {Detail} from "../goalControlTypes"
 import type {View} from "./GoalWorkspace"
@@ -44,9 +45,12 @@ export function DeskPanels({d,view,change,pending}:{d:Detail;view:View;change:(v
   const money=(value:number|string|null)=>spend&&value!=null&&!(typeof value==="number"&&!Number.isSafeInteger(value))?formatMicros(String(value),spend.unit)??"待核对":"待核对"
   const consult=thought?.consultation
   if(view==="进度")return <section aria-label="任务依赖"><h3>任务依赖</h3>
-    {d.steps.map((step,i)=><div key={step.key} className="cd-edge">
-      <b>{i+1}</b><div><strong>{step.label}</strong><p>{step.deps.length?"依赖第 "+step.deps.join("、")+" 步":"无前置步骤"}</p></div>
-      <span>{stepLabel[step.state]||"待核对"}</span></div>)}
+    {/* The owner API projects one-based positions in this snapshot. */}
+    {d.steps.every(step=>Array.isArray(step.deps)&&step.deps.every(Number.isSafeInteger))?
+      <DependencyGraph key={d.handoffSnapshot} nodes={d.steps.map((step,i)=>({
+        id:String(i+1), title:`第 ${i+1} 步 · ${step.label}`,
+        dependsOn:step.deps.map(String), state:stepLabel[step.state]||"待核对"
+      }))}/>:<p role="status">依赖记录不完整，请刷新核对。</p>}
   </section>
   if(view==="记忆与费用"&&thought)return <section><h3>我对你的了解</h3>
     {thought.cognition.map(fact=><article key={fact.name}><strong>{fact.name}</strong><p>{fact.basis}</p></article>)}
