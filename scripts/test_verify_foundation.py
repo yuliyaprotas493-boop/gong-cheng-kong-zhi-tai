@@ -15,7 +15,7 @@ class Acceptance(unittest.TestCase):
     def test_field_checks_reject_partial_runs(self):
         commands = dict(verify.commands(False))
         for name, output in (("field-cases", "Ran 6 tests in 0.1s\nOK\n"),
-                             ("field-handoff", "Ran 3 tests in 0.1s\nOK\n"),
+                             ("field-handoff", "Ran 11 tests in 0.1s\nOK\n"),
                              ("field-ui", "ℹ pass 31\n"),
                              ("field-copy", "02 structure only: 46 checks; 09 current copy: 40 source matches")):
             self.assertIn(name, commands)

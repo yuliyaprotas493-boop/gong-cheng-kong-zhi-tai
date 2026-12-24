@@ -138,7 +138,7 @@ def verify(name, log):
         require(len(re.findall(r"^OK$", log, re.MULTILINE)) == len(counts),
                 "missing clean Python result or skipped tests")
         if name in ("field-cases", "field-handoff"):
-            minimum = 9 if name == "field-cases" else 4
+            minimum = 9 if name == "field-cases" else 12
             require(int(counts[0]) >= minimum, "incomplete field suite")
         if name == "company-tests":
             expected = {"test_end_to_end", "test_partial_or_failed_cannot_pass", "test_changed_candidate_never_executes",
