@@ -174,6 +174,8 @@ def _active_calls(db, root, contract, keys=None, goal_id=None):
         raise ValueError("delegated planning proof changed")
     calls = {plan: ("plan", None, "muse.1", "strategy", digest(receipt))}
     current = set()
+    import replan_cost
+    replan_cost.include(store, root, task, calls, current, _receipt)
     selected = set(goal["stepIds"]) if keys is None else keys
     if not selected <= set(goal["stepIds"]):
         raise ValueError("unknown funded steps")
@@ -242,7 +244,7 @@ def receipts_match(db, root, contract, invocations, *, unit=None, keys=None, goa
         if len(set(invocations)) != len(invocations):
             return False
         calls, plan, current = _active_calls(db, Path(root), contract, keys, goal_id)
-        if set(invocations) - {plan} != current:
+        if set(invocations) - {plan} not in (current, {n for n in current if calls[n][0] != "replan"}):
             return False
         scope = spend.scope(db, contract)
         with spend._connection(root) as connection:

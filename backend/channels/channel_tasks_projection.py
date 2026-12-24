@@ -37,7 +37,9 @@ def _project(cls, path, stream, task_id, *, index=None, observe=None, scan=False
             if table == "counters":
                 return True
         if table is None:
-            return key in skeleton or (request is not None and key == "goalPlanning")
+            return key in skeleton or (request is not None and key in ("goalPlanning", "goalReplanning"))
+        if table == "goalReplanning" and request is not None:
+            return value["goalId"] == task_id or key == task_id + ":1"
         if table == "goalPlanning" and request is not None:
             if key != request and value.get("envelope", {}).get("requestId") == request:
                 raise ValueError("misplaced planning record")
@@ -208,7 +210,7 @@ def _try_projection(cls, path, goal_id, *, request=None):
     try:
         if path.stat().st_size >= 262144 and isinstance(goal_id, str) and len(goal_id) <= 128:
             cache_key = (path, goal_id) if request is None else (path, goal_id, "planning", request)
-            empty = cls._empty if request is None else lambda: dict(cls._empty(), goalPlanning={})
+            empty = cls._empty if request is None else lambda: dict(cls._empty(), goalPlanning={}, goalReplanning={})
             with path.open("rb") as stream:
                 before = _version(os.fstat(stream.fileno()))
                 data = lookup(cache_key, stream, empty)
@@ -304,6 +306,8 @@ class _ProjectionMixin:
         view = _GoalView(cls, data, path)
         view.goal_id = goal_id
         view._data["goalPlanning"] = data["goalPlanning"]
+        view._data["goalReplanning"] = {k: v for k, v in data.get("goalReplanning", {}).items()
+                                        if v["goalId"] == goal_id or k == goal_id + ":1"}
         return view
 
     @classmethod
