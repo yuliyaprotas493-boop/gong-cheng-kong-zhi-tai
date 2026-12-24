@@ -302,6 +302,8 @@ def _charges(connection, root, scopes, calls, unit):
             continue
         seen.add(scope)
         label = calls.get(invocation)
+        if label is None:  # charges.invocation is the primary key
+            totals.update(unknownInvocations=1, unknownCharges=1)
         stage = charge.get("stage") or (label[1] if label else "unknown")
         if stage not in spend.stages.PHASES:
             stage = "unknown"
@@ -358,7 +360,7 @@ def report(path, unit, *, cohort=None):
                 or mobile_goal.wake.read_config(path) != config or spend._identity(root) != identity):
             raise ValueError("source changed during measurement")
     complete = bool(scopes and not (totals["missing"] or totals["withoutCharges"] or
-                    totals["pending"] or totals["unverifiedReceipts"] or external))
+                    totals["pending"] or totals["unknownCharges"] or totals["unverifiedReceipts"] or external))
     per = str(Fraction(totals["spent"], accepted)) if accepted and totals["settled"] else None
     return dict(cohort=signature, unit=unit, requests=len(scopes), goals=len(goals),
                 requestsWithoutGoal=len(scopes)-len(goals), accepted=accepted,
@@ -366,6 +368,7 @@ def report(path, unit, *, cohort=None):
                 settledPartPerAcceptedMicros=per, costPerAcceptedMicros=per if complete else None,
                 **_summary(totals), stages={k: _summary(v) for k, v in sorted(phases.items())},
                 missingCharges=totals["missing"], requestsWithoutCharges=totals["withoutCharges"],
+                unknownInvocations=totals["unknownInvocations"], unknownCharges=totals["unknownCharges"],
                 unverifiedReceipts=totals["unverifiedReceipts"], outsideCohortCount=external["settled"]+external["pending"],
                 completedSubscriptionCalls=totals["subscriptionCompleted"],
                 uncertainSubscriptionCalls=totals["subscriptionUncertain"], tokens=None,
