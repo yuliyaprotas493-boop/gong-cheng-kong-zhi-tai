@@ -110,3 +110,7 @@ quota-history.jsonl
 
 # E 阶段第 4 路独立构建产物（不入仓）
 dist-stage-e-genui/
+
+# E 阶段 Rust 构建产物（不入仓）
+backend/genkernel-rust/target/
+backend/stage-e-json-rust/target/
