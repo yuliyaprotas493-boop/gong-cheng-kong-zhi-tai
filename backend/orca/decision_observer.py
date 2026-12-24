@@ -7,6 +7,7 @@ import json
 from decision_record import _digest, _identity, _learnable, _open, _strings, _text, _time, seal
 from scoped_memory import Fact
 from decision_rooms import research
+from decision_tradeoff import EVIDENCE_RULE
 
 HISTORY_BYTES = 32768
 
@@ -147,6 +148,6 @@ def observe(db, *, subject, project, request_id, version, input_version, policy_
                 now=now, safety=safety, prediction=dict(as_of=cutoff, domain=domain, context=context,
                                          audience=_digest(asdict(scope)),
                                          personal=personal,
-                                         professional=result, consultation=plan,
+                                         professional=result, consultation=plan, evidenceRule=EVIDENCE_RULE,
                                          assessments=assessment,
                                          **({"groups": groups} if groups is not None else {})))

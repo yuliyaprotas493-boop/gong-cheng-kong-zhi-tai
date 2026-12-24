@@ -15,7 +15,7 @@ export type Advice={
   blind?:false;personal:string|null
   professional:{
     recommendation:string|null;alternative:string|null;reason:string;feasible:string[]
-    weights:[number,number];assessments:Assessment[]
+    weights:[number,number];assessments:Assessment[];evidence_pending?:string[]
     boundaries:{weight:string;before:string|null;after:string|null}[]
   }
   consultation:{reason:string;extra:number;planned:number;independent_families:number}
@@ -25,6 +25,7 @@ export type Advice={
 const explanations:Record<string,string>={
   unknown:"材料不足，暂时无法比较。",blocked:"没有符合条件的方案。",sensitive:"首选尚未确定，请核对权重和取舍。",
   stable:"当前权重范围内首选不变。",covered:"已有意见覆盖这个问题。",pending:"已纳入原咨询计划。",
+  sources_unverified:"历史意见的来源尚待核对，暂不计为已覆盖。",
   no_change:"继续咨询不会改变行动。",unauthorized:"未获追加咨询授权。",limit:"已达到咨询预算上限。",
   no_peer:"未确认可用的独立同行意见对。",check:"可再核对一次关键分歧，尚未派发。"
 }
@@ -69,6 +70,7 @@ export function AdvicePanel({advice:rooms,send:save,version,children}:{
   advice:Advice;send?:(action:string,args:Record<string,unknown>)=>void;version?:string;children?:React.ReactNode
 }){
   const {personal,professional:p,consultation}=rooms
+  const status=(name:string)=>p.evidence_pending?.includes(name)&&p.feasible.includes(name)?"依据待核":p.feasible.includes(name)?"可行":"已排除"
   const disagreement=personal&&p.recommendation&&personal!==p.recommendation
   function feedback(view?:Reading){
     if(!save||!version)return null
@@ -98,11 +100,11 @@ export function AdvicePanel({advice:rooms,send:save,version,children}:{
         {p.boundaries.map(point=><p key={point.weight}>长期权重跨过 {point.weight} 时，首选从
           {point.before??"并列"}转为{point.after??"并列"}。</p>)}
         <ComparisonTable scores rows={p.assessments.map(option=>({
-          label:(p.feasible.includes(option.name)?"可行":"已排除")+" · "+option.name,
+          label:status(option.name)+" · "+option.name,
           before:option.short, after:option.long, unit:"分"
         }))}/>
         {p.assessments.map(option=><div className="gc-evidence" key={option.name}>
-          <strong>{option.name} · {p.feasible.includes(option.name)?"可行":"已排除"}</strong>
+          <strong>{option.name} · {status(option.name)}</strong>
           <p>{option.reversible?"可撤回":"不可撤回"}</p>
           {option.veto&&<p>反例 · {option.veto}</p>}
           <p>风险 · {option.failure}</p><p>改选条件 · {option.reopen}</p>

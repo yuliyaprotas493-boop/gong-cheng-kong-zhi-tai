@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from decision_observer import observe, import_choice
 from decision_record import feedback
@@ -28,6 +29,52 @@ class ObserverTests(unittest.TestCase):
                          memory=self.memory, scope=self.scope, refs=("1", "2", "3", "4"),
                          domain="engineering", context="mobile", candidates=(self.a, self.b),
                          weights=(5000, 8000), inquiry=self.inquiry, budget=self.budget)
+
+    def test_legacy_source_unverified_read_does_not_rewrite_private_observation(self):
+        import decision_observer as observer
+        import decision_tradeoff as tradeoff
+        from decision_record import _identity, _open
+        from decision_rooms import display_prediction
+        a=replace(self.a,short=20,long=20,evidence=("待验证",))
+        # Recreate the exact legacy behavior through the ordinary private seal.
+        with patch.object(tradeoff,"known_source",return_value=True), patch.object(observer,"EVIDENCE_RULE",None):
+            old=self.read(candidates=(a,self.b))
+        self.assertEqual(old["recommendation"],"A")
+        path,key=_identity(self.db,**self.ids)
+        def stored():
+            with _open(path) as conn:
+                return conn.execute("SELECT body,sealed FROM decisions WHERE key=?",(key,)).fetchone()
+        original=stored()
+        professional,plan=display_prediction(json.loads(original[0])["prediction"])
+        self.assertEqual((professional["recommendation"],professional["reason"],plan["independent_families"]),
+                         (None,"unknown",0))
+        self.assertEqual(stored(),original)
+        new=self.read(version="2",candidates=(a,self.b))
+        self.assertEqual((new["recommendation"],new["stop_reason"]),(None,"unknown"))
+        self.assertEqual(new["prediction"]["evidenceRule"],tradeoff.EVIDENCE_RULE)
+        self.assertEqual(stored(),original)
+
+    def test_legacy_stable_opinion_count_is_not_verified_by_stable_ranking(self):
+        import decision_observer as observer
+        import decision_tradeoff as tradeoff
+        from decision_record import _identity, _open
+        from decision_rooms import display_prediction
+        a,b=replace(self.a,short=10,long=0),replace(self.b,short=0,long=10)
+        opinion=Opinion(self.inquiry,"peer","A","B","待验证","risk","test")
+        args=dict(candidates=(a,b), weights=(0,3000), opinions=[opinion])
+        with patch.object(tradeoff,"known_source",return_value=True), patch.object(observer,"EVIDENCE_RULE",None):
+            old=self.read(**args)
+        self.assertEqual((old["recommendation"],old["prediction"]["consultation"]["independent_families"]),("A",1))
+        path,key=_identity(self.db,**self.ids)
+        def stored():
+            with _open(path) as conn:
+                return conn.execute("SELECT body,sealed FROM decisions WHERE key=?",(key,)).fetchone()
+        original=stored()
+        professional,plan=display_prediction(json.loads(original[0])["prediction"])
+        self.assertEqual((professional["recommendation"],plan["reason"],plan["independent_families"]),("A","stable",0))
+        new=self.read(version="2",**args)
+        self.assertEqual(new["prediction"]["consultation"]["independent_families"],0)
+        self.assertEqual(stored(),original)
 
     def sample(self, ref, choice, **changes):
         event = dict(source="user", scope="project", shown=[], event_id=ref, request_id=ref,

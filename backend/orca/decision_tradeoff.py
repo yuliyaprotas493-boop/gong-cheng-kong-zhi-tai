@@ -4,6 +4,7 @@ No budget reservation, council creation, dispatch or authority here.
 """
 from dataclasses import asdict, dataclass
 from fractions import Fraction
+import unicodedata
 
 from decision_record import _text, _strings
 
@@ -42,6 +43,34 @@ class Candidate:
                 _integer(number)
 
 
+EVIDENCE_RULE = "explicit-source-v1"
+
+
+def known_source(source):
+    # These are declared absence markers, not a substitute for actual
+    # provenance checks by the trusted provider of the professional assessment.
+    label = unicodedata.normalize("NFKC", source).strip().casefold()
+    return label not in ("待验证", "待核实", "未验证", "未核验", "未知", "unknown", "unverified")
+
+
+def pending_sources(result):
+    """Protect comparisons, including old immutable advice, without blaming
+    an unknown source or silently removing a feasible alternative."""
+    names = [c["name"] for c in result["assessments"]
+             if not c["evidence"] or not all(known_source(s) for s in c["evidence"])]
+    if not names:
+        return result
+    pending = set(names)
+    result = dict(result, evidence_pending=names, assessments=[
+        dict(c, short=None, long=None) if c["name"] in pending else c for c in result["assessments"]])
+    if pending.intersection(result["feasible"]):
+        result.update(recommendation=None, alternative=None, long_term=None,
+                      reason="unknown", boundaries=[])
+        for key in ("frontier", "endpoints", "crossover"):
+            result.pop(key, None)
+    return result
+
+
 def compare(candidates, weights):
     """Check the entire interval. Pairwise margins are linear, so the same
     winner at both ends also wins inside. Unresolved ties remain unknown.
@@ -58,9 +87,10 @@ def compare(candidates, weights):
                   alternative=None, boundaries=[], feasible=[c.name for c in allowed],
                   assessments=[asdict(c) for c in candidates],
                   excluded=[c.name for c in candidates if c not in allowed])
+    result = pending_sources(result)
     if not allowed:
         return dict(result, reason="blocked")
-    if any(c.long is None or c.short is None for c in allowed):
+    if result.get("reason") == "unknown" or any(c.long is None or c.short is None for c in allowed):
         return dict(result, reason="unknown")
     frontier = [c for c in allowed if not any(
         d.short >= c.short and d.long >= c.long and (d.short, d.long) != (c.short, c.long)
@@ -175,7 +205,7 @@ def consult(result, *, inquiry, budget, authorized=False, changes_action=False,
         raise ValueError("invalid opinion")
     eligible = set(result.get("frontier", ()))
     families = {o.family.strip().casefold() for o in opinions if o.inquiry == inquiry
-                and o.recommendation in eligible and o.alternative in eligible}
+                and o.recommendation in eligible and o.alternative in eligible and known_source(o.evidence)}
     reusable = families.difference(f.strip().casefold() for f in _strings(independent_of))
     reusable.difference_update(("unknown", "unverified"))
     available = budget.available() - _integer(planned)

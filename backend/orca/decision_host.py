@@ -170,9 +170,9 @@ def intake(path, policy, config, command, envelope, factory):
         ledger.advice_seen(db, **_ids(rule, version), mark=True)
         from decision_culture import current_suggestions
         culture = current_suggestions(config, rule, culture, path=path, mode=mode, config_path=policy["config"])
+        professional, consultation = decision_rooms.display_prediction(prediction)
         return dict(state="advice_only", advice=dict(
-            professional=prediction["professional"], culture=culture,
-            consultation=prediction["consultation"], personal=None))
+            professional=professional, culture=culture, consultation=consultation, personal=None))
     prepared = _materials(decision, culture)
     fingerprint = intent_entry.digest(spec)
     def current():
@@ -254,9 +254,9 @@ def project(db, row, brief, steps=(), *, config_path):
     memory, refs = decision_samples.history(db, scope, now)
     bundle = memory.compile(scope, required=(), optional=refs, now=now, max_bytes=32768)
     current = set(bundle.refs).issuperset(map(tuple, decision["samples"]))
+    professional, consultation = decision_rooms.display_prediction(prediction, steps)
     result.update(personal=prediction["personal"]["choice"] if current else None,
-                  professional=prediction["professional"],
-                  consultation=decision_rooms.scheduled(prediction["consultation"], steps))
+                  professional=professional, consultation=consultation)
     culture = decision_rooms.culture(enabled=True, materials=materials)
     if culture:
         result["culture"] = culture
@@ -314,7 +314,7 @@ def respond(path, config, row, body):
                 raise ValueError("advice not viewed")
             materials = views(db, row, record, config_path=str(Path(path).resolve()))
             refs = {("culture", v["source"], v["version"]) for v in materials}
-            if decision["prediction"]["professional"]["recommendation"]:
+            if decision_rooms.display_prediction(decision["prediction"])[0]["recommendation"]:
                 refs.add(("professional", "professional", 1))
             key = (body["track"], body["source"], ledger._time(body["sourceVersion"]))
             if key not in refs:

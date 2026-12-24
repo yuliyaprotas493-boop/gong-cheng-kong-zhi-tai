@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from decision_record import outcomes, room_feedback, room_outcomes, seal
-from decision_rooms import culture, research
-from decision_tradeoff import Candidate, Inquiry, CallBudget, Opinion, compare
+from decision_rooms import culture, research, display_prediction
+from decision_tradeoff import EVIDENCE_RULE, Candidate, Inquiry, CallBudget, Opinion, compare
 
 
 class Research(TestCase):
@@ -17,6 +17,42 @@ class Research(TestCase):
         self.args = dict(candidates=(self.a, self.b), weights=(0, 10000),
                          inquiry=self.inquiry, budget=CallBudget(10, 1, 4, 1, 2, 2, 1),
                          authorized=True, changes_action=True)
+
+    def test_explicit_missing_source_does_not_rank_or_remove_candidate(self):
+        a = replace(self.a, short=20, long=20, evidence=("待验证",))
+        b = replace(self.b, short=1, long=1)
+        result = compare([a,b], (0,10000))
+        self.assertEqual((result["reason"],result["recommendation"],result["feasible"]),
+                         ("unknown",None,["A","B"]))
+        self.assertEqual(result["evidence_pending"],["A"])
+        self.assertEqual([c["short"] for c in result["assessments"]], [None,1])
+        self.assertIsNone(compare([a,replace(b,evidence=("ＵＮＫＮＯＷＮ",))], (0,10000))["recommendation"])
+        # Known hard limits still exclude an over-budget alternative.
+        self.assertEqual(compare([replace(a,eligible=False),b], (0,10000))["recommendation"], "B")
+        self.assertEqual(compare([replace(a,evidence=("measured",)),b],(0,10000))["recommendation"],"A")
+
+    def test_pending_opinion_is_not_a_completed_independent_review(self):
+        opinion = Opinion(self.inquiry, "external-model", "A", "B", "待验证", "risk", "test")
+        result = research(**(self.args | dict(opinions=[opinion],authorized=False)))
+        self.assertEqual((result["consultation"]["independent_families"],result["consultation"]["reason"],
+                          result["consultation"]["extra"]), (0,"unauthorized",0))
+        result = research(**(self.args | dict(opinions=[replace(opinion,evidence="measured")],authorized=False)))
+        self.assertEqual((result["consultation"]["independent_families"],result["consultation"]["reason"]), (1,"covered"))
+
+    def test_legacy_advice_is_projected_without_editing_sealed_records(self):
+        result=compare([replace(self.a,short=20,long=20),self.b],(0,10000))
+        result["assessments"][0]["evidence"]=["待验证"]  # format produced by old comparator
+        prediction=dict(professional=result,consultation=dict(reason="stable",extra=0,planned=0,independent_families=0))
+        first, plan=display_prediction(prediction,[])
+        self.assertEqual((first["reason"],first["recommendation"],plan["reason"]),("unknown",None,"unknown"))
+        self.assertEqual((prediction["professional"]["recommendation"],prediction["professional"]["assessments"][0]["short"]),("A",20))
+        result=compare([self.a,self.b], (0,10000))
+        historical=dict(professional=result,consultation=dict(reason="covered",extra=0,planned=0,independent_families=1))
+        _,plan=display_prediction(historical,[])
+        self.assertEqual((plan["reason"],plan["independent_families"],plan["extra"]),("sources_unverified",0,0))
+        self.assertEqual(historical["consultation"]["independent_families"],1)
+        self.assertEqual(display_prediction(dict(historical,evidenceRule=EVIDENCE_RULE),[])[1],
+                         historical["consultation"])
 
     def test_existing_councils_and_family_casing(self):
         steps = [dict(key="work", action="text", seat="planner", effort="max",

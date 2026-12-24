@@ -70,6 +70,77 @@ class Chain(unittest.TestCase):
         brief = self.api("detail")["brain"]
         self.assertIn("独审驳回后可自动返工，整份委托已用 0/1 次。", brief["decisions"])
 
+    def test_field_budget_culture_and_unknown_sources(self):
+        # Derived I39 positive/stop condition; costs and alternative are synthetic,
+        # distinct from the host's independently authorized real spending cap.
+        a,b=self.spec["candidates"]
+        a.update(name="R04执行方案",cost=150,short=20,long=20,eligible=True,evidence=["合成投运核验4项"])
+        b.update(name="替代执行方案",cost=161,short=40,long=40,eligible=False,evidence=["合成预算超160"])
+        self.spec["culture"]["materials"][0]["interpretation"]="仅表达对备选方案的偏爱"
+        self.spec["mode"]="suggest"
+        with_culture=self.intake()["advice"]
+        self.spec["mode"]="discuss"
+        self.spec["culture"]["enabled"]=False
+        without=self.intake()["advice"]
+        self.assertEqual(with_culture["professional"],without["professional"])
+        self.assertEqual(without["professional"]["recommendation"],a["name"])
+        self.assertEqual(without["professional"]["excluded"],[b["name"]])
+        self.assertEqual(without["consultation"]["independent_families"],0)
+        self.assertIsNone(without["culture"])
+        a["evidence"]=["待验证"]
+        self.spec["culture"]["enabled"]=True
+        missing=self.intake()["advice"]["professional"]
+        self.assertEqual((missing["recommendation"],missing["reason"]),(None,"unknown"))
+        self.assertEqual(missing["assessments"][0]["short"],None)
+        b.update(eligible=True,cost=160,evidence=["合成预算合格"])
+        partial=self.intake()["advice"]["professional"]
+        self.assertEqual(partial["feasible"],[a["name"],b["name"]])
+        self.assertIsNone(partial["recommendation"])
+        self.assertEqual(partial["assessments"][1]["short"],40)
+        b["evidence"]=["unknown"]
+        self.assertIsNone(self.intake()["advice"]["professional"]["recommendation"])
+        self.spec["mode"]="execute"
+        preview=self.intake("plan")
+        self.assertEqual(preview["state"],"mandate_ready")
+        self.assertEqual(preview["mandate"]["cap"],str(self.rule["cap"]))
+        self.assertFalse(self.prompts())
+        self.assertFalse(wake.read_config(self.path)["goals"])
+
+    def test_source_rules_cover_old_and_new_private_observations(self):
+        import decision_tradeoff as tradeoff
+        self.spec["mode"]="discuss"
+        self.spec["candidates"][0]["evidence"]=["待验证"]
+        with patch.object(tradeoff,"known_source",return_value=True), patch.object(host.decision_observer,"EVIDENCE_RULE",None):
+            old=self.intake()["advice"]
+        self.assertEqual(old["professional"]["recommendation"],"复用缓存")
+        ids=host._ids(self.rule,"rooms:"+host.intent_entry.digest(self.spec))
+        historical=host._sealed(self.db,ids)
+        self.assertIsNone(self.intake()["advice"]["professional"]["recommendation"])
+        self.assertEqual(host._sealed(self.db,ids),historical)
+        a,b=self.spec["candidates"]
+        a.update(short=10,long=0,evidence=["合成核验"])
+        b.update(short=0,long=10,evidence=["合成核验"])
+        self.spec["weights"]=[0,10000]
+        self.spec["opinions"]=[dict(inquiry=dict(question=self.spec["context"],evidence_version=self.rule["envelope"],
+                       purpose=self.spec["domain"]),family="sim-b",recommendation=a["name"],alternative=b["name"],
+                       evidence="待验证",unknown="缺失",reconsider="来源到齐")]
+        with patch.object(tradeoff,"known_source",return_value=True), patch.object(host.decision_observer,"EVIDENCE_RULE",None):
+            self.intake()
+        ids=host._ids(self.rule,"rooms:"+host.intent_entry.digest(self.spec))
+        raw=host._sealed(self.db,ids)
+        self.assertEqual(raw["prediction"]["consultation"]["reason"],"covered")
+        historical=self.intake()["advice"]["consultation"]
+        self.assertEqual(host._sealed(self.db,ids),raw)
+        self.assertEqual((historical["reason"],historical["independent_families"]),("sources_unverified",0))
+        self.spec["opinions"][0]["evidence"]="未知"
+        current=self.intake()["advice"]["consultation"]
+        self.assertEqual((current["independent_families"],current["extra"]),(0,0))
+        self.spec["opinions"][0]["evidence"]="合成已核材料"
+        known=self.intake()["advice"]["consultation"]
+        self.assertEqual((known["reason"],known["independent_families"]),("covered",1))
+        self.assertFalse(self.prompts())
+        self.assertFalse(wake.read_config(self.path)["goals"])
+
     def test_modes(self):
         self.assertEqual(self.intake("plan")["state"], "mandate_ready")
         self.spec["mode"] = "discuss"

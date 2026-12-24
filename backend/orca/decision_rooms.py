@@ -2,7 +2,7 @@
 every read. Cultural material never enters a decision, a budget or a plan.
 """
 from decision_record import _text, _time
-from decision_tradeoff import compare, consult, council_count, opinion_pairs
+from decision_tradeoff import EVIDENCE_RULE, compare, consult, council_count, opinion_pairs, pending_sources
 
 
 def research(*, inquiry, candidates, weights, budget, opinions=(), independent_of=(),
@@ -19,6 +19,23 @@ def research(*, inquiry, candidates, weights, budget, opinions=(), independent_o
                    independent_of=independent_of, planned=planned, authorized=authorized,
                    changes_action=changes_action)
     return dict(professional=result, consultation=plan)
+
+
+def display_prediction(prediction, steps=None):
+    """Read old observations honestly without rewriting them or scheduling work."""
+    original = prediction["professional"]
+    professional = pending_sources(original)
+    plan = prediction["consultation"]
+    if steps is not None:
+        plan = scheduled(plan, steps)
+    if professional["reason"] == "unknown" and original["reason"] != "unknown":
+        plan = dict(plan, reason="unknown", extra=0, independent_families=0)
+    elif prediction.get("evidenceRule") != EVIDENCE_RULE:
+        # The historical observation stored a count, not the cited opinions.
+        plan = dict(plan, independent_families=0)
+        if plan["reason"] == "covered":
+            plan.update(reason="sources_unverified", extra=0)
+    return professional, plan
 
 
 def culture(*, enabled=False, materials=()):
