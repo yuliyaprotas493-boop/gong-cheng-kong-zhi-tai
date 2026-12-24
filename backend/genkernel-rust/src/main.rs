@@ -4,7 +4,7 @@
 //!   genkernel schema                               输出契约版本
 //!   genkernel selftest                             内置最小自检
 //! 退出码：0 准入/接受；1 拒绝或需用户决定；2 输入畸形/用法错误。
-mod json;
+use stage_e_json::kernel as json;
 mod kernel;
 mod sha256;
 

@@ -1,0 +1,8 @@
+[package]
+name = "stage-e-json"
+version = "0.1.0"
+edition = "2021"
+description = "Stage E shared zero-dependency JSON parser/serializer with unified number semantics"
+
+[profile.release]
+overflow-checks = true

@@ -1,0 +1,316 @@
+"""Stage E 集成 · 统一端到端工作台编排器（状态、目标提交、调度与真实执行）。
+
+目标 → 规划器 + genkernel compile（准入、波次）→ genorg 动态工位/属主锁/Rust 席位判定
+→ gen-runtime bwrap 真实执行 → 回执回写 genkernel apply 与 genorg 共享板。
+用户决定、暂停/恢复、重规划见 control.py；连续性胶囊与冷启动接手见 handoff.py；视图见 views.py。
+
+全部状态落盘在 <workspace>/<goalId>/；内存里不保存任何不可从磁盘重建的事实，
+因此新会话只需目录即可接手。结果不明（unknown）的单元绝不自动重放。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "genorg"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from genorg.organization import GenerativeOrganization, OrgError  # noqa: E402
+
+from . import execution  # noqa: E402
+from .planner import kernel_request, local_planner, run_kernel  # noqa: E402
+
+RESOURCES = [{"id": "gen-runtime-local", "kind": "local-process", "sourceId": "local", "paid": False,
+              "capabilities": ["runtime"], "memoryMb": 160}]
+ENVELOPE = {"authoritySeats": ["bing.1", "gong.1", "xing.1", "menxia.1", "li_ritual.1", "zhongshu.1"],
+            "allowedActions": ["implement", "research", "build", "verify", "review", "document", "plan"],
+            "writeScopes": ["work"], "forbiddenPaths": []}
+TERMINAL_STATIONS = ("done", "failed", "revoked", "expired", "handed_off", "rejected")
+
+
+def write_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+class Workbench:
+    def __init__(self, root: Path, adapter=None):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.adapter = adapter
+        self.lock = threading.RLock()
+        self.listeners: list = []
+        self.session = uuid.uuid4().hex[:8]
+
+    # ------------------------------------------------------------ storage
+    def gdir(self, gid: str) -> Path:
+        if not gid or "/" in gid or gid.startswith("."):
+            raise KeyError(gid)
+        return self.root / gid
+
+    def meta(self, gid: str) -> dict:
+        m = read_json(self.gdir(gid) / "meta.json")
+        if m is None:
+            raise KeyError(gid)
+        return m
+
+    def save(self, m: dict) -> None:
+        m["updatedAt"] = int(time.time())
+        write_json(self.gdir(m["goalId"]) / "meta.json", m)
+
+    def org(self, gid: str) -> GenerativeOrganization:
+        o = GenerativeOrganization(self.gdir(gid) / "org")
+        o.configure(resources=RESOURCES)
+        o.set_workspace_root(self.gdir(gid) / "files")
+        return o
+
+    def event(self, gid: str, kind: str, **fields) -> None:
+        rec = {"at": int(time.time()), "goalId": gid, "kind": kind, "session": self.session, **fields}
+        with open(self.gdir(gid) / "events.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        for q in list(self.listeners):
+            q(rec)
+
+    def list_goals(self) -> list[dict]:
+        from .views import STATUS_LABEL
+        out = []
+        for d in sorted(self.root.iterdir()):
+            m = read_json(d / "meta.json") if d.is_dir() else None
+            if m:
+                out.append({"id": m["goalId"], "title": m["text"][:80], "status": m["status"],
+                            "statusLabel": STATUS_LABEL.get(m["status"], m["status"]), "shape": m["shape"]})
+        return out
+
+    def view(self, gid: str) -> dict:
+        from .views import build_view
+        return build_view(self, gid)
+
+    # ------------------------------------------------------------ goal submission
+    def submit(self, text: str, proposal: dict | None = None) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("目标不能为空")
+        gid = "g-" + uuid.uuid4().hex[:10]
+        (self.gdir(gid) / "files" / "work" / gid).mkdir(parents=True, exist_ok=True)
+        if proposal is not None:
+            planned = {"shape": "external", "proposal": proposal, "stations": proposal.get("stations", []),
+                       "ui": {"shape": "external", "emphasis": "deliverable"}, "deliverable": ""}
+            name = "external-proposal"
+        elif self.adapter is not None:
+            planned, name = self.adapter(text, gid), "external-adapter"
+        else:
+            planned, name = local_planner(text, gid), "local-generative-planner"
+        m = {"goalId": gid, "text": text, "generation": 1, "shape": planned["shape"], "planner": name,
+             "proposal": planned["proposal"], "stationSpecs": planned["stations"], "ui": planned["ui"],
+             "deliverable": planned.get("deliverable", ""), "status": "running", "paused": False,
+             "decisions": {}, "receipts": {}, "attempts": {}, "kernelPlan": None, "kernelState": None,
+             "sessions": [{"session": self.session, "event": "created", "at": int(time.time())}],
+             "handoffs": [], "log": [], "createdAt": int(time.time())}
+        req = kernel_request(gid, text, 1, planned["proposal"])
+        write_json(self.gdir(gid) / "kernel-request.json", req)
+        _, plan = run_kernel("compile", req)
+        write_json(self.gdir(gid) / "kernel-plan.json", plan)
+        m["kernelPlan"] = plan
+        if plan.get("verdict") != "admitted":
+            m["status"] = "rejected"
+            self.save(m)
+            self.event(gid, "kernel_rejected", verdict=plan.get("verdict"), errors=plan.get("errors"))
+            return self.view(gid)
+        self.event(gid, "kernel_admitted", waves=len(plan["execution"]["waves"]), digest=plan["structureDigest"])
+        org = self.org(gid)
+        org.open_goal(gid, 1, ENVELOPE)
+        apply_stations(self, m, org, planned["stations"], "p-initial")
+        self.save(m)
+        self.advance(gid)
+        return self.view(gid)
+
+    # ------------------------------------------------------------ kernel state helpers
+    def kstatus(self, m) -> dict:
+        st = m.get("kernelState")
+        if st:
+            return {u["id"]: u["status"] for u in st["units"]}
+        return {u["id"]: ("done" if u["state"] == "done" else "pending") for u in m["kernelPlan"]["execution"]["units"]}
+
+    def apply_receipts(self, m, receipts) -> dict:
+        payload = {"schema": "genkernel.workspace.v1", "plan": m["kernelPlan"], "receipts": receipts}
+        if m.get("kernelState"):
+            payload["state"] = m["kernelState"]
+        _, st = run_kernel("apply", payload)
+        if not st.get("accepted"):
+            raise RuntimeError("kernel apply rejected: " + json.dumps(st.get("errors"), ensure_ascii=False)[:400])
+        m["kernelState"] = st
+        write_json(self.gdir(m["goalId"]) / "kernel-state.json", st)
+        return st
+
+    @staticmethod
+    def unit(m, uid) -> dict:
+        return next(u for u in m["proposal"]["units"] if u["id"] == uid)
+
+    # ------------------------------------------------------------ scheduler
+    def advance(self, gid: str) -> None:
+        with self.lock:
+            m = self.meta(gid)
+            if m["status"] in ("completed", "blocked", "rejected", "needs_reconcile"):
+                return
+            org = self.org(gid)
+            for _ in range(200):
+                status = self.kstatus(m)
+                if any(v == "unknown" for v in status.values()):
+                    m["status"] = "needs_reconcile"
+                    break
+                if any(v in ("failed", "cancelled") for v in status.values()):
+                    m["status"] = "blocked"
+                    break
+                if any(d["state"] == "pending" for d in m["decisions"].values()):
+                    m["status"] = "awaiting_decision"
+                    break
+                if m["paused"]:
+                    m["status"] = "paused"
+                    break
+                deps = {u["id"]: u["dependsOn"] for u in m["kernelPlan"]["execution"]["units"]}
+                ready = [uid for uid, s in status.items() if s == "pending"
+                         and all(status.get(d) == "done" for d in deps.get(uid, []))]
+                if not ready:
+                    if status and all(s == "done" for s in status.values()):
+                        complete_finished_stations(self, m, org)
+                        m["status"] = "completed"
+                        self.event(gid, "goal_completed")
+                    else:
+                        m["status"] = "blocked"
+                    break
+                uid = ready[0]
+                unit = self.unit(m, uid)
+                run = unit.get("run") or {}
+                if run.get("kind") == "decision":
+                    from .control import open_or_settle_decision
+                    if open_or_settle_decision(self, m, org, uid, unit):
+                        break
+                    continue
+                if not run_unit(self, m, org, uid, unit):
+                    break
+                m["status"] = "running"
+            self.save(m)
+            if m["status"] in ("completed", "blocked", "needs_reconcile"):
+                from .handoff import seal
+                seal(self, m, m["status"])
+
+
+def apply_stations(wb: Workbench, m, org, specs, pid) -> dict:
+    stations = []
+    for s in specs:
+        stations.append({"key": s["key"], "responsibility": f"承担目标中「{s['key']}」的工作",
+                         "authoritySeat": s["seat"], "actions": s["actions"], "owns": s["owns"],
+                         "capabilities": ["runtime"], "memoryMb": 160,
+                         **({"reviewOf": s["reviewOf"]} if s.get("reviewOf") else {})})
+    r = org.apply_proposal(m["goalId"], {"proposalId": pid, "intentGeneration": m["generation"], "stations": stations},
+                           proposer="stage-e-planner")
+    wb.event(m["goalId"], "org_proposal_applied", stations=r.get("stations"), duplicate=r.get("duplicate", False))
+    return r
+
+
+def station_for(wb: Workbench, m, org, unit) -> str:
+    key = unit["participant"]
+    snap = org.snapshot(m["goalId"])["stations"]
+    live = [s for s in snap if s["key"] == key and s["state"] not in TERMINAL_STATIONS]
+    if live:
+        return live[-1]["id"]
+    spec = next((s for s in m["stationSpecs"] if s["key"] == key), None) or \
+        {"key": key, "seat": "gong.1", "actions": ["build"], "owns": [f"work/{m['goalId']}"]}
+    apply_stations(wb, m, org, [spec], f"p-reopen-{key}-{len(snap)}-{uuid.uuid4().hex[:4]}")
+    return [s for s in org.snapshot(m["goalId"])["stations"] if s["key"] == key and s["state"] not in TERMINAL_STATIONS][-1]["id"]
+
+
+def activate(org, sid) -> bool:
+    st = None
+    for s in org.snapshot()["stations"]:
+        if s["id"] == sid:
+            st = s
+    if st and st["state"] in ("proposed", "waiting"):
+        return org.activate(sid).get("state") == "active"
+    return bool(st and st["state"] == "active")
+
+
+def run_unit(wb: Workbench, m, org, uid, unit) -> bool:
+    from .handoff import seal
+    gid = m["goalId"]
+    run = unit["run"]
+    sid = station_for(wb, m, org, unit)
+    if not activate(org, sid):
+        m["log"].append({"unit": uid, "error": "station not activatable"})
+        m["status"] = "blocked"
+        return False
+    for rel in run.get("outputs", []):
+        chk = org.check_write(sid, rel)
+        if not chk.get("ok"):
+            wb.apply_receipts(m, [{"unitId": uid, "outcome": "started"}, {"unitId": uid, "outcome": "failed"}])
+            org.fail(sid, "ownership: " + str(chk.get("reason")))
+            m["log"].append({"unit": uid, "ownershipDenied": chk})
+            wb.event(gid, "ownership_denied", unitId=uid, detail=chk)
+            m["status"] = "blocked"
+            return False
+    attempt = m["attempts"].get(uid, 0) + 1
+    m["attempts"][uid] = attempt
+    inv = f"{gid}.{uid}.a{attempt}"
+    wb.apply_receipts(m, [{"unitId": uid, "outcome": "started"}])
+    wb.save(m)  # 崩溃时该单元停在 running → 接手时按 unknown 处理，不重放
+    receipt = execution.invoke(inv, run, wb.gdir(gid) / "files", wb.gdir(gid) / "runtime")
+    summ = execution.summarize(receipt)
+    summ.update({"unitId": uid, "station": sid, "attempt": attempt})
+    m["receipts"][uid] = summ
+    if receipt.get("status") == "unknown":
+        wb.apply_receipts(m, [{"unitId": uid, "outcome": "unknown"}])
+        org.fail(sid, "runtime outcome unknown", result_known=False)
+        wb.event(gid, "unit_unknown", unitId=uid)
+        return False
+    if receipt.get("status") != "succeeded" or len(summ["artifacts"]) != len(run.get("outputs", [])):
+        wb.apply_receipts(m, [{"unitId": uid, "outcome": "failed"}])
+        org.fail(sid, f"runtime {receipt.get('status')}")
+        wb.event(gid, "unit_failed", unitId=uid, status=receipt.get("status"))
+        m["status"] = "blocked"
+        return False
+    wb.apply_receipts(m, [{"unitId": uid, "outcome": "done", "artifactRefs": [a["path"] for a in summ["artifacts"]],
+                           "actualCostMicros": 0}])
+    for a in summ["artifacts"]:
+        try:
+            org.post(sid, "artifact", f"{uid} 产出 {a['path']} sha256={a['sha256'][:16]}", path=a["path"])
+        except OrgError as e:
+            m["log"].append({"unit": uid, "boardError": e.as_dict()})
+    wb.event(gid, "unit_done", unitId=uid, invocationId=inv, sandbox=summ.get("sandbox"),
+             peakTreeRssKb=summ.get("peakTreeRssKb"), durationMs=summ.get("durationMs"))
+    complete_finished_stations(wb, m, org)
+    seal(wb, m, "unit-done:" + uid)
+    return True
+
+
+def complete_finished_stations(wb: Workbench, m, org) -> None:
+    status = wb.kstatus(m)
+    for s in org.snapshot(m["goalId"])["stations"]:
+        if s["state"] != "active":
+            continue
+        units = [u["id"] for u in m["proposal"]["units"] if u["participant"] == s["key"]]
+        if not units or not all(status.get(u) == "done" for u in units):
+            continue
+        arts = [{"path": a["path"]} for u in units for a in m["receipts"].get(u, {}).get("artifacts", [])]
+        arts += [{"path": d["artifact"]} for d in m["decisions"].values()
+                 if d["state"] != "pending" and d["unitId"] in units and d.get("artifact")]
+        try:
+            org.complete(s["id"], result="units done", artifacts=arts)
+            wb.event(m["goalId"], "station_completed", station=s["id"], key=s["key"])
+        except OrgError as e:
+            m["log"].append({"station": s["id"], "completeError": e.as_dict()})

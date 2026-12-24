@@ -1,0 +1,182 @@
+// Stage E 集成 · 统一工作台界面：连接 Stage E 工作台服务，经 SSE 实时接收状态变化，
+// 用服务端按真实工作状态确定性生成的 stage-e.genui/1 声明，经第 4 路 buildSurface 严格校验后渲染；被拒绝则回退并说明原因。
+// 诚实边界：尚未接入真实线上大模型实时生成界面声明；当前声明来自本地确定性生成器，只证明协议通道可用。
+// 若服务端不是 Stage E 工作台（/api/stage-e/health 不可用），退回第 4 路既有 /api/goal-control 模式。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GenerativeWorkspace } from "./GenerativeWorkspace";
+import { buildSurface, type EngineResult } from "./engine";
+import { validateSurface } from "./validate";
+import { resolveSurface } from "./resolve";
+import { reconcile } from "./incremental";
+import { GenNode, useLocalState } from "./renderer";
+import { projectWorkbenchFacts, projectWorkbenchSurface, type WorkbenchFacts, type WorkbenchView } from "./workbenchFacts";
+import type { ConnectionState } from "./facts";
+import type { ResolvedNode } from "./resolve";
+import type { Surface } from "./protocol";
+import "./genui.css";
+
+type Body = Record<string, unknown> & { id?: string; error?: string; workspaces?: WorkbenchFacts["workspaces"]; declaration?: unknown; continuity?: { lastHandoffLabel?: string } };
+type Res = { status: number | null; body: Body | null };
+
+async function req(path: string, token: string, body?: unknown): Promise<Res> {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), 120000);
+  try {
+    const r = await fetch(path, { method: body === undefined ? "GET" : "POST", cache: "no-store", signal: c.signal,
+      headers: { Authorization: "Bearer " + token, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    let parsed: Body | null = null;
+    try { parsed = await r.json(); } catch { parsed = null; }
+    return { status: r.status, body: parsed };
+  } catch { return { status: null, body: null }; } finally { clearTimeout(t); }
+}
+
+export function StageEEntry() {
+  const [mode, setMode] = useState<"detect" | "workbench" | "goal-control">("detect");
+  useEffect(() => {
+    const forced = new URLSearchParams(location.search).get("mode");
+    if (forced === "goal-control") { setMode("goal-control"); return; }
+    fetch("/api/stage-e/health", { cache: "no-store" }).then((r) => r.json()).then((j) => setMode(j?.service === "stage-e-workbench" ? "workbench" : "goal-control")).catch(() => setMode("goal-control"));
+  }, []);
+  if (mode === "detect") return <main className="genui-workspace"><p role="status">正在识别本机服务…</p></main>;
+  return mode === "workbench" ? <WorkbenchApp /> : <GenerativeWorkspace pollMs={0} />;
+}
+
+export function WorkbenchApp() {
+  const token = useRef("");
+  const [connection, setConnection] = useState<ConnectionState>("disconnected");
+  const [note, setNote] = useState("");
+  const [keyDraft, setKeyDraft] = useState("");
+  const [workspaces, setWorkspaces] = useState<WorkbenchFacts["workspaces"]>([]);
+  const [goalId, setGoalId] = useState<string | null>(null);
+  const [view, setView] = useState<WorkbenchView | null>(null);
+  const [readAt, setReadAt] = useState<number | null>(null);
+  const [sse, setSse] = useState({ state: "未订阅", updates: 0 });
+  const [outcome, setOutcome] = useState<{ state: string; message: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [verifyText, setVerifyText] = useState("");
+  const [local, setLocal] = useLocalState();
+  const previous = useRef<ResolvedNode | null>(null);
+  const goalRef = useRef<string | null>(null);
+  goalRef.current = goalId;
+
+  const refresh = useCallback(async (id: string | null = goalRef.current) => {
+    if (!token.current) return;
+    const l = await req("/api/stage-e/workspaces", token.current);
+    if (l.status !== 200) {
+      setConnection(l.status === null ? "unreachable" : "rejected");
+      setNote(l.status === null ? "请确认 Stage E 工作台服务正在运行。" : "连接密钥不匹配或来源不被接受。");
+      return;
+    }
+    setConnection("connected"); setNote(""); setWorkspaces(l.body?.workspaces ?? []);
+    if (id) {
+      const d = await req("/api/stage-e/workspaces/" + encodeURIComponent(id), token.current);
+      setView(d.status === 200 ? d.body as unknown as WorkbenchView : null);
+    } else setView(null);
+    setReadAt(Date.now());
+  }, []);
+
+  useEffect(() => {
+    if (connection !== "connected") return;
+    const es = new EventSource("/api/stage-e/events?token=" + encodeURIComponent(token.current));
+    es.addEventListener("hello", () => setSse((s) => ({ ...s, state: "已订阅实时推送" })));
+    es.addEventListener("change", (e) => {
+      setSse((s) => ({ state: "已订阅实时推送", updates: s.updates + 1 }));
+      try { const rec = JSON.parse((e as MessageEvent).data); if (!goalRef.current || rec.goalId === goalRef.current) void refresh(); } catch { void refresh(); }
+    });
+    es.onerror = () => setSse((s) => ({ ...s, state: "实时推送中断，正在重连" }));
+    return () => es.close();
+  }, [connection, refresh]);
+
+  const facts = useMemo(() => projectWorkbenchFacts({ connection, note, workspaces, view, goalId, readAt, sse }), [connection, note, workspaces, view, goalId, readAt, sse]);
+
+  const result: EngineResult & { declReason: string; declAccepted: boolean } = useMemo(() => {
+    const decl = view?.declaration;
+    if (decl && facts.kernel) {
+      const v = validateSurface(decl, { facts, actionIds: new Set(facts.actions.map((a) => a.id)) });
+      if (v.ok) {
+        const resolved = resolveSurface(v.surface, facts, local);
+        const { tree, diff } = reconcile(previous.current, resolved.tree);
+        previous.current = tree;
+        return { tree, diff, source: v.surface.origin, rejected: [], warnings: v.warnings, missingFacts: resolved.missingFacts, unavailableActions: resolved.unavailableActions, declReason: "", declAccepted: true };
+      }
+      const issues = (v as { issues: { message: string }[] }).issues;
+      const fb = buildSurfaceFromProjection(facts, previous.current, local);
+      previous.current = fb.tree;
+      return { ...fb, declAccepted: false, rejected: issues as EngineResult["rejected"], declReason: issues.map((i) => i.message).slice(0, 3).join("；") };
+    }
+    const fb = buildSurfaceFromProjection(facts, previous.current, local);
+    previous.current = fb.tree;
+    return { ...fb, declReason: "", declAccepted: false };
+  }, [facts, view, local]);
+
+  const onIntent = useCallback(async (actionId: string) => {
+    const a = facts.actions.find((x) => x.id === actionId) ?? (actionId.startsWith("goal.open:") ? { id: actionId, enabled: true, kind: "read" as const, label: "打开", effect: "查看这个目标的工作现场。" } : undefined);
+    if (!a) { setOutcome({ state: "refused", message: "当前工作状态没有这个可执行动作。" }); return; }
+    if (!a.enabled) { setOutcome({ state: "refused", message: a.reason ?? "当前不可用" }); return; }
+    if (a.confirm && !window.confirm(a.confirm)) { setOutcome({ state: "refused", message: "你取消了，未执行。" }); return; }
+    if (a.kind === "local") { setGoalId(null); setView(null); void refresh(null); return; }
+    if (actionId === "workspace.verify" && goalRef.current) {
+      const r = await req("/api/stage-e/workspaces/" + goalRef.current + "/verify", token.current);
+      setVerifyText(JSON.stringify({ verdict: r.body?.verdict, failing: r.body?.failing, workbench: r.body?.workbench }, null, 1));
+      return;
+    }
+    if (a.kind === "read") {
+      if (actionId.startsWith("goal.open:")) { const id = actionId.slice(10); setGoalId(id); await refresh(id); }
+      else await refresh();
+      return;
+    }
+    const body = (a.request ?? {}) as Record<string, unknown>;
+    setBusy(actionId);
+    try {
+      let r: Res;
+      if (actionId === "goal.submit") {
+        const text = String(local["draft.goal"] ?? "").trim();
+        if (!text) { setOutcome({ state: "refused", message: "先写下目标再提交。" }); return; }
+        r = await req("/api/stage-e/goals", token.current, { text });
+        if (r.status === 200 && r.body?.id) { setGoalId(r.body.id); setLocal("draft.goal", ""); }
+      } else if (body.op === "handoff") {
+        r = await req("/api/stage-e/workspaces/" + goalRef.current + "/handoff", token.current, {});
+      } else {
+        const payload: Record<string, unknown> = { action: body.action, decisionId: body.decisionId };
+        if (body.action === "answer") {
+          const ans = String(local["answer:" + body.decisionId] ?? "").trim();
+          if (!ans) { setOutcome({ state: "refused", message: "先填写回复再提交。" }); return; }
+          payload.text = ans;
+        }
+        r = await req("/api/stage-e/workspaces/" + goalRef.current + "/action", token.current, payload);
+      }
+      if (r.status === 200) setOutcome({ state: "confirmed", message: "「" + a.label + "」已由服务端确认。" + (body.op === "handoff" && r.body?.continuity?.lastHandoffLabel ? r.body.continuity.lastHandoffLabel : "") });
+      else if (r.status === null) setOutcome({ state: "unknown", message: "「" + a.label + "」结果未知：连接中断。请刷新核对。" });
+      else setOutcome({ state: "refused", message: "「" + a.label + "」没有执行：" + (r.body?.error ?? r.status) });
+      await refresh(r.body?.id ?? goalRef.current);
+    } finally { setBusy(null); }
+  }, [facts, local, refresh, setLocal]);
+
+  const connect = async () => { token.current = keyDraft.trim(); setKeyDraft(""); await refresh(null); };
+
+  return <main className="genui-workspace" data-connection={connection} data-surface-source={result.source} data-mode="stage-e-workbench" data-status={view?.status ?? ""}>
+    <header className="g-top"><strong>Stage E 生成式工作台</strong><span className="g-muted">内核 · 组织 · 执行环境 · 连续性 · 生成式界面</span></header>
+    {connection !== "connected" ? <form className="g-connect" onSubmit={(e) => { e.preventDefault(); void connect(); }}>
+      <label htmlFor="g-key">本机连接密钥</label>
+      <input id="g-key" type="password" autoComplete="off" value={keyDraft} onChange={(e) => setKeyDraft(e.currentTarget.value)} />
+      <button type="submit" className="g-btn g-btn-secondary">连接</button>
+    </form> : <p role="status" className="g-muted" data-sse={sse.state}>实时通道：{sse.state} · 收到推送 {sse.updates} 次 · 界面来源：{result.declAccepted ? "服务端声明（本地确定性生成，非真实模型；已通过校验）" : "按真实状态生成"}</p>}
+    {result.rejected.length ? <div role="alert" className="g-notice g-notice-warn">服务端界面声明没有通过校验，已改用按真实状态生成的界面。原因：{result.declReason}</div> : null}
+    {outcome ? <p role="status" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
+    {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">界面生成失败，未显示任何推测内容。</p>}
+    {verifyText ? <pre className="g-code" aria-label="独立核验结果">{verifyText}</pre> : null}
+    {readAt ? <footer className="g-muted g-foot">最近读取：{new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false })} · 状态版本 {facts.revision}</footer> : null}
+  </main>;
+}
+
+function buildSurfaceFromProjection(facts: WorkbenchFacts, previous: ResolvedNode | null, local: Record<string, string | number | boolean | null>): EngineResult {
+  const surface = projectWorkbenchSurface(facts) as Surface;
+  const v = validateSurface(surface, { facts, actionIds: new Set(facts.actions.map((a) => a.id)) });
+  if (!v.ok) return { tree: null, diff: { added: [], changed: [], removed: [], unchanged: 0, reused: 0 }, source: "state-projection", rejected: (v as { issues: EngineResult["rejected"] }).issues, warnings: [], missingFacts: [], unavailableActions: [] };
+  const resolved = resolveSurface(v.surface, facts, local);
+  const { tree, diff } = reconcile(previous, resolved.tree);
+  return { tree, diff, source: "state-projection", rejected: [], warnings: [], missingFacts: resolved.missingFacts, unavailableActions: resolved.unavailableActions };
+}
+
+export { buildSurface };

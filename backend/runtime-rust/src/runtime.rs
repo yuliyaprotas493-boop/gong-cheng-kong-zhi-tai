@@ -416,7 +416,7 @@ impl HostResources {
         j.set("memTotalKb", Json::n(self.mem_total_kb as f64));
         j.set("memAvailableKb", Json::n(self.mem_available_kb as f64));
         j.set("processCount", Json::n(self.process_count as f64));
-        j.set("load1", Json::Num((self.load1 * 100.0).round() / 100.0));
+        j.set("load1", Json::n((self.load1 * 100.0).round() / 100.0));
         j.set("runtimeRssKb", Json::n(self.self_rss_kb as f64));
         j
     }

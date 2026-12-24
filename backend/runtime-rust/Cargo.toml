@@ -8,3 +8,6 @@ description = "Stage E track 3: generative runtime - unified capability abstract
 opt-level = 2
 overflow-checks = true
 strip = true
+
+[dependencies]
+stage-e-json = { path = "../stage-e-json-rust" }

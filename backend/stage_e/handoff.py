@@ -1,0 +1,180 @@
+"""Stage E 集成 · 连续性：第 5 路胶囊封存、冷启动接手（resume 验真、零漂移核对）与独立核验。"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from stage_e.continuity import capsule as cap_mod
+from stage_e.continuity import resume as resume_mod
+from stage_e.continuity import verify as verify_mod
+
+from . import execution
+from .orchestrator import Workbench, read_json, write_json
+from .planner import REPO, sha256_file
+
+STEP_MAP = {"pending": "pending", "running": "running", "done": "done", "failed": "failed",
+            "unknown": "unknown", "cancelled": "blocked"}
+
+
+def _sources(wb: Workbench, gid: str) -> list[dict]:
+    g = wb.gdir(gid)
+    out = []
+    for kind, rel in (("kernel-state", "kernel-state.json"), ("kernel-plan", "kernel-plan.json"),
+                      ("organization", "org/organization-state.json"), ("meta", "meta.json")):
+        p = g / rel
+        if p.is_file():
+            out.append({"kind": kind, "ref": rel, "sha256": sha256_file(p)})
+    return out
+
+
+def seal(wb: Workbench, m: dict, reason: str) -> dict | None:
+    gid = m["goalId"]
+    g = wb.gdir(gid)
+    root = g / "continuity"
+    status = wb.kstatus(m) if m.get("kernelPlan", {}) and m["kernelPlan"].get("execution") else {}
+    deps = {u["id"]: u["dependsOn"] for u in (m.get("kernelPlan") or {}).get("execution", {}).get("units", [])}
+    c = cap_mod.new_capsule(gid, goal={"text": m["text"], "intent_generation": m["generation"],
+                                       "acceptance": ["交付物真实落盘、内容忠实于目标原文"],
+                                       "boundaries": ["仅本机零费用能力", "bwrap 沙箱", "不改 main 与 D 阶段"]},
+                            producer={"session": wb.session, "model": m["planner"], "track": "stage-e-integration"})
+    c["decisions"] = [{"id": d["id"], "text": f"{d['prompt']} → {d['state']}" + (f"：{d['answer']}" if d.get("answer") else ""),
+                       "by": "user", "at": d.get("decidedAt")} for d in m["decisions"].values() if d["state"] != "pending"]
+    c["plan"] = {"structure": {"digest": (m.get("kernelPlan") or {}).get("structureDigest"), "shape": m["shape"],
+                               "waves": (m.get("kernelPlan") or {}).get("execution", {}).get("waves", []),
+                               "units": [{"id": u["id"], "participant": u["participant"], "dependsOn": u["dependsOn"]}
+                                         for u in m["proposal"]["units"]]},
+                 "generated_by": m["planner"]}
+    steps = []
+    for uid, s in status.items():
+        st = STEP_MAP.get(s, "pending")
+        d = m["decisions"].get("d-" + uid)
+        if d and d["state"] == "pending":
+            st = "blocked"  # 等待用户决定：接手方不得替用户决定
+        steps.append({"id": uid, "title": wb.unit(m, uid)["purpose"][:200], "state": st,
+                      "depends_on": [x for x in deps.get(uid, []) if x in status],
+                      "evidence": [a["path"] for a in m["receipts"].get(uid, {}).get("artifacts", [])],
+                      "attempts": m["attempts"].get(uid, 0)})
+    c["steps"] = steps
+    arts = {}
+    for r in m["receipts"].values():
+        for a in r.get("artifacts", []):
+            arts[a["path"]] = {"path": a["path"], "sha256": a["sha256"], "bytes": a["bytes"], "role": "unit-output"}
+    for d in m["decisions"].values():
+        if d.get("artifact"):
+            f = g / "files" / d["artifact"]
+            if f.is_file():
+                arts[d["artifact"]] = {"path": d["artifact"], "sha256": sha256_file(f), "bytes": f.stat().st_size, "role": "user-decision"}
+    c["artifacts"] = list(arts.values())
+    c["calls"] = [{"call_id": r["invocationId"], "kind": r.get("capabilityId"),
+                   "state": "completed" if r.get("status") == "succeeded" else ("unknown" if r.get("status") == "unknown" else "completed"),
+                   "cost_micros": 0} for r in m["receipts"].values() if r.get("invocationId")]
+    snap = wb.org(gid).snapshot(gid)
+    c["organization"] = {"seats": [{"id": s["id"], "key": s["key"], "state": s["state"], "authoritySeat": s["authoritySeat"],
+                                    "owns": s["owns"]} for s in snap["stations"]],
+                         "relations": snap["relations"]}
+    decl = read_json(g / "presentation.json")
+    c["presentation"] = {"spec": decl, "spec_digest": None}
+    c["environment"]["capabilities"] = [{"id": x.get("id"), "tier": x.get("tier"), "available": x.get("available")}
+                                        for x in execution.catalog()]
+    c["authorization"] = {"boundaries": ["local-only", "zero-cost"], "allowed_write_roots": ["backend/data"],
+                          "forbidden_branches": ["main", "task/d3-muse-validation"], "source_ref": "stage-e authority"}
+    c["budget"] = {"unit": "micros", "cap_micros": 0, "spent_micros": 0, "held_micros": 0, "extra_paid_api": False,
+                   "source_ref": "no paid calls"}
+    c["sources"] = []  # 现场文件会继续变化，来源指纹记录在 workbench 字段，避免把正常推进误判为漂移
+    c["open_questions"] = [d["prompt"] for d in m["decisions"].values() if d["state"] == "pending"]
+    c["next_actions"] = [uid for uid, s in status.items() if s == "pending"]
+    c["workbench"] = {"status": m["status"], "paused": m["paused"], "reason": reason,
+                      "kernelStateDigest": (m.get("kernelState") or {}).get("stateDigest"),
+                      "sourceFingerprints": _sources(wb, gid),
+                      "receipts": {k: {x: v.get(x) for x in ("invocationId", "status", "sandbox", "peakTreeRssKb", "durationMs")}
+                                   for k, v in m["receipts"].items()}}
+    try:
+        sealed = cap_mod.seal(root, c, repo=REPO, artifacts_base=g / "files")
+    except cap_mod.CapsuleError as e:
+        m["log"].append({"sealError": str(e)[:300]})
+        return None
+    m["capsule"] = {"seq": sealed["seq"], "integrity": sealed["integrity"], "reason": reason}
+    write_json(g / "meta.json", {**m, "updatedAt": int(time.time())})
+    return sealed
+
+
+def cold_handoff(wb: Workbench, gid: str) -> dict:
+    """模拟新会话冷启动：丢弃内存实例，仅凭磁盘胶囊与现场文件接手并续跑。"""
+    from .orchestrator import Workbench as WB
+    fresh = WB(wb.root, adapter=wb.adapter)
+    fresh.listeners = wb.listeners
+    g = fresh.gdir(gid)
+    m = fresh.meta(gid)
+    report = resume_mod.resume(g / "continuity", artifacts_base=g / "files", repo=REPO)
+    chain = cap_mod.verify_chain(g / "continuity")
+    done_before = sorted(u for u, s in fresh.kstatus(m).items() if s == "done")
+    attempts_before = dict(m["attempts"])
+    # 零漂移核对：内核现场摘要必须与封存时一致；胶囊所列产物由 resume 重新哈希
+    sealed_digest = None
+    latest = resume_mod.load_latest(g / "continuity")
+    sealed_digest = (latest.get("workbench") or {}).get("kernelStateDigest")
+    now_digest = (m.get("kernelState") or {}).get("stateDigest")
+    drift = []
+    if sealed_digest != now_digest:
+        drift.append("kernel_state_digest_mismatch")
+    if report["artifacts"]["changed"] or report["artifacts"]["missing"]:
+        drift.append("artifact_drift")
+    if not chain.get("ok"):
+        drift.append("capsule_chain_broken")
+    capsule_done = set(report["steps"]["done"])
+    if not set(done_before) <= capsule_done | {d["unitId"] for d in m["decisions"].values()}:
+        drift.append("done_steps_mismatch")
+    entry = {"at": int(time.time()), "fromSession": m["sessions"][-1]["session"] if m["sessions"] else None,
+             "toSession": fresh.session, "capsuleSeq": report["capsule_seq"], "capsuleIntegrity": report["capsule_integrity"],
+             "resumeStatus": report["status"], "chainOk": chain.get("ok"), "drift": drift,
+             "doNotRedo": report["do_not_redo"], "doNotReplay": report["do_not_replay"],
+             "userExplanationRequired": report["user_explanation_required"], "doneBefore": done_before}
+    (g / "handoff-brief.md").write_text(report["brief"], encoding="utf-8")
+    m["sessions"].append({"session": fresh.session, "event": "cold-handoff", "at": int(time.time())})
+    m["handoffs"].append(entry)
+    fresh.save(m)
+    fresh.event(gid, "cold_handoff", **{k: entry[k] for k in ("toSession", "resumeStatus", "drift")})
+    if not drift and report["status"] in ("continue", "waiting"):
+        fresh.advance(gid)
+    m = fresh.meta(gid)
+    done_after = sorted(u for u, s in fresh.kstatus(m).items() if s == "done")
+    rerun = [u for u in done_before if m["attempts"].get(u, 0) != attempts_before.get(u, 0)]
+    entry.update({"doneAfter": done_after, "continuedUnits": sorted(set(done_after) - set(done_before)),
+                  "rerunCompletedUnits": rerun, "statusAfter": m["status"]})
+    m["handoffs"][-1] = entry
+    fresh.save(m)
+    seal(fresh, m, "after-handoff")
+    view = fresh.view(gid)
+    view["handoff"] = entry
+    view["brief"] = report["brief"]
+    return view
+
+
+def independent_verify(wb: Workbench, gid: str) -> dict:
+    g = wb.gdir(gid)
+    m = wb.meta(gid)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    spec = {"repo": str(REPO), "continuity_root": str(g / "continuity"), "artifacts_base": str(g / "files"),
+            "allowed_write_roots": [],
+            "commands": [{"name": "kernel-state-readable", "argv": [sys.executable, "-c",
+                          "import json,sys;json.load(open(sys.argv[1]))", str(g / "kernel-plan.json")]}],
+            "limits": {"memory_target_bytes": 8 * 1024 ** 3}}
+    report = verify_mod.verify(spec, report_path=g / "verification-report.json")
+    peaks = [r.get("peakTreeRssKb") or 0 for r in m["receipts"].values()]
+    remote = {}
+    for ref in ("origin/main", "origin/task/d3-muse-validation"):
+        remote[ref] = subprocess.run(["git", "rev-parse", ref], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    receipts = m["receipts"].values()
+    report["workbench"] = {
+        "head": head, "remoteRefs": remote,
+        "runtimeReceipts": len(m["receipts"]),
+        "sandboxedReceipts": sum(1 for r in receipts if str(r.get("sandbox", "")).startswith("bwrap")),
+        "maxUnitPeakTreeRssKb": max(peaks) if peaks else 0,
+        "totalUnitDurationMs": sum(r.get("durationMs") or 0 for r in m["receipts"].values()),
+        "sandboxes": sorted({str(r.get("sandbox")) for r in m["receipts"].values()}),
+        "extraPaidSpendUsd": 0,
+    }
+    return report
