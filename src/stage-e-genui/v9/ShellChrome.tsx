@@ -111,9 +111,6 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
           <aside className="mv9-drawer" onClick={(e) => e.stopPropagation()} aria-label="工具抽屉">
             <div className="mv9-compact-row">
               <strong>Muse</strong>
-              <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => m.setMode("idle")}>
-                关闭
-              </button>
             </div>
 
             <button

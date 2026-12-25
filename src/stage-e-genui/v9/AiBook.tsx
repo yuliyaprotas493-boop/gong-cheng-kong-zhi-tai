@@ -1,24 +1,37 @@
+import { useRef } from "react";
 import type { MuseV9Model } from "./shellModel";
 import type { V9ChatThread } from "./types";
-import { SPACE_LABELS } from "./shellLabels";
 
 export function AiBook({ m }: { m: MuseV9Model }) {
+  const gestureRef = useRef<{ x: number; y: number; left: number } | null>(null);
+  const closeBook = () => {
+    m.setMode("idle");
+    m.setSpace(m.returnOrigin.space);
+  };
+  const point = (e: React.TouchEvent) => e.changedTouches[0] ?? e.touches[0];
   return (
     <>
       {/* 3-Page AI Book (创作 ↔ 对话 ↔ 脉络) */}
       {m.mode === "ai_book" ? (
         <section className="mv9-book" aria-label="对话空间">
-          <div className="mv9-book-top">
-            <button
-              type="button"
-              className="mv9-btn mv9-btn-ghost"
-              onClick={() => {
-                m.setMode("idle");
-                m.setSpace(m.returnOrigin.space);
-              }}
-            >
-              ‹ {SPACE_LABELS[m.returnOrigin.space]}
-            </button>
+          <div
+            className="mv9-book-top"
+            style={{ justifyContent: "center" }}
+            onDoubleClick={closeBook}
+            onTouchStart={(e) => {
+              const t0 = point(e);
+              gestureRef.current = { x: t0.clientX, y: t0.clientY, left: -1 };
+            }}
+            onTouchEnd={(e) => {
+              const start = gestureRef.current;
+              gestureRef.current = null;
+              if (!start) return;
+              const t0 = point(e);
+              const dx = t0.clientX - start.x;
+              const dy = t0.clientY - start.y;
+              if (dy > 70 && dy > Math.abs(dx)) closeBook();
+            }}
+          >
             <div className="mv9-seg" style={{ margin: 0, width: 174 }}>
               {([[0, "创作"], [1, "对话"], [2, "脉络"]] as [number, string][]).map(([pIdx, lbl]) => (
                 <button
@@ -39,7 +52,21 @@ export function AiBook({ m }: { m: MuseV9Model }) {
           <div
             className="mv9-book-pager"
             ref={m.bookPagerRef}
-            onTouchStart={() => { m.bookUserSwipedRef.current = true; }}
+            onTouchStart={(e) => {
+              m.bookUserSwipedRef.current = true;
+              const t0 = point(e);
+              const pager = m.bookPagerRef.current;
+              gestureRef.current = { x: t0.clientX, y: t0.clientY, left: pager?.scrollLeft ?? 0 };
+            }}
+            onTouchEnd={(e) => {
+              const start = gestureRef.current;
+              gestureRef.current = null;
+              if (!start || start.left > 8) return;
+              const t0 = point(e);
+              const dx = t0.clientX - start.x;
+              const dy = t0.clientY - start.y;
+              if (dx > 70 && dx > Math.abs(dy)) closeBook();
+            }}
             onScroll={() => {
               const p = m.bookPagerRef.current;
               if (p && p.clientWidth > 0) {

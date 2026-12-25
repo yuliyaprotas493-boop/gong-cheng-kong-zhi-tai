@@ -1,12 +1,38 @@
+import { useRef } from "react";
 import type { MuseV9Model } from "./shellModel";
 import { DecisionBody } from "./DecisionBody";
 
 export function DetailSheet({ m }: { m: MuseV9Model }) {
+  const gestureRef = useRef<{ x: number; y: number; top: number } | null>(null);
+  const closeSheet = () => {
+    m.setMode("idle");
+    m.setSheetTarget(null);
+  };
   return (
     <>
       {/* Full-Screen Sheet (Stage 3) */}
       {m.mode === "sheet" && m.sheetTarget ? (
-        <section className="mv9-sheet" role="dialog" aria-modal="true" aria-label="详情">
+        <section
+          className="mv9-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label="详情"
+          onTouchStart={(e) => {
+            const t0 = e.touches[0];
+            const body = e.currentTarget.querySelector(".mv9-sheet-body");
+            gestureRef.current = { x: t0.clientX, y: t0.clientY, top: body?.scrollTop ?? 0 };
+          }}
+          onTouchEnd={(e) => {
+            const start = gestureRef.current;
+            gestureRef.current = null;
+            if (!start) return;
+            const t0 = e.changedTouches[0];
+            const dx = t0.clientX - start.x;
+            const dy = t0.clientY - start.y;
+            if (dx > 70 && dx > Math.abs(dy)) closeSheet();
+            else if (start.top === 0 && dy > 80 && dy > Math.abs(dx)) closeSheet();
+          }}
+        >
           <div className="mv9-sheet-bar" style={{ justifyContent: "center" }}>
             <span className="mv9-compact-meta">
               {m.activeSheetDecision ? "裁决详情" : m.activeSheetTask ? "任务详情" : "成果详情"}
