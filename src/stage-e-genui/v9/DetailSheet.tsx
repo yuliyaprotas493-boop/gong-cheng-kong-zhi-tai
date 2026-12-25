@@ -13,13 +13,13 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
       {/* Full-Screen Sheet (Stage 3) */}
       {m.mode === "sheet" && m.sheetTarget ? (
         <section
-          className="mv9-sheet"
+          className="focus-sheet"
           role="dialog"
           aria-modal="true"
           aria-label="详情"
           onTouchStart={(e) => {
             const t0 = e.touches[0];
-            const body = e.currentTarget.querySelector(".mv9-sheet-body");
+            const body = e.currentTarget.querySelector(".sheet-body");
             gestureRef.current = { x: t0.clientX, y: t0.clientY, top: body?.scrollTop ?? 0 };
           }}
           onTouchEnd={(e) => {
@@ -33,14 +33,14 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
             else if (start.top === 0 && dy > 80 && dy > Math.abs(dx)) closeSheet();
           }}
         >
-          <div className="mv9-sheet-bar" style={{ justifyContent: "center" }}>
-            <span className="mv9-compact-meta">
+          <div className="sheet-bar" style={{ justifyContent: "center" }}>
+            <span className="card-compact-metric">
               {m.activeSheetDecision ? "裁决详情" : m.activeSheetTask ? "任务详情" : "成果详情"}
             </span>
           </div>
 
           <div
-            className="mv9-sheet-body"
+            className="sheet-body"
             onDoubleClick={() => {
               m.setMode("idle");
               m.setSheetTarget(null);
@@ -48,28 +48,28 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
           >
             {m.activeSheetDecision ? (
               <>
-                <div className="mv9-kpi-row">
-                  <div className="mv9-kpi">
-                    <div className="mv9-kpi-val">{m.activeSheetDecision.selected}</div>
-                    <div className="mv9-kpi-lbl">当前倾向</div>
+                <div className="sheet-kpi-row">
+                  <div className="sheet-kpi">
+                    <div className="sheet-kpi-val">{m.activeSheetDecision.selected}</div>
+                    <div className="sheet-kpi-lbl">当前倾向</div>
                   </div>
                 {m.activeSheetDecision.clauses.length > 0 ? (
-                  <div className="mv9-kpi">
-                    <div className="mv9-kpi-val">
+                  <div className="sheet-kpi">
+                    <div className="sheet-kpi-val">
                       保留 {m.activeSheetDecision.clauses.filter((c) => c.keep).length}/{m.activeSheetDecision.clauses.length}
                     </div>
-                    <div className="mv9-kpi-lbl">条款</div>
+                    <div className="sheet-kpi-lbl">条款</div>
                   </div>
                 ) : null}
-                  <div className="mv9-kpi">
-                    <div className="mv9-kpi-val">
+                  <div className="sheet-kpi">
+                    <div className="sheet-kpi-val">
                       {m.activeSheetDecision.committed ? "已定" : m.activeSheetDecision.held ? "搁置" : "待定"}
                     </div>
-                    <div className="mv9-kpi-lbl">状态</div>
+                    <div className="sheet-kpi-lbl">状态</div>
                   </div>
                 </div>
                 <article
-                  className="mv9-card"
+                  className="card"
                   onContextMenu={(e) => {
                     e.preventDefault();
                     m.setCardCtx({
@@ -87,22 +87,22 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
             ) : null}
 
             {m.activeSheetTask ? (
-              <article className="mv9-card">
-                <h3 className="mv9-card-title">{m.activeSheetTask.title}</h3>
+              <article className="card">
+                <h3 className="card-title">{m.activeSheetTask.title}</h3>
               </article>
             ) : null}
 
             {m.activeSheetDel ? (
               <>
-                <article className="mv9-card">
-                  <h3 className="mv9-card-title">{m.activeSheetDel.title}</h3>
-                  <p className="mv9-card-desc">{m.activeSheetDel.summary}</p>
+                <article className="card">
+                  <h3 className="card-title">{m.activeSheetDel.title}</h3>
+                  <p className="card-desc">{m.activeSheetDel.summary}</p>
                 </article>
                 {(m.activeSheetDel.sections ?? []).map((section) => (
-                  <article key={section.title} className="mv9-card">
-                    <h3 className="mv9-card-title">{section.title}</h3>
+                  <article key={section.title} className="card">
+                    <h3 className="card-title">{section.title}</h3>
                     {section.lines.map((line) => (
-                      <p key={line} className="mv9-card-desc">{line}</p>
+                      <p key={line} className="card-desc">{line}</p>
                     ))}
                   </article>
                 ))}

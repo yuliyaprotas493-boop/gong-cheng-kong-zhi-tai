@@ -13,9 +13,9 @@ export function AiBook({ m }: { m: MuseV9Model }) {
     <>
       {/* 3-Page AI Book (创作 ↔ 对话 ↔ 脉络) */}
       {m.mode === "ai_book" ? (
-        <section className="mv9-book" aria-label="对话空间">
+        <section className="ai-book" aria-label="对话空间">
           <div
-            className="mv9-book-top"
+            className="book-topbar"
             style={{ justifyContent: "center" }}
             onDoubleClick={closeBook}
             onTouchStart={(e) => {
@@ -32,12 +32,12 @@ export function AiBook({ m }: { m: MuseV9Model }) {
               if (dy > 70 && dy > Math.abs(dx)) closeBook();
             }}
           >
-            <div className="mv9-seg" style={{ margin: 0, width: 174 }}>
+            <div className="seg-control book-seg">
               {([[0, "创作"], [1, "对话"], [2, "脉络"]] as [number, string][]).map(([pIdx, lbl]) => (
                 <button
                   key={pIdx}
                   type="button"
-                  className={`mv9-seg-btn${m.bookPage === pIdx ? " is-active" : ""}`}
+                  className={`seg-btn${m.bookPage === pIdx ? " is-active" : ""}`}
                   onClick={() => {
                     m.bookUserSwipedRef.current = true;
                     m.forceBookPage(pIdx);
@@ -50,7 +50,7 @@ export function AiBook({ m }: { m: MuseV9Model }) {
           </div>
 
           <div
-            className="mv9-book-pager"
+            className="book-pager"
             ref={m.bookPagerRef}
             onTouchStart={(e) => {
               m.bookUserSwipedRef.current = true;
@@ -75,16 +75,16 @@ export function AiBook({ m }: { m: MuseV9Model }) {
             }}
           >
             {/* Page 0: 创作 */}
-            <div className="mv9-book-page" style={{ padding: 20 }}>
+            <div className="book-page" style={{ padding: 20 }}>
 
             </div>
 
             {/* Page 1: 对话 (Dot-caliber serene chat, text-only Muse header) */}
-            <div className="mv9-book-page">
-              <div className="mv9-chat-header">
+            <div className="book-page">
+              <div className="chat-util-bar">
                 <button
                   type="button"
-                  className="mv9-btn mv9-btn-ghost"
+                  className="chat-util-btn"
                   aria-label="历史"
                   onClick={() => {
                     const nextIdx = (m.threads.findIndex((t) => t.id === m.activeThread.id) + 1) % m.threads.length;
@@ -93,10 +93,10 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                 >
                   ≡
                 </button>
-                <span className="mv9-chat-title">Muse</span>
+                <span className="chat-avatar-name">Muse</span>
                 <button
                   type="button"
-                  className="mv9-btn mv9-btn-ghost"
+                  className="chat-util-btn"
                   aria-label="新对话"
                   onClick={() => {
                     const nt: V9ChatThread = { id: `th-${Date.now().toString(36)}`, title: "Muse", updatedAt: Date.now(), messages: [] };
@@ -109,7 +109,7 @@ export function AiBook({ m }: { m: MuseV9Model }) {
               </div>
 
               <div
-                className={`mv9-chat-stream${m.showTimestamps ? " show-timestamps" : ""}`}
+                className={`chat-stream${m.showTimestamps ? " show-timestamps" : ""}`}
                 onTouchStart={(e) => {
                   m.pressStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
                 }}
@@ -122,20 +122,20 @@ export function AiBook({ m }: { m: MuseV9Model }) {
               >
                 {m.activeThread.messages.map((msg) => {
                     return (
-                      <div key={msg.id} className={`mv9-msg-row ${msg.role === "user" ? "is-user" : "is-ai"}`}>
-                        {msg.quote ? <span className="mv9-read-receipt">↩ {msg.quote}</span> : null}
+                      <div key={msg.id} className={`chat-msg ${msg.role === "user" ? "is-user" : "is-ai"}`}>
+                        {msg.quote ? <span className="chat-read-receipt">↩ {msg.quote}</span> : null}
                         {msg.attachments?.length ? (
-                          <div className="mv9-attach-strip" style={{ padding: 0, marginBottom: 4 }}>
+                          <div className="chat-attach-strip" style={{ padding: 0, marginBottom: 4 }}>
                             {msg.attachments.map((att, ai) => (
-                              <span key={ai} className="mv9-quote-chip">
-                                <span className={`mv9-dot is-${att.kind}`} aria-hidden="true" />
+                              <span key={ai} className="chat-quote-pill">
+                                <span className={`card-compact-dot is-${att.kind}`} aria-hidden="true" />
                                 <span>{att.title}</span>
                               </span>
                             ))}
                           </div>
                         ) : null}
                         <div
-                          className="mv9-bubble"
+                          className="chat-bubble"
                           onContextMenu={(e) => {
                             e.preventDefault();
                             m.setMsgCtx(msg);
@@ -143,9 +143,9 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                         >
                           {msg.text}
                           {msg.reactions?.length ? (
-                            <span className="mv9-react-badge">{msg.reactions.join("")}</span>
+                            <span className="chat-reaction-badge">{msg.reactions.join("")}</span>
                           ) : null}
-                          <span className="mv9-time-rail">{msg.time}</span>
+                          <span className="chat-msg-time-rail">{msg.time}</span>
                         </div>
                       </div>
                     );
@@ -153,10 +153,10 @@ export function AiBook({ m }: { m: MuseV9Model }) {
               </div>
 
               {m.pendingQuotes.length > 0 ? (
-                <div className="mv9-attach-strip">
+                <div className="chat-attach-strip">
                   {m.pendingQuotes.map((q, idx) => (
-                    <span key={q.title} className="mv9-quote-chip">
-                      <span className={`mv9-dot is-${q.kind}`} aria-hidden="true" />
+                    <span key={q.title} className="chat-quote-pill">
+                      <span className={`card-compact-dot is-${q.kind}`} aria-hidden="true" />
                       <span>{q.title}</span>
                       <button
                         type="button"
@@ -170,8 +170,11 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                 </div>
               ) : null}
 
-              <div className="mv9-composer">
+              <div className="chat-composer-wrap">
+              <div className="chat-composer-pill">
+                <button type="button" className="chat-plus-btn" aria-label="添加附件">+</button>
                 <textarea
+                  className="chat-input-area"
                   rows={1}
                   placeholder={
                     m.replyTarget
@@ -191,22 +194,23 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                 />
                 <button
                   type="button"
-                  className="mv9-send-btn"
+                  className="chat-action-btn is-send"
                   aria-label="发送"
                   onClick={() => m.sendChatMessage()}
                 >
                   ↑
                 </button>
               </div>
+              </div>
             </div>
 
             {/* Page 2: 脉络 */}
-            <div className="mv9-book-page" style={{ padding: 20 }}>
-              <div className="mv9-card-list">
+            <div className="book-page" style={{ padding: 20 }}>
+              <div className="view-panel is-active">
                 {m.deliverables.map((d) => (
-                  <article key={d.id} className="mv9-card is-collapsed">
-                    <div className="mv9-compact-row">
-                      <span className="mv9-compact-title">{d.title}</span>
+                  <article key={d.id} className="card is-collapsed">
+                    <div className="card-compact-row">
+                      <span className="card-compact-title">{d.title}</span>
                     </div>
                   </article>
                 ))}

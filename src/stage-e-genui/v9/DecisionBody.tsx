@@ -7,19 +7,19 @@ export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec:
     const activeOpt = dec.options.find((o) => o.key === dec.selected) ?? dec.options[0];
     return (
       <>
-        <div className="mv9-card-head">
+        <div className="card-head">
           <div>
-            <h3 className="mv9-card-title">{dec.title}</h3>
-            <p className="mv9-card-desc">{dec.summary}</p>
+            <h3 className="card-title">{dec.title}</h3>
+            <p className="card-desc">{dec.summary}</p>
           </div>
         </div>
 
-        <div className="mv9-seg" onClick={(e) => e.stopPropagation()}>
+        <div className="seg-control" onClick={(e) => e.stopPropagation()}>
           {dec.options.map((opt) => (
             <button
               key={opt.key}
               type="button"
-              className={`mv9-seg-btn${dec.selected === opt.key ? " is-active" : ""}`}
+              className={`seg-btn${dec.selected === opt.key ? " is-active" : ""}`}
               onClick={() =>
                 m.setDecisions((prev) => prev.map((d) => (d.id === dec.id ? { ...d, selected: opt.key } : d)))
               }
@@ -29,18 +29,18 @@ export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec:
           ))}
         </div>
 
-        {activeOpt ? <div className="mv9-option-note">{activeOpt.note}</div> : null}
+        {activeOpt ? <div className="option-note">{activeOpt.note}</div> : null}
 
-        <div className="mv9-clause-cluster" onClick={(e) => e.stopPropagation()}>
+        <div className="clause-list" onClick={(e) => e.stopPropagation()}>
           {dec.clauses.map((c) => (
             <button
               key={c.id}
               type="button"
-              className={`mv9-clause-pill${c.keep ? "" : " is-rejected"}`}
+              className={`clause-row${c.keep ? "" : " is-rejected"}`}
               aria-pressed={c.keep}
               onClick={() => m.toggleClause(dec.id, c.id)}
             >
-              <span className="mv9-seal-dot" aria-hidden="true" />
+              <span className="clause-mark" aria-hidden="true" />
               <span>{c.text}</span>
             </button>
           ))}
@@ -48,7 +48,7 @@ export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec:
 
         {dec.kind === "question" ? (
           <textarea
-            className="mv9-search"
+            className="drawer-search"
             rows={2}
             placeholder="写下你的回复"
             value={reply}
@@ -57,11 +57,11 @@ export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec:
           />
         ) : null}
 
-        <div className="mv9-card-actions" onClick={(e) => e.stopPropagation()}>
-          <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => m.holdDecision(dec)}>
+        <div className="card-actions" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="btn-touch btn-ghost" onClick={() => m.holdDecision(dec)}>
             先放着
           </button>
-          <button type="button" className="mv9-btn mv9-btn-primary" onClick={() => { void m.commitDecision(dec, reply); }}>
+          <button type="button" className="btn-touch btn-primary" onClick={() => { void m.commitDecision(dec, reply); }}>
             {dec.committed ? "已定" : "定下来"}
           </button>
         </div>

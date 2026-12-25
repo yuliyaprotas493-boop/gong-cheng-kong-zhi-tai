@@ -13,16 +13,16 @@ function taskSection(task: V9Task): "未完成" | "已完成" | "已结束" {
 export function SpaceViews({ m }: { m: MuseV9Model }) {
   return (
 
-      <main className="mv9-scroll" ref={m.scrollRef} aria-hidden={m.isMainInert || undefined}>
+      <main className="view-scroll" ref={m.scrollRef} aria-hidden={m.isMainInert || undefined}>
         {m.space === "decisions" ? (
           <>
-            <div className="mv9-deck-meta">
+            <div className="section-meta">
               <span>轻点展开 · 双击全屏 · 长按引用</span>
-              <span className="mv9-deck-pos">
+              <span className="v9-deck-pager-pos">
                 {m.frontIdx + 1} / {m.decisions.length}
               </span>
             </div>
-            <div className={`mv9-card-list${m.decisions.length > 1 ? " is-deck" : ""}`}>
+            <div id="v9GridDecisions" data-space="decisions" data-layout="flow" className={`v9-space-grid${m.decisions.length > 1 ? " is-deck-active" : ""}`}>
               {m.orderedDecisions.map((dec, idx) => {
                 const isFront = idx === 0;
                 const role = isFront ? "front" : idx === 1 ? "peek-1" : "peek-2";
@@ -33,7 +33,7 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                     key={dec.id}
                     data-card-id={dec.id}
                     data-deck-role={m.decisions.length > 1 ? role : undefined}
-                    className={`mv9-card${isExpanded ? "" : " is-collapsed"}${isBlooming ? " is-blooming" : ""}`}
+                    className={`card${isExpanded ? "" : " is-collapsed"}${isBlooming ? " is-blooming" : ""}`}
                     onClick={() => {
                       if (!isFront) {
                         m.setDeckFrontId(dec.id);
@@ -68,10 +68,10 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                     {isExpanded ? (
                       <DecisionBody m={m} dec={dec} inSheet={false} />
                     ) : (
-                      <div className="mv9-compact-row">
-                        <div className="mv9-compact-left">
-                          <span className="mv9-dot is-decision" aria-hidden="true" />
-                          <span className="mv9-compact-title">{dec.title}</span>
+                      <div className="card-compact-row">
+                        <div className="card-compact-left">
+                          <span className="card-compact-dot is-decision" aria-hidden="true" />
+                          <span className="card-compact-title">{dec.title}</span>
                         </div>
                       </div>
                     )}
@@ -83,7 +83,7 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
         ) : null}
 
         {m.space === "tasks" ? (
-          <div className="mv9-card-list">
+          <div className="view-panel is-active">
             {([
               ["未完成", m.tasks.filter((task) => taskSection(task) === "未完成")],
               ["已完成", m.tasks.filter((task) => taskSection(task) === "已完成")],
@@ -92,14 +92,14 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
               items.length === 0 ? null : (
                 <section key={label} className="mv9-task-section">
                   <h2 className="mv9-section-label">{label}</h2>
-                  <div className="mv9-card-list">
+                  <div className="view-panel is-active">
                     {items.map((task) => {
                       const isExpanded = m.expandedId === task.id;
                       return (
                         <article
                           key={task.id}
                           data-card-id={task.id}
-                          className={`mv9-card${isExpanded ? "" : " is-collapsed"}${m.bloomId === task.id ? " is-blooming" : ""}`}
+                          className={`card${isExpanded ? "" : " is-collapsed"}${m.bloomId === task.id ? " is-blooming" : ""}`}
                           onClick={() => {
                             m.handleCardTap("task", task.id);
                             if (task.remoteId) void m.openGoal(task.remoteId);
@@ -116,12 +116,12 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                           }}
                         >
                           {isExpanded ? (
-                            <h3 className="mv9-card-title">{task.title}</h3>
+                            <h3 className="card-title">{task.title}</h3>
                           ) : (
-                            <div className="mv9-compact-row">
-                              <div className="mv9-compact-left">
-                                <span className="mv9-dot is-task" aria-hidden="true" />
-                                <span className="mv9-compact-title">{task.title}</span>
+                            <div className="card-compact-row">
+                              <div className="card-compact-left">
+                                <span className="card-compact-dot is-task" aria-hidden="true" />
+                                <span className="card-compact-title">{task.title}</span>
                               </div>
                             </div>
                           )}
@@ -136,14 +136,14 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
         ) : null}
 
         {m.space === "deliverables" || m.space === "global" ? (
-          <div className="mv9-card-list">
+          <div className="view-panel is-active">
             {m.deliverables.map((del) => {
               const isExpanded = m.expandedId === del.id;
               return (
                 <article
                   key={del.id}
                   data-card-id={del.id}
-                  className={`mv9-card${isExpanded ? "" : " is-collapsed"}${m.bloomId === del.id ? " is-blooming" : ""}`}
+                  className={`card${isExpanded ? "" : " is-collapsed"}${m.bloomId === del.id ? " is-blooming" : ""}`}
                   onClick={() => m.handleCardTap("deliverable", del.id)}
                   onTouchStart={(e) =>
                     m.startCardLongPress(e, { kind: "deliverable", id: del.id, title: del.title, sub: del.summary, inSheet: false })
@@ -158,18 +158,18 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                 >
                   {isExpanded ? (
                     <>
-                      <div className="mv9-card-head">
+                      <div className="card-head">
                         <div>
-                          <h3 className="mv9-card-title">{del.title}</h3>
-                          {del.summary ? <p className="mv9-card-desc">{del.summary}</p> : null}
+                          <h3 className="card-title">{del.title}</h3>
+                          {del.summary ? <p className="card-desc">{del.summary}</p> : null}
                         </div>
                       </div>
                     </>
                   ) : (
-                    <div className="mv9-compact-row">
-                      <div className="mv9-compact-left">
-                        <span className="mv9-dot is-deliverable" aria-hidden="true" />
-                        <span className="mv9-compact-title">{del.title}</span>
+                    <div className="card-compact-row">
+                      <div className="card-compact-left">
+                        <span className="card-compact-dot is-deliverable" aria-hidden="true" />
+                        <span className="card-compact-title">{del.title}</span>
                       </div>
                     </div>
                   )}

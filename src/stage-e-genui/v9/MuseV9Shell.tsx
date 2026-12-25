@@ -7,7 +7,7 @@ import { SpaceViews } from "./SpaceViews";
 import { DetailSheet } from "./DetailSheet";
 import { AiBook } from "./AiBook";
 import { ContextMenus } from "./ContextMenus";
-import "./muse-v9.css";
+import "./styles/prototype-v9.css";
 
 export type { MuseV9ShellProps } from "./shellProps";
 
@@ -20,6 +20,7 @@ export function MuseV9Shell(props: MuseV9ShellProps) {
   return (
     <div
       className="mv9-app"
+      data-editing="false"
       data-mode={state.mode}
       data-theme={state.prefs.theme}
       data-density={state.prefs.density}

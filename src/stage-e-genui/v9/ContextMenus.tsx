@@ -7,18 +7,18 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
     <>
       {/* Card Long-Press Frosted Context Menu */}
       {m.cardCtx ? (
-        <div className="mv9-ctx-overlay" role="dialog" aria-modal="true" onClick={() => m.setCardCtx(null)}>
-          <div className="mv9-ctx-preview" onClick={(e) => e.stopPropagation()}>
-            <div className="mv9-compact-left">
-              <span className={`mv9-dot is-${m.cardCtx.kind}`} aria-hidden="true" />
-              <span className="mv9-compact-title">{m.cardCtx.title}</span>
+        <div className="card-ctx-overlay is-open" role="dialog" aria-modal="true" onClick={() => m.setCardCtx(null)}>
+          <div className="card-ctx-preview" onClick={(e) => e.stopPropagation()}>
+            <div className="card-compact-left">
+              <span className={`card-compact-dot is-${m.cardCtx.kind}`} aria-hidden="true" />
+              <span className="card-compact-title">{m.cardCtx.title}</span>
             </div>
-            {m.cardCtx.sub ? <p className="mv9-card-desc">{m.cardCtx.sub}</p> : null}
+            {m.cardCtx.sub ? <p className="card-desc">{m.cardCtx.sub}</p> : null}
           </div>
-          <div className="mv9-ctx-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+          <div className="card-ctx-menu" role="menu" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="mv9-ctx-item"
+              className="card-ctx-item"
               onClick={() => m.quoteIntoChat(m.cardCtx.kind, m.cardCtx.title)}
             >
               <span>引用到对话</span>
@@ -27,7 +27,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
             {!m.cardCtx.inSheet && m.cardCtx.kind !== "create" ? (
               <button
                 type="button"
-                className="mv9-ctx-item"
+                className="card-ctx-item"
                 onClick={() => {
                   const { kind, id } = m.cardCtx;
                   m.setCardCtx(null);
@@ -51,7 +51,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
                     <>
                       <button
                         type="button"
-                        className="mv9-ctx-item"
+                        className="card-ctx-item"
                         onClick={() => {
                           m.setCardCtx(null);
                           void m.runTaskAction(goalId, paused ? "resume" : "pause");
@@ -61,7 +61,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
                       </button>
                       <button
                         type="button"
-                        className="mv9-ctx-item"
+                        className="card-ctx-item"
                         onClick={() => {
                           m.setCardCtx(null);
                           void m.runTaskAction(goalId, "replan");
@@ -76,7 +76,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
             ) : null}
             <button
               type="button"
-              className="mv9-ctx-item"
+              className="card-ctx-item"
               onClick={() => {
                 const payload = m.cardCtx.sub ? `${m.cardCtx.title}\n${m.cardCtx.sub}` : m.cardCtx.title;
                 m.setCardCtx(null);
@@ -91,21 +91,21 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
 
       {/* Chat Message Long-Press Frosted Focus Overlay */}
       {m.msgCtx ? (
-        <div className="mv9-ctx-overlay" role="dialog" aria-modal="true" onClick={() => m.setMsgCtx(null)}>
-          <div className="mv9-react-pill" onClick={(e) => e.stopPropagation()}>
+        <div className="card-ctx-overlay is-open" role="dialog" aria-modal="true" onClick={() => m.setMsgCtx(null)}>
+          <div className="dot-reaction-pill" onClick={(e) => e.stopPropagation()}>
             {DOT_REACTIONS.map((emoji) => (
               <button key={emoji} type="button" onClick={() => m.toggleReaction(m.msgCtx.id, emoji)}>
                 {emoji}
               </button>
             ))}
           </div>
-          <div className="mv9-ctx-preview" onClick={(e) => e.stopPropagation()}>
+          <div className="card-ctx-preview" onClick={(e) => e.stopPropagation()}>
             <div>{m.msgCtx.text}</div>
           </div>
-          <div className="mv9-ctx-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+          <div className="card-ctx-menu" role="menu" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="mv9-ctx-item"
+              className="card-ctx-item"
               onClick={() => {
                 m.setReplyTarget(m.msgCtx);
                 m.setMsgCtx(null);
@@ -115,7 +115,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
             </button>
             <button
               type="button"
-              className="mv9-ctx-item"
+              className="card-ctx-item"
               onClick={() => {
                 const txt = m.msgCtx.text;
                 m.setMsgCtx(null);
@@ -126,7 +126,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
             </button>
             <button
               type="button"
-              className="mv9-ctx-item"
+              className="card-ctx-item"
               style={{ color: "#e5484d" }}
               onClick={() => {
                 const id = m.msgCtx.id;
@@ -146,7 +146,7 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
 
       {/* Toast */}
       {m.toast ? (
-        <div className="mv9-m.toast" role="status" aria-live="polite">
+        <div className="toast is-open" role="status" aria-live="polite">
           <span>{m.toast.text}</span>
           {m.toast.undo ? (
             <button
