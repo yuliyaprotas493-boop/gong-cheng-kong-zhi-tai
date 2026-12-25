@@ -9,9 +9,11 @@ def read_config(path):
     import json
     import elastic_schedule
     raw = json.loads(Path(path).read_text())
-    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization"} or type(raw["version"]) is not int or raw["version"] != 1:
+    if not isinstance(raw, dict) or not {"version", "db", "dataDir", "goals"} <= set(raw) <= {"version", "db", "dataDir", "goals", "maxConcurrent", "stepParallelism", "elastic", "organization", "project_ro_dir"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("invalid wakeup configuration")
     elastic_schedule.validate_wakeup_limits(raw)
+    if "project_ro_dir" in raw and not isinstance(raw["project_ro_dir"], str):
+        raise ValueError("invalid wakeup configuration")
     for key in ("db", "dataDir"):
         if not isinstance(raw[key], str) or not Path(raw[key]).is_absolute():
             raise ValueError("explicit absolute host paths required")

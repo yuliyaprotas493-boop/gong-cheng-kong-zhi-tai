@@ -120,7 +120,7 @@ def build_view(wb: Workbench, gid: str, persist: bool = True) -> dict:
         "decisions": decisions, "pendingDecisionCount": sum(1 for d in decisions if d["pending"]),
         "artifacts": artifacts,
         "deliverable": {"path": m.get("deliverable", ""), "text": deliver_text, "present": bool(deliver_text),
-                        "review": json_text(review)},
+                        "review": json_text(review), "sizeBytes": deliver.stat().st_size if m.get("deliverable") and deliver.is_file() else 0},
         "continuity": {"capsuleSeq": (m.get("capsule") or {}).get("seq", 0),
                        "capsuleIntegrity": (m.get("capsule") or {}).get("integrity", ""),
                        "sessions": m["sessions"], "sessionCount": len({s["session"] for s in m["sessions"]}),
@@ -134,6 +134,18 @@ def build_view(wb: Workbench, gid: str, persist: bool = True) -> dict:
     from .handoff import cost_facts
     view["cost"] = cost_facts(m, wb.gdir(gid))
     view["costLabel"] = ("0（仅本机零费用能力）" if view["cost"]["known"] else "unknown（费用未知，不按 0 计）")
+    from .token_summary import call_summary
+    model_calls = call_summary(m, wb.gdir(gid))["modelCalls"]
+    if model_calls == 0 and view["cost"]["known"]:
+        basis = "local_zero_cost"
+    elif view["cost"]["known"]:
+        basis = "known_model_cost"
+    elif model_calls > 0:
+        basis = "unknown_model_cost"
+    else:
+        basis = "unknown_cost"
+    view["costBasis"] = basis
+    view["cost"]["costBasis"] = basis
     from .handoff import split_verdicts
     from .handoff import integrity_report
     sv = split_verdicts(wb, m, integrity_report(wb, m, persist=persist))
@@ -145,8 +157,15 @@ def build_view(wb: Workbench, gid: str, persist: bool = True) -> dict:
     view["integrity_passed"] = sv["integrity_passed"]
     view["integrityVerdict"] = sv["integrityVerdict"]
     view["overall"] = sv["overall"]
-    view["verdictLabel"] = (("真实任务通过" if sv["task_passed"] else "真实任务未通过")
-                            + " · " + ("现场完整性通过" if sv["integrity_passed"] else "现场完整性未通过/未核验"))
+    caps = [str(r.get("capabilityId") or "") for r in m.get("receipts", {}).values()]
+    write_only = bool(caps) and all(c == "fn.fs.write" for c in caps)
+    if m.get("status") == "completed" and write_only:
+        honest = "已完成（仅写入文件，未执行命令校验）"
+        view["taskVerdictLabel"] = honest
+        view["verdictLabel"] = honest if sv["integrity_passed"] else honest + " · 现场完整性未通过/未核验"
+    else:
+        view["verdictLabel"] = (("真实任务通过" if sv["task_passed"] else "真实任务未通过")
+                                + " · " + ("现场完整性通过" if sv["integrity_passed"] else "现场完整性未通过/未核验"))
     view["authority"] = ({"dGoalId": m["authority"].get("dGoalId"),
                           "revisions": [{k: r.get(k) for k in ("planRevision", "digest", "evidence", "appliedToPendingUnits")}
                                         for r in m["authority"].get("revisions", [])],
@@ -197,6 +216,26 @@ def build_view(wb: Workbench, gid: str, persist: bool = True) -> dict:
     view["envStepCount"] = len(m.get("envSteps") or [])
     diff_sum = (m.get("candidateDiff") or {}).get("summary") or {}
     view["stateDiffLabel"] = f"v{m.get('stateVersion', 0)} · +{diff_sum.get('created', 0)} / ~{diff_sum.get('modified', 0)} / -{diff_sum.get('deleted', 0)}"
+    if m.get("status") == "completed" and not view["deliverable"]["present"]:
+        work = wb.gdir(gid) / "files" / "work" / gid
+        found = []
+        if work.is_dir():
+            for f in sorted(work.rglob("*")):
+                if f.is_file() and not f.is_symlink() and f.stat().st_size > 0:
+                    found.append(f)
+        if not found:
+            for a in artifacts:
+                f = wb.gdir(gid) / "files" / a["path"]
+                if f.is_file() and not f.is_symlink() and f.stat().st_size > 0:
+                    found.append(f)
+        if found:
+            f = found[0]
+            with open(f, "rb") as fh:
+                raw = fh.read(4000)
+            view["deliverable"] = {"path": str(f.relative_to(wb.gdir(gid) / "files")),
+                                    "text": raw.decode("utf-8", errors="replace"),
+                                    "present": True, "review": view["deliverable"].get("review", ""),
+                                    "sizeBytes": f.stat().st_size}
     if m.get("executionMode") == "environment" and m.get("envSummary") and not view["deliverable"]["present"]:
         view["deliverable"] = {"path": ", ".join(m.get("deliverables") or []), "text": m["envSummary"][:4000], "present": True, "review": ""}
     view["declaration"] = declare(view)
