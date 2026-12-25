@@ -54,7 +54,7 @@ export function WorkbenchApp() {
   goalRef.current = goalId;
 
   const refresh = useCallback(async (id: string | null = goalRef.current): Promise<V9IntentResult> => {
-    if (!token.current) return { status: "failed", message: "还没连接。" };
+    // 密钥只在内存；刷新后可用同源会话 cookie 继续只读（请求不带 Authorization）。
     const l = await req("/api/stage-e/workspaces", token.current);
     if (l.status !== 200) {
       setConnection(l.status === null ? "unreachable" : "rejected");
@@ -174,6 +174,15 @@ export function WorkbenchApp() {
     if (r.status === "confirmed" && key) void issueStageESession(key);
   };
   const connect = async () => { const key = keyDraft.trim(); setKeyDraft(""); await connectWithKey(key); };
+  // 只读联调入口：地址栏带 goal=<id> 时，连接成功后打开该现场。不改变 V9 界面。
+  const wantedGoal = useRef(new URLSearchParams(location.search).get("goal"));
+  useEffect(() => {
+    const id = wantedGoal.current;
+    if (!id || connection !== "connected" || goalRef.current) return;
+    wantedGoal.current = null;
+    void onIntent("goal.open:" + id);
+  }, [connection, onIntent]);
+
   // 同源会话复用：内存里没有密钥时，先尝试用浏览器已有的同源会话 cookie 读取（不带 Authorization）。
   useEffect(() => {
     let alive = true;
@@ -185,7 +194,7 @@ export function WorkbenchApp() {
   }, []);
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
 
   }
 

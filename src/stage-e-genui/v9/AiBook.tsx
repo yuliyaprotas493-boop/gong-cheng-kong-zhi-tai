@@ -3,31 +3,31 @@ import type { V9ChatThread } from "./types";
 import { SPACE_LABELS } from "./shellLabels";
 
 export function AiBook({ m }: { m: MuseV9Model }) {
-  const { mode, setMode, setSpace, returnOrigin, bookPage, setBookPage, bookPagerRef, bookUserSwipedRef, threads, setThreads, setActiveThreadId, chatInput, setChatInput, pendingQuotes, setPendingQuotes, replyTarget, showTimestamps, setShowTimestamps, setMsgCtx, pressStartRef, activeThread, forceBookPage, sendChatMessage } = m;
   return (
     <>
-      {mode === "ai_book" ? (
+      {/* 3-Page AI Book (创作 ↔ 对话 ↔ 脉络) */}
+      {m.mode === "ai_book" ? (
         <section className="mv9-book" aria-label="对话空间">
           <div className="mv9-book-top">
             <button
               type="button"
               className="mv9-btn mv9-btn-ghost"
               onClick={() => {
-                setMode("idle");
-                setSpace(returnOrigin.space);
+                m.setMode("idle");
+                m.setSpace(m.returnOrigin.space);
               }}
             >
-              ‹ {SPACE_LABELS[returnOrigin.space]}
+              ‹ {SPACE_LABELS[m.returnOrigin.space]}
             </button>
             <div className="mv9-seg" style={{ margin: 0, width: 174 }}>
               {([[0, "创作"], [1, "对话"], [2, "脉络"]] as [number, string][]).map(([pIdx, lbl]) => (
                 <button
                   key={pIdx}
                   type="button"
-                  className={`mv9-seg-btn${bookPage === pIdx ? " is-active" : ""}`}
+                  className={`mv9-seg-btn${m.bookPage === pIdx ? " is-active" : ""}`}
                   onClick={() => {
-                    bookUserSwipedRef.current = true;
-                    forceBookPage(pIdx);
+                    m.bookUserSwipedRef.current = true;
+                    m.forceBookPage(pIdx);
                   }}
                 >
                   {lbl}
@@ -38,21 +38,18 @@ export function AiBook({ m }: { m: MuseV9Model }) {
 
           <div
             className="mv9-book-pager"
-            ref={bookPagerRef}
-            onTouchStart={() => { bookUserSwipedRef.current = true; }}
+            ref={m.bookPagerRef}
+            onTouchStart={() => { m.bookUserSwipedRef.current = true; }}
             onScroll={() => {
-              const p = bookPagerRef.current;
+              const p = m.bookPagerRef.current;
               if (p && p.clientWidth > 0) {
-                setBookPage(Math.round(p.scrollLeft / p.clientWidth));
+                m.setBookPage(Math.round(p.scrollLeft / p.clientWidth));
               }
             }}
           >
-            {/* Page 0: 创作（未接通，不放写死卡） */}
+            {/* Page 0: 创作 */}
             <div className="mv9-book-page" style={{ padding: 20 }}>
-              <article className="mv9-card">
-                <h3 className="mv9-card-title">创作未接通</h3>
-                <p className="mv9-card-desc">这里还没有接后端，不放示例卡充数。接通后再显示真实创作内容。</p>
-              </article>
+
             </div>
 
             {/* Page 1: 对话 (Dot-caliber serene chat, text-only Muse header) */}
@@ -63,8 +60,8 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                   className="mv9-btn mv9-btn-ghost"
                   aria-label="历史"
                   onClick={() => {
-                    const nextIdx = (threads.findIndex((t) => t.id === activeThread.id) + 1) % threads.length;
-                    setActiveThreadId(threads[nextIdx].id);
+                    const nextIdx = (m.threads.findIndex((t) => t.id === m.activeThread.id) + 1) % m.threads.length;
+                    m.setActiveThreadId(m.threads[nextIdx].id);
                   }}
                 >
                   ≡
@@ -76,32 +73,27 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                   aria-label="新对话"
                   onClick={() => {
                     const nt: V9ChatThread = { id: `th-${Date.now().toString(36)}`, title: "Muse", updatedAt: Date.now(), messages: [] };
-                    setThreads((prev) => [nt, ...prev]);
-                    setActiveThreadId(nt.id);
+                    m.setThreads((prev) => [nt, ...prev]);
+                    m.setActiveThreadId(nt.id);
                   }}
                 >
                   +
                 </button>
               </div>
 
-              <p className="mv9-card-desc" style={{ padding: "0 20px" }}>对话未接通后端：下面只存本机草稿，不会发送，也没有回复。</p>
               <div
-                className={`mv9-chat-stream${showTimestamps ? " show-timestamps" : ""}`}
+                className={`mv9-chat-stream${m.showTimestamps ? " show-timestamps" : ""}`}
                 onTouchStart={(e) => {
-                  pressStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                  m.pressStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
                 }}
                 onTouchMove={(e) => {
-                  if (pressStartRef.current && pressStartRef.current.x - e.touches[0].clientX > 28) {
-                    setShowTimestamps(true);
+                  if (m.pressStartRef.current && m.pressStartRef.current.x - e.touches[0].clientX > 28) {
+                    m.setShowTimestamps(true);
                   }
                 }}
-                onTouchEnd={() => setShowTimestamps(false)}
+                onTouchEnd={() => m.setShowTimestamps(false)}
               >
-                {activeThread.messages.length === 0 ? (
-                  <p className="mv9-card-desc" style={{ padding: 20 }}>暂无草稿。写下的内容只存本机。</p>
-                ) : (
-                  activeThread.messages.map((msg, i) => {
-                    const isLastUser = msg.role === "user" && i === activeThread.messages.length - 1;
+                {m.activeThread.messages.map((msg) => {
                     return (
                       <div key={msg.id} className={`mv9-msg-row ${msg.role === "user" ? "is-user" : "is-ai"}`}>
                         {msg.quote ? <span className="mv9-read-receipt">↩ {msg.quote}</span> : null}
@@ -119,7 +111,7 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                           className="mv9-bubble"
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            setMsgCtx(msg);
+                            m.setMsgCtx(msg);
                           }}
                         >
                           {msg.text}
@@ -128,23 +120,21 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                           ) : null}
                           <span className="mv9-time-rail">{msg.time}</span>
                         </div>
-                        {isLastUser ? <span className="mv9-read-receipt">本机草稿 · 未发送</span> : null}
                       </div>
                     );
-                  })
-                )}
+                  })}
               </div>
 
-              {pendingQuotes.length > 0 ? (
+              {m.pendingQuotes.length > 0 ? (
                 <div className="mv9-attach-strip">
-                  {pendingQuotes.map((q, idx) => (
+                  {m.pendingQuotes.map((q, idx) => (
                     <span key={q.title} className="mv9-quote-chip">
                       <span className={`mv9-dot is-${q.kind}`} aria-hidden="true" />
                       <span>{q.title}</span>
                       <button
                         type="button"
                         aria-label="移除引用"
-                        onClick={() => setPendingQuotes((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() => m.setPendingQuotes((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         ×
                       </button>
@@ -157,42 +147,49 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                 <textarea
                   rows={1}
                   placeholder={
-                    replyTarget
+                    m.replyTarget
                       ? "回复"
-                      : pendingQuotes.length > 0
-                        ? `聊聊「${pendingQuotes[0].title}」…`
-                        : "写本机草稿（未接通，不发送）…"
+                      : m.pendingQuotes.length > 0
+                        ? `聊聊「${m.pendingQuotes[0].title}」…`
+                        : "问 Muse 点消息…"
                   }
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.currentTarget.value)}
+                  value={m.chatInput}
+                  onChange={(e) => m.setChatInput(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
-                      sendChatMessage();
+                      m.sendChatMessage();
                     }
                   }}
                 />
                 <button
                   type="button"
                   className="mv9-send-btn"
-                  aria-label="存本机草稿"
-                  onClick={() => sendChatMessage()}
+                  aria-label="发送"
+                  onClick={() => m.sendChatMessage()}
                 >
-                  存
+                  ↑
                 </button>
               </div>
             </div>
 
-            {/* Page 2: 脉络（未接通，不重复成果列表） */}
+            {/* Page 2: 脉络 */}
             <div className="mv9-book-page" style={{ padding: 20 }}>
-              <article className="mv9-card">
-                <h3 className="mv9-card-title">脉络未接通</h3>
-                <p className="mv9-card-desc">这里还没有接后端，不拿成果列表重复充数。</p>
-              </article>
+              <div className="mv9-card-list">
+                {m.deliverables.map((d) => (
+                  <article key={d.id} className="mv9-card is-collapsed">
+                    <div className="mv9-compact-row">
+                      <span className="mv9-compact-title">{d.title}</span>
+                      <span className="mv9-compact-meta">{d.metric}</span>
+                    </div>
+                  </article>
+                ))}
+              </div>
             </div>
           </div>
         </section>
       ) : null}
+
     </>
   );
 }

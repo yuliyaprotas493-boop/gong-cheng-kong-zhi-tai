@@ -1,5 +1,4 @@
-import { useMuseV9Core } from "./useMuseV9Core";
-import { useMuseV9Interaction } from "./useMuseV9Interaction";
+import { useMuseV9State } from "./useMuseV9State";
 import type { MuseV9Model } from "./shellModel";
 import type { MuseV9ShellProps } from "./shellProps";
 import { ShellChrome } from "./ShellChrome";
@@ -12,19 +11,18 @@ import "./muse-v9.css";
 export type { MuseV9ShellProps } from "./shellProps";
 
 export function MuseV9Shell(props: MuseV9ShellProps) {
-  const { onConnect, onExitV9 } = props;
-  const core = useMuseV9Core(props);
-  const ui = useMuseV9Interaction(core);
-  const isMainInert = core.mode !== "idle" || Boolean(ui.cardCtx);
-  const m: MuseV9Model = { ...core, ...ui, onConnect, onExitV9, isMainInert };
+  const { onExitV9 } = props;
+  const state = useMuseV9State(props);
+  const isMainInert = state.mode !== "idle" || Boolean(state.cardCtx);
+  const m: MuseV9Model = { ...state, onExitV9, isMainInert };
 
   return (
     <div
       className="mv9-app"
-      data-mode={core.mode}
-      data-theme={core.prefs.theme}
-      data-density={core.prefs.density}
-      data-space={core.space}
+      data-mode={state.mode}
+      data-theme={state.prefs.theme}
+      data-density={state.prefs.density}
+      data-space={state.space}
     >
       <ShellChrome m={m} />
       <SpaceViews m={m} />

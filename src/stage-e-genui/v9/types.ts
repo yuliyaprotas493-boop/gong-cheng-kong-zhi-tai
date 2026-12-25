@@ -7,7 +7,7 @@ export type V9Mode =
   | "sheet"
   | "ai_book";
 
-export type V9Space = "home" | "decisions" | "tasks" | "deliverables" | "global";
+export type V9Space = "decisions" | "tasks" | "deliverables" | "global";
 
 /** 决策回执：后端确认 / 仅本机 / 失败 / 结果未知，四者不得混报。 */
 export interface V9IntentResult {
@@ -40,10 +40,6 @@ export interface V9Decision {
   clauses: V9Clause[];
   committed: string | null;
   held?: boolean;
-  kind?: "approval" | "question";
-  pending?: boolean;
-  /** 过程展示：后端没给的字段留空，界面标暂无，不编造。 */
-  process?: { proposer?: string; opponents?: string; reason?: string; evidence?: string };
   /** Optional Stage E backend action prefix (e.g., decisionId from WorkbenchView) */
   remoteId?: string;
 }
@@ -53,9 +49,9 @@ export interface V9Task {
   title: string;
   summary: string;
   status: "doing" | "pending" | "done";
-  statusLabel?: string;
   /** 后端没给进度就不填，界面不猜百分比。 */
   progress?: number;
+  statusLabel?: string;
   due?: string;
   steps?: string[];
   remoteId?: string;
@@ -68,11 +64,6 @@ export interface V9Deliverable {
   metric: string;
   tag?: string;
   body?: string;
-  /** 人话摘要（结论 / 进度 / 费用），聚焦展开时显示；不含路径或日志。 */
-  lines?: string[];
-  /** 人话步骤（标题 + 状态），全屏详情里显示。 */
-  steps?: { title: string; status: string }[];
-  facts?: { label: string; value: string }[];
 }
 
 export interface V9QuoteAttachment {

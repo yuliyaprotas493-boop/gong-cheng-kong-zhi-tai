@@ -4,50 +4,41 @@ import { SPACE_LABELS } from "./shellLabels";
 import { defaultV9Prefs } from "./storage";
 
 export function ShellChrome({ m }: { m: MuseV9Model }) {
-  const { adapted, mode, setMode, space, setSpace, prefs, setPrefs, tasks, deliverables, setExpandedId, setDeckFrontId, drawerQuery, setDrawerQuery, quickText, setQuickText, showToast, submitQuickInput, pendingCount, normQuery, searchMatches, enterAiBook, onExitV9, isMainInert } = m;
   return (
     <>
-      {/* Main Content Stack (inert when modal overlay is active) */}
-      <header className="mv9-header" aria-hidden={isMainInert || undefined}>
+      <header className="mv9-header" aria-hidden={m.isMainInert || undefined}>
         <div className="mv9-header-title-wrap">
-          <h1 className="mv9-header-title">{SPACE_LABELS[space]}</h1>
+          <h1 className="mv9-header-title">{SPACE_LABELS[m.space]}</h1>
           <span className="mv9-header-sub">
-            {!adapted.isLiveBackend
-              ? "未连接"
-              : space === "home"
-                ? `${pendingCount} 项待拍板`
-                : space === "decisions"
-                  ? `${pendingCount} 项待定`
-                  : space === "tasks"
-                    ? `${tasks.length} 项`
-                    : space === "global"
-                      ? adapted.connectionLabel
-                      : `${deliverables.length} 项`}
+            {m.space === "decisions"
+              ? `${m.pendingCount} 项待定`
+              : m.space === "tasks"
+                ? `${m.tasks.length} 项`
+                : `${m.deliverables.length} 项`}
           </span>
         </div>
-        {onExitV9 ? (
-          <button type="button" className="mv9-btn mv9-btn-ghost" onClick={onExitV9}>
+        {m.onExitV9 ? (
+          <button type="button" className="mv9-btn mv9-btn-ghost" onClick={m.onExitV9}>
             标准视图
           </button>
         ) : null}
       </header>
 
-
       {/* Bottom floating dock */}
-      {mode === "idle" ? (
+      {m.mode === "idle" ? (
         <nav className="mv9-dock" aria-label="快捷入口">
           <button
             type="button"
             className="mv9-dock-btn"
             aria-label="切换空间"
-            onClick={() => setMode("wheel")}
+            onClick={() => m.setMode("wheel")}
           >
             ⊙
           </button>
           <button
             type="button"
             className="mv9-dock-input"
-            onClick={() => setMode("input")}
+            onClick={() => m.setMode("input")}
           >
             + 记一件事…
           </button>
@@ -55,10 +46,10 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
             type="button"
             className="mv9-dock-btn"
             aria-label="菜单与对话"
-            onClick={() => setMode("drawer")}
+            onClick={() => m.setMode("drawer")}
             onContextMenu={(e) => {
               e.preventDefault();
-              enterAiBook(space);
+              m.enterAiBook(m.space);
             }}
           >
             ≡
@@ -67,18 +58,18 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
       ) : null}
 
       {/* Radial Wheel */}
-      {mode === "wheel" ? (
-        <div className="mv9-scrim" onClick={() => setMode("idle")}>
+      {m.mode === "wheel" ? (
+        <div className="mv9-scrim" onClick={() => m.setMode("idle")}>
           <div className="mv9-wheel" onClick={(e) => e.stopPropagation()}>
-            {(["home", "decisions", "tasks", "deliverables", "global"] as V9Space[]).map((sKey) => (
+            {(["decisions", "tasks", "deliverables", "global"] as V9Space[]).map((sKey) => (
               <button
                 key={sKey}
                 type="button"
-                className={`mv9-wheel-node${space === sKey ? " is-active" : ""}`}
+                className={`mv9-wheel-node${m.space === sKey ? " is-active" : ""}`}
                 onClick={() => {
-                  setSpace(sKey);
-                  setExpandedId(null);
-                  setMode("idle");
+                  m.setSpace(sKey);
+                  m.setExpandedId(null);
+                  m.setMode("idle");
                 }}
               >
                 {SPACE_LABELS[sKey]}
@@ -89,26 +80,26 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
       ) : null}
 
       {/* Quick Input Sheet */}
-      {mode === "input" ? (
-        <div className="mv9-scrim is-center" onClick={() => setMode("idle")}>
+      {m.mode === "input" ? (
+        <div className="mv9-scrim is-center" onClick={() => m.setMode("idle")}>
           <form
             className="mv9-ctx-preview"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
-              submitQuickInput();
+              m.submitQuickInput();
             }}
           >
             <input
               type="text"
               autoFocus
               className="mv9-search"
-              placeholder="记一件事（只存本机草稿）"
-              value={quickText}
-              onChange={(e) => setQuickText(e.currentTarget.value)}
+              placeholder="例如：明天下午 复核合同"
+              value={m.quickText}
+              onChange={(e) => m.setQuickText(e.currentTarget.value)}
             />
             <div className="mv9-card-actions" style={{ marginTop: 12 }}>
-              <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => setMode("idle")}>
+              <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => m.setMode("idle")}>
                 取消
               </button>
               <button type="submit" className="mv9-btn mv9-btn-primary">
@@ -120,12 +111,12 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
       ) : null}
 
       {/* Utility Drawer */}
-      {mode === "drawer" ? (
-        <div className="mv9-scrim" onClick={() => setMode("idle")}>
+      {m.mode === "drawer" ? (
+        <div className="mv9-scrim" onClick={() => m.setMode("idle")}>
           <aside className="mv9-drawer" onClick={(e) => e.stopPropagation()} aria-label="工具抽屉">
             <div className="mv9-compact-row">
               <strong>Muse</strong>
-              <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => setMode("idle")}>
+              <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => m.setMode("idle")}>
                 关闭
               </button>
             </div>
@@ -133,7 +124,7 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
             <button
               type="button"
               className="mv9-btn mv9-btn-primary"
-              onClick={() => enterAiBook(space)}
+              onClick={() => m.enterAiBook(m.space)}
             >
               打开对话 · 创作 · 脉络
             </button>
@@ -142,26 +133,25 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
               type="search"
               className="mv9-search"
               placeholder="搜索卡片…"
-              value={drawerQuery}
-              onChange={(e) => setDrawerQuery(e.currentTarget.value)}
+              value={m.drawerQuery}
+              onChange={(e) => m.setDrawerQuery(e.currentTarget.value)}
             />
 
-            {normQuery ? (
+            {m.normQuery ? (
               <div className="mv9-card-list">
-                {searchMatches.length > 0 ? (
-                  searchMatches.map((m) => (
+                {m.searchMatches.length > 0 ? (
+                  m.searchMatches.map((item) => (
                     <button
-                      key={`${m.kind}-${m.id}`}
+                      key={`${item.kind}-${item.id}`}
                       type="button"
                       className="mv9-ctx-item"
                       onClick={() => {
-                        setSpace(m.space);
-                        if (m.kind === "decision") setDeckFrontId(m.id);
-                        setExpandedId(m.id);
-                        setMode("idle");
+                        m.setSpace(item.space);
+                        m.setExpandedId(item.id);
+                        m.setMode("idle");
                       }}
                     >
-                      <span>{m.title}</span>
+                      <span>{item.title}</span>
                     </button>
                   ))
                 ) : (
@@ -177,8 +167,8 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
                   <button
                     key={val}
                     type="button"
-                    className={`mv9-seg-btn${prefs.theme === val ? " is-active" : ""}`}
-                    onClick={() => setPrefs((p) => ({ ...p, theme: val }))}
+                    className={`mv9-seg-btn${m.prefs.theme === val ? " is-active" : ""}`}
+                    onClick={() => m.setPrefs((p) => ({ ...p, theme: val }))}
                   >
                     {lbl}
                   </button>
@@ -190,8 +180,8 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
                   <button
                     key={val}
                     type="button"
-                    className={`mv9-seg-btn${prefs.density === val ? " is-active" : ""}`}
-                    onClick={() => setPrefs((p) => ({ ...p, density: val }))}
+                    className={`mv9-seg-btn${m.prefs.density === val ? " is-active" : ""}`}
+                    onClick={() => m.setPrefs((p) => ({ ...p, density: val }))}
                   >
                     {lbl}
                   </button>
@@ -201,8 +191,8 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
                 type="button"
                 className="mv9-btn mv9-btn-ghost"
                 onClick={() => {
-                  setPrefs(defaultV9Prefs());
-                  showToast("已重置外观偏好");
+                  m.setPrefs(defaultV9Prefs());
+                  m.showToast("已重置外观偏好");
                 }}
               >
                 重置布局
@@ -211,6 +201,7 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
           </aside>
         </div>
       ) : null}
+
     </>
   );
 }
