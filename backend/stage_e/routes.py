@@ -22,6 +22,11 @@ def health(wb, static_built: bool) -> dict:
 def get(wb, path: str, static_built: bool = False, query: dict | None = None):
     if path == PREFIX + "/health":
         return 200, health(wb, static_built), "json"
+    if path.startswith(PREFIX + "/executor/"):
+        from .executor_bridge import dispatch_get
+        hit = dispatch_get(wb, path.strip("/").split("/"), query)
+        if hit is not None:
+            return hit
     if path == PREFIX + "/workspaces":
         return 200, {"workspaces": wb.list_goals(), "session": wb.session}, "json"
     parts = path.strip("/").split("/")
@@ -55,6 +60,11 @@ def get(wb, path: str, static_built: bool = False, query: dict | None = None):
 
 def post(wb, path: str, body: dict):
     try:
+        if path == PREFIX + "/executor/runs" or path.startswith(PREFIX + "/executor/"):
+            from .executor_bridge import dispatch_post
+            hit = dispatch_post(wb, path, path.strip("/").split("/"), body)
+            if hit is not None:
+                return hit
         if path == PREFIX + "/goals":
             return 200, wb.submit(str(body.get("text", "")), body.get("proposal"), body.get("dGoalId"),
                                   execution_mode=body.get("executionMode"), seed_files=body.get("seedFiles"),

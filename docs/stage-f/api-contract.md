@@ -124,3 +124,11 @@
 - 已完成且全部步骤都是 `fn.fs.write` 的目标，`verdictLabel` 为“已完成（仅写入文件，未执行命令校验）”。实际执行过命令的目标仍用原来的真实任务判定。
 - `costBasis`：本机零费用且没有模型调用时为 `local_zero_cost`；有模型调用且费用未知时为 `unknown_model_cost`；费用已知且有模型调用时为 `known_model_cost`。未知模型费用仍为 `null`，不记为 0。
 - goal-web 配置可包含可选字符串 `project_ro_dir`，用于只读项目挂载；未设置环境变量 `STAGE_E_PROJECT_RO_DIR` 时使用该配置。
+
+## 正式执行器入口
+鉴权与其他 Stage E 接口相同：owner key 或同源会话；未授权返回 403。
+
+- `POST /api/stage-e/executor/runs`：提交编码执行。JSON 需要 `text`、绝对路径 `sourceDir`（复制为隔离候选目录，不改源目录）、本机回环 `apiBase`、正数 `maxTokens` / `maxSteps`，以及非空 `checks`（独立验收命令）。成功返回 202 和 `runId`。非本机模型地址返回 400。
+- `POST /api/stage-e/executor/runs/<runId>/resume`：进程已退出时从检查点继续；若已经提交则只做独立验收。仍在运行返回 409。
+- `GET /api/stage-e/executor/runs/<runId>`：只读状态，含 `status`、`verdictLabel`、`deliverable`、`costBasis`、`cost`、统一回执 `receipts` 和 `artifacts`。有模型调用且费用未知时 `cost.spentMicros` 为 `null`，`costBasis` 为 `unknown_model_cost`。
+- `GET /api/stage-e/executor/runs/<runId>/artifact?path=<相对路径>`：只读读取该次运行 `files/` 下的报告或 diff。拒绝 `..` 和绝对路径。
