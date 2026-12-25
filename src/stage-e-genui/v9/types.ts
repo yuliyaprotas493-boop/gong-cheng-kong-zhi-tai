@@ -1,0 +1,97 @@
+export type V9Mode =
+  | "idle"
+  | "wheel"
+  | "voice"
+  | "drawer"
+  | "input"
+  | "sheet"
+  | "ai_book";
+
+export type V9Space = "decisions" | "tasks" | "deliverables" | "global";
+export type V9Theme = "light" | "dark" | "paper";
+export type V9Density = "comfortable" | "compact";
+export type V9Layout = "flow" | "bento" | "compact";
+export type V9QuoteKind = "decision" | "task" | "deliverable" | "create";
+
+export interface V9Clause {
+  id: string;
+  text: string;
+  keep: boolean;
+}
+
+export interface V9DecisionOption {
+  key: string;
+  label: string;
+  note: string;
+}
+
+export interface V9Decision {
+  id: string;
+  title: string;
+  summary: string;
+  options: V9DecisionOption[];
+  selected: string;
+  clauses: V9Clause[];
+  committed: string | null;
+  held?: boolean;
+  /** Optional Stage E backend action prefix (e.g., decisionId from WorkbenchView) */
+  remoteId?: string;
+}
+
+export interface V9Task {
+  id: string;
+  title: string;
+  summary: string;
+  status: "doing" | "pending" | "done";
+  progress: number;
+  due?: string;
+  steps?: string[];
+  remoteId?: string;
+}
+
+export interface V9Deliverable {
+  id: string;
+  title: string;
+  summary: string;
+  metric: string;
+  tag?: string;
+  body?: string;
+}
+
+export interface V9QuoteAttachment {
+  kind: V9QuoteKind;
+  title: string;
+}
+
+export interface V9ChatMessage {
+  id: string;
+  role: "user" | "ai";
+  text: string;
+  time: string;
+  attachments?: V9QuoteAttachment[];
+  quote?: string | null;
+  reactions?: string[];
+}
+
+export interface V9ChatThread {
+  id: string;
+  title: string;
+  messages: V9ChatMessage[];
+  updatedAt: number;
+}
+
+export interface V9Prefs {
+  theme: V9Theme;
+  density: V9Density;
+  layout: Record<V9Space, V9Layout>;
+}
+
+export interface V9ReturnOrigin {
+  space: V9Space;
+  scrollTop: number;
+}
+
+export interface V9SheetTarget {
+  kind: V9QuoteKind;
+  id: string;
+}
