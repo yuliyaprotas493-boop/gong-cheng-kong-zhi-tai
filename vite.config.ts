@@ -3,6 +3,8 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+const stageEApiTarget = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env?.STAGE_E_API_TARGET || "http://127.0.0.1:18765";
+
 // 首屏 CSS 异步生效（2026-12-18 加载慢急修）：index.css 约 183kB 以
 // <link rel="stylesheet"> 进 head 时是渲染阻塞的——实测慢网（1.6Mbps）
 // 下 index.html 里的骨架要等它下完才首绘（骨架可见 3.15 秒），骨架
@@ -92,6 +94,6 @@ export default defineConfig(({ command }) => ({
   },
   // 本地联调：把 /api 同源转发到本机 Stage E/F 后端（127.0.0.1:18765）。
   // 不改写 Host，后端的同源 Origin 校验与会话 cookie 才能按浏览器看到的来源通过。
-  server: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
-  preview: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
+  server: { proxy: { "/api": { target: stageEApiTarget, changeOrigin: false } } },
+  preview: { proxy: { "/api": { target: stageEApiTarget, changeOrigin: false } } },
 }));

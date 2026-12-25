@@ -2,6 +2,8 @@
 import { defineConfig } from "vite";
 import { resolve } from "path";
 
+const stageEApiTarget = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env?.STAGE_E_API_TARGET || "http://127.0.0.1:18765";
+
 const root = resolve(".");
 export default defineConfig({
   root,
@@ -13,6 +15,6 @@ export default defineConfig({
     rollupOptions: { input: resolve(root, "stage-e-genui.html") },
   },
   // 本地联调：/api 同源转发到本机 Stage E/F 后端（默认 127.0.0.1:18765）。不改写 Host，保证同源校验与会话 cookie。
-  server: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
-  preview: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
+  server: { proxy: { "/api": { target: stageEApiTarget, changeOrigin: false } } },
+  preview: { proxy: { "/api": { target: stageEApiTarget, changeOrigin: false } } },
 });
