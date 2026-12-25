@@ -228,6 +228,69 @@ class ArtifactGet(unittest.TestCase):
         after = snap()
         self.assertEqual(before, after)
 
+    def test_large_artifact_preview_is_bounded(self):
+        import builtins
+        from stage_e import artifact_view
+
+        gid = self.submit()
+        files = self.data / "stage-e" / gid / "files"
+        big = files / "big.txt"
+        payload = b"A" * (600 * 1024)
+        big.write_bytes(payload)
+
+        src = Path(artifact_view.__file__).read_text()
+        self.assertNotIn("read_bytes", src)
+
+        reads = []
+        real_open = builtins.open
+
+        class Bound:
+            def __init__(self, fh):
+                self.fh = fh
+            def __enter__(self):
+                self.fh.__enter__()
+                return self
+            def __exit__(self, *a):
+                return self.fh.__exit__(*a)
+            def fileno(self):
+                return self.fh.fileno()
+            def read(self, n=-1):
+                reads.append(n)
+                if n is None or n < 0:
+                    raise AssertionError("unbounded read")
+                return self.fh.read(n)
+
+        def guarded(path, mode="r", *a, **k):
+            fh = real_open(path, mode, *a, **k)
+            if mode == "rb" and Path(path).name == "big.txt":
+                return Bound(fh)
+            return fh
+
+        class WB:
+            def gdir(self, g):
+                return self_data / "stage-e" / g
+            def meta(self, g):
+                return {}
+
+        self_data = self.data
+        builtins.open = guarded
+        try:
+            code, body, _ = artifact_view.read_artifact(WB(), gid, "big.txt")
+        finally:
+            builtins.open = real_open
+        self.assertEqual(code, 200, body)
+        self.assertTrue(body["truncated"])
+        self.assertEqual(body["sizeBytes"], 600 * 1024)
+        self.assertLessEqual(len(body["content"].encode("utf-8")), 256 * 1024)
+        self.assertEqual(reads, [256 * 1024 + 1])
+
+        auth = {"Authorization": "Bearer " + self.key}
+        code, body = self.call(f"/api/stage-e/goals/{gid}/artifact?path=big.txt", auth)
+        self.assertEqual(code, 200, body)
+        self.assertTrue(body["truncated"])
+        self.assertEqual(body["sizeBytes"], 600 * 1024)
+        self.assertLessEqual(len(body["content"].encode("utf-8")), 256 * 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

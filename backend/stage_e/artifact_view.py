@@ -1,6 +1,7 @@
 """Read-only artifact content view for one Stage E goal."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 MAX_PREVIEW = 256 * 1024
@@ -40,8 +41,9 @@ def read_artifact(wb, gid: str, rel: str | None):
         return 403, {"error": "path escapes files directory"}, "json"
     if not resolved.is_file():
         return 404, {"error": "artifact not found"}, "json"
-    size = resolved.stat().st_size
-    data = resolved.read_bytes()[:MAX_PREVIEW]
-    truncated = size > MAX_PREVIEW
-    text = data.decode("utf-8", errors="replace")
+    with open(resolved, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        raw = f.read(MAX_PREVIEW + 1)
+    truncated = len(raw) > MAX_PREVIEW or size > MAX_PREVIEW
+    text = raw[:MAX_PREVIEW].decode("utf-8", errors="replace")
     return 200, {"goalId": gid, "path": rel, "sizeBytes": size, "truncated": truncated, "content": text}, "json"
