@@ -5,7 +5,6 @@ import type { V9Decision } from "./types";
 export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec: V9Decision; inSheet?: boolean }) {
     const [reply, setReply] = useState("");
     const activeOpt = dec.options.find((o) => o.key === dec.selected) ?? dec.options[0];
-    const statusLabel = dec.committed ? "已定" : dec.held ? "搁置" : "待定";
     return (
       <>
         <div className="mv9-card-head">
@@ -13,9 +12,6 @@ export function DecisionBody({ m, dec, inSheet = false }: { m: MuseV9Model; dec:
             <h3 className="mv9-card-title">{dec.title}</h3>
             <p className="mv9-card-desc">{dec.summary}</p>
           </div>
-          <span className={`mv9-status-chip${dec.committed ? " is-done" : dec.held ? " is-hold" : ""}`}>
-            {statusLabel}
-          </span>
         </div>
 
         <div className="mv9-seg" onClick={(e) => e.stopPropagation()}>

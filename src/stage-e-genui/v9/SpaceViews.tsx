@@ -105,14 +105,14 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                             if (task.remoteId) void m.openGoal(task.remoteId);
                           }}
                           onTouchStart={(e) =>
-                            m.startCardLongPress(e, { kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false })
+                            m.startCardLongPress(e, { kind: "task", id: task.id, title: task.title, sub: "", inSheet: false })
                           }
                           onTouchMove={m.moveCardLongPress}
                           onTouchEnd={m.cancelPress}
                           onTouchCancel={m.cancelPress}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            m.setCardCtx({ kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false });
+                            m.setCardCtx({ kind: "task", id: task.id, title: task.title, sub: "", inSheet: false });
                           }}
                         >
                           {isExpanded ? (

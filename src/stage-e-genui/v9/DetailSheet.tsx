@@ -53,12 +53,14 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
                     <div className="mv9-kpi-val">{m.activeSheetDecision.selected}</div>
                     <div className="mv9-kpi-lbl">当前倾向</div>
                   </div>
+                {m.activeSheetDecision.clauses.length > 0 ? (
                   <div className="mv9-kpi">
                     <div className="mv9-kpi-val">
                       保留 {m.activeSheetDecision.clauses.filter((c) => c.keep).length}/{m.activeSheetDecision.clauses.length}
                     </div>
                     <div className="mv9-kpi-lbl">条款</div>
                   </div>
+                ) : null}
                   <div className="mv9-kpi">
                     <div className="mv9-kpi-val">
                       {m.activeSheetDecision.committed ? "已定" : m.activeSheetDecision.held ? "搁置" : "待定"}
@@ -87,7 +89,6 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
             {m.activeSheetTask ? (
               <article className="mv9-card">
                 <h3 className="mv9-card-title">{m.activeSheetTask.title}</h3>
-                <p className="mv9-card-desc">{m.activeSheetTask.summary}</p>
               </article>
             ) : null}
 

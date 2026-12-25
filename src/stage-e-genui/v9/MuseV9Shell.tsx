@@ -1,3 +1,4 @@
+// V9 界面规范：改动前先读 src/stage-e-genui/v9/UI_PRINCIPLES.md
 import { useMuseV9State } from "./useMuseV9State";
 import type { MuseV9Model } from "./shellModel";
 import type { MuseV9ShellProps } from "./shellProps";
