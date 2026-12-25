@@ -82,7 +82,7 @@ class BudgetLedger:
             c.close()
 
     def settle(self, lease_id: str, usage: dict | None, forwarded_ok: bool) -> dict:
-        """Settle once. Known usage is added; unknown usage after a forwarded call charges the reservation."""
+        """Settle once. Known usage is added; any unknown usage after forwarding charges the reservation."""
         c = self._conn()
         try:
             c.execute("BEGIN IMMEDIATE")
@@ -96,14 +96,12 @@ class BudgetLedger:
                 c.execute("UPDATE totals SET spent=spent+?, prompt=prompt+?, completion=completion+?, settled=settled+1"
                           " WHERE id=1", (total, int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)))
                 charged = total
-            elif forwarded_ok:
+            else:
+                # Forwarded but usage unknown (timeout, dropped connection, 5xx, missing/malformed usage):
+                # the upstream may have consumed tokens, so fail closed and charge the reservation once.
                 c.execute("UPDATE totals SET spent=spent+?, unknown_usage=unknown_usage+1, settled=settled+1 WHERE id=1",
                           (reserved,))
                 charged = reserved
-            else:
-                # upstream rejected/errored without usage: nothing generated, release the lease
-                c.execute("UPDATE totals SET settled=settled+1 WHERE id=1")
-                charged = 0
             c.execute("UPDATE leases SET status='settled', charged=? WHERE lease_id=?", (charged, lease_id))
             c.execute("COMMIT")
             return {"settled": True, "charged": charged}

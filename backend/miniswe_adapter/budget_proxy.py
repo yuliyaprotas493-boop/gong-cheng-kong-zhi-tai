@@ -51,6 +51,7 @@ class BudgetProxy:
         self.max_tokens_default = max_tokens_default
         self.cost_cap_usd = cost_cap_usd
         self.require_known_cost = require_known_cost or cost_cap_usd is not None
+        self.upstream_timeout = float(os.environ.get("MINISWE_PROXY_TIMEOUT_SEC", "600") or 600)
         self.lock = threading.Lock()
         self.ledger = BudgetLedger(control.run_dir, seed_spent=int(control.state.get("totalTokens") or 0))
         self.recovered = self.ledger.recover()
@@ -158,10 +159,14 @@ class BudgetProxy:
                 proxy.forwarded += 1
                 usage, cost = None, None
                 try:
-                    with urllib.request.urlopen(req, timeout=600) as r:
+                    with urllib.request.urlopen(req, timeout=proxy.upstream_timeout) as r:
                         status, resp = r.status, r.read()
                 except urllib.error.HTTPError as e:
-                    status, resp = e.code, e.read()
+                    status = e.code
+                    try:
+                        resp = e.read()
+                    except Exception:  # noqa: BLE001 body dropped mid-response
+                        resp = b""
                 except Exception as e:  # noqa: BLE001 timeout / connection error
                     status, resp = 599, json.dumps({"error": {"message": "proxy_upstream_error: " + type(e).__name__}}).encode()
                 try:
@@ -175,8 +180,11 @@ class BudgetProxy:
                               forwarded_ok=(status == 200))
                 if status == 200 and usage is None:
                     proxy._event("usage_missing_in_response")
+                known = isinstance((usage or {}).get("total_tokens"), int) and not isinstance((usage or {}).get("total_tokens"), bool)
                 proxy._event("forwarded", status=status, reservedTokens=need,
-                             totalTokens=(usage or {}).get("total_tokens"), costUsd=cost,
-                             costKnown=cost is not None)
+                             totalTokens=(usage or {}).get("total_tokens") if known else None,
+                             chargedTokens=(usage or {}).get("total_tokens") if known else need,
+                             settlement="actual_usage" if known else "reserved_charged_usage_unknown",
+                             costUsd=cost, costKnown=cost is not None)
                 return self._reply(status, resp)
         return H
