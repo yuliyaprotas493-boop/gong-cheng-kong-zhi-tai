@@ -48,7 +48,7 @@ export function WorkbenchApp() {
   const [busy, setBusy] = useState<string | null>(null);
   const [verifyText, setVerifyText] = useState("");
   const [local, setLocal] = useLocalState();
-  const [useV9, setUseV9] = useState(() => new URLSearchParams(location.search).get("ui") === "v9");
+  const [useV9, setUseV9] = useState(() => new URLSearchParams(location.search).get("ui") !== "standard");
   const previous = useRef<ResolvedNode | null>(null);
   const goalRef = useRef<string | null>(null);
   goalRef.current = goalId;
@@ -222,7 +222,7 @@ export function WorkbenchApp() {
   }, []);
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onDisconnect={disconnectSession} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onDisconnect={disconnectSession} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.set("ui", "standard"); history.replaceState(null, "", u); }} />;
 
   }
 
@@ -231,6 +231,7 @@ export function WorkbenchApp() {
       <div className="g-top-brand">
         <strong>Muse 工作台</strong>
       </div>
+      <button type="button" className="g-btn g-btn-ghost" onClick={() => { setUseV9(true); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }}>回到 V9</button>
       {connection === "connected" ? (
         <span className={"g-live-pill " + (sse.state.includes("中断") ? "g-live-warn" : "g-live-ok")} data-sse={sse.state} aria-live="polite">
           <span className="g-live-dot" aria-hidden="true" />
