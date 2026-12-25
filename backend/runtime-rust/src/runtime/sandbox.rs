@@ -59,7 +59,21 @@ pub(crate) fn bwrap_prefix(worktree: &Path, allow_network: bool) -> Vec<String> 
     for x in ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
         a.push(x.into());
     }
-    a.extend(["--bind".into(), wt.clone(), wt.clone(), "--chdir".into(), wt]);
+    a.extend(["--bind".into(), wt.clone(), wt.clone(), "--chdir".into(), wt.clone()]);
+    // Explicit read-only project mount. Empty/unset STAGE_E_PROJECT_RO_DIR mounts nothing.
+    if let Ok(src) = std::env::var("STAGE_E_PROJECT_RO_DIR") {
+        let src = src.trim().to_string();
+        if !src.is_empty() {
+            let srcp = Path::new(&src);
+            if srcp.is_dir() {
+                let dest = worktree.join("project");
+                let _ = std::fs::create_dir_all(&dest);
+                a.push("--ro-bind".into());
+                a.push(src);
+                a.push(dest.to_string_lossy().into_owned());
+            }
+        }
+    }
     for x in ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"] {
         a.push(x.into());
     }

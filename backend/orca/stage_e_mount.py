@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import queue
 import sys
 import threading
@@ -63,6 +64,10 @@ def workbench(server) -> Workbench:
             recover_after_restart(wb)  # 上次进程执行中被杀的单元按 unknown 处理，不重放
             wb.host = "goal_web"
             wb.authority_config = str(server.config)  # D 权威目标登记所在的 goal_web 配置
+            if not os.environ.get("STAGE_E_PROJECT_RO_DIR"):
+                ro = cfg.get("project_ro_dir")
+                if isinstance(ro, str) and ro.strip():
+                    os.environ["STAGE_E_PROJECT_RO_DIR"] = ro.strip()
             hub = Hub()
             wb.listeners.append(hub.publish)
             server.stage_e_hub = hub
@@ -132,7 +137,7 @@ def handle_get(handler) -> bool:
     if u.path == routes.PREFIX + "/events":
         _sse(handler)
         return True
-    code, payload, ctype = routes.get(wb, u.path, built)
+    code, payload, ctype = routes.get(wb, u.path, built, q)
     _reply(handler, code, payload, ctype)
     return True
 

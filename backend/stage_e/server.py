@@ -130,7 +130,7 @@ def make_handler(wb: Workbench, token: str, hub: Hub):
             if p == "/api/stage-e/events":
                 return self._sse()
             try:
-                code, payload, ctype = routes.get(wb, p, (STATIC / "stage-e-genui.html").is_file())
+                code, payload, ctype = routes.get(wb, p, (STATIC / "stage-e-genui.html").is_file(), q)
             except KeyError:
                 return self._send(404, {"error": "workspace not found"})
             return self._send(code, payload, "application/json; charset=utf-8" if ctype == "json" else ctype)

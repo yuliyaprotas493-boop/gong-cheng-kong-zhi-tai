@@ -19,12 +19,17 @@ def health(wb, static_built: bool) -> dict:
             "host": getattr(wb, "host", "stage_e.server")}
 
 
-def get(wb, path: str, static_built: bool = False):
+def get(wb, path: str, static_built: bool = False, query: dict | None = None):
     if path == PREFIX + "/health":
         return 200, health(wb, static_built), "json"
     if path == PREFIX + "/workspaces":
         return 200, {"workspaces": wb.list_goals(), "session": wb.session}, "json"
     parts = path.strip("/").split("/")
+    if (len(parts) == 5 and parts[:2] == ["api", "stage-e"] and parts[3] and parts[4] == "artifact"
+            and parts[2] in ("goals", "workspaces")):
+        from .artifact_view import read_artifact
+        rel = (query or {}).get("path", [""])[0]
+        return read_artifact(wb, parts[3], rel)
     if len(parts) >= 4 and parts[:3] == ["api", "stage-e", "workspaces"]:
         gid = parts[3]
         try:

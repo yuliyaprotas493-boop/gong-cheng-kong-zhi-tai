@@ -287,3 +287,9 @@
   - 快照：`CONSOLE_DATA_DIR=/workspace/stage-f-live-env/data SNAPSHOT_PUBLISH_OUT=/workspace/stage-f-live-env/public python3 backend/orca/snapshot_loop.py --once`
 - 已验证：独立环境中 `snapshot_loop.py --once` 成功；超限的 context-log 被轮转到 `.1`；稳态每轮直接子进程 6、探测 0。健康检查 200；GET 不改数据库内容；会话 cookie 可复用，缺少同源标记时返回 403；结构化视图返回真实步骤表。巡检目标 `g-4a711d1823` 已完成，规划来源为外部提案，模型调用为空，原因是未配置模型路线。
 - **Stage E 与 Stage F 候选版仍未正式验收通过。** 自主强模型自修继续暂缓，直到有已授权的强模型；这不阻止现在开始实际使用。
+
+## 18. 实际使用中的两项最小修复
+- **只读项目挂载**：仅当 goal-web 配置 `project_ro_dir` 或环境变量 `STAGE_E_PROJECT_RO_DIR` 指向已存在目录时，命令沙箱才把该目录以 `--ro-bind` 挂到目标工作区的 `project/`。未配置则不挂载。沙箱内可以读取 `project/`，写入、新建或删除会因只读文件系统失败，宿主目录不变。工作区外的绝对路径仍然拒绝。
+- **只读产物查看**：`GET /api/stage-e/goals/<goalId>/artifact?path=<相对路径>` 返回产物文本。鉴权边界不变，重复 GET 不写盘。
+- 零模型测试 `backend/stage_e/test_stage_f_ro_mount_artifact.py` 覆盖上述行为。
+- **Stage E 与 Stage F 候选版仍未正式验收通过。** 自主强模型自修仍暂缓。

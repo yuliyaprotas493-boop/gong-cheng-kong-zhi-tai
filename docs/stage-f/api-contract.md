@@ -111,3 +111,10 @@
   - POST：cookie 有效，且必须带 `Origin`，并且 `Origin == "http://" + Host`；另需满足原有 JSON Content-Type 要求（goal_web 宿主）。
 - 仍然返回 `403` 的情况：没有凭据；伪造或过期的 cookie；跨源 `Origin`；带 cookie 的 POST 缺少 `Origin`；带 cookie 的 GET 既没有 `Origin` 也没有同源 `Sec-Fetch-Site`；显式给出了错误的 Bearer 或 `?token=`（不会被有效 cookie 补救）；只用 cookie 调用 `POST /api/stage-e/session` 申请新会话；非回环 Host（goal_web 宿主）。
 - 原有 Bearer / `?token=`（仅 SSE）鉴权行为不变。
+
+## 只读产物内容
+`GET /api/stage-e/goals/<goalId>/artifact?path=<相对路径>`（同样接受 `/api/stage-e/workspaces/<goalId>/artifact`）。
+鉴权与其他 Stage E GET 相同：owner key，或同源会话 cookie；未授权或非同源返回 403。
+只读取该目标 `files/` 下的文件，不写盘、不写账本、不调用模型。
+拒绝 `..`、绝对路径和 NUL；逃出 `files/` 的符号链接返回 403；不存在返回 404。
+预览上限 256 KiB。JSON：`{goalId, path, sizeBytes, truncated, content}`。
