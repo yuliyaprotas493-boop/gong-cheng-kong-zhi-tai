@@ -13,6 +13,7 @@ import { projectWorkbenchFacts, projectWorkbenchSurface, type WorkbenchFacts, ty
 import type { ConnectionState } from "./facts";
 import type { ResolvedNode } from "./resolve";
 import type { Surface } from "./protocol";
+import { MuseV9Shell } from "./v9";
 import "./genui.css";
 
 type Body = Record<string, unknown> & { id?: string; error?: string; workspaces?: WorkbenchFacts["workspaces"]; declaration?: unknown; continuity?: { lastHandoffLabel?: string } };
@@ -37,6 +38,7 @@ export function StageEEntry({ embedded = false }: { embedded?: boolean } = {}) {
     // 挂在主应用（goal_web）内时，Stage E 路由由同一 goal_web 提供；服务不可用时如实显示，不退回另一套界面。
     if (embedded) { setMode("workbench"); return; }
     const forced = new URLSearchParams(location.search).get("mode");
+    if (new URLSearchParams(location.search).get("ui") === "v9") { setMode("workbench"); return; }
     if (forced === "goal-control") { setMode("goal-control"); return; }
     fetch("/api/stage-e/health", { cache: "no-store" }).then((r) => r.json()).then((j) => setMode(j?.service === "stage-e-workbench" ? "workbench" : "goal-control")).catch(() => setMode("goal-control"));
   }, []);
@@ -58,6 +60,7 @@ export function WorkbenchApp() {
   const [busy, setBusy] = useState<string | null>(null);
   const [verifyText, setVerifyText] = useState("");
   const [local, setLocal] = useLocalState();
+  const [useV9, setUseV9] = useState(() => new URLSearchParams(location.search).get("ui") === "v9");
   const previous = useRef<ResolvedNode | null>(null);
   const goalRef = useRef<string | null>(null);
   goalRef.current = goalId;
@@ -162,6 +165,10 @@ export function WorkbenchApp() {
   }, [facts, local, refresh, setLocal]);
 
   const connect = async () => { token.current = keyDraft.trim(); setKeyDraft(""); await refresh(null); };
+
+  if (useV9) {
+    return <MuseV9Shell facts={facts} view={view} onIntent={(id) => void onIntent(id)} onExitV9={() => setUseV9(false)} />;
+  }
 
   return <main className="genui-workspace" data-connection={connection} data-surface-source={result.source} data-mode="stage-e-workbench" data-status={view?.status ?? ""}>
     <header className="g-top">

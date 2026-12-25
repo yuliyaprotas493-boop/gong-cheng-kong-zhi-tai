@@ -10,3 +10,5 @@ export { decideIntent, interpretResponse } from "./actions";
 export { buildSurface } from "./engine";
 export { capabilityCatalogText, PROTOCOL, PRIMITIVES } from "./protocol";
 export { createControlClient } from "./transport";
+export { MuseV9Shell } from "./v9";
+export type { MuseV9ShellProps } from "./v9";
