@@ -7,21 +7,10 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
       {/* Full-Screen Sheet (Stage 3) */}
       {m.mode === "sheet" && m.sheetTarget ? (
         <section className="mv9-sheet" role="dialog" aria-modal="true" aria-label="详情">
-          <div className="mv9-sheet-bar">
-            <button
-              type="button"
-              className="mv9-btn mv9-btn-ghost"
-              onClick={() => {
-                m.setMode("idle");
-                m.setSheetTarget(null);
-              }}
-            >
-              ‹ 返回
-            </button>
+          <div className="mv9-sheet-bar" style={{ justifyContent: "center" }}>
             <span className="mv9-compact-meta">
               {m.activeSheetDecision ? "裁决详情" : m.activeSheetTask ? "任务详情" : "成果详情"}
             </span>
-            <span style={{ width: 56 }} />
           </div>
 
           <div

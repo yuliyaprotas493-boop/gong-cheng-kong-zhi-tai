@@ -17,11 +17,6 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
                 : `${m.deliverables.length} 项`}
           </span>
         </div>
-        {m.onExitV9 ? (
-          <button type="button" className="mv9-btn mv9-btn-ghost" onClick={m.onExitV9}>
-            标准视图
-          </button>
-        ) : null}
       </header>
 
       {/* Bottom floating dock */}
@@ -197,6 +192,11 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
               >
                 重置布局
               </button>
+              {m.onExitV9 ? (
+                <button type="button" className="mv9-btn mv9-btn-ghost" onClick={m.onExitV9}>
+                  标准视图
+                </button>
+              ) : null}
             </div>
           </aside>
         </div>
