@@ -14,23 +14,11 @@ import type { ConnectionState } from "./facts";
 import type { ResolvedNode } from "./resolve";
 import type { Surface } from "./protocol";
 import { MuseV9Shell, type V9IntentResult } from "./v9";
+import { issueStageESession, probeStageESession, stageEEventsUrl, stageERequest, type StageEBody as Body, type StageERes as Res } from "./stageEClient";
+import { StructuredReadPanel } from "./StructuredReadPanel";
 import "./genui.css";
 
-type Body = Record<string, unknown> & { id?: string; error?: string; workspaces?: WorkbenchFacts["workspaces"]; declaration?: unknown; continuity?: { lastHandoffLabel?: string } };
-type Res = { status: number | null; body: Body | null };
-
-async function req(path: string, token: string, body?: unknown): Promise<Res> {
-  const c = new AbortController();
-  const t = setTimeout(() => c.abort(), 120000);
-  try {
-    const r = await fetch(path, { method: body === undefined ? "GET" : "POST", cache: "no-store", signal: c.signal,
-      headers: { Authorization: "Bearer " + token, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-      body: body === undefined ? undefined : JSON.stringify(body) });
-    let parsed: Body | null = null;
-    try { parsed = await r.json(); } catch { parsed = null; }
-    return { status: r.status, body: parsed };
-  } catch { return { status: null, body: null }; } finally { clearTimeout(t); }
-}
+const req = stageERequest;
 
 export function StageEEntry({ embedded = false }: { embedded?: boolean } = {}) {
   const [mode, setMode] = useState<"detect" | "workbench" | "goal-control">("detect");
@@ -91,7 +79,7 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     if (connection !== "connected") return;
-    const es = new EventSource("/api/stage-e/events?token=" + encodeURIComponent(token.current));
+    const es = new EventSource(stageEEventsUrl(token.current));
     es.addEventListener("hello", () => setSse((s) => ({ ...s, state: "已订阅实时推送" })));
     es.addEventListener("change", (e) => {
       setSse((s) => ({ state: "已订阅实时推送", updates: s.updates + 1 }));
@@ -179,11 +167,26 @@ export function WorkbenchApp() {
     } finally { setBusy(null); }
   }, [facts, local, refresh, setLocal]);
 
-  const connect = async () => { token.current = keyDraft.trim(); setKeyDraft(""); await refresh(null); };
-  const connectWithKey = async (key: string) => { token.current = key; await refresh(null); };
+  // 连接成功后用密钥换取同源会话 cookie；之后刷新页面可免再次输入密钥。会话签发失败不影响本次 Bearer 连接。
+  const connectWithKey = async (key: string) => {
+    token.current = key;
+    const r = await refresh(null);
+    if (r.status === "confirmed" && key) void issueStageESession(key);
+  };
+  const connect = async () => { const key = keyDraft.trim(); setKeyDraft(""); await connectWithKey(key); };
+  // 同源会话复用：内存里没有密钥时，先尝试用浏览器已有的同源会话 cookie 读取（不带 Authorization）。
+  useEffect(() => {
+    let alive = true;
+    void probeStageESession().then((r) => {
+      if (!alive || token.current || r.status !== 200) return;
+      setConnection("connected"); setNote(""); setWorkspaces(r.body?.workspaces ?? []); setReadAt(Date.now());
+    });
+    return () => { alive = false; };
+  }, []);
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} getReadToken={() => token.current} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+
   }
 
   return <main className="genui-workspace" data-connection={connection} data-surface-source={result.source} data-mode="stage-e-workbench" data-status={view?.status ?? ""}>
@@ -208,6 +211,7 @@ export function WorkbenchApp() {
     {result.rejected.length ? <div role="alert" className="g-notice g-notice-warn">部分内容未能按自定义格式展示，已切换为标准视图。</div> : null}
     {outcome ? <p role="status" aria-live="polite" className={"g-outcome g-outcome-" + outcome.state}>{outcome.message}</p> : null}
     {result.tree ? <GenNode node={result.tree} env={{ local, setLocal, onIntent: (id) => void onIntent(id), busy }} /> : <p role="alert">暂时无法显示内容，请刷新重试。</p>}
+    {connection === "connected" && goalId && view ? <StructuredReadPanel goalId={goalId} view={view} getToken={() => token.current} /> : null}
     {verifyText ? <section className="g-verify-card" aria-label="独立核验结果">
       <div className="g-verify-head">
         <strong>核验结果</strong>

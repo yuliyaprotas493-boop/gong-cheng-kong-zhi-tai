@@ -90,4 +90,8 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
+  // 本地联调：把 /api 同源转发到本机 Stage E/F 后端（127.0.0.1:18765）。
+  // 不改写 Host，后端的同源 Origin 校验与会话 cookie 才能按浏览器看到的来源通过。
+  server: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
+  preview: { proxy: { "/api": { target: "http://127.0.0.1:18765", changeOrigin: false } } },
 }));

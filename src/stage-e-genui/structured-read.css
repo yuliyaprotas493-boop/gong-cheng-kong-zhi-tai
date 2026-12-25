@@ -1,0 +1,108 @@
+/* Stage F 只读结果的样式：只引用所在界面已有的设计变量，不引入新的颜色、圆角或边框风格。 */
+
+/* ---- V9（Muse）形态：卡片本体直接用 mv9-card，这里只排版内部内容 ---- */
+.mv9-app .sr-panel.is-v9 { cursor: default; }
+.mv9-app .sr-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mv9-app .sr-body { margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--mv9-border); }
+.mv9-app .sr-panel.is-v9 .sr-label { font-size: 12.5px; color: var(--mv9-text-3); font-variant-numeric: tabular-nums; }
+.mv9-app .sr-panel.is-v9 .sr-muted { margin: 3px 0; font-size: 13.5px; line-height: 1.45; color: var(--mv9-text-2); }
+.mv9-app .sr-panel.is-v9 .sr-path { margin: 3px 0 0; font-size: 14px; line-height: 1.45; color: var(--mv9-text); overflow-wrap: anywhere; }
+.mv9-app .sr-panel.is-v9 .sr-fact { font-size: 14px; line-height: 1.45; color: var(--mv9-text); }
+.mv9-app .sr-panel.is-v9 .sr-table { font-size: 13px; }
+.mv9-app .sr-panel.is-v9 .sr-table th { color: var(--mv9-text-3); font-weight: 500; }
+.mv9-app .sr-panel.is-v9 .sr-table th,
+.mv9-app .sr-panel.is-v9 .sr-table td { border-bottom: 0.5px solid var(--mv9-border); }
+.mv9-app .sr-panel.is-v9 .sr-tag { background: var(--mv9-subtle); color: var(--mv9-text-2); }
+.mv9-app .sr-panel.is-v9 .sr-chart-track { background: var(--mv9-subtle); }
+.mv9-app .sr-panel.is-v9 .sr-chart-bar { background: var(--mv9-green); }
+.mv9-app .sr-panel.is-v9 .sr-chart-val { color: var(--mv9-text-2); }
+.mv9-app .sr-panel.is-v9 .sr-pre {
+  background: var(--mv9-subtle);
+  color: var(--mv9-text);
+  border-radius: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.mv9-app .sr-panel.is-v9 .sr-more > summary { color: var(--mv9-text-2); font-size: 13.5px; }
+.mv9-app .sr-panel.is-v9 .sr-input {
+  height: 40px;
+  border-radius: 12px;
+  border: 0.5px solid var(--mv9-border-strong);
+  background: var(--mv9-card);
+  color: var(--mv9-text);
+  padding: 0 12px;
+  font-size: 14px;
+}
+
+/* ---- 标准形态：沿用 genui 纸墨卡片 ---- */
+.genui-workspace .sr-panel.is-standard {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--g-radius);
+  border: 1px solid var(--g-line);
+  background: var(--g-surface);
+}
+.genui-workspace .sr-title { margin: 0 0 6px; font-size: 16px; }
+.genui-workspace .sr-label { font-size: 13px; color: var(--g-dim); }
+.genui-workspace .sr-muted { margin: 3px 0; color: var(--g-dim); font-size: 14px; }
+.genui-workspace .sr-path { margin: 3px 0 0; word-break: break-all; }
+.genui-workspace .sr-table th { color: var(--g-dim); font-weight: 500; }
+.genui-workspace .sr-table th,
+.genui-workspace .sr-table td { border-bottom: 1px solid var(--g-line); }
+.genui-workspace .sr-tag { background: var(--g-surface-alt); color: var(--g-dim); }
+.genui-workspace .sr-chart-track { background: var(--g-surface-alt); }
+.genui-workspace .sr-chart-bar { background: var(--g-good); }
+.genui-workspace .sr-pre {
+  border: 1px solid var(--g-line);
+  background: var(--g-surface-alt);
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.genui-workspace .sr-more > summary { color: var(--g-dim); }
+.genui-workspace .sr-input {
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--g-line);
+  background: var(--g-surface);
+  color: var(--g-text);
+  padding: 0 10px;
+  font: inherit;
+}
+
+/* ---- 共用排版 ---- */
+.sr-facts { display: flex; flex-direction: column; gap: 6px; }
+.sr-fact { display: flex; flex-direction: column; gap: 1px; }
+.sr-block { margin-top: 12px; }
+.sr-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.sr-table { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: auto; }
+.sr-table th:not(:first-child), .sr-table td:not(:first-child) { white-space: nowrap; width: 1%; }
+.sr-table td:first-child { word-break: break-word; }
+.sr-table th, .sr-table td { text-align: left; padding: 6px 4px; vertical-align: top; }
+.sr-list { margin: 4px 0 0; padding-left: 0; list-style: none; }
+.sr-list li { margin: 3px 0; word-break: break-all; }
+.sr-tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 12px; margin-right: 4px; }
+.sr-chart { list-style: none; margin: 4px 0 0; padding: 0; }
+.sr-chart li { display: grid; grid-template-columns: 64px 1fr 32px; align-items: center; gap: 8px; margin: 4px 0; font-size: 13px; }
+.sr-chart-track { display: block; height: 8px; border-radius: 999px; overflow: hidden; }
+.sr-chart-bar { display: block; height: 100%; border-radius: 999px; min-width: 2px; }
+.sr-chart-val { text-align: right; font-variant-numeric: tabular-nums; }
+.sr-pre { max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 10px 12px; font-size: 12.5px; margin: 6px 0 0; user-select: text; }
+.sr-more { margin-top: 12px; }
+.sr-more > summary { cursor: pointer; list-style: none; }
+.sr-more > summary::-webkit-details-marker { display: none; }
+.sr-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.sr-input { flex: 1; min-width: 0; }
