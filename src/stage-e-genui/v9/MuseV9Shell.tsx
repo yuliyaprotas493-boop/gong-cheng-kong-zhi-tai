@@ -5,17 +5,21 @@ import {
   defaultV9Prefs,
   formatNowTime,
   loadV9ChatThreads,
+  loadV9LocalState,
   loadV9Prefs,
   parseQuickInput,
   safeCopyText,
   saveV9ChatThreads,
+  saveV9LocalState,
   saveV9Prefs,
+  type V9LocalState,
 } from "./storage";
 import type {
   V9ChatMessage,
   V9ChatThread,
   V9Decision,
   V9Density,
+  V9IntentResult,
   V9Mode,
   V9Prefs,
   V9QuoteAttachment,
@@ -30,11 +34,14 @@ import "./muse-v9.css";
 export interface MuseV9ShellProps {
   facts?: WorkbenchFacts | null;
   view?: WorkbenchView | null;
-  onIntent?: (actionId: string) => void;
+  /** 必须等后端回执：confirmed 才算已定，failed/unknown 不得报成功。 */
+  onIntent?: (actionId: string) => Promise<V9IntentResult>;
+  onConnect?: (key: string) => Promise<void>;
   onExitV9?: () => void;
 }
 
 const SPACE_LABELS: Record<V9Space, string> = {
+  home: "今日速览",
   decisions: "裁决",
   tasks: "任务",
   deliverables: "成果",
@@ -43,24 +50,62 @@ const SPACE_LABELS: Record<V9Space, string> = {
 
 const DOT_REACTIONS = ["❤️", "👍", "👎", "‼️", "😊", "✓"];
 
-export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProps) {
+export function MuseV9Shell({ facts, view, onIntent, onConnect, onExitV9 }: MuseV9ShellProps) {
   const adapted = useMemo(() => adaptFactsToV9(facts, view), [facts, view]);
 
   const [mode, setMode] = useState<V9Mode>("idle");
-  const [space, setSpace] = useState<V9Space>("decisions");
+  // 默认首页是今日速览入口，不是批奏折牌堆。
+  const [space, setSpace] = useState<V9Space>("home");
   const [prefs, setPrefs] = useState<V9Prefs>(() => loadV9Prefs());
-  const [decisions, setDecisions] = useState<V9Decision[]>(adapted.decisions);
-  const [tasks, setTasks] = useState(adapted.tasks);
-  const [deliverables, setDeliverables] = useState(adapted.deliverables);
-
-  // Sync live backend updates when connected
+  // 本机状态（搁置/选择/记事草稿）独立持久化，后端同步只换后端数据，不冲掉本机状态。
+  const [localState, setLocalState] = useState<V9LocalState>(() => loadV9LocalState());
+  const [confirmedIds, setConfirmedIds] = useState<Set<string>>(new Set());
+  const [unknownIds, setUnknownIds] = useState<Set<string>>(new Set());
+  const [submittingIds, setSubmittingIds] = useState<Set<string>>(new Set());
+  const [connectKey, setConnectKey] = useState("");
+  const localStateRef = useRef(localState);
+  localStateRef.current = localState;
+  const persistLocal = useCallback((next: V9LocalState | ((prev: V9LocalState) => V9LocalState)): boolean => {
+    const resolved = typeof next === "function" ? (next as (p: V9LocalState) => V9LocalState)(localStateRef.current) : next;
+    if (!saveV9LocalState(resolved)) return false;
+    localStateRef.current = resolved;
+    setLocalState(resolved);
+    return true;
+  }, []);
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const decisions = useMemo<V9Decision[]>(
+    () =>
+      adapted.decisions.map((d) => ({
+        ...d,
+        selected: localState.selectedById[d.id] ?? d.selected,
+        held: Boolean(d.pending) && localState.heldIds.includes(d.id) && !confirmedIds.has(d.id),
+        committed: confirmedIds.has(d.id) ? "A" : d.committed,
+      })),
+    [adapted.decisions, localState, confirmedIds],
+  );
+  // 后端刷新后若该决策已不 pending，解除 unknown 锁（已生效或已结束）。
   useEffect(() => {
-    if (adapted.isLiveBackend) {
-      setDecisions(adapted.decisions);
-      setTasks(adapted.tasks);
-      setDeliverables(adapted.deliverables);
-    }
-  }, [adapted]);
+    setUnknownIds((prev) => {
+      if (prev.size === 0) return prev;
+      const still = new Set([...prev].filter((id) => adapted.decisions.some((d) => d.id === id && d.pending)));
+      return still.size === prev.size ? prev : still;
+    });
+  }, [adapted.decisions]);
+  const tasks = adapted.tasks;
+  const deliverables = adapted.deliverables;
+  const setDecisions = useCallback(
+    (updater: (prev: V9Decision[]) => V9Decision[]) => {
+      // 兼容旧调用点：只把 selected 变化落进本机状态，其余以后端为准。
+      const next = updater(decisions);
+      const ok = persistLocal((prev) => {
+        const selectedById = { ...prev.selectedById };
+        for (const d of next) selectedById[d.id] = d.selected;
+        return { ...prev, selectedById };
+      });
+      if (!ok) showToast("本机存储不可用，选择没存住");
+    },
+    [decisions, persistLocal],
+  );
 
   useEffect(() => {
     saveV9Prefs(prefs);
@@ -69,9 +114,9 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
   // 3-Stage Dynamic Island state: default Stage 1 collapsed (null)
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [bloomId, setBloomId] = useState<string | null>(null);
-  const [deckFrontId, setDeckFrontId] = useState<string | null>(decisions[0]?.id ?? null);
+  const [deckFrontId, setDeckFrontId] = useState<string | null>(null);
   const [sheetTarget, setSheetTarget] = useState<V9SheetTarget | null>(null);
-  const [returnOrigin, setReturnOrigin] = useState<V9ReturnOrigin>({ space: "decisions", scrollTop: 0 });
+  const [returnOrigin, setReturnOrigin] = useState<V9ReturnOrigin>({ space: "home", scrollTop: 0 });
 
   // Drawer & quick input
   const [drawerQuery, setDrawerQuery] = useState("");
@@ -90,8 +135,6 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
   const [pendingQuotes, setPendingQuotes] = useState<V9QuoteAttachment[]>([]);
   const [replyTarget, setReplyTarget] = useState<V9ChatMessage | null>(null);
   const [showTimestamps, setShowTimestamps] = useState(false);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const streamTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveV9ChatThreads(threads);
@@ -255,140 +298,105 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
     pendingTapRef.current = { id, time: now, timer };
   }, []);
 
-  // Decision mutations
-  const toggleClause = useCallback((decId: string, clauseId: string) => {
-    setDecisions((prev) =>
-      prev.map((d) =>
-        d.id !== decId
-          ? d
-          : { ...d, clauses: d.clauses.map((c) => (c.id === clauseId ? { ...c, keep: !c.keep } : c)) },
-      ),
-    );
-  }, []);
+  // 后端无条款字段，界面不渲染条款勾选，避免勾了却发不出去。
+  const toggleClause = useCallback((_decId: string, _clauseId: string) => {}, []);
+
+  const holdLocally = useCallback(
+    (dec: V9Decision) => {
+      if (dec.committed || !dec.pending || unknownIds.has(dec.id) || inFlightRef.current.has(dec.id)) return;
+      const saved = persistLocal((prev) => ({ ...prev, heldIds: Array.from(new Set([...prev.heldIds, dec.id])) }));
+      if (!saved) {
+        showToast("本机存储不可用，搁置没存住 · 未发送后端");
+        return;
+      }
+      showToast("已在本机搁置 · 未发送后端（后端无暂缓接口）", () => {
+        const ok = persistLocal((prev) => ({ ...prev, heldIds: prev.heldIds.filter((id) => id !== dec.id) }));
+        showToast(ok ? "已取消本机搁置" : "本机存储不可用，取消没存住");
+      });
+    },
+    [persistLocal, showToast, unknownIds],
+  );
 
   const commitDecision = useCallback(
-    (dec: V9Decision) => {
-      const prevCommitted = dec.committed;
-      const prevHeld = Boolean(dec.held);
-      const kept = dec.clauses.filter((c) => c.keep).length;
-      setDecisions((prev) =>
-        prev.map((d) => (d.id === dec.id ? { ...d, committed: d.selected, held: false } : d)),
-      );
-      if (dec.remoteId && onIntent) {
-        onIntent(`decision.approve:${dec.remoteId}`);
+    async (dec: V9Decision) => {
+      if (inFlightRef.current.has(dec.id) || unknownIds.has(dec.id) || dec.committed || !dec.pending) return;
+      // 选 B / 提问类先放着：只本机搁置，绝不发 approve。
+      if (dec.selected !== "A" || dec.kind !== "approval") {
+        holdLocally(dec);
+        return;
       }
-      showToast(`已定 · 保留 ${kept}/${dec.clauses.length}`, () => {
-        setDecisions((prev) =>
-          prev.map((d) => (d.id === dec.id ? { ...d, committed: prevCommitted, held: prevHeld } : d)),
-        );
-        showToast("已撤回");
-      });
+      if (!dec.remoteId || !onIntent) {
+        showToast("未接通后端，没有发送，也没有定下来");
+        return;
+      }
+      inFlightRef.current.add(dec.id);
+      setSubmittingIds((prev) => new Set(prev).add(dec.id));
+      try {
+        const result = await onIntent(`decision.approve:${dec.remoteId}`);
+        if (result.status === "confirmed") {
+          setConfirmedIds((prev) => new Set(prev).add(dec.id));
+          setUnknownIds((prev) => { const n = new Set(prev); n.delete(dec.id); return n; });
+          // 已发出的同意后端无撤回接口，不提供假撤回。
+          showToast("已定 · 后端已确认（不可撤回）");
+        } else if (result.status === "unknown") {
+          setUnknownIds((prev) => new Set(prev).add(dec.id));
+          showToast(`结果未知：${result.message} 请刷新核对，不要重复点同意`);
+        } else {
+          showToast(`没有定下来：${result.message}`);
+        }
+      } catch {
+        setUnknownIds((prev) => new Set(prev).add(dec.id));
+        showToast("结果未知：请求异常，请刷新核对，不要重复点同意");
+      } finally {
+        inFlightRef.current.delete(dec.id);
+        setSubmittingIds((prev) => { const n = new Set(prev); n.delete(dec.id); return n; });
+      }
     },
-    [onIntent, showToast],
+    [holdLocally, onIntent, showToast, unknownIds],
   );
 
-  const holdDecision = useCallback(
-    (dec: V9Decision) => {
-      const prevCommitted = dec.committed;
-      const prevHeld = Boolean(dec.held);
-      setDecisions((prev) =>
-        prev.map((d) => (d.id === dec.id ? { ...d, committed: null, held: true } : d)),
-      );
-      showToast("已搁置", () => {
-        setDecisions((prev) =>
-          prev.map((d) => (d.id === dec.id ? { ...d, committed: prevCommitted, held: prevHeld } : d)),
-        );
-        showToast("已撤回");
-      });
-    },
-    [showToast],
-  );
+  const holdDecision = useCallback((dec: V9Decision) => holdLocally(dec), [holdLocally]);
 
-  // Quick input submit (Postel's Law parseQuickInput)
+  // 快速记事：后端无记事接口，只存本机草稿并明标未同步，独立持久化不被同步冲掉。
   const submitQuickInput = useCallback(() => {
     const parsed = parseQuickInput(quickText);
     if (!parsed.title) return;
-    setTasks((prev) => [
-      {
-        id: `t-${Date.now().toString(36)}`,
-        title: parsed.title,
-        summary: parsed.timeBadge ? `时间：${parsed.timeBadge}` : "新添加事项",
-        status: "pending",
-        progress: 0,
-        due: parsed.timeBadge ?? "待排期",
-      },
-      ...prev,
-    ]);
+    const note = { id: `note-${Date.now().toString(36)}`, title: parsed.title, timeBadge: parsed.timeBadge, createdAt: Date.now() };
+    const saved = persistLocal((prev) => ({ ...prev, quickNotes: [note, ...prev.quickNotes] }));
+    if (!saved) {
+      showToast("本机存储不可用，这条没存住，草稿保留");
+      return;
+    }
     setQuickText("");
     setMode("idle");
     setSpace("tasks");
-    showToast(parsed.timeBadge ? `已记下 · ${parsed.timeBadge}` : "已记下");
-  }, [quickText, showToast]);
+    showToast("已存本机草稿 · 未同步后端");
+  }, [persistLocal, quickText, showToast]);
 
-  // Dot Chat send + streaming
-  const stopStreaming = useCallback(() => {
-    if (streamTimerRef.current) {
-      window.clearInterval(streamTimerRef.current);
-      streamTimerRef.current = null;
-    }
-    setIsStreaming(false);
-  }, []);
-
+  // 对话未接通后端：只存本机草稿，不生成回复、不模拟流式、不显示阅读回执。
   const sendChatMessage = useCallback(() => {
     const text = chatInput.trim();
     if (!text && pendingQuotes.length === 0) return;
-    const finalText = text || "请结合引用内容给建议";
-    const quotes = pendingQuotes.slice();
-    const replyQuote = replyTarget ? replyTarget.text.slice(0, 24) : null;
     const userMsg: V9ChatMessage = {
       id: `m-u-${Date.now().toString(36)}`,
       role: "user",
-      text: finalText,
+      text: text || "（引用草稿）",
       time: formatNowTime(),
-      attachments: quotes.length > 0 ? quotes : undefined,
-      quote: replyQuote,
+      attachments: pendingQuotes.length > 0 ? pendingQuotes.slice() : undefined,
+      quote: replyTarget ? replyTarget.text.slice(0, 24) : null,
       reactions: [],
     };
-    const aiReply = quotes.length > 0
-      ? `已结合你引用的「${quotes[0].title}」梳理要点，建议先定关键动作再推进下一步。`
-      : `收到，已记录「${finalText.slice(0, 20)}」，需要我继续拆解步骤吗？`;
-    const aiId = `m-ai-${Date.now().toString(36)}`;
-
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.id === activeThread.id
-          ? {
-              ...t,
-              updatedAt: Date.now(),
-              messages: [
-                ...t.messages,
-                userMsg,
-                { id: aiId, role: "ai", text: "", time: formatNowTime(), reactions: [] },
-              ],
-            }
-          : t,
-      ),
-    );
+    const nextThreads = threads.map((t) => (t.id === activeThread.id ? { ...t, updatedAt: Date.now(), messages: [...t.messages, userMsg] } : t));
+    if (!saveV9ChatThreads(nextThreads)) {
+      showToast("本机存储不可用，草稿没存住");
+      return;
+    }
+    setThreads(nextThreads);
     setChatInput("");
     setPendingQuotes([]);
     setReplyTarget(null);
-
-    stopStreaming();
-    setIsStreaming(true);
-    let idx = 0;
-    streamTimerRef.current = window.setInterval(() => {
-      idx += 3;
-      const chunk = aiReply.slice(0, idx);
-      setThreads((prev) =>
-        prev.map((t) =>
-          t.id === activeThread.id
-            ? { ...t, messages: t.messages.map((m) => (m.id === aiId ? { ...m, text: chunk } : m)) }
-            : t,
-        ),
-      );
-      if (idx >= aiReply.length) stopStreaming();
-    }, 28);
-  }, [activeThread.id, chatInput, pendingQuotes, replyTarget, stopStreaming]);
+    showToast("已存本机草稿 · 对话未接通，未发送");
+  }, [activeThread.id, chatInput, pendingQuotes, replyTarget, showToast, threads]);
 
   const toggleReaction = useCallback((msgId: string, emoji: string) => {
     setThreads((prev) =>
@@ -416,7 +424,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
   }, [decisions, deckFrontId]);
 
   const frontIdx = Math.max(0, decisions.findIndex((d) => d.id === deckFrontId));
-  const pendingCount = decisions.filter((d) => !d.committed).length;
+  const pendingCount = decisions.filter((d) => d.pending && !d.committed && !d.held).length;
 
   // Drawer search (whitespace-insensitive)
   const normQuery = drawerQuery.toLowerCase().replace(/\s+/g, "");
@@ -438,7 +446,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
 
   const renderDecisionBody = (dec: V9Decision, inSheet = false) => {
     const activeOpt = dec.options.find((o) => o.key === dec.selected) ?? dec.options[0];
-    const statusLabel = dec.committed ? "已定" : dec.held ? "搁置" : "待定";
+    const statusLabel = dec.committed === "resolved" ? "已处理" : dec.committed ? "已定" : unknownIds.has(dec.id) ? "结果未知" : dec.held ? "本机搁置" : "待定";
     return (
       <>
         <div className="mv9-card-head">
@@ -457,6 +465,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               key={opt.key}
               type="button"
               className={`mv9-seg-btn${dec.selected === opt.key ? " is-active" : ""}`}
+              disabled={Boolean(dec.committed) || unknownIds.has(dec.id) || submittingIds.has(dec.id)}
               onClick={() =>
                 setDecisions((prev) => prev.map((d) => (d.id === dec.id ? { ...d, selected: opt.key } : d)))
               }
@@ -468,6 +477,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
 
         {activeOpt ? <div className="mv9-option-note">{activeOpt.note}</div> : null}
 
+        {dec.clauses.length > 0 ? (
         <div className="mv9-clause-cluster" onClick={(e) => e.stopPropagation()}>
           {dec.clauses.map((c) => (
             <button
@@ -482,13 +492,24 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
             </button>
           ))}
         </div>
+        ) : null}
+
+        {inSheet ? (
+          <div className="mv9-process" onClick={(e) => e.stopPropagation()}>
+            <div className="mv9-compact-meta">过程</div>
+            <p className="mv9-card-desc">谁提出：{dec.process?.proposer ?? "暂无（后端未提供）"}</p>
+            <p className="mv9-card-desc">谁反对：{dec.process?.opponents ?? "暂无（后端未提供）"}</p>
+            <p className="mv9-card-desc">为什么：{dec.process?.reason ?? "暂无（后端未提供）"}</p>
+            <p className="mv9-card-desc">证据：{dec.process?.evidence ?? "暂无（后端未提供）"}</p>
+          </div>
+        ) : null}
 
         <div className="mv9-card-actions" onClick={(e) => e.stopPropagation()}>
-          <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => holdDecision(dec)}>
+          <button type="button" className="mv9-btn mv9-btn-ghost" disabled={submittingIds.has(dec.id) || Boolean(dec.committed) || unknownIds.has(dec.id)} onClick={() => holdDecision(dec)}>
             先放着
           </button>
-          <button type="button" className="mv9-btn mv9-btn-primary" onClick={() => commitDecision(dec)}>
-            {dec.committed ? "已定" : "定下来"}
+          <button type="button" className="mv9-btn mv9-btn-primary" disabled={submittingIds.has(dec.id) || Boolean(dec.committed) || unknownIds.has(dec.id)} onClick={() => void commitDecision(dec)}>
+            {dec.committed === "resolved" ? "已处理" : dec.committed ? "已定" : unknownIds.has(dec.id) ? "结果未知 · 请刷新核对" : submittingIds.has(dec.id) ? "发送中…" : dec.selected === "A" && dec.kind === "approval" ? "定下来" : "本机搁置"}
           </button>
         </div>
 
@@ -510,11 +531,17 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
         <div className="mv9-header-title-wrap">
           <h1 className="mv9-header-title">{SPACE_LABELS[space]}</h1>
           <span className="mv9-header-sub">
-            {space === "decisions"
-              ? `${pendingCount} 项待定`
-              : space === "tasks"
-                ? `${tasks.length} 项`
-                : `${deliverables.length} 项`}
+            {!adapted.isLiveBackend
+              ? "未连接"
+              : space === "home"
+                ? `${pendingCount} 项待拍板`
+                : space === "decisions"
+                  ? `${pendingCount} 项待定`
+                  : space === "tasks"
+                    ? `${tasks.length} 项`
+                    : space === "global"
+                      ? adapted.connectionLabel
+                      : `${deliverables.length} 项`}
           </span>
         </div>
         {onExitV9 ? (
@@ -525,12 +552,44 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
       </header>
 
       <main className="mv9-scroll" ref={scrollRef} aria-hidden={isMainInert || undefined}>
+        {!adapted.isLiveBackend ? (
+          <article className="mv9-card">
+            <h3 className="mv9-card-title">未连接</h3>
+            <p className="mv9-card-desc">{adapted.connectionLabel}。下面没有数据，不会拿示例充数。输入连接密钥后看真实状态。</p>
+            {onConnect ? (
+              <form onSubmit={(e) => { e.preventDefault(); void onConnect(connectKey.trim()); setConnectKey(""); }}>
+                <input type="password" autoComplete="off" className="mv9-search" placeholder="输入连接密钥" value={connectKey} onChange={(e) => setConnectKey(e.currentTarget.value)} />
+                <div className="mv9-card-actions"><button type="submit" className="mv9-btn mv9-btn-primary">连接</button></div>
+              </form>
+            ) : null}
+          </article>
+        ) : null}
+
+        {space === "home" ? (
+          <div className="mv9-card-list">
+            {([
+              ["decisions", "待拍板", !adapted.isLiveBackend ? "未连接，暂无数据" : view ? `${pendingCount} 项等你定，点进去看过程再拍板` : "先在任务里打开一个现场"],
+              ["tasks", "任务", adapted.isLiveBackend ? `${tasks.length} 项` : "未连接，暂无数据"],
+              ["deliverables", "成果", adapted.isLiveBackend ? `${deliverables.length} 项` : "未连接，暂无数据"],
+              ["global", "全局", adapted.isLiveBackend ? adapted.connectionLabel : "未连接"],
+            ] as [V9Space, string, string][]).map(([target, title, sub]) => (
+              <article key={target} className="mv9-card is-collapsed" onClick={() => { setSpace(target); setExpandedId(null); }}>
+                <div className="mv9-compact-row">
+                  <span className="mv9-compact-title">{title}</span>
+                  <span className="mv9-compact-meta">{sub}</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : null}
+
         {space === "decisions" ? (
           <>
+            {decisions.length === 0 ? <p className="mv9-card-desc">{!adapted.isLiveBackend ? "未连接，暂无数据。" : view ? "暂无待拍板事项。" : "先在任务里打开一个现场。"}</p> : null}
             <div className="mv9-deck-meta">
               <span>轻点展开 · 双击全屏 · 长按引用</span>
               <span className="mv9-deck-pos">
-                {frontIdx + 1} / {decisions.length}
+                {decisions.length === 0 ? "0 / 0" : `${frontIdx + 1} / ${decisions.length}`}
               </span>
             </div>
             <div className={`mv9-card-list${decisions.length > 1 ? " is-deck" : ""}`}>
@@ -539,7 +598,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                 const role = isFront ? "front" : idx === 1 ? "peek-1" : "peek-2";
                 const isExpanded = isFront && expandedId === dec.id;
                 const isBlooming = bloomId === dec.id;
-                const statusLabel = dec.committed ? "已定" : dec.held ? "搁置" : "待定";
+                const statusLabel = dec.committed === "resolved" ? "已处理" : dec.committed ? "已定" : unknownIds.has(dec.id) ? "结果未知" : dec.held ? "本机搁置" : "待定";
                 return (
                   <article
                     key={dec.id}
@@ -597,6 +656,21 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
 
         {space === "tasks" ? (
           <div className="mv9-card-list">
+            {localState.quickNotes.length > 0 ? (
+              <>
+                <p className="mv9-card-desc">本机草稿 · 未同步后端（{localState.quickNotes.length} 条）</p>
+                {localState.quickNotes.map((note) => (
+                  <article key={note.id} className="mv9-card is-collapsed">
+                    <div className="mv9-compact-row">
+                      <span className="mv9-compact-title">{note.title}</span>
+                      <span className="mv9-compact-meta">{note.timeBadge ?? "本机草稿"}</span>
+                      <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => { const ok = persistLocal((prev) => ({ ...prev, quickNotes: prev.quickNotes.filter((n) => n.id !== note.id) })); if (!ok) showToast("本机存储不可用，删除没存住"); }}>删</button>
+                    </div>
+                  </article>
+                ))}
+              </>
+            ) : null}
+            {tasks.length === 0 ? <p className="mv9-card-desc">{adapted.isLiveBackend ? "暂无任务。" : "未连接，暂无数据。"}</p> : null}
             {tasks.map((task) => {
               const isExpanded = expandedId === task.id;
               return (
@@ -624,10 +698,15 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                           <p className="mv9-card-desc">{task.summary}</p>
                         </div>
                         <span className={`mv9-status-chip${task.status === "done" ? " is-done" : ""}`}>
-                          {task.progress}%
+                          {task.progress !== undefined ? `${task.progress}%` : task.statusLabel ?? ""}
                         </span>
                       </div>
                       <div className="mv9-compact-meta">{task.due ?? "待排期"}</div>
+                      {task.remoteId && onIntent ? (
+                        <div className="mv9-card-actions" onClick={(e) => e.stopPropagation()}>
+                          <button type="button" className="mv9-btn mv9-btn-primary" onClick={() => { void onIntent(`goal.open:${task.remoteId}`).then((r) => { showToast(r.message); if (r.status === "confirmed") setSpace("decisions"); }).catch(() => showToast("打开现场失败")); }}>打开现场</button>
+                        </div>
+                      ) : null}
                     </>
                   ) : (
                     <div className="mv9-compact-row">
@@ -635,7 +714,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                         <span className="mv9-dot is-task" aria-hidden="true" />
                         <span className="mv9-compact-title">{task.title}</span>
                       </div>
-                      <span className="mv9-compact-meta">{task.progress}%</span>
+                      <span className="mv9-compact-meta">{task.progress !== undefined ? `${task.progress}%` : task.statusLabel ?? ""}</span>
                     </div>
                   )}
                 </article>
@@ -644,8 +723,25 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
           </div>
         ) : null}
 
-        {space === "deliverables" || space === "global" ? (
+        {space === "global" ? (
           <div className="mv9-card-list">
+            <article className="mv9-card">
+              <h3 className="mv9-card-title">连接状态</h3>
+              <p className="mv9-card-desc">{adapted.isLiveBackend ? adapted.connectionLabel : "未连接，暂无数据。"}</p>
+              <p className="mv9-card-desc">待拍板 {adapted.isLiveBackend ? pendingCount : "—"} · 任务 {adapted.isLiveBackend ? tasks.length : "—"} · 成果 {adapted.isLiveBackend ? deliverables.length : "—"}</p>
+              <div className="mv9-card-actions">
+                <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => setSpace("decisions")}>待拍板</button>
+                <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => setSpace("tasks")}>任务</button>
+                <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => setSpace("deliverables")}>成果</button>
+                {onIntent ? <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => { void onIntent("workspace.refresh").then((r) => showToast(r.message)).catch(() => showToast("刷新失败")); }}>刷新核对</button> : null}
+              </div>
+            </article>
+          </div>
+        ) : null}
+
+        {space === "deliverables" ? (
+          <div className="mv9-card-list">
+            {deliverables.length === 0 ? <p className="mv9-card-desc">{adapted.isLiveBackend ? "暂无成果。先在任务里打开一个现场。" : "未连接，暂无数据。"}</p> : null}
             {deliverables.map((del) => {
               const isExpanded = expandedId === del.id;
               return (
@@ -728,7 +824,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
       {mode === "wheel" ? (
         <div className="mv9-scrim" onClick={() => setMode("idle")}>
           <div className="mv9-wheel" onClick={(e) => e.stopPropagation()}>
-            {(["decisions", "tasks", "deliverables", "global"] as V9Space[]).map((sKey) => (
+            {(["home", "decisions", "tasks", "deliverables", "global"] as V9Space[]).map((sKey) => (
               <button
                 key={sKey}
                 type="button"
@@ -761,7 +857,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               type="text"
               autoFocus
               className="mv9-search"
-              placeholder="例如：明天下午 复核合同"
+              placeholder="记一件事（只存本机草稿）"
               value={quickText}
               onChange={(e) => setQuickText(e.currentTarget.value)}
             />
@@ -814,6 +910,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                       className="mv9-ctx-item"
                       onClick={() => {
                         setSpace(m.space);
+                        if (m.kind === "decision") setDeckFrontId(m.id);
                         setExpandedId(m.id);
                         setMode("idle");
                       }}
@@ -904,14 +1001,12 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                     <div className="mv9-kpi-lbl">当前倾向</div>
                   </div>
                   <div className="mv9-kpi">
-                    <div className="mv9-kpi-val">
-                      保留 {activeSheetDecision.clauses.filter((c) => c.keep).length}/{activeSheetDecision.clauses.length}
-                    </div>
-                    <div className="mv9-kpi-lbl">条款</div>
+                    <div className="mv9-kpi-val">{activeSheetDecision.kind === "approval" ? "审批" : "提问"}</div>
+                    <div className="mv9-kpi-lbl">类型</div>
                   </div>
                   <div className="mv9-kpi">
                     <div className="mv9-kpi-val">
-                      {activeSheetDecision.committed ? "已定" : activeSheetDecision.held ? "搁置" : "待定"}
+                      {activeSheetDecision.committed === "resolved" ? "已处理" : activeSheetDecision.committed ? "已定" : unknownIds.has(activeSheetDecision.id) ? "结果未知" : activeSheetDecision.held ? "本机搁置" : "待定"}
                     </div>
                     <div className="mv9-kpi-lbl">状态</div>
                   </div>
@@ -938,6 +1033,11 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               <article className="mv9-card">
                 <h3 className="mv9-card-title">{activeSheetTask.title}</h3>
                 <p className="mv9-card-desc">{activeSheetTask.summary}</p>
+                {activeSheetTask.remoteId && onIntent ? (
+                  <div className="mv9-card-actions">
+                    <button type="button" className="mv9-btn mv9-btn-primary" onClick={() => { void onIntent(`goal.open:${activeSheetTask.remoteId}`).then((r) => { showToast(r.message); if (r.status === "confirmed") { setMode("idle"); setSheetTarget(null); setSpace("decisions"); } }).catch(() => showToast("打开现场失败")); }}>打开现场</button>
+                  </div>
+                ) : null}
               </article>
             ) : null}
 
@@ -993,23 +1093,11 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               }
             }}
           >
-            {/* Page 0: 创作 */}
+            {/* Page 0: 创作（未接通，不放写死卡） */}
             <div className="mv9-book-page" style={{ padding: 20 }}>
-              <article
-                className="mv9-card"
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setCardCtx({
-                    kind: "create",
-                    id: "create-hero",
-                    title: "昨日额度与风险速览",
-                    sub: "长按任意卡片即可引用到对话。",
-                    inSheet: false,
-                  });
-                }}
-              >
-                <h3 className="mv9-card-title">昨日额度与风险速览</h3>
-                <p className="mv9-card-desc">长按可引用到对话中继续推演。</p>
+              <article className="mv9-card">
+                <h3 className="mv9-card-title">创作未接通</h3>
+                <p className="mv9-card-desc">这里还没有接后端，不放示例卡充数。接通后再显示真实创作内容。</p>
               </article>
             </div>
 
@@ -1042,6 +1130,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                 </button>
               </div>
 
+              <p className="mv9-card-desc" style={{ padding: "0 20px" }}>对话未接通后端：下面只存本机草稿，不会发送，也没有回复。</p>
               <div
                 className={`mv9-chat-stream${showTimestamps ? " show-timestamps" : ""}`}
                 onTouchStart={(e) => {
@@ -1055,18 +1144,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                 onTouchEnd={() => setShowTimestamps(false)}
               >
                 {activeThread.messages.length === 0 ? (
-                  <div className="mv9-clause-cluster" style={{ marginTop: 40, justifyContent: "center" }}>
-                    {["总结今天重点", "查下额度风险", "帮我排优先级", "生成每周复盘"].map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        className="mv9-clause-pill"
-                        onClick={() => setChatInput(chip)}
-                      >
-                        {chip}
-                      </button>
-                    ))}
-                  </div>
+                  <p className="mv9-card-desc" style={{ padding: 20 }}>暂无草稿。写下的内容只存本机。</p>
                 ) : (
                   activeThread.messages.map((msg, i) => {
                     const isLastUser = msg.role === "user" && i === activeThread.messages.length - 1;
@@ -1096,7 +1174,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                           ) : null}
                           <span className="mv9-time-rail">{msg.time}</span>
                         </div>
-                        {isLastUser ? <span className="mv9-read-receipt">已读</span> : null}
+                        {isLastUser ? <span className="mv9-read-receipt">本机草稿 · 未发送</span> : null}
                       </div>
                     );
                   })
@@ -1129,7 +1207,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                       ? "回复"
                       : pendingQuotes.length > 0
                         ? `聊聊「${pendingQuotes[0].title}」…`
-                        : "问 Muse 点消息…"
+                        : "写本机草稿（未接通，不发送）…"
                   }
                   value={chatInput}
                   onChange={(e) => setChatInput(e.currentTarget.value)}
@@ -1143,26 +1221,20 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
                 <button
                   type="button"
                   className="mv9-send-btn"
-                  aria-label={isStreaming ? "停止" : "发送"}
-                  onClick={() => (isStreaming ? stopStreaming() : sendChatMessage())}
+                  aria-label="存本机草稿"
+                  onClick={() => sendChatMessage()}
                 >
-                  {isStreaming ? "停" : "↑"}
+                  存
                 </button>
               </div>
             </div>
 
-            {/* Page 2: 脉络 */}
+            {/* Page 2: 脉络（未接通，不重复成果列表） */}
             <div className="mv9-book-page" style={{ padding: 20 }}>
-              <div className="mv9-card-list">
-                {deliverables.map((d) => (
-                  <article key={d.id} className="mv9-card is-collapsed">
-                    <div className="mv9-compact-row">
-                      <span className="mv9-compact-title">{d.title}</span>
-                      <span className="mv9-compact-meta">{d.metric}</span>
-                    </div>
-                  </article>
-                ))}
-              </div>
+              <article className="mv9-card">
+                <h3 className="mv9-card-title">脉络未接通</h3>
+                <p className="mv9-card-desc">这里还没有接后端，不拿成果列表重复充数。</p>
+              </article>
             </div>
           </div>
         </section>
@@ -1207,7 +1279,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               onClick={() => {
                 const payload = cardCtx.sub ? `${cardCtx.title}\n${cardCtx.sub}` : cardCtx.title;
                 setCardCtx(null);
-                void safeCopyText(payload).then(() => showToast("已复制"));
+                void safeCopyText(payload).then((ok) => showToast(ok ? "已复制" : "复制失败"));
               }}
             >
               <span>复制文本</span>
@@ -1246,7 +1318,7 @@ export function MuseV9Shell({ facts, view, onIntent, onExitV9 }: MuseV9ShellProp
               onClick={() => {
                 const txt = msgCtx.text;
                 setMsgCtx(null);
-                void safeCopyText(txt).then(() => showToast("已复制"));
+                void safeCopyText(txt).then((ok) => showToast(ok ? "已复制" : "复制失败"));
               }}
             >
               <span>复制</span>

@@ -12,6 +12,7 @@ export function defaultV9Prefs(): V9Prefs {
     theme: "light",
     density: "comfortable",
     layout: {
+      home: "flow",
       decisions: "flow",
       tasks: "flow",
       deliverables: "flow",
@@ -36,7 +37,7 @@ export function loadV9Prefs(): V9Prefs {
     }
     if (obj.layout && typeof obj.layout === "object" && !Array.isArray(obj.layout)) {
       const lay = obj.layout as Record<string, unknown>;
-      for (const k of ["decisions", "tasks", "deliverables", "global"] as const) {
+      for (const k of ["home", "decisions", "tasks", "deliverables", "global"] as const) {
         const val = lay[k];
         if (typeof val === "string" && VALID_LAYOUTS.has(val as V9Layout)) {
           base.layout[k] = val as V9Layout;
@@ -63,6 +64,12 @@ export function loadV9ChatThreads(fallback: V9ChatThread[]): V9ChatThread[] {
     if (!raw) return fallback;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return fallback;
+    const presetFake = new Set(["m-ai-1", "m-ai-2", "m-u-1"]);
+    for (const t of parsed as V9ChatThread[]) {
+      if (t && Array.isArray(t.messages)) {
+        t.messages = t.messages.filter((m) => m && m.role === "user" && !presetFake.has(m.id));
+      }
+    }
     const clean = parsed.filter(
       (t): t is V9ChatThread =>
         Boolean(t) &&
@@ -76,11 +83,12 @@ export function loadV9ChatThreads(fallback: V9ChatThread[]): V9ChatThread[] {
   }
 }
 
-export function saveV9ChatThreads(threads: V9ChatThread[]): void {
+export function saveV9ChatThreads(threads: V9ChatThread[]): boolean {
   try {
     localStorage.setItem(V9_CHAT_KEY, JSON.stringify(threads));
+    return true;
   } catch {
-    // Ignore storage quota or private-mode failures.
+    return false;
   }
 }
 
@@ -150,4 +158,46 @@ export function formatNowTime(): string {
   const period = h < 12 ? "上午" : "下午";
   const h12 = h % 12 || 12;
   return `${h12}:${m} ${period}`;
+}
+
+export const V9_LOCAL_KEY = "muse_workbench_v9_local_v1";
+
+export interface V9QuickNote { id: string; title: string; timeBadge: string | null; createdAt: number }
+export interface V9LocalState {
+  heldIds: string[];
+  selectedById: Record<string, string>;
+  quickNotes: V9QuickNote[];
+}
+
+export function loadV9LocalState(): V9LocalState {
+  const empty: V9LocalState = { heldIds: [], selectedById: {}, quickNotes: [] };
+  try {
+    const raw = localStorage.getItem(V9_LOCAL_KEY);
+    if (!raw) return empty;
+    const p: unknown = JSON.parse(raw);
+    if (!p || typeof p !== "object" || Array.isArray(p)) return empty;
+    const o = p as Record<string, unknown>;
+    return {
+      heldIds: Array.isArray(o.heldIds) ? o.heldIds.filter((x): x is string => typeof x === "string") : [],
+      selectedById:
+        o.selectedById && typeof o.selectedById === "object" && !Array.isArray(o.selectedById)
+          ? Object.fromEntries(Object.entries(o.selectedById as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>
+          : {},
+      quickNotes: Array.isArray(o.quickNotes)
+        ? (o.quickNotes as V9QuickNote[]).filter((n) => n && typeof n.id === "string" && typeof n.title === "string")
+        : [],
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** 返回是否真写进去了；失败时调用方必须明说本机存储不可用，不得报已保存。 */
+export function saveV9LocalState(state: V9LocalState): boolean {
+  try {
+    localStorage.setItem(V9_LOCAL_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
 }

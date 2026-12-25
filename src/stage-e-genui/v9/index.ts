@@ -22,4 +22,5 @@ export type {
   V9ChatMessage,
   V9QuoteAttachment,
   V9Prefs,
+  V9IntentResult,
 } from "./types";
