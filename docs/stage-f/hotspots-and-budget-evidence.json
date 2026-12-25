@@ -1,0 +1,152 @@
+{
+  "contract": "stage-f.hotspots-and-budget-evidence/1",
+  "date": "2026-12-25 (Asia/Shanghai)",
+  "baseCommit": "b601680",
+  "liveModelCalls": 0,
+  "spendUsd": 0,
+  "note": "Zero live LLM calls. STAGE_E_TEST_API_KEY and api.openai-next.com were not used. Stage E and Stage F candidates are NOT formally accepted. Autonomous strong-model self-fix remains separate from this engineering work.",
+  "hotspot1_log_bounds": {
+    "writers": [
+      "backend/orca/context_guard.py log_event -> DATA/context-log.jsonl (snapshot_loop.py invokes context_guard.py --read-only)",
+      "backend/orca/watchdog.py log_event -> DATA/watchdog-log.jsonl",
+      "backend/orca/rollover.py log_event -> DATA/rollover-log.jsonl",
+      "inherited stdout fds: DATA/context-worker.log, DATA/snapshot-loop.log, backend/orca/watchdog-daemon.log"
+    ],
+    "implementation": "backend/orca/log_bound.py: exclusive flock on <log>.lock, rename rotation to .1..keep, keep=3, caps context-log 512KiB / watchdog-log 1MiB / stdout logs 512KiB. Startup import rotates an already oversized jsonl even if this run appends nothing. Inherited-fd logs use copytruncate at cycle boundary / writer startup.",
+    "actualDataDir": {
+      "defaultResolution": "backend/data (CONSOLE_DATA_DIR unset)",
+      "backendDataNow": [
+        ".gitkeep"
+      ],
+      "shellConsoleDataDir": "/tmp/sf-snap-5Z9C/data",
+      "shellConsoleDataDirContents": [
+        "genai-spans.sqlite3"
+      ],
+      "contextLogPresentInDefaultDataDir": false,
+      "userDataDeleted": false
+    },
+    "standaloneSizeCap": {
+      "seedBytes": 535440,
+      "commands": [
+        "snapshot_loop.py --once x3",
+        "context_guard.py --read-only x3"
+      ],
+      "liveBytesAfter": 440,
+      "backupBytes": 535440,
+      "backup": "context-log.jsonl.1",
+      "capBytes": 524288,
+      "liveWithinCap": true,
+      "oldContentPreserved": true
+    },
+    "concurrentRotation": {
+      "noLossCase": {
+        "workers": 8,
+        "writes": 2400,
+        "found": 2400,
+        "missing": 0,
+        "duplicates": 0,
+        "corrupted": 0,
+        "rotationsObservedFiles": 27,
+        "totalBytes": 215120,
+        "boundBytes": 545480
+      },
+      "retentionExceededCase": {
+        "workers": 6,
+        "writes": 2400,
+        "retained": 139,
+        "duplicates": 0,
+        "corrupted": 0,
+        "generations": 4,
+        "totalBytes": 12510,
+        "boundBytes": 17184,
+        "note": "oldest generations dropped by bounded retention; no torn or duplicate lines"
+      }
+    },
+    "tests": "backend/orca/test_stage_f_hotspots.py"
+  },
+  "hotspot2_probes": {
+    "implementation": "backend/orca/probe_guard.py failure cooldown default 300s, fingerprint of opencode path/mtime/size/PATH. Re-probe on TTL expiry, executable appearance/change, or explicit removal of the failure record.",
+    "before": {
+      "failedProbeSpawnsPerSteadyCycle": 1
+    },
+    "after": {
+      "failedProbeSpawnsPerSteadyCycle": 0,
+      "fiveStandaloneCyclesProbeCalls": 1
+    },
+    "recovery": {
+      "explicitResetReprobes": true,
+      "executableChangeReprobes": true,
+      "ttlExpiryReprobes": true
+    }
+  },
+  "hotspot3_spawns_scans": {
+    "implementation": "publish_web.py runs in-process from snapshot_runtime.run; publication cache persisted across --once processes and rechecked by digest before skip.",
+    "steadyCycles2to5": {
+      "before": {
+        "directChildSpawns": 13,
+        "totalDescendantSpawns": 19,
+        "opencodeProbeSpawns": 1,
+        "openEvents": 521,
+        "listdirEvents": 74,
+        "wallSec": 4.826
+      },
+      "after": {
+        "directChildSpawns": 6,
+        "totalDescendantSpawns": 11,
+        "opencodeProbeSpawns": 0,
+        "openEvents": 343,
+        "listdirEvents": 40,
+        "wallSec": 4.329
+      }
+    },
+    "publishedOutputsMatchCliPublish": true,
+    "publishedFilesCompared": [
+      "advisory-live.json",
+      "bot-quota-live.json",
+      "console-snapshot.json",
+      "snapshot-loop-public.json",
+      "supervisor-liveness-live.json",
+      "tasks-live.json"
+    ]
+  },
+  "hotspot4_budget": {
+    "implementation": "backend/miniswe_adapter/budget_ledger.py SQLite WAL FULL sync. Lease committed before forward. Settle adds actual usage and clears lease. Restart charges active leases at reserved tokens. Prompt reservation is full request UTF-8 bytes plus framing; missing max_tokens is injected as the reserved default. Proxy 403 recorded as outcome rejected and not counted in modelCalls.",
+    "armBObservation": "b601680 Arm B adapter-state blocked event records maxTotalTokens 300000 with usedTokens 273255; driveB.py built MINISWE_MAX_TOKENS=250000 but did not pass that env to the runner. Recorded reservations were larger than actual call usage. Reservation is now a byte upper bound regardless.",
+    "crashTest": {
+      "sigkillWhileUpstreamHeld": true,
+      "leaseDurableBeforeForward": true,
+      "restartChargedUnsettledLease": true,
+      "secondRestartDidNotRechargeOrDoubleCount": true,
+      "restartWithTightCapBlocked403": true,
+      "blockedDidNotReachUpstream": true,
+      "secretOnDiskHits": 0,
+      "unknownCost": null
+    },
+    "rejectedCallCheck": {
+      "forwarded": 3,
+      "modelCalls": 3,
+      "rejectedReceiptOutcome": "rejected",
+      "costUsd": null
+    },
+    "tests": "backend/miniswe_adapter/test_budget_crash_restart.py"
+  },
+  "regressions": {
+    "stage_e": "162 OK",
+    "continuity": "20 OK",
+    "genorg": "14 OK",
+    "test_goal_web": "25 OK",
+    "snapshot_runtime_stream_hotspots": "18 OK",
+    "miniswe_adapter": "16 OK",
+    "snapshot_loop_selftest": "58/58",
+    "rust": {
+      "core": 207,
+      "genkernel": 8,
+      "runtime": 14,
+      "stage_e_json": 6
+    },
+    "permanent_locks": "ok, 0 violations",
+    "context_compiler_check": "ok",
+    "gate_push_scan": "0 hits",
+    "srcUntouched": true
+  }
+}
