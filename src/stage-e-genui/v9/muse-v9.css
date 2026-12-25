@@ -934,3 +934,23 @@
   width: 0;
   height: 0;
 }
+
+
+/* Quiet task sections: label only, no boxes. */
+.mv9-task-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mv9-gap);
+}
+
+.mv9-section-label {
+  margin: 18px 6px 2px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--mv9-text-3);
+}
+
+.mv9-task-section:first-child .mv9-section-label {
+  margin-top: 4px;
+}

@@ -85,16 +85,11 @@ function resultSections(view: WorkbenchView): { title: string; lines: string[] }
 }
 
 function focusSummary(view: WorkbenchView): string {
-  const parts: string[] = [];
   const verdict = plainLine(readVerdictLabel(view) || "");
-  if (verdict) parts.push(verdict);
-  else if (view.statusLabel) parts.push(plainLine(view.statusLabel));
-  const done = view.kernel?.doneCount;
-  const total = view.kernel?.unitCount;
-  if (typeof done === "number" && typeof total === "number") parts.push(`已完成 ${done}/${total} 步`);
-  const cost = readCost(view);
-  if (cost.basis) parts.push(plainLine(cost.label));
-  return parts.join(" · ") || plainLine(view.statusLabel || "");
+  if (verdict.includes("通过")) return "已通过";
+  if (view.status === "completed" || (view.statusLabel || "").includes("完成")) return "已完成";
+  if (verdict) return verdict.length > 12 ? verdict.slice(0, 12) : verdict;
+  return "";
 }
 
 export function adaptFactsToV9(

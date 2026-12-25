@@ -207,7 +207,6 @@ export function AiBook({ m }: { m: MuseV9Model }) {
                   <article key={d.id} className="mv9-card is-collapsed">
                     <div className="mv9-compact-row">
                       <span className="mv9-compact-title">{d.title}</span>
-                      <span className="mv9-compact-meta">{d.metric}</span>
                     </div>
                   </article>
                 ))}

@@ -1,5 +1,14 @@
 import type { MuseV9Model } from "./shellModel";
 import { DecisionBody } from "./DecisionBody";
+import type { V9Task } from "./types";
+
+function taskSection(task: V9Task): "未完成" | "已完成" | "已结束" {
+  const status = task.backendStatus ?? "";
+  const label = task.statusLabel ?? "";
+  if (status === "completed" || label === "已完成") return "已完成";
+  if (["blocked", "rejected", "revoked_by_authority"].includes(status) || label.includes("停止") || label.includes("拒绝") || label.includes("失败")) return "已结束";
+  return "未完成";
+}
 
 export function SpaceViews({ m }: { m: MuseV9Model }) {
   return (
@@ -19,7 +28,6 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                 const role = isFront ? "front" : idx === 1 ? "peek-1" : "peek-2";
                 const isExpanded = isFront && m.expandedId === dec.id;
                 const isBlooming = m.bloomId === dec.id;
-                const statusLabel = dec.committed ? "已定" : dec.held ? "搁置" : "待定";
                 return (
                   <article
                     key={dec.id}
@@ -65,7 +73,6 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                           <span className="mv9-dot is-decision" aria-hidden="true" />
                           <span className="mv9-compact-title">{dec.title}</span>
                         </div>
-                        <span className="mv9-compact-meta">{statusLabel}</span>
                       </div>
                     )}
                   </article>
@@ -77,53 +84,54 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
 
         {m.space === "tasks" ? (
           <div className="mv9-card-list">
-            {m.tasks.map((task) => {
-              const isExpanded = m.expandedId === task.id;
-              return (
-                <article
-                  key={task.id}
-                  data-card-id={task.id}
-                  className={`mv9-card${isExpanded ? "" : " is-collapsed"}${m.bloomId === task.id ? " is-blooming" : ""}`}
-                  onClick={() => {
-                    m.handleCardTap("task", task.id);
-                    if (task.remoteId) void m.openGoal(task.remoteId);
-                  }}
-                  onTouchStart={(e) =>
-                    m.startCardLongPress(e, { kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false })
-                  }
-                  onTouchMove={m.moveCardLongPress}
-                  onTouchEnd={m.cancelPress}
-                  onTouchCancel={m.cancelPress}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    m.setCardCtx({ kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false });
-                  }}
-                >
-                  {isExpanded ? (
-                    <>
-                      <div className="mv9-card-head">
-                        <div>
-                          <h3 className="mv9-card-title">{task.title}</h3>
-                          <p className="mv9-card-desc">{task.summary}</p>
-                        </div>
-                        <span className={`mv9-status-chip${task.status === "done" ? " is-done" : ""}`}>
-                          {typeof task.progress === "number" ? `${task.progress}%` : (task.statusLabel ?? "")}
-                        </span>
-                      </div>
-                      <div className="mv9-compact-meta">{task.due ?? "待排期"}</div>
-                    </>
-                  ) : (
-                    <div className="mv9-compact-row">
-                      <div className="mv9-compact-left">
-                        <span className="mv9-dot is-task" aria-hidden="true" />
-                        <span className="mv9-compact-title">{task.title}</span>
-                      </div>
-                      <span className="mv9-compact-meta">{typeof task.progress === "number" ? `${task.progress}%` : (task.statusLabel ?? "")}</span>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
+            {([
+              ["未完成", m.tasks.filter((task) => taskSection(task) === "未完成")],
+              ["已完成", m.tasks.filter((task) => taskSection(task) === "已完成")],
+              ["已结束", m.tasks.filter((task) => taskSection(task) === "已结束")],
+            ] as [string, typeof m.tasks][]).map(([label, items]) =>
+              items.length === 0 ? null : (
+                <section key={label} className="mv9-task-section">
+                  <h2 className="mv9-section-label">{label}</h2>
+                  <div className="mv9-card-list">
+                    {items.map((task) => {
+                      const isExpanded = m.expandedId === task.id;
+                      return (
+                        <article
+                          key={task.id}
+                          data-card-id={task.id}
+                          className={`mv9-card${isExpanded ? "" : " is-collapsed"}${m.bloomId === task.id ? " is-blooming" : ""}`}
+                          onClick={() => {
+                            m.handleCardTap("task", task.id);
+                            if (task.remoteId) void m.openGoal(task.remoteId);
+                          }}
+                          onTouchStart={(e) =>
+                            m.startCardLongPress(e, { kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false })
+                          }
+                          onTouchMove={m.moveCardLongPress}
+                          onTouchEnd={m.cancelPress}
+                          onTouchCancel={m.cancelPress}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            m.setCardCtx({ kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false });
+                          }}
+                        >
+                          {isExpanded ? (
+                            <h3 className="mv9-card-title">{task.title}</h3>
+                          ) : (
+                            <div className="mv9-compact-row">
+                              <div className="mv9-compact-left">
+                                <span className="mv9-dot is-task" aria-hidden="true" />
+                                <span className="mv9-compact-title">{task.title}</span>
+                              </div>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ),
+            )}
           </div>
         ) : null}
 
@@ -153,9 +161,8 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                       <div className="mv9-card-head">
                         <div>
                           <h3 className="mv9-card-title">{del.title}</h3>
-                          <p className="mv9-card-desc">{del.summary}</p>
+                          {del.summary ? <p className="mv9-card-desc">{del.summary}</p> : null}
                         </div>
-                        <span className="mv9-status-chip is-done">{del.metric}</span>
                       </div>
                     </>
                   ) : (
@@ -164,7 +171,6 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                         <span className="mv9-dot is-deliverable" aria-hidden="true" />
                         <span className="mv9-compact-title">{del.title}</span>
                       </div>
-                      <span className="mv9-compact-meta">{del.metric}</span>
                     </div>
                   )}
                 </article>
