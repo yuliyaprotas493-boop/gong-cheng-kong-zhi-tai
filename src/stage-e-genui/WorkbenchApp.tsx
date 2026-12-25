@@ -185,7 +185,7 @@ export function WorkbenchApp() {
   }, []);
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} getReadToken={() => token.current} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
 
   }
 

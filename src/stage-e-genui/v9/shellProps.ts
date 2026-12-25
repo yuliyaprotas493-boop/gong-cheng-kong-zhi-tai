@@ -8,6 +8,4 @@ export interface MuseV9ShellProps {
   onIntent?: (actionId: string) => Promise<V9IntentResult>;
   onConnect?: (key: string) => Promise<void>;
   onExitV9?: () => void;
-  /** 只读产物/执行器状态查询用的内存令牌；为空时走同源会话 cookie。 */
-  getReadToken?: () => string;
 }

@@ -6,5 +6,4 @@ export type MuseV9Model = MuseV9Core & MuseV9Interaction & {
   onConnect?: (key: string) => Promise<void>;
   onExitV9?: () => void;
   isMainInert: boolean;
-  getReadToken?: () => string;
 };

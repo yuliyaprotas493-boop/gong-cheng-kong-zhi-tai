@@ -82,7 +82,27 @@ export function DetailSheet({ m }: { m: MuseV9Model }) {
             {activeSheetDel ? (
               <article className="mv9-card">
                 <h3 className="mv9-card-title">{activeSheetDel.title}</h3>
-                <p className="mv9-card-desc">{activeSheetDel.summary}</p>
+                {activeSheetDel.facts?.length ? (
+                  <div className="mv9-process">
+                    {activeSheetDel.facts.map((f) => (
+                      <div key={f.label} className="mv9-compact-row">
+                        <span className="mv9-compact-meta">{f.label}</span>
+                        <span className="mv9-card-desc">{f.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : <p className="mv9-card-desc">{activeSheetDel.summary}</p>}
+                {activeSheetDel.steps?.length ? (
+                  <div className="mv9-process">
+                    <div className="mv9-compact-meta">步骤</div>
+                    {activeSheetDel.steps.map((s, i) => (
+                      <div key={s.title + i} className="mv9-compact-row">
+                        <span className="mv9-card-desc">{s.title}</span>
+                        <span className="mv9-compact-meta">{s.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </article>
             ) : null}
           </div>

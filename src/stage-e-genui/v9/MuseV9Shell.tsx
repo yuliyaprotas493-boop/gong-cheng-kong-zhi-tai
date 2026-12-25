@@ -12,11 +12,11 @@ import "./muse-v9.css";
 export type { MuseV9ShellProps } from "./shellProps";
 
 export function MuseV9Shell(props: MuseV9ShellProps) {
-  const { onConnect, onExitV9, getReadToken } = props;
+  const { onConnect, onExitV9 } = props;
   const core = useMuseV9Core(props);
   const ui = useMuseV9Interaction(core);
   const isMainInert = core.mode !== "idle" || Boolean(ui.cardCtx);
-  const m: MuseV9Model = { ...core, ...ui, onConnect, onExitV9, isMainInert, getReadToken };
+  const m: MuseV9Model = { ...core, ...ui, onConnect, onExitV9, isMainInert };
 
   return (
     <div

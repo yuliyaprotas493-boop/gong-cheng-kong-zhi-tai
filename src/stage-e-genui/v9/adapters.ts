@@ -1,5 +1,6 @@
 import type { WorkbenchFacts, WorkbenchView } from "../workbenchFacts";
 import type { V9ChatThread, V9Decision, V9Deliverable, V9Task } from "./types";
+import { v9ResultSteps, v9ResultSummary } from "./resultSummary";
 
 export interface V9WorkspaceData {
   decisions: V9Decision[];
@@ -77,9 +78,12 @@ export function adaptFactsToV9(
     base.deliverables.push({
       id: `live-del-${view.id}`,
       title: view.text,
-      summary: `${view.statusLabel} · 已完成 ${view.kernel.doneCount}/${view.kernel.unitCount} 个单元`,
+      summary: `${view.statusLabel} · 已完成 ${view.kernel.doneCount}/${view.kernel.unitCount} 步`,
       metric: `${view.kernel.doneCount}/${view.kernel.unitCount}`,
       tag: "现场",
+      lines: v9ResultSummary(view).lines,
+      facts: v9ResultSummary(view).facts,
+      steps: v9ResultSteps(view),
     });
   }
   return base;

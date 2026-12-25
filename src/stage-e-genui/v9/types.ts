@@ -68,6 +68,11 @@ export interface V9Deliverable {
   metric: string;
   tag?: string;
   body?: string;
+  /** 人话摘要（结论 / 进度 / 费用），聚焦展开时显示；不含路径或日志。 */
+  lines?: string[];
+  /** 人话步骤（标题 + 状态），全屏详情里显示。 */
+  steps?: { title: string; status: string }[];
+  facts?: { label: string; value: string }[];
 }
 
 export interface V9QuoteAttachment {

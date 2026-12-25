@@ -1,10 +1,9 @@
 import type { MuseV9Model } from "./shellModel";
 import type { V9Space } from "./types";
 import { DecisionBody } from "./DecisionBody";
-import { StructuredReadPanel } from "../StructuredReadPanel";
 
 export function SpaceViews({ m }: { m: MuseV9Model }) {
-  const { adapted, space, setSpace, localState, unknownIds, connectKey, setConnectKey, persistLocal, decisions, tasks, deliverables, expandedId, setExpandedId, bloomId, setDeckFrontId, showToast, orderedDecisions, frontIdx, pendingCount, scrollRef, setCardCtx, cancelPress, startCardLongPress, moveCardLongPress, handleCardTap, onIntent, onConnect, view, isMainInert, getReadToken } = m;
+  const { adapted, space, setSpace, localState, unknownIds, connectKey, setConnectKey, persistLocal, decisions, tasks, deliverables, expandedId, setExpandedId, bloomId, setDeckFrontId, showToast, orderedDecisions, frontIdx, pendingCount, scrollRef, setCardCtx, cancelPress, startCardLongPress, moveCardLongPress, handleCardTap, onIntent, onConnect, view, isMainInert } = m;
   return (
       <main className="mv9-scroll" ref={scrollRef} aria-hidden={isMainInert || undefined}>
         {!adapted.isLiveBackend ? (
@@ -221,10 +220,15 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                       <div className="mv9-card-head">
                         <div>
                           <h3 className="mv9-card-title">{del.title}</h3>
-                          <p className="mv9-card-desc">{del.summary}</p>
+                          {del.lines?.length ? null : <p className="mv9-card-desc">{del.summary}</p>}
                         </div>
                         <span className="mv9-status-chip is-done">{del.metric}</span>
                       </div>
+                      {del.lines?.length ? (
+                        <div className="mv9-process">
+                          {del.lines.map((line) => <p key={line} className="mv9-card-desc">{line}</p>)}
+                        </div>
+                      ) : null}
                     </>
                   ) : (
                     <div className="mv9-compact-row">
@@ -238,9 +242,6 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                 </article>
               );
             })}
-          {adapted.isLiveBackend && view ? (
-            <StructuredReadPanel goalId={view.id} view={view} getToken={getReadToken ?? (() => "")} variant="v9" />
-          ) : null}
           </div>
         ) : null}
       </main>
