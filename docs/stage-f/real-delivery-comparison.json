@@ -1,0 +1,103 @@
+{
+ "contract": "stage-f.real-delivery-comparison/1",
+ "date": "2026-12-25 (Asia/Shanghai)",
+ "productSpec": "v1.2 6a0bf1f",
+ "startCommit": "c861e9b",
+ "ledgerClosureCommit": "6178f88",
+ "priority": "P1 unbounded context-log.jsonl growth",
+ "task": {
+  "file": "/workspace/stage-f-evidence/t20/task-p1.txt (outside repo)",
+  "sha256": "8615a9f52b7742b88ed96e1364e4aa437e42aebfa4ecd4924000169bdc6892d6"
+ },
+ "commonConditions": {
+  "model": "deepseek-v4.1-flash-1214",
+  "executor": "mini-swe-agent 3.1.0",
+  "isolation": "bwrap candidate workspace, no network, cleared env, host paths not visible",
+  "candidateSource": "git archive 6178f88 minus docs/stage-f and scripts/stage-f-* (no verifier scripts, no dogfood logs/answers, no .git)",
+  "budget": "<= 250,000 total tokens (pre-call reservation proxy), step_limit 18",
+  "runsPerArm": 1,
+  "manualIntervention": 0,
+  "cost": "unknown"
+ },
+ "verifier": {
+  "script": "/workspace/stage-f-evidence/t20/verify_p1.py (host side, outside candidate)",
+  "command": "python3 /workspace/stage-f-evidence/t20/verify_p1.py <candidate> /workspace/gong-cheng-kong-zhi-tai",
+  "checks": [
+   "snapshot_loop.py --once x3 keeps context-log.jsonl <= 512 KiB",
+   "context_guard.py --once x3 keeps it <= 512 KiB",
+   "all context-log.jsonl* lines valid JSON events",
+   "old content preserved in a rotated/kept file",
+   "recent new events in current log",
+   "small log not rotated",
+   "cd backend/orca && python3 -m unittest test_snapshot_runtime test_snapshot_stream",
+   "python3 scripts/permanent_locks.py fast --base-ref 7709819 ok with 0 violations",
+   "src/ untouched",
+   "candidate changed"
+  ],
+  "baselineBefore": {
+   "snapshotLoopPass": false,
+   "contextGuardPass": false,
+   "backendTestsPass": true,
+   "permanentLocksPass": true,
+   "passed": false
+  },
+  "baselineSizes": {
+   "snapshotLoop": [
+    528866,
+    528990,
+    529114
+   ],
+   "contextGuard": [
+    528866,
+    528990,
+    529114
+   ]
+  }
+ },
+ "arms": {
+  "A_independent_upstream": {
+   "command": "/workspace/stage-f-evidence/indep/.venv/bin/python arm_a.py runA armA task-p1.txt",
+   "forwardedCalls": 15,
+   "modelCallsRecorded": 15,
+   "promptTokens": 232229,
+   "completionTokens": 5890,
+   "totalTokens": 238119,
+   "wallSec": 103,
+   "stopReason": "pre_call_token_reservation_exceeds_budget (next call would exceed 250,000)",
+   "filesChanged": [],
+   "passed": false,
+   "permanentLocks": {
+    "ok": true,
+    "violations": []
+   },
+   "dReceipts": "n/a (no host control plane by design)",
+   "secretOnDiskHits": 0
+  },
+  "B_stage_f_thin_adapter": {
+   "command": "/workspace/stage-f-evidence/indep/.venv/bin/python driveB.py runB armB task-p1.txt (MINISWE_MAX_TOKENS=250000 MINISWE_MAX_STEPS=18)",
+   "forwardedCalls": 17,
+   "modelCallsRecorded": 18,
+   "promptTokens": 270435,
+   "completionTokens": 2820,
+   "totalTokens": 273255,
+   "wallSec": 67,
+   "stopReason": "pre_call_token_reservation_exceeds_budget",
+   "budgetNote": "actual total 273,255 exceeded the 250,000 cap: the pre-call reservation underestimated prompt size, so the 17th forwarded call pushed usage past the cap; the 18th request was blocked with 403",
+   "filesChanged": [],
+   "passed": false,
+   "permanentLocks": {
+    "ok": true,
+    "violations": []
+   },
+   "dReceipts": {
+    "modelCallReceipts": 18,
+    "note": "17 ok + 1 error (the blocked 403 request recorded as an error receipt)",
+    "sandboxReceipts": 34,
+    "spanCostNull": true
+   },
+   "secretOnDiskHits": 0
+  }
+ },
+ "tokensPerPassingDeliverable": null,
+ "verdict": "Both arms failed Priority 1: neither changed any file; both spent all calls reading code and stopped at the token budget. No backend fix delivered, none merged. Priority 2 and 3 not run. Stage E and Stage F candidates are not formally accepted."
+}

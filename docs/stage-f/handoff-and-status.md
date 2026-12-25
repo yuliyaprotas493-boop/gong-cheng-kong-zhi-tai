@@ -252,3 +252,12 @@
 - **GET 只读**：`GET` 视图、列表和 verify 不再写盘、不再同步 SQLite 账本、不再调用模型。具体做法：`routes.get` 以 `persist=False` 调用视图；GET 不再写 `presentation.json`、`model-declaration.json`、`integrity-view-cache.json`、`verification-report.json`，不再调用 `sync_goal`，不再记录 ui 意图被拒的日志，组织快照改为直接读取状态文件（不再创建组织锁文件）。GET 只复用已保存的模型声明或同一份工作语义里的界面意图；没有可用的已保存声明时，在内存中生成确定性回退视图（`provenance.declaration.origin == "fallback"`）。声明生成、写盘、账本同步和模型调用只发生在 POST 等授权的状态变更动作中，这些动作的行为不变。
 - 新增零模型测试 `backend/stage_e/test_stage_f_pure_get_ledger.py`（10 项）：在独立服务与 goal_web 两种宿主上，对本地目标和环境目标各连续 GET 6 轮，文件集合、mtime、内容与 SQLite 账本均无变化，模型桩调用数为 0；另有 spy 测试确认删掉已保存声明后 GET 也不会调用模型。
 - 产品依据仍为总纲 v1.2（`6a0bf1f`）；**Stage E 仍未正式验收通过**；符号地图（context_compiler）仍暂缓；Stage F 仍停在候选版；旧 `context_guard.py` 补丁仍未合入。
+
+## 15. 账单边界收口与真实交付 1v1 对照（基于 c861e9b）
+- **账单边界收口（6178f88，零模型，先于任何真实调用推送）**：`token_summary.py` 不再把被拒绝、被拦截、没有真正发出的调用（rejected / blocked / refused / denied / budget_exceeded_pre_call、授权拒绝的 `-denied` span、`modelCallMade=false`、本地代理 403）计入 `model_calls`，这些记录也不会把已完成调用的有效 token 合计变成 NULL。去重改为只在确认是镜像时进行：桥接 span 只有在与统一回执 span 同类、token 相同、时间相差 2 秒以内且一对一时才视为重复；没有 id 的 `modelCalls` 记录不再被删除。新增 `test_stage_f_ledger_edges.py`（6 项）全部通过。GET 只读测试 10/10 通过。费用未知时仍记 NULL / unknown。
+- **优先任务 1：context-log.jsonl 无限增长，公平 1v1**。两边使用同一任务说明、同一模型 `deepseek-v4.1-flash-1214`、同样的 bwrap 隔离候选副本、同样的工具，预算为总 token 250,000、最多 18 次调用，每边只跑一次。
+  - A 组（独立上游 mini-swe-agent）：15 次调用，238,119 token，103 秒，没有修改任何文件，未通过。
+  - B 组（Stage F 薄适配层）：17 次实际转发（记录 18 次，其中 1 次是被拦截的请求），273,255 token，67 秒，没有修改任何文件，未通过。实际用量超过了 250,000 上限，原因是调用前预留低估了 prompt 大小。
+  - 独立验收：修改前日志在两种运行方式下都会涨到约 529 KB，超过 512 KiB；两边跑完后候选副本与修改前完全相同。两边都没有交付成果，因此“每份合格成果的 token”无法计算。
+  - 按指令停止：没有重试，没有进入优先任务 2、3，也没有手写修复。证据见 `docs/stage-f/real-delivery-comparison.json`。
+- 产品依据仍为总纲 v1.2（`6a0bf1f`）。**Stage E 与 Stage F 候选版均未正式验收通过。** 符号地图仍暂缓；Stage F 仍停在候选版。
