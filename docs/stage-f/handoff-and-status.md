@@ -293,3 +293,14 @@
 - **只读产物查看**：`GET /api/stage-e/goals/<goalId>/artifact?path=<相对路径>` 返回产物文本。鉴权边界不变，重复 GET 不写盘。
 - 零模型测试 `backend/stage_e/test_stage_f_ro_mount_artifact.py` 覆盖上述行为。
 - **Stage E 与 Stage F 候选版仍未正式验收通过。** 自主强模型自修仍暂缓。
+
+## Backend Delivery Candidate Freeze
+
+- 实现提交：`b75c3d38ec548af0a8920d3e48ffc850cd0c12b6`。本节所在的后续提交把该候选冻结为交付记录。
+- 安装包：`/workspace/stage-f-delivery/gong-cheng-kong-zhi-tai-backend-candidate.tar.gz`
+- 运维说明：`docs/stage-f/deployment-and-ops.md`
+- 证据：`docs/stage-f/delivery-candidate-evidence.json`
+- 正式入口：`POST /api/stage-e/executor/runs`、`POST /api/stage-e/executor/runs/<runId>/resume`、`GET /api/stage-e/executor/runs/<runId>`、`GET /api/stage-e/executor/runs/<runId>/artifact`。本地模型桩闭环、SIGKILL 后续跑、步数上限和密钥不落盘检查通过。
+- 独立安装验证：解压、启动、健康检查 200、提交巡检目标、备份、停止、清空数据、恢复、再启动后，目标状态、回执和成果文件保持一致。解压包没有 git 元数据，因此现场完整性显示未核验。
+- 浸泡：约 324 秒、39 个采样周期。goal_web RSS 约 40.95–41.03 MiB，结束 41.03 MiB。数据目录 111595–335246 字节，结束 335246 字节。goal_web 子进程数始终为 0。HTTP 错误 0。主机上另有与本服务无关的 bash 僵尸进程，不计入本服务泄漏。
+- 这是后端交付候选：没有合并到 `main`，不是上线或生产环境。Stage E / Stage F 自主智能尚未正式验收。
