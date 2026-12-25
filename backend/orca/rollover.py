@@ -53,7 +53,7 @@ LAST_RUST_ERROR，不造绿。提案/注入/cycle 等 IO 与人
 """
 import argparse, hashlib, json, os, re, socket, subprocess, sys, time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path; import log_bound  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "hud"))
@@ -103,8 +103,7 @@ def log_event(ev):
     ev = {"ts": now_iso(), **ev}
     try:
         LOG_F.parent.mkdir(parents=True, exist_ok=True)
-        with open(LOG_F, "a", encoding="utf-8") as f:
-            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        log_bound.append_bounded(LOG_F, json.dumps(ev, ensure_ascii=False))
     except OSError:
         pass
     return ev

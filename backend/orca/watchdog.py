@@ -87,7 +87,7 @@ REFRESH_COST = HERE / "cost_refresh.py"
 CONTEXT_GUARD = HERE / "context_guard.py"
 BACKUP_PY = HERE / "backup.py"
 sys.path.insert(0, str(HERE))
-import health as health_mod  # noqa: E402  日志轮转 + health-live 聚合
+import health as health_mod, log_bound  # noqa: E402
 import snapshot_guard  # noqa: E402  快照 seq/心跳盖章 + 旧 seq 拒收校验
 CONSOLE_WIRE = Path.home() / "workspace/agent-infra-upgrade-20261214/toolkit/console_wire.py"
 QUEUE_BRIDGE = WORK / "crewvela/queue_bridge.py"
@@ -278,8 +278,7 @@ def now_iso():
 
 def log_event(ev):
     ev = {"ts": now_iso(), **ev}
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    log_bound.append_bounded(LOG, json.dumps(ev, ensure_ascii=False))
     return ev
 
 

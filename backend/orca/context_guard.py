@@ -48,14 +48,14 @@ LAST_RUST_ERROR (live 顶层 contextJudgeError 明标)。read_*
 解析内算/build_seat_water 选择回退/collect 去重排序/压缩执行/
 落盘组装留 Python 明标未迁。矩阵 scripts/matrix-context-guard.py。
 """
-import argparse, hashlib, json, os, re, sqlite3, struct, subprocess, sys, time
+import argparse, hashlib, json, os, re, sqlite3, struct, subprocess, sys, time, log_bound, probe_guard
 from datetime import datetime, timezone
 from pathlib import Path
 
-# --- 结构化降级日志 (外审修复4, 2026-12-19): 静默吞错改计数+限流日志 ---
+# --- 结构化降级日志 (外审修复4): 静默吞错改计数+限流 ---
 # 固定键 site:ExcType 防膨胀; 首次与每 100 次落一行 stderr JSON, 其余只计数;
 # 日志自身失败只计数不连坐主流程。计数读取面: stderr 降级行 +
-# snapshot() live (context-live.json) + main 摘要 顶层 degradedCounts (外审修复6 状态面接线);
+# snapshot() live + main 摘要 degradedCounts;
 # 键 site:ExcType 无路径/原文/pid; 进程内计数, 重启清零不假装持久。
 _DEGRADED_COUNTS = {}
 def _degraded(site, exc):
@@ -361,8 +361,7 @@ def atomic_write(p, obj):
 
 def log_event(ev):
     ev = {"ts": now_iso(), **ev}
-    with open(LOG_F, "a", encoding="utf-8") as f:
-        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    log_bound.append_bounded(LOG_F, json.dumps(ev, ensure_ascii=False))
     return ev
 
 
@@ -610,10 +609,10 @@ def read_codex(source_file):
 
 
 def opencode_models():
-    """模型窗口表: /api/model 只取 id/provider/limit, 缓存 1h; 失败用旧缓存。"""
     cache = load_json(MODELS_CACHE, {})
     if cache.get("fetchedAtMs") and time.time() * 1000 - cache["fetchedAtMs"] < 3600_000:
         return cache.get("models") or {}
+    if probe_guard.should_skip(MODELS_CACHE, PATH_ENV): return cache.get("models") or {}
     try:
         r = subprocess.run(["opencode", "api", "GET", "/api/model"],
                            capture_output=True, text=True, timeout=30,
@@ -627,10 +626,11 @@ def opencode_models():
                 if m.get("providerID"):
                     models[f"{m['providerID']}/{m['id']}"] = lim
         if models:
-            atomic_write(MODELS_CACHE, {"fetchedAtMs": int(time.time() * 1000), "models": models})
+            atomic_write(MODELS_CACHE, {"fetchedAtMs": int(time.time() * 1000), "models": models}); probe_guard.clear_failure(MODELS_CACHE)
             return models
     except Exception as e:
         log_event({"event": "opencode-models-failed", "err": str(e)[:200]})
+    probe_guard.note_failure(MODELS_CACHE, PATH_ENV)
     return cache.get("models") or {}
 
 
