@@ -38,6 +38,42 @@ export function ContextMenus({ m }: { m: MuseV9Model }) {
                 <span>展开详情</span>
               </button>
             ) : null}
+            {m.cardCtx.kind === "task" && m.cardCtx.id.startsWith("live-ws-") ? (
+              <>
+                {(() => {
+                  const task = m.tasks.find((item) => item.id === m.cardCtx?.id);
+                  const goalId = task?.remoteId ?? m.cardCtx.id.slice("live-ws-".length);
+                  const status = task?.backendStatus ?? "";
+                  const ended = ["completed", "blocked", "rejected"].includes(status);
+                  if (ended || !goalId) return null;
+                  const paused = status === "paused" || status === "paused_by_authority";
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className="mv9-ctx-item"
+                        onClick={() => {
+                          m.setCardCtx(null);
+                          void m.runTaskAction(goalId, paused ? "resume" : "pause");
+                        }}
+                      >
+                        <span>{paused ? "恢复" : "暂停"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mv9-ctx-item"
+                        onClick={() => {
+                          m.setCardCtx(null);
+                          void m.runTaskAction(goalId, "replan");
+                        }}
+                      >
+                        <span>重新规划</span>
+                      </button>
+                    </>
+                  );
+                })()}
+              </>
+            ) : null}
             <button
               type="button"
               className="mv9-ctx-item"

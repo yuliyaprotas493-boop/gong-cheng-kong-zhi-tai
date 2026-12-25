@@ -1,4 +1,6 @@
 import type { WorkbenchFacts, WorkbenchView } from "../workbenchFacts";
+import { readCost, readStructuredViews, readVerdictLabel } from "../structuredRead";
+import { plainLine } from "./plainText";
 import type { V9ChatThread, V9Decision, V9Deliverable, V9Task } from "./types";
 
 export interface V9WorkspaceData {
@@ -12,10 +14,89 @@ export function defaultChatThreads(): V9ChatThread[] {
   return [{ id: "th-main", title: "Muse", updatedAt: Date.now(), messages: [] }];
 }
 
-/**
- * 按 07fbc7a 的槽位投影后端真实数据。没有示例数据：未连接或后端没给时返回空表。
- * 后端没有的条款、进度不编造。
- */
+function rec(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function text(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function phaseLines(view: WorkbenchView): string[] {
+  const phase = rec(view.phaseCheckpoint);
+  const nodes = rec(phase?.nodes);
+  if (!nodes) return [];
+  const order = Array.isArray(phase?.nodeOrder) ? phase.nodeOrder.map(String) : Object.keys(nodes);
+  const lines: string[] = [];
+  for (const id of order) {
+    const node = rec(nodes[id]);
+    if (!node) continue;
+    const status = text(node.recordStatus);
+    const label =
+      status === "recorded" ? "已记录" : status === "active" ? "进行中" : status === "reopened" ? "重新打开" : status === "declared" ? "已列出" : status;
+    const name = plainLine(text(node.title) || text(node.name) || id);
+    if (name) lines.push(label ? `${name} · ${label}` : name);
+  }
+  return lines;
+}
+
+function stepLines(view: WorkbenchView): string[] {
+  const views = readStructuredViews(view);
+  const table = views.items.find((item) => item.type === "Table");
+  if (table && table.type === "Table") {
+    return table.rows
+      .map((row) => {
+        const purpose = plainLine(text(row.purpose));
+        const state = plainLine(text(row.stateLabel));
+        if (!purpose) return "";
+        return state ? `${purpose} · ${state}` : purpose;
+      })
+      .filter(Boolean);
+  }
+  const units = Array.isArray(view.kernel?.units) ? view.kernel.units : [];
+  return units
+    .map((unit) => {
+      const row = rec(unit);
+      if (!row) return "";
+      const purpose = plainLine(text(row.purpose));
+      const state = plainLine(text(row.stateLabel));
+      if (!purpose) return "";
+      return state ? `${purpose} · ${state}` : purpose;
+    })
+    .filter(Boolean);
+}
+
+function resultSections(view: WorkbenchView): { title: string; lines: string[] }[] {
+  const sections: { title: string; lines: string[] }[] = [];
+  const verdict = plainLine(readVerdictLabel(view) || view.statusLabel || "");
+  if (verdict) sections.push({ title: "结论", lines: [verdict] });
+  const done = view.kernel?.doneCount;
+  const total = view.kernel?.unitCount;
+  if (typeof done === "number" && typeof total === "number") {
+    sections.push({ title: "进度", lines: [`已完成 ${done}/${total} 步`] });
+  }
+  const cost = readCost(view);
+  if (cost.basis) sections.push({ title: "费用", lines: [plainLine(cost.label + (cost.amount ? " · " + cost.amount : ""))] });
+  const steps = stepLines(view);
+  if (steps.length) sections.push({ title: "步骤", lines: steps });
+  const phases = phaseLines(view);
+  if (phases.length) sections.push({ title: "阶段", lines: phases });
+  return sections;
+}
+
+function focusSummary(view: WorkbenchView): string {
+  const parts: string[] = [];
+  const verdict = plainLine(readVerdictLabel(view) || "");
+  if (verdict) parts.push(verdict);
+  else if (view.statusLabel) parts.push(plainLine(view.statusLabel));
+  const done = view.kernel?.doneCount;
+  const total = view.kernel?.unitCount;
+  if (typeof done === "number" && typeof total === "number") parts.push(`已完成 ${done}/${total} 步`);
+  const cost = readCost(view);
+  if (cost.basis) parts.push(plainLine(cost.label));
+  return parts.join(" · ") || plainLine(view.statusLabel || "");
+}
+
 export function adaptFactsToV9(
   facts: WorkbenchFacts | null | undefined,
   view: WorkbenchView | null | undefined,
@@ -29,23 +110,30 @@ export function adaptFactsToV9(
   if (view && Array.isArray(view.decisions)) {
     for (const d of view.decisions) {
       if (!d || typeof d.id !== "string") continue;
+      const prompt = plainLine(text((d as { prompt?: unknown }).prompt));
       decisions.push({
         id: `live-dec-${d.id}`,
         remoteId: d.id,
+        kind: d.approval ? "approval" : d.question ? "question" : undefined,
         title: d.approval ? "审批确认" : d.question ? "需要你回复" : "待定事项",
-        summary: view.text || "来自 Stage E 工作台的实时待决项。",
+        summary: prompt || plainLine(view.text || ""),
+        prompt,
         selected: "A",
         committed: d.pending ? null : "A",
         options: d.approval
           ? [
-              { key: "A", label: "同意继续", note: "同意后继续执行后续波次。" },
-              { key: "B", label: "暂缓处理", note: "先搁置，保留当前现场状态。" },
+              { key: "A", label: "同意", note: "同意后继续执行。" },
+              { key: "B", label: "拒绝", note: "拒绝后停止后续步骤。" },
             ]
-          : [
-              { key: "A", label: "确认提交", note: "写入回复并继续推进执行。" },
-              { key: "B", label: "先放着", note: "稍后再回复。" },
-            ],
-        // 后端没有条款字段，不编造条款。
+          : d.question
+            ? [
+                { key: "A", label: "提交回复", note: "把你的回复交给工作台。" },
+                { key: "B", label: "先放着", note: "稍后再回复。" },
+              ]
+            : [
+                { key: "A", label: "同意", note: "同意后继续执行。" },
+                { key: "B", label: "拒绝", note: "拒绝后停止后续步骤。" },
+              ],
         clauses: [],
       });
     }
@@ -56,21 +144,22 @@ export function adaptFactsToV9(
       id: `live-ws-${w.id}`,
       remoteId: w.id,
       title: w.title,
-      summary: `${w.statusLabel} · ${w.shape}`,
+      summary: w.statusLabel,
       status: w.statusLabel.includes("完成") ? "done" : w.statusLabel.includes("待") ? "pending" : "doing",
-      // 后端没给百分比，不猜 50/100；原百分比位置显示真实状态文字。
       statusLabel: w.statusLabel,
       due: w.statusLabel,
+      backendStatus: (w as { status?: string }).status,
     });
   }
 
   if (view) {
     deliverables.push({
       id: `live-del-${view.id}`,
-      title: view.text,
-      summary: `${view.statusLabel} · 执行单元 ${view.kernel.doneCount}/${view.kernel.unitCount}`,
+      title: plainLine(view.text),
+      summary: focusSummary(view),
       metric: `${view.kernel.doneCount}/${view.kernel.unitCount}`,
       tag: "现场",
+      sections: resultSections(view),
     });
   }
 

@@ -1,9 +1,11 @@
+import { useState } from "react";
 import type { MuseV9Model } from "./shellModel";
 import type { V9Density, V9Space, V9Theme } from "./types";
 import { SPACE_LABELS } from "./shellLabels";
 import { defaultV9Prefs } from "./storage";
 
 export function ShellChrome({ m }: { m: MuseV9Model }) {
+  const [connectKey, setConnectKey] = useState("");
   return (
     <>
       <header className="mv9-header" aria-hidden={m.isMainInert || undefined}>
@@ -189,6 +191,32 @@ export function ShellChrome({ m }: { m: MuseV9Model }) {
               >
                 重置布局
               </button>
+              {m.adapted.isLiveBackend ? (
+                m.onDisconnect ? (
+                  <button type="button" className="mv9-btn mv9-btn-ghost" onClick={() => { void m.onDisconnect?.(); m.setMode("idle"); }}>
+                    断开连接
+                  </button>
+                ) : null
+              ) : m.onConnect ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const key = connectKey.trim();
+                    setConnectKey("");
+                    if (key) void m.onConnect?.(key);
+                  }}
+                >
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    className="mv9-search"
+                    placeholder="输入连接密钥"
+                    value={connectKey}
+                    onChange={(e) => setConnectKey(e.currentTarget.value)}
+                  />
+                  <button type="submit" className="mv9-btn mv9-btn-ghost">连接</button>
+                </form>
+              ) : null}
               {m.onExitV9 ? (
                 <button type="button" className="mv9-btn mv9-btn-ghost" onClick={m.onExitV9}>
                   标准视图

@@ -14,7 +14,7 @@ import type { ConnectionState } from "./facts";
 import type { ResolvedNode } from "./resolve";
 import type { Surface } from "./protocol";
 import { MuseV9Shell, type V9IntentResult } from "./v9";
-import { issueStageESession, probeStageESession, stageEEventsUrl, stageERequest, type StageEBody as Body, type StageERes as Res } from "./stageEClient";
+import { endStageESession, issueStageESession, probeStageESession, stageEEventsUrl, stageERequest, type StageEBody as Body, type StageERes as Res } from "./stageEClient";
 import { StructuredReadPanel } from "./StructuredReadPanel";
 import "./genui.css";
 
@@ -111,8 +111,12 @@ export function WorkbenchApp() {
     return { ...fb, declReason: "", declAccepted: false };
   }, [facts, view, local]);
 
-  const onIntent = useCallback(async (actionId: string): Promise<V9IntentResult> => {
-    const a = facts.actions.find((x) => x.id === actionId) ?? (actionId.startsWith("goal.open:") ? { id: actionId, enabled: true, kind: "read" as const, label: "打开", effect: "查看这个目标的工作现场。" } : undefined);
+  const onIntent = useCallback(async (actionId: string, submitted?: string): Promise<V9IntentResult> => {
+    const targeted = /^(goal\.(?:pause|resume|replan)|decision\.(?:approve|reject|answer)):/.exec(actionId);
+    const a = facts.actions.find((x) => x.id === actionId)
+      ?? (actionId.startsWith("goal.open:") ? { id: actionId, enabled: true, kind: "read" as const, label: "打开", effect: "查看这个目标的工作现场。" } : undefined)
+      ?? (actionId === "goal.submit" ? { id: actionId, enabled: true, kind: "goal-intent" as const, label: "交给工作台", effect: "提交目标。" } : undefined)
+      ?? (targeted ? { id: actionId, enabled: true, kind: "owner-command" as const, label: "操作", effect: "向后端提交这项操作。" } : undefined);
     if (!a) { setOutcome({ state: "refused", message: "当前工作状态没有这个可执行动作。" }); return { status: "failed", message: "当前工作状态没有这个可执行动作。" }; }
     if (!a.enabled) { setOutcome({ state: "refused", message: a.reason ?? "当前不可用" }); return { status: "failed", message: a.reason ?? "当前不可用" }; }
     if (a.confirm && !window.confirm(a.confirm)) { setOutcome({ state: "refused", message: "你取消了，未执行。" }); return { status: "failed", message: "你取消了，未执行。" }; }
@@ -138,7 +142,7 @@ export function WorkbenchApp() {
     try {
       let r: Res;
       if (actionId === "goal.submit") {
-        const text = String(local["draft.goal"] ?? "").trim();
+        const text = String(submitted ?? local["draft.goal"] ?? "").trim();
         if (!text) { setOutcome({ state: "refused", message: "先写下目标再提交。" }); return { status: "failed", message: "先写下目标再提交。" }; }
         r = await req("/api/stage-e/goals", token.current, { text });
         if (r.status === 200 && r.body?.id) { setGoalId(r.body.id); setLocal("draft.goal", ""); }
@@ -146,12 +150,27 @@ export function WorkbenchApp() {
         const evidence = String(local["reconcile.evidence:" + String(body.unitId)] ?? "").trim();
         if (!evidence) { setOutcome({ state: "refused", message: "请先写明核对依据再提交。" }); return { status: "failed", message: "请先写明核对依据再提交。" }; }
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/reconcile", token.current, { unitId: body.unitId, outcome: body.outcome, evidence });
+      } else if (targeted && actionId.startsWith("goal.") && !facts.actions.some((x) => x.id === actionId)) {
+        const [verb, goal] = actionId.split(":");
+        const action = verb.slice("goal.".length);
+        r = await req("/api/stage-e/workspaces/" + encodeURIComponent(goal) + "/action", token.current, { action });
+      } else if (targeted && actionId.startsWith("decision.") && !facts.actions.some((x) => x.id === actionId)) {
+        const [verb, decisionId] = actionId.split(":");
+        const action = verb.slice("decision.".length);
+        const payload: Record<string, unknown> = { action, decisionId };
+        if (action === "answer") {
+          const ans = String(submitted ?? "").trim();
+          if (!ans) { setOutcome({ state: "refused", message: "先填写回复再提交。" }); return { status: "failed", message: "先填写回复再提交。" }; }
+          payload.text = ans;
+        }
+        if (!goalRef.current) return { status: "failed", message: "还没有打开现场。" };
+        r = await req("/api/stage-e/workspaces/" + goalRef.current + "/action", token.current, payload);
       } else if (body.op === "handoff") {
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/handoff", token.current, {});
       } else {
         const payload: Record<string, unknown> = { action: body.action, decisionId: body.decisionId };
         if (body.action === "answer") {
-          const ans = String(local["answer:" + body.decisionId] ?? "").trim();
+          const ans = String(submitted ?? local["answer:" + body.decisionId] ?? "").trim();
           if (!ans) { setOutcome({ state: "refused", message: "先填写回复再提交。" }); return { status: "failed", message: "先填写回复再提交。" }; }
           payload.text = ans;
         }
@@ -168,6 +187,15 @@ export function WorkbenchApp() {
   }, [facts, local, refresh, setLocal]);
 
   // 连接成功后用密钥换取同源会话 cookie；之后刷新页面可免再次输入密钥。会话签发失败不影响本次 Bearer 连接。
+  const disconnectSession = async () => {
+    token.current = "";
+    await endStageESession();
+    setConnection("disconnected");
+    setNote("");
+    setWorkspaces([]);
+    setGoalId(null);
+    setView(null);
+  };
   const connectWithKey = async (key: string) => {
     token.current = key;
     const r = await refresh(null);
@@ -194,7 +222,7 @@ export function WorkbenchApp() {
   }, []);
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onDisconnect={disconnectSession} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
 
   }
 

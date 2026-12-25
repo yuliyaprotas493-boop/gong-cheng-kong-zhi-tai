@@ -11,10 +11,10 @@ import "./muse-v9.css";
 export type { MuseV9ShellProps } from "./shellProps";
 
 export function MuseV9Shell(props: MuseV9ShellProps) {
-  const { onExitV9 } = props;
+  const { onExitV9, onConnect, onDisconnect } = props;
   const state = useMuseV9State(props);
   const isMainInert = state.mode !== "idle" || Boolean(state.cardCtx);
-  const m: MuseV9Model = { ...state, onExitV9, isMainInert };
+  const m: MuseV9Model = { ...state, onExitV9, onConnect, onDisconnect, isMainInert };
 
   return (
     <div

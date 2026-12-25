@@ -42,6 +42,8 @@ export interface V9Decision {
   held?: boolean;
   /** Optional Stage E backend action prefix (e.g., decisionId from WorkbenchView) */
   remoteId?: string;
+  kind?: "approval" | "question";
+  prompt?: string;
 }
 
 export interface V9Task {
@@ -55,6 +57,7 @@ export interface V9Task {
   due?: string;
   steps?: string[];
   remoteId?: string;
+  backendStatus?: string;
 }
 
 export interface V9Deliverable {
@@ -64,6 +67,7 @@ export interface V9Deliverable {
   metric: string;
   tag?: string;
   body?: string;
+  sections?: { title: string; lines: string[] }[];
 }
 
 export interface V9QuoteAttachment {

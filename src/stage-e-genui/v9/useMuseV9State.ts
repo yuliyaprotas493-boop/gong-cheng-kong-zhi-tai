@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adaptFactsToV9, defaultChatThreads } from "./adapters";
+import { useMuseV9Actions } from "./useMuseV9Actions";
 import {
   defaultV9Prefs,
   formatNowTime,
@@ -232,75 +233,17 @@ export function useMuseV9State({ facts, view, onIntent }: MuseV9ShellProps) {
     pendingTapRef.current = { id, time: now, timer };
   }, []);
 
-  // Decision mutations
-  const toggleClause = useCallback((decId: string, clauseId: string) => {
-    setDecisions((prev) =>
-      prev.map((d) =>
-        d.id !== decId
-          ? d
-          : { ...d, clauses: d.clauses.map((c) => (c.id === clauseId ? { ...c, keep: !c.keep } : c)) },
-      ),
-    );
-  }, []);
-
-  const commitDecision = useCallback(
-    (dec: V9Decision) => {
-      const prevCommitted = dec.committed;
-      const prevHeld = Boolean(dec.held);
-      const kept = dec.clauses.filter((c) => c.keep).length;
-      setDecisions((prev) =>
-        prev.map((d) => (d.id === dec.id ? { ...d, committed: d.selected, held: false } : d)),
-      );
-      if (dec.remoteId && onIntent) {
-        onIntent(`decision.approve:${dec.remoteId}`);
-      }
-      showToast(`已定 · 保留 ${kept}/${dec.clauses.length}`, () => {
-        setDecisions((prev) =>
-          prev.map((d) => (d.id === dec.id ? { ...d, committed: prevCommitted, held: prevHeld } : d)),
-        );
-        showToast("已撤回");
-      });
-    },
-    [onIntent, showToast],
-  );
-
-  const holdDecision = useCallback(
-    (dec: V9Decision) => {
-      const prevCommitted = dec.committed;
-      const prevHeld = Boolean(dec.held);
-      setDecisions((prev) =>
-        prev.map((d) => (d.id === dec.id ? { ...d, committed: null, held: true } : d)),
-      );
-      showToast("已搁置", () => {
-        setDecisions((prev) =>
-          prev.map((d) => (d.id === dec.id ? { ...d, committed: prevCommitted, held: prevHeld } : d)),
-        );
-        showToast("已撤回");
-      });
-    },
-    [showToast],
-  );
-
-  // Quick input submit (Postel's Law parseQuickInput)
-  const submitQuickInput = useCallback(() => {
-    const parsed = parseQuickInput(quickText);
-    if (!parsed.title) return;
-    setTasks((prev) => [
-      {
-        id: `t-${Date.now().toString(36)}`,
-        title: parsed.title,
-        summary: parsed.timeBadge ? `时间：${parsed.timeBadge}` : "新添加事项",
-        status: "pending",
-        progress: 0,
-        due: parsed.timeBadge ?? "待排期",
-      },
-      ...prev,
-    ]);
-    setQuickText("");
-    setMode("idle");
-    setSpace("tasks");
-    showToast(parsed.timeBadge ? `已记下 · ${parsed.timeBadge}` : "已记下");
-  }, [quickText, showToast]);
+  const { toggleClause, commitDecision, holdDecision, submitQuickInput, openGoal, runTaskAction } = useMuseV9Actions({
+    onIntent,
+    adaptedLive: adapted.isLiveBackend,
+    quickText,
+    setQuickText,
+    setMode,
+    setSpace,
+    setDecisions,
+    setTasks,
+    showToast,
+  });
 
   // Dot Chat send + streaming
   const sendChatMessage = useCallback(() => {
@@ -377,7 +320,7 @@ export function useMuseV9State({ facts, view, onIntent }: MuseV9ShellProps) {
 
 
   return {
-    adapted, mode, setMode, space, setSpace, prefs, setPrefs, decisions, setDecisions, tasks, setTasks, deliverables, setDeliverables, expandedId, setExpandedId, bloomId, setBloomId, deckFrontId, setDeckFrontId, sheetTarget, setSheetTarget, returnOrigin, setReturnOrigin, drawerQuery, setDrawerQuery, quickText, setQuickText, bookPage, setBookPage, bookPagerRef, bookUserSwipedRef, scrollRef, threads, setThreads, activeThreadId, setActiveThreadId, chatInput, setChatInput, pendingQuotes, setPendingQuotes, replyTarget, setReplyTarget, showTimestamps, setShowTimestamps, cardCtx, setCardCtx, msgCtx, setMsgCtx, pressTimerRef, pressStartRef, pendingTapRef, modeSeqRef, toast, setToast, toastTimerRef, showToast, activeThread, forceBookPage, enterAiBook, quoteIntoChat, cancelPress, startCardLongPress, moveCardLongPress, handleCardTap, toggleClause, commitDecision, holdDecision, submitQuickInput, sendChatMessage, toggleReaction, orderedDecisions, frontIdx, pendingCount, normQuery, searchMatches, activeSheetDecision, activeSheetTask, activeSheetDel,
+    adapted, mode, setMode, space, setSpace, prefs, setPrefs, decisions, setDecisions, tasks, setTasks, deliverables, setDeliverables, expandedId, setExpandedId, bloomId, setBloomId, deckFrontId, setDeckFrontId, sheetTarget, setSheetTarget, returnOrigin, setReturnOrigin, drawerQuery, setDrawerQuery, quickText, setQuickText, bookPage, setBookPage, bookPagerRef, bookUserSwipedRef, scrollRef, threads, setThreads, activeThreadId, setActiveThreadId, chatInput, setChatInput, pendingQuotes, setPendingQuotes, replyTarget, setReplyTarget, showTimestamps, setShowTimestamps, cardCtx, setCardCtx, msgCtx, setMsgCtx, pressTimerRef, pressStartRef, pendingTapRef, modeSeqRef, toast, setToast, toastTimerRef, showToast, activeThread, forceBookPage, enterAiBook, quoteIntoChat, cancelPress, startCardLongPress, moveCardLongPress, handleCardTap, toggleClause, commitDecision, holdDecision, submitQuickInput, openGoal, runTaskAction, sendChatMessage, toggleReaction, orderedDecisions, frontIdx, pendingCount, normQuery, searchMatches, activeSheetDecision, activeSheetTask, activeSheetDel,
   };
 }
 

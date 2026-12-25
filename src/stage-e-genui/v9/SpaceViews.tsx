@@ -84,7 +84,10 @@ export function SpaceViews({ m }: { m: MuseV9Model }) {
                   key={task.id}
                   data-card-id={task.id}
                   className={`mv9-card${isExpanded ? "" : " is-collapsed"}${m.bloomId === task.id ? " is-blooming" : ""}`}
-                  onClick={() => m.handleCardTap("task", task.id)}
+                  onClick={() => {
+                    m.handleCardTap("task", task.id);
+                    if (task.remoteId) void m.openGoal(task.remoteId);
+                  }}
                   onTouchStart={(e) =>
                     m.startCardLongPress(e, { kind: "task", id: task.id, title: task.title, sub: task.summary, inSheet: false })
                   }
