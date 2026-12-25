@@ -13,7 +13,7 @@ import { projectWorkbenchFacts, projectWorkbenchSurface, type WorkbenchFacts, ty
 import type { ConnectionState } from "./facts";
 import type { ResolvedNode } from "./resolve";
 import type { Surface } from "./protocol";
-import { MuseV9Shell } from "./v9";
+import { MuseV9Shell, type V9IntentResult } from "./v9";
 import "./genui.css";
 
 type Body = Record<string, unknown> & { id?: string; error?: string; workspaces?: WorkbenchFacts["workspaces"]; declaration?: unknown; continuity?: { lastHandoffLabel?: string } };
@@ -38,7 +38,7 @@ export function StageEEntry({ embedded = false }: { embedded?: boolean } = {}) {
     // 挂在主应用（goal_web）内时，Stage E 路由由同一 goal_web 提供；服务不可用时如实显示，不退回另一套界面。
     if (embedded) { setMode("workbench"); return; }
     const forced = new URLSearchParams(location.search).get("mode");
-    if (new URLSearchParams(location.search).get("ui") === "v9") { setMode("workbench"); return; }
+    // ui=v9 只选界面，不绕过健康检查：服务死了如实走 goal-control，不进 V9 看空壳。
     if (forced === "goal-control") { setMode("goal-control"); return; }
     fetch("/api/stage-e/health", { cache: "no-store" }).then((r) => r.json()).then((j) => setMode(j?.service === "stage-e-workbench" ? "workbench" : "goal-control")).catch(() => setMode("goal-control"));
   }, []);
@@ -65,20 +65,28 @@ export function WorkbenchApp() {
   const goalRef = useRef<string | null>(null);
   goalRef.current = goalId;
 
-  const refresh = useCallback(async (id: string | null = goalRef.current) => {
-    if (!token.current) return;
+  const refresh = useCallback(async (id: string | null = goalRef.current): Promise<V9IntentResult> => {
+    if (!token.current) return { status: "failed", message: "还没连接。" };
     const l = await req("/api/stage-e/workspaces", token.current);
     if (l.status !== 200) {
       setConnection(l.status === null ? "unreachable" : "rejected");
       setNote(l.status === null ? "请确认 Stage E 工作台服务正在运行。" : "连接密钥不匹配或来源不被接受。");
-      return;
+      return l.status === null
+        ? { status: "unknown", message: "服务没有回应，结果未知。" }
+        : { status: "failed", message: "连接被拒绝。" };
     }
     setConnection("connected"); setNote(""); setWorkspaces(l.body?.workspaces ?? []);
     if (id) {
       const d = await req("/api/stage-e/workspaces/" + encodeURIComponent(id), token.current);
-      setView(d.status === 200 ? d.body as unknown as WorkbenchView : null);
+      if (d.status !== 200) {
+        return d.status === null
+          ? { status: "unknown", message: "打开现场时连接中断。" }
+          : { status: "failed", message: "这个现场没打开：" + (d.body?.error ?? d.status) };
+      }
+      setView(d.body as unknown as WorkbenchView);
     } else setView(null);
     setReadAt(Date.now());
+    return { status: "confirmed", message: id ? "现场已打开。" : "已刷新。" };
   }, []);
 
   useEffect(() => {
@@ -115,23 +123,27 @@ export function WorkbenchApp() {
     return { ...fb, declReason: "", declAccepted: false };
   }, [facts, view, local]);
 
-  const onIntent = useCallback(async (actionId: string) => {
+  const onIntent = useCallback(async (actionId: string): Promise<V9IntentResult> => {
     const a = facts.actions.find((x) => x.id === actionId) ?? (actionId.startsWith("goal.open:") ? { id: actionId, enabled: true, kind: "read" as const, label: "打开", effect: "查看这个目标的工作现场。" } : undefined);
-    if (!a) { setOutcome({ state: "refused", message: "当前工作状态没有这个可执行动作。" }); return; }
-    if (!a.enabled) { setOutcome({ state: "refused", message: a.reason ?? "当前不可用" }); return; }
-    if (a.confirm && !window.confirm(a.confirm)) { setOutcome({ state: "refused", message: "你取消了，未执行。" }); return; }
-    if (a.kind === "local") { setGoalId(null); setView(null); void refresh(null); return; }
+    if (!a) { setOutcome({ state: "refused", message: "当前工作状态没有这个可执行动作。" }); return { status: "failed", message: "当前工作状态没有这个可执行动作。" }; }
+    if (!a.enabled) { setOutcome({ state: "refused", message: a.reason ?? "当前不可用" }); return { status: "failed", message: a.reason ?? "当前不可用" }; }
+    if (a.confirm && !window.confirm(a.confirm)) { setOutcome({ state: "refused", message: "你取消了，未执行。" }); return { status: "failed", message: "你取消了，未执行。" }; }
+    if (a.kind === "local") { setGoalId(null); setView(null); void refresh(null); return { status: "confirmed", message: "已返回。" }; }
     if (actionId === "workspace.verify" && goalRef.current) {
       const r = await req("/api/stage-e/workspaces/" + goalRef.current + "/verify", token.current);
       const b = (r.body ?? {}) as Record<string, unknown>;
       setVerifyText(JSON.stringify({ task_passed: b.task_passed, integrity_passed: b.integrity_passed, overall: b.overall,
         taskVerdict: b.taskVerdict, integrityVerdict: b.integrityVerdict, verdict: b.verdict, failing: b.failing, workbench: b.workbench }, null, 1));
-      return;
+      return r.status === 200 ? { status: "confirmed", message: "核验已返回。" } : r.status === null ? { status: "unknown", message: "核验时连接中断。" } : { status: "failed", message: "核验没跑通。" };
     }
     if (a.kind === "read") {
-      if (actionId.startsWith("goal.open:")) { const id = actionId.slice(10); setGoalId(id); await refresh(id); }
-      else await refresh();
-      return;
+      if (actionId.startsWith("goal.open:")) {
+        const id = actionId.slice(10);
+        const r = await refresh(id);
+        if (r.status === "confirmed") setGoalId(id);
+        return r;
+      }
+      return refresh();
     }
     const body = (a.request ?? {}) as Record<string, unknown>;
     setBusy(actionId);
@@ -139,12 +151,12 @@ export function WorkbenchApp() {
       let r: Res;
       if (actionId === "goal.submit") {
         const text = String(local["draft.goal"] ?? "").trim();
-        if (!text) { setOutcome({ state: "refused", message: "先写下目标再提交。" }); return; }
+        if (!text) { setOutcome({ state: "refused", message: "先写下目标再提交。" }); return { status: "failed", message: "先写下目标再提交。" }; }
         r = await req("/api/stage-e/goals", token.current, { text });
         if (r.status === 200 && r.body?.id) { setGoalId(r.body.id); setLocal("draft.goal", ""); }
       } else if (body.op === "reconcile") {
         const evidence = String(local["reconcile.evidence:" + String(body.unitId)] ?? "").trim();
-        if (!evidence) { setOutcome({ state: "refused", message: "请先写明核对依据再提交。" }); return; }
+        if (!evidence) { setOutcome({ state: "refused", message: "请先写明核对依据再提交。" }); return { status: "failed", message: "请先写明核对依据再提交。" }; }
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/reconcile", token.current, { unitId: body.unitId, outcome: body.outcome, evidence });
       } else if (body.op === "handoff") {
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/handoff", token.current, {});
@@ -152,7 +164,7 @@ export function WorkbenchApp() {
         const payload: Record<string, unknown> = { action: body.action, decisionId: body.decisionId };
         if (body.action === "answer") {
           const ans = String(local["answer:" + body.decisionId] ?? "").trim();
-          if (!ans) { setOutcome({ state: "refused", message: "先填写回复再提交。" }); return; }
+          if (!ans) { setOutcome({ state: "refused", message: "先填写回复再提交。" }); return { status: "failed", message: "先填写回复再提交。" }; }
           payload.text = ans;
         }
         r = await req("/api/stage-e/workspaces/" + goalRef.current + "/action", token.current, payload);
@@ -161,13 +173,17 @@ export function WorkbenchApp() {
       else if (r.status === null) setOutcome({ state: "unknown", message: "「" + a.label + "」结果未知：连接中断。请刷新核对。" });
       else setOutcome({ state: "refused", message: "「" + a.label + "」没有执行：" + (r.body?.error ?? r.status) });
       await refresh(r.body?.id ?? goalRef.current);
+      if (r.status === 200) return { status: "confirmed", message: "服务端已确认。" };
+      if (r.status === null) return { status: "unknown", message: "连接中断，服务端是否收到未知。" };
+      return { status: "failed", message: String(r.body?.error ?? r.status) };
     } finally { setBusy(null); }
   }, [facts, local, refresh, setLocal]);
 
   const connect = async () => { token.current = keyDraft.trim(); setKeyDraft(""); await refresh(null); };
+  const connectWithKey = async (key: string) => { token.current = key; await refresh(null); };
 
   if (useV9) {
-    return <MuseV9Shell facts={facts} view={view} onIntent={(id) => void onIntent(id)} onExitV9={() => setUseV9(false)} />;
+    return <MuseV9Shell facts={facts} view={view} onIntent={onIntent} onConnect={connectWithKey} onExitV9={() => { setUseV9(false); const u = new URL(location.href); u.searchParams.delete("ui"); history.replaceState(null, "", u); }} />;
   }
 
   return <main className="genui-workspace" data-connection={connection} data-surface-source={result.source} data-mode="stage-e-workbench" data-status={view?.status ?? ""}>
