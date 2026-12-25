@@ -272,3 +272,18 @@
 - **预算**：转发前把预留写入 SQLite WAL。响应后结算实际用量并清除预留。SIGKILL 后重启会把未结算预留按预留量计入，不会把已花费清零，也不会重复计算已完成调用。调用前预留改为按请求字节数上界估算。代理在转发前拒绝的 403 记为 rejected，不计入 `modelCalls`；费用未知仍为 NULL。
 - 证据：`docs/stage-f/hotspots-and-budget-evidence.json`。
 - **Stage E 与 Stage F 候选版均未正式验收通过。** 自主强模型自修仍是单独事项，不与本次正常工程修复混在一起。
+
+
+## 17. 后端冻结与进入实际使用（基于 febc304）
+- 代码冻结提交：`d7dad7e`。本节所在的文档提交是冻结记录。此后后端只按实际使用中发现的问题修复，不再凭设想增加模块。
+- **超时与未知响应的预算**：请求已经转发后，如果发生网络超时、连接中途断开、HTTP 200 但用量缺失/为空/不是合法 JSON，或上游返回 5xx，预留的 token 不再退回 0，而是按保守预留量只结算一次，并写入 SQLite WAL。后续调用和重启后仍按这个已花费数执行上限，不会清零，也不会重复计算。代理事件记录真实状态，费用未知时为 NULL。本地在转发前拒绝的 403 仍不计入 `modelCalls`。
+- 零模型测试 `backend/miniswe_adapter/test_budget_unknown_outcomes.py`：7/7 通过，覆盖上述失败情况。证据见 `docs/stage-f/budget-unknown-outcomes-evidence.json`。本轮真实模型调用 0 次，费用 0。
+- 回归：stage_e 162、continuity 20、genorg 14、test_goal_web 25、snapshot/hotspots 18、miniswe_adapter 23、snapshot_loop 自测 58/58；Rust core 207、genkernel 8、runtime 14、stage-e-json 6。permanent_locks 0 违规，context_compiler 通过，gate-push-scan 0 命中。`src/` 未改。
+- **独立使用环境**（仓库外）：`/workspace/stage-f-live-env/`
+  - 数据目录：`CONSOLE_DATA_DIR=/workspace/stage-f-live-env/data`
+  - 启动：`/workspace/stage-f-live-env/start-goal-web.sh`
+  - 停止：`/workspace/stage-f-live-env/stop-goal-web.sh`
+  - 服务：`http://127.0.0.1:18765`，只监听本机。启动脚本不传入模型密钥。
+  - 快照：`CONSOLE_DATA_DIR=/workspace/stage-f-live-env/data SNAPSHOT_PUBLISH_OUT=/workspace/stage-f-live-env/public python3 backend/orca/snapshot_loop.py --once`
+- 已验证：独立环境中 `snapshot_loop.py --once` 成功；超限的 context-log 被轮转到 `.1`；稳态每轮直接子进程 6、探测 0。健康检查 200；GET 不改数据库内容；会话 cookie 可复用，缺少同源标记时返回 403；结构化视图返回真实步骤表。巡检目标 `g-4a711d1823` 已完成，规划来源为外部提案，模型调用为空，原因是未配置模型路线。
+- **Stage E 与 Stage F 候选版仍未正式验收通过。** 自主强模型自修继续暂缓，直到有已授权的强模型；这不阻止现在开始实际使用。

@@ -1,0 +1,39 @@
+{
+  "contract": "stage-f.budget-unknown-outcomes-evidence/1",
+  "date": "2026-12-25 (Asia/Shanghai)",
+  "baseCommit": "febc304",
+  "codeCommit": "d7dad7e",
+  "liveModelCalls": 0,
+  "spendUsd": 0,
+  "fix": "After a forwarded request, unknown token usage is charged once at the conservative reservation instead of refunded to 0. Applies to timeout, connection drop, HTTP 200 missing/null/malformed usage or non-JSON body, and HTTP 5xx. Settlement is idempotent in SQLite WAL. Local pre-call 403 remains excluded from modelCalls.",
+  "tests": "backend/miniswe_adapter/test_budget_unknown_outcomes.py",
+  "modes": {
+    "timeout_hang": "passed: reservation charged, later over-cap request 403 and not forwarded, restart did not reset or double count, costUsd null",
+    "connection_drop_mid_response": "passed",
+    "http_200_missing_usage": "passed",
+    "http_200_null_usage": "passed",
+    "http_200_malformed_json": "passed",
+    "http_502": "passed",
+    "http_503": "passed"
+  },
+  "secretOnDiskHits": 0,
+  "regressions": {
+    "stage_e": "162 OK",
+    "continuity": "20 OK",
+    "genorg": "14 OK",
+    "test_goal_web": "25 OK",
+    "snapshot_runtime_stream_hotspots": "18 OK",
+    "miniswe_adapter": "23 OK",
+    "snapshot_loop_selftest": "58/58",
+    "rust": {
+      "core": 207,
+      "genkernel": 8,
+      "runtime": 14,
+      "stage_e_json": 6
+    },
+    "permanent_locks": "ok, 0 violations",
+    "context_compiler_check": "ok",
+    "gate_push_scan": "0 hits"
+  },
+  "note": "A retention stress assertion in test_stage_f_hotspots was flaky because a slow worker's last line can be rotated out; it now checks surviving records are intact and bounded. Stage E and Stage F candidates remain not formally accepted."
+}
