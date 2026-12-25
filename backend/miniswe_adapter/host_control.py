@@ -116,6 +116,14 @@ class HostControl:
             cost_usd=None, d_db_path=self.spans_db)
         self.save_state()
 
+    def record_rejected_call(self, invocation_id: str, latency_ms: int) -> None:
+        """Proxy refused before forwarding (403 host budget gate): not a model call, cost stays unknown."""
+        d_receipts.record_unified_receipt(
+            self.run_dir, invocation_id, d_goal_id=self.d_goal_id, e_goal_id=self.e_goal_id, plan_revision=None,
+            route=self.route, res={"usage": {}}, latency_ms=latency_ms, outcome="rejected", kind="miniswe_model_call",
+            cost_usd=None, d_db_path=self.spans_db)
+        self.save_state()
+
     def record_action(self, info: dict) -> None:
         s = self.state
         s["sandboxActions"] += 1
@@ -149,6 +157,9 @@ class GatedModel:
         try:
             msg = self.inner.query(messages, **kwargs)
         except Exception as e:
+            if _budget_rejected(e):
+                self.control.record_rejected_call(d["invocationId"], int((time.monotonic() - t0) * 1000))
+                raise
             usage = _usage_from_format_error(e)
             self.control.record_model_call(d["invocationId"], usage, int((time.monotonic() - t0) * 1000),
                                            outcome="error" if usage is None else "format_error")
@@ -169,3 +180,9 @@ def _usage_from_format_error(e) -> dict | None:
 
 def sha256_file(p: Path) -> str:
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _budget_rejected(e) -> bool:
+    text = str(e)
+    return "host_budget_gate" in text or "pre_call_token_reservation_exceeds_budget" in text or (
+        "unknown_cost_fail_closed" in text)

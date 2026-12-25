@@ -8,21 +8,25 @@ and applies fail-closed handling for unknown cost. It never writes the secret to
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from miniswe_adapter.budget_ledger import BudgetLedger
+
 PLACEHOLDER_KEY = "proxy-managed-placeholder"
 AUTH_HEADER_NAMES = {"authorization", "api-key", "x-api-key", "proxy-authorization"}
 
 
 def estimate_prompt_tokens(body: dict) -> int:
-    """Conservative estimate: UTF-8 bytes of messages/tools divided by 3, plus per-message overhead."""
+    """Conservative upper bound: every UTF-8 byte of the full request body can be at most one token
+    (byte-level BPE never emits more tokens than bytes), plus chat framing overhead per message."""
     msgs = body.get("messages") or body.get("input") or []
-    raw = json.dumps({"m": msgs, "t": body.get("tools")}, ensure_ascii=False).encode("utf-8")
-    return len(raw) // 3 + 8 * (len(msgs) if isinstance(msgs, list) else 1) + 16
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    return len(raw) + 8 * (len(msgs) if isinstance(msgs, list) else 1) + 16
 
 
 def extract_cost(resp: dict):
@@ -48,6 +52,8 @@ class BudgetProxy:
         self.cost_cap_usd = cost_cap_usd
         self.require_known_cost = require_known_cost or cost_cap_usd is not None
         self.lock = threading.Lock()
+        self.ledger = BudgetLedger(control.run_dir, seed_spent=int(control.state.get("totalTokens") or 0))
+        self.recovered = self.ledger.recover()
         self.reserved = 0
         self.forwarded = 0
         self.blocked = 0
@@ -87,17 +93,19 @@ class BudgetProxy:
                 return False, {"reason": "unknown_cost_fail_closed", "reservedTokens": need}
             if self.cost_cap_usd is not None and st.get("knownCostUsd", 0.0) >= self.cost_cap_usd:
                 return False, {"reason": f"cost_budget_exhausted:{st.get('knownCostUsd')}/{self.cost_cap_usd}"}
-            used = int(st.get("totalTokens") or 0)
-            if used + self.reserved + need > self.control.max_total_tokens:
-                return False, {"reason": "pre_call_token_reservation_exceeds_budget", "usedTokens": used,
-                               "alreadyReserved": self.reserved, "reservedTokens": need,
-                               "maxTotalTokens": self.control.max_total_tokens}
+            ok, info = self.ledger.reserve(need, self.control.max_total_tokens)
+            if not ok:
+                return False, info
             self.reserved += need
-            return True, {"reservedTokens": need, "estimatedPromptTokens": est, "maxTokensReserve": int(mt)}
+            return True, {"reservedTokens": need, "estimatedPromptTokens": est, "maxTokensReserve": int(mt),
+                          "leaseId": info["leaseId"]}
 
-    def release(self, need: int, usage: dict | None, cost) -> None:
+    def release(self, need: int, usage: dict | None, cost, lease_id: str | None = None,
+                forwarded_ok: bool = True) -> None:
         with self.lock:
             self.reserved = max(0, self.reserved - need)
+            if lease_id:
+                self.ledger.settle(lease_id, usage, forwarded_ok)
             st = self.control.state
             if cost is None:
                 if usage is not None:
@@ -132,6 +140,11 @@ class BudgetProxy:
                     return self._reply(403, json.dumps({"error": {"message": info["reason"], "type": "host_budget_gate",
                                                                   **info}}).encode())
                 need = info["reservedTokens"]
+                lease_id = info.get("leaseId")
+                if not (body.get("max_tokens") or body.get("max_completion_tokens")):
+                    # Cap completion at the amount reserved, so the provider cannot exceed the reservation.
+                    body["max_tokens"] = int(proxy.max_tokens_default)
+                    raw = json.dumps(body).encode()
                 path = self.path[3:] if self.path.startswith("/v1/") else self.path
                 headers = {k: v for k, v in self.headers.items()
                            if k.lower() not in AUTH_HEADER_NAMES | {"host", "content-length", "connection",
@@ -158,7 +171,8 @@ class BudgetProxy:
                         cost = extract_cost(parsed) if status == 200 else None
                 except ValueError:
                     pass
-                proxy.release(need, usage if status == 200 else None, cost)
+                proxy.release(need, usage if status == 200 else None, cost, lease_id,
+                              forwarded_ok=(status == 200))
                 if status == 200 and usage is None:
                     proxy._event("usage_missing_in_response")
                 proxy._event("forwarded", status=status, reservedTokens=need,
